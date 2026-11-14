@@ -7,6 +7,7 @@ use aura_core::probe::{self, ProbeOpts};
 use aura_core::registry::Registry;
 use aura_core::routes;
 mod sessions;
+mod web;
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
@@ -105,6 +106,15 @@ enum Cmd {
     Sessions {
         #[arg(long)]
         json: bool,
+    },
+    /// Serve the web UI and API on 127.0.0.1 and print the one link that opens it
+    Web {
+        /// Port (default: $AURA_WEB_PORT, then 3108; 0 picks a free port)
+        #[arg(long)]
+        port: Option<u16>,
+        /// The folder new sessions start in (default: the current one)
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
     },
     /// Handshake only: no prompt, no session. Saves a sheet to ~/.aura-ai/probe/<agent>.json
     Probe {
@@ -365,6 +375,7 @@ fn run() -> Result<ExitCode> {
             json,
         }) => return sessions::undo(&session, &target, force, cwd, json),
         Some(Cmd::Sessions { json }) => return sessions::sessions(json),
+        Some(Cmd::Web { port, cwd }) => return web::run(port, cwd),
         Some(Cmd::Probe {
             agent,
             all,

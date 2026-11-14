@@ -1,0 +1,46 @@
+//! `aura web`: serve the UI and API on 127.0.0.1. Prints the one link that opens it (stdout,
+//! nothing else); logs go to stderr. It never opens a browser.
+
+use anyhow::Result;
+use aura_server::{start, ServerConfig};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+pub fn run(port: Option<u16>, cwd: Option<PathBuf>) -> Result<ExitCode> {
+    let cwd = match cwd {
+        Some(c) => std::fs::canonicalize(&c)
+            .map_err(|e| anyhow::anyhow!("cannot use {}: {e}", c.display()))?,
+        None => std::env::current_dir()?,
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async move {
+        let mut cfg = ServerConfig::new(cwd);
+        if let Some(p) = port {
+            cfg.port = p;
+        }
+        let (addr, token, handle) = start(cfg).await?;
+        println!("http://127.0.0.1:{}/?t={token}", addr.port());
+        eprintln!("aura web: listening on {addr}; Ctrl-C stops it and closes every session");
+        wait_for_signal().await;
+        eprintln!("aura web: stopping");
+        handle.stop().await;
+        Ok(ExitCode::SUCCESS)
+    })
+}
+
+async fn wait_for_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
