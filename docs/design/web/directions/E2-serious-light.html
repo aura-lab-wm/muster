@@ -1,0 +1,1735 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>aura · Sessions — Claude Code (Opus 5.5 · 1M)</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg-canvas: #ffffff;
+    --bg-panel: #f8fafc;
+    --bg-subtle: #f1f5f9;
+    --border-hairline: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --ink-primary: #0f172a;
+    --ink-secondary: #334155;
+    --ink-muted: #475569;
+    --accent: #1d4ed8;
+    --accent-strong: #1e40af;
+    --accent-tint: #eff6ff;
+    --accent-border: #93c5fd;
+    --pos-ink: #166534;
+    --pos-bg: #f0fdf4;
+    --pos-border: #86efac;
+    --neg-ink: #991b1b;
+    --neg-bg: #fef2f2;
+    --neg-border: #fca5a5;
+    --warn-ink: #92400e;
+    --warn-bg: #fffbeb;
+    --warn-border: #fcd34d;
+    --caution-ink: #9a3412;
+    --caution-bg: #fff7ed;
+    --caution-border: #fdba74;
+    --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --font-kbd: -apple-system, BlinkMacSystemFont, "IBM Plex Sans", "Apple Symbols", "Segoe UI Symbol", sans-serif;
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: var(--font-sans);
+    font-size: 13.5px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a {
+    color: var(--accent);
+    text-decoration: none;
+  }
+
+  a:hover {
+    color: var(--accent-strong);
+    text-decoration: underline;
+  }
+
+  button, input {
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Root 100vh edge-to-edge frame */
+  .app-shell {
+    height: 100vh;
+    width: 100%;
+    display: grid;
+    grid-template-rows: 48px minmax(0, 1fr);
+    overflow: hidden;
+    background: var(--bg-canvas);
+  }
+
+  /* Top Bar */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 0 16px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border-strong);
+    min-width: 0;
+  }
+
+  .topbar-left,
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: -0.02em;
+    color: var(--ink-primary);
+    padding-right: 12px;
+    border-right: 1px solid var(--border-hairline);
+    text-decoration: none;
+  }
+
+  .brand:hover {
+    text-decoration: none;
+    color: var(--ink-primary);
+  }
+
+  .brand-mark {
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    background: var(--ink-primary);
+    color: #ffffff;
+    border-radius: 4px;
+    flex: none;
+  }
+
+  .primary-nav {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 48px;
+  }
+
+  .nav-link {
+    position: relative;
+    height: 48px;
+    padding: 0 12px;
+    display: inline-flex;
+    align-items: center;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    text-decoration: none;
+  }
+
+  .nav-link:hover {
+    color: var(--ink-primary);
+    background: rgba(15, 23, 42, 0.03);
+    text-decoration: none;
+  }
+
+  .nav-link[aria-current="page"] {
+    color: var(--ink-primary);
+    font-weight: 600;
+  }
+
+  .nav-link[aria-current="page"]::after {
+    content: "";
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: -1px;
+    height: 2px;
+    background: var(--accent);
+  }
+
+  .repo-context {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    padding: 0 10px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--ink-secondary);
+    white-space: nowrap;
+  }
+
+  .repo-lbl {
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-muted);
+    padding-right: 7px;
+    border-right: 1px solid var(--border-hairline);
+  }
+
+  .bypass-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 4px;
+    background: var(--caution-bg);
+    border: 1px solid var(--caution-border);
+    color: var(--caution-ink);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .bypass-status strong {
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+
+  .bypass-detail {
+    color: var(--caution-ink);
+    padding-left: 8px;
+    border-left: 1px solid var(--caution-border);
+    font-size: 11.5px;
+  }
+
+  /* Buttons & Keyboard Hints */
+  .btn {
+    height: 30px;
+    padding: 0 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    box-shadow: 0 1px 1px rgba(15, 23, 42, 0.03);
+  }
+
+  .btn:hover {
+    background: var(--bg-subtle);
+    border-color: #94a3b8;
+  }
+
+  .btn kbd {
+    font-family: var(--font-kbd);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    border-radius: 3px;
+    padding: 1px 5px;
+    line-height: 1.25;
+  }
+
+  .btn-primary {
+    background: var(--accent);
+    border-color: var(--accent-strong);
+    color: #ffffff;
+  }
+
+  .btn-primary:hover {
+    background: var(--accent-strong);
+    border-color: var(--accent-strong);
+  }
+
+  .btn-primary kbd {
+    color: #ffffff;
+    background: rgba(15, 23, 42, 0.22);
+    border-color: rgba(255, 255, 255, 0.36);
+  }
+
+  .btn-sm {
+    height: 27px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  /* Standardized Billing Chips: strictly 100 x 20 px across all 6 variants */
+  .chip {
+    box-sizing: border-box;
+    width: 100px;
+    height: 20px;
+    min-width: 100px;
+    max-width: 100px;
+    min-height: 20px;
+    max-height: 20px;
+    padding: 0 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border-radius: 3px;
+    border: 1px solid transparent;
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .chip--plan {
+    color: var(--accent-strong);
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+  }
+
+  .chip--metered {
+    color: var(--warn-ink);
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+  }
+
+  .chip--unpriced {
+    color: var(--neg-ink);
+    background: var(--neg-bg);
+    border-color: var(--neg-border);
+  }
+
+  .chip--free {
+    color: var(--ink-secondary);
+    background: var(--bg-subtle);
+    border-color: var(--border-strong);
+  }
+
+  .chip--gpu,
+  .chip--mac {
+    color: var(--pos-ink);
+    background: var(--pos-bg);
+    border-color: var(--pos-border);
+  }
+
+  /* Workspace Split: Edge-to-Edge, zero outer gutters */
+  .workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 420px;
+    min-height: 0;
+    width: 100%;
+  }
+
+  /* Left Column: Conversation + Docked Composer */
+  .conversation-pane {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    min-height: 0;
+    min-width: 0;
+    background: var(--bg-canvas);
+  }
+
+  .transcript {
+    overflow-y: auto;
+    padding: 0 0 24px 0;
+  }
+
+  /* Collapsed Previous Turn Ledger Strip */
+  .history-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 9px 28px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border-hairline);
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  .history-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 8px 3px 6px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    color: var(--ink-secondary);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .history-btn:hover {
+    background: var(--bg-subtle);
+  }
+
+  .turn-tag {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-secondary);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-hairline);
+    border-radius: 3px;
+    padding: 1px 6px;
+  }
+
+  .turn-tag--active {
+    color: var(--accent-strong);
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+  }
+
+  .meta-sep {
+    color: var(--ink-muted);
+  }
+
+  .turn-active-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  .turn-body {
+    padding: 22px 28px 12px;
+    width: 100%;
+  }
+
+  /* User Message Block */
+  .user-prompt {
+    margin-bottom: 24px;
+    padding: 14px 18px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-hairline);
+    border-left: 3px solid var(--accent);
+    border-radius: 4px;
+  }
+
+  .speaker-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  .speaker-name {
+    font-weight: 600;
+    color: var(--ink-primary);
+    font-size: 12.5px;
+  }
+
+  .prompt-text {
+    margin: 0;
+    font-size: 16px;
+    line-height: 1.55;
+    font-weight: 500;
+    color: var(--ink-primary);
+  }
+
+  code.inline-code {
+    font-family: var(--font-mono);
+    font-size: 0.88em;
+    font-weight: 500;
+    background: var(--bg-subtle);
+    color: var(--ink-primary);
+    border: 1px solid var(--border-strong);
+    border-radius: 3px;
+    padding: 1px 5px;
+  }
+
+  /* Agent Reply */
+  .agent-turn {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .agent-badge {
+    width: 28px;
+    height: 28px;
+    border-radius: 4px;
+    border: 1px solid var(--accent-border);
+    background: var(--accent-tint);
+    color: var(--accent-strong);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+
+  .agent-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 8px;
+    min-height: 28px;
+  }
+
+  .agent-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ink-primary);
+  }
+
+  .agent-sub {
+    font-size: 12.5px;
+    color: var(--ink-muted);
+  }
+
+  .stream-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: 3px;
+    background: var(--accent-tint);
+    border: 1px solid var(--accent-border);
+    color: var(--accent-strong);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .prose {
+    margin: 0 0 14px;
+    font-size: 15.5px;
+    line-height: 1.62;
+    color: var(--ink-primary);
+    max-width: 76ch;
+  }
+
+  .prose:last-child {
+    margin-bottom: 0;
+  }
+
+  /* Execution Steps + Docked Inline Diff */
+  .trace-card {
+    margin: 14px 0 18px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--bg-canvas);
+    overflow: hidden;
+  }
+
+  .steps-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border-hairline);
+  }
+
+  .step-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 3px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    font-size: 12px;
+    color: var(--ink-secondary);
+    white-space: nowrap;
+  }
+
+  .step-item--inspected {
+    background: var(--accent-tint);
+    border-color: var(--accent-border);
+    color: var(--ink-primary);
+    font-weight: 500;
+  }
+
+  .step-ok {
+    color: var(--pos-ink);
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .step-action {
+    font-weight: 600;
+    color: var(--ink-primary);
+  }
+
+  .step-unit {
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .step-arrow {
+    color: var(--ink-muted);
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .delta-pos {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    color: var(--pos-ink);
+  }
+
+  .delta-neg {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    color: var(--neg-ink);
+  }
+
+  /* Inline Diff Table */
+  .diff-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 12px;
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border-hairline);
+    font-size: 11.5px;
+    color: var(--ink-secondary);
+  }
+
+  .diff-header-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .diff-path {
+    font-family: var(--font-mono);
+    font-weight: 600;
+    color: var(--ink-primary);
+  }
+
+  .diff-hunk {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .diff-code {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.68;
+    overflow-x: auto;
+  }
+
+  .diff-row {
+    display: grid;
+    grid-template-columns: 40px 40px 24px minmax(0, 1fr);
+    white-space: pre;
+  }
+
+  .diff-ln {
+    padding: 0 8px;
+    text-align: right;
+    color: var(--ink-muted);
+    background: var(--bg-panel);
+    border-right: 1px solid var(--border-hairline);
+    user-select: none;
+    font-size: 11.5px;
+  }
+
+  .diff-sig {
+    text-align: center;
+    font-weight: 600;
+    user-select: none;
+  }
+
+  .diff-txt {
+    padding-right: 16px;
+    color: var(--ink-secondary);
+  }
+
+  .diff-row--del {
+    background: var(--neg-bg);
+  }
+
+  .diff-row--del .diff-ln {
+    background: #fee2e2;
+    color: var(--neg-ink);
+  }
+
+  .diff-row--del .diff-sig,
+  .diff-row--del .diff-txt {
+    color: var(--neg-ink);
+  }
+
+  .diff-row--add {
+    background: var(--pos-bg);
+  }
+
+  .diff-row--add .diff-ln {
+    background: #dcfce7;
+    color: var(--pos-ink);
+  }
+
+  .diff-row--add .diff-sig,
+  .diff-row--add .diff-txt {
+    color: var(--pos-ink);
+  }
+
+  /* Streaming Block Cursor */
+  @keyframes cursor-blink {
+    0%, 49% { opacity: 1; }
+    50%, 100% { opacity: 0; }
+  }
+
+  .stream-cursor {
+    display: inline-block;
+    width: 8px;
+    height: 17px;
+    background: var(--accent);
+    vertical-align: -3px;
+    margin-left: 3px;
+    animation: cursor-blink 1s steps(1) infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .stream-cursor {
+      animation: none;
+    }
+  }
+
+  /* Composer Dock at Bottom of Left Column */
+  .composer-dock {
+    border-top: 1px solid var(--border-strong);
+    background: var(--bg-canvas);
+  }
+
+  .switcher-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 16px;
+    height: 36px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border-hairline);
+  }
+
+  .agent-tabs {
+    display: flex;
+    align-items: stretch;
+    height: 36px;
+    gap: 2px;
+  }
+
+  .agent-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 11px;
+    border: 0;
+    border-right: 1px solid transparent;
+    border-left: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    cursor: pointer;
+    position: relative;
+  }
+
+  .agent-tab:hover {
+    color: var(--ink-primary);
+    background: rgba(15, 23, 42, 0.04);
+  }
+
+  .agent-tab[aria-pressed="true"] {
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-weight: 600;
+    border-left-color: var(--border-hairline);
+    border-right-color: var(--border-hairline);
+    margin-bottom: -1px;
+    padding-bottom: 1px;
+  }
+
+  .agent-tab[aria-pressed="true"]::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: var(--accent);
+  }
+
+  .tab-code {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 4px;
+    border-radius: 2px;
+    background: var(--bg-subtle);
+    color: var(--ink-secondary);
+  }
+
+  .agent-tab[aria-pressed="true"] .tab-code {
+    background: var(--accent-tint);
+    color: var(--accent-strong);
+  }
+
+  .needs-you-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: var(--caution-bg);
+    border: 1px solid var(--caution-border);
+    color: var(--caution-ink);
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+
+  .switcher-hint {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+
+  .composer-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px;
+  }
+
+  .queued-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 3px;
+    background: var(--accent-tint);
+    border: 1px solid var(--accent-border);
+    color: var(--accent-strong);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    flex: none;
+  }
+
+  .composer-input {
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--bg-panel);
+    color: var(--ink-primary);
+    font-size: 13.5px;
+  }
+
+  .composer-input:focus {
+    background: var(--bg-canvas);
+    border-color: var(--accent);
+  }
+
+  .composer-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+
+  /* Right Column: Telemetry & Control Panels */
+  .telemetry-column {
+    background: var(--bg-panel);
+    border-left: 1px solid var(--border-strong);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .panel {
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+
+  .panel:last-child {
+    border-bottom: 0;
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .panel-title {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--ink-muted);
+  }
+
+  .panel-meta {
+    font-size: 11.5px;
+    color: var(--ink-secondary);
+  }
+
+  /* Panel 1: Session Identity */
+  .identity-grid {
+    display: grid;
+    grid-template-columns: 74px minmax(0, 1fr);
+    row-gap: 4px;
+    column-gap: 8px;
+    font-size: 12.5px;
+    margin-bottom: 10px;
+  }
+
+  .id-key {
+    color: var(--ink-muted);
+  }
+
+  .id-val {
+    color: var(--ink-primary);
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .context-box {
+    padding: 8px 10px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: 4px;
+  }
+
+  .context-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    margin-bottom: 6px;
+  }
+
+  .context-meter {
+    position: relative;
+    height: 9px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-strong);
+    border-radius: 2px;
+    margin-bottom: 6px;
+  }
+
+  .context-compact-zone {
+    position: absolute;
+    left: 80%;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    background: repeating-linear-gradient(
+      -45deg,
+      rgba(154, 52, 18, 0.08),
+      rgba(154, 52, 18, 0.08) 3px,
+      transparent 3px,
+      transparent 6px
+    );
+  }
+
+  .context-fill {
+    position: relative;
+    height: 100%;
+    width: 21%;
+    background: var(--accent);
+    border-radius: 1px 0 0 1px;
+  }
+
+  .compact-pin {
+    position: absolute;
+    left: 80%;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    background: var(--caution-ink);
+  }
+
+  .context-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--ink-muted);
+  }
+
+  .cache-hot {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--pos-ink);
+    background: var(--pos-bg);
+    border: 1px solid var(--pos-border);
+    border-radius: 3px;
+    padding: 0 5px;
+  }
+
+  /* Panel 2: This Turn */
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    border: 1px solid var(--border-hairline);
+    border-radius: 4px;
+    background: var(--bg-canvas);
+    overflow: hidden;
+  }
+
+  .metric-cell {
+    padding: 7px 8px;
+    border-right: 1px solid var(--border-hairline);
+    min-width: 0;
+  }
+
+  .metric-cell:last-child {
+    border-right: 0;
+  }
+
+  .metric-lbl {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    white-space: nowrap;
+    margin-bottom: 2px;
+  }
+
+  .metric-val {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-primary);
+    white-space: nowrap;
+  }
+
+  .metric-unit {
+    font-size: 10.5px;
+    font-weight: 400;
+    color: var(--ink-muted);
+  }
+
+  /* Panel 3: Money */
+  .money-hero {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 7px 10px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: 4px;
+    margin-bottom: 8px;
+  }
+
+  .money-primary {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+  }
+
+  .money-zero {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--ink-primary);
+    line-height: 1;
+  }
+
+  .money-note {
+    font-size: 12px;
+    color: var(--ink-secondary);
+  }
+
+  .kv-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    padding: 2px 0;
+  }
+
+  .kv-row .k {
+    color: var(--ink-muted);
+  }
+
+  .kv-row .v {
+    font-family: var(--font-mono);
+    font-weight: 500;
+    color: var(--ink-primary);
+  }
+
+  .quota-bars {
+    margin-top: 7px;
+    padding-top: 7px;
+    border-top: 1px solid var(--border-hairline);
+    display: grid;
+    row-gap: 5px;
+  }
+
+  .quota-row {
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr) 36px;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .quota-lbl {
+    color: var(--ink-secondary);
+  }
+
+  .quota-track {
+    height: 6px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-strong);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+
+  .quota-fill {
+    height: 100%;
+    background: var(--accent);
+  }
+
+  .quota-pct {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: right;
+    color: var(--ink-primary);
+  }
+
+  /* Panel 4: Changes */
+  .changed-files {
+    margin-bottom: 8px;
+    padding: 5px 8px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hairline);
+    border-radius: 4px;
+    font-size: 11.5px;
+  }
+
+  .changed-file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 0;
+  }
+
+  .changes-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+
+  /* Panel 5: Other Agents */
+  .fleet-list {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border-hairline);
+    border-radius: 4px;
+    background: var(--bg-canvas);
+    overflow: hidden;
+  }
+
+  .fleet-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-hairline);
+    font-size: 12px;
+  }
+
+  .fleet-item:last-child {
+    border-bottom: 0;
+  }
+
+  .fleet-item--attention {
+    background: var(--caution-bg);
+    border-left: 3px solid var(--caution-ink);
+    padding-left: 8px;
+  }
+
+  .fleet-info {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .fleet-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ink-primary);
+  }
+
+  .fleet-sub {
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .fleet-item--attention .fleet-sub {
+    color: var(--caution-ink);
+  }
+
+  .open-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 1080px) {
+    .app-shell {
+      height: auto;
+      min-height: 100vh;
+      overflow: visible;
+    }
+    .workspace {
+      grid-template-columns: 1fr;
+    }
+    .telemetry-column {
+      border-left: 0;
+      border-top: 1px solid var(--border-strong);
+    }
+    .bypass-detail {
+      display: none;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="topbar-left">
+      <a href="#sessions" class="brand" aria-label="aura home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 3 21 12 12 21 3 12 12 3"></polygon>
+            <circle cx="12" cy="12" r="2.5"></circle>
+          </svg>
+        </span>
+        <span>aura</span>
+      </a>
+      <nav class="primary-nav" aria-label="Primary">
+        <a href="#sessions" class="nav-link" aria-current="page">Sessions</a>
+        <a href="#fleet" class="nav-link">Fleet</a>
+        <a href="#money" class="nav-link">Money</a>
+        <a href="#doctor" class="nav-link">Doctor</a>
+      </nav>
+    </div>
+
+    <div class="topbar-right">
+      <div class="repo-context" title="Active workspace directory and Git branch">
+        <span class="repo-lbl">Folder</span>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="6" y1="3" x2="6" y2="15"></line>
+          <circle cx="18" cy="6" r="3"></circle>
+          <circle cx="6" cy="18" r="3"></circle>
+          <path d="M18 9a9 9 0 0 1-9 9"></path>
+        </svg>
+        <span class="mono">~/Projects/aura-ai · main</span>
+      </div>
+
+      <div class="bypass-status" role="status" aria-label="Bypass on: tools run without asking; every turn can be undone">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+        </svg>
+        <strong>Bypass on</strong>
+        <span class="bypass-detail">Tools run without asking · every turn can be undone</span>
+      </div>
+
+      <button type="button" class="btn btn-primary">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+        </svg>
+        <span>New session</span>
+        <kbd>⌘T</kbd>
+      </button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <main class="conversation-pane" aria-label="Active conversation">
+      <div class="transcript">
+        <div class="history-strip">
+          <button type="button" class="history-btn" aria-expanded="false">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+            <span class="turn-tag">Turn 2</span>
+            <span style="font-weight: 500; color: var(--ink-primary);">Wire the registry into main</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>Duration <strong class="mono">18 s</strong></span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>Est. API value <strong class="mono">~$0.11</strong></span>
+          </button>
+
+          <div class="turn-active-indicator">
+            <span class="turn-tag turn-tag--active">Turn 3</span>
+            <span>Started <strong class="mono" style="color: var(--ink-secondary);">12:41</strong></span>
+          </div>
+        </div>
+
+        <div class="turn-body">
+          <article class="user-prompt" aria-label="Your prompt">
+            <div class="speaker-meta">
+              <span class="speaker-name">You</span>
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <span>Turn 3 prompt</span>
+              <span class="meta-sep" aria-hidden="true">·</span>
+              <span>Time <span class="mono">12:41</span></span>
+            </div>
+            <p class="prompt-text">Add a <code class="inline-code">--json</code> flag to <code class="inline-code">aura agents</code> and cover it with a test.</p>
+          </article>
+
+          <article class="agent-turn" aria-label="Agent reply from claude">
+            <div class="agent-badge" aria-hidden="true">CL</div>
+            <div style="min-width: 0;">
+              <div class="agent-header">
+                <span class="agent-title">claude</span>
+                <span class="agent-sub">Model <span class="mono">Opus 5.5 · 1M</span></span>
+                <span class="stream-pill">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                  </svg>
+                  <span>Streaming</span>
+                </span>
+              </div>
+
+              <p class="prose">I’ll add the flag in <code class="inline-code">crates/aura/src/main.rs</code>, then a test for the JSON shape.</p>
+
+              <section class="trace-card" aria-label="Tool execution steps and inline diff">
+                <div class="steps-strip" role="list" aria-label="Agent steps">
+                  <div class="step-item" role="listitem">
+                    <span class="step-ok" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                    </span>
+                    <span class="step-action">Read</span>
+                    <span class="mono">main.rs</span>
+                  </div>
+
+                  <span class="step-arrow" aria-hidden="true">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                  </span>
+
+                  <div class="step-item step-item--inspected" role="listitem" aria-current="step">
+                    <span class="step-ok" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                    </span>
+                    <span class="step-action">Edit</span>
+                    <span class="mono">main.rs</span>
+                    <span class="delta-pos">+5</span>
+                    <span class="delta-neg">-1</span>
+                    <span class="step-unit">lines</span>
+                  </div>
+
+                  <span class="step-arrow" aria-hidden="true">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                  </span>
+
+                  <div class="step-item" role="listitem">
+                    <span class="step-ok" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                    </span>
+                    <span class="step-action">New file</span>
+                    <span class="mono">agents_json.rs</span>
+                    <span class="delta-pos">+21</span>
+                    <span class="step-unit">lines</span>
+                  </div>
+
+                  <span class="step-arrow" aria-hidden="true">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                  </span>
+
+                  <div class="step-item" role="listitem">
+                    <span class="step-ok" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                    </span>
+                    <span class="step-action">Test passed</span>
+                    <span class="mono" style="color: var(--ink-muted);">3.2 s</span>
+                  </div>
+                </div>
+
+                <div class="diff-header">
+                  <div class="diff-header-left">
+                    <span class="diff-path">crates/aura/src/main.rs</span>
+                    <span class="diff-hunk">@@ -41,3 +41,5 @@ enum Cmd</span>
+                  </div>
+                  <span>Diff: <span class="delta-pos">+5</span> added, <span class="delta-neg">-1</span> removed</span>
+                </div>
+
+                <div class="diff-code" role="region" aria-label="Inline diff for crates/aura/src/main.rs">
+                  <div class="diff-row">
+                    <span class="diff-ln" title="Old line 41">41</span><span class="diff-ln" title="New line 41">41</span><span class="diff-sig"> </span><span class="diff-txt">  enum Cmd {</span>
+                  </div>
+                  <div class="diff-row diff-row--del">
+                    <span class="diff-ln" title="Old line 42">42</span><span class="diff-ln"></span><span class="diff-sig">-</span><span class="diff-txt">      Agents,</span>
+                  </div>
+                  <div class="diff-row diff-row--add">
+                    <span class="diff-ln"></span><span class="diff-ln" title="New line 42">42</span><span class="diff-sig">+</span><span class="diff-txt">      Agents {</span>
+                  </div>
+                  <div class="diff-row diff-row--add">
+                    <span class="diff-ln"></span><span class="diff-ln" title="New line 43">43</span><span class="diff-sig">+</span><span class="diff-txt">          #[arg(long)] json: bool,</span>
+                  </div>
+                  <div class="diff-row diff-row--add">
+                    <span class="diff-ln"></span><span class="diff-ln" title="New line 44">44</span><span class="diff-sig">+</span><span class="diff-txt">      },</span>
+                  </div>
+                  <div class="diff-row">
+                    <span class="diff-ln" title="Old line 43">43</span><span class="diff-ln" title="New line 45">45</span><span class="diff-sig"> </span><span class="diff-txt">      Routes,</span>
+                  </div>
+                </div>
+              </section>
+
+              <p class="prose">The flag is in. <code class="inline-code">aura agents --json</code> prints one object per agent. Next, the where column you asked for<span class="stream-cursor" role="img" aria-label="Streaming cursor"></span></p>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <footer class="composer-dock" aria-label="Message composer and agent switcher">
+        <div class="switcher-bar">
+          <div class="agent-tabs" role="group" aria-label="Switch active agent">
+            <button type="button" class="agent-tab" aria-pressed="true">
+              <span class="tab-code">CL</span>
+              <span>claude</span>
+            </button>
+            <button type="button" class="agent-tab" aria-pressed="false">
+              <span class="tab-code">CX</span>
+              <span>codex</span>
+              <span class="needs-you-badge">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                  <line x1="12" y1="9" x2="12" y2="13"></line>
+                  <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <span>Needs you</span>
+              </span>
+            </button>
+            <button type="button" class="agent-tab" aria-pressed="false">
+              <span class="tab-code">GR</span>
+              <span>grok</span>
+            </button>
+            <button type="button" class="agent-tab" aria-pressed="false">
+              <span class="tab-code">QW</span>
+              <span>qwen</span>
+            </button>
+          </div>
+          <span class="switcher-hint">Queued count: 1 message · runs after stream or Steer now</span>
+        </div>
+
+        <div class="composer-row">
+          <label for="composer-prompt" class="queued-pill">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="8" y1="6" x2="21" y2="6"></line>
+              <line x1="8" y1="12" x2="21" y2="12"></line>
+              <line x1="8" y1="18" x2="21" y2="18"></line>
+              <line x1="3" y1="6" x2="3.01" y2="6"></line>
+              <line x1="3" y1="12" x2="3.01" y2="12"></line>
+              <line x1="3" y1="18" x2="3.01" y2="18"></line>
+            </svg>
+            <span>Queued</span>
+          </label>
+          <input id="composer-prompt" class="composer-input" type="text" value="And say in the README that --json is stable.">
+          <div class="composer-actions">
+            <button type="button" class="btn">
+              <span>Steer</span>
+              <kbd>⌘⏎</kbd>
+            </button>
+            <button type="button" class="btn">
+              <span>Stop</span>
+              <kbd>esc</kbd>
+            </button>
+            <button type="button" class="btn btn-primary">
+              <span>Queue</span>
+              <kbd>⏎</kbd>
+            </button>
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <aside class="telemetry-column" aria-label="Session telemetry and other agents">
+      <!-- (1) Session Identity -->
+      <section class="panel" aria-labelledby="h-identity">
+        <div class="panel-head">
+          <h2 id="h-identity" class="panel-title">Session identity</h2>
+          <span class="chip chip--plan" title="Included in subscription plan">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+              <polyline points="9 12 11 14 15 10"></polyline>
+            </svg>
+            <span>Plan</span>
+          </span>
+        </div>
+
+        <div class="identity-grid">
+          <span class="id-key">Harness</span>
+          <span class="id-val">Claude Code <span class="mono" style="color: var(--ink-secondary); font-size: 12px;">2.1.325 · standard</span></span>
+          <span class="id-key">Model</span>
+          <span class="id-val mono">Opus 5.5 · 1M</span>
+          <span class="id-key">Where</span>
+          <span class="id-val">Anthropic</span>
+        </div>
+
+        <div class="context-box">
+          <div class="context-top">
+            <span style="color: var(--ink-secondary); font-weight: 500;">Context <strong class="mono" style="color: var(--ink-primary);">214k of 1M</strong></span>
+            <span class="mono" style="font-weight: 600; color: var(--ink-primary);">21% used</span>
+          </div>
+          <div class="context-meter" role="progressbar" aria-label="Context window usage: 21 percent, compacts at 80 percent" aria-valuenow="21" aria-valuemin="0" aria-valuemax="100">
+            <div class="context-compact-zone" aria-hidden="true"></div>
+            <div class="context-fill"></div>
+            <div class="compact-pin" title="Compacts at 80%"></div>
+          </div>
+          <div class="context-foot">
+            <span>Compacts at <strong class="mono" style="color: var(--caution-ink);">80%</strong></span>
+            <span>Cache <span class="cache-hot">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+              </svg>
+              HOT 98%
+            </span></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- (2) This Turn -->
+      <section class="panel" aria-labelledby="h-turn">
+        <div class="panel-head">
+          <h2 id="h-turn" class="panel-title">This turn</h2>
+          <span class="panel-meta mono">Turn 3 · streaming</span>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric-cell">
+            <div class="metric-lbl">In</div>
+            <div class="metric-val">4.2k <span class="metric-unit">tok</span></div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-lbl">Out</div>
+            <div class="metric-val">1.5k <span class="metric-unit">tok</span></div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-lbl">Thinking</div>
+            <div class="metric-val">212 <span class="metric-unit">tok</span></div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-lbl">Speed</div>
+            <div class="metric-val">38 <span class="metric-unit">tok/s</span></div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-lbl">First token</div>
+            <div class="metric-val">0.9 <span class="metric-unit">s</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- (3) Money -->
+      <section class="panel" aria-labelledby="h-money">
+        <div class="panel-head">
+          <h2 id="h-money" class="panel-title">Money</h2>
+          <span class="panel-meta">Today <strong class="mono" style="color: var(--ink-primary);">$0.80</strong> charged</span>
+        </div>
+
+        <div class="money-hero">
+          <div class="money-primary">
+            <span class="money-zero">$0</span>
+            <span class="money-note">charged on your plan</span>
+          </div>
+          <span style="font-size: 11px; color: var(--ink-muted);">~ estimate</span>
+        </div>
+
+        <div class="kv-row">
+          <span class="k">API value · this turn</span>
+          <span class="v">~$0.42</span>
+        </div>
+        <div class="kv-row">
+          <span class="k">API value · session</span>
+          <span class="v">~$3.10</span>
+        </div>
+
+        <div class="quota-bars">
+          <div class="quota-row">
+            <span class="quota-lbl">5-hour window</span>
+            <div class="quota-track" role="progressbar" aria-label="5-hour plan window usage" aria-valuenow="5" aria-valuemin="0" aria-valuemax="100">
+              <div class="quota-fill" style="width: 5%;"></div>
+            </div>
+            <span class="quota-pct">5%</span>
+          </div>
+          <div class="quota-row">
+            <span class="quota-lbl">Week</span>
+            <div class="quota-track" role="progressbar" aria-label="Weekly plan usage" aria-valuenow="6" aria-valuemin="0" aria-valuemax="100">
+              <div class="quota-fill" style="width: 6%;"></div>
+            </div>
+            <span class="quota-pct">6%</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- (4) Changes -->
+      <section class="panel" aria-labelledby="h-changes">
+        <div class="panel-head">
+          <h2 id="h-changes" class="panel-title">Changes</h2>
+          <span class="panel-meta mono"><strong>2 files</strong> · <span class="delta-pos">+26</span> <span class="delta-neg">-1</span> lines</span>
+        </div>
+
+        <div class="changed-files">
+          <div class="changed-file-row">
+            <span class="mono" style="color: var(--ink-secondary);">crates/aura/src/main.rs</span>
+            <span class="mono"><span class="delta-pos">+5</span> <span class="delta-neg">-1</span> <span style="color: var(--ink-muted);">lines</span></span>
+          </div>
+          <div class="changed-file-row">
+            <span class="mono" style="color: var(--ink-secondary);">crates/aura/tests/agents_json.rs</span>
+            <span class="mono"><span class="delta-pos">+21</span> <span style="color: var(--ink-muted);">lines</span></span>
+          </div>
+        </div>
+
+        <div class="changes-actions">
+          <button type="button" class="btn btn-sm">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 14 4 9 9 4"></polyline>
+              <path d="M20 20v-7a4 4 0 0 0-4-4H4"></path>
+            </svg>
+            <span>Undo turn</span>
+            <kbd>⌘Z</kbd>
+          </button>
+          <button type="button" class="btn btn-sm">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="9" y1="13" x2="15" y2="13"></line>
+              <line x1="12" y1="10" x2="12" y2="16"></line>
+            </svg>
+            <span>Diff</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- (5) Other Agents -->
+      <section class="panel" aria-labelledby="h-fleet">
+        <div class="panel-head">
+          <h2 id="h-fleet" class="panel-title">Other agents</h2>
+          <span class="panel-meta">Count: 3 sessions</span>
+        </div>
+
+        <div class="fleet-list">
+          <div class="fleet-item fleet-item--attention">
+            <div class="fleet-info">
+              <div class="fleet-top">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--caution-ink)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                  <line x1="12" y1="9" x2="12" y2="13"></line>
+                  <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <strong>codex</strong>
+                <span style="font-size: 11px; font-weight: 600; color: var(--caution-ink);">Needs approval</span>
+              </div>
+              <div class="fleet-sub">Wants to run <code class="inline-code">cargo test</code></div>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm">Approve</button>
+          </div>
+
+          <div class="fleet-item">
+            <div class="fleet-info">
+              <div class="fleet-top">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--pos-ink)" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12"></polyline>
+                </svg>
+                <strong>grok</strong>
+                <span style="color: var(--ink-muted);">finished 4 min ago</span>
+              </div>
+            </div>
+            <a href="#session-grok" class="open-link">
+              <span>Open</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+                <polyline points="12 5 19 12 12 19"></polyline>
+              </svg>
+            </a>
+          </div>
+
+          <div class="fleet-item">
+            <div class="fleet-info">
+              <div class="fleet-top">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--ink-muted)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <line x1="10" y1="15" x2="10" y2="9"></line>
+                  <line x1="14" y1="15" x2="14" y2="9"></line>
+                </svg>
+                <strong>qwen</strong>
+                <span style="color: var(--ink-muted);">idle</span>
+              </div>
+              <div class="fleet-sub"><span class="mono">Qwen3.8-27B</span> via NEAR AI</div>
+            </div>
+            <span class="chip chip--metered" title="Metered pay-per-token billing">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 14l4-4"></path>
+                <path d="M3.34 19a10 10 0 1 1 17.32 0"></path>
+              </svg>
+              <span>Metered</span>
+            </span>
+          </div>
+        </div>
+      </section>
+    </aside>
+  </div>
+</div>
+</body>
+</html>
