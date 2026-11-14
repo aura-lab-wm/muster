@@ -237,12 +237,21 @@ fn ask_waits_for_a_permission_response_on_stdin() {
 
 #[test]
 fn a_child_that_dies_mid_turn_fails_the_run_within_two_seconds() {
+    // The clock starts at the agent's one chunk (it dies right after it), so the budget
+    // measures how fast aura notices the death, not how long aura and Python take to start
+    // (over 2 s on a cold Windows runner).
     let home = tempfile::tempdir().unwrap();
+    let mut c = aura(home.path());
+    c.args(["run", "grok", "--json", "--prompt", "x", "--cwd"])
+        .arg(home.path())
+        .args(["--test-argv", &argv("agent_acp.py", "crash")]);
+    let mut l = Live::spawn(c);
+    let mut evs = l.until("chunk");
     let t = Instant::now();
-    let o = run_fake(home.path(), "grok", "agent_acp.py", "crash", &[]);
+    evs.extend(l.until("exited"));
+    let st = l.wait(Duration::from_secs(2));
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
-    assert_eq!(o.status.code(), Some(1));
-    let evs = events(&o.stdout);
+    assert_eq!(st.code(), Some(1));
     let t = types(&evs);
     assert!(
         t.contains(&"error") && t.last() == Some(&"exited") && !t.contains(&"turn_end"),
