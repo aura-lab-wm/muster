@@ -63,12 +63,15 @@ jobs:
       - name: Selftest the built binary (no window is created)
         working-directory: apps/desktop
         run: |
-          set -o pipefail
           if [ "$RUNNER_OS" = "macOS" ]; then BIN="target/release/bundle/macos/aura-ai v1.app/Contents/MacOS/aura-ai"
           elif [ "$RUNNER_OS" = "Windows" ]; then BIN="target/release/aura-ai.exe"
           else BIN="target/release/aura-ai"; fi
-          "$BIN" --selftest | tee /dev/stderr | tail -3
-          echo "SELFTEST_EXIT=${PIPESTATUS[0]}"
+          set +e
+          "$BIN" --selftest > selftest.out 2>&1
+          code=$?
+          cat selftest.out
+          echo "SELFTEST_EXIT=$code"
+          exit $code
       - name: List the bundles
         working-directory: apps/desktop
         run: find target/release/bundle -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.AppImage' -o -name '*.deb' \) -exec ls -l {} \;
