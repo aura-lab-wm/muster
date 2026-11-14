@@ -4,7 +4,7 @@ use aura_core::manifest::Manifest;
 use aura_core::probe::{probe_one, ProbeOpts};
 use aura_core::{denylist, doctor, proc};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 fn fixture(name: &str) -> String {
@@ -47,15 +47,14 @@ fn log_path(tag: &str) -> PathBuf {
     p
 }
 
-/// Probe with FAKE_LOG set for the child. The environment passes through unchanged.
-fn probe_logged(m: &Manifest, args: &[String], log: &PathBuf) -> Value {
-    std::env::set_var("FAKE_LOG", log);
-    let v = probe_one(m, None, args, &opts());
-    std::env::remove_var("FAKE_LOG");
-    v
+/// Probe with the log path handed to this one child as argv[2]. Nothing global is touched.
+fn probe_logged(m: &Manifest, args: &[String], log: &Path) -> Value {
+    let mut args = args.to_vec();
+    args.push(log.to_string_lossy().into_owned());
+    probe_one(m, None, &args, &opts())
 }
 
-fn logged(log: &PathBuf) -> Vec<Value> {
+fn logged(log: &Path) -> Vec<Value> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
@@ -63,12 +62,11 @@ fn logged(log: &PathBuf) -> Vec<Value> {
         .collect()
 }
 
-// Tests that set FAKE_LOG share the process environment, so they run one at a time.
+// Only the AURA_HOME test touches the process environment; it is the sole user of this lock.
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn acp_ok_records_capabilities_and_clean_stdout() {
-    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let log = log_path("ok");
     let s = probe_logged(&manifest("acp"), &argv("fake_acp.py", "ok"), &log);
     assert_eq!(s["status"], "ok", "{s}");
@@ -155,7 +153,6 @@ fn a_stubborn_agent_is_killed_after_the_grace_period() {
 
 #[test]
 fn fs_requests_from_the_agent_get_method_not_found() {
-    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let log = log_path("fs");
     let s = probe_logged(&manifest("acp"), &argv("fake_acp.py", "fsreq"), &log);
     assert_eq!(s["status"], "ok", "{s}");
@@ -190,18 +187,10 @@ fn an_auth_error_is_recorded() {
 
 #[test]
 fn a_banned_name_from_an_agent_is_redacted_everywhere() {
-    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::set_var(
-        "FAKE_BANNED_NAME",
-        format!("{}-acp", denylist::BANNED_FAMILY),
-    );
-    let s = probe_one(
-        &manifest("acp"),
-        None,
-        &argv("fake_acp.py", "banned"),
-        &opts(),
-    );
-    std::env::remove_var("FAKE_BANNED_NAME");
+    let mut args = argv("fake_acp.py", "banned");
+    args.push(String::new()); // no log
+    args.push(format!("{}-acp", denylist::BANNED_FAMILY));
+    let s = probe_one(&manifest("acp"), None, &args, &opts());
     assert_eq!(s["status"], "ok");
     assert_eq!(doctor::count_banned(&s), 0, "{s}");
     assert!(s.to_string().contains(denylist::BANNED_PLACEHOLDER));
@@ -209,7 +198,6 @@ fn a_banned_name_from_an_agent_is_redacted_everywhere() {
 
 #[test]
 fn claude_stream_with_an_early_init_event() {
-    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let log = log_path("claude-init");
     let s = probe_logged(
         &manifest("claude-stream"),
@@ -228,7 +216,6 @@ fn claude_stream_with_an_early_init_event() {
 
 #[test]
 fn claude_stream_without_an_init_records_that_and_writes_nothing() {
-    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let log = log_path("claude-late");
     let s = probe_logged(
         &manifest("claude-stream"),
@@ -253,7 +240,6 @@ fn claude_stream_without_an_init_records_that_and_writes_nothing() {
 
 #[test]
 fn codex_initialize_then_model_list_and_nothing_else() {
-    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let log = log_path("codex");
     let s = probe_logged(
         &manifest("codex-app-server"),

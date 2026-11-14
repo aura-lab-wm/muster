@@ -2,7 +2,7 @@
 """A fake `codex app-server`: initialize, then initialized, then model/list. Records what aura sent."""
 import json, os, sys
 
-log = os.environ.get("FAKE_LOG")
+log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
 for line in sys.stdin:
     msg = json.loads(line)
     if log:

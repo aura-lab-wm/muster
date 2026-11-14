@@ -4,15 +4,15 @@
   garbage   prints non-JSON lines before the first frame, then behaves like ok
   hang      reads stdin and never answers
   fsreq     calls fs/read_text_file on aura right after initialize, records aura's reply
-  banned    answers with an agentInfo whose name is $FAKE_BANNED_NAME
+  banned    answers with an agentInfo whose name is argv[3]
   stubborn  answers, then ignores stdin close and sleeps (must be killed)
   authreq   answers initialize with an error
-Set FAKE_LOG=<path> to record what aura sent (one JSON line per message) and the reply to fsreq.
+Pass the log path as argv[2] (per child, never via the environment) to record what aura sent (one JSON line per message) and the reply to fsreq.
 """
 import json, os, sys, time
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "ok"
-log = os.environ.get("FAKE_LOG")
+log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
 
 
 def record(obj):
@@ -42,7 +42,7 @@ result = {
     },
 }
 if mode == "banned":
-    result["agentInfo"]["name"] = os.environ.get("FAKE_BANNED_NAME", "x")
+    result["agentInfo"]["name"] = sys.argv[3] if len(sys.argv) > 3 else "x"
 
 for line in sys.stdin:
     try:
