@@ -49,6 +49,14 @@ pub fn git(dir: &Path, args: &[&str]) {
 
 impl Srv {
     pub async fn new(overrides: &[(&str, Vec<String>)]) -> Srv {
+        Srv::with(overrides, |_| {}).await
+    }
+
+    /// A server whose config the test may adjust (caps, ...).
+    pub async fn with(
+        overrides: &[(&str, Vec<String>)],
+        tweak: impl FnOnce(&mut ServerConfig),
+    ) -> Srv {
         let home = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
         git(repo.path(), &["init", "-q", "-b", "main"]);
@@ -74,6 +82,7 @@ impl Srv {
         for (a, v) in overrides {
             cfg.argv_overrides.insert(a.to_string(), v.clone());
         }
+        tweak(&mut cfg);
         let (addr, token, handle) = start(cfg).await.unwrap();
         assert!(addr.ip().is_loopback());
         Srv {

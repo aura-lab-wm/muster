@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { api, connectWs } from "../api/client";
 import type { AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
+import { catchUpPages } from "./catchup";
 import { initSession, reduceAll, reduceEvent, type SessionState } from "./events";
 
 interface State {
@@ -74,14 +75,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (inflight.current.has(id)) return;
     inflight.current.add(id);
     try {
-      for (let i = 0; i < 20; i++) {
-        const since = ref.current.logs[id]?.lastSeq ?? 0;
-        const r = await api.events(id, since);
-        if (!r.events.length) break;
-        dispatch({ t: "events", session: id, evs: r.events });
-        ref.current = reducer(ref.current, { t: "events", session: id, evs: r.events });
-        if (r.next <= (ref.current.logs[id]?.lastSeq ?? 0)) break;
-      }
+      await catchUpPages(
+        (since) => api.events(id, since),
+        () => ref.current.logs[id]?.lastSeq ?? 0,
+        (evs) => {
+          dispatch({ t: "events", session: id, evs });
+          ref.current = reducer(ref.current, { t: "events", session: id, evs });
+        },
+      );
     } catch {
       /* the next reconnect or event retries */
     } finally {

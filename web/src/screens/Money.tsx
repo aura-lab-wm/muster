@@ -3,7 +3,7 @@ import { api } from "../api/client";
 import type { MoneyDoc } from "../api/types";
 import { PageHead, Page } from "../components/PageHead";
 import { ErrorLine } from "../components/ui";
-import { ago, usd } from "../format";
+import { ago, resetDate, usd } from "../format";
 import { useAsync } from "../state/store";
 
 function Breakdown({ title, data }: { title: string; data: Record<string, number> }) {
@@ -27,8 +27,8 @@ export function MoneyScreen() {
   const { data, error } = useAsync(() => api.money(since), [since]);
   const d: MoneyDoc | null = data;
   const resets = (r: string | number | null) => {
-    if (r == null) return "";
-    const t = new Date(typeof r === "number" && r < 1e12 ? r * 1000 : r);
+    const t = resetDate(r);
+    if (!t) return "";
     return `resets ${t.toLocaleString("en-US", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false })}`;
   };
   return (

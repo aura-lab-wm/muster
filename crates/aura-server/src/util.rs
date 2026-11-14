@@ -87,9 +87,8 @@ pub fn parse_rfc3339(s: &str) -> Option<u64> {
     u64::try_from(t).ok()
 }
 
-/// Local midnight today, as epoch seconds (UTC midnight where the platform has no localtime).
-pub fn local_midnight() -> u64 {
-    let now = now_secs();
+/// The offset of local time from UTC at `now`, in seconds (east is positive).
+pub fn local_offset_secs(now: u64) -> i64 {
     #[cfg(unix)]
     {
         // SAFETY: localtime_r writes only into `tm`, which is zeroed and owned here.
@@ -97,12 +96,47 @@ pub fn local_midnight() -> u64 {
             let t = now as libc::time_t;
             let mut tm: libc::tm = std::mem::zeroed();
             if !libc::localtime_r(&t, &mut tm).is_null() {
-                let since = (tm.tm_hour as i64) * 3600 + (tm.tm_min as i64) * 60 + tm.tm_sec as i64;
-                return now.saturating_sub(since as u64);
+                return tm.tm_gmtoff as i64;
             }
         }
+        0
     }
-    now - now % 86400
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::SYSTEMTIME;
+        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+        // SAFETY: GetLocalTime fills the zeroed struct it is given.
+        let st = unsafe {
+            let mut st: SYSTEMTIME = std::mem::zeroed();
+            GetLocalTime(&mut st);
+            st
+        };
+        let local = days_from_civil(st.wYear as i64, st.wMonth as i64, st.wDay as i64) * 86400
+            + st.wHour as i64 * 3600
+            + st.wMinute as i64 * 60
+            + st.wSecond as i64;
+        // a second may tick between the two clocks: zone offsets are multiples of 15 minutes
+        let raw = local - now as i64;
+        ((raw as f64 / 900.0).round() as i64) * 900
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = now;
+        0
+    }
+}
+
+/// The start of the local day containing `now`, as epoch seconds, for a zone `offset` seconds
+/// east of UTC.
+pub fn midnight_at(now: u64, offset: i64) -> u64 {
+    let local = now as i64 + offset;
+    (local - local.rem_euclid(86400) - offset).max(0) as u64
+}
+
+/// Local midnight today, as epoch seconds (the platform's own zone, on every OS).
+pub fn local_midnight() -> u64 {
+    let now = now_secs();
+    midnight_at(now, local_offset_secs(now))
 }
 
 pub fn token() -> anyhow::Result<String> {
@@ -153,6 +187,34 @@ mod tests {
             parse_rfc3339("2026-11-20T03:59:59Z")
         );
         assert_eq!(parse_rfc3339("nonsense"), None);
+    }
+
+    #[test]
+    fn midnight_is_local_not_utc() {
+        let t = |s: &str| parse_rfc3339(s).unwrap();
+        // 8 p.m. in New York (UTC-5) on Nov 14 is already Nov 15 in UTC: "today" starts Nov 14 05:00Z
+        assert_eq!(
+            midnight_at(t("2026-11-15T01:00:00Z"), -5 * 3600),
+            t("2026-11-14T05:00:00Z")
+        );
+        // 7 a.m. in Tokyo (UTC+9) is still the previous day in UTC
+        assert_eq!(
+            midnight_at(t("2026-11-13T22:00:00Z"), 9 * 3600),
+            t("2026-11-13T15:00:00Z")
+        );
+        assert_eq!(
+            midnight_at(t("2026-11-14T12:00:00Z"), 0),
+            t("2026-11-14T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn the_platform_zone_gives_a_sane_midnight() {
+        let now = now_secs();
+        let off = local_offset_secs(now);
+        assert!(off.abs() <= 14 * 3600 && off % 900 == 0, "offset {off}");
+        let m = local_midnight();
+        assert!(m <= now && now - m < 86400 + 3600, "midnight {m} now {now}");
     }
 
     #[test]

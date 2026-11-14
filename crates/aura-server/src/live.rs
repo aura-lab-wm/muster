@@ -11,6 +11,10 @@ use tokio::sync::watch;
 
 /// How many events a live session keeps for replay.
 pub const LOG_CAP: usize = 100_000;
+/// ... and at most this many serialized bytes per session (oldest evicted first).
+pub const LOG_BYTES: usize = 64 << 20;
+/// Prompts that may wait behind a running turn.
+pub const MAX_QUEUED: u32 = 32;
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -91,6 +95,8 @@ pub struct LState {
     pub queued: u32,
     pub seq: u64,
     pub log: VecDeque<Value>,
+    log_sizes: VecDeque<usize>,
+    log_bytes: usize,
     /// Open permission requests: `{id, tool, title, options}`.
     pub pending: Vec<Value>,
     /// Prompts accepted but not started yet: `(text, steer)`.
@@ -119,6 +125,8 @@ impl Default for LState {
             queued: 0,
             seq: 0,
             log: VecDeque::new(),
+            log_sizes: VecDeque::new(),
+            log_bytes: 0,
             pending: Vec::new(),
             waiting: VecDeque::new(),
             started_next: None,
@@ -135,8 +143,11 @@ impl Default for LState {
     }
 }
 
+/// A one-line title from prompt text: masked first (a credential cut by the truncation would
+/// otherwise slip through), then collapsed and truncated.
 fn clip(s: &str, n: usize) -> String {
-    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let masked = aura_core::sanitize::mask_secrets(&aura_core::sanitize::clean_text(s));
+    let one: String = masked.split_whitespace().collect::<Vec<_>>().join(" ");
     aura_core::sanitize::clean_trunc(&one, n)
 }
 
@@ -318,10 +329,24 @@ impl LState {
     }
 
     pub fn push_log(&mut self, row: Value) {
+        self.push_log_bounded(row, LOG_CAP, LOG_BYTES);
+    }
+
+    /// Keep the log under `max_count` rows and `max_bytes` serialized bytes, evicting the oldest
+    /// (the newest row is always kept).
+    pub fn push_log_bounded(&mut self, row: Value, max_count: usize, max_bytes: usize) {
+        let size = row.to_string().len();
         self.log.push_back(row);
-        while self.log.len() > LOG_CAP {
+        self.log_sizes.push_back(size);
+        self.log_bytes += size;
+        while self.log.len() > 1 && (self.log.len() > max_count || self.log_bytes > max_bytes) {
             self.log.pop_front();
+            self.log_bytes -= self.log_sizes.pop_front().unwrap_or(0);
         }
+    }
+
+    pub fn log_bytes(&self) -> usize {
+        self.log_bytes
     }
 
     /// `(charged, est)` over finished turns and the turn in progress; `None` = no cost seen.
@@ -475,6 +500,46 @@ pub fn window_label(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_title_is_masked_before_it_is_cut() {
+        let mut s = LState::default();
+        s.note_prompt(
+            "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 and password=hunter2 please",
+            true,
+            false,
+        );
+        let t = s.titles.front().unwrap();
+        assert!(!t.contains("abcdefghijkl") && !t.contains("hunter2"), "{t}");
+        assert!(t.contains("please"));
+        // a long prompt with the key near the cut: still masked
+        let long = format!("{} password=SecretValue123", "word ".repeat(23));
+        let t = clip(&long, 120);
+        assert!(!t.contains("SecretValue"), "{t}");
+    }
+
+    #[test]
+    fn the_event_log_is_bounded_by_count_and_by_bytes() {
+        let row = |i: u64| json!({"seq": i, "type": "chunk", "text": "x".repeat(100)});
+        let mut s = LState::default();
+        for i in 0..50 {
+            s.push_log_bounded(row(i), 10, usize::MAX);
+        }
+        assert_eq!(s.log.len(), 10);
+        assert_eq!(s.log.front().unwrap()["seq"], 40);
+        let one = row(49).to_string().len();
+        let mut s = LState::default();
+        for i in 0..50 {
+            s.push_log_bounded(row(i), usize::MAX, one * 5 + 1);
+        }
+        assert_eq!(s.log.len(), 5);
+        assert!(s.log_bytes() <= one * 5 + 1);
+        assert_eq!(s.log.back().unwrap()["seq"], 49);
+        // one row bigger than the whole budget is still kept (the newest always is)
+        let mut s = LState::default();
+        s.push_log_bounded(row(1), usize::MAX, 10);
+        assert_eq!(s.log.len(), 1);
+    }
 
     #[test]
     fn window_names_match_what_the_ui_looks_for() {

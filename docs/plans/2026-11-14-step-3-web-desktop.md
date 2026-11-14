@@ -41,7 +41,7 @@ Shapes reuse the engine's existing JSON (`aura agents/routes/doctor --json`, the
 | GET | `/fleet` | | `[{agent, version, driver, builds:[...], patch_state, sessions_7d, last_route, health}]` |
 | GET | `/sessions` | | `[{id, agent, build, route, label, billing, status: "starting"|"streaming"|"waiting"|"idle"|"done"|"error"|"exited", needs_you: bool, context:{used, size}|null, cost:{charged_usd, est_usd}|null, started_at, turns}]` |
 | GET | `/sessions/:id` | | the summary above plus `{cwd, permission, turns:[{n, title, started_at, ended_at, usage, cost}]}` |
-| GET | `/sessions/:id/events?since=<seq>` | | `{events:[{seq, ...normalized event}], next}` replay for reconnects |
+| GET | `/sessions/:id/events?since=<seq>` | | `{events:[{seq, type, t, ...normalized event fields}], next, live}` (flat rows: the normalized event with its per-session `seq` added, NOT wrapped in `{seq, event}`; at most 5000 per page, so a client pages with `since=<last seq>` until a page is empty). `user_prompt {text, steer}` is one of the event types |
 | POST | `/sessions` | `{agent, build, route, cwd, permission: "bypass"|"ask"}` | `{id}` (DSH and banned routes refused with 400 and a message) |
 | POST | `/sessions/:id/prompt` | `{text}` | `{turn: int|null}` (null = queued) |
 | POST | `/sessions/:id/steer` | `{text}` | `{ok}` |

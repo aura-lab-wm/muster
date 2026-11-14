@@ -1,0 +1,223 @@
+{
+ "events": [
+  {
+   "agent": "grok",
+   "agent_session_id": "fake-session-1",
+   "build": "default",
+   "capabilities": {
+    "agentCapabilities": {
+     "loadSession": true,
+     "promptCapabilities": {
+      "image": false
+     }
+    },
+    "agentInfo": {
+     "name": "fake-acp",
+     "version": "0.0.1"
+    },
+    "authMethods": null,
+    "model_ids": [
+     "fake-model-1",
+     "fake-model-2"
+    ],
+    "modes": null,
+    "protocolVersion": 1
+   },
+   "model_reported": "fake-model-1",
+   "route": null,
+   "seq": 1,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 24,
+   "type": "session_started"
+  },
+  {
+   "seq": 2,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "steer": false,
+   "t": 27,
+   "text": "edit the file",
+   "type": "user_prompt"
+  },
+  {
+   "role": "thought",
+   "seq": 3,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 230,
+   "text": "thinking...",
+   "type": "chunk"
+  },
+  {
+   "role": "thought",
+   "seq": 4,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 230,
+   "type": "message_end"
+  },
+  {
+   "role": "agent",
+   "seq": 5,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 230,
+   "text": "po",
+   "type": "chunk"
+  },
+  {
+   "role": "agent",
+   "seq": 6,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 230,
+   "text": "ng\nline2",
+   "type": "chunk"
+  },
+  {
+   "id": "perm-1",
+   "options": [
+    "allow_once",
+    "allow_always",
+    "reject_once"
+   ],
+   "seq": 7,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 230,
+   "title": "rm build",
+   "tool": "execute",
+   "type": "permission_request"
+  },
+  {
+   "by": "user",
+   "id": "perm-1",
+   "option": "allow_once",
+   "seq": 8,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 232,
+   "type": "permission_decided"
+  },
+  {
+   "role": "agent",
+   "seq": 9,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 232,
+   "text": "chose:ok-once",
+   "type": "chunk"
+  },
+  {
+   "role": "agent",
+   "seq": 10,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 232,
+   "type": "message_end"
+  },
+  {
+   "id": "t1",
+   "kind": "run",
+   "locations": [
+    "/work/a.txt:3"
+   ],
+   "seq": 11,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "status": "pending",
+   "t": 232,
+   "title": "ls -la",
+   "type": "tool_call"
+  },
+  {
+   "diff": null,
+   "id": "t1",
+   "output_delta": null,
+   "seq": 12,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "status": "running",
+   "t": 232,
+   "type": "tool_update"
+  },
+  {
+   "diff": {
+    "new": "two",
+    "old": "one",
+    "path": "/work/a.txt"
+   },
+   "id": "t1",
+   "output_delta": "total 0",
+   "seq": 13,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "status": "ok",
+   "t": 232,
+   "type": "tool_update"
+  },
+  {
+   "entries": [
+    {
+     "status": "done",
+     "text": "read"
+    },
+    {
+     "status": "running",
+     "text": "write"
+    },
+    {
+     "status": "pending",
+     "text": "test"
+    }
+   ],
+   "seq": 14,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 232,
+   "type": "plan"
+  },
+  {
+   "role": "agent",
+   "seq": 15,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 232,
+   "text": "done",
+   "type": "chunk"
+  },
+  {
+   "cache_read": null,
+   "cache_write": null,
+   "context_size": 200000,
+   "context_used": 1234,
+   "cost_usd": 0.0123,
+   "input": null,
+   "output": null,
+   "seq": 16,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "source": "stream",
+   "t": 232,
+   "thought": null,
+   "type": "usage"
+  },
+  {
+   "role": "agent",
+   "seq": 17,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "t": 232,
+   "type": "message_end"
+  },
+  {
+   "cache_read": 40,
+   "cache_write": null,
+   "context_size": null,
+   "context_used": null,
+   "cost_usd": null,
+   "input": 100,
+   "output": 10,
+   "seq": 18,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "source": "stream",
+   "t": 232,
+   "thought": 4,
+   "type": "usage"
+  },
+  {
+   "duration_ms": 2,
+   "seq": 19,
+   "session": "53ceba37-eeac-4672-927b-0277bcd90608",
+   "stop_reason": "end_turn",
+   "t": 232,
+   "type": "turn_end"
+  }
+ ],
+ "live": true,
+ "next": 19
+}

@@ -51,6 +51,10 @@ pub struct ServerConfig {
     pub argv_overrides: BTreeMap<String, Vec<String>>,
     /// Call `agent-patcher quota report --json` and `dsh-hub status --json` for `/money`.
     pub external_tools: bool,
+    /// Live sessions at once (further `POST /sessions` get 409).
+    pub max_live: usize,
+    /// WebSocket connections at once (further ones get 429).
+    pub max_ws: usize,
 }
 
 impl ServerConfig {
@@ -63,6 +67,8 @@ impl ServerConfig {
             registry: None,
             argv_overrides: BTreeMap::new(),
             external_tools: true,
+            max_live: 32,
+            max_ws: 16,
         }
     }
 }
@@ -88,6 +94,11 @@ pub struct AppState {
     pub reg: Registry,
     pub argv_overrides: BTreeMap<String, Vec<String>>,
     pub external_tools: bool,
+    pub max_live: usize,
+    pub max_ws: usize,
+    /// Session slots taken by `POST /sessions` that are still planning (not in `sessions` yet).
+    pub reserved: std::sync::atomic::AtomicUsize,
+    pub ws_conns: std::sync::atomic::AtomicUsize,
     pub sessions: Mutex<BTreeMap<String, Arc<live::Live>>>,
     pub tx: broadcast::Sender<Arc<str>>,
     pub recent: Mutex<Vec<Value>>,
@@ -237,6 +248,10 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
         reg,
         argv_overrides: cfg.argv_overrides,
         external_tools: cfg.external_tools,
+        max_live: cfg.max_live.max(1),
+        max_ws: cfg.max_ws.max(1),
+        reserved: std::sync::atomic::AtomicUsize::new(0),
+        ws_conns: std::sync::atomic::AtomicUsize::new(0),
         sessions: Mutex::new(BTreeMap::new()),
         tx,
         recent: Mutex::new(Vec::new()),

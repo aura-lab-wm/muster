@@ -4,12 +4,14 @@
 //!
 //! * Unix: the child leads its own process group (`setsid`-equivalent via `process_group(0)`);
 //!   killing the tree is `killpg(SIGKILL)`.
-//! * Windows: the child is assigned to its own Job Object created with
-//!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, right after it is spawned. Killing the tree is
+//! * Windows: the child is created `CREATE_SUSPENDED`, assigned to its own Job Object (created
+//!   with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) and only then resumed (`NtResumeProcess`), so
+//!   nothing it starts (an npm `.cmd` launcher's node, for instance) can run outside the job.
+//!   If the assignment or the resume fails the child is killed and the spawn returns an error:
+//!   it fails closed, never leaving an unmanaged process. Killing the tree is
 //!   `TerminateJobObject`; if aura itself dies the handle closes and Windows kills the tree.
-//!   Residual race: the job is assigned after `CreateProcess` returns, so a grandchild started
-//!   in the first microseconds of the child's life is not in the job. Agents do not do that
-//!   before reading their first stdin line.
+//!   No race is left in the assignment. (A process that deliberately leaves a job needs
+//!   `JOB_OBJECT_LIMIT_BREAKAWAY_OK`, which this job does not set.)
 
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
@@ -52,17 +54,56 @@ pub fn command(argv: &[String]) -> Command {
     {
         use std::os::windows::process::CommandExt;
         // CREATE_NEW_PROCESS_GROUP (so CTRL_BREAK can be aimed at it) | CREATE_NO_WINDOW (never a
-        // console window, also when aura runs inside the desktop app).
-        c.creation_flags(0x0000_0200 | 0x0800_0000);
+        // console window, also when aura runs inside the desktop app) | CREATE_SUSPENDED (the
+        // child does not run until `contain` has put it in its Job Object and resumed it).
+        c.creation_flags(0x0000_0200 | 0x0800_0000 | 0x0000_0004);
     }
     c
 }
 
-/// Spawn a command made by [`command`] and put the child in its tree handle.
+/// Spawn a command made by [`command`] and put the child in its tree handle. On Windows the
+/// child only starts running once it is inside its Job Object; if that fails the child is
+/// killed and the error is returned.
 pub fn spawn(c: &mut Command) -> std::io::Result<Child> {
-    let child = c.spawn()?;
-    attach(child.id());
+    #[allow(unused_mut)] // only the Windows path kills it
+    let mut child = c.spawn()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        if let Err(e) = contain(child.id(), child.as_raw_handle() as isize) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+    }
     Ok(child)
+}
+
+/// Windows: put a child that was created `CREATE_SUSPENDED` (handle `handle`) into its own Job
+/// Object and resume it. Any failure kills the child and returns the error (fail closed).
+/// Unix: nothing to do (`command` already made the child a group leader).
+#[cfg(windows)]
+pub fn contain(pid: u32, handle: isize) -> std::io::Result<()> {
+    imp::contain(pid, handle)
+}
+
+#[cfg(not(windows))]
+pub fn contain(_pid: u32, _handle: isize) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Test hook (Windows): make the next job assignment on this thread fail.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn force_assign_failure(on: bool) {
+    imp::FORCE_FAIL.with(|f| f.set(on));
+}
+
+/// Test hook (Windows): the pid of the last child whose containment failed on this thread.
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn last_failed_pid() -> u32 {
+    imp::LAST_FAILED.with(|f| f.get())
 }
 
 /// How a process ended, as a signal number (always `None` on Windows).
@@ -81,7 +122,6 @@ pub fn exit_signal(s: &std::process::ExitStatus) -> Option<i32> {
 
 #[cfg(unix)]
 mod imp {
-    pub fn attach(_pid: u32) {}
     pub fn release(_pid: u32) {}
     pub fn kill_group(pid: u32) {
         // SAFETY: killpg only sends a signal; a stale pid yields ESRCH, which is ignored.
@@ -114,7 +154,7 @@ mod imp {
     };
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        PROCESS_TERMINATE,
     };
 
     const STILL_ACTIVE: u32 = 259;
@@ -129,12 +169,36 @@ mod imp {
         J.get_or_init(|| Mutex::new(HashMap::new()))
     }
 
-    pub fn attach(pid: u32) {
-        // SAFETY: plain Win32 calls on handles we create and either store or close.
+    thread_local! {
+        pub static FORCE_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub static LAST_FAILED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtResumeProcess(process: HANDLE) -> i32;
+    }
+
+    /// Job first, run second: the child is suspended until it is in its job.
+    pub fn contain(pid: u32, handle: isize) -> std::io::Result<()> {
+        let h = handle as HANDLE;
+        let fail = |e: std::io::Error| -> std::io::Result<()> {
+            LAST_FAILED.with(|f| f.set(pid));
+            // SAFETY: terminating the (still suspended or contained) child we were handed.
+            unsafe {
+                TerminateProcess(h, 1);
+            }
+            Err(e)
+        };
+        if FORCE_FAIL.with(|f| f.get()) {
+            return fail(std::io::Error::other("forced job assignment failure"));
+        }
+        // SAFETY: plain Win32 calls on handles we create and either store or close; `h` is the
+        // process handle of a child that is alive and suspended.
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if job.is_null() {
-                return;
+                return fail(std::io::Error::last_os_error());
             }
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -144,21 +208,30 @@ mod imp {
                 &info as *const _ as *const _,
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             );
-            let proc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
-            if ok == 0 || proc.is_null() || AssignProcessToJobObject(job, proc) == 0 {
-                if !proc.is_null() {
-                    CloseHandle(proc);
-                }
+            if ok == 0 {
+                let e = std::io::Error::last_os_error();
                 CloseHandle(job);
-                return;
+                return fail(e);
             }
-            CloseHandle(proc);
-            let mut m = jobs().lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(old) = m.insert(pid, Job(job)) {
-                // a stale entry for a reused pid: closing it kills only that dead tree
-                CloseHandle(old.0);
+            if AssignProcessToJobObject(job, h) == 0 {
+                let e = std::io::Error::last_os_error();
+                CloseHandle(job);
+                return fail(e);
+            }
+            {
+                let mut m = jobs().lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(old) = m.insert(pid, Job(job)) {
+                    // a stale entry for a reused pid: closing it kills only that dead tree
+                    CloseHandle(old.0);
+                }
+            }
+            if NtResumeProcess(h) < 0 {
+                let e = std::io::Error::other("cannot resume the contained child");
+                release(pid);
+                return fail(e);
             }
         }
+        Ok(())
     }
 
     /// Close the job: KILL_ON_JOB_CLOSE ends every process still in it.
@@ -218,12 +291,6 @@ mod imp {
             GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
         }
     }
-}
-
-/// Put a freshly spawned child (and so its future children) under one kill switch.
-/// Unix: nothing to do, `command` already made it a group leader.
-pub fn attach(pid: u32) {
-    imp::attach(pid)
 }
 
 /// The child was reaped: drop its kill switch. Windows closes the job (ending any straggler).
@@ -387,5 +454,76 @@ mod tests {
         let st = wait_grace(&mut child, Duration::from_secs(5));
         assert!(st.is_some(), "the job must end the whole tree");
         assert!(!pid_exists(pid));
+    }
+
+    /// An npm-style `.cmd` launcher starts its real work (here a heartbeat writer) as its very
+    /// first act. With the child created suspended and assigned to its job before it runs, that
+    /// grandchild is in the job and dies with it.
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_launchers_grandchild_dies_when_the_job_is_closed() {
+        use std::process::Stdio;
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("grand.py"),
+            "import sys, time\nwhile True:\n    open(sys.argv[1], 'a').write('x')\n    time.sleep(0.05)\n",
+        )
+        .unwrap();
+        let launcher = d.path().join("launch.cmd");
+        std::fs::write(
+            &launcher,
+            "@echo off\r\nstart /B python grand.py hb.txt\r\nping -n 60 127.0.0.1 >NUL\r\n",
+        )
+        .unwrap();
+        let hb = d.path().join("hb.txt");
+        let mut c = command(&[launcher.to_string_lossy().into_owned()]);
+        let mut child = spawn(
+            c.current_dir(d.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .unwrap();
+        let pid = child.id();
+        let t = Instant::now();
+        while std::fs::metadata(&hb).map(|m| m.len()).unwrap_or(0) < 3 {
+            assert!(
+                t.elapsed() < Duration::from_secs(20),
+                "the grandchild never started"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+        kill_group(pid);
+        assert!(wait_grace(&mut child, Duration::from_secs(5)).is_some());
+        thread::sleep(Duration::from_millis(700));
+        let n1 = std::fs::metadata(&hb).unwrap().len();
+        thread::sleep(Duration::from_millis(700));
+        let n2 = std::fs::metadata(&hb).unwrap().len();
+        assert_eq!(
+            n1, n2,
+            "the grandchild is still writing after the job was closed"
+        );
+    }
+
+    /// A failed job assignment fails closed: the spawn returns an error and no process is left.
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_job_assignment_returns_an_error_and_leaves_no_process() {
+        use std::process::Stdio;
+        force_assign_failure(true);
+        let r = spawn(
+            command(&sh("ping -n 30 127.0.0.1 >NUL"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        );
+        force_assign_failure(false);
+        assert!(
+            r.is_err(),
+            "the spawn must fail when the job assignment fails"
+        );
+        let pid = last_failed_pid();
+        assert_ne!(pid, 0);
+        assert!(!pid_exists(pid), "the unmanaged child is still alive");
     }
 }

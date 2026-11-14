@@ -1,5 +1,6 @@
 // The one module that talks to the server: REST under /api/v1, WebSocket at /ws.
 // Same-origin cookies carry the session; every write carries `X-Aura: 1`.
+import { normalizeEvents } from "./normalize";
 import type {
   AgentsDoc, Billing, Bootstrap, ChangesDoc, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
   Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, WsMessage,
@@ -109,7 +110,9 @@ export const api = {
   sessions: () => req<SessionSummary[]>("GET", "/sessions"),
   session: (id: string) => req<SessionDetail>("GET", `/sessions/${enc(id)}`),
   events: (id: string, since: number) =>
-    req<{ events: SeqEvent[]; next: number; live?: boolean }>("GET", `/sessions/${enc(id)}/events?since=${since}`),
+    req<{ events: unknown[]; next: number; live?: boolean }>("GET", `/sessions/${enc(id)}/events?since=${since}`).then(
+      (d): { events: SeqEvent[]; next: number; live?: boolean } => ({ ...d, events: normalizeEvents(d.events) }),
+    ),
   createSession: (b: NewSession) => req<{ id: string }>("POST", "/sessions", b),
   prompt: (id: string, text: string) => req<{ turn: number | null }>("POST", `/sessions/${enc(id)}/prompt`, { text }),
   steer: (id: string, text: string) => req<{ ok: boolean }>("POST", `/sessions/${enc(id)}/steer`, { text }),

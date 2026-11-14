@@ -100,3 +100,10 @@ export function agentDisplay(name: string, display?: string): string {
 export function modelName(label: string, model?: string): string {
   return model ?? label;
 }
+
+/** A reset time from the server: epoch seconds (a number), or an ISO string. */
+export function resetDate(r: string | number | null | undefined): Date | null {
+  if (r == null) return null;
+  const d = new Date(typeof r === "number" && r < 1e12 ? r * 1000 : r);
+  return Number.isNaN(d.getTime()) ? null : d;
+}

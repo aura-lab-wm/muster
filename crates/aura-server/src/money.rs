@@ -201,10 +201,6 @@ pub async fn money(State(st): State<Arc<AppState>>, Query(q): Query<MoneyQ>) -> 
             let provider = provider_of(&l.meta.agent, None);
             windows.extend(live::rate_json(&live::lock(&l.state), &provider, now));
         }
-        // keep the newest of each (provider, window)
-        windows.sort_by_key(|w| w["age_s"].as_u64().unwrap_or(u64::MAX));
-        let mut seen = std::collections::BTreeSet::new();
-        windows.retain(|w| seen.insert((w["provider"].to_string(), w["window"].to_string())));
         sources.push(json!({
             "name": "rate_limit events of live sessions", "kind": "plan windows",
             "used": !windows.is_empty(), "note": "kept in memory while aura runs",
@@ -241,6 +237,10 @@ pub async fn money(State(st): State<Arc<AppState>>, Query(q): Query<MoneyQ>) -> 
                 "used": false, "error": tools.hub_error})),
         }
 
+        // Live observations and the hub reading are one pool: keep the newest of each
+        // (provider, window), so a stale live reading cannot shadow a fresh hub one.
+        let windows = reconcile_windows(windows);
+
         Ok(Json(json!({
             "since": since,
             "charged": {"total_usd": total, "by_agent": by_agent, "by_provider": by_provider, "by_billing": by_billing},
@@ -268,4 +268,49 @@ fn source_line(s: &Value) -> String {
         }
     };
     format!("{name} ({kind}, {state})")
+}
+
+/// One reading per (provider, window): the newest (smallest `age_s`; no age counts as oldest).
+pub fn reconcile_windows(mut windows: Vec<Value>) -> Vec<Value> {
+    windows.sort_by_key(|w| w["age_s"].as_u64().unwrap_or(u64::MAX));
+    let mut seen = std::collections::BTreeSet::new();
+    windows.retain(|w| seen.insert((w["provider"].to_string(), w["window"].to_string())));
+    windows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(provider: &str, window: &str, pct: f64, age: Option<u64>, source: &str) -> Value {
+        json!({"provider": provider, "window": window, "used_pct": pct, "age_s": age, "source": source})
+    }
+
+    #[test]
+    fn the_newest_reading_of_each_window_wins_across_live_events_and_the_hub() {
+        let out = reconcile_windows(vec![
+            w("Anthropic", "5-hour", 80.0, Some(3600), "rate_limit event"),
+            w("Anthropic", "weekly", 10.0, Some(5), "rate_limit event"),
+            w(
+                "Anthropic",
+                "5-hour",
+                12.0,
+                Some(30),
+                "dsh-hub status --json",
+            ),
+            w("Anthropic", "weekly", 11.0, None, "dsh-hub status --json"),
+            w("OpenAI", "5-hour", 1.0, Some(9), "rate_limit event"),
+        ]);
+        assert_eq!(out.len(), 3);
+        let find = |p: &str, win: &str| {
+            out.iter()
+                .find(|x| x["provider"] == p && x["window"] == win)
+                .unwrap()
+        };
+        // a fresh hub reading replaces the stale live one
+        assert_eq!(find("Anthropic", "5-hour")["used_pct"], 12.0);
+        // a fresh live reading beats a hub reading with no age
+        assert_eq!(find("Anthropic", "weekly")["used_pct"], 10.0);
+        assert_eq!(find("OpenAI", "5-hour")["used_pct"], 1.0);
+    }
 }

@@ -40,9 +40,9 @@ describe("golden claude turn", () => {
     expect(run.output).toBe("total 0");
   });
 
-  it("accumulates usage per turn and tracks context", () => {
+  it("takes the turn's latest usage snapshot (replace, not add) and tracks context", () => {
     const u = s.turns[0].usage;
-    expect(u).toMatchObject({ input: 14, output: 98, thought: 24, cacheRead: 5000, cacheWrite: 1000 });
+    expect(u).toMatchObject({ input: 7, output: 49, thought: 12, cacheRead: 2500, cacheWrite: 500 });
     expect(s.context).toEqual({ used: 1504, size: 1000000 });
     expect(s.turns[0].costUsd).toBe(0.01);
     expect(s.rateLimits.seven_day.usedPct).toBe(73);
@@ -147,5 +147,35 @@ describe("diff", () => {
     const r = diffTexts("1\n2\n3\n4\n5\n6\n7\n8\n9", "1\n2\n3\n4\nX\n6\n7\n8\n9");
     expect(r.lines.filter((l) => l.kind !== "ctx").map((l) => l.text)).toEqual(["5", "X"]);
     expect(r.lines.length).toBe(6);
+  });
+});
+
+describe("usage semantics", () => {
+  const base = { session: "s", t: 0 } as const;
+  const usage = (t: number, o: Partial<Extract<AuraEvent, { type: "usage" }>>): AuraEvent =>
+    ({ ...base, t, type: "usage", input: null, output: null, thought: null, cache_read: null, cache_write: null, context_used: null, context_size: null, cost_usd: null, source: "stream", ...o }) as AuraEvent;
+  const user = (t: number): AuraEvent => ({ ...base, t, type: "user_prompt", text: "go" }) as AuraEvent;
+  const end = (t: number): AuraEvent => ({ ...base, t, type: "turn_end", stop_reason: "end_turn", duration_ms: 5 }) as AuraEvent;
+
+  it("replaces populated fields (cumulative snapshots) and never adds them", () => {
+    const s = reduceAll("s", [user(0), usage(1, { input: 3, output: 5, cache_read: 100 }), usage(2, { output: 10 }), usage(3, { input: 4, output: 10 })].map((event, i) => ({ seq: i + 1, event })));
+    expect(s.turns).toHaveLength(1);
+    expect(s.turns[0].usage).toMatchObject({ input: 4, output: 10, cacheRead: 100 });
+    expect(s.turns[0].samples.map((x) => x.out)).toEqual([5, 10, 10]);
+  });
+
+  it("attaches usage that trails turn_end to that turn, not to a new one", () => {
+    const evs = [user(0), usage(1, { output: 5 }), end(2), usage(3, { output: 9, cost_usd: 0.5 }), user(4)];
+    const s = reduceAll("s", evs.map((event, i) => ({ seq: i + 1, event })));
+    expect(s.turns).toHaveLength(2); // the second prompt is turn 2, and only it
+    expect(s.turns[0].usage.output).toBe(9);
+    expect(s.turns[0].costUsd).toBe(0.5);
+    expect(s.turns[1].prompt).toBe("go");
+    expect(s.turns[1].usage.output).toBe(0);
+  });
+
+  it("opens a turn for usage only when there is none at all", () => {
+    const s = reduceAll("s", [{ seq: 1, event: usage(1, { output: 2 }) }]);
+    expect(s.turns).toHaveLength(1);
   });
 });

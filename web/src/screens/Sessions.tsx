@@ -3,7 +3,7 @@ import { api, ApiError } from "../api/client";
 import type { PermOption, Route, SessionSummary } from "../api/types";
 import { Chip, ContextRing, MiniRing, Rich, StatusGlyph } from "../components/ui";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
-import { clock, minutesSince, pad2, pct, price, seconds, sessionRight, tokens, usd } from "../format";
+import { clock, minutesSince, pad2, pct, price, resetDate, seconds, sessionRight, tokens, usd } from "../format";
 import { go, href } from "../route";
 import { contextTape, ganttOf, needsYou, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { useRoutes } from "../state/routes";
@@ -563,8 +563,8 @@ function Overview({ summary, log }: { summary: SessionSummary; log: SessionState
   }, [samples]);
   const cacheHot = (log.cacheRead ?? 0) > 0;
   const resets = (iso: string | number | null | undefined) => {
-    if (iso == null) return "";
-    const d = new Date(iso);
+    const d = resetDate(iso);
+    if (!d) return "";
     const diff = d.getTime() - Date.now();
     return diff < 22 * 3600e3 ? `resets ${pad2(d.getHours())}:${pad2(d.getMinutes())}` : `resets ${d.toLocaleDateString("en-US", { weekday: "short" })}`;
   };

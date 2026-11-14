@@ -103,12 +103,39 @@ fn credential_shaped(t: &str) -> bool {
     ((lower || upper) && digit) || (lower && upper && symbol)
 }
 
-/// Replace anything that looks like a credential with `[redacted]`: a long run of letters,
-/// digits, `_` and `-` that mixes letters and digits (UUIDs excepted); a token with a known
-/// prefix (`sk-`, `ghp_`, `xox`, `AKIA`...); a long value after `Bearer` or `Basic`; and a
-/// credential-shaped value (see [`credential_shaped`]) after a word such as `token`, `key`,
-/// `password` or `secret`. Applied to every string an agent can hand us that reaches output or
-/// records (errors, notices, raw payloads, stderr) and to the prompt text of a `user_prompt`.
+/// Words that name a credential when they are explicitly assigned: `password=...`,
+/// `api_key: ...`. The value is masked whatever its shape. (`key` only counts with `=`; with `:`
+/// it is as likely prose, and falls back to the shape rule.)
+const ASSIGN_LEADS: [&str; 12] = [
+    "password",
+    "passwd",
+    "pwd",
+    "secret",
+    "client_secret",
+    "api_key",
+    "api-key",
+    "apikey",
+    "token",
+    "access_token",
+    "auth_token",
+    "private_key",
+];
+
+fn assigns(lead: &str, sep: char) -> bool {
+    ASSIGN_LEADS.contains(&lead) || (lead == "key" && sep == '=')
+}
+
+/// Replace anything that looks like a credential with `[redacted]`:
+/// * the value of an explicit assignment (`password=...`, `token: ...`, `secret=...`, `api_key=...`)
+///   whatever its shape;
+/// * a long run of letters, digits, `_` and `-` that mixes letters and digits (UUIDs excepted);
+/// * a token with a known prefix (`sk-`, `ghp_`, `xox`, `AKIA`...);
+/// * a long value after `Bearer` or `Basic`;
+/// * in loose prose, a credential-shaped word (see [`credential_shaped`]) after `token`, `key`,
+///   `password`, `secret`... ("the key point" passes).
+///
+/// Applied to every string an agent can hand us that reaches output or records (errors, notices,
+/// raw payloads, stderr) and to the prompt text of a `user_prompt` and its turn title.
 pub fn mask_secrets(s: &str) -> String {
     const LEADS: [&str; 9] = [
         "bearer",
@@ -122,11 +149,24 @@ pub fn mask_secrets(s: &str) -> String {
         "authorization",
     ];
     const HEADER_LEADS: [&str; 2] = ["bearer", "basic"];
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode {
+        Plain,
+        Shape,
+        Assign,
+    }
+    let value_char = |c: char| !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | ';' | ')');
     let mut out = String::with_capacity(s.len());
     let mut tok = String::new();
-    let mut after_lead: Option<&'static str> = None;
-    let mut ext = false;
-    let flush = |tok: &mut String, out: &mut String, after_lead: &mut Option<&'static str>| {
+    let mut mode = Mode::Plain;
+    let mut lead: Option<&'static str> = None;
+    let mut assign = false; // an explicit `=`/`:` was seen after an assignment lead word
+
+    let flush = |tok: &mut String,
+                 out: &mut String,
+                 mode: Mode,
+                 lead: &mut Option<&'static str>,
+                 assign: &mut bool| {
         if tok.is_empty() {
             return;
         }
@@ -134,38 +174,64 @@ pub fn mask_secrets(s: &str) -> String {
         let digits = tok.chars().any(|c| c.is_ascii_digit());
         let lower = tok.to_ascii_lowercase();
         let looks = tok.len() >= 24 && letters && digits && !is_uuid(tok);
-        let led = match *after_lead {
-            Some(_) if LEADS.contains(&lower.as_str()) => false,
-            Some(l) if HEADER_LEADS.contains(&l) => tok.len() >= 12,
-            Some(_) => credential_shaped(tok),
-            None => false,
+        let led = match (*lead, mode) {
+            (_, Mode::Assign) => true,
+            (Some(_), _) if LEADS.contains(&lower.as_str()) => false,
+            (Some(l), _) if HEADER_LEADS.contains(&l) => tok.len() >= 12,
+            (Some(_), _) => credential_shaped(tok),
+            (None, _) => false,
         };
         if looks || led || has_known_prefix(tok) {
             out.push_str("[redacted]");
         } else {
             out.push_str(tok);
         }
-        *after_lead = LEADS.iter().copied().find(|l| *l == lower.as_str());
+        let next = LEADS
+            .iter()
+            .chain(ASSIGN_LEADS.iter())
+            .copied()
+            .find(|l| *l == lower.as_str());
+        *lead = next;
+        *assign = false;
         tok.clear();
     };
     for c in s.chars() {
         let basic = c.is_ascii_alphanumeric() || c == '_' || c == '-';
-        if tok.is_empty() && basic {
-            // a value after a lead word may also hold `./+=` (base64, paths)
-            ext = after_lead.is_some();
-        }
-        if basic || (ext && !tok.is_empty() && matches!(c, '.' | '/' | '+' | '=')) {
-            tok.push(c);
-        } else {
-            flush(&mut tok, &mut out, &mut after_lead);
-            // separators between a lead word and its value keep the lead alive
-            if !matches!(c, ' ' | ':' | '=' | '"' | '\'') {
-                after_lead = None;
+        if tok.is_empty() {
+            if assign && value_char(c) {
+                mode = Mode::Assign;
+                tok.push(c);
+                continue;
             }
-            out.push(c);
+            if basic {
+                mode = if lead.is_some() {
+                    Mode::Shape
+                } else {
+                    Mode::Plain
+                };
+                tok.push(c);
+                continue;
+            }
+        } else if basic
+            || (mode == Mode::Shape && matches!(c, '.' | '/' | '+' | '='))
+            || (mode == Mode::Assign && value_char(c))
+        {
+            tok.push(c);
+            continue;
         }
+        flush(&mut tok, &mut out, mode, &mut lead, &mut assign);
+        match lead {
+            Some(l) if (c == '=' || c == ':') && assigns(l, c) => assign = true,
+            // separators between a lead word and its value keep the lead alive
+            _ if matches!(c, ' ' | ':' | '=' | '"' | '\'') => {}
+            _ => {
+                lead = None;
+                assign = false;
+            }
+        }
+        out.push(c);
     }
-    flush(&mut tok, &mut out, &mut after_lead);
+    flush(&mut tok, &mut out, mode, &mut lead, &mut assign);
     out
 }
 
@@ -284,6 +350,40 @@ mod tests {
             mask_secrets("the token abcdefghijklmnopqrstu"),
             "the token abcdefghijklmnopqrstu"
         );
+    }
+
+    #[test]
+    fn explicit_assignments_are_masked_whatever_the_value() {
+        for (t, secret) in [
+            ("password=correcthorsebatterystaple", "correcthorse"),
+            ("password=abcdefghijk123", "abcdefghijk123"),
+            ("passwd: hunter2", "hunter2"),
+            ("secret=abc", "abc"),
+            ("api_key=xyz", "xyz"),
+            ("export TOKEN=short1 && run", "short1"),
+            ("token: expired", "expired"),
+            ("key=plain", "plain"),
+            ("db password=p@ss!w0rd, then", "p@ss!w0rd"),
+            ("{\"password\": \"letmein\"}", "letmein"),
+        ] {
+            let m = mask_secrets(t);
+            assert!(
+                m.contains("[redacted]") && !m.contains(secret),
+                "{t} -> {m}"
+            );
+        }
+        // the text around the value survives
+        assert_eq!(
+            mask_secrets("run it, password=abc then go"),
+            "run it, password=[redacted] then go"
+        );
+        // prose with the same words, no assignment: untouched
+        assert_eq!(
+            mask_secrets("the password is hard to remember"),
+            "the password is hard to remember"
+        );
+        assert_eq!(mask_secrets("key: point"), "key: point");
+        assert_eq!(mask_secrets("a secret plan"), "a secret plan");
     }
 
     #[test]

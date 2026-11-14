@@ -1,6 +1,6 @@
 //! The REST handlers under `/api/v1`.
 
-use crate::live::{self, detail, lock, map_billing, Live, Meta, FAILED, OPEN};
+use crate::live::{self, detail, lock, map_billing, Live, Meta, FAILED, MAX_QUEUED, OPEN};
 use crate::util::{bad, conflict, err, not_found, now_rfc3339, now_secs, parse_rfc3339, ApiResult};
 use crate::{recent, AppState};
 use aura_core::event::{Body, Event, PermKind};
@@ -21,7 +21,6 @@ use tokio::sync::mpsc;
 
 type St = State<Arc<AppState>>;
 
-const MAX_LIVE: usize = 32;
 const MAX_TEXT: usize = 200_000;
 
 pub(crate) async fn blocking<T: Send + 'static>(
@@ -311,14 +310,8 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     if permission != "bypass" && permission != "ask" {
         return Err(bad("permission must be \"bypass\" or \"ask\""));
     }
-    if live::lock(&st.sessions).len() >= MAX_LIVE {
-        prune_closed(&st);
-        if live::lock(&st.sessions).len() >= MAX_LIVE {
-            return Err(conflict(format!(
-                "{MAX_LIVE} sessions are live; close one first"
-            )));
-        }
-    }
+    // Taken before planning and given back on any failure, so concurrent creates cannot pass the cap.
+    let slot = Slot::reserve(&st)?;
     let cwd = match nonempty(b.cwd) {
         Some(c) => PathBuf::from(c),
         None => st.cwd_default.clone(),
@@ -376,6 +369,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     };
     let lv = Arc::new(Live::new(meta));
     live::lock(&st.sessions).insert(id.clone(), lv.clone());
+    drop(slot);
     let (out_tx, rx) = mpsc::channel(1024);
     tokio::spawn(pump(st.clone(), lv.clone(), rx));
     let (home, st4) = (st.home.clone(), st.clone());
@@ -404,8 +398,40 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     Ok(Json(json!({"id": id})))
 }
 
-fn prune_closed(st: &AppState) {
-    let mut m = live::lock(&st.sessions);
+/// One of the `max_live` session slots, held while a session is being planned and started.
+struct Slot(Arc<AppState>);
+
+impl Slot {
+    /// Check the cap and take a slot under the sessions lock, so two requests cannot both pass.
+    fn reserve(st: &Arc<AppState>) -> Result<Slot, Response> {
+        use std::sync::atomic::Ordering;
+        let mut m = live::lock(&st.sessions);
+        let used = |m: &std::collections::BTreeMap<String, Arc<Live>>| {
+            m.len() + st.reserved.load(Ordering::SeqCst)
+        };
+        if used(&m) >= st.max_live {
+            prune_closed_in(&mut m);
+        }
+        if used(&m) >= st.max_live {
+            return Err(conflict(format!(
+                "{} sessions are live; close one first",
+                st.max_live
+            )));
+        }
+        st.reserved.fetch_add(1, Ordering::SeqCst);
+        Ok(Slot(st.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0
+            .reserved
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn prune_closed_in(m: &mut std::collections::BTreeMap<String, Arc<Live>>) {
     let dead: Vec<String> = m
         .iter()
         .filter(|(_, l)| matches!(lock(&l.state).status(), "done" | "exited" | "error"))
@@ -519,46 +545,86 @@ async fn send(lv: &Live, c: Command) -> Result<(), String> {
     }
 }
 
+/// Why a prompt cannot be taken now (checked under the session lock, before anything is recorded).
+fn refuse_prompt(s: &live::LState) -> Option<Response> {
+    if s.closed {
+        Some(conflict("the session is closed"))
+    } else if s.exited {
+        Some(conflict("the agent has exited"))
+    } else if s.active && s.queued >= MAX_QUEUED {
+        Some(err(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("{MAX_QUEUED} prompts are already queued behind the running turn"),
+        ))
+    } else {
+        None
+    }
+}
+
+/// A prompt the agent was handed is recorded and its "You" line emitted under the same lock that
+/// delivers it (the session mutex), so what the log and the turn titles say follows the order the
+/// engine got the commands in; a refused prompt leaves nothing behind.
 pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -> ApiResult {
     check_text(&b.text)?;
     let lv = get_live(&st, &id)?;
     open_session(&lv).await?;
-    // Noted before it is sent: a fast turn can end before the reply comes back.
+    let mut g = lv.session.lock().await;
+    let Some(sess) = g.as_mut() else {
+        return Err(conflict("the session is closed"));
+    };
     let started = {
         let mut s = lock(&lv.state);
+        if let Some(r) = refuse_prompt(&s) {
+            return Err(r);
+        }
         let started = !s.active;
         s.note_prompt(&b.text, started, false);
         started
     };
-    // Before it is sent, so the "You" line comes ahead of the agent's first event.
+    // Before the send, so the "You" line comes ahead of the agent's first event.
     if started {
         emit_user_prompt(&st, &lv, &b.text, false);
     }
-    let r = {
-        let mut g = lv.session.lock().await;
-        match g.as_mut() {
-            Some(s) => s.prompt(&b.text).await.map_err(|e| format!("{e:#}")),
-            None => Err("the session is closed".into()),
-        }
-    };
-    match r {
+    match sess.prompt(&b.text).await {
         Ok(turn) => {
+            drop(g);
             st.publish_sessions();
             Ok(Json(json!({"turn": turn})))
         }
         Err(e) => {
             lock(&lv.state).revert_prompt(started);
-            Err(conflict(e))
+            undelivered(&st, &lv, &format!("{e:#}"));
+            Err(conflict(format!("{e:#}")))
         }
     }
+}
+
+/// The engine refused a prompt that was already announced: say so in the log.
+fn undelivered(st: &AppState, lv: &Live, why: &str) {
+    let ev = Event::new(
+        &lv.meta.id,
+        lv.meta.opened.elapsed().as_millis() as u64,
+        Body::Notice {
+            level: "error".into(),
+            message: format!("the last prompt was not delivered: {why}"),
+        },
+    );
+    ingest(st, lv, &ev);
 }
 
 pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -> ApiResult {
     check_text(&b.text)?;
     let lv = get_live(&st, &id)?;
     open_session(&lv).await?;
+    let mut g = lv.session.lock().await;
+    let Some(sess) = g.as_mut() else {
+        return Err(conflict("the session is closed"));
+    };
     let noted = {
         let mut s = lock(&lv.state);
+        if let Some(r) = refuse_prompt(&s) {
+            return Err(r);
+        }
         let started = !s.active;
         if started || !lv.meta.native_steer {
             s.note_prompt(&b.text, started, true);
@@ -570,8 +636,9 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
     if noted.is_none_or(|started| started) {
         emit_user_prompt(&st, &lv, &b.text, true);
     }
-    match send(&lv, Command::Steer { text: b.text }).await {
+    match sess.send(Command::Steer { text: b.text }).await {
         Ok(()) => {
+            drop(g);
             st.publish_sessions();
             Ok(Json(json!({"ok": true})))
         }
@@ -579,7 +646,8 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
             if let Some(started) = noted {
                 lock(&lv.state).revert_prompt(started);
             }
-            Err(conflict(e))
+            undelivered(&st, &lv, &format!("{e:#}"));
+            Err(conflict(format!("{e:#}")))
         }
     }
 }
@@ -587,7 +655,13 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
 pub async fn cancel(State(st): St, Path(id): Path<String>) -> ApiResult {
     let lv = get_live(&st, &id)?;
     open_session(&lv).await?;
-    send(&lv, Command::Cancel).await.map_err(conflict)?;
+    let mut g = lv.session.lock().await;
+    let Some(sess) = g.as_mut() else {
+        return Err(conflict("the session is closed"));
+    };
+    sess.send(Command::Cancel)
+        .await
+        .map_err(|e| conflict(format!("{e:#}")))?;
     lock(&lv.state).note_cancel();
     Ok(Json(json!({"ok": true})))
 }

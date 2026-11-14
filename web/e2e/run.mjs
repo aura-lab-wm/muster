@@ -69,6 +69,14 @@ try {
   assert.equal(fs.readFileSync(path.join(repo, "a.txt"), "utf8"), "agent edit\n");
   await shot(page, "04-turn-end.png");
 
+  step("reload the page mid-session: the replay renders and keeps rendering");
+  await page.reload({ waitUntil: "networkidle" });
+  const t2 = page.getByRole("region", { name: "Transcript" });
+  await t2.getByText("edit the file").waitFor();
+  await t2.getByText("You", { exact: true }).waitFor();
+  await t2.getByText("chose:ok-once").waitFor();
+  await shot(page, "04b-after-reload.png");
+
   step("Changes tab, Undo turn");
   await page.getByRole("tab", { name: /Changes/ }).click();
   await until(async () => (await api(page, `/sessions/${sid}/changes`)).turns.length === 1, "the end-of-turn snapshot");

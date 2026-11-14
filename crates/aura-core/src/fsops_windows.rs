@@ -1,28 +1,32 @@
 //! Windows file operations for snapshot undo.
 //!
 //! Windows has no `openat`/`O_NOFOLLOW`, so the Unix design (descriptor-relative opens) cannot
-//! be copied. What is done instead, for every component of a path below the work tree root:
+//! be copied. What is done instead, for the work tree root and every directory below it on the
+//! path of an operation:
 //!
 //! 1. the directory is opened with `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`
 //!    (so a symlink or junction is opened as itself, never followed);
 //! 2. the attributes of the opened handle are inspected: `FILE_ATTRIBUTE_REPARSE_POINT` (a
 //!    symlink, a junction, a mount point, OneDrive placeholder ...) is refused, as is a file where
 //!    a directory should be;
-//! 3. the handle is kept open with a share mode that omits `FILE_SHARE_DELETE`, so while the
-//!    operation runs nobody can rename or delete that directory and put a link in its place.
+//! 3. the handle is held open for the whole operation with a share mode of `FILE_SHARE_READ`
+//!    ONLY: no `FILE_SHARE_WRITE` and no `FILE_SHARE_DELETE`. While it is held, no other process
+//!    (or thread) can open that directory for write or delete, so nobody can rename it, delete
+//!    it, or set a reparse point on it (`FSCTL_SET_REPARSE_POINT` needs a write handle), and a
+//!    process that already holds such a handle makes aura's own open fail, which refuses the
+//!    operation (fail closed). The state checked in step 2 therefore cannot change until the
+//!    handles are dropped, and every leaf is created or removed through ancestors that are
+//!    pinned that way (resolving the full path walks only pinned directories).
 //!
-//! The check for each ancestor therefore happens immediately before the delete or write below
-//! it, and holds until the operation finishes.
-//!
-//! Residual race, stated plainly: the leaf. Between "inspect the leaf" and "delete/create the
-//! leaf" another process can replace the leaf itself. Deleting never follows (`remove_file` on a
-//! symlink removes the link; `remove_dir` on a junction removes the junction), and creating uses
-//! `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT`, which fails on an existing entry rather than
-//! writing through it. What remains is that a process running as the same user, racing the
-//! microseconds between our own calls, can make aura remove or create an entry of the wrong kind
-//! *inside the work tree*. It cannot redirect a write outside the tree through an ancestor. The
-//! work-tree root itself is whatever path the caller named; it is pinned but not required to be
-//! free of reparse points (a user may legitimately keep a project under a junction).
+//! What is left, stated plainly: only the leaf. Between "inspect the leaf" and "delete/create
+//! the leaf" another process can replace the leaf entry itself. Deleting never follows (a link is
+//! removed, not its target) and creating uses `CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT`, which
+//! fails on an existing entry rather than writing through it. A process running as the same user
+//! can at most make aura remove or create an entry of the wrong kind *inside the work tree*; it
+//! cannot redirect a write outside the tree through any ancestor. Directories above the work
+//! tree root are not pinned individually (a directory with an open descendant handle cannot be
+//! renamed on NTFS); the root itself is whatever path the caller named: pinned, but not required
+//! to be free of reparse points (a user may legitimately keep a project under a junction).
 
 use super::{components, Kind};
 use anyhow::{anyhow, bail, Result};
@@ -32,10 +36,10 @@ use std::os::windows::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
 };
 
-/// A directory held open: no rename or delete of it is possible while this value lives.
+/// A directory held open: while this value lives nobody else can open it for write or delete.
 pub(super) struct Dir {
     path: PathBuf,
     _pin: File,
@@ -44,9 +48,25 @@ pub(super) struct Dir {
 fn open_dir_pinned(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
+}
+
+// Test hook: runs once every ancestor of the operation is pinned, before the leaf is touched.
+#[cfg(test)]
+thread_local! {
+    static MID_OP: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn mid_op() {
+    #[cfg(test)]
+    MID_OP.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f();
+        }
+    });
 }
 
 fn is_reparse(attrs: u32) -> bool {
@@ -159,6 +179,7 @@ pub(super) fn remove_below(root: &Dir, path: &str) -> Result<()> {
             None => return Ok(()), // already gone
         }
     }
+    mid_op();
     let parent = chain.last().unwrap_or(root);
     parent
         .unlink(leaf, false)
@@ -205,6 +226,7 @@ pub(super) fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Re
         };
         chain.push(d);
     }
+    mid_op();
     let parent = chain.last().unwrap_or(root);
     match parent.unlink(leaf, false) {
         Ok(_) => {}
@@ -243,4 +265,136 @@ fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     f.write_all(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    /// What a hostile process would do: open `dir` for write and turn it into a junction to
+    /// `target` with `FSCTL_SET_REPARSE_POINT`.
+    fn set_junction(dir: &Path, target: &Path) -> std::io::Result<()> {
+        let f = OpenOptions::new()
+            .write(true)
+            .share_mode(7)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir)?;
+        let target = std::fs::canonicalize(target)?;
+        let plain = target.to_string_lossy().replace(r"\\?\", "");
+        let subst: Vec<u16> = format!(r"\??\{plain}").encode_utf16().collect();
+        let print: Vec<u16> = plain.encode_utf16().collect();
+        let path_len = (subst.len() + 1 + print.len() + 1) * 2;
+        let mut buf: Vec<u8> = Vec::new();
+        buf.extend(0xA000_0003u32.to_le_bytes()); // IO_REPARSE_TAG_MOUNT_POINT
+        buf.extend(((8 + path_len) as u16).to_le_bytes());
+        buf.extend(0u16.to_le_bytes());
+        buf.extend(0u16.to_le_bytes()); // SubstituteNameOffset
+        buf.extend(((subst.len() * 2) as u16).to_le_bytes());
+        buf.extend((((subst.len() + 1) * 2) as u16).to_le_bytes()); // PrintNameOffset
+        buf.extend(((print.len() * 2) as u16).to_le_bytes());
+        for c in &subst {
+            buf.extend(c.to_le_bytes());
+        }
+        buf.extend([0, 0]);
+        for c in &print {
+            buf.extend(c.to_le_bytes());
+        }
+        buf.extend([0, 0]);
+        let mut returned = 0u32;
+        // SAFETY: the handle is open for the call and the buffer outlives it.
+        let ok = unsafe {
+            DeviceIoControl(
+                f.as_raw_handle() as HANDLE,
+                FSCTL_SET_REPARSE_POINT,
+                buf.as_ptr().cast(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn tree() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("root");
+        let outside = t.path().join("outside");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        (t, root, outside)
+    }
+
+    #[test]
+    fn a_pinned_directory_cannot_become_a_junction_or_move_mid_operation() {
+        let (_t, root, outside) = tree();
+        let (sub, o2) = (root.join("sub"), outside.clone());
+        let tried = std::rc::Rc::new(std::cell::Cell::new(false));
+        let tried2 = tried.clone();
+        MID_OP.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                tried2.set(true);
+                // the attack: turn the checked, empty directory into a junction to `outside`
+                assert!(set_junction(&sub, &o2).is_err(), "the junction was created");
+                // and the other ways to swap it
+                assert!(std::fs::rename(&sub, sub.with_file_name("sub2")).is_err());
+                assert!(std::fs::remove_dir(&sub).is_err());
+            }));
+        });
+        let d = Dir::root(&root).unwrap();
+        let r = write_below(&d, "sub/file.txt", Kind::File { exec: false }, b"data");
+        MID_OP.with(|h| *h.borrow_mut() = None);
+        assert!(tried.get(), "the hook did not run");
+        r.unwrap();
+        assert_eq!(std::fs::read(root.join("sub/file.txt")).unwrap(), b"data");
+        assert_eq!(
+            std::fs::read_dir(&outside).unwrap().count(),
+            0,
+            "nothing outside"
+        );
+    }
+
+    #[test]
+    fn removal_holds_its_ancestors_the_same_way() {
+        let (_t, root, outside) = tree();
+        std::fs::write(root.join("sub/gone.txt"), "x").unwrap();
+        let (sub, o2) = (root.join("sub"), outside.clone());
+        MID_OP.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                assert!(set_junction(&sub, &o2).is_err());
+            }));
+        });
+        let d = Dir::root(&root).unwrap();
+        let r = remove_below(&d, "sub/gone.txt");
+        MID_OP.with(|h| *h.borrow_mut() = None);
+        r.unwrap();
+        assert!(!root.join("sub/gone.txt").exists());
+    }
+
+    #[test]
+    fn an_existing_junction_in_the_path_is_refused_and_nothing_is_written_outside() {
+        let (_t, root, outside) = tree();
+        std::fs::remove_dir(root.join("sub")).unwrap();
+        // a junction made before the operation (the directory is not held yet)
+        std::fs::create_dir(root.join("sub")).unwrap();
+        set_junction(&root.join("sub"), &outside).unwrap();
+        let d = Dir::root(&root).unwrap();
+        let r = write_below(&d, "sub/file.txt", Kind::File { exec: false }, b"data");
+        // the link is replaced by a real directory (never followed), or the write is refused
+        let _ = r;
+        assert_eq!(
+            std::fs::read_dir(&outside).unwrap().count(),
+            0,
+            "a write went through the junction"
+        );
+    }
 }

@@ -65,15 +65,24 @@ impl Host {
         #[cfg(unix)]
         c.process_group(0);
         #[cfg(windows)]
-        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW; the Job Object is attached after spawn.
-        c.creation_flags(0x0000_0200 | 0x0800_0000);
+        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_SUSPENDED: the child only runs once
+        // `proc::contain` has put it in its Job Object (and fails closed if it cannot).
+        c.creation_flags(0x0000_0200 | 0x0800_0000 | 0x0000_0004);
         for (k, v) in env {
             c.env(k, v);
         }
         let mut child = c.spawn()?;
         let pid = child.id().unwrap_or(0);
-        if pid != 0 {
-            proc::attach(pid);
+        #[cfg(windows)]
+        {
+            let r = match child.raw_handle() {
+                Some(h) if pid != 0 => proc::contain(pid, h as isize),
+                _ => Err(std::io::Error::other("no process handle to contain")),
+            };
+            if let Err(e) = r {
+                let _ = child.start_kill();
+                return Err(e);
+            }
         }
         let mut stdout = child.stdout.take().expect("piped");
         let mut stderr = child.stderr.take().expect("piped");

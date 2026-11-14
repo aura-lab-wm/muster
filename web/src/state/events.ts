@@ -106,6 +106,13 @@ function turnOf(s: SessionState, t: number): Turn {
   return s.turns[(s.open as number) - 1];
 }
 
+/** The turn a usage event belongs to: the open one, else the last one (usage can trail `turn_end`). */
+function usageTurn(s: SessionState, t: number): Turn {
+  if (s.open !== null) return s.turns[s.open - 1];
+  if (s.turns.length) return s.turns[s.turns.length - 1];
+  return turnOf(s, t);
+}
+
 function traceFor(s: SessionState, turn: number): TraceRow[] {
   const last = s.items[s.items.length - 1];
   if (last && last.k === "trace" && last.turn === turn) return last.rows;
@@ -251,12 +258,13 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       break;
 
     case "usage": {
-      const turn = turnOf(s, ev.t);
-      turn.usage.input += ev.input ?? 0;
-      turn.usage.output += ev.output ?? 0;
-      turn.usage.thought += ev.thought ?? 0;
-      turn.usage.cacheRead += ev.cache_read ?? 0;
-      turn.usage.cacheWrite += ev.cache_write ?? 0;
+      const turn = usageTurn(s, ev.t);
+      // Drivers report cumulative snapshots of the turn: a populated field replaces the old value.
+      if (ev.input != null) turn.usage.input = ev.input;
+      if (ev.output != null) turn.usage.output = ev.output;
+      if (ev.thought != null) turn.usage.thought = ev.thought;
+      if (ev.cache_read != null) turn.usage.cacheRead = ev.cache_read;
+      if (ev.cache_write != null) turn.usage.cacheWrite = ev.cache_write;
       if (ev.output != null) turn.samples.push({ t: ev.t, out: turn.usage.output });
       if (ev.cost_usd != null) turn.costUsd = ev.cost_usd;
       if (ev.context_used != null) {
