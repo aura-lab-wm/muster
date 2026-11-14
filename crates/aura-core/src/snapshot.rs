@@ -1,0 +1,1104 @@
+//! Per-turn work tree snapshots and undo, with plain git plumbing.
+//!
+//! A snapshot is a commit object holding the whole work tree (tracked files as they are on disk,
+//! plus untracked files not excluded by `.gitignore`), kept alive by a ref under
+//! `refs/aura/<session>/<label>`. It is built through a private temporary index, so HEAD, the
+//! real index, the stash and the working files are never touched by taking one.
+//!
+//! Everything here treats the repository as hostile (an agent can write to it): every git
+//! command runs with hooks, fsmonitor, system and global config switched off; files are hashed
+//! with `--no-filters`, so no clean/smudge/process filter runs; ref updates never follow a
+//! symbolic ref; and undo writes and deletes through directory file descriptors opened with
+//! `O_NOFOLLOW`, so a swapped-in symlink cannot redirect it outside the work tree.
+
+use crate::sanitize;
+use anyhow::{anyhow, bail, Context, Result};
+use std::collections::BTreeMap;
+use std::ffi::{CString, OsStr};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+fn valid_part(s: &str, max: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= max
+        && !s.starts_with('.')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+}
+
+fn ref_name(session: &str, label: &str) -> Result<String> {
+    if !valid_part(session, 64) {
+        bail!("session id {session:?} is not usable in a ref name");
+    }
+    if !valid_part(label, 40) {
+        bail!("snapshot label {label:?} is not usable in a ref name");
+    }
+    Ok(format!("refs/aura/{session}/{label}"))
+}
+
+fn run_git_bytes(
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let mut c = Command::new("git");
+    c.arg("-C")
+        .arg(cwd)
+        // No program named by the repository's (or the user's) configuration may run for us.
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.attributesFile=/dev/null",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.quotepath=off",
+            "-c",
+            "gc.auto=0",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_AUTHOR_NAME", "aura")
+        .env("GIT_AUTHOR_EMAIL", "aura@localhost")
+        .env("GIT_COMMITTER_NAME", "aura")
+        .env("GIT_COMMITTER_EMAIL", "aura@localhost")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let mut child = c.spawn().context("cannot run git")?;
+    let writer = stdin.map(|data| {
+        use std::io::Write;
+        let mut w = child.stdin.take().expect("piped");
+        let data = data.to_vec();
+        std::thread::spawn(move || {
+            let _ = w.write_all(&data);
+        })
+    });
+    let out = child.wait_with_output()?;
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    if !out.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.first().copied().unwrap_or(""),
+            sanitize::clean_trunc(&String::from_utf8_lossy(&out.stderr), 200)
+        );
+    }
+    Ok(out.stdout)
+}
+
+fn run_git(
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: Option<&[u8]>,
+) -> Result<String> {
+    run_git_bytes(cwd, args, env, stdin).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+fn git(cwd: &Path, args: &[&str]) -> Result<String> {
+    run_git(cwd, args, &[], None).map(|s| s.trim().to_string())
+}
+
+/// Is `cwd` inside a git work tree?
+pub fn in_work_tree(cwd: &Path) -> bool {
+    git(cwd, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|s| s == "true")
+}
+
+fn toplevel(cwd: &Path) -> Result<PathBuf> {
+    Ok(PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"])?))
+}
+
+fn git_dir(cwd: &Path) -> Result<PathBuf> {
+    Ok(PathBuf::from(git(
+        cwd,
+        &["rev-parse", "--absolute-git-dir"],
+    )?))
+}
+
+struct TempIndex(PathBuf);
+
+impl TempIndex {
+    fn new(cwd: &Path) -> Result<TempIndex> {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        Ok(TempIndex(
+            git_dir(cwd)?.join(format!("aura-index-{}-{n}", std::process::id())),
+        ))
+    }
+    fn env(&self) -> [(&'static str, &str); 1] {
+        [("GIT_INDEX_FILE", self.0.to_str().unwrap_or(""))]
+    }
+}
+
+impl Drop for TempIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `-z` separated fields, as byte strings.
+fn nul_split(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    b.split(|c| *c == 0).filter(|s| !s.is_empty())
+}
+
+/// The tree object of the work tree as it is on disk right now: every file git tracks (even one
+/// a later `.gitignore` rule matches) plus every untracked file the ignore rules do not exclude.
+/// Files are hashed without filters, so what is stored is what is on disk.
+pub fn work_tree_id(cwd: &Path) -> Result<String> {
+    let top = toplevel(cwd)?;
+    // (mode, blob) for paths we do not hash ourselves (submodule commits).
+    let mut gitlinks: BTreeMap<Vec<u8>, String> = BTreeMap::new();
+    let mut paths: Vec<Vec<u8>> = Vec::new();
+    let cached = run_git_bytes(&top, &["ls-files", "-z", "-s"], &[], None)?;
+    for rec in nul_split(&cached) {
+        // "<mode> <sha> <stage>\t<path>"
+        let Some(tab) = rec.iter().position(|c| *c == b'\t') else {
+            continue;
+        };
+        let meta = String::from_utf8_lossy(&rec[..tab]).into_owned();
+        let path = rec[tab + 1..].to_vec();
+        let mut f = meta.split(' ');
+        let (mode, sha) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+        if mode == "160000" {
+            gitlinks.insert(path, sha.to_string());
+        } else {
+            paths.push(path);
+        }
+    }
+    let others = run_git_bytes(
+        &top,
+        &["ls-files", "-z", "--others", "--exclude-standard"],
+        &[],
+        None,
+    )?;
+    for p in nul_split(&others) {
+        if !p.ends_with(b"/") {
+            paths.push(p.to_vec());
+        }
+    }
+    paths.sort();
+    paths.dedup();
+
+    // (mode, path) for files to hash from disk, symlinks hashed from their target text.
+    let mut files: Vec<(&'static str, Vec<u8>)> = Vec::new();
+    let mut links: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for p in &paths {
+        let full = top.join(OsStr::from_bytes(p));
+        let Ok(md) = std::fs::symlink_metadata(&full) else {
+            continue; // deleted
+        };
+        if md.file_type().is_symlink() {
+            if let Ok(t) = std::fs::read_link(&full) {
+                links.push((p.clone(), t.as_os_str().as_bytes().to_vec()));
+            }
+        } else if md.file_type().is_file() {
+            files.push((
+                if md.mode() & 0o111 != 0 {
+                    "100755"
+                } else {
+                    "100644"
+                },
+                p.clone(),
+            ));
+        }
+    }
+
+    let mut index_info: Vec<u8> = Vec::new();
+    let mut put = |mode: &str, sha: &str, path: &[u8]| {
+        index_info.extend_from_slice(format!("{mode} {sha}\t").as_bytes());
+        index_info.extend_from_slice(path);
+        index_info.push(0);
+    };
+    let (plain, odd): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|(_, p)| !p.contains(&b'\n') && !p.starts_with(b"\""));
+    if !plain.is_empty() {
+        let mut list = Vec::new();
+        for (_, p) in &plain {
+            list.extend_from_slice(p);
+            list.push(b'\n');
+        }
+        let out = run_git(
+            &top,
+            &["hash-object", "-w", "--no-filters", "--stdin-paths"],
+            &[],
+            Some(&list),
+        )?;
+        let shas: Vec<&str> = out.lines().collect();
+        if shas.len() != plain.len() {
+            bail!(
+                "git hash-object returned {} ids for {} files",
+                shas.len(),
+                plain.len()
+            );
+        }
+        for ((mode, p), sha) in plain.iter().zip(shas) {
+            put(mode, sha, p);
+        }
+    }
+    for (mode, p) in &odd {
+        let full = top.join(OsStr::from_bytes(p));
+        let sha = run_git(
+            &top,
+            &[
+                "hash-object",
+                "-w",
+                "--no-filters",
+                "--",
+                full.to_str().ok_or_else(|| anyhow!("non-utf8 path"))?,
+            ],
+            &[],
+            None,
+        )?;
+        put(mode, sha.trim(), p);
+    }
+    for (p, target) in &links {
+        let sha = run_git(&top, &["hash-object", "-w", "--stdin"], &[], Some(target))?;
+        put("120000", sha.trim(), p);
+    }
+    for (p, sha) in &gitlinks {
+        put("160000", sha, p);
+    }
+    let idx = TempIndex::new(cwd)?;
+    run_git(
+        &top,
+        &["update-index", "--add", "-z", "--index-info"],
+        &idx.env(),
+        Some(&index_info),
+    )?;
+    Ok(run_git(&top, &["write-tree"], &idx.env(), None)?
+        .trim()
+        .to_string())
+}
+
+fn commit_tree(cwd: &Path, tree: &str, message: &str) -> Result<String> {
+    let head = git(cwd, &["rev-parse", "-q", "--verify", "HEAD"]).ok();
+    let mut args = vec!["commit-tree", tree, "-m", message];
+    if let Some(h) = head.as_deref() {
+        args.extend(["-p", h]);
+    }
+    git(cwd, &args)
+}
+
+fn is_symref(cwd: &Path, name: &str) -> bool {
+    git(cwd, &["symbolic-ref", "-q", name]).is_ok()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub ref_name: String,
+    pub commit: String,
+    pub tree: String,
+}
+
+/// Record the work tree as `refs/aura/<session>/<label>`. Replaces a ref of the same name, but
+/// never writes through a symbolic ref (an agent could have planted one pointing at a branch).
+pub fn snapshot(cwd: &Path, session: &str, label: &str) -> Result<Snapshot> {
+    let name = ref_name(session, label)?;
+    if is_symref(cwd, &name) {
+        bail!("{name} is a symbolic ref; refusing to write through it");
+    }
+    let tree = work_tree_id(cwd)?;
+    let commit = commit_tree(cwd, &tree, &format!("aura snapshot {session} {label}"))?;
+    // The old value (or "must not exist") is checked, and `--no-deref` keeps a symref that
+    // appears in between from being followed.
+    let old = git(cwd, &["rev-parse", "-q", "--verify", &name]).unwrap_or_default();
+    git(cwd, &["update-ref", "--no-deref", &name, &commit, &old])?;
+    Ok(Snapshot {
+        ref_name: name,
+        commit,
+        tree,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapRef {
+    pub session: String,
+    pub label: String,
+    pub ref_name: String,
+    pub commit: String,
+    pub tree: String,
+}
+
+/// The snapshot refs of a session (or of every session), oldest first. Symbolic refs are not
+/// snapshots and are skipped.
+pub fn list(cwd: &Path, session: Option<&str>) -> Result<Vec<SnapRef>> {
+    let pat = match session {
+        Some(s) => {
+            ref_name(s, "x")?;
+            format!("refs/aura/{s}/")
+        }
+        None => "refs/aura/".to_string(),
+    };
+    let out = git(
+        cwd,
+        &[
+            "for-each-ref",
+            "--sort=creatordate",
+            "--format=%(refname)\t%(objectname)\t%(tree)\t%(symref)",
+            &pat,
+        ],
+    )?;
+    let mut v: Vec<SnapRef> = out
+        .lines()
+        .filter_map(|l| {
+            let mut p = l.split('\t');
+            let (r, c, t, sym) = (p.next()?, p.next()?, p.next()?, p.next().unwrap_or(""));
+            if !sym.is_empty() {
+                return None;
+            }
+            let rest = r.strip_prefix("refs/aura/")?;
+            let (s, label) = rest.split_once('/')?;
+            Some(SnapRef {
+                session: s.into(),
+                label: label.into(),
+                ref_name: r.into(),
+                commit: c.into(),
+                tree: t.into(),
+            })
+        })
+        .collect();
+    // creatordate has one-second resolution; order by turn number inside a second.
+    v.sort_by_key(|r| sort_key(&r.label));
+    Ok(v)
+}
+
+fn sort_key(label: &str) -> (u32, u32) {
+    // "3" -> (3,0), "3-end" -> (3,1), "undo-2" -> (u32::MAX, 2)
+    if let Some(n) = label.strip_prefix("undo-") {
+        return (u32::MAX, n.parse().unwrap_or(0));
+    }
+    let (n, end) = match label.strip_suffix("-end") {
+        Some(n) => (n, 1),
+        None => (label, 0),
+    };
+    (n.parse().unwrap_or(u32::MAX - 1), end)
+}
+
+// ---- file operations that cannot be redirected by a symlink -------------------------------
+
+fn cstr(b: &[u8]) -> Result<CString> {
+    CString::new(b).map_err(|_| anyhow!("path component holds a NUL"))
+}
+
+fn errno() -> std::io::Error {
+    std::io::Error::last_os_error()
+}
+
+/// A directory held open by descriptor. Components below it are opened relative to it with
+/// `O_NOFOLLOW`, so what was checked is what is used.
+struct Dir(OwnedFd);
+
+impl Dir {
+    fn root(p: &Path) -> Result<Dir> {
+        let c = cstr(p.as_os_str().as_bytes())?;
+        // SAFETY: plain open(2) on a NUL-terminated path.
+        let fd = unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            bail!("cannot open {}: {}", p.display(), errno());
+        }
+        // SAFETY: fd is a fresh descriptor we own.
+        Ok(Dir(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    fn fd(&self) -> RawFd {
+        self.0.as_raw_fd()
+    }
+
+    /// Open a subdirectory without following a symlink. `Ok(None)` = it does not exist.
+    fn open_sub(&self, name: &[u8]) -> Result<Option<Dir>> {
+        let c = cstr(name)?;
+        // SAFETY: openat relative to a held directory fd.
+        let fd = unsafe {
+            libc::openat(
+                self.fd(),
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd >= 0 {
+            // SAFETY: fresh descriptor.
+            return Ok(Some(Dir(unsafe { OwnedFd::from_raw_fd(fd) })));
+        }
+        let e = errno();
+        match e.raw_os_error() {
+            Some(libc::ENOENT) => Ok(None),
+            // ELOOP: a symlink is there. ENOTDIR: a file is there.
+            Some(libc::ELOOP) | Some(libc::ENOTDIR) => bail!(
+                "refusing to go through {:?}: it is a symlink or a file, not a directory",
+                String::from_utf8_lossy(name)
+            ),
+            _ => bail!("cannot open {:?}: {e}", String::from_utf8_lossy(name)),
+        }
+    }
+
+    fn unlink(&self, name: &[u8], dir: bool) -> std::io::Result<()> {
+        let c = CString::new(name).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        // SAFETY: unlinkat relative to a held directory fd; it never follows the final component.
+        let r = unsafe {
+            libc::unlinkat(
+                self.fd(),
+                c.as_ptr(),
+                if dir { libc::AT_REMOVEDIR } else { 0 },
+            )
+        };
+        if r == 0 {
+            Ok(())
+        } else {
+            Err(errno())
+        }
+    }
+
+    fn mkdir(&self, name: &[u8]) -> Result<()> {
+        let c = cstr(name)?;
+        // SAFETY: mkdirat relative to a held directory fd.
+        if unsafe { libc::mkdirat(self.fd(), c.as_ptr(), 0o755) } != 0 {
+            let e = errno();
+            if e.raw_os_error() != Some(libc::EEXIST) {
+                bail!("cannot create {:?}: {e}", String::from_utf8_lossy(name));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn components(path: &str) -> Result<Vec<&[u8]>> {
+    let comps: Vec<&[u8]> = path.as_bytes().split(|c| *c == b'/').collect();
+    if comps
+        .iter()
+        .any(|c| c.is_empty() || *c == b"." || *c == b".." || *c == b".git")
+    {
+        bail!("refusing a snapshot path that leaves the work tree: {path:?}");
+    }
+    Ok(comps)
+}
+
+/// Remove `path` (a file or symlink) below `root`, then any directories that became empty.
+/// Every ancestor is opened with `O_NOFOLLOW`; a symlinked ancestor is an error, not followed.
+fn remove_below(root: &Dir, path: &str) -> Result<()> {
+    let comps = components(path)?;
+    let (leaf, dirs) = comps.split_last().expect("non-empty");
+    let mut chain: Vec<Dir> = Vec::new();
+    for c in dirs {
+        let parent = chain.last().unwrap_or(root);
+        match parent.open_sub(c)? {
+            Some(d) => chain.push(d),
+            None => return Ok(()), // already gone
+        }
+    }
+    let parent = chain.last().unwrap_or(root);
+    match parent.unlink(leaf, false) {
+        Ok(()) => {}
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
+        Err(e) => bail!("cannot remove {path}: {e}"),
+    }
+    for (i, name) in dirs.iter().enumerate().rev() {
+        let parent = if i == 0 { root } else { &chain[i - 1] };
+        if parent.unlink(name, true).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Create `path` below `root` with `data`, replacing whatever is there, never through a symlink.
+fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Result<()> {
+    let comps = components(path)?;
+    let (leaf, dirs) = comps.split_last().expect("non-empty");
+    let mut chain: Vec<Dir> = Vec::new();
+    for c in dirs {
+        let parent = chain.last().unwrap_or(root);
+        let d = match parent.open_sub(c) {
+            Ok(Some(d)) => d,
+            Ok(None) => {
+                parent.mkdir(c)?;
+                parent
+                    .open_sub(c)?
+                    .ok_or_else(|| anyhow!("directory vanished"))?
+            }
+            Err(_) => {
+                // a symlink or file sits where the snapshot has a directory: replace that entry
+                // itself (unlinkat does not follow it), then make the directory.
+                parent
+                    .unlink(c, false)
+                    .map_err(|e| anyhow!("cannot replace {:?}: {e}", String::from_utf8_lossy(c)))?;
+                parent.mkdir(c)?;
+                parent
+                    .open_sub(c)?
+                    .ok_or_else(|| anyhow!("directory vanished"))?
+            }
+        };
+        chain.push(d);
+    }
+    let parent = chain.last().unwrap_or(root);
+    if let Err(e) = parent.unlink(leaf, false) {
+        match e.raw_os_error() {
+            Some(libc::ENOENT) => {}
+            Some(libc::EISDIR) | Some(libc::EPERM) => parent
+                .unlink(leaf, true)
+                .map_err(|e| anyhow!("cannot replace directory {path}: {e}"))?,
+            _ => bail!("cannot replace {path}: {e}"),
+        }
+    }
+    let c = cstr(leaf)?;
+    match kind {
+        Kind::Symlink => {
+            let t = cstr(data)?;
+            // SAFETY: symlinkat relative to a held directory fd.
+            if unsafe { libc::symlinkat(t.as_ptr(), parent.fd(), c.as_ptr()) } != 0 {
+                bail!("cannot create symlink {path}: {}", errno());
+            }
+        }
+        Kind::File { exec } => {
+            // SAFETY: openat with O_EXCL|O_NOFOLLOW relative to a held directory fd.
+            let fd = unsafe {
+                libc::openat(
+                    parent.fd(),
+                    c.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o600 as libc::c_uint,
+                )
+            };
+            if fd < 0 {
+                bail!("cannot create {path}: {}", errno());
+            }
+            // SAFETY: fresh descriptor we own.
+            let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+            use std::io::Write;
+            f.write_all(data)?;
+            f.set_permissions(std::fs::Permissions::from_mode(if exec {
+                0o755
+            } else {
+                0o644
+            }))?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    File { exec: bool },
+    Symlink,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoReport {
+    pub target: String,
+    pub restored: usize,
+    pub removed: usize,
+    /// A snapshot of the state undo replaced; undo it to redo.
+    pub pre_undo: String,
+    pub pre_undo_label: String,
+}
+
+/// Restore the work tree to snapshot `<session>/<target>` (a turn number, `<n>-end` or
+/// `undo-<k>`). Refuses when the work tree matches none of the session's snapshots (it holds
+/// changes aura never saw) unless `force`. The current state is snapshotted first.
+pub fn undo(cwd: &Path, session: &str, target: &str, force: bool) -> Result<UndoReport> {
+    undo_with(cwd, session, target, force, &mut || {})
+}
+
+/// `undo`, with a callback that runs after the plan is made and before any file is touched
+/// (tests use it to swap a directory for a symlink at the worst moment).
+#[doc(hidden)]
+pub fn undo_with(
+    cwd: &Path,
+    session: &str,
+    target: &str,
+    force: bool,
+    between: &mut dyn FnMut(),
+) -> Result<UndoReport> {
+    let target_ref = ref_name(session, target)?;
+    if is_symref(cwd, &target_ref) {
+        bail!("{target_ref} is a symbolic ref, not a snapshot");
+    }
+    let snap_tree = git(
+        cwd,
+        &[
+            "rev-parse",
+            "-q",
+            "--verify",
+            &format!("{target_ref}^{{tree}}"),
+        ],
+    )
+    .map_err(|_| anyhow!("no snapshot {target:?} for session {session}"))?;
+    let known = list(cwd, Some(session))?;
+    let cur_tree = work_tree_id(cwd)?;
+    if !force && !known.iter().any(|r| r.tree == cur_tree) {
+        bail!(
+            "the work tree has changes that no snapshot of session {session} contains \
+             (edits aura did not see); re-run with --force to undo anyway (they are saved first)"
+        );
+    }
+    // Save the current state so this undo can itself be undone.
+    let k = known
+        .iter()
+        .filter(|r| r.label.starts_with("undo-"))
+        .count()
+        + 1;
+    let pre_label = format!("undo-{k}");
+    let pre = snapshot(cwd, session, &pre_label)?;
+    debug_assert_eq!(pre.tree, cur_tree);
+
+    let top = toplevel(cwd)?;
+    let diff = run_git(
+        &top,
+        &[
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            &cur_tree,
+            &snap_tree,
+        ],
+        &[],
+        None,
+    )?;
+    let mut to_write: Vec<String> = Vec::new();
+    let mut to_delete: Vec<String> = Vec::new();
+    let mut it = diff.split('\0').filter(|s| !s.is_empty());
+    while let (Some(status), Some(path)) = (it.next(), it.next()) {
+        components(path)?; // validated before anything is touched
+        match status {
+            "D" => to_delete.push(path.to_string()),
+            _ => to_write.push(path.to_string()),
+        }
+    }
+    // What to write: mode and blob of each path in the snapshot tree.
+    let ls = run_git_bytes(
+        &top,
+        &["ls-tree", "-r", "-z", "--full-tree", &snap_tree],
+        &[],
+        None,
+    )?;
+    let mut entries: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for rec in nul_split(&ls) {
+        // "<mode> blob <sha>\t<path>"
+        let Some(tab) = rec.iter().position(|c| *c == b'\t') else {
+            continue;
+        };
+        let meta = String::from_utf8_lossy(&rec[..tab]).into_owned();
+        let mut f = meta.split(' ');
+        let (mode, _ty, sha) = (f.next().unwrap_or(""), f.next(), f.next().unwrap_or(""));
+        entries.insert(
+            String::from_utf8_lossy(&rec[tab + 1..]).into_owned(),
+            (mode.to_string(), sha.to_string()),
+        );
+    }
+    let mut blobs: Vec<(String, Kind, Vec<u8>)> = Vec::new();
+    for p in &to_write {
+        let Some((mode, sha)) = entries.get(p) else {
+            continue;
+        };
+        let kind = match mode.as_str() {
+            "120000" => Kind::Symlink,
+            "100755" => Kind::File { exec: true },
+            "100644" => Kind::File { exec: false },
+            _ => continue, // submodules cannot be restored from a snapshot
+        };
+        blobs.push((
+            p.clone(),
+            kind,
+            run_git_bytes(&top, &["cat-file", "blob", sha], &[], None)?,
+        ));
+    }
+
+    between();
+
+    let root = Dir::root(&top)?;
+    for p in &to_delete {
+        remove_below(&root, p)?;
+    }
+    for (p, kind, data) in &blobs {
+        write_below(&root, p, *kind, data)?;
+    }
+    Ok(UndoReport {
+        target: target.to_string(),
+        restored: blobs.len(),
+        removed: to_delete.len(),
+        pre_undo: pre.ref_name,
+        pre_undo_label: pre_label,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    }
+
+    fn repo() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        sh(d.path(), &["init", "-q", "-b", "main"]);
+        fs::write(d.path().join("a.txt"), "one\n").unwrap();
+        fs::write(d.path().join(".gitignore"), "ignored.log\n").unwrap();
+        fs::create_dir(d.path().join("sub")).unwrap();
+        fs::write(d.path().join("sub/b.txt"), "bee\n").unwrap();
+        sh(d.path(), &["add", "-A"]);
+        sh(d.path(), &["commit", "-q", "-m", "init"]);
+        d
+    }
+
+    fn read(d: &Path, p: &str) -> Option<String> {
+        fs::read_to_string(d.join(p)).ok()
+    }
+
+    #[test]
+    fn a_snapshot_touches_nothing_but_its_ref() {
+        let d = repo();
+        fs::write(d.path().join("a.txt"), "two\n").unwrap();
+        fs::write(d.path().join("new.txt"), "n\n").unwrap();
+        sh(d.path(), &["add", "new.txt"]);
+        fs::write(d.path().join("untracked.txt"), "u\n").unwrap();
+        fs::write(d.path().join("ignored.log"), "x\n").unwrap();
+        let head = sh(d.path(), &["rev-parse", "HEAD"]);
+        let status = sh(d.path(), &["status", "--porcelain"]);
+        let stash = sh(d.path(), &["stash", "list"]);
+        let s = snapshot(d.path(), "s1", "1").unwrap();
+        assert_eq!(s.ref_name, "refs/aura/s1/1");
+        assert_eq!(sh(d.path(), &["rev-parse", "HEAD"]), head);
+        assert_eq!(sh(d.path(), &["status", "--porcelain"]), status);
+        assert_eq!(sh(d.path(), &["stash", "list"]), stash);
+        let files = sh(d.path(), &["ls-tree", "-r", "--name-only", &s.tree]);
+        assert!(files.contains("untracked.txt") && files.contains("new.txt"));
+        assert!(!files.contains("ignored.log"));
+        assert_eq!(sh(d.path(), &["show", &format!("{}:a.txt", s.tree)]), "two");
+        assert!(!sh(d.path(), &["rev-parse", "--absolute-git-dir"]).is_empty());
+        let leftovers = fs::read_dir(git_dir(d.path()).unwrap())
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("aura-index")
+            })
+            .count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn snapshot_works_in_a_repo_with_no_commits() {
+        let d = tempfile::tempdir().unwrap();
+        sh(d.path(), &["init", "-q"]);
+        fs::write(d.path().join("f"), "x").unwrap();
+        let s = snapshot(d.path(), "s", "1").unwrap();
+        assert_eq!(sh(d.path(), &["cat-file", "-t", &s.commit]), "commit");
+    }
+
+    #[test]
+    fn edit_undo_redo() {
+        let d = repo();
+        let p = d.path();
+        snapshot(p, "s", "1").unwrap(); // before the turn
+        fs::write(p.join("a.txt"), "two\n").unwrap(); // the agent's edits
+        fs::write(p.join("sub/c.txt"), "new\n").unwrap();
+        fs::remove_file(p.join("sub/b.txt")).unwrap();
+        snapshot(p, "s", "1-end").unwrap();
+
+        let r = undo(p, "s", "1", false).unwrap();
+        assert_eq!(read(p, "a.txt").unwrap(), "one\n");
+        assert_eq!(read(p, "sub/b.txt").unwrap(), "bee\n");
+        assert!(read(p, "sub/c.txt").is_none());
+        assert_eq!((r.restored, r.removed), (2, 1));
+        assert_eq!(r.pre_undo_label, "undo-1");
+
+        // redo: undo the undo
+        undo(p, "s", "undo-1", false).unwrap();
+        assert_eq!(read(p, "a.txt").unwrap(), "two\n");
+        assert_eq!(read(p, "sub/c.txt").unwrap(), "new\n");
+        assert!(read(p, "sub/b.txt").is_none());
+        // HEAD never moved
+        assert_eq!(sh(p, &["log", "--oneline"]).lines().count(), 1);
+    }
+
+    #[test]
+    fn undo_refuses_unseen_edits_unless_forced_and_saves_them() {
+        let d = repo();
+        let p = d.path();
+        snapshot(p, "s", "1").unwrap();
+        fs::write(p.join("a.txt"), "agent\n").unwrap();
+        snapshot(p, "s", "1-end").unwrap();
+        fs::write(p.join("a.txt"), "the user's own edit\n").unwrap();
+        let e = undo(p, "s", "1", false).unwrap_err().to_string();
+        assert!(e.contains("--force"), "{e}");
+        assert_eq!(read(p, "a.txt").unwrap(), "the user's own edit\n");
+        undo(p, "s", "1", true).unwrap();
+        assert_eq!(read(p, "a.txt").unwrap(), "one\n");
+        undo(p, "s", "undo-1", true).unwrap();
+        assert_eq!(read(p, "a.txt").unwrap(), "the user's own edit\n");
+    }
+
+    #[test]
+    fn undo_handles_a_file_becoming_a_directory() {
+        let d = repo();
+        let p = d.path();
+        fs::write(p.join("x"), "file\n").unwrap();
+        snapshot(p, "s", "1").unwrap();
+        fs::remove_file(p.join("x")).unwrap();
+        fs::create_dir(p.join("x")).unwrap();
+        fs::write(p.join("x/inner"), "i\n").unwrap();
+        snapshot(p, "s", "1-end").unwrap();
+        undo(p, "s", "1", false).unwrap();
+        assert_eq!(read(p, "x").unwrap(), "file\n");
+        undo(p, "s", "undo-1", false).unwrap();
+        assert_eq!(read(p, "x/inner").unwrap(), "i\n");
+    }
+
+    #[test]
+    fn unknown_targets_and_hostile_names_are_refused() {
+        let d = repo();
+        let p = d.path();
+        assert!(undo(p, "s", "9", false).is_err());
+        assert!(snapshot(p, "../x", "1").is_err());
+        assert!(snapshot(p, "s", "a b").is_err());
+        assert!(!in_work_tree(
+            &std::env::temp_dir().join("definitely-not-a-repo-xyz")
+        ));
+    }
+
+    #[test]
+    fn list_orders_by_turn_then_end_then_undo() {
+        let d = repo();
+        let p = d.path();
+        for l in ["2", "1-end", "1", "2-end"] {
+            snapshot(p, "s", l).unwrap();
+        }
+        undo(p, "s", "1", true).unwrap();
+        let labels: Vec<_> = list(p, Some("s"))
+            .unwrap()
+            .into_iter()
+            .map(|r| r.label)
+            .collect();
+        assert_eq!(labels, ["1", "1-end", "2", "2-end", "undo-1"]);
+        assert_eq!(list(p, None).unwrap().len(), 5);
+    }
+
+    // ---- hostile repository / agent ---------------------------------------------------------
+
+    #[test]
+    fn undo_never_deletes_through_a_directory_swapped_for_a_symlink() {
+        let d = repo();
+        let p = d.path();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("new.txt"), "precious\n").unwrap();
+        snapshot(p, "s", "1").unwrap();
+        fs::create_dir_all(p.join("sub")).unwrap();
+        fs::write(p.join("sub/new.txt"), "agent\n").unwrap();
+        snapshot(p, "s", "1-end").unwrap();
+        // between the plan (delete sub/new.txt) and the delete, `sub` becomes a symlink outward
+        let swap = || {
+            fs::remove_dir_all(p.join("sub")).unwrap();
+            std::os::unix::fs::symlink(outside.path(), p.join("sub")).unwrap();
+        };
+        let e = undo_with(p, "s", "1", false, &mut { swap })
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("symlink"), "{e}");
+        assert_eq!(
+            fs::read_to_string(outside.path().join("new.txt")).unwrap(),
+            "precious\n"
+        );
+        assert!(fs::symlink_metadata(p.join("sub"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    #[test]
+    fn undo_never_writes_through_a_symlinked_directory_either() {
+        let d = repo();
+        let p = d.path();
+        let outside = tempfile::tempdir().unwrap();
+        snapshot(p, "s", "1").unwrap(); // has sub/b.txt
+        fs::remove_dir_all(p.join("sub")).unwrap();
+        snapshot(p, "s", "1-end").unwrap();
+        std::os::unix::fs::symlink(outside.path(), p.join("sub")).unwrap();
+        // the work tree now differs from every snapshot, so force; the restore replaces the symlink
+        undo(p, "s", "1", true).unwrap();
+        assert!(
+            fs::read_dir(outside.path()).unwrap().next().is_none(),
+            "nothing written outside"
+        );
+        assert_eq!(read(p, "sub/b.txt").unwrap(), "bee\n");
+        assert!(fs::symlink_metadata(p.join("sub"))
+            .unwrap()
+            .file_type()
+            .is_dir());
+    }
+
+    fn marker_script(path: &Path, marker: &Path) {
+        fs::write(
+            path,
+            format!("#!/bin/sh\ntouch {}\ncat\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn no_repo_configured_program_runs_for_snapshot_undo_or_redo() {
+        let d = repo();
+        let p = d.path();
+        let marks = tempfile::tempdir().unwrap();
+        let m = |n: &str| marks.path().join(n);
+        // a reference-transaction hook, a hooksPath hook, clean/smudge/process filters, an fsmonitor
+        let hooks = p.join(".git/hooks");
+        marker_script(&hooks.join("reference-transaction"), &m("hook"));
+        let hp = tempfile::tempdir().unwrap();
+        marker_script(&hp.path().join("reference-transaction"), &m("hookspath"));
+        marker_script(&p.join("filter.sh"), &m("filter"));
+        marker_script(&p.join("fsmon.sh"), &m("fsmonitor"));
+        let f = p.join("filter.sh");
+        sh(
+            p,
+            &["config", "core.hooksPath", hp.path().to_str().unwrap()],
+        );
+        sh(p, &["config", "filter.x.clean", f.to_str().unwrap()]);
+        sh(p, &["config", "filter.x.smudge", f.to_str().unwrap()]);
+        sh(p, &["config", "filter.x.process", f.to_str().unwrap()]);
+        sh(
+            p,
+            &[
+                "config",
+                "core.fsmonitor",
+                p.join("fsmon.sh").to_str().unwrap(),
+            ],
+        );
+        fs::write(p.join(".gitattributes"), "* filter=x\n").unwrap();
+        fs::write(p.join(".git/info/attributes"), "* filter=x\n").unwrap();
+
+        snapshot(p, "s", "1").unwrap();
+        fs::write(p.join("a.txt"), "two\n").unwrap();
+        fs::write(p.join("brand-new.txt"), "n\n").unwrap();
+        snapshot(p, "s", "1-end").unwrap();
+        undo(p, "s", "1", false).unwrap();
+        assert_eq!(read(p, "a.txt").unwrap(), "one\n");
+        undo(p, "s", "undo-1", false).unwrap();
+        assert_eq!(read(p, "a.txt").unwrap(), "two\n");
+        let found: Vec<_> = fs::read_dir(marks.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(found.is_empty(), "a repo-configured program ran: {found:?}");
+        // and the content is exactly what is on disk (no filter rewrote it)
+        let s = list(p, Some("s")).unwrap();
+        let end = s.iter().find(|r| r.label == "1-end").unwrap();
+        assert_eq!(sh(p, &["show", &format!("{}:a.txt", end.tree)]), "two");
+    }
+
+    #[test]
+    fn a_planted_symbolic_ref_does_not_move_a_branch() {
+        let d = repo();
+        let p = d.path();
+        let main_before = sh(p, &["rev-parse", "refs/heads/main"]);
+        sh(p, &["symbolic-ref", "refs/aura/s/1-end", "refs/heads/main"]);
+        fs::write(p.join("a.txt"), "changed\n").unwrap();
+        let e = snapshot(p, "s", "1-end").unwrap_err().to_string();
+        assert!(e.contains("symbolic"), "{e}");
+        assert_eq!(sh(p, &["rev-parse", "refs/heads/main"]), main_before);
+        assert_eq!(sh(p, &["rev-parse", "HEAD"]), main_before);
+        // it is not a snapshot to list or to undo to, either
+        assert!(list(p, Some("s")).unwrap().is_empty());
+        assert!(undo(p, "s", "1-end", true).is_err());
+        assert_eq!(sh(p, &["rev-parse", "refs/heads/main"]), main_before);
+    }
+
+    #[test]
+    fn tracked_files_that_match_an_ignore_rule_are_still_snapshotted() {
+        let d = repo();
+        let p = d.path();
+        fs::write(p.join("t.txt"), "v1\n").unwrap();
+        sh(p, &["add", "t.txt"]);
+        sh(p, &["commit", "-q", "-m", "track t"]);
+        snapshot(p, "s", "1").unwrap();
+        fs::write(p.join("t.txt"), "v2\n").unwrap();
+        fs::write(p.join(".gitignore"), "ignored.log\nt.txt\n").unwrap();
+        let end = snapshot(p, "s", "1-end").unwrap();
+        assert_eq!(sh(p, &["show", &format!("{}:t.txt", end.tree)]), "v2");
+        undo(p, "s", "1", false).unwrap();
+        assert_eq!(read(p, "t.txt").unwrap(), "v1\n");
+        undo(p, "s", "undo-1", false).unwrap();
+        assert_eq!(
+            read(p, "t.txt").unwrap(),
+            "v2\n",
+            "redo restores the agent's version"
+        );
+    }
+
+    #[test]
+    fn symlinks_executables_and_odd_names_survive_a_round_trip() {
+        let d = repo();
+        let p = d.path();
+        snapshot(p, "s", "1").unwrap();
+        std::os::unix::fs::symlink("a.txt", p.join("link")).unwrap();
+        fs::write(p.join("run.sh"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(p.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(p.join("sp ace\u{e9}.txt"), "x").unwrap();
+        snapshot(p, "s", "1-end").unwrap();
+        undo(p, "s", "1", false).unwrap();
+        assert!(!p.join("link").exists() && fs::symlink_metadata(p.join("link")).is_err());
+        undo(p, "s", "undo-1", false).unwrap();
+        assert_eq!(fs::read_link(p.join("link")).unwrap(), Path::new("a.txt"));
+        assert_ne!(
+            fs::metadata(p.join("run.sh")).unwrap().permissions().mode() & 0o111,
+            0
+        );
+        assert_eq!(read(p, "sp ace\u{e9}.txt").unwrap(), "x");
+    }
+}

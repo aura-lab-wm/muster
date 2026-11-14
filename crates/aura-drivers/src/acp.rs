@@ -1,0 +1,802 @@
+//! Agent Client Protocol over stdio. Message shapes follow the ACP SDK schema
+//! (`@agentclientprotocol/sdk` 1.4.0, `schema/schema.json`) and what grok actually sends.
+//!
+//! aura's client capabilities are all false: an agent that calls `fs/*` or `terminal/*` gets
+//! JSON-RPC `-32601`.
+
+use crate::proto::{classify_error, Ctx, Proto};
+use crate::{Command, LaunchSpec, Policy, SessionInfo};
+use aura_core::event::*;
+use aura_core::probe::acp_initialize_params;
+use aura_core::rpc::{self, Frame};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
+
+enum Pending {
+    Initialize,
+    NewSession,
+    Prompt,
+    SetModel(String),
+}
+
+struct PendingPerm {
+    rpc_id: Value,
+    /// (kind, optionId) as the agent offered them.
+    options: Vec<(PermKind, String)>,
+}
+
+pub struct Acp {
+    agent: String,
+    build: String,
+    route: Option<String>,
+    cwd: String,
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    session_id: Option<String>,
+    info: SessionInfo,
+    ready: bool,
+    failed: Option<String>,
+    model_ids: Vec<String>,
+    model_option: Option<String>,
+    turn: Option<(u64, Instant)>,
+    queue: VecDeque<String>,
+    open_role: Option<Role>,
+    perms: HashMap<String, PendingPerm>,
+    perm_order: Vec<String>,
+    /// `usage_update` cost is cumulative for the session; a turn reports the part since it began.
+    cost_cum: f64,
+    cost_base: f64,
+    /// The baseline of the turn before, and whether a trailing update for it may still arrive:
+    /// a `usage_update` that comes before any other update of the new turn belongs to the old one.
+    cost_base_prev: f64,
+    late_open: bool,
+    turns_started: u32,
+}
+
+fn id_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn tool_kind(k: &str) -> ToolKind {
+    match k {
+        "read" => ToolKind::Read,
+        "edit" | "delete" | "move" => ToolKind::Edit,
+        "search" => ToolKind::Search,
+        "execute" => ToolKind::Run,
+        "fetch" => ToolKind::Fetch,
+        "think" => ToolKind::Think,
+        _ => ToolKind::Other,
+    }
+}
+
+fn tool_status(s: &str) -> ToolStatus {
+    match s {
+        "pending" => ToolStatus::Pending,
+        "completed" => ToolStatus::Ok,
+        "failed" => ToolStatus::Failed,
+        _ => ToolStatus::Running,
+    }
+}
+
+fn perm_kind(s: &str) -> Option<PermKind> {
+    Some(match s {
+        "allow_once" => PermKind::AllowOnce,
+        "allow_always" => PermKind::AllowAlways,
+        "reject_once" => PermKind::RejectOnce,
+        "reject_always" => PermKind::RejectAlways,
+        _ => return None,
+    })
+}
+
+fn u(v: &Value, key: &str) -> Option<u64> {
+    v.get(key).and_then(Value::as_u64)
+}
+
+/// Token numbers from a `session/prompt` result. The standard place is `result.usage`; grok
+/// puts them in `result._meta` (flat, and again under `_meta.usage`).
+pub fn usage_from_prompt_result(result: &Value) -> Option<Body> {
+    let candidates = [
+        result.get("usage"),
+        result.pointer("/_meta/usage"),
+        result.get("_meta"),
+    ];
+    for c in candidates.into_iter().flatten() {
+        if !c.is_object() {
+            continue;
+        }
+        let first = |keys: &[&str]| keys.iter().find_map(|k| u(c, k));
+        let (input, output) = (
+            first(&["inputTokens", "input_tokens"]),
+            first(&["outputTokens", "output_tokens"]),
+        );
+        if input.is_none() && output.is_none() {
+            continue;
+        }
+        return Some(Body::Usage {
+            input,
+            output,
+            thought: first(&["thoughtTokens", "reasoningTokens", "thought_tokens"]),
+            cache_read: first(&["cachedReadTokens", "cache_read_input_tokens"]),
+            cache_write: first(&["cachedWriteTokens", "cacheCreationTokens"]),
+            context_used: None,
+            context_size: None,
+            cost_usd: None,
+            source: UsageSource::Stream,
+        });
+    }
+    None
+}
+
+fn content_text(c: &Value) -> Option<String> {
+    (c.get("type").and_then(Value::as_str) == Some("text"))
+        .then(|| c.get("text").and_then(Value::as_str).map(str::to_string))
+        .flatten()
+}
+
+impl Acp {
+    fn id(&mut self, p: Pending) -> u64 {
+        self.next_id += 1;
+        self.pending.insert(self.next_id, p);
+        self.next_id
+    }
+
+    fn request(&mut self, cx: &mut Ctx, p: Pending, method: &str, params: Value) {
+        let id = self.id(p);
+        cx.write(rpc::request(id, method, params));
+    }
+
+    fn close_run(&mut self, cx: &mut Ctx) {
+        if let Some(role) = self.open_role.take() {
+            cx.emit(Body::MessageEnd { role });
+        }
+    }
+
+    fn chunk(&mut self, cx: &mut Ctx, role: Role, text: String) {
+        if self.open_role != Some(role) {
+            self.close_run(cx);
+            self.open_role = Some(role);
+        }
+        cx.emit(Body::Chunk { role, text });
+    }
+
+    fn fail(&mut self, cx: &mut Ctx, err: &Value, what: &str) {
+        let code = err.get("code").and_then(Value::as_i64);
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("error");
+        let (kind, retry) = classify_error(code, msg);
+        let full = format!("{what}: {msg}");
+        cx.error(kind, &full, retry);
+        self.failed = Some(aura_core::sanitize::clean_trunc(&full, 300));
+    }
+
+    fn start_prompt(&mut self, cx: &mut Ctx, text: &str) {
+        let Some(sid) = self.session_id.clone() else {
+            cx.error(
+                ErrorKind::Protocol,
+                "prompt before the session is open",
+                false,
+            );
+            return;
+        };
+        let id = self.id(Pending::Prompt);
+        self.turn = Some((id, Instant::now()));
+        self.cost_base_prev = self.cost_base;
+        self.cost_base = self.cost_cum;
+        self.late_open = self.turns_started > 0;
+        self.turns_started += 1;
+        cx.write(rpc::request(
+            id,
+            "session/prompt",
+            json!({"sessionId": sid, "prompt": [{"type": "text", "text": text}]}),
+        ));
+    }
+
+    fn next_queued(&mut self, cx: &mut Ctx) {
+        if self.turn.is_none() {
+            if let Some(t) = self.queue.pop_front() {
+                self.start_prompt(cx, &t);
+            }
+        }
+    }
+
+    fn on_response(
+        &mut self,
+        id: &Value,
+        result: Option<&Value>,
+        error: Option<&Value>,
+        cx: &mut Ctx,
+    ) {
+        let Some(p) = id.as_u64().and_then(|i| self.pending.remove(&i)) else {
+            cx.unmapped("response_unknown_id", &json!({"id": id}));
+            return;
+        };
+        match p {
+            Pending::Initialize => {
+                if let Some(e) = error {
+                    return self.fail(cx, e, "initialize failed");
+                }
+                let r = result.cloned().unwrap_or(Value::Null);
+                self.info.capabilities = json!({
+                    "agentCapabilities": r.get("agentCapabilities").cloned().unwrap_or(Value::Null),
+                    "agentInfo": r.get("agentInfo").cloned().unwrap_or(Value::Null),
+                    "authMethods": r.get("authMethods").cloned().unwrap_or(Value::Null),
+                    "protocolVersion": r.get("protocolVersion").cloned().unwrap_or(Value::Null),
+                });
+                self.request(
+                    cx,
+                    Pending::NewSession,
+                    "session/new",
+                    json!({"cwd": self.cwd, "mcpServers": []}),
+                );
+            }
+            Pending::NewSession => {
+                if let Some(e) = error {
+                    return self.fail(cx, e, "session/new failed");
+                }
+                let r = result.cloned().unwrap_or(Value::Null);
+                let Some(sid) = r.get("sessionId").and_then(Value::as_str) else {
+                    self.failed = Some("session/new returned no sessionId".into());
+                    cx.error(
+                        ErrorKind::Protocol,
+                        "session/new returned no sessionId",
+                        false,
+                    );
+                    return;
+                };
+                self.session_id = Some(sid.to_string());
+                self.info.agent_session_id = Some(sid.to_string());
+                if let Some(models) = r.get("models") {
+                    self.info.model_reported = models
+                        .get("currentModelId")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    self.model_ids = models
+                        .get("availableModels")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|m| {
+                                    m.get("modelId").and_then(Value::as_str).map(str::to_string)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                }
+                for o in r
+                    .get("configOptions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if o.get("category").and_then(Value::as_str) == Some("model") {
+                        self.model_option = o.get("id").and_then(Value::as_str).map(str::to_string);
+                        if self.info.model_reported.is_none() {
+                            self.info.model_reported = o
+                                .get("currentValue")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                        }
+                    }
+                }
+                if let Some(c) = self.info.capabilities.as_object_mut() {
+                    c.insert(
+                        "modes".into(),
+                        r.get("modes").cloned().unwrap_or(Value::Null),
+                    );
+                    c.insert("model_ids".into(), json!(self.model_ids));
+                }
+                self.ready = true;
+                cx.emit(Body::SessionStarted {
+                    agent: self.agent.clone(),
+                    build: self.build.clone(),
+                    route: self.route.clone(),
+                    model_reported: self.info.model_reported.clone(),
+                    agent_session_id: self.info.agent_session_id.clone(),
+                    capabilities: self.info.capabilities.clone(),
+                });
+            }
+            Pending::Prompt => {
+                let started = self.turn.take().map(|(_, t)| t);
+                self.close_run(cx);
+                if let Some(e) = error {
+                    let code = e.get("code").and_then(Value::as_i64);
+                    let msg = e
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("prompt failed");
+                    let (kind, retry) = classify_error(code, msg);
+                    cx.error(kind, msg, retry);
+                    // The prompt is over: say so, so a consumer never waits for a turn that is not running.
+                    cx.emit(Body::TurnEnd {
+                        stop_reason: "error".into(),
+                        duration_ms: started.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0),
+                    });
+                    self.queue.clear();
+                    return;
+                }
+                let r = result.cloned().unwrap_or(Value::Null);
+                if let Some(u) = usage_from_prompt_result(&r) {
+                    cx.emit(u);
+                }
+                cx.emit(Body::TurnEnd {
+                    stop_reason: r
+                        .get("stopReason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string(),
+                    duration_ms: started.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0),
+                });
+                self.next_queued(cx);
+            }
+            Pending::SetModel(m) => match error {
+                Some(e) => {
+                    let msg = e
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("rejected");
+                    cx.error(ErrorKind::Agent, &format!("set model failed: {msg}"), false);
+                }
+                None => {
+                    self.info.model_reported = Some(m.clone());
+                    cx.emit(Body::Notice {
+                        level: "info".into(),
+                        message: format!("model set to {m}"),
+                    });
+                }
+            },
+        }
+    }
+
+    fn on_permission(&mut self, id: &Value, params: &Value, cx: &mut Ctx) {
+        let rid = id_string(id);
+        let tc = params.get("toolCall").cloned().unwrap_or(Value::Null);
+        let options: Vec<(PermKind, String)> = params
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|o| {
+                Some((
+                    perm_kind(o.get("kind")?.as_str()?)?,
+                    o.get("optionId")?.as_str()?.to_string(),
+                ))
+            })
+            .collect();
+        let mut kinds: Vec<PermKind> = Vec::new();
+        for (k, _) in &options {
+            if !kinds.contains(k) {
+                kinds.push(*k);
+            }
+        }
+        let title = tc
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let tool = tc
+            .get("name")
+            .or_else(|| tc.get("kind"))
+            .and_then(Value::as_str)
+            .unwrap_or("tool")
+            .to_string();
+        cx.emit(Body::PermissionRequest {
+            id: rid.clone(),
+            tool,
+            title,
+            options: kinds,
+        });
+        match cx.policy {
+            Policy::Bypass => {
+                let pick = options
+                    .iter()
+                    .find(|(k, _)| *k == PermKind::AllowOnce)
+                    .or_else(|| options.iter().find(|(k, _)| *k == PermKind::AllowAlways));
+                match pick {
+                    Some((k, oid)) => {
+                        cx.write(rpc::response(
+                            id,
+                            json!({"outcome": {"outcome": "selected", "optionId": oid}}),
+                        ));
+                        cx.emit(Body::PermissionDecided {
+                            id: rid,
+                            option: *k,
+                            by: Decider::Policy,
+                        });
+                    }
+                    None => {
+                        cx.write(rpc::response(
+                            id,
+                            json!({"outcome": {"outcome": "cancelled"}}),
+                        ));
+                        cx.error(
+                            ErrorKind::Protocol,
+                            "permission request offered no allow option; cancelled",
+                            false,
+                        );
+                    }
+                }
+            }
+            Policy::Ask => {
+                self.perm_order.push(rid.clone());
+                self.perms.insert(
+                    rid,
+                    PendingPerm {
+                        rpc_id: id.clone(),
+                        options,
+                    },
+                );
+            }
+        }
+    }
+
+    fn on_update(&mut self, params: &Value, cx: &mut Ctx) {
+        let up = params.get("update").cloned().unwrap_or(Value::Null);
+        let kind = up
+            .get("sessionUpdate")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if kind != "usage_update" {
+            self.late_open = false;
+        }
+        match kind {
+            "agent_message_chunk" | "agent_thought_chunk" => {
+                let role = if kind == "agent_message_chunk" {
+                    Role::Agent
+                } else {
+                    Role::Thought
+                };
+                let content = up.get("content").cloned().unwrap_or(Value::Null);
+                match content_text(&content) {
+                    // qwen streams empty text chunks; they carry nothing and must not open a run.
+                    Some(t) if t.is_empty() => {}
+                    Some(t) => self.chunk(cx, role, t),
+                    None => {
+                        let ty = content
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("none");
+                        cx.unmapped(&format!("content:{ty}"), &up);
+                    }
+                }
+            }
+            "tool_call" => {
+                self.close_run(cx);
+                let id = up.get("toolCallId").map(id_string).unwrap_or_default();
+                let status = tool_status(
+                    up.get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("pending"),
+                );
+                cx.emit(Body::ToolCall {
+                    id: id.clone(),
+                    kind: tool_kind(up.get("kind").and_then(Value::as_str).unwrap_or("other")),
+                    title: up
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    status,
+                    locations: locations(&up),
+                });
+                if has_output(&up) {
+                    self.tool_update(cx, &id, status, &up);
+                }
+            }
+            "tool_call_update" => {
+                let id = up.get("toolCallId").map(id_string).unwrap_or_default();
+                let status = tool_status(
+                    up.get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("in_progress"),
+                );
+                self.tool_update(cx, &id, status, &up);
+            }
+            "plan" => {
+                let entries = up
+                    .get("entries")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|e| PlanEntry {
+                        text: e
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        status: match e.get("status").and_then(Value::as_str) {
+                            Some("completed") => PlanStatus::Done,
+                            Some("in_progress") => PlanStatus::Running,
+                            _ => PlanStatus::Pending,
+                        },
+                    })
+                    .collect();
+                cx.emit(Body::Plan { entries });
+            }
+            "usage_update" => {
+                let cost = up
+                    .pointer("/cost/amount")
+                    .and_then(Value::as_f64)
+                    .filter(|_| {
+                        up.pointer("/cost/currency").and_then(Value::as_str) == Some("USD")
+                    });
+                let mut base = self.cost_base;
+                if let Some(c) = cost {
+                    self.cost_cum = c;
+                    if self.late_open {
+                        // trailing cumulative cost of the turn that just ended
+                        base = self.cost_base_prev;
+                        self.cost_base = c;
+                    }
+                }
+                self.late_open = false;
+                cx.emit(Body::Usage {
+                    input: None,
+                    output: None,
+                    thought: None,
+                    cache_read: None,
+                    cache_write: None,
+                    context_used: u(&up, "used"),
+                    context_size: u(&up, "size"),
+                    cost_usd: cost.map(|c| (c - base).max(0.0)),
+                    source: UsageSource::Stream,
+                });
+            }
+            "compaction_update" => cx.emit(Body::Compaction {
+                before: None,
+                after: None,
+            }),
+            other => cx.unmapped(&format!("session/update:{other}"), &up),
+        }
+    }
+
+    fn tool_update(&mut self, cx: &mut Ctx, id: &str, status: ToolStatus, up: &Value) {
+        let mut out = String::new();
+        let mut diff = None;
+        for c in up
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            match c.get("type").and_then(Value::as_str) {
+                Some("content") => {
+                    if let Some(t) = c.get("content").and_then(content_text) {
+                        out.push_str(&t);
+                    }
+                }
+                Some("diff") => {
+                    diff = Some(Diff {
+                        path: c
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        old: c.get("oldText").and_then(Value::as_str).map(str::to_string),
+                        new: c
+                            .get("newText")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        unified: None,
+                    })
+                }
+                Some(other) => cx.unmapped(&format!("tool_content:{other}"), c),
+                None => {}
+            }
+        }
+        cx.emit(Body::ToolUpdate {
+            id: id.to_string(),
+            status,
+            output_delta: (!out.is_empty()).then_some(out),
+            diff,
+        });
+    }
+
+    fn answer_pending(&mut self, cx: &mut Ctx, id: &str, option: PermKind, by: Decider) {
+        let Some(p) = self.perms.remove(id) else {
+            cx.error(
+                ErrorKind::Protocol,
+                &format!("no pending permission request {id}"),
+                false,
+            );
+            return;
+        };
+        self.perm_order.retain(|x| x != id);
+        match p.options.iter().find(|(k, _)| *k == option) {
+            Some((k, oid)) => {
+                cx.write(rpc::response(
+                    &p.rpc_id,
+                    json!({"outcome": {"outcome": "selected", "optionId": oid}}),
+                ));
+                cx.emit(Body::PermissionDecided {
+                    id: id.to_string(),
+                    option: *k,
+                    by,
+                });
+            }
+            None => {
+                cx.write(rpc::response(
+                    &p.rpc_id,
+                    json!({"outcome": {"outcome": "cancelled"}}),
+                ));
+                cx.emit(Body::PermissionDecided {
+                    id: id.to_string(),
+                    option,
+                    by,
+                });
+            }
+        }
+    }
+}
+
+fn locations(v: &Value) -> Vec<String> {
+    v.get("locations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            let p = l.get("path")?.as_str()?;
+            Some(match l.get("line").and_then(Value::as_u64) {
+                Some(n) => format!("{p}:{n}"),
+                None => p.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn has_output(v: &Value) -> bool {
+    v.get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+}
+
+impl Proto for Acp {
+    fn create(spec: &LaunchSpec) -> Self {
+        Acp {
+            agent: spec.agent.clone(),
+            build: spec.build.clone(),
+            route: spec.route.clone(),
+            cwd: spec.cwd.to_string_lossy().into_owned(),
+            next_id: 0,
+            pending: HashMap::new(),
+            session_id: None,
+            info: SessionInfo::default(),
+            ready: false,
+            failed: None,
+            model_ids: Vec::new(),
+            model_option: None,
+            turn: None,
+            queue: VecDeque::new(),
+            open_role: None,
+            perms: HashMap::new(),
+            perm_order: Vec::new(),
+            cost_cum: 0.0,
+            cost_base: 0.0,
+            cost_base_prev: 0.0,
+            late_open: false,
+            turns_started: 0,
+        }
+    }
+
+    fn begin(&mut self, cx: &mut Ctx) {
+        self.request(
+            cx,
+            Pending::Initialize,
+            "initialize",
+            acp_initialize_params(),
+        );
+    }
+
+    fn frame(&mut self, f: Frame, cx: &mut Ctx) {
+        match f {
+            Frame::Response { id, result, error } => {
+                self.on_response(&id, result.as_ref(), error.as_ref(), cx)
+            }
+            Frame::Request { id, method, params } => {
+                if method == "session/request_permission" {
+                    self.on_permission(&id, &params, cx);
+                } else {
+                    cx.write(rpc::error_response(
+                        &id,
+                        rpc::METHOD_NOT_FOUND,
+                        "method not found",
+                    ));
+                    cx.unmapped(&format!("agent_request:{method}"), &params);
+                }
+            }
+            Frame::Notification { method, params } => {
+                if method == "session/update" {
+                    self.on_update(&params, cx);
+                } else {
+                    cx.unmapped(&format!("notification:{method}"), &params);
+                }
+            }
+            Frame::Other(v) => cx.unmapped("non_jsonrpc_object", &v),
+        }
+    }
+
+    fn command(&mut self, c: Command, cx: &mut Ctx) {
+        match c {
+            Command::Prompt { text } | Command::Steer { text } => {
+                if self.turn.is_some() {
+                    self.queue.push_back(text);
+                } else {
+                    self.start_prompt(cx, &text);
+                }
+            }
+            Command::Cancel => {
+                if let Some(sid) = &self.session_id {
+                    cx.write(rpc::notification(
+                        "session/cancel",
+                        json!({"sessionId": sid}),
+                    ));
+                }
+                for id in std::mem::take(&mut self.perm_order) {
+                    if let Some(p) = self.perms.remove(&id) {
+                        cx.write(rpc::response(
+                            &p.rpc_id,
+                            json!({"outcome": {"outcome": "cancelled"}}),
+                        ));
+                    }
+                }
+                self.queue.clear();
+            }
+            Command::PermissionResponse { id, option } => {
+                self.answer_pending(cx, &id, option, Decider::User)
+            }
+            Command::SetModel { model } => {
+                let Some(sid) = self.session_id.clone() else {
+                    return cx.error(ErrorKind::Agent, "no session to set a model on", false);
+                };
+                if let Some(opt) = self.model_option.clone() {
+                    self.request(
+                        cx,
+                        Pending::SetModel(model.clone()),
+                        "session/set_config_option",
+                        json!({"sessionId": sid, "configId": opt, "value": model}),
+                    );
+                } else if self.model_ids.contains(&model) {
+                    self.request(
+                        cx,
+                        Pending::SetModel(model.clone()),
+                        "session/set_model",
+                        json!({"sessionId": sid, "modelId": model}),
+                    );
+                } else {
+                    cx.error(
+                        ErrorKind::Agent,
+                        "this agent does not advertise a way to change the model",
+                        false,
+                    );
+                }
+            }
+            Command::Close => {}
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.ready
+    }
+
+    fn in_turn(&self) -> bool {
+        self.turn.is_some()
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.failed.clone()
+    }
+
+    fn info(&self) -> SessionInfo {
+        self.info.clone()
+    }
+
+    fn on_exit(&mut self, cx: &mut Ctx) {
+        self.close_run(cx);
+    }
+}

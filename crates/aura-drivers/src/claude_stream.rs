@@ -1,0 +1,603 @@
+//! Claude Code's `-p --input-format stream-json --output-format stream-json
+//! --include-partial-messages --permission-prompts host`.
+//!
+//! PROVEN by running claude 2.1.325 (2026-11-14): `system/init` arrives only after the first
+//! user frame; `stream_event`s carry the text deltas; `result` carries usage and
+//! `total_cost_usd`; closing stdin after the frame ends the turn and the child exits 0.
+//! INFERRED (not run; the plan's live prompt is text only): the `control_request` /
+//! `control_response` permission exchange and `set_model`, taken from the Agent SDK and the
+//! `can_use_tool` strings in the binary.
+
+use crate::proto::{classify_error, Ctx, Proto};
+use crate::{Command, LaunchSpec, Policy, SessionInfo};
+use aura_core::event::*;
+use aura_core::rpc::Frame;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+
+struct PendingPerm {
+    request_id: String,
+    input: Value,
+    suggestions: Value,
+}
+
+pub struct ClaudeStream {
+    agent: String,
+    build: String,
+    route: Option<String>,
+    started: bool,
+    info: SessionInfo,
+    outstanding: u32,
+    open: HashMap<u64, Role>,
+    streamed: HashSet<String>,
+    tools: HashSet<String>,
+    ctx_used: Option<u64>,
+    prev_total_cost: f64,
+    perms: HashMap<String, PendingPerm>,
+    perm_order: Vec<String>,
+    next_ctl: u64,
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
+}
+
+fn n(v: &Value, k: &str) -> Option<u64> {
+    v.get(k).and_then(Value::as_u64)
+}
+
+fn tool_kind(name: &str) -> ToolKind {
+    match name {
+        "Read" => ToolKind::Read,
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => ToolKind::Edit,
+        "Glob" | "Grep" | "LS" => ToolKind::Search,
+        "Bash" | "BashOutput" | "KillShell" => ToolKind::Run,
+        "WebFetch" | "WebSearch" => ToolKind::Fetch,
+        "Task" | "Agent" => ToolKind::Think,
+        _ => ToolKind::Other,
+    }
+}
+
+fn describe(name: &str, input: &Value) -> String {
+    let key = [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "description",
+    ]
+    .iter()
+    .find_map(|k| s(input, k));
+    match key {
+        Some(v) => format!("{name}: {}", aura_core::sanitize::clean_trunc(v, 120)),
+        None => name.to_string(),
+    }
+}
+
+fn tool_locations(input: &Value) -> Vec<String> {
+    ["file_path", "path", "notebook_path"]
+        .iter()
+        .filter_map(|k| s(input, k))
+        .map(str::to_string)
+        .collect()
+}
+
+fn result_text(content: &Value) -> String {
+    match content {
+        Value::String(t) => t.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|b| s(b, "text"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Usage numbers from a message or result `usage` object.
+fn usage_body(u: &Value, ctx_used: Option<u64>, ctx_size: Option<u64>, cost: Option<f64>) -> Body {
+    Body::Usage {
+        input: n(u, "input_tokens"),
+        output: n(u, "output_tokens"),
+        thought: u
+            .pointer("/output_tokens_details/thinking_tokens")
+            .and_then(Value::as_u64),
+        cache_read: n(u, "cache_read_input_tokens"),
+        cache_write: n(u, "cache_creation_input_tokens"),
+        context_used: ctx_used,
+        context_size: ctx_size,
+        cost_usd: cost,
+        source: UsageSource::Stream,
+    }
+}
+
+fn context_used(u: &Value) -> Option<u64> {
+    let parts = [
+        n(u, "input_tokens"),
+        n(u, "cache_read_input_tokens"),
+        n(u, "cache_creation_input_tokens"),
+    ];
+    parts
+        .iter()
+        .any(Option::is_some)
+        .then(|| parts.iter().flatten().sum())
+}
+
+impl ClaudeStream {
+    fn close_block(&mut self, cx: &mut Ctx, index: u64) {
+        if let Some(role) = self.open.remove(&index) {
+            cx.emit(Body::MessageEnd { role });
+        }
+    }
+
+    fn tool_call(&mut self, cx: &mut Ctx, id: &str, name: &str, input: &Value) {
+        if !self.tools.insert(id.to_string()) {
+            return;
+        }
+        cx.emit(Body::ToolCall {
+            id: id.to_string(),
+            kind: tool_kind(name),
+            title: describe(name, input),
+            status: ToolStatus::Pending,
+            locations: tool_locations(input),
+        });
+        if name == "TodoWrite" {
+            let entries: Vec<PlanEntry> = input
+                .get("todos")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|t| PlanEntry {
+                    text: s(t, "content").unwrap_or("").to_string(),
+                    status: match s(t, "status") {
+                        Some("completed") => PlanStatus::Done,
+                        Some("in_progress") => PlanStatus::Running,
+                        _ => PlanStatus::Pending,
+                    },
+                })
+                .collect();
+            cx.emit(Body::Plan { entries });
+        }
+    }
+
+    fn stream_event(&mut self, ev: &Value, cx: &mut Ctx) {
+        let ty = s(ev, "type").unwrap_or("");
+        let index = n(ev, "index").unwrap_or(0);
+        match ty {
+            "message_start" => {
+                if let Some(id) = ev.pointer("/message/id").and_then(Value::as_str) {
+                    self.streamed.insert(id.to_string());
+                }
+                if let Some(u) = ev.pointer("/message/usage") {
+                    self.ctx_used = context_used(u);
+                }
+            }
+            "content_block_start" => {
+                match ev.pointer("/content_block/type").and_then(Value::as_str) {
+                    Some("text") => {
+                        self.open.insert(index, Role::Agent);
+                    }
+                    Some("thinking") => {
+                        self.open.insert(index, Role::Thought);
+                    }
+                    Some("tool_use") => {} // emitted from the complete `assistant` message
+                    other => cx.unmapped(
+                        &format!("stream_event:content_block_start:{}", other.unwrap_or("?")),
+                        ev,
+                    ),
+                }
+            }
+            "content_block_delta" => {
+                let d = ev.get("delta").cloned().unwrap_or(Value::Null);
+                match s(&d, "type") {
+                    Some("text_delta") => {
+                        if let Some(t) = s(&d, "text").filter(|t| !t.is_empty()) {
+                            cx.emit(Body::Chunk {
+                                role: Role::Agent,
+                                text: t.to_string(),
+                            });
+                        }
+                    }
+                    Some("thinking_delta") => {
+                        if let Some(t) = s(&d, "thinking").filter(|t| !t.is_empty()) {
+                            cx.emit(Body::Chunk {
+                                role: Role::Thought,
+                                text: t.to_string(),
+                            });
+                        }
+                    }
+                    // Consumed elsewhere (the complete tool_use block) or opaque.
+                    Some("input_json_delta") | Some("signature_delta") => {}
+                    other => {
+                        cx.unmapped(&format!("stream_event:delta:{}", other.unwrap_or("?")), ev)
+                    }
+                }
+            }
+            "content_block_stop" => self.close_block(cx, index),
+            "message_delta" => {
+                if let Some(u) = ev.get("usage") {
+                    let used = context_used(u).or(self.ctx_used);
+                    cx.emit(usage_body(u, used, None, None));
+                }
+            }
+            "message_stop" => {}
+            other => cx.unmapped(&format!("stream_event:{other}"), ev),
+        }
+    }
+
+    fn assistant(&mut self, v: &Value, cx: &mut Ctx) {
+        let msg = v.get("message").cloned().unwrap_or(Value::Null);
+        let streamed = s(&msg, "id").is_some_and(|i| self.streamed.contains(i));
+        for b in msg
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            match s(b, "type") {
+                Some("tool_use") => {
+                    let id = s(b, "id").unwrap_or("").to_string();
+                    let name = s(b, "name").unwrap_or("tool").to_string();
+                    let input = b.get("input").cloned().unwrap_or(Value::Null);
+                    self.tool_call(cx, &id, &name, &input);
+                }
+                Some(t @ ("text" | "thinking")) if !streamed => {
+                    let role = if t == "text" {
+                        Role::Agent
+                    } else {
+                        Role::Thought
+                    };
+                    let text = s(b, if t == "text" { "text" } else { "thinking" }).unwrap_or("");
+                    if !text.is_empty() {
+                        cx.emit(Body::Chunk {
+                            role,
+                            text: text.to_string(),
+                        });
+                        cx.emit(Body::MessageEnd { role });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn user(&mut self, v: &Value, cx: &mut Ctx) {
+        for b in v
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if s(b, "type") != Some("tool_result") {
+                continue;
+            }
+            let id = s(b, "tool_use_id").unwrap_or("").to_string();
+            let failed = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+            let text = result_text(b.get("content").unwrap_or(&Value::Null));
+            // INFERRED shape: Edit/Write results carry filePath + oldString/newString.
+            let diff = v.get("tool_use_result").and_then(|r| {
+                let path = s(r, "filePath")?;
+                let new = s(r, "newString").or_else(|| s(r, "content"))?;
+                Some(Diff {
+                    path: path.to_string(),
+                    old: s(r, "oldString").map(str::to_string),
+                    new: new.to_string(),
+                    unified: None,
+                })
+            });
+            cx.emit(Body::ToolUpdate {
+                id,
+                status: if failed {
+                    ToolStatus::Failed
+                } else {
+                    ToolStatus::Ok
+                },
+                output_delta: (!text.is_empty())
+                    .then(|| aura_core::sanitize::clean_trunc_keep(&text, 16_384)),
+                diff,
+            });
+        }
+    }
+
+    fn result(&mut self, v: &Value, cx: &mut Ctx) {
+        self.outstanding = self.outstanding.saturating_sub(1);
+        let model = self.info.model_reported.clone().unwrap_or_default();
+        // Per-result cost: the delta block when present, else the running total minus the last.
+        let delta_cost: Option<f64> = v
+            .get("model_usage_since_last_result")
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.values()
+                    .filter_map(|x| x.get("costUSD").and_then(Value::as_f64))
+                    .sum()
+            });
+        let total = v.get("total_cost_usd").and_then(Value::as_f64);
+        let cost = delta_cost.or_else(|| total.map(|t| (t - self.prev_total_cost).max(0.0)));
+        if let Some(t) = total {
+            self.prev_total_cost = t;
+        }
+        let ctx_size = v
+            .get("model_usage_since_last_result")
+            .or_else(|| v.get("modelUsage"))
+            .and_then(Value::as_object)
+            .and_then(|m| m.get(&model).or_else(|| m.values().next()))
+            .and_then(|x| n(x, "contextWindow"));
+        if let Some(u) = v.get("usage") {
+            let used = self.ctx_used.or_else(|| context_used(u));
+            cx.emit(usage_body(u, used, ctx_size, cost));
+        }
+        if v.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
+            // Execution failures carry `errors` (a list); plain API failures carry `result`.
+            let from_errors: Vec<String> = v
+                .get("errors")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| {
+                    e.as_str()
+                        .map(str::to_string)
+                        .or_else(|| s(e, "message").map(str::to_string))
+                })
+                .collect();
+            let msg = if !from_errors.is_empty() {
+                from_errors.join("; ")
+            } else {
+                s(v, "result")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| s(v, "subtype").unwrap_or("error").to_string())
+            };
+            let code = n(v, "api_error_status").map(|c| c as i64);
+            let (kind, retry) = classify_error(code, &format!("{} {}", code.unwrap_or(0), msg));
+            cx.error(kind, &msg, retry);
+            cx.emit(Body::TurnEnd {
+                stop_reason: "error".into(),
+                duration_ms: n(v, "duration_ms").unwrap_or(0),
+            });
+        } else {
+            cx.emit(Body::TurnEnd {
+                stop_reason: s(v, "stop_reason")
+                    .or_else(|| s(v, "terminal_reason"))
+                    .or_else(|| s(v, "subtype"))
+                    .unwrap_or("unknown")
+                    .to_string(),
+                duration_ms: n(v, "duration_ms").unwrap_or(0),
+            });
+        }
+    }
+
+    fn control_request(&mut self, v: &Value, cx: &mut Ctx) {
+        let rid = s(v, "request_id").unwrap_or("").to_string();
+        let req = v.get("request").cloned().unwrap_or(Value::Null);
+        if s(&req, "subtype") != Some("can_use_tool") {
+            cx.unmapped(
+                &format!("control_request:{}", s(&req, "subtype").unwrap_or("?")),
+                v,
+            );
+            cx.write(
+                json!({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "unsupported control request"}})
+                    .to_string()
+                    + "\n",
+            );
+            return;
+        }
+        let name = s(&req, "tool_name").unwrap_or("tool").to_string();
+        let input = req.get("input").cloned().unwrap_or(Value::Null);
+        let suggestions = req
+            .get("permission_suggestions")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let has_sugg = suggestions.as_array().is_some_and(|a| !a.is_empty());
+        let mut options = vec![PermKind::AllowOnce];
+        if has_sugg {
+            options.push(PermKind::AllowAlways);
+        }
+        options.push(PermKind::RejectOnce);
+        cx.emit(Body::PermissionRequest {
+            id: rid.clone(),
+            tool: name.clone(),
+            title: describe(&name, &input),
+            options,
+        });
+        let pp = PendingPerm {
+            request_id: rid.clone(),
+            input,
+            suggestions,
+        };
+        match cx.policy {
+            Policy::Bypass => self.answer(cx, pp, PermKind::AllowOnce, Decider::Policy),
+            Policy::Ask => {
+                self.perm_order.push(rid.clone());
+                self.perms.insert(rid, pp);
+            }
+        }
+    }
+
+    fn answer(&mut self, cx: &mut Ctx, p: PendingPerm, option: PermKind, by: Decider) {
+        let body = match option {
+            PermKind::AllowOnce => json!({"behavior": "allow", "updatedInput": p.input}),
+            PermKind::AllowAlways => {
+                json!({"behavior": "allow", "updatedInput": p.input, "updatedPermissions": p.suggestions})
+            }
+            PermKind::RejectOnce | PermKind::RejectAlways => {
+                json!({"behavior": "deny", "message": "denied from aura"})
+            }
+        };
+        cx.write(
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": p.request_id, "response": body}})
+                .to_string()
+                + "\n",
+        );
+        cx.emit(Body::PermissionDecided {
+            id: p.request_id,
+            option,
+            by,
+        });
+    }
+}
+
+impl Proto for ClaudeStream {
+    fn create(spec: &LaunchSpec) -> Self {
+        ClaudeStream {
+            agent: spec.agent.clone(),
+            build: spec.build.clone(),
+            route: spec.route.clone(),
+            started: false,
+            info: SessionInfo::default(),
+            outstanding: 0,
+            open: HashMap::new(),
+            streamed: HashSet::new(),
+            tools: HashSet::new(),
+            ctx_used: None,
+            prev_total_cost: 0.0,
+            perms: HashMap::new(),
+            perm_order: Vec::new(),
+            next_ctl: 0,
+        }
+    }
+
+    // Claude says nothing until the first user frame, so there is no handshake to wait for.
+    fn begin(&mut self, _cx: &mut Ctx) {}
+
+    fn frame(&mut self, f: Frame, cx: &mut Ctx) {
+        let v = match f {
+            Frame::Other(v) => v,
+            Frame::Notification { method, params } => {
+                return cx.unmapped(&format!("notification:{method}"), &params)
+            }
+            Frame::Request { method, params, .. } => {
+                return cx.unmapped(&format!("request:{method}"), &params)
+            }
+            Frame::Response { id, .. } => return cx.unmapped("response", &json!({"id": id})),
+        };
+        match s(&v, "type") {
+            Some("system") => match s(&v, "subtype") {
+                Some("init") if !self.started => {
+                    self.started = true;
+                    self.info.model_reported = s(&v, "model").map(str::to_string);
+                    self.info.agent_session_id = s(&v, "session_id").map(str::to_string);
+                    let count = |k: &str| v.get(k).and_then(Value::as_array).map(Vec::len);
+                    self.info.capabilities = json!({
+                        "claude_code_version": s(&v, "claude_code_version"),
+                        "permission_mode": s(&v, "permissionMode"),
+                        "api_key_source": s(&v, "apiKeySource"),
+                        "tools": count("tools"), "mcp_servers": count("mcp_servers"),
+                        "slash_commands": count("slash_commands"), "skills": count("skills"),
+                    });
+                    cx.emit(Body::SessionStarted {
+                        agent: self.agent.clone(),
+                        build: self.build.clone(),
+                        route: self.route.clone(),
+                        model_reported: self.info.model_reported.clone(),
+                        agent_session_id: self.info.agent_session_id.clone(),
+                        capabilities: self.info.capabilities.clone(),
+                    });
+                }
+                other => cx.unmapped(&format!("system:{}", other.unwrap_or("?")), &v),
+            },
+            Some("stream_event") => {
+                let ev = v.get("event").cloned().unwrap_or(Value::Null);
+                self.stream_event(&ev, cx)
+            }
+            Some("assistant") => self.assistant(&v, cx),
+            Some("user") => self.user(&v, cx),
+            Some("result") => self.result(&v, cx),
+            Some("rate_limit_event") => {
+                let i = v.get("rate_limit_info").cloned().unwrap_or(Value::Null);
+                if let (Some(w), Some(u)) = (
+                    s(&i, "rateLimitType"),
+                    i.get("utilization").and_then(Value::as_f64),
+                ) {
+                    cx.emit(Body::RateLimit {
+                        window: w.to_string(),
+                        used_pct: (u * 1000.0).round() / 10.0,
+                        resets_at: n(&i, "resetsAt"),
+                    });
+                } else {
+                    cx.unmapped("rate_limit_event", &v);
+                }
+            }
+            Some("control_request") => self.control_request(&v, cx),
+            Some("control_response") => {
+                let r = v.get("response").cloned().unwrap_or(Value::Null);
+                if s(&r, "subtype") == Some("error") {
+                    cx.error(
+                        ErrorKind::Agent,
+                        &format!(
+                            "claude refused a control request: {}",
+                            s(&r, "error").unwrap_or("?")
+                        ),
+                        false,
+                    );
+                } else {
+                    cx.unmapped("control_response", &v);
+                }
+            }
+            other => cx.unmapped(other.unwrap_or("no_type"), &v),
+        }
+    }
+
+    fn command(&mut self, c: Command, cx: &mut Ctx) {
+        match c {
+            // A second user frame is queued by Claude until the running turn ends.
+            Command::Prompt { text } | Command::Steer { text } => {
+                self.outstanding += 1;
+                cx.write(
+                    json!({"type": "user", "message": {"role": "user", "content": text}})
+                        .to_string()
+                        + "\n",
+                );
+            }
+            Command::Cancel => {
+                for id in std::mem::take(&mut self.perm_order) {
+                    if let Some(p) = self.perms.remove(&id) {
+                        self.answer(cx, p, PermKind::RejectOnce, Decider::User);
+                    }
+                }
+                cx.sigint();
+            }
+            Command::PermissionResponse { id, option } => match self.perms.remove(&id) {
+                Some(p) => {
+                    self.perm_order.retain(|x| x != &id);
+                    self.answer(cx, p, option, Decider::User)
+                }
+                None => cx.error(
+                    ErrorKind::Protocol,
+                    &format!("no pending permission request {id}"),
+                    false,
+                ),
+            },
+            Command::SetModel { model } => {
+                self.next_ctl += 1;
+                cx.write(
+                    json!({"type": "control_request", "request_id": format!("aura-{}", self.next_ctl),
+                        "request": {"subtype": "set_model", "model": model}})
+                    .to_string()
+                        + "\n",
+                );
+            }
+            Command::Close => {}
+        }
+    }
+
+    fn ready(&self) -> bool {
+        true
+    }
+
+    fn in_turn(&self) -> bool {
+        self.outstanding > 0
+    }
+
+    fn info(&self) -> SessionInfo {
+        self.info.clone()
+    }
+
+    fn on_exit(&mut self, cx: &mut Ctx) {
+        let mut open: Vec<_> = self.open.drain().collect();
+        open.sort_by_key(|(i, _)| *i);
+        for (_, role) in open {
+            cx.emit(Body::MessageEnd { role });
+        }
+    }
+}

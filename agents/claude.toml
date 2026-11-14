@@ -50,6 +50,16 @@ where = "Anthropic plan"
 billing = "subscription"
 source = "rocco-model-picker.sh _ANTH_ORDER (bare alias)"
 
+# A friendly id for the same alias: `aura run claude --route haiku-5.5` passes `--model haiku`.
+# PROVEN 2026-11-14: `--model haiku` reports claude-haiku-5-5 in system/init.
+[[plan_routes]]
+id = "haiku-5.5"
+model = "Haiku 5.5"
+where = "Anthropic plan"
+billing = "subscription"
+model_arg = "haiku"
+source = "rocco-model-picker.sh label (haiku -> Haiku 5.5); live: init.model = claude-haiku-5-5"
+
 # Builds. standard, max, lean and tor run the SAME Mach-O (~/.local/share/claude/versions/<v>);
 # they differ in wrapper, settings and egress. inj-280 is a different program (Bun on an extracted 2.1.280 tree).
 [[builds]]

@@ -1,0 +1,995 @@
+//! The three drivers against fake agents that play full turns (tests/fixtures/agent_*.py).
+//! Every child gets its mode and log path as argv, never through the environment.
+
+use aura_core::event::*;
+use aura_drivers::{AnyDriver, Command, Driver, ExitInfo, LaunchSpec, Policy};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+fn fixture(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn golden(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(name)
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Acp,
+    Claude,
+    Codex,
+}
+
+impl Kind {
+    fn script(self) -> &'static str {
+        match self {
+            Kind::Acp => "agent_acp.py",
+            Kind::Claude => "agent_claude.py",
+            Kind::Codex => "agent_codex.py",
+        }
+    }
+    fn driver(self) -> aura_core::manifest::Driver {
+        match self {
+            Kind::Acp => aura_core::manifest::Driver::Acp,
+            Kind::Claude => aura_core::manifest::Driver::ClaudeStream,
+            Kind::Codex => aura_core::manifest::Driver::CodexAppServer,
+        }
+    }
+}
+
+struct Rig {
+    driver: AnyDriver,
+    rx: mpsc::Receiver<Event>,
+    log: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+fn spec_for(kind: Kind, mode: &str, log: &Path, dir: &Path) -> LaunchSpec {
+    let argv = vec![
+        "python3".to_string(),
+        fixture(kind.script()),
+        mode.to_string(),
+        log.to_string_lossy().into_owned(),
+    ];
+    let mut s = LaunchSpec::new("fake", "default", "sess-1", dir.to_path_buf(), argv);
+    s.grace = Duration::from_millis(500);
+    s.handshake_timeout = Duration::from_secs(10);
+    s
+}
+
+fn rig(kind: Kind) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::channel(1024);
+    Rig {
+        driver: AnyDriver::new(kind.driver(), tx),
+        rx,
+        log: dir.path().join("agent.log"),
+        _dir: dir,
+    }
+}
+
+impl Rig {
+    fn spec(&self, kind: Kind, mode: &str) -> LaunchSpec {
+        spec_for(kind, mode, &self.log, self._dir.path())
+    }
+
+    /// Events until `pred` says stop (inclusive), or fail after 20 s.
+    async fn until(&mut self, mut pred: impl FnMut(&Event) -> bool) -> Vec<Event> {
+        let mut v = Vec::new();
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            match tokio::time::timeout(left, self.rx.recv()).await {
+                Ok(Some(e)) => {
+                    let stop = pred(&e);
+                    v.push(e);
+                    if stop {
+                        return v;
+                    }
+                }
+                Ok(None) => return v,
+                Err(_) => panic!(
+                    "timed out; got {}",
+                    v.iter().map(Event::to_line).collect::<Vec<_>>().join("\n")
+                ),
+            }
+        }
+    }
+
+    /// Everything up to and including `Exited`.
+    async fn rest(&mut self) -> Vec<Event> {
+        self.until(|e| matches!(e.body, Body::Exited { .. })).await
+    }
+
+    fn logged(&self) -> Vec<Value> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    }
+}
+
+fn is_end(e: &Event) -> bool {
+    matches!(e.body, Body::TurnEnd { .. })
+}
+
+/// Zero the clock-dependent fields so a stream can be compared with a golden file.
+fn normalized(events: &[Event]) -> Vec<Value> {
+    events
+        .iter()
+        .map(|e| {
+            let mut v = serde_json::to_value(e).unwrap();
+            v["t"] = json!(0);
+            if v["type"] == "turn_end" && v["duration_ms"].as_u64().is_some_and(|d| d < 100) {
+                v["duration_ms"] = json!(0);
+            }
+            v
+        })
+        .collect()
+}
+
+fn check_golden(name: &str, events: &[Event]) {
+    let got: String = normalized(events)
+        .iter()
+        .map(|v| format!("{v}\n"))
+        .collect();
+    let path = golden(name);
+    if std::env::var_os("AURA_BLESS").is_some() {
+        std::fs::write(&path, &got).unwrap();
+    }
+    let want = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| panic!("missing golden {}", path.display()));
+    assert_eq!(
+        got, want,
+        "golden {name} differs (AURA_BLESS=1 rewrites it)"
+    );
+}
+
+fn types(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .map(|e| {
+            serde_json::to_value(e).unwrap()["type"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+async fn one_turn(kind: Kind, mode: &str, policy: Policy) -> (Rig, Vec<Event>, ExitInfo) {
+    let mut r = rig(kind);
+    let mut spec = r.spec(kind, mode);
+    spec.policy = policy;
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt {
+            text: "Reply with exactly: pong".into(),
+        })
+        .await
+        .unwrap();
+    let mut evs = r.until(is_end).await;
+    let exit = r.driver.close().await.unwrap();
+    evs.extend(r.rest().await);
+    (r, evs, exit)
+}
+
+// ---------------------------------------------------------------- ACP
+
+#[tokio::test]
+async fn acp_full_turn_matches_the_golden_stream() {
+    let (r, evs, exit) = one_turn(Kind::Acp, "turn", Policy::Bypass).await;
+    check_golden("acp_turn.jsonl", &evs);
+    assert_eq!(exit.code, Some(0));
+    assert!(!exit.killed);
+    let log = r.logged();
+    // all client capabilities false
+    let init = &log[0];
+    assert_eq!(init["method"], "initialize");
+    assert_eq!(init["params"]["clientCapabilities"]["terminal"], false);
+    assert_eq!(
+        init["params"]["clientCapabilities"]["fs"]["readTextFile"],
+        false
+    );
+    // the agent's fs request got -32601, and the agent got nothing else it did not ask for
+    let reply = log
+        .iter()
+        .find(|m| m["id"] == "fs-1")
+        .expect("reply to fs/read_text_file");
+    assert_eq!(reply["error"]["code"], -32601);
+    // unknown payloads are counted, not dropped silently, and not emitted without --raw
+    assert_eq!(exit.unmapped.get("notification:_vendor/status"), Some(&1));
+    assert_eq!(
+        exit.unmapped.get("agent_request:fs/read_text_file"),
+        Some(&1)
+    );
+    assert!(!types(&evs).contains(&"raw".to_string()));
+}
+
+#[tokio::test]
+async fn acp_raw_flag_emits_unmapped_payloads() {
+    let mut r = rig(Kind::Acp);
+    let mut spec = r.spec(Kind::Acp, "turn");
+    spec.raw = true;
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let mut evs = r.until(is_end).await;
+    r.driver.close().await.unwrap();
+    evs.extend(r.rest().await);
+    let raws: Vec<_> = evs
+        .iter()
+        .filter(|e| matches!(e.body, Body::Raw { .. }))
+        .collect();
+    assert_eq!(raws.len(), 2, "{:?}", types(&evs));
+}
+
+#[tokio::test]
+async fn acp_bypass_answers_allow_once_and_logs_the_policy_decision() {
+    let (r, evs, _) = one_turn(Kind::Acp, "perm", Policy::Bypass).await;
+    let req = evs
+        .iter()
+        .position(|e| matches!(e.body, Body::PermissionRequest { .. }))
+        .unwrap();
+    let Body::PermissionDecided { id, option, by } = &evs[req + 1].body else {
+        panic!("{:?}", types(&evs))
+    };
+    assert_eq!(
+        (id.as_str(), *option, *by),
+        ("perm-1", PermKind::AllowOnce, Decider::Policy)
+    );
+    let said = evs
+        .iter()
+        .any(|e| matches!(&e.body, Body::Chunk { text, .. } if text == "chose:ok-once"));
+    assert!(said, "the agent saw optionId ok-once");
+    assert!(r
+        .logged()
+        .iter()
+        .any(|m| m["id"] == "perm-1" && m["result"]["outcome"]["outcome"] == "selected"));
+}
+
+#[tokio::test]
+async fn acp_ask_waits_for_the_user() {
+    let mut r = rig(Kind::Acp);
+    let mut spec = r.spec(Kind::Acp, "perm");
+    spec.policy = Policy::Ask;
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let evs = r
+        .until(|e| matches!(e.body, Body::PermissionRequest { .. }))
+        .await;
+    let Body::PermissionRequest {
+        options,
+        tool,
+        title,
+        ..
+    } = &evs.last().unwrap().body
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        options,
+        &vec![
+            PermKind::AllowOnce,
+            PermKind::AllowAlways,
+            PermKind::RejectOnce
+        ]
+    );
+    assert_eq!((tool.as_str(), title.as_str()), ("execute", "rm build"));
+    // Nothing moves while the request is open.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(r.rx.try_recv().is_err(), "the turn must wait");
+    assert!(
+        !r.logged().iter().any(|m| m["id"] == "perm-1"),
+        "no answer was sent"
+    );
+    r.driver
+        .send(Command::PermissionResponse {
+            id: "perm-1".into(),
+            option: PermKind::RejectOnce,
+        })
+        .await
+        .unwrap();
+    let evs = r.until(is_end).await;
+    let Body::PermissionDecided { option, by, .. } = &evs[0].body else {
+        panic!("{:?}", types(&evs))
+    };
+    assert_eq!((*option, *by), (PermKind::RejectOnce, Decider::User));
+    assert!(evs
+        .iter()
+        .any(|e| matches!(&e.body, Body::Chunk { text, .. } if text == "chose:no-once")));
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_without_usage_update_reads_the_prompt_result_meta() {
+    let (_, evs, _) = one_turn(Kind::Acp, "nousage", Policy::Bypass).await;
+    let usage: Vec<_> = evs
+        .iter()
+        .filter(|e| matches!(e.body, Body::Usage { .. }))
+        .collect();
+    assert_eq!(usage.len(), 1);
+    let Body::Usage {
+        input,
+        output,
+        thought,
+        cache_read,
+        context_used,
+        cost_usd,
+        ..
+    } = &usage[0].body
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (*input, *output, *thought, *cache_read),
+        (Some(100), Some(7), Some(3), Some(40))
+    );
+    assert_eq!((*context_used, *cost_usd), (None, None));
+}
+
+#[tokio::test]
+async fn acp_turns_queue_and_cost_is_per_turn() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "turn");
+    r.driver.start(&spec).await.unwrap();
+    for _ in 0..2 {
+        r.driver
+            .send(Command::Prompt { text: "x".into() })
+            .await
+            .unwrap();
+    }
+    let mut evs = r.until(is_end).await;
+    evs.extend(r.until(is_end).await);
+    assert_eq!(evs.iter().filter(|e| is_end(e)).count(), 2);
+    // the fake reports a cumulative cost that stays 0.0123, so the second turn adds nothing
+    let costs: Vec<f64> = evs
+        .iter()
+        .filter_map(|e| match &e.body {
+            Body::Usage {
+                cost_usd: Some(c), ..
+            } => Some(*c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(costs.len(), 2);
+    assert!(
+        (costs[0] - 0.0123).abs() < 1e-9 && costs[1].abs() < 1e-9,
+        "{costs:?}"
+    );
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_auth_error_is_an_error_event_and_the_child_is_reaped() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "autherr");
+    let e = r.driver.start(&spec).await.unwrap_err().to_string();
+    assert!(e.contains("auth"), "{e}");
+    let evs = r.rest().await;
+    assert!(
+        evs.iter().any(|e| matches!(
+            &e.body,
+            Body::Error {
+                kind: ErrorKind::Auth,
+                ..
+            }
+        )),
+        "{:?}",
+        types(&evs)
+    );
+    assert!(matches!(evs.last().unwrap().body, Body::Exited { .. }));
+}
+
+#[tokio::test]
+async fn acp_crash_mid_turn_yields_error_then_exited_quickly() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "crash");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let t = Instant::now();
+    let evs = r.rest().await;
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        t.elapsed()
+    );
+    let n = evs.len();
+    assert!(
+        matches!(&evs[n - 2].body, Body::Error { kind: ErrorKind::Agent, message, .. } if message.contains("during a turn")),
+        "{:?}",
+        types(&evs)
+    );
+    assert!(matches!(
+        &evs[n - 1].body,
+        Body::Exited { code: Some(7), .. }
+    ));
+    assert!(!evs.iter().any(is_end));
+    let exit = r.driver.close().await.unwrap();
+    assert_eq!(exit.code, Some(7));
+}
+
+#[tokio::test]
+async fn acp_cancel_ends_the_turn_with_stop_reason_cancelled() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "hang");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    r.until(|e| matches!(e.body, Body::Chunk { .. })).await;
+    r.driver.send(Command::Cancel).await.unwrap();
+    let evs = r.until(is_end).await;
+    assert!(
+        matches!(&evs.last().unwrap().body, Body::TurnEnd { stop_reason, .. } if stop_reason == "cancelled")
+    );
+    assert!(r.logged().iter().any(|m| m["method"] == "session/cancel"));
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_set_model_uses_the_advertised_method_or_says_it_cannot() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "turn");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::SetModel {
+            model: "fake-model-2".into(),
+        })
+        .await
+        .unwrap();
+    let evs = r.until(|e| matches!(e.body, Body::Notice { .. })).await;
+    assert!(
+        matches!(&evs.last().unwrap().body, Body::Notice { message, .. } if message.contains("fake-model-2"))
+    );
+    assert!(r
+        .logged()
+        .iter()
+        .any(|m| m["method"] == "session/set_model" && m["params"]["modelId"] == "fake-model-2"));
+    r.driver
+        .send(Command::SetModel {
+            model: "nope".into(),
+        })
+        .await
+        .unwrap();
+    let evs = r.until(|e| matches!(e.body, Body::Error { .. })).await;
+    assert!(matches!(
+        &evs.last().unwrap().body,
+        Body::Error {
+            kind: ErrorKind::Agent,
+            ..
+        }
+    ));
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_child_that_ignores_stdin_close_is_killed_after_the_grace_period() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "stubborn");
+    r.driver.start(&spec).await.unwrap();
+    let t = Instant::now();
+    let exit = r.driver.close().await.unwrap();
+    assert!(exit.killed, "{exit:?}");
+    assert!(t.elapsed() < Duration::from_secs(5));
+    assert_eq!(exit.signal, Some(9));
+}
+
+#[tokio::test]
+async fn a_silent_agent_times_out_in_the_handshake_and_is_reaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, mut rx) = mpsc::channel(64);
+    let mut d = AnyDriver::new(aura_core::manifest::Driver::Acp, tx);
+    let mut spec = LaunchSpec::new(
+        "fake",
+        "default",
+        "s",
+        dir.path().to_path_buf(),
+        vec![
+            "python3".into(),
+            "-c".into(),
+            "import time; time.sleep(60)".into(),
+        ],
+    );
+    spec.handshake_timeout = Duration::from_millis(400);
+    let t = Instant::now();
+    let e = d.start(&spec).await.unwrap_err().to_string();
+    assert!(e.contains("timed out"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(5));
+    let mut last = None;
+    while let Ok(Some(e)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+        last = Some(e);
+    }
+    assert!(matches!(last.unwrap().body, Body::Exited { .. }));
+}
+
+#[tokio::test]
+async fn a_missing_executable_is_an_error_not_a_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let mut d = AnyDriver::new(aura_core::manifest::Driver::Acp, tx);
+    let spec = LaunchSpec::new(
+        "fake",
+        "default",
+        "s",
+        dir.path().to_path_buf(),
+        vec!["/no/such/agent".into()],
+    );
+    assert!(d
+        .start(&spec)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("cannot start"));
+}
+
+#[tokio::test]
+async fn stray_stdout_lines_are_counted_not_trusted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, mut rx) = mpsc::channel(256);
+    let mut d = AnyDriver::new(aura_core::manifest::Driver::Acp, tx);
+    let script = fixture("agent_acp.py");
+    let spec = LaunchSpec::new(
+        "fake",
+        "default",
+        "s",
+        dir.path().to_path_buf(),
+        vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("echo 'Loading v1.2...'; printf '\\033]0;x\\007not json\\n'; exec python3 {script} turn"),
+        ],
+    );
+    d.start(&spec).await.unwrap();
+    let exit = d.close().await.unwrap();
+    assert_eq!(exit.unmapped.get("stray_stdout_line"), Some(&2));
+    while rx.try_recv().is_ok() {}
+}
+
+// ---------------------------------------------------------------- Claude stream-json
+
+#[tokio::test]
+async fn claude_full_turn_matches_the_golden_stream() {
+    let mut r = rig(Kind::Claude);
+    let spec = r.spec(Kind::Claude, "turn");
+    let info = r.driver.start(&spec).await.unwrap();
+    // PROVEN with the real claude: nothing is known (and nothing is emitted) before the first user frame.
+    assert!(info.model_reported.is_none());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(r.rx.try_recv().is_err());
+    r.driver
+        .send(Command::Prompt {
+            text: "Reply with exactly: pong".into(),
+        })
+        .await
+        .unwrap();
+    let mut evs = r.until(is_end).await;
+    let exit = r.driver.close().await.unwrap();
+    evs.extend(r.rest().await);
+    check_golden("claude_turn.jsonl", &evs);
+    // closing stdin ended the child by itself
+    assert_eq!((exit.code, exit.killed), (Some(0), false));
+    // aura never writes anything but user frames in a plain turn
+    assert!(r.logged().iter().all(|m| m["type"] == "user"));
+    assert!(exit.unmapped.contains_key("system:hook_started"));
+}
+
+#[tokio::test]
+async fn claude_cost_is_per_turn_not_the_running_total() {
+    let mut r = rig(Kind::Claude);
+    let spec = r.spec(Kind::Claude, "turn");
+    r.driver.start(&spec).await.unwrap();
+    let mut evs = Vec::new();
+    for _ in 0..2 {
+        r.driver
+            .send(Command::Prompt { text: "x".into() })
+            .await
+            .unwrap();
+        evs.extend(r.until(is_end).await);
+    }
+    let costs: Vec<f64> = evs
+        .iter()
+        .filter_map(|e| match &e.body {
+            Body::Usage {
+                cost_usd: Some(c), ..
+            } => Some(*c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(costs.len(), 2);
+    assert!(costs.iter().all(|c| (c - 0.01).abs() < 1e-9), "{costs:?}");
+    // one SessionStarted for the whole session
+    assert_eq!(
+        evs.iter()
+            .filter(|e| matches!(e.body, Body::SessionStarted { .. }))
+            .count(),
+        1
+    );
+    r.driver.close().await.unwrap();
+}
+
+fn permission_reply(log: &[Value]) -> Value {
+    log.iter()
+        .find(|m| m["type"] == "control_response")
+        .expect("a control_response")["response"]
+        .clone()
+}
+
+#[tokio::test]
+async fn claude_permissions_flow_through_aura_under_both_policies() {
+    let (r, evs, _) = one_turn(Kind::Claude, "perm", Policy::Bypass).await;
+    let i = evs
+        .iter()
+        .position(|e| matches!(e.body, Body::PermissionRequest { .. }))
+        .unwrap();
+    assert!(
+        matches!(&evs[i].body, Body::PermissionRequest { id, tool, options, .. }
+        if id == "req-1" && tool == "Bash" && options.contains(&PermKind::AllowAlways))
+    );
+    assert!(matches!(
+        &evs[i + 1].body,
+        Body::PermissionDecided {
+            by: Decider::Policy,
+            option: PermKind::AllowOnce,
+            ..
+        }
+    ));
+    let reply = permission_reply(&r.logged());
+    assert_eq!(reply["request_id"], "req-1");
+    assert_eq!(reply["response"]["behavior"], "allow");
+    assert_eq!(reply["response"]["updatedInput"]["command"], "ls -la");
+
+    let mut r = rig(Kind::Claude);
+    let mut spec = r.spec(Kind::Claude, "perm");
+    spec.policy = Policy::Ask;
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    r.until(|e| matches!(e.body, Body::PermissionRequest { .. }))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!r.logged().iter().any(|m| m["type"] == "control_response"));
+    r.driver
+        .send(Command::PermissionResponse {
+            id: "req-1".into(),
+            option: PermKind::RejectOnce,
+        })
+        .await
+        .unwrap();
+    let evs = r.until(is_end).await;
+    assert!(evs.iter().any(|e| matches!(
+        &e.body,
+        Body::PermissionDecided {
+            by: Decider::User,
+            option: PermKind::RejectOnce,
+            ..
+        }
+    )));
+    assert_eq!(
+        permission_reply(&r.logged())["response"]["behavior"],
+        "deny"
+    );
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn claude_crash_hang_cancel_and_api_errors() {
+    // crash mid-turn
+    let mut r = rig(Kind::Claude);
+    let spec = r.spec(Kind::Claude, "crash");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let t = Instant::now();
+    let evs = r.rest().await;
+    assert!(t.elapsed() < Duration::from_secs(2));
+    let n = evs.len();
+    assert!(
+        matches!(&evs[n - 2].body, Body::Error { message, .. } if message.contains("during a turn"))
+    );
+    assert!(matches!(
+        &evs[n - 1].body,
+        Body::Exited { code: Some(9), .. }
+    ));
+    r.driver.close().await.unwrap();
+
+    // SIGINT cancels: the fake ends the turn with an error result
+    let mut r = rig(Kind::Claude);
+    let spec = r.spec(Kind::Claude, "hang");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    r.until(|e| {
+        matches!(
+            &e.body,
+            Body::Chunk {
+                role: Role::Agent,
+                ..
+            }
+        )
+    })
+    .await;
+    r.driver.send(Command::Cancel).await.unwrap();
+    let evs = r.until(|e| matches!(e.body, Body::Error { .. })).await;
+    assert!(
+        matches!(&evs.last().unwrap().body, Body::Error { message, .. } if message == "interrupted")
+    );
+    r.driver.close().await.unwrap();
+
+    // a rate-limited result is a retryable rate_limit error, not a turn end
+    let (_, evs, _) = one_turn_until_error(Kind::Claude, "error").await;
+    let e = evs.iter().find_map(|e| match &e.body {
+        Body::Error {
+            kind, retryable, ..
+        } => Some((*kind, *retryable)),
+        _ => None,
+    });
+    assert_eq!(e, Some((ErrorKind::RateLimit, true)));
+    // the failed turn still ends: a consumer is never left waiting for it
+    assert!(evs
+        .iter()
+        .any(|e| matches!(&e.body, Body::TurnEnd { stop_reason, .. } if stop_reason == "error")));
+}
+
+async fn one_turn_until_error(kind: Kind, mode: &str) -> (Rig, Vec<Event>, ExitInfo) {
+    let mut r = rig(kind);
+    let spec = r.spec(kind, mode);
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let mut evs = r.until(is_end).await;
+    let exit = r.driver.close().await.unwrap();
+    evs.extend(r.rest().await);
+    (r, evs, exit)
+}
+
+// ---------------------------------------------------------------- Codex app-server
+
+#[tokio::test]
+async fn codex_full_turn_matches_the_golden_stream() {
+    let (r, evs, exit) = one_turn(Kind::Codex, "turn", Policy::Bypass).await;
+    check_golden("codex_turn.jsonl", &evs);
+    assert_eq!((exit.code, exit.killed), (Some(0), false));
+    let log = r.logged();
+    let methods: Vec<_> = log
+        .iter()
+        .map(|m| m["method"].as_str().unwrap_or("-"))
+        .collect();
+    assert_eq!(
+        methods,
+        ["initialize", "initialized", "thread/start", "turn/start"]
+    );
+    assert_eq!(log[2]["params"]["approvalPolicy"], "on-request");
+}
+
+#[tokio::test]
+async fn codex_usage_is_per_turn_not_the_thread_total() {
+    let mut r = rig(Kind::Codex);
+    let spec = r.spec(Kind::Codex, "turn");
+    r.driver.start(&spec).await.unwrap();
+    let mut evs = Vec::new();
+    for _ in 0..2 {
+        r.driver
+            .send(Command::Prompt { text: "x".into() })
+            .await
+            .unwrap();
+        evs.extend(r.until(is_end).await);
+    }
+    let inputs: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match &e.body {
+            Body::Usage { input, .. } => *input,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inputs, [1000, 1000]);
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn codex_approvals_under_both_policies() {
+    let (r, evs, _) = one_turn(Kind::Codex, "approval", Policy::Bypass).await;
+    let i = evs
+        .iter()
+        .position(|e| matches!(e.body, Body::PermissionRequest { .. }))
+        .unwrap();
+    assert!(
+        matches!(&evs[i].body, Body::PermissionRequest { id, title, .. } if id == "100" && title == "rm -r build")
+    );
+    assert!(matches!(
+        &evs[i + 1].body,
+        Body::PermissionDecided {
+            by: Decider::Policy,
+            option: PermKind::AllowOnce,
+            ..
+        }
+    ));
+    assert!(evs
+        .iter()
+        .any(|e| matches!(&e.body, Body::Chunk { text, .. } if text == "decision:accept")));
+    assert!(r
+        .logged()
+        .iter()
+        .any(|m| m["id"] == 100 && m["result"]["decision"] == "accept"));
+
+    let mut r = rig(Kind::Codex);
+    let mut spec = r.spec(Kind::Codex, "approval");
+    spec.policy = Policy::Ask;
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    r.until(|e| matches!(e.body, Body::PermissionRequest { .. }))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!r.logged().iter().any(|m| m["id"] == 100));
+    r.driver
+        .send(Command::PermissionResponse {
+            id: "100".into(),
+            option: PermKind::AllowAlways,
+        })
+        .await
+        .unwrap();
+    let evs = r.until(is_end).await;
+    assert!(evs.iter().any(
+        |e| matches!(&e.body, Body::Chunk { text, .. } if text == "decision:acceptForSession")
+    ));
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn codex_model_goes_into_thread_start_and_is_reported_back() {
+    let mut r = rig(Kind::Codex);
+    let mut spec = r.spec(Kind::Codex, "turn");
+    spec.model = Some("gpt-6-astra".into());
+    let info = r.driver.start(&spec).await.unwrap();
+    assert_eq!(info.model_reported.as_deref(), Some("gpt-6-astra"));
+    assert_eq!(info.agent_session_id.as_deref(), Some("thread-1"));
+    assert!(r
+        .logged()
+        .iter()
+        .any(|m| m["method"] == "thread/start" && m["params"]["model"] == "gpt-6-astra"));
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn codex_crash_and_failed_turn() {
+    let mut r = rig(Kind::Codex);
+    let spec = r.spec(Kind::Codex, "crash");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let t = Instant::now();
+    let evs = r.rest().await;
+    assert!(t.elapsed() < Duration::from_secs(2));
+    assert!(matches!(
+        &evs[evs.len() - 1].body,
+        Body::Exited { code: Some(5), .. }
+    ));
+    assert!(evs.iter().any(
+        |e| matches!(&e.body, Body::Error { message, .. } if message.contains("during a turn"))
+    ));
+    r.driver.close().await.unwrap();
+
+    let (_, evs, _) = one_turn_until_error(Kind::Codex, "failed").await;
+    assert!(evs.iter().any(|e| matches!(
+        &e.body,
+        Body::Error {
+            kind: ErrorKind::Auth,
+            ..
+        }
+    )));
+    assert!(evs
+        .iter()
+        .any(|e| matches!(&e.body, Body::TurnEnd { stop_reason, .. } if stop_reason == "error")));
+}
+
+#[tokio::test]
+async fn acp_prompt_failure_ends_the_turn_with_a_retryable_error() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "promptfail");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let evs = r.until(is_end).await;
+    let n = evs.len();
+    assert!(
+        matches!(
+            &evs[n - 2].body,
+            Body::Error {
+                kind: ErrorKind::RateLimit,
+                retryable: true,
+                ..
+            }
+        ),
+        "{:?}",
+        types(&evs)
+    );
+    assert!(
+        matches!(&evs[n - 1].body, Body::TurnEnd { stop_reason, .. } if stop_reason == "error")
+    );
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_cumulative_cost_that_trails_a_turn_is_charged_to_that_turn() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "latecost");
+    r.driver.start(&spec).await.unwrap();
+    for _ in 0..2 {
+        r.driver
+            .send(Command::Prompt { text: "x".into() })
+            .await
+            .unwrap();
+    }
+    let mut evs = r.until(is_end).await;
+    evs.extend(r.until(is_end).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(e) = r.rx.try_recv() {
+        evs.push(e);
+    }
+    let costs: Vec<f64> = evs
+        .iter()
+        .filter_map(|e| match &e.body {
+            Body::Usage {
+                cost_usd: Some(c), ..
+            } => Some(*c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(costs.len(), 2, "{costs:?}");
+    assert!(
+        (costs[0] - 1.0).abs() < 1e-9 && (costs[1] - 2.0).abs() < 1e-9,
+        "{costs:?}"
+    );
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_credential_in_a_protocol_error_never_reaches_an_event() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "leak");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let mut evs = r.until(is_end).await;
+    r.driver.close().await.unwrap();
+    evs.extend(r.rest().await);
+    let all: String = evs.iter().map(Event::to_line).collect();
+    assert!(!all.contains("0123456789abcdef"), "{all}");
+    assert!(all.contains("401 from upstream") && all.contains("[redacted]"));
+}

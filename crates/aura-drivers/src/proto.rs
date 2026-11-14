@@ -1,0 +1,462 @@
+//! The shared half of every driver: a protocol state machine ([`Proto`]) driven by one actor
+//! that owns the child.
+
+use crate::host::{Host, In, Status};
+use crate::{Command, Driver, ExitInfo, LaunchSpec, Policy, SessionInfo};
+use anyhow::{anyhow, bail, Result};
+use aura_core::event::{Body, ErrorKind, Event};
+use aura_core::rpc::Frame;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+/// What a state machine writes into while it handles one frame or command.
+pub struct Ctx {
+    session: String,
+    started: Instant,
+    pub raw: bool,
+    pub policy: Policy,
+    pub(crate) writes: Vec<String>,
+    pub(crate) events: Vec<Event>,
+    pub(crate) sigint: bool,
+    pub(crate) close_stdin: bool,
+    pub unmapped: BTreeMap<String, u64>,
+}
+
+impl Ctx {
+    pub fn new(spec: &LaunchSpec) -> Ctx {
+        Ctx {
+            session: spec.session.clone(),
+            started: Instant::now(),
+            raw: spec.raw,
+            policy: spec.policy,
+            writes: Vec::new(),
+            events: Vec::new(),
+            sigint: false,
+            close_stdin: false,
+            unmapped: BTreeMap::new(),
+        }
+    }
+
+    pub fn emit(&mut self, body: Body) {
+        let t = self.started.elapsed().as_millis() as u64;
+        self.events.push(Event::new(&self.session, t, body));
+    }
+
+    pub fn write(&mut self, line: String) {
+        self.writes.push(line);
+    }
+
+    pub fn sigint(&mut self) {
+        self.sigint = true;
+    }
+
+    pub fn close_stdin(&mut self) {
+        self.close_stdin = true;
+    }
+
+    /// A payload with no mapping: counted under `name`, and emitted as `Raw` under `--raw`.
+    pub fn unmapped(&mut self, name: &str, payload: &Value) {
+        *self
+            .unmapped
+            .entry(aura_core::sanitize::clean_trunc(name, 80))
+            .or_insert(0) += 1;
+        if self.raw {
+            self.emit(Body::Raw {
+                payload: payload.clone(),
+            });
+        }
+    }
+
+    pub fn error(&mut self, kind: ErrorKind, message: &str, retryable: bool) {
+        self.emit(Body::Error {
+            kind,
+            message: message.to_string(),
+            retryable,
+        });
+    }
+}
+
+/// One protocol. Pure: it never touches the child; it reads frames and fills a [`Ctx`].
+pub trait Proto: Send + 'static {
+    fn create(spec: &LaunchSpec) -> Self;
+    /// First writes of the handshake.
+    fn begin(&mut self, cx: &mut Ctx);
+    fn frame(&mut self, f: Frame, cx: &mut Ctx);
+    /// Everything except `Close`.
+    fn command(&mut self, c: Command, cx: &mut Ctx);
+    /// The handshake is done and `info()` is complete.
+    fn ready(&self) -> bool;
+    fn in_turn(&self) -> bool;
+    /// The handshake failed for a reason the protocol itself reported (already emitted as an
+    /// `Error` event).
+    fn failed(&self) -> Option<String> {
+        None
+    }
+    fn info(&self) -> SessionInfo;
+    /// `Close` was requested: ask the agent to finish (default: close its stdin).
+    fn on_close(&mut self, cx: &mut Ctx) {
+        cx.close_stdin();
+    }
+    /// The child is gone; flush anything half-open (a message run, a pending tool).
+    fn on_exit(&mut self, _cx: &mut Ctx) {}
+}
+
+/// Map an error message to the event vocabulary.
+pub fn classify_error(code: Option<i64>, message: &str) -> (ErrorKind, bool) {
+    let m = message.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| m.contains(n));
+    if has(&[
+        "rate limit",
+        "rate_limit",
+        "429",
+        "too many requests",
+        "overloaded",
+    ]) {
+        (ErrorKind::RateLimit, true)
+    } else if has(&[
+        "spend cap",
+        "budget",
+        "quota",
+        "cap reached",
+        "cap exceeded",
+        "credit",
+    ]) {
+        (ErrorKind::Cap, false)
+    } else if has(&[
+        "auth",
+        "login",
+        "log in",
+        "unauthorized",
+        "401",
+        "403",
+        "api key",
+        "sign in",
+    ]) || code == Some(-32000)
+    {
+        (ErrorKind::Auth, false)
+    } else if has(&[
+        "econnrefused",
+        "connection refused",
+        "offline",
+        "network",
+        "timed out",
+        "dns",
+        "unreachable",
+        "connect error",
+    ]) {
+        (ErrorKind::Offline, true)
+    } else if code.is_some_and(|c| (-32700..=-32600).contains(&c)) {
+        (ErrorKind::Protocol, false)
+    } else {
+        (ErrorKind::Agent, false)
+    }
+}
+
+/// The child could not be started at all (no executable, bad cwd). Unlike a failed handshake,
+/// it produces no event of its own.
+#[derive(Debug)]
+pub struct SpawnError(pub String);
+
+impl std::fmt::Display for SpawnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SpawnError {}
+
+/// The child started but the handshake failed (it crashed, timed out, or refused). The process
+/// did run, so it is recorded; `exit` says how it ended.
+#[derive(Debug)]
+pub struct HandshakeError {
+    pub message: String,
+    pub pid: u32,
+    pub exit: ExitInfo,
+}
+
+impl std::fmt::Display for HandshakeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HandshakeError {}
+
+pub struct ProtoDriver<P: Proto> {
+    tx: mpsc::Sender<Event>,
+    cmd_tx: Option<mpsc::Sender<Command>>,
+    join: Option<JoinHandle<ExitInfo>>,
+    _p: std::marker::PhantomData<fn() -> P>,
+}
+
+impl<P: Proto> ProtoDriver<P> {
+    pub fn new(tx: mpsc::Sender<Event>) -> Self {
+        ProtoDriver {
+            tx,
+            cmd_tx: None,
+            join: None,
+            _p: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<P: Proto> Driver for ProtoDriver<P> {
+    async fn start(&mut self, spec: &LaunchSpec) -> Result<SessionInfo> {
+        if self.join.is_some() {
+            bail!("session already started");
+        }
+        let host = Host::spawn(&spec.argv, &spec.cwd, &spec.env).map_err(|e| {
+            anyhow::Error::new(SpawnError(format!(
+                "cannot start {}: {}",
+                aura_core::sanitize::clean_trunc(
+                    spec.argv.first().map(String::as_str).unwrap_or(""),
+                    120
+                ),
+                e
+            )))
+        })?;
+        let (cmd_tx, cmd_rx) = mpsc::channel(64);
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let proto = P::create(spec);
+        let cx = Ctx::new(spec);
+        let join = tokio::spawn(actor(
+            proto,
+            host,
+            cx,
+            self.tx.clone(),
+            cmd_rx,
+            ready_tx,
+            spec.handshake_timeout,
+            spec.grace,
+        ));
+        self.cmd_tx = Some(cmd_tx);
+        self.join = Some(join);
+        match ready_rx.await {
+            Ok(Ok(info)) => Ok(info),
+            Ok(Err((message, pid))) => {
+                // The actor already shut the child down; reap its task.
+                let exit = match self.join.take() {
+                    Some(j) => j.await.unwrap_or_default(),
+                    None => ExitInfo::default(),
+                };
+                self.cmd_tx = None;
+                Err(anyhow::Error::new(HandshakeError { message, pid, exit }))
+            }
+            Err(_) => bail!("the session task ended during the handshake"),
+        }
+    }
+
+    async fn send(&mut self, cmd: Command) -> Result<()> {
+        let tx = self
+            .cmd_tx
+            .as_ref()
+            .ok_or_else(|| anyhow!("session not started"))?;
+        tx.send(cmd)
+            .await
+            .map_err(|_| anyhow!("the session has ended"))
+    }
+
+    async fn close(&mut self) -> Result<ExitInfo> {
+        if let Some(tx) = self.cmd_tx.take() {
+            let _ = tx.send(Command::Close).await;
+        }
+        match self.join.take() {
+            Some(j) => j.await.map_err(|e| anyhow!("session task failed: {e}")),
+            None => bail!("session not started"),
+        }
+    }
+}
+
+async fn flush(cx: &mut Ctx, host: &Host, tx: &mpsc::Sender<Event>) {
+    for e in cx.events.drain(..) {
+        let _ = tx.send(e).await;
+    }
+    for w in cx.writes.drain(..) {
+        host.write(w);
+    }
+    if std::mem::take(&mut cx.sigint) {
+        host.sigint();
+    }
+    if std::mem::take(&mut cx.close_stdin) {
+        host.close_stdin();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn actor<P: Proto>(
+    mut p: P,
+    mut host: Host,
+    mut cx: Ctx,
+    tx: mpsc::Sender<Event>,
+    mut cmd_rx: mpsc::Receiver<Command>,
+    ready_tx: oneshot::Sender<std::result::Result<SessionInfo, (String, u32)>>,
+    handshake_timeout: Duration,
+    grace: Duration,
+) -> ExitInfo {
+    let mut ready_tx = Some(ready_tx);
+    let mut status: Option<Status> = None;
+    let mut closing: Option<Instant> = None;
+    let mut killed = false;
+    let mut cmds_open = true;
+    let handshake_deadline = Instant::now() + handshake_timeout;
+    let mut handshake_failed: Option<String> = None;
+
+    p.begin(&mut cx);
+    flush(&mut cx, &host, &tx).await;
+
+    macro_rules! after_step {
+        () => {
+            flush(&mut cx, &host, &tx).await;
+            if ready_tx.is_some() {
+                if let Some(msg) = p.failed() {
+                    handshake_failed = Some(msg.clone());
+                    let _ = ready_tx.take().expect("some").send(Err((msg, host.pid)));
+                } else if p.ready() {
+                    let mut info = p.info();
+                    info.pid = Some(host.pid);
+                    let _ = ready_tx.take().expect("some").send(Ok(info));
+                }
+            }
+        };
+    }
+    after_step!();
+
+    let mut stdout_open = true;
+    loop {
+        if handshake_failed.is_some() {
+            host.kill_group();
+            killed = true;
+            break;
+        }
+        let deadline = match (closing, ready_tx.is_some()) {
+            (Some(d), _) => Some(d),
+            (None, true) => Some(handshake_deadline),
+            _ => None,
+        };
+        let sleep = async {
+            match deadline {
+                Some(d) => tokio::time::sleep_until(d.into()).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            m = host.rx.recv(), if stdout_open => match m {
+                Some(In::Frame(f)) => { p.frame(f, &mut cx); after_step!(); }
+                Some(In::Stray(s)) => { cx.unmapped("stray_stdout_line", &Value::String(s)); after_step!(); }
+                Some(In::Eof) | None => {
+                    // stdout closed: the agent is done talking. Give it the grace period to
+                    // exit by itself, then kill the group.
+                    stdout_open = false;
+                    if closing.is_none() {
+                        closing = Some(Instant::now() + grace);
+                    }
+                }
+            },
+            c = cmd_rx.recv(), if cmds_open && closing.is_none() => match c {
+                Some(Command::Close) | None => {
+                    cmds_open = false;
+                    p.on_close(&mut cx);
+                    closing = Some(Instant::now() + grace);
+                    after_step!();
+                }
+                Some(c) => { p.command(c, &mut cx); after_step!(); }
+            },
+            st = &mut host.exit, if status.is_none() => {
+                status = Some(st.unwrap_or(Status { code: None, signal: None }));
+            },
+            _ = sleep => {
+                if closing.is_some() {
+                    host.kill_group();
+                    killed = true;
+                    closing = None; // the exit arrives next
+                    if status.is_none() {
+                        let st = (&mut host.exit).await;
+                        status = Some(st.unwrap_or(Status { code: None, signal: None }));
+                    }
+                } else {
+                    handshake_failed = Some("handshake timed out".into());
+                    host.kill_group();
+                    killed = true;
+                    if status.is_none() {
+                        let st = (&mut host.exit).await;
+                        status = Some(st.unwrap_or(Status { code: None, signal: None }));
+                    }
+                }
+            },
+        }
+        if status.is_some() || handshake_failed.is_some() {
+            break;
+        }
+    }
+
+    // The child has exited (or is being killed). Stragglers that inherited the pipes die with
+    // the group; whatever is still buffered on stdout is read for a moment.
+    host.kill_group();
+    if status.is_none() {
+        status = (&mut host.exit).await.ok();
+    }
+    let drain_until = Instant::now() + Duration::from_millis(300);
+    while stdout_open {
+        match tokio::time::timeout_at(drain_until.into(), host.rx.recv()).await {
+            Ok(Some(In::Frame(f))) => {
+                p.frame(f, &mut cx);
+                flush(&mut cx, &host, &tx).await;
+            }
+            Ok(Some(In::Stray(_))) => {}
+            Ok(Some(In::Eof)) | Ok(None) | Err(_) => stdout_open = false,
+        }
+    }
+    host.mark_reaped();
+    let st = status.unwrap_or(Status {
+        code: None,
+        signal: None,
+    });
+    let was_closing = !cmds_open;
+    p.on_exit(&mut cx);
+    if let Some(ready) = ready_tx.take() {
+        let why = handshake_failed.unwrap_or_else(|| {
+            format!(
+                "the agent exited during the handshake (code {:?}, signal {:?})",
+                st.code, st.signal
+            )
+        });
+        let tail = host.stderr_tail();
+        let msg = if tail.is_empty() {
+            why
+        } else {
+            format!("{why}; stderr: {tail}")
+        };
+        cx.error(error_kind_for_handshake(&msg), &msg, false);
+        let _ = ready.send(Err((msg, host.pid)));
+    } else if handshake_failed.is_none() && (p.in_turn() || (!was_closing && st.code != Some(0))) {
+        let tail = host.stderr_tail();
+        let mut msg = format!(
+            "the agent exited{} (code {:?}, signal {:?})",
+            if p.in_turn() { " during a turn" } else { "" },
+            st.code,
+            st.signal
+        );
+        if !tail.is_empty() {
+            msg.push_str(&format!("; stderr: {tail}"));
+        }
+        cx.error(ErrorKind::Agent, &msg, false);
+    }
+    cx.emit(Body::Exited {
+        code: st.code,
+        signal: st.signal,
+    });
+    flush(&mut cx, &host, &tx).await;
+    ExitInfo {
+        code: st.code,
+        signal: st.signal,
+        killed,
+        unmapped: std::mem::take(&mut cx.unmapped),
+    }
+}
+
+fn error_kind_for_handshake(msg: &str) -> ErrorKind {
+    classify_error(None, msg).0
+}

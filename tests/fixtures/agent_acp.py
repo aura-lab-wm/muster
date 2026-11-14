@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""A fake ACP agent that plays full turns. argv[1] = mode, argv[2] = log path (per child, never env).
+
+  turn      thought + message chunks, a tool call with output and a diff, a plan, usage_update,
+            an unknown vendor notification, an fs request aura must refuse, then the prompt result
+  perm      like turn, but asks session/request_permission first and reports what aura chose
+  nousage   like turn but sends no usage_update and puts token counts in the prompt result _meta
+  crash     one chunk, then dies mid-turn (exit 7)
+  hang      one chunk, then waits; session/cancel ends the turn with stopReason cancelled
+  autherr   session/new answers an auth error
+  nomodel   session/new reports no model
+  edit      like turn, but rewrites a.txt and creates new.txt in its cwd first
+  late      like turn, but sends the usage_update just after the prompt result (kimi does)
+  promptfail  session/prompt answers a JSON-RPC error: 429 rate limited
+  leak      session/prompt answers an error that carries a credential-shaped token
+  latecost  cumulative usage_update cost: 1.0 trails turn 1's result, 3.0 arrives inside turn 2
+  flood     like turn, then 5000 more chunks after the result (a consumer must keep reading)
+  slowedit  like turn, but a.txt is written half way through each turn ("turn N partial") and finished 0.6 s later ("turn N final")
+  deadhs    dies (exit 3) when session/new arrives, after writing to stderr
+  stubborn  like turn, but ignores stdin closing (sleeps), so aura must kill it
+Every prompt is answered, so several turns work. Whatever aura writes is appended to the log.
+"""
+import json, os, sys, time
+
+mode = sys.argv[1] if len(sys.argv) > 1 else "turn"
+log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
+
+
+def record(obj):
+    if log:
+        with open(log, "a") as f:
+            f.write(json.dumps(obj) + "\n")
+
+
+def out(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+def read():
+    line = sys.stdin.readline()
+    if not line:
+        if mode == "stubborn":
+            time.sleep(60)
+        sys.exit(0)
+    msg = json.loads(line)
+    record(msg)
+    return msg
+
+
+def update(sid, u):
+    out({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": u}})
+
+
+def chunk(sid, kind, text):
+    update(sid, {"sessionUpdate": kind, "content": {"type": "text", "text": text}})
+
+
+SID = "fake-session-1"
+turn = 0
+while True:
+    msg = read()
+    m = msg.get("method")
+    if m == "initialize":
+        out({"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "protocolVersion": 1, "agentInfo": {"name": "fake-acp", "version": "0.0.1"},
+            "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": False}}}})
+    elif m == "session/new":
+        if mode == "deadhs":
+            sys.stderr.write("boom: cannot start\n")
+            sys.stderr.flush()
+            os._exit(3)
+        if mode == "autherr":
+            out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "auth required: run fake login"}})
+            continue
+        res = {"sessionId": SID}
+        if mode != "nomodel":
+            res["models"] = {"currentModelId": "fake-model-1", "availableModels": [{"modelId": "fake-model-1"}, {"modelId": "fake-model-2"}]}
+        out({"jsonrpc": "2.0", "id": msg["id"], "result": res})
+    elif m == "session/set_model":
+        out({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+    elif m == "session/prompt":
+        turn += 1
+        pid = msg["id"]
+        if mode == "promptfail":
+            out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
+            continue
+        if mode == "leak":
+            out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "401 from upstream: Authorization: Bearer sk-or-v1-0123456789abcdef0123456789abcdef"}})
+            continue
+        if mode == "crash":
+            chunk(SID, "agent_message_chunk", "partial")
+            os._exit(7)
+        if mode == "hang":
+            chunk(SID, "agent_message_chunk", "working")
+            while True:
+                nxt = read()
+                if nxt.get("method") == "session/cancel":
+                    out({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}})
+                    break
+            continue
+        if mode == "edit":
+            with open("a.txt", "w") as f:
+                f.write("agent edit\n")
+            with open("new.txt", "w") as f:
+                f.write("created\n")
+        if mode == "slowedit":
+            with open("a.txt", "w") as f:
+                f.write("turn %d partial\n" % turn)
+            time.sleep(0.6)
+            with open("a.txt", "w") as f:
+                f.write("turn %d final\n" % turn)
+        chunk(SID, "agent_message_chunk", "")  # real agents (qwen) send empty chunks
+        chunk(SID, "agent_thought_chunk", "thinking...")
+        chunk(SID, "agent_message_chunk", "po")
+        chunk(SID, "agent_message_chunk", "ng\nline2")
+        if mode == "perm":
+            out({"jsonrpc": "2.0", "id": "perm-1", "method": "session/request_permission", "params": {
+                "sessionId": SID,
+                "toolCall": {"toolCallId": "t1", "title": "rm build", "kind": "execute", "status": "pending"},
+                "options": [
+                    {"optionId": "ok-once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "ok-always", "name": "Always allow", "kind": "allow_always"},
+                    {"optionId": "no-once", "name": "Reject", "kind": "reject_once"}]}})
+            while True:
+                nxt = read()
+                if nxt.get("id") == "perm-1":
+                    o = nxt["result"]["outcome"]
+                    chunk(SID, "agent_message_chunk", "chose:" + (o.get("optionId") or o["outcome"]))
+                    break
+        update(SID, {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "ls -la", "kind": "execute",
+                     "status": "pending", "locations": [{"path": "/work/a.txt", "line": 3}]})
+        update(SID, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress"})
+        update(SID, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "content": [
+            {"type": "content", "content": {"type": "text", "text": "total 0"}},
+            {"type": "diff", "path": "/work/a.txt", "oldText": "one", "newText": "two"}]})
+        update(SID, {"sessionUpdate": "plan", "entries": [
+            {"content": "read", "priority": "high", "status": "completed"},
+            {"content": "write", "priority": "high", "status": "in_progress"},
+            {"content": "test", "priority": "low", "status": "pending"}]})
+        out({"jsonrpc": "2.0", "method": "_vendor/status", "params": {"x": 1}})
+        out({"jsonrpc": "2.0", "id": "fs-1", "method": "fs/read_text_file", "params": {"path": "/etc/hosts"}})
+        chunk(SID, "agent_message_chunk", "done")
+        if mode == "latecost" and turn == 2:
+            update(SID, {"sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": {"amount": 3.0, "currency": "USD"}})
+        if mode not in ("nousage", "late", "latecost"):
+            update(SID, {"sessionUpdate": "usage_update", "used": 1234, "size": 200000, "cost": {"amount": 0.0123, "currency": "USD"}})
+        result = {"stopReason": "end_turn"}
+        if mode == "nousage":
+            result["_meta"] = {"modelId": "fake-model-1", "inputTokens": 100, "outputTokens": 7, "cachedReadTokens": 40, "reasoningTokens": 3}
+        else:
+            result["usage"] = {"totalTokens": 110, "inputTokens": 100, "outputTokens": 10, "thoughtTokens": 4, "cachedReadTokens": 40}
+        out({"jsonrpc": "2.0", "id": pid, "result": result})
+        if mode == "latecost" and turn == 1:
+            time.sleep(0.1)
+            update(SID, {"sessionUpdate": "usage_update", "used": 5, "size": 100, "cost": {"amount": 1.0, "currency": "USD"}})
+        if mode == "flood":
+            for i in range(5000):
+                chunk(SID, "agent_message_chunk", "f%d" % i)
+        if mode == "late":
+            time.sleep(0.05)
+            update(SID, {"sessionUpdate": "usage_update", "used": 4321, "size": 99000})
+    elif "id" in msg and "method" not in msg:
+        pass
