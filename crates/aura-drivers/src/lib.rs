@@ -1,0 +1,180 @@
+//! aura-drivers: one `Driver` trait over three protocols.
+//!
+//! * `acp`: Agent Client Protocol over stdio (grok, qwen, kimi, agy, muse, gemini, copilot)
+//! * `claude_stream`: Claude Code's `-p --output-format stream-json` (both directions)
+//! * `codex_app_server`: `codex app-server` JSON-RPC over stdio
+//!
+//! Each driver is a small state machine ([`proto::Proto`]) that turns the agent's frames into
+//! [`aura_core::event::Event`]s and turns [`Command`]s into the agent's frames. A shared actor
+//! owns the child (own process group, one task per stream, one writer) and always reaps it.
+
+pub mod acp;
+pub mod claude_stream;
+pub mod codex_app_server;
+pub mod host;
+pub mod launch;
+pub mod proto;
+pub mod session;
+
+use anyhow::Result;
+use aura_core::event::{Event, PermKind};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+/// What aura does with a permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Policy {
+    /// aura answers `allow_once` and logs `PermissionDecided{by: policy}`. The default.
+    #[default]
+    Bypass,
+    /// The request is emitted and the driver waits for a `PermissionResponse`.
+    Ask,
+}
+
+/// A command into a session. These are the JSON lines `aura chat` reads from stdin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Command {
+    Prompt {
+        text: String,
+    },
+    Steer {
+        text: String,
+    },
+    Cancel,
+    #[serde(rename = "permission")]
+    PermissionResponse {
+        id: String,
+        option: PermKind,
+    },
+    SetModel {
+        model: String,
+    },
+    Close,
+}
+
+/// Everything a driver needs to start one agent session.
+#[derive(Debug, Clone)]
+pub struct LaunchSpec {
+    pub agent: String,
+    pub build: String,
+    /// The route asked for (`None` = the agent's own default).
+    pub route: Option<String>,
+    pub cwd: PathBuf,
+    pub policy: Policy,
+    /// aura's own session id.
+    pub session: String,
+    /// The complete command, launcher included when the route needs one.
+    pub argv: Vec<String>,
+    /// Extra environment for this child only (never process-global).
+    pub env: Vec<(String, String)>,
+    /// The model the driver itself must select (Codex `thread/start`), when the route names one.
+    pub model: Option<String>,
+    /// Emit unmapped agent payloads as `Raw` events.
+    pub raw: bool,
+    pub handshake_timeout: Duration,
+    /// After `Close`, how long the child gets to exit before its process group is killed.
+    pub grace: Duration,
+}
+
+impl LaunchSpec {
+    pub fn new(agent: &str, build: &str, session: &str, cwd: PathBuf, argv: Vec<String>) -> Self {
+        LaunchSpec {
+            agent: agent.into(),
+            build: build.into(),
+            route: None,
+            cwd,
+            policy: Policy::Bypass,
+            session: session.into(),
+            argv,
+            env: Vec::new(),
+            model: None,
+            raw: false,
+            handshake_timeout: Duration::from_secs(30),
+            grace: Duration::from_secs(3),
+        }
+    }
+}
+
+/// What the handshake learned.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct SessionInfo {
+    pub pid: Option<u32>,
+    pub model_reported: Option<String>,
+    pub agent_session_id: Option<String>,
+    pub capabilities: Value,
+}
+
+/// How the child ended, and what the driver could not map.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ExitInfo {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+    /// The process group had to be killed (it did not exit within the grace period).
+    pub killed: bool,
+    /// Payloads seen but not mapped to an event, by name. Counted, never silently dropped.
+    pub unmapped: BTreeMap<String, u64>,
+}
+
+/// The driver contract. Events arrive on the `Sender` given at construction.
+pub trait Driver: Send {
+    /// Spawn the child (through the launcher when the spec's argv has one), perform the
+    /// handshake and open a session.
+    fn start(&mut self, spec: &LaunchSpec) -> impl Future<Output = Result<SessionInfo>> + Send;
+    /// Send one command.
+    fn send(&mut self, cmd: Command) -> impl Future<Output = Result<()>> + Send;
+    /// Graceful close, then kill the process group after the grace period; always reaps.
+    fn close(&mut self) -> impl Future<Output = Result<ExitInfo>> + Send;
+}
+
+pub type AcpDriver = proto::ProtoDriver<acp::Acp>;
+pub type ClaudeStreamDriver = proto::ProtoDriver<claude_stream::ClaudeStream>;
+pub type CodexAppServerDriver = proto::ProtoDriver<codex_app_server::CodexAppServer>;
+
+/// The driver for a manifest's `driver` kind.
+pub enum AnyDriver {
+    Acp(AcpDriver),
+    ClaudeStream(ClaudeStreamDriver),
+    CodexAppServer(CodexAppServerDriver),
+}
+
+impl AnyDriver {
+    pub fn new(kind: aura_core::manifest::Driver, tx: mpsc::Sender<Event>) -> AnyDriver {
+        use aura_core::manifest::Driver as K;
+        match kind {
+            K::Acp => AnyDriver::Acp(proto::ProtoDriver::new(tx)),
+            K::ClaudeStream => AnyDriver::ClaudeStream(proto::ProtoDriver::new(tx)),
+            K::CodexAppServer => AnyDriver::CodexAppServer(proto::ProtoDriver::new(tx)),
+        }
+    }
+}
+
+impl Driver for AnyDriver {
+    async fn start(&mut self, spec: &LaunchSpec) -> Result<SessionInfo> {
+        match self {
+            AnyDriver::Acp(d) => d.start(spec).await,
+            AnyDriver::ClaudeStream(d) => d.start(spec).await,
+            AnyDriver::CodexAppServer(d) => d.start(spec).await,
+        }
+    }
+    async fn send(&mut self, cmd: Command) -> Result<()> {
+        match self {
+            AnyDriver::Acp(d) => d.send(cmd).await,
+            AnyDriver::ClaudeStream(d) => d.send(cmd).await,
+            AnyDriver::CodexAppServer(d) => d.send(cmd).await,
+        }
+    }
+    async fn close(&mut self) -> Result<ExitInfo> {
+        match self {
+            AnyDriver::Acp(d) => d.close().await,
+            AnyDriver::ClaudeStream(d) => d.close().await,
+            AnyDriver::CodexAppServer(d) => d.close().await,
+        }
+    }
+}

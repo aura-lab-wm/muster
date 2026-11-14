@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/aura-core", "crates/aura"]
-# Later: crates/aura-drivers (claude-stream, codex-app-server, acp) and crates/aura-tui.
+members = ["crates/aura-core", "crates/aura-drivers", "crates/aura"]
+# Later: crates/aura-tui.
 
 [workspace.package]
 version = "0.1.0"
@@ -16,4 +16,5 @@ libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "io-std", "sync", "time"] }
 toml = "0.8"

@@ -1,0 +1,213 @@
+//! The child process: its own process group, one task per output stream, one writer task, one
+//! waiter that always reaps. Nothing the child prints reaches aura's own stdout or stderr.
+
+use aura_core::rpc::{self, Frame, LineBuf};
+use aura_core::{proc, sanitize};
+use std::collections::VecDeque;
+use std::os::unix::process::ExitStatusExt;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{mpsc, oneshot};
+
+/// One line of the child's stdout.
+#[derive(Debug)]
+pub enum In {
+    Frame(Frame),
+    /// A non-empty line that is not a JSON object (a banner, a log line).
+    Stray(String),
+    /// stdout closed.
+    Eof,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+enum W {
+    Data(Vec<u8>),
+    CloseStdin,
+}
+
+pub struct Host {
+    pub pid: u32,
+    pub rx: mpsc::Receiver<In>,
+    /// Resolves when the child has been reaped.
+    pub exit: oneshot::Receiver<Status>,
+    w: mpsc::UnboundedSender<W>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+}
+
+const MAX_LINE: usize = 8 << 20;
+const STDERR_LINES: usize = 20;
+
+impl Host {
+    pub fn spawn(
+        argv: &[String],
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+    ) -> std::io::Result<Host> {
+        if argv.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "empty command",
+            ));
+        }
+        let mut c = tokio::process::Command::new(&argv[0]);
+        c.args(&argv[1..])
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true);
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let mut child = c.spawn()?;
+        let pid = child.id().unwrap_or(0);
+        let mut stdout = child.stdout.take().expect("piped");
+        let mut stderr = child.stderr.take().expect("piped");
+        let mut stdin = child.stdin.take().expect("piped");
+
+        let (tx, rx) = mpsc::channel::<In>(256);
+        tokio::spawn(async move {
+            let mut lb = LineBuf::new(MAX_LINE);
+            let mut buf = vec![0u8; 16 * 1024];
+            let classify = |line: &[u8]| -> Option<In> {
+                match rpc::parse_line(line) {
+                    Ok(f) => Some(In::Frame(f)),
+                    Err(_) => {
+                        let t = String::from_utf8_lossy(line);
+                        let t = t.trim();
+                        (!t.is_empty()).then(|| In::Stray(sanitize::clean_trunc(t, 200)))
+                    }
+                }
+            };
+            loop {
+                match stdout.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        for line in lb.push(&buf[..n]) {
+                            if let Some(m) = classify(&line) {
+                                if tx.send(m).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(tail) = lb.finish() {
+                if let Some(m) = classify(&tail) {
+                    let _ = tx.send(m).await;
+                }
+            }
+            let _ = tx.send(In::Eof).await;
+        });
+
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
+        let st = stderr_tail.clone();
+        tokio::spawn(async move {
+            let mut lb = LineBuf::new(4096);
+            let mut buf = vec![0u8; 4096];
+            let push = |line: Vec<u8>| {
+                let t = sanitize::clean_trunc(String::from_utf8_lossy(&line).trim(), 300);
+                if t.is_empty() {
+                    return;
+                }
+                let mut q = st.lock().unwrap_or_else(|e| e.into_inner());
+                if q.len() >= STDERR_LINES {
+                    q.pop_front();
+                }
+                q.push_back(t);
+            };
+            loop {
+                match stderr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => lb.push(&buf[..n]).into_iter().for_each(push),
+                }
+            }
+            if let Some(t) = lb.finish() {
+                push(t);
+            }
+        });
+
+        let (w, mut wrx) = mpsc::unbounded_channel::<W>();
+        tokio::spawn(async move {
+            while let Some(m) = wrx.recv().await {
+                match m {
+                    W::Data(d) => {
+                        if stdin.write_all(&d).await.is_err() || stdin.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                    W::CloseStdin => break,
+                }
+            }
+            drop(stdin);
+        });
+
+        let (etx, exit) = oneshot::channel();
+        tokio::spawn(async move {
+            let st = match child.wait().await {
+                Ok(s) => Status {
+                    code: s.code(),
+                    signal: s.signal(),
+                },
+                Err(_) => Status {
+                    code: None,
+                    signal: None,
+                },
+            };
+            let _ = etx.send(st);
+        });
+
+        Ok(Host {
+            pid,
+            rx,
+            exit,
+            w,
+            stderr_tail,
+        })
+    }
+
+    pub fn write(&self, line: String) {
+        let _ = self.w.send(W::Data(line.into_bytes()));
+    }
+
+    pub fn close_stdin(&self) {
+        let _ = self.w.send(W::CloseStdin);
+    }
+
+    /// SIGINT to the child itself (what Ctrl-C does to a foreground agent).
+    pub fn sigint(&self) {
+        if self.pid != 0 {
+            // SAFETY: kill only sends a signal; a stale pid yields ESRCH.
+            unsafe {
+                libc::kill(self.pid as libc::pid_t, libc::SIGINT);
+            }
+        }
+    }
+
+    /// SIGKILL the whole process group.
+    pub fn kill_group(&self) {
+        if self.pid != 0 {
+            proc::kill_group(self.pid);
+        }
+    }
+
+    /// The last lines the child wrote to stderr, joined (already sanitized).
+    pub fn stderr_tail(&self) -> String {
+        let q = self.stderr_tail.lock().unwrap_or_else(|e| e.into_inner());
+        q.iter()
+            .rev()
+            .take(3)
+            .rev()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+}

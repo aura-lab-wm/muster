@@ -1,0 +1,447 @@
+//! Route planning, the model-mismatch banner, the records and the snapshots, end to end through
+//! `Session` with fake agents.
+
+use aura_core::denylist;
+use aura_core::event::*;
+use aura_core::record;
+use aura_core::registry::Registry;
+use aura_core::routes::{CostPerToken, Gateway, GatewayModel};
+use aura_core::snapshot;
+use aura_drivers::launch::{plan, PlanOpts};
+use aura_drivers::session::{Session, SessionOpts};
+use serde_json::Value;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command as Cmd;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+fn fixture(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A stand-in executable that answers `--version`.
+fn fake_bin(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    std::fs::write(&p, "#!/bin/sh\necho \"fake 1.2.3\"\n").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// The builtin registry with `agent`'s binary pointed at a fake.
+fn registry_with(dir: &Path, agent: &str) -> (Registry, PathBuf) {
+    let bin = fake_bin(dir, agent);
+    let mut reg = Registry::builtin().unwrap();
+    let m = reg.agents.iter_mut().find(|m| m.name == agent).unwrap();
+    m.binary.candidates = vec![bin.to_string_lossy().into_owned()];
+    (reg, bin)
+}
+
+fn gw(id: &str, billing: &str) -> Gateway {
+    Gateway {
+        models: vec![GatewayModel {
+            id: id.into(),
+            group: "NEAR".into(),
+            label: format!("NEAR · {id}"),
+            ctx: 262144,
+            vision: false,
+            reasoning: true,
+            cost_per_token: CostPerToken {
+                input: Some(4e-8),
+                out: Some(1.35e-6),
+                cache_read: None,
+            },
+            billing: billing.into(),
+            api_base: "cloud-api.near.ai".into(),
+            upstream: "custom_openai/Qwen/Q".into(),
+        }],
+        ..Gateway::default()
+    }
+}
+
+fn opts(agent: &str, route: Option<&str>, cwd: &Path) -> PlanOpts {
+    PlanOpts {
+        agent: agent.into(),
+        route: route.map(str::to_string),
+        cwd: cwd.to_path_buf(),
+        ..PlanOpts::default()
+    }
+}
+
+#[test]
+fn a_claude_plan_route_gets_model_and_default_permission_mode_but_never_the_bypass_flag() {
+    let d = tempfile::tempdir().unwrap();
+    let (reg, bin) = registry_with(d.path(), "claude");
+    let p = plan(
+        &reg,
+        &opts("claude", Some("haiku-5.5"), d.path()),
+        Gateway::default,
+    )
+    .unwrap();
+    let a = &p.spec.argv;
+    assert_eq!(a[0], bin.to_string_lossy());
+    assert!(a.windows(2).any(|w| w == ["--model", "haiku"]), "{a:?}");
+    assert!(
+        a.windows(2).any(|w| w == ["--permission-mode", "default"]),
+        "{a:?}"
+    );
+    assert!(a.contains(&"--permission-prompts".to_string()));
+    assert!(!a.iter().any(|x| x.contains("dangerously")));
+    assert_eq!(p.expected_model.as_deref(), Some("haiku-5.5"));
+    assert_eq!(
+        (p.billing.as_str(), p.version.as_deref()),
+        ("subscription", Some("1.2.3"))
+    );
+    assert!(p.spec.model.is_none());
+}
+
+#[test]
+fn a_gateway_route_runs_through_the_launcher_with_the_session_id() {
+    let d = tempfile::tempdir().unwrap();
+    let (reg, bin) = registry_with(d.path(), "qwen");
+    let launcher = fake_bin(d.path(), "rocco-agents");
+    let id = "claude-nearai-qwen3.8-27b-abliterated";
+    let mut o = opts("qwen", Some(id), d.path());
+    o.launcher = Some(launcher.clone());
+    let p = plan(&reg, &o, || gw(id, "metered")).unwrap();
+    let a = &p.spec.argv;
+    assert_eq!(
+        a[..4],
+        [
+            launcher.to_string_lossy().to_string(),
+            "exec".into(),
+            "qwen".into(),
+            "--route".into()
+        ]
+    );
+    assert_eq!(a[4], id);
+    assert_eq!(a[5], "--session");
+    assert_eq!(a[6], p.spec.session);
+    assert_eq!(a[7], "--");
+    assert_eq!(a[8], bin.to_string_lossy());
+    assert_eq!(a[9..], ["--acp".to_string()]);
+    assert_eq!(p.billing, "metered");
+    assert_eq!(p.expected_model.as_deref(), Some(id));
+    // the key is not aura's business: nothing key-like is on the command line or in the spec env
+    assert!(p.spec.env.is_empty());
+    assert!(!a
+        .iter()
+        .any(|x| x.to_lowercase().contains("key") || x.contains("GATEWAY_MASTER")));
+}
+
+#[test]
+fn codex_selects_its_model_in_the_protocol() {
+    let d = tempfile::tempdir().unwrap();
+    let (reg, _) = registry_with(d.path(), "codex");
+    let p = plan(
+        &reg,
+        &opts("codex", Some("gpt-6-astra"), d.path()),
+        Gateway::default,
+    )
+    .unwrap();
+    assert_eq!(p.spec.model.as_deref(), Some("gpt-6-astra"));
+    assert_eq!(p.spec.argv[1..], ["app-server".to_string()]);
+}
+
+#[test]
+fn bad_routes_agents_and_builds_are_refused_without_naming_a_banned_id() {
+    let d = tempfile::tempdir().unwrap();
+    let (reg, _) = registry_with(d.path(), "qwen");
+    let launcher = fake_bin(d.path(), "rocco-agents");
+    let mut o = opts("qwen", Some("not-in-the-catalogue"), d.path());
+    o.launcher = Some(launcher.clone());
+    let e = plan(&reg, &o, || gw("other", "metered"))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("not a plan route"), "{e}");
+
+    let banned = format!("claude-nearai-{}-v4", denylist::BANNED_FAMILY);
+    let mut o = opts("qwen", Some(&banned), d.path());
+    o.launcher = Some(launcher.clone());
+    let e = plan(&reg, &o, || gw(&banned, "metered"))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(e, denylist::BANNED_PLACEHOLDER);
+
+    let e = plan(
+        &reg,
+        &opts("qwen", Some("x; reboot"), d.path()),
+        Gateway::default,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("not valid"), "{e}");
+    let e = plan(&reg, &opts("nope", None, d.path()), Gateway::default)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("unknown agent"), "{e}");
+    let mut o = opts("qwen", None, d.path());
+    o.build = Some("nope".into());
+    assert!(plan(&reg, &o, Gateway::default)
+        .unwrap_err()
+        .to_string()
+        .contains("no build"));
+    // agy has no gateway routes at all
+    let (reg, _) = registry_with(d.path(), "agy");
+    let e = plan(&reg, &opts("agy", Some("anything"), d.path()), || {
+        gw("anything", "metered")
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("no route"), "{e}");
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Cmd::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{args:?}");
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn planned_fake(
+    reg: &Registry,
+    agent: &str,
+    script: &str,
+    mode: &str,
+    route: Option<&str>,
+    cwd: &Path,
+) -> aura_drivers::launch::Planned {
+    let mut o = opts(agent, route, cwd);
+    o.argv_override = Some(vec!["python3".into(), fixture(script), mode.into()]);
+    plan(reg, &o, Gateway::default).unwrap()
+}
+
+async fn drain_turn(rx: &mut mpsc::Receiver<Event>) -> Vec<Event> {
+    let mut v = Vec::new();
+    loop {
+        let e = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+            .await
+            .expect("timeout")
+            .expect("closed");
+        let end = matches!(e.body, Body::TurnEnd { .. });
+        v.push(e);
+        if end {
+            // the forwarder may still be queueing the banner that follows SessionStarted; it is
+            // always before the TurnEnd, so there is nothing more to wait for
+            return v;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_session_records_launch_rows_a_turn_row_and_snapshots() {
+    let repo = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "init"]);
+
+    let reg = Registry::builtin().unwrap();
+    let p = planned_fake(&reg, "grok", "agent_acp.py", "edit", None, repo.path());
+    let sid = p.spec.session.clone();
+    let (tx, mut rx) = mpsc::channel(1024);
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: true,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    let turn = s.prompt("hello").await.unwrap();
+    assert_eq!(turn, 1);
+    let evs = drain_turn(&mut rx).await;
+    assert!(evs.iter().any(|e| matches!(&e.body, Body::SessionStarted { model_reported: Some(m), .. } if m == "fake-model-1")));
+    let exit = s.close().await.unwrap();
+    assert_eq!(exit.code, Some(0));
+
+    // launches: a start row and an end row, 0600
+    let lp = record::launches_path(home.path());
+    assert_eq!(
+        std::fs::metadata(&lp).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let rows = record::read_jsonl(&lp);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (rows[0]["phase"].clone(), rows[1]["phase"].clone()),
+        ("start".into(), "end".into())
+    );
+    let end = &rows[1];
+    assert_eq!(end["session"], Value::String(sid.clone()));
+    assert_eq!(
+        (end["agent"].clone(), end["billing"].clone()),
+        ("grok".into(), "default".into())
+    );
+    assert_eq!(end["agent_session_id"], "fake-session-1");
+    assert_eq!(end["exit"]["code"], 0);
+    assert!(end["pid"].as_u64().unwrap() > 1 && end["end"].is_string());
+
+    // turns: one aura.turn.v1 row with the model and the tokens
+    let tp = record::turns_path(home.path());
+    assert_eq!(
+        std::fs::metadata(&tp).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let rows = record::read_jsonl(&tp);
+    assert_eq!(rows.len(), 1);
+    let t = &rows[0];
+    assert_eq!(
+        (
+            t["schema"].clone(),
+            t["turn"].clone(),
+            t["model_reported"].clone()
+        ),
+        ("aura.turn.v1".into(), 1.into(), "fake-model-1".into())
+    );
+    assert_eq!(
+        (
+            t["input"].clone(),
+            t["output"].clone(),
+            t["thought"].clone(),
+            t["cache_read"].clone()
+        ),
+        (100.into(), 10.into(), 4.into(), 40.into())
+    );
+    assert_eq!(
+        (
+            t["context_used"].clone(),
+            t["context_size"].clone(),
+            t["est"].clone()
+        ),
+        (1234.into(), 200000.into(), false.into())
+    );
+    assert!((t["cost_usd"].as_f64().unwrap() - 0.0123).abs() < 1e-9);
+    assert!(
+        !std::fs::read_to_string(&tp).unwrap().contains("pong"),
+        "no conversation text is stored"
+    );
+
+    // snapshots: <turn> before the edit, <turn>-end after it; HEAD never moved
+    let refs = snapshot::list(repo.path(), Some(&sid)).unwrap();
+    assert_eq!(
+        refs.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+        ["1", "1-end"]
+    );
+    assert_eq!(
+        git(repo.path(), &["show", &format!("{}:a.txt", refs[0].tree)]),
+        "one"
+    );
+    assert_eq!(
+        git(repo.path(), &["show", &format!("{}:a.txt", refs[1].tree)]),
+        "agent edit"
+    );
+    assert_eq!(git(repo.path(), &["log", "--oneline"]).lines().count(), 1);
+    // and undo puts the work tree back
+    snapshot::undo(repo.path(), &sid, "1", false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "one\n"
+    );
+    assert!(!repo.path().join("new.txt").exists());
+}
+
+#[tokio::test]
+async fn a_route_the_agent_does_not_honour_raises_a_mismatch_banner() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let reg = Registry::builtin().unwrap();
+    // grok-4.7 is a real plan route of grok; the fake reports fake-model-1.
+    let p = planned_fake(
+        &reg,
+        "grok",
+        "agent_acp.py",
+        "turn",
+        Some("grok-4.7"),
+        dir.path(),
+    );
+    let (tx, mut rx) = mpsc::channel(1024);
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    s.prompt("x").await.unwrap();
+    let evs = drain_turn(&mut rx).await;
+    let i = evs
+        .iter()
+        .position(|e| matches!(e.body, Body::SessionStarted { .. }))
+        .unwrap();
+    let Body::Notice { level, message } = &evs[i + 1].body else {
+        panic!("no banner after SessionStarted")
+    };
+    assert_eq!(level, "warn");
+    assert!(
+        message.contains("model mismatch")
+            && message.contains("grok-4.7")
+            && message.contains("fake-model-1"),
+        "{message}"
+    );
+    s.close().await.unwrap();
+
+    // no route asked for: nothing to compare, so no banner
+    let p = planned_fake(&reg, "grok", "agent_acp.py", "turn", None, dir.path());
+    let (tx, mut rx) = mpsc::channel(1024);
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    s.prompt("x").await.unwrap();
+    let evs = drain_turn(&mut rx).await;
+    assert!(!evs.iter().any(|e| matches!(e.body, Body::Notice { .. })));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_start_still_tells_the_consumer_and_leaves_no_launch_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let reg = Registry::builtin().unwrap();
+    let mut o = opts("grok", None, dir.path());
+    o.argv_override = Some(vec!["/no/such/agent".into()]);
+    let p = plan(&reg, &o, Gateway::default).unwrap();
+    let (tx, mut rx) = mpsc::channel(16);
+    assert!(Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: false
+        },
+        tx
+    )
+    .await
+    .is_err());
+    let e = rx.recv().await.unwrap();
+    assert!(matches!(e.body, Body::Error { .. }));
+    assert!(!record::launches_path(home.path()).exists());
+}

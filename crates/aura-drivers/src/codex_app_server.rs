@@ -1,0 +1,709 @@
+//! `codex app-server` (JSON-RPC over stdio). Method and field names come from
+//! `codex app-server generate-json-schema` (codex-cli 0.167.2) and from a real run:
+//! `initialize` -> `initialized` -> `thread/start` -> `turn/start`, then `item/*` notifications,
+//! `thread/tokenUsage/updated`, `account/rateLimits/updated` and `turn/completed`.
+//!
+//! INFERRED (schema only, no live prompt reaches them): the approval requests
+//! (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, response
+//! `{decision: accept|acceptForSession|decline}`), `turn/steer` and `turn/interrupt`.
+
+use crate::proto::{classify_error, Ctx, Proto};
+use crate::{Command, LaunchSpec, Policy, SessionInfo};
+use aura_core::event::*;
+use aura_core::rpc::{self, Frame};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Instant;
+
+enum Pending {
+    Initialize,
+    ThreadStart,
+    TurnStart,
+    Steer,
+    Interrupt,
+}
+
+struct PendingPerm {
+    rpc_id: Value,
+    kinds: Vec<PermKind>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Totals {
+    input: u64,
+    output: u64,
+    reasoning: u64,
+    cached: u64,
+    cache_write: u64,
+}
+
+pub struct CodexAppServer {
+    agent: String,
+    build: String,
+    route: Option<String>,
+    cwd: String,
+    model: Option<String>,
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    thread_id: Option<String>,
+    user_agent: Value,
+    ready: bool,
+    failed: Option<String>,
+    info: SessionInfo,
+    turn_id: Option<String>,
+    turn_active: bool,
+    turn_started: Option<Instant>,
+    queue: VecDeque<String>,
+    open: Option<(String, Role)>,
+    deltas: HashSet<String>,
+    tools: HashSet<String>,
+    base: Totals,
+    last: Totals,
+    perms: HashMap<String, PendingPerm>,
+    perm_order: Vec<String>,
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
+}
+
+fn n(v: &Value, k: &str) -> u64 {
+    v.get(k).and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn totals(v: &Value) -> Totals {
+    Totals {
+        input: n(v, "inputTokens"),
+        output: n(v, "outputTokens"),
+        reasoning: n(v, "reasoningOutputTokens"),
+        cached: n(v, "cachedInputTokens"),
+        cache_write: n(v, "cacheWriteInputTokens"),
+    }
+}
+
+fn window_name(mins: Option<u64>) -> String {
+    match mins {
+        Some(300) => "5h".into(),
+        Some(10080) => "week".into(),
+        Some(m) if m % 1440 == 0 => format!("{}d", m / 1440),
+        Some(m) if m % 60 == 0 => format!("{}h", m / 60),
+        Some(m) => format!("{m}m"),
+        None => "limit".into(),
+    }
+}
+
+impl CodexAppServer {
+    fn request(&mut self, cx: &mut Ctx, p: Pending, method: &str, params: Value) {
+        self.next_id += 1;
+        self.pending.insert(self.next_id, p);
+        cx.write(rpc::request(self.next_id, method, params));
+    }
+
+    fn close_run(&mut self, cx: &mut Ctx) {
+        if let Some((_, role)) = self.open.take() {
+            cx.emit(Body::MessageEnd { role });
+        }
+    }
+
+    fn chunk(&mut self, cx: &mut Ctx, item: &str, role: Role, text: &str) {
+        if self.open.as_ref().map(|(i, _)| i.as_str()) != Some(item) {
+            self.close_run(cx);
+            self.open = Some((item.to_string(), role));
+        }
+        self.deltas.insert(item.to_string());
+        cx.emit(Body::Chunk {
+            role,
+            text: text.to_string(),
+        });
+    }
+
+    fn start_turn(&mut self, cx: &mut Ctx, text: &str) {
+        let Some(tid) = self.thread_id.clone() else {
+            return cx.error(
+                ErrorKind::Protocol,
+                "prompt before the thread is open",
+                false,
+            );
+        };
+        self.turn_active = true;
+        self.turn_started = Some(Instant::now());
+        self.base = self.last;
+        let mut params = json!({
+            "threadId": tid,
+            "input": [{"type": "text", "text": text, "text_elements": []}],
+        });
+        if let Some(m) = &self.model {
+            params["model"] = json!(m);
+        }
+        self.request(cx, Pending::TurnStart, "turn/start", params);
+    }
+
+    fn fail(&mut self, cx: &mut Ctx, err: &Value, what: &str) {
+        let code = err.get("code").and_then(Value::as_i64);
+        let msg = s(err, "message").unwrap_or("error");
+        let (kind, retry) = classify_error(code, msg);
+        let full = format!("{what}: {msg}");
+        cx.error(kind, &full, retry);
+        self.failed = Some(aura_core::sanitize::clean_trunc(&full, 300));
+    }
+
+    fn on_response(
+        &mut self,
+        id: &Value,
+        result: Option<&Value>,
+        error: Option<&Value>,
+        cx: &mut Ctx,
+    ) {
+        let Some(p) = id.as_u64().and_then(|i| self.pending.remove(&i)) else {
+            return cx.unmapped("response_unknown_id", &json!({"id": id}));
+        };
+        match p {
+            Pending::Initialize => {
+                if let Some(e) = error {
+                    return self.fail(cx, e, "initialize failed");
+                }
+                self.user_agent = result
+                    .and_then(|r| r.get("userAgent"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                cx.write(rpc::notification("initialized", json!({})));
+                let mut params = json!({
+                    "cwd": self.cwd,
+                    // on-request for both policies: every approval then flows through aura,
+                    // which answers it itself under `bypass`.
+                    "approvalPolicy": "on-request",
+                });
+                if let Some(m) = &self.model {
+                    params["model"] = json!(m);
+                }
+                self.request(cx, Pending::ThreadStart, "thread/start", params);
+            }
+            Pending::ThreadStart => {
+                if let Some(e) = error {
+                    return self.fail(cx, e, "thread/start failed");
+                }
+                let r = result.cloned().unwrap_or(Value::Null);
+                let Some(tid) = r.pointer("/thread/id").and_then(Value::as_str) else {
+                    self.failed = Some("thread/start returned no thread id".into());
+                    return cx.error(
+                        ErrorKind::Protocol,
+                        "thread/start returned no thread id",
+                        false,
+                    );
+                };
+                self.thread_id = Some(tid.to_string());
+                self.info.agent_session_id = Some(tid.to_string());
+                self.info.model_reported = s(&r, "model").map(str::to_string);
+                self.info.capabilities = json!({
+                    "user_agent": self.user_agent,
+                    "model_provider": r.get("modelProvider"),
+                    "approval_policy": r.get("approvalPolicy"),
+                    "sandbox": r.get("sandbox"),
+                    "reasoning_effort": r.get("reasoningEffort"),
+                });
+                self.ready = true;
+                cx.emit(Body::SessionStarted {
+                    agent: self.agent.clone(),
+                    build: self.build.clone(),
+                    route: self.route.clone(),
+                    model_reported: self.info.model_reported.clone(),
+                    agent_session_id: self.info.agent_session_id.clone(),
+                    capabilities: self.info.capabilities.clone(),
+                });
+            }
+            Pending::TurnStart => match error {
+                Some(e) => {
+                    self.turn_active = false;
+                    self.turn_started = None;
+                    let msg = s(e, "message").unwrap_or("turn/start failed");
+                    let (kind, retry) = classify_error(e.get("code").and_then(Value::as_i64), msg);
+                    cx.error(kind, msg, retry);
+                    self.queue.clear();
+                }
+                None => {
+                    if let Some(t) = result
+                        .and_then(|r| r.pointer("/turn/id"))
+                        .and_then(Value::as_str)
+                    {
+                        self.turn_id = Some(t.to_string());
+                    }
+                }
+            },
+            Pending::Steer | Pending::Interrupt => {
+                if let Some(e) = error {
+                    cx.error(
+                        ErrorKind::Agent,
+                        &format!("request refused: {}", s(e, "message").unwrap_or("?")),
+                        false,
+                    );
+                }
+            }
+        }
+    }
+
+    fn item_started(&mut self, item: &Value, cx: &mut Ctx) {
+        let id = s(item, "id").unwrap_or("").to_string();
+        match s(item, "type") {
+            Some("agentMessage") => {
+                self.close_run(cx);
+                self.open = Some((id, Role::Agent));
+            }
+            Some("reasoning") => {
+                self.close_run(cx);
+                self.open = Some((id, Role::Thought));
+            }
+            Some("commandExecution") => {
+                self.close_run(cx);
+                if self.tools.insert(id.clone()) {
+                    cx.emit(Body::ToolCall {
+                        id,
+                        kind: ToolKind::Run,
+                        title: s(item, "command").unwrap_or("").to_string(),
+                        status: ToolStatus::Running,
+                        locations: s(item, "cwd")
+                            .map(|c| vec![c.to_string()])
+                            .unwrap_or_default(),
+                    });
+                }
+            }
+            Some("fileChange") => {
+                self.close_run(cx);
+                if self.tools.insert(id.clone()) {
+                    let paths: Vec<String> = item
+                        .get("changes")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|c| s(c, "path").map(str::to_string))
+                        .collect();
+                    cx.emit(Body::ToolCall {
+                        id,
+                        kind: ToolKind::Edit,
+                        title: format!("apply patch: {}", paths.join(", ")),
+                        status: ToolStatus::Running,
+                        locations: paths,
+                    });
+                }
+            }
+            Some("plan") | Some("userMessage") | Some("hookPrompt") => {}
+            other => cx.unmapped(&format!("item/started:{}", other.unwrap_or("?")), item),
+        }
+    }
+
+    fn item_completed(&mut self, item: &Value, cx: &mut Ctx) {
+        let id = s(item, "id").unwrap_or("").to_string();
+        let status_ok = |st: Option<&str>| match st {
+            Some("completed") | None => ToolStatus::Ok,
+            Some("inProgress") => ToolStatus::Running,
+            _ => ToolStatus::Failed,
+        };
+        match s(item, "type") {
+            Some("agentMessage") => {
+                if !self.deltas.contains(&id) {
+                    if let Some(t) = s(item, "text").filter(|t| !t.is_empty()) {
+                        self.chunk(cx, &id, Role::Agent, t);
+                    }
+                }
+                self.close_run(cx);
+            }
+            Some("reasoning") => self.close_run(cx),
+            Some("commandExecution") => {
+                let ok = status_ok(s(item, "status"));
+                let failed_code = item
+                    .get("exitCode")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|c| c != 0);
+                let out = if self.deltas.contains(&id) {
+                    None
+                } else {
+                    s(item, "aggregatedOutput")
+                };
+                cx.emit(Body::ToolUpdate {
+                    id,
+                    status: if failed_code { ToolStatus::Failed } else { ok },
+                    output_delta: out.filter(|o| !o.is_empty()).map(str::to_string),
+                    diff: None,
+                });
+            }
+            Some("fileChange") => {
+                let ok = status_ok(s(item, "status"));
+                let changes: Vec<&Value> = item
+                    .get("changes")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                if changes.is_empty() {
+                    cx.emit(Body::ToolUpdate {
+                        id: id.clone(),
+                        status: ok,
+                        output_delta: None,
+                        diff: None,
+                    });
+                }
+                let last = changes.len().saturating_sub(1);
+                for (i, c) in changes.iter().enumerate() {
+                    cx.emit(Body::ToolUpdate {
+                        id: id.clone(),
+                        status: if i == last { ok } else { ToolStatus::Running },
+                        output_delta: None,
+                        diff: Some(Diff {
+                            path: s(c, "path").unwrap_or("").to_string(),
+                            old: None,
+                            new: String::new(),
+                            unified: s(c, "diff").map(str::to_string),
+                        }),
+                    });
+                }
+            }
+            Some("plan") | Some("userMessage") | Some("hookPrompt") => {}
+            other => cx.unmapped(&format!("item/completed:{}", other.unwrap_or("?")), item),
+        }
+    }
+
+    fn notification(&mut self, method: &str, p: &Value, cx: &mut Ctx) {
+        match method {
+            "item/started" => self.item_started(p.get("item").unwrap_or(&Value::Null), cx),
+            "item/completed" => self.item_completed(p.get("item").unwrap_or(&Value::Null), cx),
+            "item/agentMessage/delta" => {
+                let (i, d) = (s(p, "itemId").unwrap_or(""), s(p, "delta").unwrap_or(""));
+                if !d.is_empty() {
+                    self.chunk(cx, i, Role::Agent, d);
+                }
+            }
+            "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
+                let (i, d) = (s(p, "itemId").unwrap_or(""), s(p, "delta").unwrap_or(""));
+                if !d.is_empty() {
+                    self.chunk(cx, i, Role::Thought, d);
+                }
+            }
+            "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
+                let id = s(p, "itemId").unwrap_or("").to_string();
+                self.deltas.insert(id.clone());
+                cx.emit(Body::ToolUpdate {
+                    id,
+                    status: ToolStatus::Running,
+                    output_delta: s(p, "delta").map(str::to_string),
+                    diff: None,
+                });
+            }
+            "turn/plan/updated" => {
+                let entries = p
+                    .get("plan")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|e| PlanEntry {
+                        text: s(e, "step").unwrap_or("").to_string(),
+                        status: match s(e, "status") {
+                            Some("completed") => PlanStatus::Done,
+                            Some("inProgress") => PlanStatus::Running,
+                            _ => PlanStatus::Pending,
+                        },
+                    })
+                    .collect();
+                cx.emit(Body::Plan { entries });
+            }
+            "thread/tokenUsage/updated" => {
+                let tu = p.get("tokenUsage").cloned().unwrap_or(Value::Null);
+                let total = tu.get("total").map(totals).unwrap_or_default();
+                let last = tu.get("last").map(totals).unwrap_or_default();
+                self.last = total;
+                let b = self.base;
+                cx.emit(Body::Usage {
+                    input: Some(total.input.saturating_sub(b.input)),
+                    output: Some(total.output.saturating_sub(b.output)),
+                    thought: Some(total.reasoning.saturating_sub(b.reasoning)),
+                    cache_read: Some(total.cached.saturating_sub(b.cached)),
+                    cache_write: Some(total.cache_write.saturating_sub(b.cache_write)),
+                    context_used: Some(last.input + last.output),
+                    context_size: tu.get("modelContextWindow").and_then(Value::as_u64),
+                    cost_usd: None,
+                    source: UsageSource::Stream,
+                });
+            }
+            "account/rateLimits/updated" => {
+                let r = p.get("rateLimits").cloned().unwrap_or(Value::Null);
+                for key in ["primary", "secondary"] {
+                    if let Some(w) = r.get(key).filter(|w| w.is_object()) {
+                        cx.emit(Body::RateLimit {
+                            window: window_name(
+                                w.get("windowDurationMins").and_then(Value::as_u64),
+                            ),
+                            used_pct: w.get("usedPercent").and_then(Value::as_f64).unwrap_or(0.0),
+                            resets_at: w.get("resetsAt").and_then(Value::as_u64),
+                        });
+                    }
+                }
+            }
+            "thread/compacted" => cx.emit(Body::Compaction {
+                before: None,
+                after: None,
+            }),
+            "error" => {
+                let e = p.get("error").cloned().unwrap_or(Value::Null);
+                let msg = s(&e, "message").unwrap_or("error");
+                let (kind, _) = classify_error(None, msg);
+                cx.error(
+                    kind,
+                    msg,
+                    p.get("willRetry").and_then(Value::as_bool).unwrap_or(false),
+                );
+            }
+            "model/rerouted" => {
+                cx.emit(Body::Notice {
+                    level: "warn".into(),
+                    message: "codex rerouted the model".into(),
+                });
+                cx.unmapped(method, p);
+            }
+            "turn/started" => {
+                if let Some(t) = p.pointer("/turn/id").and_then(Value::as_str) {
+                    self.turn_id = Some(t.to_string());
+                }
+            }
+            "turn/completed" => {
+                self.close_run(cx);
+                let t = p.get("turn").cloned().unwrap_or(Value::Null);
+                let measured = self
+                    .turn_started
+                    .take()
+                    .map(|t| t.elapsed().as_millis() as u64);
+                self.turn_active = false;
+                self.turn_id = None;
+                match s(&t, "status") {
+                    Some("failed") => {
+                        let msg = t
+                            .pointer("/error/message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("turn failed");
+                        let (kind, retry) = classify_error(None, msg);
+                        cx.error(kind, msg, retry);
+                        self.queue.clear();
+                    }
+                    st => {
+                        cx.emit(Body::TurnEnd {
+                            stop_reason: st.unwrap_or("completed").to_string(),
+                            duration_ms: t
+                                .get("durationMs")
+                                .and_then(Value::as_u64)
+                                .or(measured)
+                                .unwrap_or(0),
+                        });
+                        if let Some(next) = self.queue.pop_front() {
+                            self.start_turn(cx, &next);
+                        }
+                    }
+                }
+            }
+            // Bookkeeping the model has no use for (counted, so nothing vanishes).
+            other => cx.unmapped(other, p),
+        }
+    }
+
+    fn approval(&mut self, id: &Value, method: &str, p: &Value, cx: &mut Ctx) {
+        let rid = match id {
+            Value::String(x) => x.clone(),
+            o => o.to_string(),
+        };
+        let (tool, title) = if method == "item/commandExecution/requestApproval" {
+            (
+                "command",
+                s(p, "command")
+                    .or_else(|| s(p, "reason"))
+                    .unwrap_or("command"),
+            )
+        } else {
+            (
+                "file_change",
+                s(p, "reason")
+                    .or_else(|| s(p, "grantRoot"))
+                    .unwrap_or("file change"),
+            )
+        };
+        let kinds = vec![
+            PermKind::AllowOnce,
+            PermKind::AllowAlways,
+            PermKind::RejectOnce,
+        ];
+        cx.emit(Body::PermissionRequest {
+            id: rid.clone(),
+            tool: tool.into(),
+            title: title.into(),
+            options: kinds.clone(),
+        });
+        let pp = PendingPerm {
+            rpc_id: id.clone(),
+            kinds,
+        };
+        match cx.policy {
+            Policy::Bypass => self.answer(cx, &rid, pp, PermKind::AllowOnce, Decider::Policy),
+            Policy::Ask => {
+                self.perm_order.push(rid.clone());
+                self.perms.insert(rid, pp);
+            }
+        }
+    }
+
+    fn answer(&mut self, cx: &mut Ctx, rid: &str, p: PendingPerm, option: PermKind, by: Decider) {
+        let decision = match option {
+            PermKind::AllowOnce => "accept",
+            PermKind::AllowAlways => "acceptForSession",
+            PermKind::RejectOnce => "decline",
+            PermKind::RejectAlways => "cancel",
+        };
+        let _ = &p.kinds;
+        cx.write(rpc::response(&p.rpc_id, json!({"decision": decision})));
+        cx.emit(Body::PermissionDecided {
+            id: rid.to_string(),
+            option,
+            by,
+        });
+    }
+}
+
+impl Proto for CodexAppServer {
+    fn create(spec: &LaunchSpec) -> Self {
+        CodexAppServer {
+            agent: spec.agent.clone(),
+            build: spec.build.clone(),
+            route: spec.route.clone(),
+            cwd: spec.cwd.to_string_lossy().into_owned(),
+            model: spec.model.clone(),
+            next_id: 0,
+            pending: HashMap::new(),
+            thread_id: None,
+            user_agent: Value::Null,
+            ready: false,
+            failed: None,
+            info: SessionInfo::default(),
+            turn_id: None,
+            turn_active: false,
+            turn_started: None,
+            queue: VecDeque::new(),
+            open: None,
+            deltas: HashSet::new(),
+            tools: HashSet::new(),
+            base: Totals::default(),
+            last: Totals::default(),
+            perms: HashMap::new(),
+            perm_order: Vec::new(),
+        }
+    }
+
+    fn begin(&mut self, cx: &mut Ctx) {
+        let info = aura_core::probe::client_info();
+        self.request(
+            cx,
+            Pending::Initialize,
+            "initialize",
+            json!({"clientInfo": info, "capabilities": {}}),
+        );
+    }
+
+    fn frame(&mut self, f: Frame, cx: &mut Ctx) {
+        match f {
+            Frame::Response { id, result, error } => {
+                self.on_response(&id, result.as_ref(), error.as_ref(), cx)
+            }
+            Frame::Notification { method, params } => self.notification(&method, &params, cx),
+            Frame::Request { id, method, params } => match method.as_str() {
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                    self.approval(&id, &method, &params, cx)
+                }
+                _ => {
+                    cx.write(rpc::error_response(
+                        &id,
+                        rpc::METHOD_NOT_FOUND,
+                        "method not found",
+                    ));
+                    cx.unmapped(&format!("server_request:{method}"), &params);
+                }
+            },
+            Frame::Other(v) => cx.unmapped("non_jsonrpc_object", &v),
+        }
+    }
+
+    fn command(&mut self, c: Command, cx: &mut Ctx) {
+        match c {
+            Command::Prompt { text } => {
+                if self.turn_active {
+                    self.queue.push_back(text);
+                } else {
+                    self.start_turn(cx, &text);
+                }
+            }
+            Command::Steer { text } => match (
+                self.turn_active,
+                self.thread_id.clone(),
+                self.turn_id.clone(),
+            ) {
+                (true, Some(tid), Some(turn)) => self.request(
+                    cx,
+                    Pending::Steer,
+                    "turn/steer",
+                    json!({"threadId": tid, "expectedTurnId": turn,
+                           "input": [{"type": "text", "text": text, "text_elements": []}]}),
+                ),
+                (false, ..) => self.start_turn(cx, &text),
+                _ => self.queue.push_back(text),
+            },
+            Command::Cancel => {
+                if let (Some(tid), Some(turn)) = (self.thread_id.clone(), self.turn_id.clone()) {
+                    self.request(
+                        cx,
+                        Pending::Interrupt,
+                        "turn/interrupt",
+                        json!({"threadId": tid, "turnId": turn}),
+                    );
+                }
+                for rid in std::mem::take(&mut self.perm_order) {
+                    if let Some(p) = self.perms.remove(&rid) {
+                        self.answer(cx, &rid, p, PermKind::RejectAlways, Decider::User);
+                    }
+                }
+                self.queue.clear();
+            }
+            Command::PermissionResponse { id, option } => match self.perms.remove(&id) {
+                Some(p) => {
+                    self.perm_order.retain(|x| x != &id);
+                    self.answer(cx, &id, p, option, Decider::User)
+                }
+                None => cx.error(
+                    ErrorKind::Protocol,
+                    &format!("no pending permission request {id}"),
+                    false,
+                ),
+            },
+            // app-server takes the model per turn: it applies from the next prompt.
+            Command::SetModel { model } => {
+                self.model = Some(model.clone());
+                cx.emit(Body::Notice {
+                    level: "info".into(),
+                    message: format!("model {model} applies from the next prompt"),
+                });
+            }
+            Command::Close => {}
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.ready
+    }
+
+    fn in_turn(&self) -> bool {
+        self.turn_active
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.failed.clone()
+    }
+
+    fn info(&self) -> SessionInfo {
+        self.info.clone()
+    }
+
+    fn on_exit(&mut self, cx: &mut Ctx) {
+        self.close_run(cx);
+    }
+}
