@@ -141,7 +141,10 @@ fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("aura: {}", aura_core::sanitize::clean(&format!("{e:#}")));
+            eprintln!(
+                "aura: {}",
+                aura_core::sanitize::mask_secrets(&aura_core::sanitize::clean(&format!("{e:#}")))
+            );
             ExitCode::from(2)
         }
     }

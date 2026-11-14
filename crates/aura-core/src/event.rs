@@ -279,13 +279,15 @@ impl Event {
             Body::PermissionDecided { id, .. } => *id = c(id),
             Body::Compaction { .. } => {}
             Body::TurnEnd { stop_reason, .. } => *stop_reason = c(stop_reason),
-            Body::Error { message, .. } => *message = c(message),
+            Body::Error { message, .. } => *message = sanitize::mask_secrets(&c(message)),
             Body::Exited { .. } => {}
             Body::Notice { level, message } => {
                 *level = c(level);
-                *message = c(message);
+                *message = sanitize::mask_secrets(&c(message));
             }
-            Body::Raw { payload } => *payload = sanitize::clean_value(payload),
+            Body::Raw { payload } => {
+                *payload = sanitize::mask_value(&sanitize::clean_value(payload))
+            }
         }
         self
     }
@@ -441,6 +443,21 @@ mod tests {
             unreachable!()
         };
         assert_eq!((id.as_str(), title.as_str()), ("i ", "t[31m x"));
+    }
+
+    #[test]
+    fn credential_shaped_tokens_in_agent_errors_notices_and_raw_payloads_are_masked() {
+        let key = "sk-or-v1-0123456789abcdef0123456789abcdef";
+        let msg = format!("401 from upstream: Authorization: Bearer {key}");
+        for body in [
+            Body::Error { kind: ErrorKind::Auth, message: msg.clone(), retryable: false },
+            Body::Notice { level: "warn".into(), message: msg.clone() },
+            Body::Raw { payload: json!({"error": {"message": msg.clone()}}) },
+        ] {
+            let line = Event::new("s", 0, body).to_line();
+            assert!(!line.contains("0123456789abcdef"), "{line}");
+            assert!(line.contains("[redacted]") && line.contains("401 from upstream"), "{line}");
+        }
     }
 
     #[test]

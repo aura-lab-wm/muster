@@ -58,32 +58,64 @@ pub fn clean_trunc_keep(s: &str, max: usize) -> String {
     }
 }
 
-/// Replace anything that looks like a credential (a long run of letters, digits, `_` and `-`
-/// that mixes letters and digits) with `[redacted]`. Used on agent stderr before it can reach
-/// an error message.
+fn is_uuid(t: &str) -> bool {
+    let p: Vec<&str> = t.split('-').collect();
+    p.len() == 5
+        && [8, 4, 4, 4, 12].iter().zip(&p).all(|(n, s)| s.len() == *n && s.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Replace anything that looks like a credential with `[redacted]`: a long run of letters,
+/// digits, `_` and `-` that mixes letters and digits (UUIDs excepted), and whatever follows a
+/// word such as `Bearer`, `token`, `key` or `password`. Applied to every string an agent can
+/// hand us that reaches output or records (errors, notices, raw payloads, stderr).
 pub fn mask_secrets(s: &str) -> String {
+    const LEADS: [&str; 9] = [
+        "bearer", "basic", "token", "key", "apikey", "api_key", "password", "secret", "authorization",
+    ];
     let mut out = String::with_capacity(s.len());
     let mut tok = String::new();
-    let flush = |tok: &mut String, out: &mut String| {
+    let mut after_lead = false;
+    let flush = |tok: &mut String, out: &mut String, after_lead: &mut bool| {
+        if tok.is_empty() {
+            return;
+        }
         let letters = tok.chars().any(|c| c.is_ascii_alphabetic());
         let digits = tok.chars().any(|c| c.is_ascii_digit());
-        if tok.len() >= 24 && letters && digits {
+        let lower = tok.to_ascii_lowercase();
+        let looks = tok.len() >= 24 && letters && digits && !is_uuid(tok);
+        let led = *after_lead && tok.len() >= 12 && !LEADS.contains(&lower.as_str());
+        if looks || led {
             out.push_str("[redacted]");
         } else {
             out.push_str(tok);
         }
+        *after_lead = LEADS.contains(&lower.as_str());
         tok.clear();
     };
     for c in s.chars() {
         if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
             tok.push(c);
         } else {
-            flush(&mut tok, &mut out);
+            flush(&mut tok, &mut out, &mut after_lead);
+            // separators between a lead word and its value keep the lead alive
+            if !matches!(c, ' ' | ':' | '=' | '"' | '\'') {
+                after_lead = false;
+            }
             out.push(c);
         }
     }
-    flush(&mut tok, &mut out);
+    flush(&mut tok, &mut out, &mut after_lead);
     out
+}
+
+/// `mask_secrets` over every string in a JSON value.
+pub fn mask_value(v: &Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(mask_secrets(s)),
+        Value::Array(a) => Value::Array(a.iter().map(mask_value).collect()),
+        Value::Object(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), mask_value(v))).collect()),
+        other => other.clone(),
+    }
 }
 
 /// Clean every string (keys and values) in a JSON value.
@@ -133,6 +165,14 @@ mod tests {
         assert!(
             t.contains("[redacted]") && t.contains("auth failed") && t.contains("without-digits")
         );
+    }
+
+    #[test]
+    fn masks_what_follows_a_bearer_word_and_spares_uuids() {
+        let t = mask_secrets("Authorization: Bearer abcdefghijklmn and session 3060f0ac-1477-4a18-aac0-e235c57aeb67 ok");
+        assert!(!t.contains("abcdefghijklmn"), "{t}");
+        assert!(t.contains("3060f0ac-1477-4a18-aac0-e235c57aeb67"), "{t}");
+        assert_eq!(mask_secrets("the key is short"), "the key is short");
     }
 
     #[test]
