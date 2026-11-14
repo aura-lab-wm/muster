@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, "core/**", "desktop/**"]
+    branches: [main, "core/**", "desktop/**", "web/**"]
   pull_request:
 
 permissions:

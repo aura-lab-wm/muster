@@ -3,7 +3,7 @@ name: desktop
 # Unsigned desktop bundles of "aura-ai v1" as workflow artifacts. Nothing is published.
 on:
   push:
-    branches: [main, "desktop/**"]
+    branches: [main, "desktop/**", "web/**"]
     paths: ["apps/desktop/**", "crates/**", "agents/**", "web/**", ".github/workflows/desktop.yml"]
   pull_request:
     paths: ["apps/desktop/**", "crates/**", "agents/**", "web/**", ".github/workflows/desktop.yml"]
