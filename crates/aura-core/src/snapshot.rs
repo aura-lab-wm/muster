@@ -37,7 +37,15 @@ fn run_git(
     let mut c = Command::new("git");
     c.arg("-C")
         .arg(cwd)
-        .args(["-c", "commit.gpgsign=false", "-c", "core.quotepath=off"])
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.quotepath=off",
+            // a repo's own config must not be able to run a program for aura's git calls
+            "-c",
+            "core.fsmonitor=false",
+        ])
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_AUTHOR_NAME", "aura")

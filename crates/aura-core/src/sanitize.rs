@@ -58,6 +58,34 @@ pub fn clean_trunc_keep(s: &str, max: usize) -> String {
     }
 }
 
+/// Replace anything that looks like a credential (a long run of letters, digits, `_` and `-`
+/// that mixes letters and digits) with `[redacted]`. Used on agent stderr before it can reach
+/// an error message.
+pub fn mask_secrets(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut tok = String::new();
+    let flush = |tok: &mut String, out: &mut String| {
+        let letters = tok.chars().any(|c| c.is_ascii_alphabetic());
+        let digits = tok.chars().any(|c| c.is_ascii_digit());
+        if tok.len() >= 24 && letters && digits {
+            out.push_str("[redacted]");
+        } else {
+            out.push_str(tok);
+        }
+        tok.clear();
+    };
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            tok.push(c);
+        } else {
+            flush(&mut tok, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut tok, &mut out);
+    out
+}
+
 /// Clean every string (keys and values) in a JSON value.
 pub fn clean_value(v: &Value) -> Value {
     match v {
@@ -96,6 +124,15 @@ mod tests {
     #[test]
     fn clean_text_keeps_layout_only() {
         assert_eq!(clean_text("a\nb\tc\u{1b}[0m\r\u{7}"), "a\nb\tc[0m");
+    }
+
+    #[test]
+    fn masks_credential_shaped_tokens_only() {
+        let t = mask_secrets("auth failed for sk-or-v1-0123456789abcdef0123456789abcdef at /tmp/some-long-directory-name-without-digits");
+        assert!(!t.contains("0123456789abcdef"), "{t}");
+        assert!(
+            t.contains("[redacted]") && t.contains("auth failed") && t.contains("without-digits")
+        );
     }
 
     #[test]

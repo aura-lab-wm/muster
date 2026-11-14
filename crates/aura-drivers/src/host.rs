@@ -114,7 +114,10 @@ impl Host {
             let mut lb = LineBuf::new(4096);
             let mut buf = vec![0u8; 4096];
             let push = |line: Vec<u8>| {
-                let t = sanitize::clean_trunc(String::from_utf8_lossy(&line).trim(), 300);
+                let t = sanitize::mask_secrets(&sanitize::clean_trunc(
+                    String::from_utf8_lossy(&line).trim(),
+                    300,
+                ));
                 if t.is_empty() {
                     return;
                 }
