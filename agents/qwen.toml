@@ -1,0 +1,15 @@
+name = "qwen"
+display = "Qwen Code"
+driver = "acp"
+version_args = ["--version"]
+headless_args = ["--acp"]
+gateway = true
+
+[binary]
+name = "qwen"
+candidates = ["/opt/homebrew/bin/qwen"]
+
+[[builds]]
+name = "default"
+via = "/opt/homebrew/bin/qwen -> node_modules/@qwen-code/qwen-code/cli-entry.js"
+proof = "PROVEN 2026-11-14: `qwen --help` lists --acp (Starts the agent in ACP mode)"

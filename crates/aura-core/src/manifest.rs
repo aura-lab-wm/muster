@@ -1,0 +1,209 @@
+//! Agent manifests: one TOML file per agent in `agents/`, embedded in the binary.
+
+use crate::denylist;
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Driver {
+    #[serde(rename = "claude-stream")]
+    ClaudeStream,
+    #[serde(rename = "codex-app-server")]
+    CodexAppServer,
+    #[serde(rename = "acp")]
+    Acp,
+}
+
+impl Driver {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Driver::ClaudeStream => "claude-stream",
+            Driver::CodexAppServer => "codex-app-server",
+            Driver::Acp => "acp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BinarySpec {
+    /// Looked up on `$PATH` after the candidates.
+    pub name: String,
+    /// Explicit locations, tried in order before `$PATH`. `~/` is expanded.
+    #[serde(default)]
+    pub candidates: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Build {
+    pub name: String,
+    /// argv prefix. Empty means "the manifest's resolved binary".
+    #[serde(default)]
+    pub exec: Vec<String>,
+    /// May `aura probe` start this build? False for builds that need sudo or an interactive login.
+    #[serde(default = "yes")]
+    pub probe: bool,
+    /// How the executable resolves, in words.
+    #[serde(default)]
+    pub via: String,
+    /// Evidence for `via`, with its status (PROVEN or INFERRED) and where it was read.
+    #[serde(default)]
+    pub proof: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanRoute {
+    pub id: String,
+    pub model: String,
+    #[serde(rename = "where")]
+    pub where_: String,
+    pub billing: String,
+    #[serde(default)]
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Manifest {
+    pub name: String,
+    pub display: String,
+    pub driver: Driver,
+    pub binary: BinarySpec,
+    pub version_args: Vec<String>,
+    /// The no-TUI command line, after the binary (and a build's prefix).
+    pub headless_args: Vec<String>,
+    /// Does this agent get the rocco gateway catalogue as routes?
+    #[serde(default)]
+    pub gateway: bool,
+    /// Gateway groups this agent already reaches by itself (so they are not listed twice).
+    #[serde(default)]
+    pub gateway_skip_groups: Vec<String>,
+    /// The agent's shipped default model, when we know it. Checked against the denylist.
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// A launch guard that must pass before aura starts the agent.
+    #[serde(default)]
+    pub guard: Option<String>,
+    #[serde(default)]
+    pub builds: Vec<Build>,
+    #[serde(default)]
+    pub plan_routes: Vec<PlanRoute>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+impl Manifest {
+    pub fn parse(text: &str) -> Result<Manifest> {
+        let m: Manifest = toml::from_str(text).context("manifest does not parse")?;
+        m.validate()?;
+        Ok(m)
+    }
+
+    /// The registry's own checks. The denylist applies to every string in the manifest.
+    pub fn validate(&self) -> Result<()> {
+        if self.name.is_empty()
+            || !self
+                .name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            bail!("manifest name {:?} must be lowercase ascii", self.name);
+        }
+        if self.binary.name.is_empty()
+            || self.version_args.is_empty()
+            || self.headless_args.is_empty()
+        {
+            bail!(
+                "manifest {}: binary, version_args and headless_args are required",
+                self.name
+            );
+        }
+        if let Some(d) = &self.default_model {
+            if denylist::is_banned(d) {
+                bail!(
+                    "manifest {}: its default model is a {}",
+                    self.name,
+                    denylist::BANNED_PLACEHOLDER
+                );
+            }
+        }
+        let text = serde_json::to_string(self)?;
+        if denylist::is_banned(&text) {
+            bail!(
+                "manifest {} contains a {}",
+                self.name,
+                denylist::BANNED_PLACEHOLDER
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for b in &self.builds {
+            if !seen.insert(&b.name) {
+                bail!("manifest {}: duplicate build {}", self.name, b.name);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &str = r#"
+name = "fake"
+display = "Fake Agent"
+driver = "acp"
+version_args = ["--version"]
+headless_args = ["acp"]
+[binary]
+name = "fake"
+candidates = ["~/.local/bin/fake"]
+[[builds]]
+name = "default"
+[[plan_routes]]
+id = "m1"
+model = "M One"
+where = "vendor plan"
+billing = "plan"
+"#;
+
+    #[test]
+    fn parses_a_manifest() {
+        let m = Manifest::parse(GOOD).unwrap();
+        assert_eq!(m.name, "fake");
+        assert_eq!(m.driver, Driver::Acp);
+        assert_eq!(m.binary.candidates, ["~/.local/bin/fake"]);
+        assert_eq!(m.builds[0].name, "default");
+        assert!(m.builds[0].probe);
+        assert_eq!(m.plan_routes[0].where_, "vendor plan");
+        assert!(!m.gateway);
+    }
+
+    #[test]
+    fn rejects_a_bad_driver_and_missing_fields() {
+        assert!(Manifest::parse(&GOOD.replace("\"acp\"\nversion", "\"nope\"\nversion")).is_err());
+        assert!(Manifest::parse(&GOOD.replace("headless_args = [\"acp\"]\n", "")).is_err());
+        assert!(Manifest::parse(
+            &GOOD.replace("name = \"fake\"\ndisplay", "name = \"Fake Name\"\ndisplay")
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn refuses_a_banned_default_or_route() {
+        let banned = format!("{}-v4-flash", denylist::BANNED_FAMILY);
+        let with_default = format!("default_model = \"{banned}\"\n{GOOD}");
+        assert!(Manifest::parse(&with_default).is_err());
+        let with_route = GOOD.replace("id = \"m1\"", &format!("id = \"{banned}\""));
+        assert!(Manifest::parse(&with_route).is_err());
+    }
+
+    #[test]
+    fn duplicate_builds_are_refused() {
+        let dup = format!("{GOOD}[[builds]]\nname = \"default\"\n");
+        assert!(Manifest::parse(&dup).is_err());
+    }
+}

@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/aura-core", "crates/aura"]
+# Later: crates/aura-drivers (claude-stream, codex-app-server, acp) and crates/aura-tui.
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+toml = "0.8"
