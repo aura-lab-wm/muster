@@ -9,6 +9,7 @@
   hang      one chunk, then waits; session/cancel ends the turn with stopReason cancelled
   autherr   session/new answers an auth error
   nomodel   session/new reports no model
+  permedit  like perm, and like edit: it edits a.txt and new.txt, then asks permission
   edit      like turn, but rewrites a.txt and creates new.txt in its cwd first
   late      like turn, but sends the usage_update just after the prompt result (kimi does)
   promptfail  session/prompt answers a JSON-RPC error: 429 rate limited
@@ -99,7 +100,7 @@ while True:
                     out({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}})
                     break
             continue
-        if mode == "edit":
+        if mode in ("edit", "permedit"):
             with open("a.txt", "w") as f:
                 f.write("agent edit\n")
             with open("new.txt", "w") as f:
@@ -114,7 +115,7 @@ while True:
         chunk(SID, "agent_thought_chunk", "thinking...")
         chunk(SID, "agent_message_chunk", "po")
         chunk(SID, "agent_message_chunk", "ng\nline2")
-        if mode == "perm":
+        if mode in ("perm", "permedit"):
             out({"jsonrpc": "2.0", "id": "perm-1", "method": "session/request_permission", "params": {
                 "sessionId": SID,
                 "toolCall": {"toolCallId": "t1", "title": "rm build", "kind": "execute", "status": "pending"},

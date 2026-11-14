@@ -6,6 +6,7 @@ use aura_drivers::session::Session;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Instant;
 use tokio::sync::watch;
 
 /// How many events a live session keeps for replay.
@@ -56,6 +57,7 @@ pub struct Meta {
     pub permission: String,
     pub started_at: String,
     pub native_steer: bool,
+    pub opened: Instant,
 }
 
 #[derive(Clone)]
@@ -89,7 +91,12 @@ pub struct LState {
     pub queued: u32,
     pub seq: u64,
     pub log: VecDeque<Value>,
-    pub pending: Vec<String>,
+    /// Open permission requests: `{id, tool, title, options}`.
+    pub pending: Vec<Value>,
+    /// Prompts accepted but not started yet: `(text, steer)`.
+    waiting: VecDeque<(String, bool)>,
+    /// Set when a turn end started the next waiting prompt; the caller emits its `user_prompt`.
+    pub started_next: Option<(String, bool)>,
     pub context: Option<(Option<u64>, Option<u64>)>,
     pub turns: Vec<TurnInfo>,
     titles: VecDeque<String>,
@@ -113,6 +120,8 @@ impl Default for LState {
             seq: 0,
             log: VecDeque::new(),
             pending: Vec::new(),
+            waiting: VecDeque::new(),
+            started_next: None,
             context: None,
             turns: Vec::new(),
             titles: VecDeque::new(),
@@ -157,14 +166,19 @@ impl LState {
     }
 
     /// A prompt (or a steer on an idle session) was accepted. `started` = a turn began now.
-    pub fn note_prompt(&mut self, text: &str, started: bool) {
+    pub fn note_prompt(&mut self, text: &str, started: bool, steer: bool) {
         self.titles.push_back(clip(text, 120));
         if started {
             self.active = true;
             self.cur_start = now_rfc3339();
         } else {
             self.queued += 1;
+            self.waiting.push_back((text.to_string(), steer));
         }
+    }
+
+    pub fn has_pending(&self, id: &str) -> bool {
+        self.pending.iter().any(|p| p["id"] == id)
     }
 
     /// Undo `note_prompt` after the session refused the prompt.
@@ -174,11 +188,13 @@ impl LState {
             self.active = false;
         } else {
             self.queued = self.queued.saturating_sub(1);
+            self.waiting.pop_back();
         }
     }
 
     pub fn note_cancel(&mut self) {
         self.queued = 0;
+        self.waiting.clear();
         self.titles.truncate(usize::from(self.active));
     }
 
@@ -193,8 +209,15 @@ impl LState {
             Body::SessionStarted { model_reported, .. } => {
                 self.model_reported = model_reported.clone();
             }
-            Body::PermissionRequest { id, .. } => self.pending.push(id.clone()),
-            Body::PermissionDecided { id, .. } => self.pending.retain(|p| p != id),
+            Body::PermissionRequest {
+                id,
+                tool,
+                title,
+                options,
+            } => self
+                .pending
+                .push(json!({"id": id, "tool": tool, "title": title, "options": options})),
+            Body::PermissionDecided { id, .. } => self.pending.retain(|p| p["id"] != id.as_str()),
             Body::Usage {
                 input,
                 output,
@@ -274,6 +297,7 @@ impl LState {
                 if self.queued > 0 {
                     self.queued -= 1;
                     self.active = true;
+                    self.started_next = self.waiting.pop_front();
                 } else {
                     self.active = false;
                 }
@@ -285,6 +309,7 @@ impl LState {
                 self.exited = true;
                 self.active = false;
                 self.queued = 0;
+                self.waiting.clear();
                 self.pending.clear();
             }
             _ => {}
@@ -331,7 +356,7 @@ pub fn cost_json(c: Option<(f64, f64)>) -> Value {
 
 pub fn summary(m: &Meta, s: &LState) -> Value {
     json!({
-        "id": m.id, "agent": m.agent, "build": m.build, "route": m.route, "label": m.label,
+        "id": m.id, "agent": m.agent, "build": m.build, "route": m.route.as_deref().unwrap_or("default"), "label": m.label,
         "billing": m.billing, "status": s.status(), "needs_you": !s.pending.is_empty(),
         "context": s.context.map(|(u, z)| json!({"used": u, "size": z})),
         "cost": cost_json(s.cost(m.billing)),
@@ -412,9 +437,52 @@ pub fn rate_json(s: &LState, provider: &str, now: u64) -> Vec<Value> {
     s.rate
         .values()
         .map(|r| {
-            json!({"provider": provider, "window": r.window, "used_pct": r.used_pct,
+            json!({"provider": provider, "window": window_label(&r.window), "used_pct": r.used_pct,
                    "resets_at": r.resets_at, "age_s": now.saturating_sub(r.at_secs),
                    "source": "rate_limit event"})
         })
         .collect()
+}
+
+/// The window names the UI matches on: a name with `5` for the five-hour window and `week` for
+/// the weekly ones (`five_hour` -> `5-hour`, `seven_day_opus` -> `weekly opus`, `5h` -> `5-hour`).
+pub fn window_label(raw: &str) -> String {
+    let l = raw.to_lowercase().replace(['_', '-'], " ");
+    let rest = |prefix: &[&str]| -> String {
+        let mut w: Vec<&str> = l.split_whitespace().collect();
+        w.retain(|x| !prefix.contains(x));
+        w.join(" ")
+    };
+    let five = l.starts_with("five") || l.starts_with("5");
+    let seven = l.starts_with("seven") || l.starts_with("7") || l.starts_with("week");
+    let (base, extra) = if five {
+        ("5-hour", rest(&["five", "5", "5h", "hour", "hours"]))
+    } else if seven {
+        (
+            "weekly",
+            rest(&["seven", "7", "7d", "day", "days", "week", "weekly"]),
+        )
+    } else {
+        return raw.to_string();
+    };
+    if extra.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base} {extra}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_names_match_what_the_ui_looks_for() {
+        assert_eq!(window_label("five_hour"), "5-hour");
+        assert_eq!(window_label("seven_day"), "weekly");
+        assert_eq!(window_label("seven_day_opus"), "weekly opus");
+        assert_eq!(window_label("5h"), "5-hour");
+        assert_eq!(window_label("weekly"), "weekly");
+        assert_eq!(window_label("monthly"), "monthly");
+    }
 }

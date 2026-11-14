@@ -1,0 +1,79 @@
+// Shared helpers for the headless end-to-end runs: start the REAL `aura web --port 0`, drive the UI
+// with playwright-core on the cached headless Chromium. Nothing visible is ever launched.
+import { chromium } from "playwright-core";
+import { spawn, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const here = path.dirname(fileURLToPath(import.meta.url));
+export const root = path.resolve(here, "../..");
+export const shots = path.join(here, "screenshots");
+fs.mkdirSync(shots, { recursive: true });
+
+export function chromePath() {
+  if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+  const base = path.join(os.homedir(), "Library/Caches/ms-playwright");
+  const dirs = fs.existsSync(base) ? fs.readdirSync(base).filter((d) => d.startsWith("chromium_headless_shell-")).sort().reverse() : [];
+  for (const d of dirs) {
+    for (const sub of ["chrome-headless-shell-mac-arm64/chrome-headless-shell", "chrome-headless-shell-linux64/chrome-headless-shell"]) {
+      const p = path.join(base, d, sub);
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  return undefined;
+}
+
+export function git(dir, ...args) {
+  return execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+}
+
+/** Start `aura web --port 0`; resolves with the printed link and the child (kill it by its pid). */
+export async function startAura({ cwd, env = {}, args = [] }) {
+  const bin = process.env.AURA_BIN || path.join(root, "target/debug/aura");
+  const child = spawn(bin, ["web", "--port", "0", "--cwd", cwd, ...args], {
+    env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
+  });
+  let err = "";
+  child.stderr.on("data", (d) => (err += d));
+  const url = await new Promise((resolve, reject) => {
+    let buf = "";
+    child.stdout.on("data", (d) => {
+      buf += d;
+      const m = buf.match(/^(http:\/\/127\.0\.0\.1:\d+\/\?t=[0-9a-f]{64})\n/);
+      if (m) resolve(m[1]);
+    });
+    child.on("exit", (c) => reject(new Error(`aura exited ${c}: ${err}`)));
+    setTimeout(() => reject(new Error("no link in 20 s")), 20000);
+  });
+  return { url, child, pid: child.pid };
+}
+
+export async function launch(viewport = { width: 1440, height: 900 }) {
+  const browser = await chromium.launch({ headless: true, executablePath: chromePath() });
+  const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => m.type() === "error" && !/favicon/.test(m.text()) && errors.push(m.text()));
+  return { browser, ctx, page, errors };
+}
+
+export const shot = (page, name) => page.screenshot({ path: path.join(shots, name) });
+export const api = (page, p) => page.evaluate((p) => fetch(`/api/v1${p}`).then((r) => r.json()), p);
+
+export async function until(fn, what, ms = 60000) {
+  const t0 = Date.now();
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 150));
+  }
+}
+
+export function stopAura(child) {
+  // by the exact pid of the child we started
+  try { process.kill(child.pid, "SIGTERM"); } catch { /* gone */ }
+}

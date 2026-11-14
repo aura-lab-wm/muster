@@ -3,7 +3,7 @@
 use crate::live::{self, detail, lock, map_billing, Live, Meta, FAILED, OPEN};
 use crate::util::{bad, conflict, err, not_found, now_rfc3339, now_secs, parse_rfc3339, ApiResult};
 use crate::{recent, AppState};
-use aura_core::event::{Event, PermKind};
+use aura_core::event::{Body, Event, PermKind};
 use aura_core::manifest::Manifest;
 use aura_core::{doctor, routes, sanitize, snapshot};
 use aura_drivers::launch::{plan, PlanOpts};
@@ -49,8 +49,52 @@ pub async fn agents(State(st): St) -> ApiResult {
 }
 
 pub async fn doctor(State(st): St) -> ApiResult {
-    let v = blocking(move || doctor::doctor_json(&st.reg, &st.inventory())).await?;
+    let v = blocking(move || {
+        let mut v = doctor::doctor_json(&st.reg, &st.inventory());
+        v["probes"] = probes(&st.home);
+        v
+    })
+    .await?;
     Ok(Json(v))
+}
+
+/// The saved probe sheets (`aura probe` writes `<home>/probe/<agent>.json`), newest first.
+fn probes(home: &FsPath) -> Value {
+    let mut out: Vec<(std::time::SystemTime, Value)> = Vec::new();
+    for e in std::fs::read_dir(home.join("probe"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|x| x.to_str()).map(str::to_string) else {
+            continue;
+        };
+        // a sheet is small; refuse anything big rather than read it
+        if e.metadata().map(|m| m.len() > 2_000_000).unwrap_or(true) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(sheet) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let mtime = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let sheet = sanitize::mask_value(&sanitize::clean_value(&sheet));
+        out.push((
+            mtime,
+            json!({"agent": sheet["agent"].as_str().unwrap_or(&stem), "at": sheet["probed_at"], "sheet": sheet}),
+        ));
+    }
+    out.sort_by_key(|x| std::cmp::Reverse(x.0));
+    Value::Array(out.into_iter().map(|x| x.1).collect())
 }
 
 #[derive(Deserialize)]
@@ -173,7 +217,7 @@ pub async fn fleet(State(st): St) -> ApiResult {
                 let patch = inv.patch.by_agent.get(&m.name);
                 json!({
                     "agent": m.name, "display": m.display, "version": i.version, "driver": i.driver,
-                    "builds": i.builds, "patch_state": patch.map(|p| p.state.clone()),
+                    "builds": i.builds.iter().filter_map(|b| b["name"].as_str()).collect::<Vec<_>>(), "builds_info": i.builds, "patch_state": patch.map(|p| p.state.clone()),
                     "patch_drift": patch.and_then(|p| p.drift.clone()),
                     "sessions_7d": n7, "last_route": last.and_then(|r| r.launch["route"].as_str()),
                     "last_started_at": last.map(|r| r.launch["start"].clone()),
@@ -328,6 +372,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         permission,
         started_at: now_rfc3339(),
         native_steer: planned.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
+        opened: std::time::Instant::now(),
     };
     let lv = Arc::new(Live::new(meta));
     live::lock(&st.sessions).insert(id.clone(), lv.clone());
@@ -387,29 +432,53 @@ fn route_label(st: &AppState, m: &Manifest, route: Option<&str>) -> (String, Opt
     }
 }
 
+/// Fold one event into the session's log, send it over the WebSocket and push the summaries when
+/// they changed. A turn end that starts a queued prompt is followed by that prompt's `user_prompt`.
+fn ingest(st: &AppState, lv: &Live, ev: &Event) {
+    let (msg, changed, next) = {
+        let mut s = lock(&lv.state);
+        let before = live::summary(&lv.meta, &s);
+        let mut row = s.apply(ev);
+        let seq = row["seq"].clone();
+        let mut plain = row.clone();
+        if let Some(o) = plain.as_object_mut() {
+            o.remove("seq");
+        }
+        let msg = json!({"type": "event", "session": lv.meta.id, "seq": seq, "event": plain});
+        if let Some(o) = row.as_object_mut() {
+            o.insert("seq".into(), seq);
+        }
+        s.push_log(row);
+        let changed = before != live::summary(&lv.meta, &s);
+        (msg, changed, s.started_next.take())
+    };
+    st.broadcast(&msg);
+    if changed {
+        st.publish_sessions();
+    }
+    if let Some((text, steer)) = next {
+        emit_user_prompt(st, lv, &text, steer);
+    }
+}
+
+/// The transcript's "You" line: a synthetic event in the session's log, with a seq.
+fn emit_user_prompt(st: &AppState, lv: &Live, text: &str, steer: bool) {
+    let t = lv.meta.opened.elapsed().as_millis() as u64;
+    let ev = Event::new(
+        &lv.meta.id,
+        t,
+        Body::UserPrompt {
+            text: text.to_string(),
+            steer,
+        },
+    );
+    ingest(st, lv, &ev);
+}
+
 /// Drains one session's events into its log and the WebSocket.
 async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
     while let Some(ev) = rx.recv().await {
-        let (msg, changed) = {
-            let mut s = lock(&lv.state);
-            let before = live::summary(&lv.meta, &s);
-            let mut row = s.apply(&ev);
-            let seq = row["seq"].clone();
-            let mut plain = row.clone();
-            if let Some(o) = plain.as_object_mut() {
-                o.remove("seq");
-            }
-            let msg = json!({"type": "event", "session": lv.meta.id, "seq": seq, "event": plain});
-            if let Some(o) = row.as_object_mut() {
-                o.insert("seq".into(), seq);
-            }
-            s.push_log(row);
-            (msg, before != live::summary(&lv.meta, &s))
-        };
-        st.broadcast(&msg);
-        if changed {
-            st.publish_sessions();
-        }
+        ingest(&st, &lv, &ev);
     }
     {
         let mut s = lock(&lv.state);
@@ -458,9 +527,13 @@ pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) 
     let started = {
         let mut s = lock(&lv.state);
         let started = !s.active;
-        s.note_prompt(&b.text, started);
+        s.note_prompt(&b.text, started, false);
         started
     };
+    // Before it is sent, so the "You" line comes ahead of the agent's first event.
+    if started {
+        emit_user_prompt(&st, &lv, &b.text, false);
+    }
     let r = {
         let mut g = lv.session.lock().await;
         match g.as_mut() {
@@ -488,12 +561,15 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
         let mut s = lock(&lv.state);
         let started = !s.active;
         if started || !lv.meta.native_steer {
-            s.note_prompt(&b.text, started);
+            s.note_prompt(&b.text, started, true);
             Some(started)
         } else {
             None
         }
     };
+    if noted.is_none_or(|started| started) {
+        emit_user_prompt(&st, &lv, &b.text, true);
+    }
     match send(&lv, Command::Steer { text: b.text }).await {
         Ok(()) => {
             st.publish_sessions();
@@ -524,7 +600,7 @@ pub struct Perm {
 
 pub async fn permission(State(st): St, Path(id): Path<String>, Json(b): Json<Perm>) -> ApiResult {
     let lv = get_live(&st, &id)?;
-    if !lock(&lv.state).pending.contains(&b.request_id) {
+    if !lock(&lv.state).has_pending(&b.request_id) {
         return Err(not_found("no pending permission request with that id"));
     }
     let c = Command::PermissionResponse {

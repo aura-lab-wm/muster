@@ -12,6 +12,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if name == "target"
+            || name == "node_modules"
+            || name == "dist"
             || name == ".git"
             || name == "docs"
             || name.starts_with('.') && name != ".github"

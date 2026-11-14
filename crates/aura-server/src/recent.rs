@@ -80,7 +80,7 @@ pub fn summary(id: &str, rec: &Rec) -> Value {
         None => agent.to_string(),
     };
     json!({
-        "id": id, "agent": l["agent"], "build": l["build"], "route": l["route"], "label": label,
+        "id": id, "agent": l["agent"], "build": l["build"], "route": l["route"].as_str().unwrap_or("default"), "label": label,
         "billing": billing_of(l), "status": status_of(l), "needs_you": false,
         "context": ctx.map(|t| json!({"used": t["context_used"], "size": t["context_size"]})),
         "cost": cost_of(rec), "started_at": l["start"], "turns": rec.turns.len(),

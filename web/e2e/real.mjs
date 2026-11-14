@@ -1,0 +1,50 @@
+// Live, headless: the REAL `aura web --port 0` and the REAL claude on route haiku-5.5, prompted through
+// the UI composer. Screenshots the Sessions screen with the real turn. Records under the real ~/.aura-ai.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import assert from "node:assert/strict";
+import { launch, startAura, stopAura, shot, api, until } from "./lib.mjs";
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "aura-real-"));
+const aura = await startAura({ cwd: work });
+console.log("aura web pid", aura.pid);
+const { browser, page, errors } = await launch();
+try {
+  await page.goto(aura.url, { waitUntil: "networkidle" });
+  await page.getByRole("button", { name: /New session/ }).first().click();
+  await page.getByRole("radiogroup", { name: "Agent" }).waitFor();
+  await page.getByRole("radio", { name: /^Claude/ }).click();
+  await page.getByRole("button", { name: /Haiku 5\.5/ }).first().click();
+  await shot(page, "real-1-start.png");
+  await page.getByRole("button", { name: /Start session/ }).click();
+  await page.waitForURL(/#\/sessions\/[0-9a-f-]{36}/);
+  const sid = page.url().split("/").pop();
+  await page.getByLabel("Message to the agent").fill("Reply with exactly: pong");
+  await page.getByRole("button", { name: /^Send/ }).click();
+  await until(async () => { const s = await api(page, `/sessions/${sid}`); return s.status === "idle" && s.turns.length === 1; }, "the real turn", 120000);
+  const transcript = page.getByRole("region", { name: "Transcript" });
+  await transcript.getByText("pong").first().waitFor();
+  await page.waitForTimeout(800);
+  await shot(page, "real-2-sessions.png");
+  const d = await api(page, `/sessions/${sid}`);
+  const ev = await api(page, `/sessions/${sid}/events`);
+  console.log("event types:", [...new Set(ev.events.map((e) => e.type))].join(" "));
+  console.log("model_reported:", d.model_reported, "| route:", d.route, "| billing:", d.billing);
+  console.log("cost:", JSON.stringify(d.cost), "| context:", JSON.stringify(d.context));
+  console.log("agent text:", JSON.stringify(ev.events.filter((e) => e.type === "chunk" && e.role === "agent").map((e) => e.text).join("")));
+  assert.equal(d.billing, "plan");
+  assert.equal(d.cost.charged_usd, 0);
+  assert.ok(d.cost.est_usd > 0);
+  assert.deepEqual(errors, []);
+  await api(page, `/sessions/${sid}`);
+  await page.evaluate((sid) => fetch(`/api/v1/sessions/${sid}/close`, { method: "POST", headers: { "X-Aura": "1" } }), sid);
+  console.log("REAL RUN PASS");
+} catch (e) {
+  await shot(page, "real-failure.png").catch(() => undefined);
+  console.error("REAL RUN FAIL:", e);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+  stopAura(aura.child);
+}

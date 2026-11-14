@@ -115,6 +115,9 @@ enum Cmd {
         /// The folder new sessions start in (default: the current one)
         #[arg(long)]
         cwd: Option<std::path::PathBuf>,
+        /// Test hook: `<agent>=<JSON argv>` spawns that command for the agent instead of its own
+        #[arg(long, hide = true)]
+        test_argv: Vec<String>,
     },
     /// Handshake only: no prompt, no session. Saves a sheet to ~/.aura-ai/probe/<agent>.json
     Probe {
@@ -375,7 +378,11 @@ fn run() -> Result<ExitCode> {
             json,
         }) => return sessions::undo(&session, &target, force, cwd, json),
         Some(Cmd::Sessions { json }) => return sessions::sessions(json),
-        Some(Cmd::Web { port, cwd }) => return web::run(port, cwd),
+        Some(Cmd::Web {
+            port,
+            cwd,
+            test_argv,
+        }) => return web::run(port, cwd, test_argv),
         Some(Cmd::Probe {
             agent,
             all,

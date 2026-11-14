@@ -30,9 +30,25 @@ async fn a_session_streams_chunk_usage_and_turn_end_over_ws_and_replays() {
 
     let seen = ws.until(|m| is_event(m, &id, "turn_end")).await;
     let t = types(&seen);
-    for want in ["session_started", "chunk", "tool_call", "usage", "turn_end"] {
+    for want in [
+        "user_prompt",
+        "session_started",
+        "chunk",
+        "tool_call",
+        "usage",
+        "turn_end",
+    ] {
         assert!(t.iter().any(|x| x == want), "{want} missing in {t:?}");
     }
+    // the "You" line comes first, with the prompt text, and has a seq like any event
+    let up = seen
+        .iter()
+        .find(|m| is_event(m, &id, "user_prompt"))
+        .unwrap();
+    assert_eq!(up["seq"], 1);
+    assert_eq!(up["event"]["text"], "Reply with exactly: pong");
+    assert_eq!(up["event"]["steer"], false);
+    assert_eq!(t[0], "user_prompt");
     // seq is per session, starts at 1 and counts every event
     let seqs: Vec<u64> = seen
         .iter()
@@ -78,7 +94,8 @@ async fn a_session_streams_chunk_usage_and_turn_end_over_ws_and_replays() {
     let n = all["events"].as_array().unwrap().len() as u64;
     assert_eq!(all["next"], n);
     assert_eq!(all["events"][0]["seq"], 1);
-    assert_eq!(all["events"][0]["type"], "session_started");
+    assert_eq!(all["events"][0]["type"], "user_prompt");
+    assert_eq!(all["events"][1]["type"], "session_started");
     let tail = s
         .get_json(&format!("/api/v1/sessions/{id}/events?since=3"))
         .await;
@@ -137,7 +154,12 @@ async fn permission_ask_waits_for_the_ui_and_the_answer_goes_through() {
         .await;
     let me = s.get_json(&format!("/api/v1/sessions/{id}")).await;
     assert_eq!(me["status"], "waiting");
-    assert_eq!(me["pending_permissions"], json!([rid]));
+    assert_eq!(me["pending_permissions"][0]["id"], rid.as_str());
+    assert!(me["pending_permissions"][0]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o == "allow_once"));
 
     // an unknown request id is refused, and so is an unknown option
     let r = s
@@ -392,7 +414,24 @@ async fn read_endpoints_have_the_contracts_fields() {
     ] {
         assert!(row.get(k).is_some(), "fleet.{k}");
     }
-    assert!(s.get_json("/api/v1/doctor").await["services"].is_object());
+    assert!(fleet.as_array().unwrap().iter().all(|r| r["builds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|b| b.is_string())));
+    // doctor: the UI's fields, and the saved probe sheets
+    std::fs::create_dir_all(s.home.path().join("probe")).unwrap();
+    std::fs::write(
+        s.home.path().join("probe/grok.json"),
+        json!({"agent": "grok", "status": "ok", "probed_at": "2026-11-14T10:00:00Z"}).to_string(),
+    )
+    .unwrap();
+    let doc = s.get_json("/api/v1/doctor").await;
+    assert!(doc["services"].is_object());
+    let a = &doc["agents"][0];
+    assert!(a["start_allowed"].is_boolean());
+    assert_eq!(doc["probes"][0]["agent"], "grok");
+    assert_eq!(doc["probes"][0]["sheet"]["status"], "ok");
 
     // money: empty is fine, and nothing is invented
     let m = s.get_json("/api/v1/money?since=today").await;
@@ -401,6 +440,15 @@ async fn read_endpoints_have_the_contracts_fields() {
     assert_eq!(m["plan_windows"], json!([]));
     assert_eq!(m["balances"], json!([]));
     assert!(m["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|x| x.is_string()));
+    assert!(m["sources"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("aura turns.jsonl"));
+    assert!(m["source_details"]
         .as_array()
         .unwrap()
         .iter()
@@ -452,5 +500,73 @@ async fn money_charges_only_metered_rows_and_flags_estimates() {
     assert_eq!(m1["billing"], "metered");
     assert_eq!(m1["cost"]["charged_usd"], 0.25);
     assert_eq!(m1["cost"]["est_usd"], 0.5);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn queued_prompts_and_steers_emit_user_prompt_when_their_turn_starts() {
+    let s = Srv::new(&[("grok", fake("agent_acp.py", "slowedit"))]).await;
+    let mut ws = s.ws().await;
+    ws.next().await;
+    let id = s.start_session("grok", "bypass").await;
+    let p = |text: &str| json!({"text": text});
+    let r = s
+        .post_json(&format!("/api/v1/sessions/{id}/prompt"), p("first"))
+        .await;
+    assert_eq!(r["turn"], 1);
+    // while turn 1 runs: a queued prompt answers null, a steer is queued too (ACP has no native steer)
+    let r = s
+        .post_json(&format!("/api/v1/sessions/{id}/prompt"), p("second"))
+        .await;
+    assert_eq!(r["turn"], Value::Null);
+    s.post_json(&format!("/api/v1/sessions/{id}/steer"), p("third"))
+        .await;
+    let me = s.get_json(&format!("/api/v1/sessions/{id}")).await;
+    assert_eq!(me["queued"], 2);
+
+    let mut ends = 0;
+    let seen = ws
+        .until(|m| {
+            if is_event(m, &id, "turn_end") {
+                ends += 1;
+            }
+            ends == 3
+        })
+        .await;
+    // each prompt's line is emitted when its turn starts: user, end, user, end, steer, end
+    let order: Vec<String> = seen
+        .iter()
+        .filter(|m| is_event(m, &id, "user_prompt") || is_event(m, &id, "turn_end"))
+        .map(|m| match m["event"]["type"].as_str().unwrap() {
+            "user_prompt" => format!(
+                "{}:{}",
+                m["event"]["text"].as_str().unwrap(),
+                m["event"]["steer"]
+            ),
+            t => t.to_string(),
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "first:false",
+            "turn_end",
+            "second:false",
+            "turn_end",
+            "third:true",
+            "turn_end"
+        ]
+    );
+    // replay carries the same lines, with seqs
+    let all = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+    let n = all["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "user_prompt")
+        .count();
+    assert_eq!(n, 3);
+    s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
+        .await;
     s.stop().await;
 }

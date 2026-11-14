@@ -83,14 +83,15 @@ fn provider_of(agent: &str, route: Option<&str>) -> String {
     if let Some(g) = route.and_then(group_of_route_id) {
         return g.to_string();
     }
+    // The names the UI uses for plan providers (Sessions' inspector matches on them).
     match agent {
-        "claude" | "dsh" => "anthropic",
-        "codex" => "openai",
-        "grok" => "xai",
-        "agy" | "gemini" => "google",
-        "qwen" => "alibaba",
-        "kimi" => "moonshot",
-        "copilot" => "github",
+        "claude" | "dsh" => "Anthropic",
+        "codex" => "OpenAI",
+        "grok" => "xAI",
+        "agy" | "gemini" => "Google",
+        "qwen" => "Alibaba",
+        "kimi" => "Moonshot",
+        "copilot" => "GitHub",
         other => other,
     }
     .to_string()
@@ -197,7 +198,7 @@ pub async fn money(State(st): State<Arc<AppState>>, Query(q): Query<MoneyQ>) -> 
         let mut windows: Vec<Value> = Vec::new();
         let live_sessions: Vec<Arc<live::Live>> = live::lock(&st.sessions).values().cloned().collect();
         for l in &live_sessions {
-            let provider = provider_of(&l.meta.agent, l.meta.route.as_deref());
+            let provider = provider_of(&l.meta.agent, None);
             windows.extend(live::rate_json(&live::lock(&l.state), &provider, now));
         }
         // keep the newest of each (provider, window)
@@ -214,11 +215,11 @@ pub async fn money(State(st): State<Arc<AppState>>, Query(q): Query<MoneyQ>) -> 
                 let age = plan["fetchedAt"].as_u64().map(|ms| now.saturating_sub(ms / 1000));
                 let mut n = 0;
                 for (key, name) in [
-                    ("fiveHour", "5h"),
-                    ("sevenDay", "7d"),
-                    ("sevenDayOpus", "7d opus"),
-                    ("sevenDaySonnet", "7d sonnet"),
-                    ("scopedWeekly", "7d scoped"),
+                    ("fiveHour", "5-hour"),
+                    ("sevenDay", "weekly"),
+                    ("sevenDayOpus", "weekly Opus"),
+                    ("sevenDaySonnet", "weekly Sonnet"),
+                    ("scopedWeekly", "weekly scoped"),
                 ] {
                     let w = &plan[key];
                     let Some(p) = w["percent"].as_f64() else { continue };
@@ -228,7 +229,7 @@ pub async fn money(State(st): State<Arc<AppState>>, Query(q): Query<MoneyQ>) -> 
                         None => name.to_string(),
                     };
                     windows.push(json!({
-                        "provider": "anthropic", "window": window, "used_pct": p,
+                        "provider": "Anthropic", "window": window, "used_pct": p,
                         "resets_at": w["resetsAt"].as_str().and_then(parse_rfc3339),
                         "age_s": age, "source": "dsh-hub status --json",
                     }));
@@ -248,8 +249,23 @@ pub async fn money(State(st): State<Arc<AppState>>, Query(q): Query<MoneyQ>) -> 
             "plan_windows": windows,
             "balances": [],
             "meter": meter_meta,
-            "sources": sources,
+            "sources": sources.iter().map(source_line).collect::<Vec<_>>(),
+            "source_details": sources,
         })))
     })
     .await?
+}
+
+fn source_line(s: &Value) -> String {
+    let name = s["name"].as_str().unwrap_or("?");
+    let kind = s["kind"].as_str().unwrap_or("");
+    let state = if s["used"] == json!(true) {
+        "used".to_string()
+    } else {
+        match s["error"].as_str().or(s["note"].as_str()) {
+            Some(e) => format!("not used: {e}"),
+            None => "not used".into(),
+        }
+    };
+    format!("{name} ({kind}, {state})")
 }

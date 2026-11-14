@@ -25,6 +25,16 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+      # The UI is built first so aura-server embeds web/dist (build.rs). Without web/dist the crate
+      # still compiles and serves a placeholder page; that path is what a plain checkout gets.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web app
+        run: npm ci && npm run build
+        working-directory: web
       - name: Format
         run: cargo fmt --check
       - name: Clippy

@@ -374,7 +374,7 @@ async function api(req, res, url) {
     const a = agentsDoc.agents.find((x) => x.name === body.agent);
     const g = doctorDoc.agents.find((x) => x.name === body.agent);
     if (!a || (g && !g.start_allowed)) return json(res, 400, { error: `${body.agent}: start refused (its profile names a banned default)` });
-    if (/deepseek|dsh/i.test(body.route ?? "")) return json(res, 400, { error: "banned route" });
+    if (/dsh|banned/i.test(body.route ?? "")) return json(res, 400, { error: "banned route" });
     const id = `s${nextId++}`;
     const route = routesFor(body.agent).routes.find((r) => r.id === body.route);
     const s = new Session({ id, agent: body.agent, build: body.build, route: body.route, label: route?.label ?? body.route, billing: route?.billing ?? "unpriced", permission: body.permission, cwd: body.cwd, cost: { charged_usd: 0, est_usd: 0 } });

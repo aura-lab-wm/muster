@@ -6,7 +6,17 @@ use aura_server::{start, ServerConfig};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-pub fn run(port: Option<u16>, cwd: Option<PathBuf>) -> Result<ExitCode> {
+pub fn run(port: Option<u16>, cwd: Option<PathBuf>, test_argv: Vec<String>) -> Result<ExitCode> {
+    let mut overrides = std::collections::BTreeMap::new();
+    for t in test_argv {
+        let (agent, json) = t
+            .split_once('=')
+            .ok_or_else(|| anyhow::anyhow!("--test-argv wants <agent>=<JSON argv>"))?;
+        overrides.insert(
+            agent.to_string(),
+            serde_json::from_str::<Vec<String>>(json)?,
+        );
+    }
     let cwd = match cwd {
         Some(c) => std::fs::canonicalize(&c)
             .map_err(|e| anyhow::anyhow!("cannot use {}: {e}", c.display()))?,
@@ -20,6 +30,7 @@ pub fn run(port: Option<u16>, cwd: Option<PathBuf>) -> Result<ExitCode> {
         if let Some(p) = port {
             cfg.port = p;
         }
+        cfg.argv_overrides = overrides;
         let (addr, token, handle) = start(cfg).await?;
         println!("http://127.0.0.1:{}/?t={token}", addr.port());
         eprintln!("aura web: listening on {addr}; Ctrl-C stops it and closes every session");
