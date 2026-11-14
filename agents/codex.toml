@@ -1,0 +1,33 @@
+name = "codex"
+display = "Codex"
+driver = "codex-app-server"
+version_args = ["--version"]
+# `codex app-server` speaks stdio by default (--listen stdio://). aura never passes --listen ws:// or unix://.
+headless_args = ["app-server"]
+gateway = true
+notes = [
+  "A third launch shape (the rocco provider) is a start-time flag, `-c model_provider=rocco -m <id>` (INFERRED from the v2 table, not run), not a separate executable, so it is not a build here.",
+  "~/.local/bin/codex is the cxstatusline wrapper (sh) that execs the patched Codex; /opt/homebrew/bin/codex is the stock node shim.",
+]
+
+[binary]
+name = "codex"
+candidates = ["~/.local/bin/codex", "/opt/homebrew/bin/codex"]
+
+[[plan_routes]]
+id = "gpt-6-astra"
+model = "gpt-6-astra (effort high)"
+where = "vendor plan"
+billing = "plan"
+source = "v1 brainstorm table 2026-11-14; not read from Codex"
+
+[[builds]]
+name = "default"
+via = "~/.local/bin/codex (cxstatusline wrapper) -> ~/.local/libexec/cxstatusline/current/{bin/,}codex"
+proof = "PROVEN 2026-11-14 (script read) for the wrapper; `codex --version` = codex-cli 0.167.2"
+
+[[builds]]
+name = "kira"
+exec = ["~/.local/bin/codex-kira"]
+via = "~/.local/bin/codex-kira (109-byte launcher)"
+proof = "INFERRED: the launcher exists; its target was not read"

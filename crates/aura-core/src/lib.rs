@@ -1,0 +1,18 @@
+//! aura-core: the agent registry, manifests, denylist, labels, routes, doctor and probe.
+//!
+//! No daemon and no network listener. aura reads no credential; it passes its environment to
+//! child processes unchanged.
+
+pub mod denylist;
+pub mod doctor;
+pub mod guard;
+pub mod labels;
+pub mod manifest;
+pub mod patcher;
+pub mod paths;
+pub mod probe;
+pub mod proc;
+pub mod registry;
+pub mod routes;
+pub mod rpc;
+pub mod sanitize;

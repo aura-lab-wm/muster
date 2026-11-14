@@ -1,0 +1,22 @@
+name = "kimi"
+display = "Kimi Code"
+driver = "acp"
+version_args = ["--version"]
+headless_args = ["acp"]
+gateway = true
+
+[binary]
+name = "kimi"
+candidates = ["~/.kimi-code/bin/kimi"]
+
+[[plan_routes]]
+id = "kimi-code/k3"
+model = "kimi-code/k3"
+where = "vendor plan"
+billing = "plan"
+source = "v1 brainstorm table 2026-11-14; not read from Kimi"
+
+[[builds]]
+name = "default"
+via = "~/.kimi-code/bin/kimi"
+proof = "PROVEN 2026-11-14: `kimi acp --help` = Run kimi-code as an Agent Client Protocol (ACP) server over stdio"

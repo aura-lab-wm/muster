@@ -1,0 +1,23 @@
+name = "dsh"
+display = "DSH"
+driver = "acp"
+version_args = ["--version"]
+headless_args = ["--profile", "acp"]
+gateway = true
+# The rocco group is reached through DSH's own provider, so it is not listed twice.
+gateway_skip_groups = ["rocco"]
+# DSH's shipped ACP profile is reported to default to the banned family. aura refuses to start DSH
+# until its acp profile exists and its composed config names no banned route as a default.
+guard = "dsh-acp-profile"
+notes = [
+  "`dsh --profile acp` creates ~/.dsh/profiles/acp (a stub user layer) on first use, so doctor composes the shipped config in a scratch DSH_HOME and leaves the real one alone.",
+]
+
+[binary]
+name = "dsh"
+candidates = ["/opt/homebrew/bin/dsh"]
+
+[[builds]]
+name = "default"
+via = "/opt/homebrew/bin/dsh -> the dsh package bin.js"
+proof = "PROVEN 2026-11-14: `dsh --profile acp --help` = Serve automation clients over Agent Client Protocol stdio"

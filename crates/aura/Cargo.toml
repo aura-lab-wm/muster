@@ -1,0 +1,21 @@
+[package]
+name = "aura"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "aura: one terminal app for every coding agent"
+
+[[bin]]
+name = "aura"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aura-core = { path = "../aura-core" }
+clap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

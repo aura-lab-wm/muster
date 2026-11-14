@@ -1,0 +1,14 @@
+name = "agy"
+display = "Antigravity"
+driver = "acp"
+version_args = ["--version"]
+headless_args = ["acp"]
+
+[binary]
+name = "agy"
+candidates = ["/opt/homebrew/bin/agy"]
+
+[[builds]]
+name = "default"
+via = "/opt/homebrew/bin/agy"
+proof = "PROVEN 2026-11-14: `agy acp --help` = Start the Agent Client Protocol (ACP) stdio server"

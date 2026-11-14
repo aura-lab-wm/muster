@@ -1,0 +1,14 @@
+name = "copilot"
+display = "Copilot"
+driver = "acp"
+version_args = ["--version"]
+headless_args = ["--acp"]
+
+[binary]
+name = "copilot"
+candidates = ["~/.local/bin/copilot"]
+
+[[builds]]
+name = "default"
+via = "~/.local/bin/copilot"
+proof = "PROVEN 2026-11-14: `copilot --help` lists --acp (Start as Agent Client Protocol server)"

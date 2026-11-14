@@ -1,0 +1,776 @@
+//! `aura probe`: a handshake and nothing else.
+//!
+//! No prompt is ever sent and no session is ever created (no `session/new`, no `thread/start`,
+//! no user message). aura advertises no file-system and no terminal capability, so an agent that
+//! asks for either gets method-not-found. Every child runs in its own process group, has a hard
+//! timeout, and is killed and reaped at the end. The environment is passed through unchanged.
+
+use crate::manifest::{Build, Driver, Manifest};
+use crate::registry::{self, Registry};
+use crate::rpc::{self, Frame, LineBuf};
+use crate::{paths, proc, sanitize};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const MAX_LINE: usize = 4 << 20;
+
+#[derive(Debug, Clone)]
+pub struct ProbeOpts {
+    /// Hard limit for the handshake of one agent.
+    pub timeout: Duration,
+    /// How long Claude's stream-json gets to emit an init event with no user message written.
+    pub claude_init_wait: Duration,
+    /// How long a child gets to exit by itself after its stdin is closed.
+    pub grace: Duration,
+}
+
+impl Default for ProbeOpts {
+    fn default() -> Self {
+        ProbeOpts {
+            timeout: Duration::from_secs(20),
+            claude_init_wait: Duration::from_secs(5),
+            grace: Duration::from_secs(2),
+        }
+    }
+}
+
+enum Ev {
+    Line(Vec<u8>, Instant),
+    Eof,
+}
+
+/// Reads stdout in a thread, splits it into lines, sends them with their arrival time.
+fn spawn_reader<R: Read + Send + 'static>(mut r: R) -> Receiver<Ev> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut lb = LineBuf::new(MAX_LINE);
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    for l in lb.push(&buf[..n]) {
+                        if tx.send(Ev::Line(l, Instant::now())).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(t) = lb.finish() {
+            let _ = tx.send(Ev::Line(t, Instant::now()));
+        }
+        let _ = tx.send(Ev::Eof);
+    });
+    rx
+}
+
+/// What came out of the child's stdout, as the probe saw it.
+#[derive(Debug, Default)]
+struct Stream {
+    frames: usize,
+    junk_before_first_frame: usize,
+    junk_after_first_frame: usize,
+    junk_lines: usize,
+    first_junk_sample: Option<String>,
+    first_byte: Option<Duration>,
+    eof: bool,
+}
+
+impl Stream {
+    fn note_junk(&mut self, line: &[u8]) {
+        self.junk_lines += 1;
+        if self.frames == 0 {
+            self.junk_before_first_frame += line.len() + 1;
+        } else {
+            self.junk_after_first_frame += line.len() + 1;
+        }
+        if self.first_junk_sample.is_none() {
+            self.first_junk_sample =
+                Some(sanitize::clean_trunc(&String::from_utf8_lossy(line), 80));
+        }
+    }
+    fn to_json(&self) -> Value {
+        json!({
+            "clean": self.junk_before_first_frame == 0,
+            "junk_before_first_frame_bytes": self.junk_before_first_frame,
+            "junk_after_first_frame_bytes": self.junk_after_first_frame,
+            "junk_lines": self.junk_lines,
+            "first_junk_sample": self.first_junk_sample,
+            "frames": self.frames,
+            "eof_seen": self.eof,
+        })
+    }
+}
+
+struct Session {
+    child: Child,
+    stdin: Option<std::process::ChildStdin>,
+    rx: Receiver<Ev>,
+    stderr_rx: Receiver<usize>,
+    started: Instant,
+    stream: Stream,
+    /// Methods the agent called on us, and what we answered.
+    agent_requests: Vec<String>,
+    notifications: usize,
+    deadline: Instant,
+}
+
+impl Session {
+    fn spawn(argv: &[String], timeout: Duration) -> std::io::Result<Session> {
+        let started = Instant::now();
+        let mut child = proc::command(argv)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let rx = spawn_reader(child.stdout.take().expect("piped"));
+        let mut err = child.stderr.take().expect("piped");
+        let (etx, stderr_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut n = 0usize;
+            let mut b = [0u8; 8192];
+            while let Ok(k) = err.read(&mut b) {
+                if k == 0 {
+                    break;
+                }
+                n += k;
+            }
+            let _ = etx.send(n);
+        });
+        let stdin = child.stdin.take();
+        Ok(Session {
+            child,
+            stdin,
+            rx,
+            stderr_rx,
+            started,
+            stream: Stream::default(),
+            agent_requests: vec![],
+            notifications: 0,
+            deadline: started + timeout,
+        })
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn send(&mut self, line: &str) -> bool {
+        match self.stdin.as_mut() {
+            Some(w) => w.write_all(line.as_bytes()).and_then(|_| w.flush()).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Next line of stdout before `until` (capped by the session deadline).
+    fn next_line(&mut self, until: Instant) -> Result<Option<Vec<u8>>, Wait> {
+        let limit = until.min(self.deadline);
+        loop {
+            let now = Instant::now();
+            if now >= limit {
+                return Err(if limit >= self.deadline {
+                    Wait::Deadline
+                } else {
+                    Wait::Until
+                });
+            }
+            match self.rx.recv_timeout(limit - now) {
+                Ok(Ev::Line(l, at)) => {
+                    if self.stream.first_byte.is_none() {
+                        self.stream.first_byte = Some(at - self.started);
+                    }
+                    return Ok(Some(l));
+                }
+                Ok(Ev::Eof) => {
+                    self.stream.eof = true;
+                    return Ok(None);
+                }
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.stream.eof = true;
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    /// Read lines until `want` accepts a frame. Agent-initiated requests get method-not-found.
+    fn read_until<F: FnMut(&Frame) -> bool>(
+        &mut self,
+        until: Instant,
+        mut want: F,
+    ) -> Result<Option<(Frame, Duration)>, Wait> {
+        loop {
+            let Some(line) = self.next_line(until)? else {
+                return Ok(None);
+            };
+            let at = self.started.elapsed();
+            match rpc::parse_line(&line) {
+                Err(_) => self.stream.note_junk(&line),
+                Ok(frame) => {
+                    self.stream.frames += 1;
+                    match &frame {
+                        Frame::Request { id, method, .. } => {
+                            self.agent_requests.push(sanitize::clean_trunc(method, 60));
+                            let reply = rpc::error_response(
+                                id,
+                                rpc::METHOD_NOT_FOUND,
+                                "method not found: aura advertises no client capabilities",
+                            );
+                            let _ = self.send(&reply);
+                        }
+                        Frame::Notification { .. } => self.notifications += 1,
+                        _ => {}
+                    }
+                    if want(&frame) {
+                        return Ok(Some((frame, at)));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Close stdin, give the child `grace` to exit by itself, then kill the group and reap.
+    fn shutdown(mut self, grace: Duration) -> (Value, usize, Stream, Vec<String>, usize) {
+        let pid = self.pid();
+        let t = Instant::now();
+        drop(self.stdin.take());
+        let status = proc::wait_grace(&mut self.child, grace);
+        let (how, code, signal) = match status {
+            Some(s) => {
+                use std::os::unix::process::ExitStatusExt;
+                ("exited_on_stdin_close", s.code(), s.signal())
+            }
+            None => {
+                proc::kill_group(pid);
+                let s = self.child.wait().ok();
+                use std::os::unix::process::ExitStatusExt;
+                (
+                    "killed_after_grace",
+                    s.as_ref().and_then(|s| s.code()),
+                    s.as_ref().and_then(|s| s.signal()),
+                )
+            }
+        };
+        // Stragglers (children of the agent) die with the group either way.
+        proc::kill_group(pid);
+        let after_ms = t.elapsed().as_millis() as u64;
+        let stderr_bytes = self
+            .stderr_rx
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap_or(0);
+        let exit = json!({"behaviour": how, "code": code, "signal": signal, "after_stdin_close_ms": after_ms, "pid": pid, "reaped": !proc::pid_exists(pid)});
+        (
+            exit,
+            stderr_bytes,
+            self.stream,
+            self.agent_requests,
+            self.notifications,
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    Deadline,
+    Until,
+}
+
+fn now_rfc3339() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // civil-from-days (Howard Hinnant)
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+pub fn client_info() -> Value {
+    json!({"name": "aura", "title": "aura", "version": env!("CARGO_PKG_VERSION")})
+}
+
+/// The ACP `initialize` request params. All client capabilities are off.
+pub fn acp_initialize_params() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+        "clientInfo": client_info(),
+    })
+}
+
+fn keys_containing(v: &Value, needle: &str, path: &str, out: &mut Vec<String>) {
+    if let Value::Object(m) = v {
+        for (k, x) in m {
+            let p = if path.is_empty() {
+                k.clone()
+            } else {
+                format!("{path}.{k}")
+            };
+            if k.to_lowercase().contains(needle) {
+                out.push(sanitize::clean_trunc(&p, 80));
+            }
+            keys_containing(x, needle, &p, out);
+        }
+    }
+}
+
+/// Facts read from an ACP `initialize` result. Anything the handshake does not say is `null`,
+/// never guessed.
+pub fn acp_facts(result: &Value) -> Value {
+    let caps = result
+        .get("agentCapabilities")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let auth: Vec<Value> = result
+        .get("authMethods")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|m| json!({"id": m.get("id"), "name": m.get("name")}))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut resume = vec![];
+    keys_containing(&caps, "resume", "", &mut resume);
+    let mut list = vec![];
+    keys_containing(&caps, "list", "", &mut list);
+    let mut usage = vec![];
+    keys_containing(&caps, "usage", "", &mut usage);
+    json!({
+        "protocol_version": result.get("protocolVersion"),
+        "agent_info": result.get("agentInfo"),
+        "load_session": caps.get("loadSession"),
+        "prompt_capabilities": caps.get("promptCapabilities"),
+        "mcp_capabilities": caps.get("mcpCapabilities"),
+        "session_capabilities": caps.get("sessionCapabilities"),
+        "session_resume_keys": resume,
+        "session_list_keys": list,
+        "usage_keys_in_handshake": usage,
+        "auth_methods": auth,
+    })
+}
+
+fn base_sheet(m: &Manifest, build: Option<&Build>, argv: &[String]) -> Value {
+    json!({
+        "agent": m.name, "display": m.display, "driver": m.driver.as_str(),
+        "build": build.map(|b| b.name.as_str()).unwrap_or("default"),
+        "argv": argv.iter().map(|a| sanitize::clean_trunc(a, 200)).collect::<Vec<_>>(),
+        "probed_at": now_rfc3339(), "aura_version": env!("CARGO_PKG_VERSION"),
+        "prompt_sent": false, "session_created": false,
+        "client_capabilities_advertised": {"fs": false, "terminal": false},
+    })
+}
+
+fn finish(
+    mut sheet: Value,
+    status: &str,
+    s: Session,
+    opts: &ProbeOpts,
+    extra: Vec<(&str, Value)>,
+) -> Value {
+    let (exit, stderr_bytes, stream, reqs, notes) = s.shutdown(opts.grace);
+    sheet["status"] = json!(status);
+    sheet["stdout"] = stream.to_json();
+    sheet["latency_ms"] =
+        json!({"first_stdout_byte": stream.first_byte.map(|d| d.as_millis() as u64)});
+    sheet["exit"] = exit;
+    sheet["stderr_bytes"] = json!(stderr_bytes);
+    sheet["agent_requests_to_aura"] = json!(reqs);
+    sheet["notifications_seen"] = json!(notes);
+    for (k, v) in extra {
+        sheet[k] = v;
+    }
+    sheet
+}
+
+/// Probe one agent build. Never panics on agent behaviour; every outcome is a sheet.
+pub fn probe_one(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &ProbeOpts) -> Value {
+    let sheet = base_sheet(m, build, argv);
+    let session = match Session::spawn(argv, opts.timeout) {
+        Ok(s) => s,
+        Err(e) => {
+            let mut sheet = sheet;
+            sheet["status"] = json!("spawn_failed");
+            sheet["error"] = json!(sanitize::clean_trunc(&e.to_string(), 160));
+            return sheet;
+        }
+    };
+    match m.driver {
+        Driver::Acp => probe_acp(sheet, session, opts),
+        Driver::CodexAppServer => probe_codex(sheet, session, opts),
+        Driver::ClaudeStream => probe_claude(sheet, session, opts),
+    }
+}
+
+fn response_to(id: u64) -> impl FnMut(&Frame) -> bool {
+    move |f| matches!(f, Frame::Response { id: rid, .. } if rid.as_u64() == Some(id) || rid.as_str() == Some(&id.to_string()))
+}
+
+fn probe_acp(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {
+    if !s.send(&rpc::request(1, "initialize", acp_initialize_params())) {
+        return finish(sheet, "stdin_closed_early", s, opts, vec![]);
+    }
+    let deadline = s.deadline;
+    match s.read_until(deadline, response_to(1)) {
+        Ok(Some((
+            Frame::Response {
+                result: Some(r), ..
+            },
+            at,
+        ))) => {
+            let facts = acp_facts(&sanitize::clean_value(&r));
+            let raw = sanitize::clean_value(&r);
+            finish(
+                sheet,
+                "ok",
+                s,
+                opts,
+                vec![
+                    ("latency_initialize_ms", json!(at.as_millis() as u64)),
+                    ("initialize", raw),
+                    ("facts", facts),
+                ],
+            )
+        }
+        Ok(Some((Frame::Response { error, .. }, at))) => finish(
+            sheet,
+            "error_response",
+            s,
+            opts,
+            vec![
+                ("latency_initialize_ms", json!(at.as_millis() as u64)),
+                (
+                    "error",
+                    sanitize::clean_value(&error.unwrap_or(Value::Null)),
+                ),
+            ],
+        ),
+        Ok(Some(_)) | Ok(None) => finish(sheet, "no_response_before_eof", s, opts, vec![]),
+        Err(_) => finish(sheet, "timeout", s, opts, vec![]),
+    }
+}
+
+fn probe_codex(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {
+    let init = json!({"clientInfo": client_info(), "capabilities": {}});
+    if !s.send(&rpc::request(1, "initialize", init)) {
+        return finish(sheet, "stdin_closed_early", s, opts, vec![]);
+    }
+    let deadline = s.deadline;
+    let (init_result, at) = match s.read_until(deadline, response_to(1)) {
+        Ok(Some((
+            Frame::Response {
+                result: Some(r), ..
+            },
+            at,
+        ))) => (sanitize::clean_value(&r), at),
+        Ok(Some((Frame::Response { error, .. }, at))) => {
+            return finish(
+                sheet,
+                "error_response",
+                s,
+                opts,
+                vec![
+                    ("latency_initialize_ms", json!(at.as_millis() as u64)),
+                    (
+                        "error",
+                        sanitize::clean_value(&error.unwrap_or(Value::Null)),
+                    ),
+                ],
+            )
+        }
+        Ok(_) => return finish(sheet, "no_response_before_eof", s, opts, vec![]),
+        Err(_) => return finish(sheet, "timeout", s, opts, vec![]),
+    };
+    let mut extra = vec![
+        ("latency_initialize_ms", json!(at.as_millis() as u64)),
+        ("initialize", init_result),
+    ];
+    // model/list needs the `initialized` notification first. It lists models; it starts no thread.
+    let _ = s.send(&rpc::notification("initialized", json!({})));
+    let _ = s.send(&rpc::request(2, "model/list", json!({})));
+    let mut status = "ok";
+    match s.read_until(deadline, response_to(2)) {
+        Ok(Some((
+            Frame::Response {
+                result: Some(r), ..
+            },
+            at2,
+        ))) => {
+            let r = sanitize::clean_value(&r);
+            let models = r
+                .get("data")
+                .or_else(|| r.get("models"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let ids: Vec<Value> = models
+                .iter()
+                .take(200)
+                .map(|m| {
+                    m.get("id")
+                        .or_else(|| m.get("model"))
+                        .cloned()
+                        .unwrap_or(Value::Null)
+                })
+                .collect();
+            extra.push(("latency_model_list_ms", json!(at2.as_millis() as u64)));
+            extra.push((
+                "model_list",
+                json!({"count": models.len(), "ids": ids, "next_cursor": r.get("nextCursor")}),
+            ));
+        }
+        Ok(Some((Frame::Response { error, .. }, _))) => {
+            extra.push((
+                "model_list_error",
+                sanitize::clean_value(&error.unwrap_or(Value::Null)),
+            ));
+        }
+        Ok(_) => status = "model_list_no_response",
+        Err(_) => status = "model_list_timeout",
+    }
+    finish(sheet, status, s, opts, extra)
+}
+
+fn probe_claude(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {
+    // No user message is written. We only watch for an init event.
+    let until = Instant::now() + opts.claude_init_wait;
+    let mut first_types: Vec<String> = vec![];
+    let r = s.read_until(until, |f| {
+        if let Frame::Other(v) = f {
+            let t = format!(
+                "{}/{}",
+                v.get("type").and_then(Value::as_str).unwrap_or("?"),
+                v.get("subtype").and_then(Value::as_str).unwrap_or("")
+            );
+            if first_types.len() < 20 {
+                first_types.push(sanitize::clean_trunc(&t, 60));
+            }
+            return v.get("type").and_then(Value::as_str) == Some("system")
+                && v.get("subtype").and_then(Value::as_str) == Some("init");
+        }
+        false
+    });
+    match r {
+        Ok(Some((Frame::Other(v), at))) => {
+            let v = sanitize::clean_value(&v);
+            let count = |k: &str| v.get(k).and_then(Value::as_array).map(Vec::len);
+            let facts = json!({
+                "init_before_first_message": true,
+                "init_event_keys": v.as_object().map(|m| m.keys().cloned().collect::<Vec<_>>()),
+                "model": v.get("model"), "permission_mode": v.get("permissionMode"),
+                "claude_code_version": v.get("claude_code_version"), "output_style": v.get("output_style"),
+                "tools": count("tools"), "mcp_servers": count("mcp_servers"), "slash_commands": count("slash_commands"),
+                "has_session_id": v.get("session_id").is_some(),
+            });
+            finish(
+                sheet,
+                "ok",
+                s,
+                opts,
+                vec![
+                    ("latency_init_ms", json!(at.as_millis() as u64)),
+                    ("facts", facts),
+                    ("first_event_types", json!(first_types)),
+                ],
+            )
+        }
+        Ok(_) => {
+            let facts = json!({"init_before_first_message": false, "note": "stdout closed before any init event"});
+            finish(
+                sheet,
+                "no_init_before_first_message",
+                s,
+                opts,
+                vec![("facts", facts), ("first_event_types", json!(first_types))],
+            )
+        }
+        Err(Wait::Deadline) => finish(
+            sheet,
+            "timeout",
+            s,
+            opts,
+            vec![("first_event_types", json!(first_types))],
+        ),
+        Err(Wait::Until) => {
+            let facts = json!({"init_before_first_message": false, "note": format!("no init event within {} ms with no user message written", opts.claude_init_wait.as_millis())});
+            finish(
+                sheet,
+                "no_init_before_first_message",
+                s,
+                opts,
+                vec![("facts", facts), ("first_event_types", json!(first_types))],
+            )
+        }
+    }
+}
+
+/// Where sheets live: `<aura home>/probe/<agent>.json`.
+pub fn sheet_path(agent: &str) -> PathBuf {
+    paths::aura_home()
+        .join("probe")
+        .join(format!("{agent}.json"))
+}
+
+/// Write a sheet atomically: directory 0700, file 0600.
+pub fn save_sheet(agent: &str, sheet: &Value) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let path = sheet_path(agent);
+    let dir = path.parent().expect("has parent");
+    let home = paths::aura_home();
+    for d in [home.as_path(), dir] {
+        if !d.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(d)?;
+        }
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let tmp = dir.join(format!(".{agent}.json.tmp{}", std::process::id()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(
+        serde_json::to_string_pretty(sheet)
+            .unwrap_or_default()
+            .as_bytes(),
+    )?;
+    f.write_all(b"\n")?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(path)
+}
+
+/// Probe an agent through the registry: install check, launch gate, build choice.
+pub fn probe_agent(reg: &Registry, name: &str, build: Option<&str>, opts: &ProbeOpts) -> Value {
+    let Some(m) = reg.get(name) else {
+        return json!({"agent": name, "status": "unknown_agent"});
+    };
+    let b = match build {
+        Some(bn) => match m.builds.iter().find(|b| b.name == bn) {
+            Some(b) => Some(b),
+            None => return json!({"agent": name, "build": bn, "status": "unknown_build"}),
+        },
+        None => m.builds.first(),
+    };
+    let Some(resolved) = registry::resolve(m) else {
+        let mut s = base_sheet(m, b, &[]);
+        s["status"] = json!("not_installed");
+        return s;
+    };
+    let argv = registry::headless_argv(m, b, &resolved);
+    if let Some(b) = b {
+        if !b.probe {
+            let mut s = base_sheet(m, Some(b), &argv);
+            s["status"] = json!("not_probed");
+            s["reason"] = json!(format!(
+                "build {} is not probed: {}",
+                b.name,
+                sanitize::clean(&b.via)
+            ));
+            return s;
+        }
+        let exec0 = if b.exec.is_empty() {
+            resolved.path.clone()
+        } else {
+            paths::expand(&b.exec[0])
+        };
+        if !paths::is_executable(&exec0) {
+            let mut s = base_sheet(m, Some(b), &argv);
+            s["status"] = json!("not_installed");
+            s["reason"] = json!(format!("build {} executable is missing", b.name));
+            return s;
+        }
+    }
+    if let Err(why) = reg.launch_gate(m) {
+        let mut s = base_sheet(m, b, &argv);
+        s["status"] = json!("refused");
+        s["reason"] = json!(sanitize::clean_trunc(&why, 300));
+        return s;
+    }
+    probe_one(m, b, &argv, opts)
+}
+
+pub fn summary_line(sheet: &Value) -> String {
+    let st = sheet["status"].as_str().unwrap_or("?");
+    let get = |p: &[&str]| {
+        p.iter()
+            .try_fold(sheet, |v, k| v.get(*k))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let clean = get(&["stdout", "clean"]);
+    let lat = get(&["latency_initialize_ms"])
+        .as_u64()
+        .or_else(|| get(&["latency_init_ms"]).as_u64());
+    let exit = get(&["exit", "behaviour"]);
+    format!(
+        "{:8} {:30} stdout_clean={} latency={} exit={}",
+        sheet["agent"].as_str().unwrap_or("?"),
+        st,
+        clean,
+        lat.map(|l| format!("{l}ms")).unwrap_or_else(|| "-".into()),
+        exit
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc3339_is_well_formed() {
+        let t = now_rfc3339();
+        assert_eq!(t.len(), 20);
+        assert!(t.starts_with("20") && t.ends_with('Z'));
+    }
+
+    #[test]
+    fn initialize_params_advertise_nothing() {
+        let p = acp_initialize_params();
+        assert_eq!(p["protocolVersion"], 1);
+        assert_eq!(p["clientCapabilities"]["fs"]["readTextFile"], false);
+        assert_eq!(p["clientCapabilities"]["fs"]["writeTextFile"], false);
+        assert_eq!(p["clientCapabilities"]["terminal"], false);
+    }
+
+    #[test]
+    fn facts_read_only_what_the_handshake_says() {
+        let r = json!({"protocolVersion": 1, "agentInfo": {"name": "x"}, "authMethods": [{"id": "login", "name": "Log in"}],
+            "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true}, "sessionCapabilities": {"resume": {}, "list": {}}}});
+        let f = acp_facts(&r);
+        assert_eq!(f["load_session"], true);
+        assert_eq!(f["auth_methods"][0]["id"], "login");
+        assert_eq!(f["session_resume_keys"][0], "sessionCapabilities.resume");
+        assert_eq!(f["usage_keys_in_handshake"], json!([]));
+        let none = acp_facts(&json!({}));
+        assert!(none["load_session"].is_null());
+    }
+}

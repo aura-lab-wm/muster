@@ -1,0 +1,348 @@
+//! Routes per agent: the agent's own plan routes (from its manifest) plus the rocco gateway
+//! catalogue. aura reads no credential: the catalogue comes from `rocco-agents catalog --json`,
+//! which reads its own key. The denylist is applied to every route here.
+
+use crate::manifest::Manifest;
+use crate::{denylist, labels, paths, proc, sanitize};
+use anyhow::{anyhow, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CostPerToken {
+    #[serde(rename = "in")]
+    pub input: Option<f64>,
+    pub out: Option<f64>,
+    pub cache_read: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GatewayModel {
+    pub id: String,
+    pub group: String,
+    #[serde(default)]
+    pub label: String,
+    pub ctx: u64,
+    #[serde(default)]
+    pub vision: bool,
+    #[serde(default)]
+    pub reasoning: bool,
+    pub cost_per_token: CostPerToken,
+    /// metered / local / unpriced / cloud
+    pub billing: String,
+    /// host:port only
+    #[serde(default)]
+    pub api_base: String,
+    #[serde(default)]
+    pub upstream: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CatalogFile {
+    models: Vec<GatewayModel>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Gateway {
+    pub models: Vec<GatewayModel>,
+    pub source: Option<PathBuf>,
+    pub error: Option<String>,
+    /// Rows dropped for an id outside the route-id grammar.
+    pub rejected_ids: usize,
+}
+
+/// `$AURA_ROCCO_AGENTS`, `rocco-agents` on `$PATH`, then the two known checkouts.
+pub fn locate_rocco_agents() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("AURA_ROCCO_AGENTS").filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    paths::which("rocco-agents").or_else(|| {
+        [
+            "~/RoccoAI/mac/cli/rocco-agents",
+            "~/Projects/aura-lab-wm/project/rocco/code/mac/cli/rocco-agents",
+        ]
+        .iter()
+        .map(|p| paths::expand(p))
+        .find(|p| paths::is_executable(p))
+    })
+}
+
+pub fn parse_catalog(text: &str) -> Result<Vec<GatewayModel>> {
+    let f: CatalogFile = serde_json::from_str(text).map_err(|e| anyhow!("catalog JSON: {e}"))?;
+    Ok(f.models)
+}
+
+pub fn load_gateway() -> Gateway {
+    let Some(bin) = locate_rocco_agents() else {
+        return Gateway {
+            error: Some("rocco-agents not found".into()),
+            ..Default::default()
+        };
+    };
+    let argv = vec![
+        bin.to_string_lossy().into_owned(),
+        "catalog".into(),
+        "--json".into(),
+    ];
+    match proc::run(&argv, Duration::from_secs(45)) {
+        Ok(o) if o.success() => match parse_catalog(&o.stdout_text()) {
+            Ok(models) => {
+                let total = models.len();
+                let models: Vec<_> = models.into_iter().filter(|m| valid_id(&m.id)).collect();
+                Gateway {
+                    rejected_ids: total - models.len(),
+                    models,
+                    source: Some(bin),
+                    error: None,
+                }
+            }
+            Err(e) => Gateway {
+                source: Some(bin),
+                error: Some(sanitize::clean_trunc(&e.to_string(), 160)),
+                ..Default::default()
+            },
+        },
+        Ok(o) => {
+            let why = if o.timed_out {
+                "timed out".to_string()
+            } else {
+                format!("exit {:?}", o.code)
+            };
+            let tail = sanitize::clean_trunc(
+                String::from_utf8_lossy(&o.stderr)
+                    .lines()
+                    .last()
+                    .unwrap_or(""),
+                160,
+            );
+            Gateway {
+                source: Some(bin),
+                error: Some(
+                    format!("rocco-agents catalog --json failed ({why}) {tail}")
+                        .trim()
+                        .to_string(),
+                ),
+                ..Default::default()
+            }
+        }
+        Err(e) => Gateway {
+            source: Some(bin),
+            error: Some(sanitize::clean_trunc(&e.to_string(), 160)),
+            ..Default::default()
+        },
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route {
+    pub agent: String,
+    pub id: String,
+    /// "plan" (the agent's own plan or default) or "gateway"
+    pub kind: &'static str,
+    pub model: String,
+    pub where_: String,
+    pub label: String,
+    pub billing: String,
+    pub group: Option<String>,
+    pub ctx: Option<u64>,
+    pub vision: Option<bool>,
+    pub reasoning: Option<bool>,
+    pub cost_per_token: Option<(Option<f64>, Option<f64>, Option<f64>)>,
+    pub api_base: Option<String>,
+    pub upstream: Option<String>,
+    pub source: String,
+}
+
+impl Route {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "id": self.id, "kind": self.kind, "model": self.model, "where": self.where_,
+            "label": self.label, "billing": self.billing, "group": self.group, "ctx": self.ctx,
+            "vision": self.vision, "reasoning": self.reasoning,
+            "cost_per_token": self.cost_per_token.map(|(i, o, c)| json!({"in": i, "out": o, "cache_read": c})),
+            "api_base": self.api_base, "upstream": self.upstream, "source": self.source,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AgentRoutes {
+    pub routes: Vec<Route>,
+    /// Gateway rows the denylist removed. Counted, never named.
+    pub banned_dropped: usize,
+}
+
+/// Build the routes for one agent. The denylist is applied to every id, alias, upstream name and
+/// plan route; banned rows are counted and dropped.
+pub fn routes_for(m: &Manifest, gw: &[GatewayModel]) -> AgentRoutes {
+    let mut out = AgentRoutes::default();
+    for p in &m.plan_routes {
+        if denylist::is_banned(&p.id) || denylist::is_banned(&p.model) {
+            out.banned_dropped += 1;
+            continue;
+        }
+        let anthropic = m.name == "claude";
+        out.routes.push(Route {
+            agent: m.name.clone(),
+            id: sanitize::clean(&p.id),
+            kind: "plan",
+            model: sanitize::clean(&p.model),
+            where_: sanitize::clean(&p.where_),
+            label: labels::compose(&m.display, &p.model, &p.where_, anthropic),
+            billing: sanitize::clean(&p.billing),
+            group: None,
+            ctx: None,
+            vision: None,
+            reasoning: None,
+            cost_per_token: None,
+            api_base: None,
+            upstream: None,
+            source: sanitize::clean(&p.source),
+        });
+    }
+    if m.gateway {
+        for g in gw {
+            if m.gateway_skip_groups.iter().any(|s| s == &g.group) {
+                continue;
+            }
+            if [&g.id, &g.label, &g.upstream, &g.api_base]
+                .iter()
+                .any(|s| denylist::is_banned(s))
+            {
+                out.banned_dropped += 1;
+                continue;
+            }
+            out.routes.push(Route {
+                agent: m.name.clone(),
+                id: sanitize::clean(&g.id),
+                kind: "gateway",
+                model: labels::model_name(&sanitize::clean(&g.id)),
+                where_: labels::where_of_group(&g.group).to_string(),
+                label: labels::gateway_label(&m.display, &g.id, &g.group),
+                billing: sanitize::clean(&g.billing),
+                group: Some(sanitize::clean(&g.group)),
+                ctx: Some(g.ctx),
+                vision: Some(g.vision),
+                reasoning: Some(g.reasoning),
+                cost_per_token: Some((
+                    g.cost_per_token.input,
+                    g.cost_per_token.out,
+                    g.cost_per_token.cache_read,
+                )),
+                api_base: Some(sanitize::clean(&g.api_base)),
+                upstream: Some(sanitize::clean(&g.upstream)),
+                source: "rocco-agents catalog --json".into(),
+            });
+        }
+    }
+    out
+}
+
+/// A route id is `[A-Za-z0-9._:/[]-]{1,120}`; anything else never reaches a picker or an argv.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 120
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:/[]-".contains(c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::Registry;
+
+    fn gm(id: &str, group: &str, upstream: &str) -> GatewayModel {
+        GatewayModel {
+            id: id.into(),
+            group: group.into(),
+            label: format!("{group} · {id}"),
+            ctx: 131072,
+            vision: false,
+            reasoning: false,
+            cost_per_token: CostPerToken {
+                input: None,
+                out: None,
+                cache_read: None,
+            },
+            billing: "unpriced".into(),
+            api_base: "10.0.0.5:8001".into(),
+            upstream: upstream.into(),
+        }
+    }
+
+    #[test]
+    fn denylist_hits_ids_aliases_and_upstream_names() {
+        let b = denylist::BANNED_FAMILY;
+        let reg = Registry::builtin().unwrap();
+        let gw = vec![
+            gm("claude-rocco-qwen3.8-27b", "rocco", "openai/qwen"),
+            gm(&format!("claude-nearai-{b}-v4"), "NEAR", "custom/x"),
+            gm("innocent-alias", "Mac", &format!("custom_openai/{b}-ai/V4")),
+            gm("glm-5.2:cloud", "Ollama cloud", "ollama/glm"),
+        ];
+        let r = routes_for(
+            reg.get("qwen")
+                .unwrap_or_else(|| reg.get("claude").unwrap()),
+            &gw,
+        );
+        assert_eq!(r.banned_dropped, 2);
+        let text = serde_json::to_string(&r.routes.iter().map(Route::to_json).collect::<Vec<_>>())
+            .unwrap();
+        assert!(!denylist::is_banned(&text));
+        assert!(text.contains("qwen3.8-27b") && text.contains("glm-5.2:cloud"));
+    }
+
+    #[test]
+    fn claude_gets_plan_routes_and_the_gateway_but_agy_gets_neither_gateway() {
+        let reg = Registry::builtin().unwrap();
+        let gw = vec![gm("claude-rocco-qwen3.8-27b", "rocco", "openai/qwen")];
+        let c = routes_for(reg.get("claude").unwrap(), &gw);
+        assert!(c.routes.iter().filter(|r| r.kind == "plan").count() >= 5);
+        assert!(c.routes.iter().any(|r| r.kind == "gateway"));
+        let a = routes_for(reg.get("agy").unwrap(), &gw);
+        assert!(a.routes.iter().all(|r| r.kind != "gateway"));
+    }
+
+    #[test]
+    fn dsh_skips_the_rocco_group_it_already_reaches() {
+        let reg = Registry::builtin().unwrap();
+        let gw = vec![
+            gm("claude-rocco-a", "rocco", "o/a"),
+            gm("claude-mac-b", "Mac", "o/b"),
+        ];
+        let d = routes_for(reg.get("dsh").unwrap(), &gw);
+        assert!(d.routes.iter().all(|r| r.group.as_deref() != Some("rocco")));
+        assert!(d.routes.iter().any(|r| r.group.as_deref() == Some("Mac")));
+    }
+
+    #[test]
+    fn gateway_labels_never_call_a_routed_model_claude() {
+        let reg = Registry::builtin().unwrap();
+        let gw = vec![gm("claude-rocco-qwen3.8-27b", "rocco", "openai/qwen")];
+        let r = routes_for(reg.get("claude").unwrap(), &gw);
+        let g = r.routes.iter().find(|r| r.kind == "gateway").unwrap();
+        assert_eq!(g.label, "Claude Code · Qwen3.8-27b · rocco");
+        let r = routes_for(reg.get("grok").unwrap(), &gw);
+        assert_eq!(
+            r.routes.iter().find(|r| r.kind == "gateway").unwrap().label,
+            "Grok · Qwen3.8-27b · rocco"
+        );
+    }
+
+    #[test]
+    fn parses_the_catalog_shape_rocco_agents_emits() {
+        let text = r#"{"count":1,"models":[{"id":"claude-nearai-q","group":"NEAR","label":"NEAR · q","ctx":262144,"vision":true,"reasoning":true,
+          "cost_per_token":{"in":4e-08,"out":1.35e-06,"cache_read":null},"billing":"metered","api_base":"cloud-api.near.ai","upstream":"custom_openai/Qwen/Q"}]}"#;
+        let m = parse_catalog(text).unwrap();
+        assert_eq!(m[0].billing, "metered");
+        assert_eq!(m[0].cost_per_token.out, Some(1.35e-06));
+        assert!(parse_catalog("{}").is_err());
+        assert!(valid_id(&m[0].id));
+        for bad in ["x; rm -rf", "a\u{1b}b", "", &"a".repeat(121)] {
+            assert!(!valid_id(bad), "{bad:?}");
+        }
+    }
+}

@@ -1,0 +1,14 @@
+name = "muse"
+display = "Muse"
+driver = "acp"
+version_args = ["--version"]
+headless_args = ["acp"]
+
+[binary]
+name = "muse"
+candidates = ["~/.local/bin/muse"]
+
+[[builds]]
+name = "default"
+via = "~/.local/bin/muse (launcher) -> ~/.local/bin/muse-bin-<v>"
+proof = "PROVEN 2026-11-14: `muse acp --help` = serve the Agent Client Protocol (ACP v1) to an editor over stdio"
