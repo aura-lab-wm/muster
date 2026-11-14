@@ -21,6 +21,8 @@
 Every prompt is answered, so several turns work. Whatever aura writes is appended to the log.
 """
 import json, os, sys, time
+# Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
+sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "turn"
 log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None

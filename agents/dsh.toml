@@ -15,7 +15,11 @@ notes = [
 
 [binary]
 name = "dsh"
-candidates = ["/opt/homebrew/bin/dsh"]
+candidates = []
+candidates_macos = ["/opt/homebrew/bin/dsh"]
+# INFERRED (not run on these OSes): the usual user-level install locations.
+candidates_linux = ["~/.local/bin/dsh", "/usr/local/bin/dsh", "/home/linuxbrew/.linuxbrew/bin/dsh"]
+candidates_windows = ["~/AppData/Roaming/npm/dsh.cmd", "~/AppData/Local/Programs/dsh/dsh.exe"]
 
 [[builds]]
 name = "default"

@@ -168,13 +168,27 @@ fn finish<T>(rt: tokio::runtime::Runtime, out: T) -> T {
     out
 }
 
-/// SIGINT / SIGTERM, as one future that yields the conventional exit code.
+/// Ctrl-C / SIGINT, and on Unix SIGTERM, as one future that yields the conventional exit code.
+/// Windows: `tokio::signal::ctrl_c` also covers Ctrl-Break, and `ctrl_close` / `ctrl_shutdown`
+/// cover closing the console window and logoff/shutdown. When aura dies for any reason the
+/// agent's Job Object closes and Windows ends the whole tree.
 struct Signals {
+    #[cfg(unix)]
     int: tokio::signal::unix::Signal,
+    #[cfg(unix)]
     term: tokio::signal::unix::Signal,
+    #[cfg(windows)]
+    ctrl_c: tokio::signal::windows::CtrlC,
+    #[cfg(windows)]
+    brk: tokio::signal::windows::CtrlBreak,
+    #[cfg(windows)]
+    close: tokio::signal::windows::CtrlClose,
+    #[cfg(windows)]
+    shutdown: tokio::signal::windows::CtrlShutdown,
 }
 
 impl Signals {
+    #[cfg(unix)]
     fn new() -> Result<Signals> {
         use tokio::signal::unix::{signal, SignalKind};
         Ok(Signals {
@@ -183,10 +197,32 @@ impl Signals {
         })
     }
 
+    #[cfg(windows)]
+    fn new() -> Result<Signals> {
+        use tokio::signal::windows as w;
+        Ok(Signals {
+            ctrl_c: w::ctrl_c()?,
+            brk: w::ctrl_break()?,
+            close: w::ctrl_close()?,
+            shutdown: w::ctrl_shutdown()?,
+        })
+    }
+
+    #[cfg(unix)]
     async fn next(&mut self) -> u8 {
         tokio::select! {
             _ = self.int.recv() => 130,
             _ = self.term.recv() => 143,
+        }
+    }
+
+    #[cfg(windows)]
+    async fn next(&mut self) -> u8 {
+        tokio::select! {
+            _ = self.ctrl_c.recv() => 130,
+            _ = self.brk.recv() => 130,
+            _ = self.close.recv() => 143,
+            _ = self.shutdown.recv() => 143,
         }
     }
 }

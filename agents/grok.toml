@@ -8,6 +8,9 @@ gateway = true
 [binary]
 name = "grok"
 candidates = ["~/.grok/bin/grok"]
+# INFERRED (not run on these OSes): the usual user-level install locations.
+candidates_linux = ["~/.local/bin/grok", "/usr/local/bin/grok", "/home/linuxbrew/.linuxbrew/bin/grok"]
+candidates_windows = ["~/AppData/Roaming/npm/grok.cmd", "~/AppData/Local/Programs/grok/grok.exe"]
 
 [[plan_routes]]
 id = "grok-4.7"

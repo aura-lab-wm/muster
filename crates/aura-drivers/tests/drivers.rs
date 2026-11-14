@@ -8,6 +8,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
+/// The interpreter of the fixture agents: `python3` on Unix, `python` on Windows runners.
+fn python() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
 fn fixture(name: &str) -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures")
@@ -55,7 +64,7 @@ struct Rig {
 
 fn spec_for(kind: Kind, mode: &str, log: &Path, dir: &Path) -> LaunchSpec {
     let argv = vec![
-        "python3".to_string(),
+        python().to_string(),
         fixture(kind.script()),
         mode.to_string(),
         log.to_string_lossy().into_owned(),
@@ -505,7 +514,7 @@ async fn a_silent_agent_times_out_in_the_handshake_and_is_reaped() {
         "s",
         dir.path().to_path_buf(),
         vec![
-            "python3".into(),
+            python().into(),
             "-c".into(),
             "import time; time.sleep(60)".into(),
         ],
@@ -542,6 +551,7 @@ async fn a_missing_executable_is_an_error_not_a_panic() {
         .contains("cannot start"));
 }
 
+// Windows has no `/bin/sh`; the same stray lines come from a python wrapper there.
 #[tokio::test]
 async fn stray_stdout_lines_are_counted_not_trusted() {
     let dir = tempfile::tempdir().unwrap();
@@ -553,16 +563,31 @@ async fn stray_stdout_lines_are_counted_not_trusted() {
         "default",
         "s",
         dir.path().to_path_buf(),
-        vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            format!("echo 'Loading v1.2...'; printf '\\033]0;x\\007not json\\n'; exec python3 {script} turn"),
-        ],
+        stray_then_fixture(&script),
     );
     d.start(&spec).await.unwrap();
     let exit = d.close().await.unwrap();
     assert_eq!(exit.unmapped.get("stray_stdout_line"), Some(&2));
     while rx.try_recv().is_ok() {}
+}
+
+/// An agent that prints two stray stdout lines, then becomes the `agent_acp.py` fixture.
+#[cfg(unix)]
+fn stray_then_fixture(script: &str) -> Vec<String> {
+    vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        format!("echo 'Loading v1.2...'; printf '\\033]0;x\\007not json\\n'; exec python3 {script} turn"),
+    ]
+}
+
+#[cfg(windows)]
+fn stray_then_fixture(script: &str) -> Vec<String> {
+    let code = format!(
+        "import sys,subprocess; sys.stdout.write('Loading v1.2...\\n\\x1b]0;x\\x07not json\\n'); \
+         sys.stdout.flush(); sys.exit(subprocess.call(['python', r'{script}', 'turn']))"
+    );
+    vec!["python".into(), "-c".into(), code]
 }
 
 // ---------------------------------------------------------------- Claude stream-json

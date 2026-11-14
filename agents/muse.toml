@@ -7,6 +7,9 @@ headless_args = ["acp"]
 [binary]
 name = "muse"
 candidates = ["~/.local/bin/muse"]
+# INFERRED (not run on these OSes): the usual user-level install locations.
+candidates_linux = ["~/.local/bin/muse", "/usr/local/bin/muse", "/home/linuxbrew/.linuxbrew/bin/muse"]
+candidates_windows = ["~/AppData/Roaming/npm/muse.cmd", "~/AppData/Local/Programs/muse/muse.exe"]
 
 [[builds]]
 name = "default"

@@ -9,17 +9,55 @@
 //! command runs with hooks, fsmonitor, system and global config switched off; files are hashed
 //! with `--no-filters`, so no clean/smudge/process filter runs; ref updates never follow a
 //! symbolic ref; and undo writes and deletes through directory file descriptors opened with
-//! `O_NOFOLLOW`, so a swapped-in symlink cannot redirect it outside the work tree.
+//! `O_NOFOLLOW` (Unix), or through ancestors that are opened without following reparse points,
+//! checked and pinned (Windows), so a swapped-in symlink or junction cannot redirect it outside
+//! the work tree.
 
 use crate::sanitize;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::BTreeMap;
-use std::ffi::{CString, OsStr};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+/// A git path (bytes, `/`-separated) as a native path.
+fn path_from_bytes(b: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(b))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(b).into_owned())
+    }
+}
+
+/// An OS string as bytes (a symlink target hashed as text).
+fn os_bytes(s: &std::ffi::OsStr) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        s.as_bytes().to_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        s.to_string_lossy().replace('\\', "/").into_bytes()
+    }
+}
+
+/// Does the file carry an execute bit? Windows has none (git there records 100644 unless told).
+fn is_exec(md: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        md.mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = md;
+        false
+    }
+}
 
 fn valid_part(s: &str, max: usize) -> bool {
     !s.is_empty()
@@ -205,23 +243,16 @@ pub fn work_tree_id(cwd: &Path) -> Result<String> {
     let mut files: Vec<(&'static str, Vec<u8>)> = Vec::new();
     let mut links: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for p in &paths {
-        let full = top.join(OsStr::from_bytes(p));
+        let full = top.join(path_from_bytes(p));
         let Ok(md) = std::fs::symlink_metadata(&full) else {
             continue; // deleted
         };
         if md.file_type().is_symlink() {
             if let Ok(t) = std::fs::read_link(&full) {
-                links.push((p.clone(), t.as_os_str().as_bytes().to_vec()));
+                links.push((p.clone(), os_bytes(t.as_os_str())));
             }
         } else if md.file_type().is_file() {
-            files.push((
-                if md.mode() & 0o111 != 0 {
-                    "100755"
-                } else {
-                    "100644"
-                },
-                p.clone(),
-            ));
+            files.push((if is_exec(&md) { "100755" } else { "100644" }, p.clone()));
         }
     }
 
@@ -259,7 +290,7 @@ pub fn work_tree_id(cwd: &Path) -> Result<String> {
         }
     }
     for (mode, p) in &odd {
-        let full = top.join(OsStr::from_bytes(p));
+        let full = top.join(path_from_bytes(p));
         let sha = run_git(
             &top,
             &[
@@ -398,96 +429,19 @@ fn sort_key(label: &str) -> (u32, u32) {
 }
 
 // ---- file operations that cannot be redirected by a symlink -------------------------------
+//
+// Unix: directory descriptors + `O_NOFOLLOW` (fsops_unix.rs). Windows: ancestors are opened
+// without following reparse points and pinned against rename/delete while they are used
+// (fsops_windows.rs); the residual race there is documented in that file and the README.
 
-fn cstr(b: &[u8]) -> Result<CString> {
-    CString::new(b).map_err(|_| anyhow!("path component holds a NUL"))
-}
+#[cfg(unix)]
+#[path = "fsops_unix.rs"]
+mod fsops;
+#[cfg(windows)]
+#[path = "fsops_windows.rs"]
+mod fsops;
 
-fn errno() -> std::io::Error {
-    std::io::Error::last_os_error()
-}
-
-/// A directory held open by descriptor. Components below it are opened relative to it with
-/// `O_NOFOLLOW`, so what was checked is what is used.
-struct Dir(OwnedFd);
-
-impl Dir {
-    fn root(p: &Path) -> Result<Dir> {
-        let c = cstr(p.as_os_str().as_bytes())?;
-        // SAFETY: plain open(2) on a NUL-terminated path.
-        let fd = unsafe {
-            libc::open(
-                c.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            bail!("cannot open {}: {}", p.display(), errno());
-        }
-        // SAFETY: fd is a fresh descriptor we own.
-        Ok(Dir(unsafe { OwnedFd::from_raw_fd(fd) }))
-    }
-
-    fn fd(&self) -> RawFd {
-        self.0.as_raw_fd()
-    }
-
-    /// Open a subdirectory without following a symlink. `Ok(None)` = it does not exist.
-    fn open_sub(&self, name: &[u8]) -> Result<Option<Dir>> {
-        let c = cstr(name)?;
-        // SAFETY: openat relative to a held directory fd.
-        let fd = unsafe {
-            libc::openat(
-                self.fd(),
-                c.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd >= 0 {
-            // SAFETY: fresh descriptor.
-            return Ok(Some(Dir(unsafe { OwnedFd::from_raw_fd(fd) })));
-        }
-        let e = errno();
-        match e.raw_os_error() {
-            Some(libc::ENOENT) => Ok(None),
-            // ELOOP: a symlink is there. ENOTDIR: a file is there.
-            Some(libc::ELOOP) | Some(libc::ENOTDIR) => bail!(
-                "refusing to go through {:?}: it is a symlink or a file, not a directory",
-                String::from_utf8_lossy(name)
-            ),
-            _ => bail!("cannot open {:?}: {e}", String::from_utf8_lossy(name)),
-        }
-    }
-
-    fn unlink(&self, name: &[u8], dir: bool) -> std::io::Result<()> {
-        let c = CString::new(name).map_err(|_| std::io::ErrorKind::InvalidInput)?;
-        // SAFETY: unlinkat relative to a held directory fd; it never follows the final component.
-        let r = unsafe {
-            libc::unlinkat(
-                self.fd(),
-                c.as_ptr(),
-                if dir { libc::AT_REMOVEDIR } else { 0 },
-            )
-        };
-        if r == 0 {
-            Ok(())
-        } else {
-            Err(errno())
-        }
-    }
-
-    fn mkdir(&self, name: &[u8]) -> Result<()> {
-        let c = cstr(name)?;
-        // SAFETY: mkdirat relative to a held directory fd.
-        if unsafe { libc::mkdirat(self.fd(), c.as_ptr(), 0o755) } != 0 {
-            let e = errno();
-            if e.raw_os_error() != Some(libc::EEXIST) {
-                bail!("cannot create {:?}: {e}", String::from_utf8_lossy(name));
-            }
-        }
-        Ok(())
-    }
-}
+use fsops::{remove_below, write_below, Dir};
 
 fn components(path: &str) -> Result<Vec<&[u8]>> {
     let comps: Vec<&[u8]> = path.as_bytes().split(|c| *c == b'/').collect();
@@ -497,117 +451,21 @@ fn components(path: &str) -> Result<Vec<&[u8]>> {
     {
         bail!("refusing a snapshot path that leaves the work tree: {path:?}");
     }
+    #[cfg(windows)]
+    for c in &comps {
+        // Names a Windows path would reinterpret: drive letters / alternate data streams (`:`),
+        // separators, wildcards, and trailing dots or spaces (silently stripped by Win32).
+        let bad = c.iter().any(|b| b"\\:*?\"<>|\0".contains(b))
+            || c.last().is_some_and(|b| *b == b'.' || *b == b' ');
+        if bad {
+            bail!("refusing a snapshot path that Windows would reinterpret: {path:?}");
+        }
+    }
     Ok(comps)
 }
 
-/// Remove `path` (a file or symlink) below `root`, then any directories that became empty.
-/// Every ancestor is opened with `O_NOFOLLOW`; a symlinked ancestor is an error, not followed.
-fn remove_below(root: &Dir, path: &str) -> Result<()> {
-    let comps = components(path)?;
-    let (leaf, dirs) = comps.split_last().expect("non-empty");
-    let mut chain: Vec<Dir> = Vec::new();
-    for c in dirs {
-        let parent = chain.last().unwrap_or(root);
-        match parent.open_sub(c)? {
-            Some(d) => chain.push(d),
-            None => return Ok(()), // already gone
-        }
-    }
-    let parent = chain.last().unwrap_or(root);
-    match parent.unlink(leaf, false) {
-        Ok(()) => {}
-        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
-        Err(e) => bail!("cannot remove {path}: {e}"),
-    }
-    for (i, name) in dirs.iter().enumerate().rev() {
-        let parent = if i == 0 { root } else { &chain[i - 1] };
-        if parent.unlink(name, true).is_err() {
-            break;
-        }
-    }
-    Ok(())
-}
-
-/// Create `path` below `root` with `data`, replacing whatever is there, never through a symlink.
-fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Result<()> {
-    let comps = components(path)?;
-    let (leaf, dirs) = comps.split_last().expect("non-empty");
-    let mut chain: Vec<Dir> = Vec::new();
-    for c in dirs {
-        let parent = chain.last().unwrap_or(root);
-        let d = match parent.open_sub(c) {
-            Ok(Some(d)) => d,
-            Ok(None) => {
-                parent.mkdir(c)?;
-                parent
-                    .open_sub(c)?
-                    .ok_or_else(|| anyhow!("directory vanished"))?
-            }
-            Err(_) => {
-                // a symlink or file sits where the snapshot has a directory: replace that entry
-                // itself (unlinkat does not follow it), then make the directory.
-                parent
-                    .unlink(c, false)
-                    .map_err(|e| anyhow!("cannot replace {:?}: {e}", String::from_utf8_lossy(c)))?;
-                parent.mkdir(c)?;
-                parent
-                    .open_sub(c)?
-                    .ok_or_else(|| anyhow!("directory vanished"))?
-            }
-        };
-        chain.push(d);
-    }
-    let parent = chain.last().unwrap_or(root);
-    if let Err(e) = parent.unlink(leaf, false) {
-        match e.raw_os_error() {
-            Some(libc::ENOENT) => {}
-            Some(libc::EISDIR) | Some(libc::EPERM) => parent
-                .unlink(leaf, true)
-                .map_err(|e| anyhow!("cannot replace directory {path}: {e}"))?,
-            _ => bail!("cannot replace {path}: {e}"),
-        }
-    }
-    let c = cstr(leaf)?;
-    match kind {
-        Kind::Symlink => {
-            let t = cstr(data)?;
-            // SAFETY: symlinkat relative to a held directory fd.
-            if unsafe { libc::symlinkat(t.as_ptr(), parent.fd(), c.as_ptr()) } != 0 {
-                bail!("cannot create symlink {path}: {}", errno());
-            }
-        }
-        Kind::File { exec } => {
-            // SAFETY: openat with O_EXCL|O_NOFOLLOW relative to a held directory fd.
-            let fd = unsafe {
-                libc::openat(
-                    parent.fd(),
-                    c.as_ptr(),
-                    libc::O_WRONLY
-                        | libc::O_CREAT
-                        | libc::O_EXCL
-                        | libc::O_NOFOLLOW
-                        | libc::O_CLOEXEC,
-                    0o600 as libc::c_uint,
-                )
-            };
-            if fd < 0 {
-                bail!("cannot create {path}: {}", errno());
-            }
-            // SAFETY: fresh descriptor we own.
-            let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
-            use std::io::Write;
-            f.write_all(data)?;
-            f.set_permissions(std::fs::Permissions::from_mode(if exec {
-                0o755
-            } else {
-                0o644
-            }))?;
-        }
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy)]
+#[cfg_attr(windows, allow(dead_code))] // no execute bit on Windows
 enum Kind {
     File { exec: bool },
     Symlink,
@@ -785,6 +643,8 @@ mod tests {
     fn repo() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         sh(d.path(), &["init", "-q", "-b", "main"]);
+        // Windows runners ship `core.autocrlf=true`; the tests compare exact bytes.
+        sh(d.path(), &["config", "core.autocrlf", "false"]);
         fs::write(d.path().join("a.txt"), "one\n").unwrap();
         fs::write(d.path().join(".gitignore"), "ignored.log\n").unwrap();
         fs::create_dir(d.path().join("sub")).unwrap();
@@ -941,10 +801,11 @@ mod tests {
         fs::create_dir_all(p.join("sub")).unwrap();
         fs::write(p.join("sub/new.txt"), "agent\n").unwrap();
         snapshot(p, "s", "1-end").unwrap();
-        // between the plan (delete sub/new.txt) and the delete, `sub` becomes a symlink outward
+        // between the plan (delete sub/new.txt) and the delete, `sub` becomes a link outward
+        // (Unix: a symlink; Windows: a junction, which needs no privilege)
         let swap = || {
             fs::remove_dir_all(p.join("sub")).unwrap();
-            std::os::unix::fs::symlink(outside.path(), p.join("sub")).unwrap();
+            link_dir(outside.path(), &p.join("sub"));
         };
         let e = undo_with(p, "s", "1", false, &mut { swap })
             .unwrap_err()
@@ -954,10 +815,7 @@ mod tests {
             fs::read_to_string(outside.path().join("new.txt")).unwrap(),
             "precious\n"
         );
-        assert!(fs::symlink_metadata(p.join("sub"))
-            .unwrap()
-            .file_type()
-            .is_symlink());
+        assert!(is_link(&p.join("sub")));
     }
 
     #[test]
@@ -968,7 +826,7 @@ mod tests {
         snapshot(p, "s", "1").unwrap(); // has sub/b.txt
         fs::remove_dir_all(p.join("sub")).unwrap();
         snapshot(p, "s", "1-end").unwrap();
-        std::os::unix::fs::symlink(outside.path(), p.join("sub")).unwrap();
+        link_dir(outside.path(), &p.join("sub"));
         // the work tree now differs from every snapshot, so force; the restore replaces the symlink
         undo(p, "s", "1", true).unwrap();
         assert!(
@@ -976,13 +834,71 @@ mod tests {
             "nothing written outside"
         );
         assert_eq!(read(p, "sub/b.txt").unwrap(), "bee\n");
-        assert!(fs::symlink_metadata(p.join("sub"))
-            .unwrap()
-            .file_type()
-            .is_dir());
+        assert!(!is_link(&p.join("sub")));
+        assert!(fs::metadata(p.join("sub")).unwrap().is_dir());
     }
 
+    /// A directory link that is not a regular directory: a symlink on Unix, a junction on
+    /// Windows (`mklink /J` needs no privilege, unlike a symlink).
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let o = Command::new("cmd")
+                .arg("/C")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "mklink /J: {o:?}");
+        }
+    }
+
+    fn is_link(p: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            fs::symlink_metadata(p).unwrap().file_type().is_symlink()
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            fs::symlink_metadata(p).unwrap().file_attributes() & 0x400 != 0
+        }
+    }
+
+    /// Windows: every ancestor handle is held without FILE_SHARE_DELETE, so while an undo has a
+    /// directory open nobody can rename it away and drop a link in its place.
+    #[cfg(windows)]
+    #[test]
+    fn a_pinned_directory_cannot_be_renamed_while_undo_holds_it() {
+        let d = repo();
+        let root = fsops::Dir::root(d.path()).unwrap();
+        // `Dir::root` pins the work tree root itself
+        let moved = d.path().with_extension("moved");
+        assert!(
+            fs::rename(d.path(), &moved).is_err(),
+            "a pinned directory must not be renamable"
+        );
+        drop(root);
+    }
+
+    /// Windows: a path component that Win32 would reinterpret (drive, stream, trailing dot) is
+    /// refused before anything is touched.
+    #[cfg(windows)]
+    #[test]
+    fn windows_reinterpreted_names_are_refused() {
+        for bad in ["C:/x", "a/b:stream", "a/b.", "a\\b", "a/b ", "a/b?"] {
+            assert!(components(bad).is_err(), "{bad}");
+        }
+        assert!(components("a/b c/d.txt").is_ok());
+    }
+
+    #[cfg(unix)]
     fn marker_script(path: &Path, marker: &Path) {
+        use std::os::unix::fs::PermissionsExt;
         fs::write(
             path,
             format!("#!/bin/sh\ntouch {}\ncat\n", marker.display()),
@@ -991,6 +907,9 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    // Unix only by nature: the planted programs are `#!/bin/sh` scripts. The same git flags
+    // (`core.hooksPath`, `core.fsmonitor`, `--no-filters`) are used on every OS.
+    #[cfg(unix)]
     #[test]
     fn no_repo_configured_program_runs_for_snapshot_undo_or_redo() {
         let d = repo();
@@ -1082,7 +1001,25 @@ mod tests {
     }
 
     #[test]
+    fn odd_names_survive_a_round_trip() {
+        let d = repo();
+        let p = d.path();
+        snapshot(p, "s", "1").unwrap();
+        fs::write(p.join("sp ace\u{e9}.txt"), "x").unwrap();
+        fs::create_dir(p.join("d d")).unwrap();
+        fs::write(p.join("d d/in ner.txt"), "y").unwrap();
+        snapshot(p, "s", "1-end").unwrap();
+        undo(p, "s", "1", false).unwrap();
+        assert!(read(p, "sp ace\u{e9}.txt").is_none() && !p.join("d d").exists());
+        undo(p, "s", "undo-1", false).unwrap();
+        assert_eq!(read(p, "sp ace\u{e9}.txt").unwrap(), "x");
+        assert_eq!(read(p, "d d/in ner.txt").unwrap(), "y");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn symlinks_executables_and_odd_names_survive_a_round_trip() {
+        use std::os::unix::fs::PermissionsExt;
         let d = repo();
         let p = d.path();
         snapshot(p, "s", "1").unwrap();

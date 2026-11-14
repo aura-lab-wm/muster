@@ -7,7 +7,11 @@ notes = ["Account not eligible (operator note of 2026-11-13, not re-tested). Pro
 
 [binary]
 name = "gemini"
-candidates = ["/opt/homebrew/bin/gemini"]
+candidates = []
+candidates_macos = ["/opt/homebrew/bin/gemini"]
+# INFERRED (not run on these OSes): the usual user-level install locations.
+candidates_linux = ["~/.local/bin/gemini", "/usr/local/bin/gemini", "/home/linuxbrew/.linuxbrew/bin/gemini"]
+candidates_windows = ["~/AppData/Roaming/npm/gemini.cmd", "~/AppData/Local/Programs/gemini/gemini.exe"]
 
 [[builds]]
 name = "default"

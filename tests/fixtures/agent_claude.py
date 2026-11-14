@@ -10,6 +10,8 @@
 Several user frames play several turns.
 """
 import json, os, signal, sys, time
+# Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
+sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "turn"
 log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
@@ -45,7 +47,9 @@ USAGE = {"input_tokens": 3, "cache_creation_input_tokens": 500, "cache_read_inpu
 started = False
 turns = 0
 cancelled = []
-signal.signal(signal.SIGINT, lambda *a: cancelled.append(1))
+for _sig in ("SIGINT", "SIGBREAK"):  # Windows delivers aura's interrupt as Ctrl-Break
+    if hasattr(signal, _sig):
+        signal.signal(getattr(signal, _sig), lambda *a: cancelled.append(1))
 while True:
     msg = read()
     if msg.get("type") != "user":

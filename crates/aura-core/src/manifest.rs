@@ -29,9 +29,34 @@ impl Driver {
 pub struct BinarySpec {
     /// Looked up on `$PATH` after the candidates.
     pub name: String,
-    /// Explicit locations, tried in order before `$PATH`. `~/` is expanded.
+    /// Explicit locations on every OS, tried in order before `$PATH`. `~/` is expanded.
     #[serde(default)]
     pub candidates: Vec<String>,
+    /// Extra locations tried after `candidates` on that OS only.
+    #[serde(default)]
+    pub candidates_macos: Vec<String>,
+    #[serde(default)]
+    pub candidates_linux: Vec<String>,
+    #[serde(default)]
+    pub candidates_windows: Vec<String>,
+}
+
+impl BinarySpec {
+    /// The explicit locations for the OS aura is running on: the shared list, then that OS's.
+    pub fn candidates_here(&self) -> Vec<&str> {
+        let own: &[String] = if cfg!(target_os = "macos") {
+            &self.candidates_macos
+        } else if cfg!(windows) {
+            &self.candidates_windows
+        } else {
+            &self.candidates_linux
+        };
+        self.candidates
+            .iter()
+            .chain(own.iter())
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,11 +212,32 @@ billing = "plan"
         assert_eq!(m.name, "fake");
         assert_eq!(m.driver, Driver::Acp);
         assert_eq!(m.binary.candidates, ["~/.local/bin/fake"]);
+        assert_eq!(m.binary.candidates_here()[0], "~/.local/bin/fake");
         assert_eq!(m.builds[0].name, "default");
         assert!(m.builds[0].probe);
         assert_eq!(m.plan_routes[0].where_, "vendor plan");
         assert_eq!(m.plan_routes[0].flag_value(), "m1");
         assert!(!m.gateway);
+    }
+
+    #[test]
+    fn per_os_candidates_follow_the_shared_list() {
+        let text = GOOD.replace(
+            "candidates = [\"~/.local/bin/fake\"]",
+            "candidates = [\"~/.local/bin/fake\"]\ncandidates_macos = [\"/opt/homebrew/bin/fake\"]\ncandidates_linux = [\"/usr/local/bin/fake\"]\ncandidates_windows = [\"~/AppData/Roaming/npm/fake.cmd\"]",
+        );
+        let m = Manifest::parse(&text).unwrap();
+        let here = m.binary.candidates_here();
+        assert_eq!(here[0], "~/.local/bin/fake");
+        assert_eq!(here.len(), 2);
+        let want = if cfg!(target_os = "macos") {
+            "/opt/homebrew/bin/fake"
+        } else if cfg!(windows) {
+            "~/AppData/Roaming/npm/fake.cmd"
+        } else {
+            "/usr/local/bin/fake"
+        };
+        assert_eq!(here[1], want);
     }
 
     #[test]
