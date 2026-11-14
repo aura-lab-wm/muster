@@ -9,6 +9,7 @@
   hang      one chunk, then waits; session/cancel ends the turn with stopReason cancelled
   autherr   session/new answers an auth error
   nomodel   session/new reports no model
+  permedit  like perm, and like edit: it edits a.txt and new.txt, then asks permission
   edit      like turn, but rewrites a.txt and creates new.txt in its cwd first
   late      like turn, but sends the usage_update just after the prompt result (kimi does)
   promptfail  session/prompt answers a JSON-RPC error: 429 rate limited
@@ -21,6 +22,8 @@
 Every prompt is answered, so several turns work. Whatever aura writes is appended to the log.
 """
 import json, os, sys, time
+# Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
+sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "turn"
 log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
@@ -28,7 +31,7 @@ log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
 
 def record(obj):
     if log:
-        with open(log, "a") as f:
+        with open(log, "a", newline="\n") as f:
             f.write(json.dumps(obj) + "\n")
 
 
@@ -99,22 +102,22 @@ while True:
                     out({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}})
                     break
             continue
-        if mode == "edit":
-            with open("a.txt", "w") as f:
+        if mode in ("edit", "permedit"):
+            with open("a.txt", "w", newline="\n") as f:
                 f.write("agent edit\n")
-            with open("new.txt", "w") as f:
+            with open("new.txt", "w", newline="\n") as f:
                 f.write("created\n")
         if mode == "slowedit":
-            with open("a.txt", "w") as f:
+            with open("a.txt", "w", newline="\n") as f:
                 f.write("turn %d partial\n" % turn)
             time.sleep(0.6)
-            with open("a.txt", "w") as f:
+            with open("a.txt", "w", newline="\n") as f:
                 f.write("turn %d final\n" % turn)
         chunk(SID, "agent_message_chunk", "")  # real agents (qwen) send empty chunks
         chunk(SID, "agent_thought_chunk", "thinking...")
         chunk(SID, "agent_message_chunk", "po")
         chunk(SID, "agent_message_chunk", "ng\nline2")
-        if mode == "perm":
+        if mode in ("perm", "permedit"):
             out({"jsonrpc": "2.0", "id": "perm-1", "method": "session/request_permission", "params": {
                 "sessionId": SID,
                 "toolCall": {"toolCallId": "t1", "title": "rm build", "kind": "execute", "status": "pending"},

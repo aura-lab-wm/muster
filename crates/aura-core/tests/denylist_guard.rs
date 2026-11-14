@@ -12,6 +12,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if name == "target"
+            || name == "node_modules"
+            || name == "dist"
             || name == ".git"
             || name == "docs"
             || name.starts_with('.') && name != ".github"
@@ -38,8 +40,8 @@ fn the_name_appears_only_in_the_constant_and_its_own_tests() {
             .strip_prefix(&root)
             .unwrap()
             .to_string_lossy()
-            .into_owned();
-        // The constant lives in denylist.rs; this file's own test names it through the constant.
+            .replace('\\', "/"); // Windows paths use backslashes
+                                 // The constant lives in denylist.rs; this file's own test names it through the constant.
         if rel.ends_with("crates/aura-core/src/denylist.rs") || rel.ends_with("Cargo.lock") {
             continue;
         }

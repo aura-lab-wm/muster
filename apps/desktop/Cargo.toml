@@ -1,0 +1,41 @@
+# The desktop shell is its own Cargo workspace: Tauri pulls the platform webview toolchain
+# (WebKitGTK on Linux), which the core engine's `cargo test` must not need.
+[workspace]
+
+[package]
+name = "aura-ai"
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+description = "aura-ai v1: the desktop shell (one window onto the local aura-server)"
+build = "build.rs"
+
+[[bin]]
+name = "aura-ai"
+path = "src/main.rs"
+
+[features]
+# `with-server` starts `aura_server::start` in-process. Off until the aura-server crate has merged
+# (then `./enable-server.sh` turns it on and it becomes the default). Without it the window shows
+# a static placeholder page served from a loopback listener of this binary.
+default = ["with-server"]
+with-server = ["dep:aura-server", "dep:tokio"]
+
+[dependencies]
+# Only what one window needs: no plugins, no extra tauri features (no devtools in release).
+tauri = { version = "2", default-features = false, features = ["wry", "compression"] }
+# AFTER aura-server merges, `./enable-server.sh` uncomments the next line (a path dependency on a
+# crate that does not exist yet cannot even be declared, because Cargo reads its manifest):
+aura-server = { path = "../../crates/aura-server", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
+
+[build-dependencies]
+tauri-build = { version = "2", default-features = false, features = [] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

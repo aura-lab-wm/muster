@@ -1,0 +1,829 @@
+//! The REST handlers under `/api/v1`.
+
+use crate::live::{self, detail, lock, map_billing, Live, Meta, FAILED, MAX_QUEUED, OPEN};
+use crate::util::{bad, conflict, err, not_found, now_rfc3339, now_secs, parse_rfc3339, ApiResult};
+use crate::{recent, AppState};
+use aura_core::event::{Body, Event, PermKind};
+use aura_core::manifest::Manifest;
+use aura_core::{doctor, routes, sanitize, snapshot};
+use aura_drivers::launch::{plan, PlanOpts};
+use aura_drivers::session::{Session, SessionOpts};
+use aura_drivers::Command;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::Response;
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+
+type St = State<Arc<AppState>>;
+
+const MAX_TEXT: usize = 200_000;
+
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Response> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+pub async fn bootstrap(State(st): St) -> ApiResult {
+    Ok(Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "platform": std::env::consts::OS,
+        "port": st.port,
+        "home": st.home.to_string_lossy(),
+        "cwd_default": st.cwd_default.to_string_lossy(),
+        "theme": "system",
+    })))
+}
+
+pub async fn agents(State(st): St) -> ApiResult {
+    let v = blocking(move || doctor::agents_json(&st.inventory())).await?;
+    Ok(Json(v["agents"].clone()))
+}
+
+pub async fn doctor(State(st): St) -> ApiResult {
+    let v = blocking(move || {
+        let mut v = doctor::doctor_json(&st.reg, &st.inventory());
+        v["probes"] = probes(&st.home);
+        v
+    })
+    .await?;
+    Ok(Json(v))
+}
+
+/// The saved probe sheets (`aura probe` writes `<home>/probe/<agent>.json`), newest first.
+fn probes(home: &FsPath) -> Value {
+    let mut out: Vec<(std::time::SystemTime, Value)> = Vec::new();
+    for e in std::fs::read_dir(home.join("probe"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = p.file_stem().and_then(|x| x.to_str()).map(str::to_string) else {
+            continue;
+        };
+        // a sheet is small; refuse anything big rather than read it
+        if e.metadata().map(|m| m.len() > 2_000_000).unwrap_or(true) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(sheet) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let mtime = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let sheet = sanitize::mask_value(&sanitize::clean_value(&sheet));
+        out.push((
+            mtime,
+            json!({"agent": sheet["agent"].as_str().unwrap_or(&stem), "at": sheet["probed_at"], "sheet": sheet}),
+        ));
+    }
+    out.sort_by_key(|x| std::cmp::Reverse(x.0));
+    Value::Array(out.into_iter().map(|x| x.1).collect())
+}
+
+#[derive(Deserialize)]
+pub struct RoutesQ {
+    agent: Option<String>,
+}
+
+pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
+    let Some(name) = q.agent else {
+        return Err(bad("agent is required"));
+    };
+    blocking(move || {
+        let m = st.reg.get(&name).ok_or_else(|| {
+            not_found(format!("unknown agent {}", sanitize::clean_trunc(&name, 40)))
+        })?;
+        let inv = st.inventory();
+        let installed = inv.infos.iter().any(|i| i.name == m.name && i.installed);
+        let gw = if m.gateway {
+            st.gateway()
+        } else {
+            Default::default()
+        };
+        let launcher = routes::locate_rocco_agents().is_some();
+        let disabled = if m.guard.is_some() && installed {
+            st.reg.launch_gate(m).err()
+        } else {
+            None
+        };
+        let r = routes::routes_for(m, &gw.models);
+        let list: Vec<Value> = r
+            .routes
+            .iter()
+            .map(|x| {
+                let gateway = x.kind == "gateway";
+                let billing = map_billing(&x.billing, x.group.as_deref());
+                let (health, note) = if !installed {
+                    ("down", format!("{} is not installed", m.display))
+                } else if let Some(why) = &disabled {
+                    ("down", format!("disabled: {why}"))
+                } else if gateway && !launcher {
+                    (
+                        "down",
+                        "rocco-agents not found; a gateway route needs it".into(),
+                    )
+                } else if gateway
+                    && !aura_drivers::launch::LAUNCHER_AGENTS.contains(&m.name.as_str())
+                {
+                    (
+                        "down",
+                        format!("rocco-agents exec cannot launch {} on a gateway route", m.name),
+                    )
+                } else if matches!(billing, "gpu" | "local") {
+                    ("cold", "not probed; a local model may need loading".into())
+                } else {
+                    ("ok", String::new())
+                };
+                let price = x.cost_per_token.and_then(|(i, o, _)| {
+                    (i.is_some() || o.is_some()).then(
+                        || json!({"in_per_m": i.map(|v| v * 1e6), "out_per_m": o.map(|v| v * 1e6)}),
+                    )
+                });
+                json!({
+                    "id": x.id, "label": x.label, "model": x.model, "where": x.where_, "group": x.group,
+                    "billing": billing, "price": price,
+                    "plan_use": (!gateway).then(|| format!("counts against the {} plan", m.display)),
+                    "context": x.ctx, "health": health, "note": note,
+                    "kind": x.kind, "vision": x.vision, "reasoning": x.reasoning,
+                })
+            })
+            .collect();
+        Ok(Json(json!({
+            "agent": m.name, "display": m.display, "installed": installed,
+            "disabled": disabled, "routes": list,
+            "gateway": {"models": gw.models.len(), "error": gw.error},
+            "banned_routes_dropped": r.banned_dropped,
+        })))
+    })
+    .await?
+}
+
+pub async fn fleet(State(st): St) -> ApiResult {
+    blocking(move || {
+        let inv = st.inventory();
+        let rec = recent::load(&st.home);
+        let week_ago = now_secs().saturating_sub(7 * 86400);
+        let rows: Vec<Value> = st
+            .reg
+            .agents
+            .iter()
+            .zip(&inv.infos)
+            .map(|(m, i)| {
+                let mine: Vec<&recent::Rec> = rec
+                    .values()
+                    .filter(|r| r.launch["agent"] == json!(m.name))
+                    .collect();
+                let n7 = mine
+                    .iter()
+                    .filter(|r| {
+                        r.launch["start"]
+                            .as_str()
+                            .and_then(parse_rfc3339)
+                            .is_some_and(|t| t >= week_ago)
+                    })
+                    .count();
+                let last = mine
+                    .iter()
+                    .max_by(|a, b| a.launch["start"].as_str().cmp(&b.launch["start"].as_str()));
+                let gate = if i.installed {
+                    st.reg.launch_gate(m).err()
+                } else {
+                    None
+                };
+                let (health, why) = if !i.installed {
+                    ("down", Some("not installed".to_string()))
+                } else if let Some(g) = gate {
+                    ("down", Some(g))
+                } else {
+                    ("ok", None)
+                };
+                let patch = inv.patch.by_agent.get(&m.name);
+                json!({
+                    "agent": m.name, "display": m.display, "version": i.version, "driver": i.driver,
+                    "builds": i.builds.iter().filter_map(|b| b["name"].as_str()).collect::<Vec<_>>(), "builds_info": i.builds, "patch_state": patch.map(|p| p.state.clone()),
+                    "patch_drift": patch.and_then(|p| p.drift.clone()),
+                    "sessions_7d": n7, "last_route": last.and_then(|r| r.launch["route"].as_str()),
+                    "last_started_at": last.map(|r| r.launch["start"].clone()),
+                    "health": health, "health_reason": why,
+                })
+            })
+            .collect();
+        Ok(Json(Value::Array(rows)))
+    })
+    .await?
+}
+
+pub async fn sessions(State(st): St) -> ApiResult {
+    let st2 = st.clone();
+    blocking(move || st2.refresh_recent()).await?;
+    Ok(Json(Value::Array(st.sessions_list())))
+}
+
+fn get_live(st: &AppState, id: &str) -> Result<Arc<Live>, Response> {
+    st.live(id)
+        .ok_or_else(|| not_found(format!("no live session {}", sanitize::clean_trunc(id, 60))))
+}
+
+pub async fn session_detail(State(st): St, Path(id): Path<String>) -> ApiResult {
+    if let Some(l) = st.live(&id) {
+        return Ok(Json(detail(&l.meta, &lock(&l.state))));
+    }
+    let home = st.home.clone();
+    blocking(move || {
+        recent::load(&home)
+            .get(&id)
+            .map(|r| Json(recent::detail(&id, r)))
+            .ok_or_else(|| not_found("no such session"))
+    })
+    .await?
+}
+
+#[derive(Deserialize)]
+pub struct EventsQ {
+    since: Option<u64>,
+    limit: Option<usize>,
+}
+
+pub async fn session_events(
+    State(st): St,
+    Path(id): Path<String>,
+    Query(q): Query<EventsQ>,
+) -> ApiResult {
+    let since = q.since.unwrap_or(0);
+    let limit = q.limit.unwrap_or(5000).clamp(1, 20_000);
+    if let Some(l) = st.live(&id) {
+        let s = lock(&l.state);
+        let events: Vec<Value> = s
+            .log
+            .iter()
+            .filter(|e| e["seq"].as_u64().unwrap_or(0) > since)
+            .take(limit)
+            .cloned()
+            .collect();
+        let next = events
+            .last()
+            .and_then(|e| e["seq"].as_u64())
+            .unwrap_or(since);
+        return Ok(Json(json!({"events": events, "next": next, "live": true})));
+    }
+    let home = st.home.clone();
+    let known = blocking(move || recent::load(&home).contains_key(&id)).await?;
+    if known {
+        // Events are not recorded; only live sessions can replay.
+        Ok(Json(json!({"events": [], "next": since, "live": false})))
+    } else {
+        Err(not_found("no such session"))
+    }
+}
+
+#[derive(Deserialize)]
+pub struct NewSession {
+    agent: String,
+    build: Option<String>,
+    route: Option<String>,
+    cwd: Option<String>,
+    permission: Option<String>,
+}
+
+fn nonempty(s: Option<String>) -> Option<String> {
+    s.filter(|v| !v.trim().is_empty())
+}
+
+pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResult {
+    let permission = b.permission.as_deref().unwrap_or("bypass").to_string();
+    if permission != "bypass" && permission != "ask" {
+        return Err(bad("permission must be \"bypass\" or \"ask\""));
+    }
+    // Taken before planning and given back on any failure, so concurrent creates cannot pass the cap.
+    let slot = Slot::reserve(&st)?;
+    let cwd = match nonempty(b.cwd) {
+        Some(c) => PathBuf::from(c),
+        None => st.cwd_default.clone(),
+    };
+    let (agent, build, route) = (b.agent, nonempty(b.build), nonempty(b.route));
+    let (st2, perm2) = (st.clone(), permission.clone());
+    let planned = blocking(move || {
+        let cwd = std::fs::canonicalize(&cwd)
+            .ok()
+            .filter(|c| c.is_dir())
+            .ok_or_else(|| {
+                format!(
+                    "{} is not a directory",
+                    sanitize::clean_trunc(&cwd.to_string_lossy(), 200)
+                )
+            })?;
+        let st3 = st2.clone();
+        plan(
+            &st2.reg,
+            &PlanOpts {
+                argv_override: st2.argv_overrides.get(&agent).cloned(),
+                agent,
+                build,
+                route,
+                cwd,
+                ask: perm2 == "ask",
+                raw: false,
+                session: Some(aura_drivers::launch::new_session_id()),
+                ..PlanOpts::default()
+            },
+            move || st3.gateway(),
+        )
+        .map_err(|e| format!("{e:#}"))
+    })
+    .await?
+    .map_err(bad)?;
+
+    let m = planned.manifest.clone();
+    let route = planned.spec.route.clone();
+    let st3 = st.clone();
+    let (label, group) = blocking(move || route_label(&st3, &m, route.as_deref())).await?;
+    let id = planned.spec.session.clone();
+    let meta = Meta {
+        id: id.clone(),
+        agent: planned.manifest.name.clone(),
+        build: planned.spec.build.clone(),
+        route: planned.spec.route.clone(),
+        label,
+        billing: map_billing(&planned.billing, group.as_deref()),
+        cwd: planned.spec.cwd.to_string_lossy().into_owned(),
+        permission,
+        started_at: now_rfc3339(),
+        native_steer: planned.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
+        opened: std::time::Instant::now(),
+    };
+    let lv = Arc::new(Live::new(meta));
+    live::lock(&st.sessions).insert(id.clone(), lv.clone());
+    drop(slot);
+    let (out_tx, rx) = mpsc::channel(1024);
+    tokio::spawn(pump(st.clone(), lv.clone(), rx));
+    let (home, st4) = (st.home.clone(), st.clone());
+    tokio::spawn(async move {
+        let r = Session::open(
+            planned,
+            SessionOpts {
+                home,
+                snapshots: true,
+            },
+            out_tx,
+        )
+        .await;
+        let state = match r {
+            Ok(s) => {
+                *lv.session.lock().await = Some(s);
+                OPEN
+            }
+            Err(_) => FAILED,
+        };
+        lock(&lv.state).opened = state;
+        lv.ready.send_replace(state);
+        st4.publish_sessions();
+    });
+    st.publish_sessions();
+    Ok(Json(json!({"id": id})))
+}
+
+/// One of the `max_live` session slots, held while a session is being planned and started.
+struct Slot(Arc<AppState>);
+
+impl Slot {
+    /// Check the cap and take a slot under the sessions lock, so two requests cannot both pass.
+    fn reserve(st: &Arc<AppState>) -> Result<Slot, Response> {
+        use std::sync::atomic::Ordering;
+        let mut m = live::lock(&st.sessions);
+        let used = |m: &std::collections::BTreeMap<String, Arc<Live>>| {
+            m.len() + st.reserved.load(Ordering::SeqCst)
+        };
+        if used(&m) >= st.max_live {
+            prune_closed_in(&mut m);
+        }
+        if used(&m) >= st.max_live {
+            return Err(conflict(format!(
+                "{} sessions are live; close one first",
+                st.max_live
+            )));
+        }
+        st.reserved.fetch_add(1, Ordering::SeqCst);
+        Ok(Slot(st.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0
+            .reserved
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn prune_closed_in(m: &mut std::collections::BTreeMap<String, Arc<Live>>) {
+    let dead: Vec<String> = m
+        .iter()
+        .filter(|(_, l)| matches!(lock(&l.state).status(), "done" | "exited" | "error"))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in dead {
+        m.remove(&k);
+    }
+}
+
+fn route_label(st: &AppState, m: &Manifest, route: Option<&str>) -> (String, Option<String>) {
+    let Some(id) = route else {
+        return (format!("{} · default", m.display), None);
+    };
+    let pick = |rs: Vec<routes::Route>| rs.into_iter().find(|r| r.id == id);
+    let found = pick(routes::routes_for(m, &[]).routes).or_else(|| {
+        m.gateway
+            .then(|| pick(routes::routes_for(m, &st.gateway().models).routes))
+            .flatten()
+    });
+    match found {
+        Some(r) => (r.label, r.group),
+        None => (format!("{} · {id}", m.display), None),
+    }
+}
+
+/// Fold one event into the session's log, send it over the WebSocket and push the summaries when
+/// they changed. A turn end that starts a queued prompt is followed by that prompt's `user_prompt`.
+fn ingest(st: &AppState, lv: &Live, ev: &Event) {
+    let (msg, changed, next) = {
+        let mut s = lock(&lv.state);
+        let before = live::summary(&lv.meta, &s);
+        let mut row = s.apply(ev);
+        let seq = row["seq"].clone();
+        let mut plain = row.clone();
+        if let Some(o) = plain.as_object_mut() {
+            o.remove("seq");
+        }
+        let msg = json!({"type": "event", "session": lv.meta.id, "seq": seq, "event": plain});
+        if let Some(o) = row.as_object_mut() {
+            o.insert("seq".into(), seq);
+        }
+        s.push_log(row);
+        let changed = before != live::summary(&lv.meta, &s);
+        (msg, changed, s.started_next.take())
+    };
+    st.broadcast(&msg);
+    if changed {
+        st.publish_sessions();
+    }
+    if let Some((text, steer)) = next {
+        emit_user_prompt(st, lv, &text, steer);
+    }
+}
+
+/// The transcript's "You" line: a synthetic event in the session's log, with a seq.
+fn emit_user_prompt(st: &AppState, lv: &Live, text: &str, steer: bool) {
+    let t = lv.meta.opened.elapsed().as_millis() as u64;
+    let ev = Event::new(
+        &lv.meta.id,
+        t,
+        Body::UserPrompt {
+            text: text.to_string(),
+            steer,
+        },
+    );
+    ingest(st, lv, &ev);
+}
+
+/// Drains one session's events into its log and the WebSocket.
+async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
+    while let Some(ev) = rx.recv().await {
+        ingest(&st, &lv, &ev);
+    }
+    {
+        let mut s = lock(&lv.state);
+        if s.opened == OPEN && !s.closed {
+            s.exited = true;
+            s.active = false;
+        }
+    }
+    let st2 = st.clone();
+    let _ = blocking(move || st2.refresh_recent()).await;
+    st.publish_sessions();
+}
+
+#[derive(Deserialize)]
+pub struct Text {
+    text: String,
+}
+
+fn check_text(t: &str) -> Result<(), Response> {
+    if t.trim().is_empty() {
+        Err(bad("text is empty"))
+    } else if t.len() > MAX_TEXT {
+        Err(bad("text is too long"))
+    } else {
+        Ok(())
+    }
+}
+
+async fn open_session(lv: &Live) -> Result<(), Response> {
+    lv.wait_open().await.map_err(conflict)
+}
+
+async fn send(lv: &Live, c: Command) -> Result<(), String> {
+    let mut g = lv.session.lock().await;
+    match g.as_mut() {
+        Some(s) => s.send(c).await.map_err(|e| format!("{e:#}")),
+        None => Err("the session is closed".into()),
+    }
+}
+
+/// Why a prompt cannot be taken now (checked under the session lock, before anything is recorded).
+fn refuse_prompt(s: &live::LState) -> Option<Response> {
+    if s.closed {
+        Some(conflict("the session is closed"))
+    } else if s.exited {
+        Some(conflict("the agent has exited"))
+    } else if s.active && s.queued >= MAX_QUEUED {
+        Some(err(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("{MAX_QUEUED} prompts are already queued behind the running turn"),
+        ))
+    } else {
+        None
+    }
+}
+
+/// A prompt the agent was handed is recorded and its "You" line emitted under the same lock that
+/// delivers it (the session mutex), so what the log and the turn titles say follows the order the
+/// engine got the commands in; a refused prompt leaves nothing behind.
+pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -> ApiResult {
+    check_text(&b.text)?;
+    let lv = get_live(&st, &id)?;
+    open_session(&lv).await?;
+    let mut g = lv.session.lock().await;
+    let Some(sess) = g.as_mut() else {
+        return Err(conflict("the session is closed"));
+    };
+    let started = {
+        let mut s = lock(&lv.state);
+        if let Some(r) = refuse_prompt(&s) {
+            return Err(r);
+        }
+        let started = !s.active;
+        s.note_prompt(&b.text, started, false);
+        started
+    };
+    // Before the send, so the "You" line comes ahead of the agent's first event.
+    if started {
+        emit_user_prompt(&st, &lv, &b.text, false);
+    }
+    match sess.prompt(&b.text).await {
+        Ok(turn) => {
+            drop(g);
+            st.publish_sessions();
+            Ok(Json(json!({"turn": turn})))
+        }
+        Err(e) => {
+            lock(&lv.state).revert_prompt(started);
+            undelivered(&st, &lv, &format!("{e:#}"));
+            Err(conflict(format!("{e:#}")))
+        }
+    }
+}
+
+/// The engine refused a prompt that was already announced: say so in the log.
+fn undelivered(st: &AppState, lv: &Live, why: &str) {
+    let ev = Event::new(
+        &lv.meta.id,
+        lv.meta.opened.elapsed().as_millis() as u64,
+        Body::Notice {
+            level: "error".into(),
+            message: format!("the last prompt was not delivered: {why}"),
+        },
+    );
+    ingest(st, lv, &ev);
+}
+
+pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -> ApiResult {
+    check_text(&b.text)?;
+    let lv = get_live(&st, &id)?;
+    open_session(&lv).await?;
+    let mut g = lv.session.lock().await;
+    let Some(sess) = g.as_mut() else {
+        return Err(conflict("the session is closed"));
+    };
+    let noted = {
+        let mut s = lock(&lv.state);
+        if let Some(r) = refuse_prompt(&s) {
+            return Err(r);
+        }
+        let started = !s.active;
+        if started || !lv.meta.native_steer {
+            s.note_prompt(&b.text, started, true);
+            Some(started)
+        } else {
+            None
+        }
+    };
+    if noted.is_none_or(|started| started) {
+        emit_user_prompt(&st, &lv, &b.text, true);
+    }
+    match sess.send(Command::Steer { text: b.text }).await {
+        Ok(()) => {
+            drop(g);
+            st.publish_sessions();
+            Ok(Json(json!({"ok": true})))
+        }
+        Err(e) => {
+            if let Some(started) = noted {
+                lock(&lv.state).revert_prompt(started);
+            }
+            undelivered(&st, &lv, &format!("{e:#}"));
+            Err(conflict(format!("{e:#}")))
+        }
+    }
+}
+
+pub async fn cancel(State(st): St, Path(id): Path<String>) -> ApiResult {
+    let lv = get_live(&st, &id)?;
+    open_session(&lv).await?;
+    let mut g = lv.session.lock().await;
+    let Some(sess) = g.as_mut() else {
+        return Err(conflict("the session is closed"));
+    };
+    sess.send(Command::Cancel)
+        .await
+        .map_err(|e| conflict(format!("{e:#}")))?;
+    lock(&lv.state).note_cancel();
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct Perm {
+    request_id: String,
+    option: PermKind,
+}
+
+pub async fn permission(State(st): St, Path(id): Path<String>, Json(b): Json<Perm>) -> ApiResult {
+    let lv = get_live(&st, &id)?;
+    if !lock(&lv.state).has_pending(&b.request_id) {
+        return Err(not_found("no pending permission request with that id"));
+    }
+    let c = Command::PermissionResponse {
+        id: b.request_id,
+        option: b.option,
+    };
+    send(&lv, c).await.map_err(conflict)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub struct Model {
+    model: String,
+}
+
+pub async fn set_model(State(st): St, Path(id): Path<String>, Json(b): Json<Model>) -> ApiResult {
+    if !routes::valid_id(&b.model) || aura_core::denylist::is_banned(&b.model) {
+        return Err(bad("not a usable model id"));
+    }
+    let lv = get_live(&st, &id)?;
+    open_session(&lv).await?;
+    send(&lv, Command::SetModel { model: b.model })
+        .await
+        .map_err(conflict)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+pub async fn close(State(st): St, Path(id): Path<String>) -> ApiResult {
+    let lv = get_live(&st, &id)?;
+    let taken = lv.session.lock().await.take();
+    let Some(s) = taken else {
+        let closed = lock(&lv.state).closed;
+        return if closed {
+            Ok(Json(json!({"ok": true})))
+        } else {
+            Err(conflict("the session is not open"))
+        };
+    };
+    lock(&lv.state).closed = true;
+    st.publish_sessions();
+    let r = tokio::time::timeout(std::time::Duration::from_secs(20), s.close()).await;
+    let st2 = st.clone();
+    let _ = blocking(move || st2.refresh_recent()).await;
+    st.publish_sessions();
+    match r {
+        Ok(_) => Ok(Json(json!({"ok": true}))),
+        Err(_) => Err(conflict("the agent did not exit in time")),
+    }
+}
+
+fn session_cwd(st: &AppState, id: &str) -> Option<PathBuf> {
+    if let Some(l) = st.live(id) {
+        return Some(PathBuf::from(&l.meta.cwd));
+    }
+    recent::load(&st.home)
+        .get(id)
+        .and_then(|r| r.launch["cwd"].as_str().map(PathBuf::from))
+}
+
+/// `(turn, tree before it, tree after it)` for each finished turn, from the snapshot refs.
+fn turn_trees(cwd: &FsPath, id: &str) -> Result<Vec<(u32, String, String)>, String> {
+    if !snapshot::in_work_tree(cwd) {
+        return Ok(vec![]);
+    }
+    let refs = snapshot::list(cwd, Some(id)).map_err(|e| format!("{e:#}"))?;
+    let tree = |l: &str| refs.iter().find(|r| r.label == l).map(|r| r.tree.clone());
+    let mut out: Vec<(u32, String, String)> = refs
+        .iter()
+        .filter_map(|r| r.label.parse::<u32>().ok())
+        .filter_map(|n| Some((n, tree(&n.to_string())?, tree(&format!("{n}-end"))?)))
+        .collect();
+    out.sort_by_key(|t| t.0);
+    out.dedup_by_key(|t| t.0);
+    Ok(out)
+}
+
+fn ge(e: anyhow::Error) -> Response {
+    conflict(format!("{e:#}"))
+}
+
+pub async fn changes(State(st): St, Path(id): Path<String>) -> ApiResult {
+    blocking(move || {
+        let cwd = session_cwd(&st, &id).ok_or_else(|| not_found("no such session"))?;
+        let trees = turn_trees(&cwd, &id).map_err(conflict)?;
+        let mut turns = Vec::new();
+        for (n, a, b) in &trees {
+            let files = snapshot::diff_stat(&cwd, a, b).map_err(ge)?;
+            turns.push(json!({
+                "n": n, "snapshot": format!("refs/aura/{id}/{n}"),
+                "files": files.iter().map(|(p, ad, rm)| json!({"path": p, "added": ad, "removed": rm})).collect::<Vec<_>>(),
+            }));
+        }
+        let session = match (trees.first(), trees.last()) {
+            (Some(f), Some(l)) => {
+                let all = snapshot::diff_stat(&cwd, &f.1, &l.2).map_err(ge)?;
+                json!({"files": all.len(), "added": all.iter().map(|x| x.1).sum::<u64>(),
+                       "removed": all.iter().map(|x| x.2).sum::<u64>()})
+            }
+            _ => json!({"files": 0, "added": 0, "removed": 0}),
+        };
+        Ok(Json(json!({"turns": turns, "session": session})))
+    })
+    .await?
+}
+
+#[derive(Deserialize)]
+pub struct DiffQ {
+    turn: u32,
+    path: String,
+}
+
+pub async fn diff(State(st): St, Path(id): Path<String>, Query(q): Query<DiffQ>) -> ApiResult {
+    blocking(move || {
+        let cwd = session_cwd(&st, &id).ok_or_else(|| not_found("no such session"))?;
+        let trees = turn_trees(&cwd, &id).map_err(conflict)?;
+        let (_, a, b) = trees
+            .iter()
+            .find(|t| t.0 == q.turn)
+            .ok_or_else(|| not_found("no finished turn with that number"))?;
+        let unified =
+            snapshot::diff_unified(&cwd, a, b, &q.path).map_err(|e| bad(format!("{e:#}")))?;
+        Ok(Json(json!({"unified": sanitize::clean_text(&unified)})))
+    })
+    .await?
+}
+
+#[derive(Deserialize)]
+pub struct UndoBody {
+    turn: u32,
+}
+
+pub async fn undo(State(st): St, Path(id): Path<String>, Json(b): Json<UndoBody>) -> ApiResult {
+    if let Some(l) = st.live(&id) {
+        if lock(&l.state).active {
+            return Err(conflict("a turn is running; stop it before undoing"));
+        }
+    }
+    blocking(move || {
+        let cwd = session_cwd(&st, &id).ok_or_else(|| not_found("no such session"))?;
+        if !snapshot::in_work_tree(&cwd) {
+            return Err(conflict(format!(
+                "{} is not inside a git work tree",
+                cwd.display()
+            )));
+        }
+        let r = snapshot::undo(&cwd, &id, &b.turn.to_string(), false).map_err(ge)?;
+        Ok(Json(
+            json!({"ok": true, "redo_ref": r.pre_undo_label, "restored": r.restored, "removed": r.removed}),
+        ))
+    })
+    .await?
+}

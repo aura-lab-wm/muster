@@ -9,6 +9,8 @@
 Several turns work; the token totals are cumulative across them, as Codex's are.
 """
 import json, os, sys
+# Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
+sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "turn"
 log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
@@ -17,7 +19,7 @@ TID = "thread-1"
 
 def record(obj):
     if log:
-        with open(log, "a") as f:
+        with open(log, "a", newline="\n") as f:
             f.write(json.dumps(obj) + "\n")
 
 

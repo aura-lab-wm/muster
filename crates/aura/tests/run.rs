@@ -16,8 +16,17 @@ fn fixture(name: &str) -> String {
         .into_owned()
 }
 
+/// The interpreter of the fixture agents: `python3` on Unix, `python` on Windows runners.
+fn python() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
 fn argv(script: &str, mode: &str) -> String {
-    serde_json::json!(["python3", fixture(script), mode]).to_string()
+    serde_json::json!([python(), fixture(script), mode]).to_string()
 }
 
 fn aura(home: &Path) -> Command {
@@ -228,12 +237,21 @@ fn ask_waits_for_a_permission_response_on_stdin() {
 
 #[test]
 fn a_child_that_dies_mid_turn_fails_the_run_within_two_seconds() {
+    // The clock starts at the agent's one chunk (it dies right after it), so the budget
+    // measures how fast aura notices the death, not how long aura and Python take to start
+    // (over 2 s on a cold Windows runner).
     let home = tempfile::tempdir().unwrap();
+    let mut c = aura(home.path());
+    c.args(["run", "grok", "--json", "--prompt", "x", "--cwd"])
+        .arg(home.path())
+        .args(["--test-argv", &argv("agent_acp.py", "crash")]);
+    let mut l = Live::spawn(c);
+    let mut evs = l.until("chunk");
     let t = Instant::now();
-    let o = run_fake(home.path(), "grok", "agent_acp.py", "crash", &[]);
+    evs.extend(l.until("exited"));
+    let st = l.wait(Duration::from_secs(2));
     assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
-    assert_eq!(o.status.code(), Some(1));
-    let evs = events(&o.stdout);
+    assert_eq!(st.code(), Some(1));
     let t = types(&evs);
     assert!(
         t.contains(&"error") && t.last() == Some(&"exited") && !t.contains(&"turn_end"),
@@ -241,6 +259,8 @@ fn a_child_that_dies_mid_turn_fails_the_run_within_two_seconds() {
     );
 }
 
+// Unix: `kill -9` of the exact recorded pid; the exit event carries signal 9.
+#[cfg(unix)]
 #[test]
 fn killing_the_child_from_outside_mid_turn_does_not_hang_the_run() {
     let home = tempfile::tempdir().unwrap();
@@ -267,6 +287,35 @@ fn killing_the_child_from_outside_mid_turn_does_not_hang_the_run() {
     assert!(!st.success());
     let exited = rest.last().unwrap();
     assert_eq!(exited["signal"], 9);
+    assert!(rest.iter().any(|e| e["type"] == "error"));
+}
+
+// Windows counterpart: `taskkill /F` of the exact recorded pid (no signals exist; the exit
+// code is 1), and the run must still end quickly with an error event.
+#[cfg(windows)]
+#[test]
+fn killing_the_child_from_outside_mid_turn_does_not_hang_the_run() {
+    let home = tempfile::tempdir().unwrap();
+    let mut c = aura(home.path());
+    c.args(["run", "grok", "--json", "--prompt", "x", "--cwd"])
+        .arg(home.path())
+        .args(["--test-argv", &argv("agent_acp.py", "hang")]);
+    let mut l = Live::spawn(c);
+    l.until("chunk");
+    let rows = std::fs::read_to_string(home.path().join("launches.jsonl")).unwrap();
+    let pid = serde_json::from_str::<Value>(rows.lines().next().unwrap()).unwrap()["pid"]
+        .as_u64()
+        .unwrap();
+    let t = Instant::now();
+    assert!(Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .status()
+        .unwrap()
+        .success());
+    let rest = l.until("exited");
+    let st = l.wait(Duration::from_secs(5));
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    assert!(!st.success());
     assert!(rest.iter().any(|e| e["type"] == "error"));
 }
 
@@ -494,6 +543,7 @@ fn thousands_of_events_after_the_turn_end_do_not_wedge_shutdown() {
     assert!(chunks >= 5000, "only {chunks} chunk events");
 }
 
+#[cfg(unix)]
 fn alive(pid: u64) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
@@ -503,6 +553,8 @@ fn alive(pid: u64) -> bool {
         .success()
 }
 
+// Unix only by nature (signals). The Windows counterpart follows: the Job Object.
+#[cfg(unix)]
 #[test]
 fn sigint_and_sigterm_to_aura_close_and_reap_the_agents_process_group() {
     for (sig, code) in [("-INT", 130), ("-TERM", 143)] {
@@ -532,4 +584,33 @@ fn sigint_and_sigterm_to_aura_close_and_reap_the_agents_process_group() {
         }
         assert!(!alive(agent), "the agent outlived aura after {sig}");
     }
+}
+
+/// Windows counterpart of the process-group test: when aura is killed outright (no handler can
+/// run, as when its console window is closed), the agent's Job Object closes with it and Windows
+/// ends the agent. This is the whole "close aura, the tree dies" guarantee.
+#[cfg(windows)]
+#[test]
+fn killing_aura_takes_the_agents_whole_tree_with_it() {
+    let home = tempfile::tempdir().unwrap();
+    let mut c = aura(home.path());
+    c.args(["run", "grok", "--json", "--prompt", "x", "--cwd"])
+        .arg(home.path())
+        .args(["--test-argv", &argv("agent_acp.py", "hang")]);
+    let mut l = Live::spawn(c);
+    l.until("chunk");
+    let rows = std::fs::read_to_string(home.path().join("launches.jsonl")).unwrap();
+    let agent = serde_json::from_str::<Value>(rows.lines().next().unwrap()).unwrap()["pid"]
+        .as_u64()
+        .unwrap() as u32;
+    assert!(aura_core::proc::pid_exists(agent));
+    l.child.kill().unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while aura_core::proc::pid_exists(agent) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !aura_core::proc::pid_exists(agent),
+        "the agent outlived aura"
+    );
 }

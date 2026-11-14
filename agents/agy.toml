@@ -6,7 +6,11 @@ headless_args = ["acp"]
 
 [binary]
 name = "agy"
-candidates = ["/opt/homebrew/bin/agy"]
+candidates = []
+candidates_macos = ["/opt/homebrew/bin/agy"]
+# INFERRED (not run on these OSes): the usual user-level install locations.
+candidates_linux = ["~/.local/bin/agy", "/usr/local/bin/agy", "/home/linuxbrew/.linuxbrew/bin/agy"]
+candidates_windows = ["~/AppData/Roaming/npm/agy.cmd", "~/AppData/Local/Programs/agy/agy.exe"]
 
 [[builds]]
 name = "default"

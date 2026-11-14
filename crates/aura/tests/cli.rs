@@ -1,4 +1,8 @@
 //! The binary, end to end, with fake tools standing in for rocco-agents and agent-patcher.
+//!
+//! Unix only by nature: the fake tools are `#!/bin/sh` scripts with POSIX test syntax. The
+//! cross-platform CLI checks live in `smoke.rs`.
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

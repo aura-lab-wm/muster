@@ -1,0 +1,403 @@
+// Event -> state reducers. Pure functions: no clock, no I/O. The transcript, the timed trace table,
+// per-turn usage (the context tape), pending permissions (the needs-you inbox), the plan and the
+// changes all derive from the normalized event stream.
+import type { AuraEvent, PermOption, PlanEntry, ToolKind, ToolStatus } from "../api/types";
+import { buildDiffView, type DiffView } from "./diff";
+
+export interface TraceRow {
+  /** Row number within its turn, 1-based. */
+  n: number;
+  id: string;
+  kind: "thought" | ToolKind;
+  title: string;
+  target: string;
+  startMs: number;
+  endMs: number | null;
+  status: ToolStatus;
+  output: string;
+  diff: DiffView | null;
+}
+
+export type Item =
+  | { k: "user"; turn: number; text: string; steer: boolean }
+  | { k: "agent"; turn: number; text: string; done: boolean }
+  | { k: "trace"; turn: number; rows: TraceRow[] }
+  | { k: "diff"; turn: number; rowId: string; diff: DiffView }
+  | { k: "note"; turn: number; level: string; text: string };
+
+export interface TurnUsage {
+  input: number;
+  output: number;
+  thought: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+export interface Turn {
+  n: number;
+  prompt: string;
+  startT: number;
+  endT: number | null;
+  durationMs: number | null;
+  stopReason: string | null;
+  usage: TurnUsage;
+  /** context_used after the turn's last usage event. */
+  contextEnd: number | null;
+  costUsd: number | null;
+  firstChunkT: number | null;
+  samples: { t: number; out: number }[];
+  files: Record<string, { added: number; removed: number }>;
+}
+
+export interface PendingPermission {
+  id: string;
+  tool: string;
+  title: string;
+  options: PermOption[];
+  t: number;
+}
+
+export interface SessionState {
+  id: string;
+  agent: string | null;
+  build: string | null;
+  route: string | null;
+  modelReported: string | null;
+  items: Item[];
+  turns: Turn[];
+  /** Index (turn number) of the turn in flight, or null between turns. */
+  open: number | null;
+  plan: PlanEntry[];
+  pending: PendingPermission[];
+  decided: { id: string; option: PermOption; by: "policy" | "user" }[];
+  context: { used: number; size: number | null } | null;
+  /** context_used at the very first usage event: system prompt and tools. */
+  baseTokens: number | null;
+  cacheRead: number | null;
+  rateLimits: Record<string, { usedPct: number; resetsAt: number | null }>;
+  compactions: { before: number | null; after: number | null; turn: number }[];
+  counts: Record<string, number>;
+  exitCode: number | null | undefined;
+  lastT: number;
+  lastSeq: number;
+}
+
+export function initSession(id: string): SessionState {
+  return {
+    id, agent: null, build: null, route: null, modelReported: null,
+    items: [], turns: [], open: null, plan: [], pending: [], decided: [],
+    context: null, baseTokens: null, cacheRead: null, rateLimits: {}, compactions: [],
+    counts: {}, exitCode: undefined, lastT: 0, lastSeq: 0,
+  };
+}
+
+const emptyUsage = (): TurnUsage => ({ input: 0, output: 0, thought: 0, cacheRead: 0, cacheWrite: 0 });
+
+function openTurn(s: SessionState, t: number, prompt: string): void {
+  s.turns.push({
+    n: s.turns.length + 1, prompt, startT: t, endT: null, durationMs: null, stopReason: null,
+    usage: emptyUsage(), contextEnd: null, costUsd: null, firstChunkT: null, samples: [], files: {},
+  });
+  s.open = s.turns.length;
+}
+
+function turnOf(s: SessionState, t: number): Turn {
+  if (s.open === null) openTurn(s, t, "");
+  return s.turns[(s.open as number) - 1];
+}
+
+/** The turn a usage event belongs to: the open one, else the last one (usage can trail `turn_end`). */
+function usageTurn(s: SessionState, t: number): Turn {
+  if (s.open !== null) return s.turns[s.open - 1];
+  if (s.turns.length) return s.turns[s.turns.length - 1];
+  return turnOf(s, t);
+}
+
+function traceFor(s: SessionState, turn: number): TraceRow[] {
+  const last = s.items[s.items.length - 1];
+  if (last && last.k === "trace" && last.turn === turn) return last.rows;
+  const rows: TraceRow[] = [];
+  s.items.push({ k: "trace", turn, rows });
+  return rows;
+}
+
+function rowCountIn(s: SessionState, turn: number): number {
+  let n = 0;
+  for (const it of s.items) if (it.k === "trace" && it.turn === turn) n += it.rows.length;
+  return n;
+}
+
+function findRow(s: SessionState, id: string): TraceRow | null {
+  for (let i = s.items.length - 1; i >= 0; i--) {
+    const it = s.items[i];
+    if (it.k === "trace") {
+      const r = it.rows.find((x) => x.id === id);
+      if (r) return r;
+    }
+  }
+  return null;
+}
+
+function openThought(s: SessionState): TraceRow | null {
+  for (let i = s.items.length - 1; i >= 0; i--) {
+    const it = s.items[i];
+    if (it.k === "trace") {
+      const r = it.rows[it.rows.length - 1];
+      if (r && r.kind === "thought" && r.endMs === null) return r;
+    }
+    if (it.k === "agent" || it.k === "user") return null;
+  }
+  return null;
+}
+
+function inc(c: Record<string, number>, k: string): void {
+  c[k] = (c[k] ?? 0) + 1;
+}
+
+function cloneState(prev: SessionState): SessionState {
+  return {
+    ...prev,
+    items: prev.items.map((it) => (it.k === "trace" ? { ...it, rows: it.rows.map((r) => ({ ...r })) } : it.k === "agent" ? { ...it } : it)),
+    turns: prev.turns.map((t) => ({ ...t, usage: { ...t.usage }, samples: t.samples.slice(), files: { ...t.files } })),
+    pending: prev.pending.slice(),
+    decided: prev.decided.slice(),
+    compactions: prev.compactions.slice(),
+    rateLimits: { ...prev.rateLimits },
+    counts: { ...prev.counts },
+  };
+}
+
+/** Reduce one event into a new state; `prev` is left untouched. */
+export function reduceEvent(prev: SessionState, ev: AuraEvent, seq?: number): SessionState {
+  return applyEvent(cloneState(prev), ev, seq);
+}
+
+/** Mutating core, used directly when replaying a whole log. */
+function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState {
+  if (seq !== undefined) s.lastSeq = Math.max(s.lastSeq, seq);
+  s.lastT = Math.max(s.lastT, ev.t);
+  inc(s.counts, ev.type === "user_prompt" ? "user_prompt" : ev.type);
+
+  switch (ev.type) {
+    case "session_started":
+      s.agent = ev.agent; s.build = ev.build; s.route = ev.route; s.modelReported = ev.model_reported;
+      break;
+
+    case "user_prompt": {
+      if (s.open === null) openTurn(s, ev.t, ev.text);
+      s.items.push({ k: "user", turn: s.open as number, text: ev.text, steer: !!ev.steer });
+      break;
+    }
+
+    case "chunk": {
+      const turn = turnOf(s, ev.t);
+      if (turn.firstChunkT === null) turn.firstChunkT = ev.t;
+      if (ev.role === "thought") {
+        let row = openThought(s);
+        if (!row) {
+          const rows = traceFor(s, turn.n);
+          row = { n: rowCountIn(s, turn.n) + 1, id: `thought-${turn.n}-${rowCountIn(s, turn.n) + 1}`, kind: "thought", title: "", target: "", startMs: ev.t, endMs: null, status: "running", output: "", diff: null };
+          rows.push(row);
+        }
+        row.title += ev.text;
+        row.target = row.title;
+      } else {
+        const last = s.items[s.items.length - 1];
+        if (last && last.k === "agent" && !last.done && last.turn === turn.n) last.text += ev.text;
+        else s.items.push({ k: "agent", turn: turn.n, text: ev.text, done: false });
+      }
+      break;
+    }
+
+    case "message_end": {
+      if (ev.role === "thought") {
+        const row = openThought(s);
+        if (row) { row.endMs = ev.t; row.status = "ok"; }
+      } else {
+        for (let i = s.items.length - 1; i >= 0; i--) {
+          const it = s.items[i];
+          if (it.k === "agent") { it.done = true; break; }
+          if (it.k === "user") break;
+        }
+      }
+      break;
+    }
+
+    case "tool_call": {
+      const turn = turnOf(s, ev.t);
+      const rows = traceFor(s, turn.n);
+      rows.push({
+        n: rowCountIn(s, turn.n) + 1, id: ev.id, kind: ev.kind, title: ev.title,
+        target: ev.locations[0] ?? ev.title, startMs: ev.t, endMs: ev.status === "ok" || ev.status === "failed" ? ev.t : null,
+        status: ev.status, output: "", diff: null,
+      });
+      break;
+    }
+
+    case "tool_update": {
+      const row = findRow(s, ev.id);
+      if (!row) break;
+      row.status = ev.status;
+      if (ev.output_delta) row.output += ev.output_delta;
+      if (ev.status === "ok" || ev.status === "failed") row.endMs = ev.t;
+      if (ev.diff) {
+        const view = buildDiffView(ev.diff.path, ev.diff);
+        row.diff = view;
+        row.target = ev.diff.path;
+        if (s.open !== null) {
+          const turn = s.turns[s.open - 1];
+          turn.files[ev.diff.path] = { added: view.added, removed: view.removed };
+          s.items.push({ k: "diff", turn: turn.n, rowId: row.id, diff: view });
+        }
+      }
+      break;
+    }
+
+    case "plan":
+      s.plan = ev.entries;
+      break;
+
+    case "usage": {
+      const turn = usageTurn(s, ev.t);
+      // Drivers report cumulative snapshots of the turn: a populated field replaces the old value.
+      if (ev.input != null) turn.usage.input = ev.input;
+      if (ev.output != null) turn.usage.output = ev.output;
+      if (ev.thought != null) turn.usage.thought = ev.thought;
+      if (ev.cache_read != null) turn.usage.cacheRead = ev.cache_read;
+      if (ev.cache_write != null) turn.usage.cacheWrite = ev.cache_write;
+      if (ev.output != null) turn.samples.push({ t: ev.t, out: turn.usage.output });
+      if (ev.cost_usd != null) turn.costUsd = ev.cost_usd;
+      if (ev.context_used != null) {
+        turn.contextEnd = ev.context_used;
+        if (s.baseTokens === null) s.baseTokens = ev.context_used;
+        s.context = { used: ev.context_used, size: ev.context_size ?? s.context?.size ?? null };
+      } else if (ev.context_size != null && s.context) {
+        s.context = { ...s.context, size: ev.context_size };
+      }
+      if (ev.cache_read != null) s.cacheRead = ev.cache_read;
+      break;
+    }
+
+    case "rate_limit":
+      s.rateLimits[ev.window] = { usedPct: ev.used_pct, resetsAt: ev.resets_at };
+      break;
+
+    case "permission_request":
+      if (!s.pending.some((p) => p.id === ev.id)) s.pending.push({ id: ev.id, tool: ev.tool, title: ev.title, options: ev.options, t: ev.t });
+      break;
+
+    case "permission_decided":
+      s.pending = s.pending.filter((p) => p.id !== ev.id);
+      s.decided.push({ id: ev.id, option: ev.option, by: ev.by });
+      break;
+
+    case "compaction":
+      s.compactions.push({ before: ev.before, after: ev.after, turn: s.open ?? s.turns.length });
+      if (ev.after != null && s.context) s.context = { ...s.context, used: ev.after };
+      break;
+
+    case "turn_end": {
+      if (s.open !== null) {
+        const turn = s.turns[s.open - 1];
+        turn.endT = ev.t;
+        turn.durationMs = ev.duration_ms;
+        turn.stopReason = ev.stop_reason;
+        for (const it of s.items) {
+          if (it.k === "trace" && it.turn === turn.n)
+            for (const r of it.rows) if (r.endMs === null) { r.endMs = ev.t; if (r.status === "running" || r.status === "pending") r.status = "ok"; }
+          if (it.k === "agent" && it.turn === turn.n) it.done = true;
+        }
+        s.open = null;
+      }
+      break;
+    }
+
+    case "error":
+      s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: "error", text: ev.message });
+      break;
+
+    case "notice":
+      s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: ev.level, text: ev.message });
+      break;
+
+    case "exited":
+      s.exitCode = ev.code;
+      s.open = null;
+      break;
+
+    case "raw":
+      break;
+  }
+  return s;
+}
+
+export function reduceAll(id: string, events: { seq?: number; event: AuraEvent }[], from: SessionState = initSession(id)): SessionState {
+  let s = cloneState(from);
+  for (const e of events) s = applyEvent(s, e.event, e.seq);
+  return s;
+}
+
+// ---- selectors ------------------------------------------------------------------------------
+
+export interface TapeSegment {
+  kind: "base" | "turn";
+  turn: number | null;
+  tokens: number;
+  live: boolean;
+}
+
+/** The context tape: system+tools, then one segment per turn (growth in context_used over the turn). */
+export function contextTape(s: SessionState): TapeSegment[] {
+  const out: TapeSegment[] = [];
+  if (s.baseTokens !== null) out.push({ kind: "base", turn: null, tokens: s.baseTokens, live: false });
+  let prev = s.baseTokens ?? 0;
+  for (const t of s.turns) {
+    const end = t.contextEnd ?? prev;
+    out.push({ kind: "turn", turn: t.n, tokens: Math.max(0, end - prev), live: s.open === t.n });
+    prev = end;
+  }
+  return out;
+}
+
+export interface TraceMetrics {
+  /** Bar position and width as fractions of the turn span, 0..1. */
+  left: number;
+  width: number;
+}
+
+/** Gantt placement for a trace row inside a turn. Spans the turn start to its end (or last event). */
+export function ganttOf(row: TraceRow, turn: Turn, lastT: number): TraceMetrics {
+  const end = turn.endT ?? lastT;
+  const span = Math.max(1, end - turn.startT);
+  const rs = Math.max(0, row.startMs - turn.startT);
+  const re = Math.max(rs, (row.endMs ?? end) - turn.startT);
+  return { left: Math.min(1, rs / span), width: Math.max(0.012, Math.min(1, (re - rs) / span)) };
+}
+
+export function needsYou(all: Record<string, SessionState>): { session: string; perm: PendingPermission }[] {
+  const out: { session: string; perm: PendingPermission }[] = [];
+  for (const [id, st] of Object.entries(all)) for (const p of st.pending) out.push({ session: id, perm: p });
+  return out.sort((a, b) => a.perm.t - b.perm.t);
+}
+
+export function turnTokensPerSec(t: Turn, lastT: number): number | null {
+  const end = t.endT ?? lastT;
+  const secs = (end - t.startT) / 1000;
+  if (secs <= 0 || t.usage.output <= 0) return null;
+  return t.usage.output / secs;
+}
+
+/** Plain-language request title: what the agent wants to do. */
+export function permissionVerb(tool: string): string {
+  switch (tool) {
+    case "run": case "bash": case "shell": case "command": return "Wants to run a command";
+    case "edit": case "write": return "Wants to edit a file";
+    case "read": return "Wants to read a file";
+    case "fetch": return "Wants to fetch a URL";
+    default: return `Wants to use ${tool}`;
+  }
+}
+
+export function sessionEventCounts(s: SessionState): [string, number][] {
+  return Object.entries(s.counts).sort((a, b) => b[1] - a[1]);
+}

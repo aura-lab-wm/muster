@@ -7,6 +7,9 @@ headless_args = ["--acp"]
 [binary]
 name = "copilot"
 candidates = ["~/.local/bin/copilot"]
+# INFERRED (not run on these OSes): the usual user-level install locations.
+candidates_linux = ["~/.local/bin/copilot", "/usr/local/bin/copilot", "/home/linuxbrew/.linuxbrew/bin/copilot"]
+candidates_windows = ["~/AppData/Roaming/npm/copilot.cmd", "~/AppData/Local/Programs/copilot/copilot.exe"]
 
 [[builds]]
 name = "default"

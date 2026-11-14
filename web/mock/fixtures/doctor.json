@@ -1,0 +1,248 @@
+{
+  "agent_patcher": {
+    "drift": [],
+    "error": null,
+    "path": "/Users/me/.local/bin/agent-patcher"
+  },
+  "agents": [
+    {
+      "binary_found": true,
+      "drift": null,
+      "driver": "claude-stream",
+      "guard": null,
+      "headless_command": [
+        "/Users/me/.local/bin/claude",
+        "-p",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--include-partial-messages",
+        "--permission-prompts",
+        "host"
+      ],
+      "headless_resolved": true,
+      "name": "claude",
+      "patch": {
+        "detail": "2.1.325 binary 2.1.325, tweakcc record 2.1.325, statusline toolkit.py + money row",
+        "drift": null,
+        "state": "stock"
+      },
+      "path": "/Users/me/.local/bin/claude",
+      "start_allowed": true,
+      "version": "2.1.325",
+      "version_error": null
+    },
+    {
+      "binary_found": true,
+      "drift": null,
+      "driver": "codex-app-server",
+      "guard": null,
+      "headless_command": [
+        "/Users/me/.local/bin/codex",
+        "app-server"
+      ],
+      "headless_resolved": true,
+      "name": "codex",
+      "patch": {
+        "detail": "0.167.2 cxstatusline 0.167.2",
+        "drift": null,
+        "state": "patched"
+      },
+      "path": "/Users/me/.local/bin/codex",
+      "start_allowed": true,
+      "version": "0.167.2",
+      "version_error": null
+    },
+    {
+      "binary_found": true,
+      "drift": null,
+      "driver": "acp",
+      "guard": null,
+      "headless_command": [
+        "/Users/me/.grok/bin/grok",
+        "agent",
+        "stdio"
+      ],
+      "headless_resolved": true,
+      "name": "grok",
+      "patch": {
+        "detail": "footer footer wired",
+        "drift": null,
+        "state": "patched"
+      },
+      "path": "/Users/me/.grok/bin/grok",
+      "start_allowed": true,
+      "version": "1.0.77",
+      "version_error": null
+    },
+    {
+      "binary_found": true,
+      "drift": null,
+      "driver": "acp",
+      "guard": null,
+      "headless_command": [
+        "/opt/homebrew/bin/agy",
+        "acp"
+      ],
+      "headless_resolved": true,
+      "name": "agy",
+      "patch": {
+        "detail": "footer footer wired",
+        "drift": null,
+        "state": "patched"
+      },
+      "path": "/opt/homebrew/bin/agy",
+      "start_allowed": true,
+      "version": "1.5.9",
+      "version_error": null
+    },
+    {
+      "binary_found": true,
+      "drift": null,
+      "driver": "acp",
+      "guard": null,
+      "headless_command": [
+        "/opt/homebrew/bin/qwen",
+        "--acp"
+      ],
+      "headless_resolved": true,
+      "name": "qwen",
+      "patch": {
+        "detail": "footer footer wired",
+        "drift": null,
+        "state": "patched"
+      },
+      "path": "/opt/homebrew/bin/qwen",
+      "start_allowed": true,
+      "version": "0.27.1",
+      "version_error": null
+    },
+    {
+      "binary_found": true,
+      "drift": null,
+      "driver": "acp",
+      "guard": null,
+      "headless_command": [
+        "/Users/me/.kimi-code/bin/kimi",
+        "acp"
+      ],
+      "headless_resolved": true,
+      "name": "kimi",
+      "patch": {
+        "detail": "footer footer wired",
+        "drift": null,
+        "state": "patched"
+      },
+      "path": "/Users/me/.kimi-code/bin/kimi",
+      "start_allowed": true,
+      "version": "2.5.2",
+      "version_error": null
+    },
+    {
+      "binary_found": true,
+      "drift": null,
+      "driver": "acp",
+      "guard": {
+        "acp_profile_present": false,
+        "banned_default_lines": [
+          60,
+          383
+        ],
+        "composed_config_read": true,
+        "guard": "dsh-acp-profile",
+        "reasons": [
+          "the acp profile is missing (dsh would create it from its shipped template)",
+          "the composed acp config names a banned route as a default model (2 line(s))"
+        ],
+        "state": "blocked"
+      },
+      "headless_command": [
+        "/opt/homebrew/bin/dsh",
+        "--profile",
+        "acp"
+      ],
+      "headless_resolved": true,
+      "name": "dsh",
+      "patch": null,
+      "path": "/opt/homebrew/bin/dsh",
+      "start_allowed": false,
+      "version": "0.2.2-rc.1",
+      "version_error": null
+    },
+    {
+      "binary_found": true,
+      "drift": null,
+      "driver": "acp",
+      "guard": null,
+      "headless_command": [
+        "/Users/me/.local/bin/copilot",
+        "--acp"
+      ],
+      "headless_resolved": true,
+      "name": "copilot",
+      "patch": null,
+      "path": "/Users/me/.local/bin/copilot",
+      "start_allowed": true,
+      "version": "0.0.400",
+      "version_error": null
+    },
+    {
+      "binary_found": true,
+      "drift": null,
+      "driver": "acp",
+      "guard": null,
+      "headless_command": [
+        "/Users/me/.local/bin/muse",
+        "acp"
+      ],
+      "headless_resolved": true,
+      "name": "muse",
+      "patch": null,
+      "path": "/Users/me/.local/bin/muse",
+      "start_allowed": true,
+      "version": "1.4.20",
+      "version_error": null
+    },
+    {
+      "binary_found": true,
+      "drift": null,
+      "driver": "acp",
+      "guard": null,
+      "headless_command": [
+        "/opt/homebrew/bin/gemini",
+        "--acp"
+      ],
+      "headless_resolved": true,
+      "name": "gemini",
+      "patch": null,
+      "path": "/opt/homebrew/bin/gemini",
+      "start_allowed": true,
+      "version": "0.65.0",
+      "version_error": null
+    }
+  ],
+  "services": {
+    "hub": {
+      "addr": "127.0.0.1:8185",
+      "reachable": true
+    },
+    "meter_front_door": {
+      "addr": "127.0.0.1:4110",
+      "error": null,
+      "healthy": true,
+      "http_status": 200,
+      "path": "/__meter/health",
+      "reachable": true
+    }
+  },
+  "summary": {
+    "agents_total": 10,
+    "banned_ids": 0,
+    "headless_resolved": 10,
+    "start_refused": [
+      "dsh"
+    ]
+  }
+}

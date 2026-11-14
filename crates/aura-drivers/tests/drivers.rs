@@ -8,6 +8,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
+/// The interpreter of the fixture agents: `python3` on Unix, `python` on Windows runners.
+fn python() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
 fn fixture(name: &str) -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures")
@@ -55,7 +64,7 @@ struct Rig {
 
 fn spec_for(kind: Kind, mode: &str, log: &Path, dir: &Path) -> LaunchSpec {
     let argv = vec![
-        "python3".to_string(),
+        python().to_string(),
         fixture(kind.script()),
         mode.to_string(),
         log.to_string_lossy().into_owned(),
@@ -491,7 +500,11 @@ async fn a_child_that_ignores_stdin_close_is_killed_after_the_grace_period() {
     let exit = r.driver.close().await.unwrap();
     assert!(exit.killed, "{exit:?}");
     assert!(t.elapsed() < Duration::from_secs(5));
+    // Unix reports the killing signal; Windows has no signals (TerminateJobObject: plain exit code).
+    #[cfg(unix)]
     assert_eq!(exit.signal, Some(9));
+    #[cfg(windows)]
+    assert_eq!(exit.signal, None);
 }
 
 #[tokio::test]
@@ -505,7 +518,7 @@ async fn a_silent_agent_times_out_in_the_handshake_and_is_reaped() {
         "s",
         dir.path().to_path_buf(),
         vec![
-            "python3".into(),
+            python().into(),
             "-c".into(),
             "import time; time.sleep(60)".into(),
         ],
@@ -542,6 +555,7 @@ async fn a_missing_executable_is_an_error_not_a_panic() {
         .contains("cannot start"));
 }
 
+// Windows has no `/bin/sh`; the same stray lines come from a python wrapper there.
 #[tokio::test]
 async fn stray_stdout_lines_are_counted_not_trusted() {
     let dir = tempfile::tempdir().unwrap();
@@ -553,16 +567,31 @@ async fn stray_stdout_lines_are_counted_not_trusted() {
         "default",
         "s",
         dir.path().to_path_buf(),
-        vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            format!("echo 'Loading v1.2...'; printf '\\033]0;x\\007not json\\n'; exec python3 {script} turn"),
-        ],
+        stray_then_fixture(&script),
     );
     d.start(&spec).await.unwrap();
     let exit = d.close().await.unwrap();
     assert_eq!(exit.unmapped.get("stray_stdout_line"), Some(&2));
     while rx.try_recv().is_ok() {}
+}
+
+/// An agent that prints two stray stdout lines, then becomes the `agent_acp.py` fixture.
+#[cfg(unix)]
+fn stray_then_fixture(script: &str) -> Vec<String> {
+    vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        format!("echo 'Loading v1.2...'; printf '\\033]0;x\\007not json\\n'; exec python3 {script} turn"),
+    ]
+}
+
+#[cfg(windows)]
+fn stray_then_fixture(script: &str) -> Vec<String> {
+    let code = format!(
+        "import sys,subprocess; sys.stdout.write('Loading v1.2...\\n\\x1b]0;x\\x07not json\\n'); \
+         sys.stdout.flush(); sys.exit(subprocess.call(['python', r'{script}', 'turn']))"
+    );
+    vec!["python".into(), "-c".into(), code]
 }
 
 // ---------------------------------------------------------------- Claude stream-json
@@ -716,30 +745,35 @@ async fn claude_crash_hang_cancel_and_api_errors() {
     ));
     r.driver.close().await.unwrap();
 
-    // SIGINT cancels: the fake ends the turn with an error result
-    let mut r = rig(Kind::Claude);
-    let spec = r.spec(Kind::Claude, "hang");
-    r.driver.start(&spec).await.unwrap();
-    r.driver
-        .send(Command::Prompt { text: "x".into() })
-        .await
-        .unwrap();
-    r.until(|e| {
-        matches!(
-            &e.body,
-            Body::Chunk {
-                role: Role::Agent,
-                ..
-            }
-        )
-    })
-    .await;
-    r.driver.send(Command::Cancel).await.unwrap();
-    let evs = r.until(|e| matches!(e.body, Body::Error { .. })).await;
-    assert!(
-        matches!(&evs.last().unwrap().body, Body::Error { message, .. } if message == "interrupted")
-    );
-    r.driver.close().await.unwrap();
+    // SIGINT cancels: the fake ends the turn with an error result. Unix only by nature: on
+    // Windows the interrupt is Ctrl-Break to the child's process group, which needs a console
+    // shared with aura; CI has none, so that path is UNVERIFIED there (see README).
+    #[cfg(unix)]
+    {
+        let mut r = rig(Kind::Claude);
+        let spec = r.spec(Kind::Claude, "hang");
+        r.driver.start(&spec).await.unwrap();
+        r.driver
+            .send(Command::Prompt { text: "x".into() })
+            .await
+            .unwrap();
+        r.until(|e| {
+            matches!(
+                &e.body,
+                Body::Chunk {
+                    role: Role::Agent,
+                    ..
+                }
+            )
+        })
+        .await;
+        r.driver.send(Command::Cancel).await.unwrap();
+        let evs = r.until(|e| matches!(e.body, Body::Error { .. })).await;
+        assert!(
+            matches!(&evs.last().unwrap().body, Body::Error { message, .. } if message == "interrupted")
+        );
+        r.driver.close().await.unwrap();
+    }
 
     // a rate-limited result is a retryable rate_limit error, not a turn end
     let (_, evs, _) = one_turn_until_error(Kind::Claude, "error").await;

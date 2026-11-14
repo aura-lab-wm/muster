@@ -177,6 +177,14 @@ pub enum Body {
         level: String,
         message: String,
     },
+    /// The prompt a user sent, as the transcript shows it. Emitted by aura-server (never by a
+    /// driver) when a prompt starts a turn (a queued prompt: when its turn really starts) and
+    /// when a steer is accepted (`steer: true`). The text is sanitised and secret-masked.
+    UserPrompt {
+        text: String,
+        #[serde(default)]
+        steer: bool,
+    },
     /// An agent payload aura has no mapping for. Emitted only under `--raw`; counted otherwise.
     Raw {
         payload: Value,
@@ -285,6 +293,7 @@ impl Event {
                 *level = c(level);
                 *message = sanitize::mask_secrets(&c(message));
             }
+            Body::UserPrompt { text, .. } => *text = sanitize::mask_secrets(&t(text)),
             Body::Raw { payload } => {
                 *payload = sanitize::mask_value(&sanitize::clean_value(payload))
             }
@@ -403,6 +412,10 @@ mod tests {
                 level: "warn".into(),
                 message: "m".into(),
             },
+            Body::UserPrompt {
+                text: "do it".into(),
+                steer: true,
+            },
             Body::Raw {
                 payload: json!({"a": [1]}),
             },
@@ -488,5 +501,28 @@ mod tests {
             },
         );
         assert!(!crate::denylist::is_banned(&e.to_line()));
+    }
+
+    #[test]
+    fn a_user_prompt_is_cleaned_and_masked() {
+        let e = Event::new(
+            "s",
+            1,
+            Body::UserPrompt {
+                text: "use sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 \u{1b}[31mnow\nline2"
+                    .into(),
+                steer: false,
+            },
+        );
+        let Body::UserPrompt { text, steer } = &e.body else {
+            panic!()
+        };
+        assert!(
+            !text.contains("abcdefghijklmnop") && !text.contains('\u{1b}'),
+            "{text}"
+        );
+        assert!(text.contains("line2") && !steer);
+        let v: Value = serde_json::from_str(&e.to_line()).unwrap();
+        assert_eq!(v["type"], "user_prompt");
     }
 }

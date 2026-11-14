@@ -1,0 +1,181 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import type { AuraEvent } from "../api/types";
+import { contextTape, ganttOf, initSession, needsYou, permissionVerb, reduceAll, reduceEvent } from "./events";
+import { diffTexts, parseUnified } from "./diff";
+
+const golden = (name: string): AuraEvent[] =>
+  readFileSync(resolve(__dirname, "../../../crates/aura-drivers/tests/golden", name), "utf8")
+    .split("\n").filter(Boolean).map((l) => JSON.parse(l) as AuraEvent);
+
+const rows = (s: ReturnType<typeof reduceAll>) => s.items.flatMap((i) => (i.k === "trace" ? i.rows : []));
+const at = (evs: AuraEvent[]): AuraEvent[] => evs.map((e, i) => ({ ...e, t: i * 100 }) as AuraEvent);
+
+describe("golden claude turn", () => {
+  const evs = at(golden("claude_turn.jsonl"));
+  const s = reduceAll("sess-1", evs.map((event, i) => ({ seq: i + 1, event })));
+
+  it("opens one turn and closes it on turn_end", () => {
+    expect(s.turns).toHaveLength(1);
+    expect(s.open).toBeNull();
+    expect(s.turns[0].durationMs).toBe(1234);
+    expect(s.turns[0].stopReason).toBe("end_turn");
+    expect(s.exitCode).toBe(0);
+    expect(s.lastSeq).toBe(evs.length);
+  });
+
+  it("builds the transcript: agent text is joined, thoughts and tools go to the trace", () => {
+    const agent = s.items.filter((i) => i.k === "agent");
+    expect(agent.map((a) => (a.k === "agent" ? a.text : ""))).toEqual(["Checking now\nok", "pong"]);
+    expect(rows(s).map((r) => [r.n, r.kind])).toEqual([[1, "thought"], [2, "run"]]);
+  });
+
+  it("times trace rows from event t and closes them", () => {
+    const [thought, run] = rows(s);
+    expect(thought.startMs).toBe(100);
+    expect(thought.endMs).toBe(200);
+    expect(run.status).toBe("ok");
+    expect(run.endMs).toBe(evs.findIndex((e) => e.type === "tool_update") * 100);
+    expect(run.output).toBe("total 0");
+  });
+
+  it("takes the turn's latest usage snapshot (replace, not add) and tracks context", () => {
+    const u = s.turns[0].usage;
+    expect(u).toMatchObject({ input: 7, output: 49, thought: 12, cacheRead: 2500, cacheWrite: 500 });
+    expect(s.context).toEqual({ used: 1504, size: 1000000 });
+    expect(s.turns[0].costUsd).toBe(0.01);
+    expect(s.rateLimits.seven_day.usedPct).toBe(73);
+  });
+
+  it("counts every event type, including the ones with no screen yet", () => {
+    expect(s.counts.chunk).toBe(4);
+    expect(s.counts.usage).toBe(3);
+    expect(s.counts.rate_limit).toBe(1);
+  });
+});
+
+describe("golden codex turn", () => {
+  const s = reduceAll("sess-1", at(golden("codex_turn.jsonl")).map((event) => ({ event })));
+  it("takes the plan and a unified diff", () => {
+    expect(s.plan.map((p) => p.status)).toEqual(["done", "running", "pending"]);
+    const d = s.items.find((i) => i.k === "diff");
+    expect(d && d.k === "diff" && [d.diff.path, d.diff.added, d.diff.removed]).toEqual(["/work/a.txt", 1, 1]);
+    expect(s.turns[0].files["/work/a.txt"]).toEqual({ added: 1, removed: 1 });
+  });
+});
+
+describe("golden acp turn", () => {
+  const s = reduceAll("sess-1", at(golden("acp_turn.jsonl")).map((event) => ({ event })));
+  it("diffs old/new texts when no unified diff is given", () => {
+    const d = s.items.find((i) => i.k === "diff");
+    expect(d && d.k === "diff" && d.diff.lines.map((l) => l.kind + ":" + l.text)).toEqual(["del:one", "add:two"]);
+  });
+  it("keeps context from the usage event that has one", () => {
+    expect(s.context).toEqual({ used: 1234, size: 200000 });
+  });
+});
+
+describe("turns and the context tape", () => {
+  const usage = (t: number, used: number): AuraEvent => ({ session: "s", t, type: "usage", input: 1, output: 1, thought: null, cache_read: null, cache_write: null, context_used: used, context_size: 1000, cost_usd: null, source: "stream" });
+  const end = (t: number): AuraEvent => ({ session: "s", t, type: "turn_end", stop_reason: "end_turn", duration_ms: 1 });
+  const prompt = (t: number, text: string): AuraEvent => ({ session: "s", t, type: "user_prompt", text });
+  const s = reduceAll("s", [prompt(0, "a"), usage(1, 20), usage(2, 80), end(3), prompt(4, "b"), usage(5, 150), end(6), prompt(7, "c"), usage(8, 190)].map((event) => ({ event })));
+
+  it("segments are the base plus the growth of each turn, the open turn is live", () => {
+    expect(contextTape(s)).toEqual([
+      { kind: "base", turn: null, tokens: 20, live: false },
+      { kind: "turn", turn: 1, tokens: 60, live: false },
+      { kind: "turn", turn: 2, tokens: 70, live: false },
+      { kind: "turn", turn: 3, tokens: 40, live: true },
+    ]);
+  });
+
+  it("a prompt during a turn is a steer inside the same turn, not a new turn", () => {
+    const x = reduceAll("s", [prompt(0, "a"), { session: "s", t: 1, type: "user_prompt", text: "b", steer: true } as AuraEvent].map((event) => ({ event })));
+    expect(x.turns).toHaveLength(1);
+    expect(x.items.filter((i) => i.k === "user")).toHaveLength(2);
+  });
+
+  it("reduceEvent does not mutate its input", () => {
+    const before = initSession("s");
+    const after = reduceEvent(before, prompt(0, "x"));
+    expect(before.turns).toHaveLength(0);
+    expect(after.turns).toHaveLength(1);
+  });
+
+  it("gantt positions are fractions of the turn span", () => {
+    const x = reduceAll("s", [
+      prompt(0, "go"),
+      { session: "s", t: 100, type: "tool_call", id: "a", kind: "read", title: "r", status: "running", locations: ["f"] },
+      { session: "s", t: 300, type: "tool_update", id: "a", status: "ok", output_delta: null, diff: null },
+      end(1000),
+    ].map((event) => ({ event }) as { event: AuraEvent }));
+    const trace = x.items.find((i) => i.k === "trace");
+    if (!trace || trace.k !== "trace") throw new Error();
+    const g = ganttOf(trace.rows[0], x.turns[0], x.lastT);
+    expect(g.left).toBeCloseTo(0.1);
+    expect(g.width).toBeCloseTo(0.2);
+  });
+});
+
+describe("pending permissions (the needs-you inbox)", () => {
+  const req: AuraEvent = { session: "s", t: 5, type: "permission_request", id: "p1", tool: "run", title: "cargo test -p aura", options: ["allow_once", "allow_always", "reject_once"] };
+  it("a request is pending until decided", () => {
+    const a = reduceAll("s", [{ event: req }]);
+    expect(needsYou({ s: a })).toEqual([{ session: "s", perm: { id: "p1", tool: "run", title: "cargo test -p aura", options: ["allow_once", "allow_always", "reject_once"], t: 5 } }]);
+    const b = reduceEvent(a, { session: "s", t: 6, type: "permission_decided", id: "p1", option: "allow_once", by: "user" });
+    expect(needsYou({ s: b })).toEqual([]);
+    expect(b.decided).toEqual([{ id: "p1", option: "allow_once", by: "user" }]);
+  });
+  it("a replayed duplicate request is not doubled", () => {
+    const a = reduceAll("s", [{ event: req }, { event: req }]);
+    expect(a.pending).toHaveLength(1);
+  });
+  it("verbs", () => {
+    expect(permissionVerb("run")).toBe("Wants to run a command");
+    expect(permissionVerb("mcp__x")).toBe("Wants to use mcp__x");
+  });
+});
+
+describe("diff", () => {
+  it("parses a unified diff with line numbers", () => {
+    const r = parseUnified("@@ -39,2 +39,3 @@ enum Cmd\n enum Cmd {\n-    Agents,\n+    A,\n+    B,\n");
+    expect(r.lines.map((l) => [l.kind, l.a, l.b])).toEqual([["ctx", 39, 39], ["del", 40, null], ["add", null, 40], ["add", null, 41]]);
+  });
+  it("diffs two texts and trims context", () => {
+    const r = diffTexts("1\n2\n3\n4\n5\n6\n7\n8\n9", "1\n2\n3\n4\nX\n6\n7\n8\n9");
+    expect(r.lines.filter((l) => l.kind !== "ctx").map((l) => l.text)).toEqual(["5", "X"]);
+    expect(r.lines.length).toBe(6);
+  });
+});
+
+describe("usage semantics", () => {
+  const base = { session: "s", t: 0 } as const;
+  const usage = (t: number, o: Partial<Extract<AuraEvent, { type: "usage" }>>): AuraEvent =>
+    ({ ...base, t, type: "usage", input: null, output: null, thought: null, cache_read: null, cache_write: null, context_used: null, context_size: null, cost_usd: null, source: "stream", ...o }) as AuraEvent;
+  const user = (t: number): AuraEvent => ({ ...base, t, type: "user_prompt", text: "go" }) as AuraEvent;
+  const end = (t: number): AuraEvent => ({ ...base, t, type: "turn_end", stop_reason: "end_turn", duration_ms: 5 }) as AuraEvent;
+
+  it("replaces populated fields (cumulative snapshots) and never adds them", () => {
+    const s = reduceAll("s", [user(0), usage(1, { input: 3, output: 5, cache_read: 100 }), usage(2, { output: 10 }), usage(3, { input: 4, output: 10 })].map((event, i) => ({ seq: i + 1, event })));
+    expect(s.turns).toHaveLength(1);
+    expect(s.turns[0].usage).toMatchObject({ input: 4, output: 10, cacheRead: 100 });
+    expect(s.turns[0].samples.map((x) => x.out)).toEqual([5, 10, 10]);
+  });
+
+  it("attaches usage that trails turn_end to that turn, not to a new one", () => {
+    const evs = [user(0), usage(1, { output: 5 }), end(2), usage(3, { output: 9, cost_usd: 0.5 }), user(4)];
+    const s = reduceAll("s", evs.map((event, i) => ({ seq: i + 1, event })));
+    expect(s.turns).toHaveLength(2); // the second prompt is turn 2, and only it
+    expect(s.turns[0].usage.output).toBe(9);
+    expect(s.turns[0].costUsd).toBe(0.5);
+    expect(s.turns[1].prompt).toBe("go");
+    expect(s.turns[1].usage.output).toBe(0);
+  });
+
+  it("opens a turn for usage only when there is none at all", () => {
+    const s = reduceAll("s", [{ seq: 1, event: usage(1, { output: 2 }) }]);
+    expect(s.turns).toHaveLength(1);
+  });
+});

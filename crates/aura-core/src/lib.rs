@@ -6,6 +6,7 @@
 pub mod denylist;
 pub mod doctor;
 pub mod event;
+pub mod fsx;
 pub mod guard;
 pub mod labels;
 pub mod manifest;

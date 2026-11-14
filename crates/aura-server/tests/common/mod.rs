@@ -1,0 +1,219 @@
+//! A real aura-server bound on 127.0.0.1:<free port>, with fake agents per child.
+
+#![allow(dead_code)]
+
+use aura_server::{start, ServerConfig, ServerHandle};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+
+pub fn fixture(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub fn fake(script: &str, mode: &str) -> Vec<String> {
+    // `python3` on Unix, `python` on the Windows runners
+    let py = if cfg!(windows) { "python" } else { "python3" };
+    vec![py.into(), fixture(script), mode.into()]
+}
+
+pub struct Srv {
+    pub port: u16,
+    pub token: String,
+    pub home: tempfile::TempDir,
+    pub repo: tempfile::TempDir,
+    pub http: reqwest::Client,
+    handle: Option<ServerHandle>,
+}
+
+pub fn git(dir: &Path, args: &[&str]) {
+    let o = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+impl Srv {
+    pub async fn new(overrides: &[(&str, Vec<String>)]) -> Srv {
+        Srv::with(overrides, |_| {}).await
+    }
+
+    /// A server whose config the test may adjust (caps, ...).
+    pub async fn with(
+        overrides: &[(&str, Vec<String>)],
+        tweak: impl FnOnce(&mut ServerConfig),
+    ) -> Srv {
+        let home = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+        git(repo.path(), &["add", "-A"]);
+        git(
+            repo.path(),
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+        let mut cfg = ServerConfig::new(repo.path().to_path_buf());
+        cfg.port = 0;
+        cfg.home = home.path().to_path_buf();
+        cfg.external_tools = false;
+        for (a, v) in overrides {
+            cfg.argv_overrides.insert(a.to_string(), v.clone());
+        }
+        tweak(&mut cfg);
+        let (addr, token, handle) = start(cfg).await.unwrap();
+        assert!(addr.ip().is_loopback());
+        Srv {
+            port: addr.port(),
+            token,
+            home,
+            repo,
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
+            handle: Some(handle),
+        }
+    }
+
+    pub fn origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn url(&self, p: &str) -> String {
+        format!("{}{p}", self.origin())
+    }
+
+    pub fn cookie(&self) -> String {
+        format!("aura_session={}", self.token)
+    }
+
+    /// A GET as the page itself would send it.
+    pub async fn get(&self, p: &str) -> reqwest::Response {
+        self.http
+            .get(self.url(p))
+            .header("Cookie", self.cookie())
+            .send()
+            .await
+            .unwrap()
+    }
+
+    pub async fn get_json(&self, p: &str) -> Value {
+        let r = self.get(p).await;
+        let s = r.status();
+        let v: Value = r.json().await.unwrap();
+        assert!(s.is_success(), "GET {p}: {s} {v}");
+        v
+    }
+
+    pub async fn post(&self, p: &str, body: Value) -> reqwest::Response {
+        self.http
+            .post(self.url(p))
+            .header("Cookie", self.cookie())
+            .header("Origin", self.origin())
+            .header("X-Aura", "1")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    pub async fn post_json(&self, p: &str, body: Value) -> Value {
+        let r = self.post(p, body).await;
+        let s = r.status();
+        let v: Value = r.json().await.unwrap();
+        assert!(s.is_success(), "POST {p}: {s} {v}");
+        v
+    }
+
+    pub async fn ws(&self) -> Ws {
+        let mut req = format!("ws://127.0.0.1:{}/ws", self.port)
+            .into_client_request()
+            .unwrap();
+        req.headers_mut()
+            .insert("Origin", HeaderValue::from_str(&self.origin()).unwrap());
+        req.headers_mut()
+            .insert("Cookie", HeaderValue::from_str(&self.cookie()).unwrap());
+        let (s, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        Ws(s)
+    }
+
+    pub async fn start_session(&self, agent: &str, permission: &str) -> String {
+        let v = self
+            .post_json(
+                "/api/v1/sessions",
+                json!({"agent": agent, "cwd": self.repo.path(), "permission": permission}),
+            )
+            .await;
+        v["id"].as_str().unwrap().to_string()
+    }
+
+    pub fn repo(&self) -> PathBuf {
+        self.repo.path().to_path_buf()
+    }
+
+    pub async fn stop(mut self) {
+        if let Some(h) = self.handle.take() {
+            h.stop().await;
+        }
+    }
+}
+
+pub struct Ws(
+    pub tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+);
+
+impl Ws {
+    /// The next JSON text message (30 s at most).
+    pub async fn next(&mut self) -> Value {
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(30), self.0.next())
+                .await
+                .expect("no WebSocket message in 30 s")
+                .expect("WebSocket closed")
+                .expect("WebSocket error");
+            if let tokio_tungstenite::tungstenite::Message::Text(t) = m {
+                return serde_json::from_str(t.as_str()).unwrap();
+            }
+        }
+    }
+
+    /// Read until `pred` holds; every message read comes back, the last one matching.
+    pub async fn until(&mut self, mut pred: impl FnMut(&Value) -> bool) -> Vec<Value> {
+        let mut seen = Vec::new();
+        loop {
+            let m = self.next().await;
+            let done = pred(&m);
+            seen.push(m);
+            if done {
+                return seen;
+            }
+        }
+    }
+}
+
+pub fn is_event(m: &Value, session: &str, ty: &str) -> bool {
+    m["type"] == "event" && m["session"] == session && m["event"]["type"] == ty
+}

@@ -77,9 +77,8 @@ impl Registry {
 
 /// Find the binary: explicit candidates first (in order), then `$PATH`.
 pub fn resolve(m: &Manifest) -> Option<Resolved> {
-    for c in &m.binary.candidates {
-        let p = paths::expand(c);
-        if paths::is_executable(&p) {
+    for c in m.binary.candidates_here() {
+        if let Some(p) = paths::resolve_file(&paths::expand(c)) {
             return Some(Resolved {
                 path: p,
                 via: "candidate",
@@ -230,7 +229,6 @@ pub fn inspect(m: &Manifest) -> AgentInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn builtin_registry_has_ten_agents_in_order() {
@@ -278,12 +276,26 @@ mod tests {
     #[test]
     fn resolve_prefers_candidates_then_path() {
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("fake-agent");
-        std::fs::write(&bin, "#!/bin/sh\necho 'Fake 1.2.3'\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        let bin = {
+            use std::os::unix::fs::PermissionsExt;
+            let bin = dir.path().join("fake-agent");
+            std::fs::write(&bin, "#!/bin/sh\necho 'Fake 1.2.3'\n").unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bin
+        };
+        // Windows: the candidate is named without an extension; PATHEXT finds fake-agent.cmd.
+        #[cfg(windows)]
+        let (bin, named) = {
+            let bin = dir.path().join("fake-agent.cmd");
+            std::fs::write(&bin, "@echo off\r\necho Fake 1.2.3\r\n").unwrap();
+            (bin, dir.path().join("fake-agent"))
+        };
+        #[cfg(unix)]
+        let named = bin.clone();
         let text = format!(
-            "name=\"fake\"\ndisplay=\"Fake\"\ndriver=\"acp\"\nversion_args=[\"--version\"]\nheadless_args=[\"acp\"]\n[binary]\nname=\"definitely-not-on-path\"\ncandidates=[\"/nonexistent/x\", \"{}\"]\n",
-            bin.display()
+            "name=\"fake\"\ndisplay=\"Fake\"\ndriver=\"acp\"\nversion_args=[\"--version\"]\nheadless_args=[\"acp\"]\n[binary]\nname=\"definitely-not-on-path\"\ncandidates=[\"/nonexistent/x\", '{}']\n",
+            named.display()
         );
         let m = Manifest::parse(&text).unwrap();
         let r = resolve(&m).unwrap();

@@ -124,11 +124,12 @@ struct Session {
 impl Session {
     fn spawn(argv: &[String], timeout: Duration) -> std::io::Result<Session> {
         let started = Instant::now();
-        let mut child = proc::command(argv)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
+        let mut child = proc::spawn(
+            proc::command(argv)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )?;
         let rx = spawn_reader(child.stdout.take().expect("piped"));
         let mut err = child.stderr.take().expect("piped");
         let (etx, stderr_rx) = mpsc::channel();
@@ -243,18 +244,14 @@ impl Session {
         drop(self.stdin.take());
         let status = proc::wait_grace(&mut self.child, grace);
         let (how, code, signal) = match status {
-            Some(s) => {
-                use std::os::unix::process::ExitStatusExt;
-                ("exited_on_stdin_close", s.code(), s.signal())
-            }
+            Some(s) => ("exited_on_stdin_close", s.code(), proc::exit_signal(&s)),
             None => {
                 proc::kill_group(pid);
                 let s = self.child.wait().ok();
-                use std::os::unix::process::ExitStatusExt;
                 (
                     "killed_after_grace",
                     s.as_ref().and_then(|s| s.code()),
-                    s.as_ref().and_then(|s| s.signal()),
+                    s.as_ref().and_then(proc::exit_signal),
                 )
             }
         };
@@ -635,25 +632,20 @@ pub fn sheet_path(agent: &str) -> PathBuf {
 
 /// Write a sheet atomically: directory 0700, file 0600.
 pub fn save_sheet(agent: &str, sheet: &Value) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
     let path = sheet_path(agent);
     let dir = path.parent().expect("has parent");
     let home = paths::aura_home();
     for d in [home.as_path(), dir] {
         if !d.exists() {
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(d)?;
+            crate::fsx::create_private_dir_all(d)?;
         }
-        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700))?;
+        crate::fsx::set_private_dir(d)?;
     }
     let tmp = dir.join(format!(".{agent}.json.tmp{}", std::process::id()));
-    let mut f = std::fs::OpenOptions::new()
+    let mut f = crate::fsx::private_open_options()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
         .open(&tmp)?;
     f.write_all(
         serde_json::to_string_pretty(sheet)
@@ -663,7 +655,8 @@ pub fn save_sheet(agent: &str, sheet: &Value) -> std::io::Result<PathBuf> {
     f.write_all(b"\n")?;
     f.sync_all()?;
     drop(f);
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    crate::fsx::set_private_file(&tmp)?;
+    // Windows: rename over an existing file replaces it (std uses MOVEFILE_REPLACE_EXISTING).
     std::fs::rename(&tmp, &path)?;
     Ok(path)
 }

@@ -1,0 +1,284 @@
+{
+  "agent_patcher": {
+    "error": null,
+    "path": "/Users/me/.local/bin/agent-patcher"
+  },
+  "agents": [
+    {
+      "builds": [
+        {
+          "exec": "/Users/me/.local/bin/claude",
+          "name": "standard",
+          "present": true,
+          "probe": true,
+          "proof": "PROVEN 2026-11-14: `ls -l ~/.local/bin/claude` is a symlink to versions/2.1.325; `claude --version` = 2.1.325; ~/.claude/bin/claude execs ~/.local/bin/claude (read the script)",
+          "via": "~/.local/bin/claude -> ~/.local/share/claude/versions/<current> (Mach-O)"
+        },
+        {
+          "exec": "/Users/me/.claude/scripts/claude-lean.sh",
+          "name": "max",
+          "present": true,
+          "probe": false,
+          "proof": "PROVEN 2026-11-14: `claude-lean.sh --dry-run --auth account --mcp all` printed `would run: claude --dangerously-skip-permissions --settings {env:{ANTHROPIC_BASE_URL:https://api.anthropic.com,...}}`; zsh `whence -p claude` = ~/.claude/bin/claude. Not probed: the wrapper scans transcripts and builds MCP config before it execs.",
+          "via": "claude-lean.sh --auth account --mcp all -> `claude` on PATH (~/.claude/bin/claude wrapper) -> ~/.local/bin/claude; sets ANTHROPIC_BASE_URL=https://api.anthropic.com in --settings"
+        },
+        {
+          "exec": "/Users/me/.claude/scripts/claude-lean.sh",
+          "name": "lean",
+          "present": true,
+          "probe": false,
+          "proof": "PROVEN 2026-11-14: `claude-lean.sh --dry-run --mcp auto` printed `would run: claude --dangerously-skip-permissions --strict-mcp-config --mcp-config <tmp>`. Not probed: same wrapper work as max.",
+          "via": "claude-lean.sh --mcp auto -> `claude` on PATH -> ~/.local/bin/claude, with --strict-mcp-config and a temp MCP config"
+        },
+        {
+          "exec": "/Users/me/.claude/bin/tor-claude",
+          "name": "tor",
+          "present": true,
+          "probe": false,
+          "proof": "PROVEN 2026-11-14 (script read): tor-claude sets CLAUDE_BIN=$HOME/.local/bin/claude when executable. Never probed: it asks for sudo and changes pf rules.",
+          "via": "tor-claude -> ~/.local/bin/claude under a setgid helper with HTTP(S)_PROXY on 127.0.0.1:8118 and a pf anchor"
+        },
+        {
+          "exec": "/Users/me/.local/bin/claude-inj-280",
+          "name": "inj-280",
+          "present": true,
+          "probe": true,
+          "proof": "PROVEN 2026-11-14 (script read): exec bun \"$CLAUDE_INJ_280_CLI\" with the bypass flag; the cli file exists on disk.",
+          "via": "claude-inj-280 -> bun ~/.tweakcc/injectable/claude-code-2.1.280-multifile/cli --dangerously-skip-permissions (loose JS tree, stock, no prompt patches)"
+        }
+      ],
+      "display": "Claude Code",
+      "driver": "claude-stream",
+      "installed": true,
+      "name": "claude",
+      "patch": {
+        "detail": "2.1.325 binary 2.1.325, tweakcc record 2.1.325, statusline toolkit.py + money row",
+        "drift": null,
+        "state": "stock"
+      },
+      "path": "/Users/me/.local/bin/claude",
+      "resolved_via": "candidate",
+      "version": "2.1.325",
+      "version_error": null
+    },
+    {
+      "builds": [
+        {
+          "exec": "/Users/me/.local/bin/codex",
+          "name": "default",
+          "present": true,
+          "probe": true,
+          "proof": "PROVEN 2026-11-14 (script read) for the wrapper; `codex --version` = codex-cli 0.167.2",
+          "via": "~/.local/bin/codex (cxstatusline wrapper) -> ~/.local/libexec/cxstatusline/current/{bin/,}codex"
+        },
+        {
+          "exec": "/Users/me/.local/bin/codex-kira",
+          "name": "kira",
+          "present": true,
+          "probe": true,
+          "proof": "INFERRED: the launcher exists; its target was not read",
+          "via": "~/.local/bin/codex-kira (109-byte launcher)"
+        }
+      ],
+      "display": "Codex",
+      "driver": "codex-app-server",
+      "installed": true,
+      "name": "codex",
+      "patch": {
+        "detail": "0.167.2 cxstatusline 0.167.2",
+        "drift": null,
+        "state": "patched"
+      },
+      "path": "/Users/me/.local/bin/codex",
+      "resolved_via": "candidate",
+      "version": "0.167.2",
+      "version_error": null
+    },
+    {
+      "builds": [
+        {
+          "exec": "/Users/me/.grok/bin/grok",
+          "name": "default",
+          "present": true,
+          "probe": true,
+          "proof": "PROVEN 2026-11-14: symlink read; `grok --version` = grok 1.0.77",
+          "via": "~/.grok/bin/grok -> ~/.grok/downloads/grok-<v>-macos-aarch64"
+        }
+      ],
+      "display": "Grok",
+      "driver": "acp",
+      "installed": true,
+      "name": "grok",
+      "patch": {
+        "detail": "footer footer wired",
+        "drift": null,
+        "state": "patched"
+      },
+      "path": "/Users/me/.grok/bin/grok",
+      "resolved_via": "candidate",
+      "version": "1.0.77",
+      "version_error": null
+    },
+    {
+      "builds": [
+        {
+          "exec": "/opt/homebrew/bin/agy",
+          "name": "default",
+          "present": true,
+          "probe": true,
+          "proof": "PROVEN 2026-11-14: `agy acp --help` = Start the Agent Client Protocol (ACP) stdio server",
+          "via": "/opt/homebrew/bin/agy"
+        }
+      ],
+      "display": "Antigravity",
+      "driver": "acp",
+      "installed": true,
+      "name": "agy",
+      "patch": {
+        "detail": "footer footer wired",
+        "drift": null,
+        "state": "patched"
+      },
+      "path": "/opt/homebrew/bin/agy",
+      "resolved_via": "candidate",
+      "version": "1.5.9",
+      "version_error": null
+    },
+    {
+      "builds": [
+        {
+          "exec": "/opt/homebrew/bin/qwen",
+          "name": "default",
+          "present": true,
+          "probe": true,
+          "proof": "PROVEN 2026-11-14: `qwen --help` lists --acp (Starts the agent in ACP mode)",
+          "via": "/opt/homebrew/bin/qwen -> node_modules/@qwen-code/qwen-code/cli-entry.js"
+        }
+      ],
+      "display": "Qwen Code",
+      "driver": "acp",
+      "installed": true,
+      "name": "qwen",
+      "patch": {
+        "detail": "footer footer wired",
+        "drift": null,
+        "state": "patched"
+      },
+      "path": "/opt/homebrew/bin/qwen",
+      "resolved_via": "candidate",
+      "version": "0.27.1",
+      "version_error": null
+    },
+    {
+      "builds": [
+        {
+          "exec": "/Users/me/.kimi-code/bin/kimi",
+          "name": "default",
+          "present": true,
+          "probe": true,
+          "proof": "PROVEN 2026-11-14: `kimi acp --help` = Run kimi-code as an Agent Client Protocol (ACP) server over stdio",
+          "via": "~/.kimi-code/bin/kimi"
+        }
+      ],
+      "display": "Kimi Code",
+      "driver": "acp",
+      "installed": true,
+      "name": "kimi",
+      "patch": {
+        "detail": "footer footer wired",
+        "drift": null,
+        "state": "patched"
+      },
+      "path": "/Users/me/.kimi-code/bin/kimi",
+      "resolved_via": "candidate",
+      "version": "2.5.2",
+      "version_error": null
+    },
+    {
+      "builds": [
+        {
+          "exec": "/opt/homebrew/bin/dsh",
+          "name": "default",
+          "present": true,
+          "probe": true,
+          "proof": "PROVEN 2026-11-14: `dsh --profile acp --help` = Serve automation clients over Agent Client Protocol stdio",
+          "via": "/opt/homebrew/bin/dsh -> the dsh package bin.js"
+        }
+      ],
+      "display": "DSH",
+      "driver": "acp",
+      "installed": true,
+      "name": "dsh",
+      "patch": null,
+      "path": "/opt/homebrew/bin/dsh",
+      "resolved_via": "candidate",
+      "version": "0.2.2-rc.1",
+      "version_error": null
+    },
+    {
+      "builds": [
+        {
+          "exec": "/Users/me/.local/bin/copilot",
+          "name": "default",
+          "present": true,
+          "probe": true,
+          "proof": "PROVEN 2026-11-14: `copilot --help` lists --acp (Start as Agent Client Protocol server)",
+          "via": "~/.local/bin/copilot"
+        }
+      ],
+      "display": "Copilot",
+      "driver": "acp",
+      "installed": true,
+      "name": "copilot",
+      "patch": null,
+      "path": "/Users/me/.local/bin/copilot",
+      "resolved_via": "candidate",
+      "version": "0.0.400",
+      "version_error": null
+    },
+    {
+      "builds": [
+        {
+          "exec": "/Users/me/.local/bin/muse",
+          "name": "default",
+          "present": true,
+          "probe": true,
+          "proof": "PROVEN 2026-11-14: `muse acp --help` = serve the Agent Client Protocol (ACP v1) to an editor over stdio",
+          "via": "~/.local/bin/muse (launcher) -> ~/.local/bin/muse-bin-<v>"
+        }
+      ],
+      "display": "Muse",
+      "driver": "acp",
+      "installed": true,
+      "name": "muse",
+      "patch": null,
+      "path": "/Users/me/.local/bin/muse",
+      "resolved_via": "candidate",
+      "version": "1.4.20",
+      "version_error": null
+    },
+    {
+      "builds": [
+        {
+          "exec": "/opt/homebrew/bin/gemini",
+          "name": "default",
+          "present": true,
+          "probe": true,
+          "proof": "PROVEN 2026-11-14: `gemini --help` lists --acp (Starts the agent in ACP mode)",
+          "via": "/opt/homebrew/bin/gemini -> node_modules/@google/gemini-cli/bundle/gemini.js"
+        }
+      ],
+      "display": "Gemini CLI",
+      "driver": "acp",
+      "installed": true,
+      "name": "gemini",
+      "patch": null,
+      "path": "/opt/homebrew/bin/gemini",
+      "resolved_via": "candidate",
+      "version": "0.65.0",
+      "version_error": null
+    }
+  ],
+  "installed": 10,
+  "total": 10
+}

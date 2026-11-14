@@ -4,7 +4,6 @@
 use aura_core::rpc::{self, Frame, LineBuf};
 use aura_core::{proc, sanitize};
 use std::collections::VecDeque;
-use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -62,13 +61,29 @@ impl Host {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
             .kill_on_drop(true);
+        #[cfg(unix)]
+        c.process_group(0);
+        #[cfg(windows)]
+        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_SUSPENDED: the child only runs once
+        // `proc::contain` has put it in its Job Object (and fails closed if it cannot).
+        c.creation_flags(0x0000_0200 | 0x0800_0000 | 0x0000_0004);
         for (k, v) in env {
             c.env(k, v);
         }
         let mut child = c.spawn()?;
         let pid = child.id().unwrap_or(0);
+        #[cfg(windows)]
+        {
+            let r = match child.raw_handle() {
+                Some(h) if pid != 0 => proc::contain(pid, h as isize),
+                _ => Err(std::io::Error::other("no process handle to contain")),
+            };
+            if let Err(e) = r {
+                let _ = child.start_kill();
+                return Err(e);
+            }
+        }
         let mut stdout = child.stdout.take().expect("piped");
         let mut stderr = child.stderr.take().expect("piped");
         let mut stdin = child.stdin.take().expect("piped");
@@ -159,7 +174,7 @@ impl Host {
             let st = match child.wait().await {
                 Ok(s) => Status {
                     code: s.code(),
-                    signal: s.signal(),
+                    signal: proc::exit_signal(&s),
                 },
                 Err(_) => Status {
                     code: None,
@@ -182,6 +197,10 @@ impl Host {
     /// The child has been waited on; its pid may be reused, so the group is never signalled again.
     pub fn mark_reaped(&mut self) {
         self.reaped = true;
+        if self.pid != 0 {
+            // Windows: closes the Job Object (ends any straggler); Unix: nothing.
+            proc::release(self.pid);
+        }
     }
 
     pub fn write(&self, line: String) {
@@ -192,13 +211,11 @@ impl Host {
         let _ = self.w.send(W::CloseStdin);
     }
 
-    /// SIGINT to the child itself (what Ctrl-C does to a foreground agent).
+    /// SIGINT to the child itself (what Ctrl-C does to a foreground agent); on Windows,
+    /// Ctrl-Break to its process group.
     pub fn sigint(&self) {
         if self.pid != 0 && !self.reaped {
-            // SAFETY: kill only sends a signal; a stale pid yields ESRCH.
-            unsafe {
-                libc::kill(self.pid as libc::pid_t, libc::SIGINT);
-            }
+            proc::interrupt(self.pid);
         }
     }
 

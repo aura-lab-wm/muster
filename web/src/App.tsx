@@ -1,0 +1,118 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { api } from "./api/client";
+import { Chrome } from "./components/Chrome";
+import { Palette, type Cmd } from "./components/Palette";
+import { go } from "./route";
+import { useLoc } from "./route";
+import { DoctorScreen } from "./screens/Doctor";
+import { FleetScreen } from "./screens/Fleet";
+import { MoneyScreen } from "./screens/Money";
+import { RoutesScreen } from "./screens/Routes";
+import { SessionsScreen } from "./screens/Sessions";
+import { StartScreen } from "./screens/Start";
+import { needsYou } from "./state/events";
+import { loadRoutes } from "./state/routes";
+import { StoreProvider, useAsync, useStore } from "./state/store";
+import { useTheme } from "./theme";
+import { shortPath } from "./format";
+
+function Shell() {
+  const loc = useLoc();
+  const [theme, toggleTheme] = useTheme();
+  const [palette, setPalette] = useState(false);
+  const { sessions, logs, boot, toast, say, conn, agents } = useStore();
+
+  const current = useMemo(() => {
+    if (loc.id) return sessions.find((s) => s.id === loc.id) ?? null;
+    return sessions.find((s) => s.needs_you) ?? sessions.find((s) => s.status === "streaming") ?? sessions[0] ?? null;
+  }, [sessions, loc.id]);
+  const detail = useAsync(() => (current ? api.session(current.id) : Promise.resolve(null)), [current?.id]);
+  const permission = loc.screen === "sessions" ? detail.data?.permission ?? null : null;
+  const cwd = detail.data?.cwd ?? boot?.cwd_default ?? "";
+  const meta = `${shortPath(cwd, boot?.home?.replace(/\/\.aura-ai$/, ""))}${boot?.branch ? ` · ${boot.branch}` : ""}`;
+
+  const undo = useCallback(async () => {
+    if (!current) return;
+    const log = logs[current.id];
+    const turn = log && [...log.turns].reverse().find((t) => Object.keys(t.files).length);
+    if (!turn) { say("No turn with file changes to undo"); return; }
+    try {
+      const r = await api.undo(current.id, turn.n);
+      say(`Undid turn ${String(turn.n).padStart(2, "0")}. Redo ref ${r.redo_ref}`);
+    } catch (e) { say((e as Error).message); }
+  }, [current, logs, say]);
+
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const t = e.target as HTMLElement | null;
+      const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+      const dialogOpen = !!document.querySelector("[role=dialog]");
+      if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette((p) => !p); return; }
+      if (palette || dialogOpen) return;
+      if (mod && e.key.toLowerCase() === "t") { e.preventDefault(); go("start"); return; }
+      if (mod && e.key === "Enter" && !(t && t.hasAttribute("data-composer"))) {
+        const first = needsYou(logs)[0];
+        if (first && first.perm.options.includes("allow_once")) { e.preventDefault(); void api.permission(first.session, first.perm.id, "allow_once").catch((er: Error) => say(er.message)); }
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); void undo(); return; }
+      if (e.key === "Escape") {
+        if (loc.screen === "start") window.dispatchEvent(new Event("aura:cancel"));
+        else if (loc.screen === "sessions" && current && (current.status === "streaming" || current.status === "waiting")) window.dispatchEvent(new Event("aura:stop"));
+        return;
+      }
+      if (e.key === "Enter" && loc.screen === "start" && !typing && t?.tagName !== "BUTTON" && t?.tagName !== "A") window.dispatchEvent(new Event("aura:start"));
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [palette, logs, loc.screen, current, undo, say]);
+
+  const [routeCmds, setRouteCmds] = useState<Cmd[]>([]);
+  useEffect(() => {
+    if (!palette || !current) { setRouteCmds([]); return; }
+    let live = true;
+    loadRoutes(current.agent).then((d) => {
+      if (!live) return;
+      setRouteCmds(d.routes.filter((r) => r.health !== "down" && !r.disabled).slice(0, 25).map((r) => ({
+        id: `r:${r.id}`, group: "Route", label: `Switch ${current.agent} to ${r.model} · ${r.group ?? r.where}`, hint: r.billing,
+        run: () => void api.setModel(current.id, r.id).then(() => say(`Switched to ${r.model}`)).catch((e: Error) => say(e.message)),
+      })));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [palette, current?.id, current?.agent, say]);
+
+  const cmds: Cmd[] = [
+    ...sessions.map((s): Cmd => ({ id: `s:${s.id}`, group: "Session", label: `${s.agent} · ${s.label.split("·")[1]?.trim() ?? s.route}`, hint: s.status, run: () => go("sessions", s.id) })),
+    { id: "new", group: "Start", label: "Start a new session", hint: "⌘T", run: () => go("start") },
+    ...(["sessions", "routes", "fleet", "money", "doctor"] as const).map((s): Cmd => ({ id: `go:${s}`, group: "Go to", label: s[0].toUpperCase() + s.slice(1), run: () => go(s) })),
+    { id: "theme", group: "Theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: toggleTheme },
+    ...(current ? [{ id: "undo", group: "Undo", label: "Undo the last turn with file changes", hint: "⌘Z", run: () => void undo() } as Cmd] : []),
+    ...routeCmds,
+  ];
+
+  const screen = loc.screen;
+  return (
+    <div className={`g t-${theme}`}>
+      <Chrome
+        screen={screen} theme={theme} onTheme={toggleTheme} onPalette={() => setPalette(true)}
+        search={screen === "sessions"}
+        meta={screen === "sessions" || screen === "start" ? meta : screen === "routes" ? `gateway catalogue · ${agents.length} agents` : conn ? "connected to the local aura server" : "reconnecting…"}
+        permission={permission}
+        newSession={screen !== "start"}
+      />
+      {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={() => setPalette(true)} />}
+      {screen === "start" && <StartScreen />}
+      {screen === "routes" && <RoutesScreen />}
+      {screen === "fleet" && <FleetScreen />}
+      {screen === "money" && <MoneyScreen />}
+      {screen === "doctor" && <DoctorScreen />}
+      {palette && <Palette cmds={cmds} onClose={() => setPalette(false)} />}
+      {toast && <div className="toast" role="status" key={toast.id}>{toast.text}</div>}
+    </div>
+  );
+}
+
+export default function App() {
+  return <StoreProvider><Shell /></StoreProvider>;
+}

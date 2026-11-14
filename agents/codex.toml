@@ -12,7 +12,11 @@ notes = [
 
 [binary]
 name = "codex"
-candidates = ["~/.local/bin/codex", "/opt/homebrew/bin/codex"]
+candidates = ["~/.local/bin/codex"]
+candidates_macos = ["/opt/homebrew/bin/codex"]
+# INFERRED (not run on these OSes): the usual user-level install locations.
+candidates_linux = ["~/.local/bin/codex", "/usr/local/bin/codex", "/home/linuxbrew/.linuxbrew/bin/codex"]
+candidates_windows = ["~/AppData/Roaming/npm/codex.cmd", "~/AppData/Local/Programs/codex/codex.exe"]
 
 [[plan_routes]]
 id = "gpt-6-astra"

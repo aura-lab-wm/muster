@@ -10,6 +10,8 @@
 Pass the log path as argv[2] (per child, never via the environment) to record what aura sent (one JSON line per message) and the reply to fsreq.
 """
 import json, os, sys, time
+# Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
+sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "ok"
 log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
@@ -17,7 +19,7 @@ log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
 
 def record(obj):
     if log:
-        with open(log, "a") as f:
+        with open(log, "a", newline="\n") as f:
             f.write(json.dumps(obj) + "\n")
 
 
