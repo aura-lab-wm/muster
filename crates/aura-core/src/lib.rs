@@ -5,6 +5,7 @@
 
 pub mod denylist;
 pub mod doctor;
+pub mod event;
 pub mod guard;
 pub mod labels;
 pub mod manifest;
@@ -12,7 +13,9 @@ pub mod patcher;
 pub mod paths;
 pub mod probe;
 pub mod proc;
+pub mod record;
 pub mod registry;
 pub mod routes;
 pub mod rpc;
 pub mod sanitize;
+pub mod snapshot;

@@ -24,9 +24,31 @@ pub fn clean(s: &str) -> String {
     denylist::redact(&out)
 }
 
+/// Like `clean`, but newlines and tabs stay: streamed text (agent output, diffs) keeps its layout.
+/// Every other control character, escape sequence introducer and bidi mark is dropped.
+pub fn clean_text(s: &str) -> String {
+    let out: String = s
+        .chars()
+        .filter(|&c| c == '\n' || c == '\t' || !is_bad(c))
+        .collect();
+    denylist::redact(&out)
+}
+
 /// `clean`, cut to at most `max` characters.
 pub fn clean_trunc(s: &str, max: usize) -> String {
     let c = clean(s);
+    if c.chars().count() <= max {
+        c
+    } else {
+        let mut t: String = c.chars().take(max).collect();
+        t.push('…');
+        t
+    }
+}
+
+/// `clean_text`, cut to at most `max` characters (layout kept).
+pub fn clean_trunc_keep(s: &str, max: usize) -> String {
+    let c = clean_text(s);
     if c.chars().count() <= max {
         c
     } else {
@@ -69,6 +91,11 @@ mod tests {
         assert!(!crate::denylist::is_banned(&c));
         assert!(c.contains("fine"));
         assert!(!c.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn clean_text_keeps_layout_only() {
+        assert_eq!(clean_text("a\nb\tc\u{1b}[0m\r\u{7}"), "a\nb\tc[0m");
     }
 
     #[test]

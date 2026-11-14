@@ -19,6 +19,14 @@ pub fn notification(method: &str, params: Value) -> String {
     )
 }
 
+/// A success response to an agent-initiated request.
+pub fn response(id: &Value, result: Value) -> String {
+    format!(
+        "{}\n",
+        json!({"jsonrpc": "2.0", "id": id, "result": result})
+    )
+}
+
 /// An error response to an agent-initiated request.
 pub fn error_response(id: &Value, code: i64, message: &str) -> String {
     format!(
@@ -208,6 +216,16 @@ mod tests {
         assert_eq!(lines[0], b"01234567");
         assert_eq!(lines[1], b"ok");
         assert!(lb.truncated);
+    }
+
+    #[test]
+    fn response_echoes_the_id_and_carries_the_result() {
+        let l = response(&json!(7), json!({"outcome": {"outcome": "cancelled"}}));
+        let v: Value = serde_json::from_str(l.trim()).unwrap();
+        assert_eq!(
+            (v["id"].clone(), v["result"]["outcome"]["outcome"].clone()),
+            (json!(7), json!("cancelled"))
+        );
     }
 
     #[test]

@@ -64,6 +64,17 @@ pub struct PlanRoute {
     pub billing: String,
     #[serde(default)]
     pub source: String,
+    /// What is passed to the agent's model flag when it differs from `id` (a friendly route id
+    /// such as `haiku-5.5` that the agent knows as `haiku`).
+    #[serde(default)]
+    pub model_arg: Option<String>,
+}
+
+impl PlanRoute {
+    /// The value for the agent's `--model` / `-m` flag.
+    pub fn flag_value(&self) -> &str {
+        self.model_arg.as_deref().unwrap_or(&self.id)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -179,6 +190,7 @@ billing = "plan"
         assert_eq!(m.builds[0].name, "default");
         assert!(m.builds[0].probe);
         assert_eq!(m.plan_routes[0].where_, "vendor plan");
+        assert_eq!(m.plan_routes[0].flag_value(), "m1");
         assert!(!m.gateway);
     }
 
