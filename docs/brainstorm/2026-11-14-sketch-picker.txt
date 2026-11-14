@@ -1,0 +1,13 @@
+╭─ AURA · launch ── ~/Projects/agent-patcher · main ──────────────────────────────────────────╮
+│ AGENT              BUILD                  ROUTE                           BILLING           │
+│ ▸ claude 2.1.325   ▸ standard · patched   ▸ Opus 5.5 [1M]              ●  subscription      │
+│   grok   1.0.77      max · direct           Sonnet 5.5                   ●  subscription    │
+│   codex  0.167.2     tor                    Qwen3.8-27B · rocco          ◐  local           │
+│   agy    1.5.9       lean                   GLM-5.3 large · abliteration ●  metered         │
+│   dsh    0.2.2       inj-280 · stock        Qwen3.8-27B · NEAR AI        ●  metered         │
+│   qwen   0.27.1                             ⋯ 20 Ollama routes hidden: server not answering │
+│   kimi   1.40.0                                                                             │
+│   copilot · muse   (launch only)                                                            │
+├─────────────────────────────────────────────────────────────────────────────────────────────┤
+│ last here  claude · standard · Opus 5.5      drift  grok kimi qwen dsh STALE (s = sync)     │
+╰─ ⏎ launch   ␣ last   ←/→ column   / filter   s sync   1-9 pins   q quit ────────────────────╯

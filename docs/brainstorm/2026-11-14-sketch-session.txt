@@ -1,0 +1,23 @@
+╭─ aura ── 1 claude · Opus 5.5 ● ── 2 codex · astra ◐ ── 3 grok · 4.7 ✓ ── + ─────────── ~/Projects/aura-ai · main ─╮
+│ Claude Code 2.1.325 · standard · Opus 5.5 [1M] · subscription                    │ CONTEXT                        │
+│                                                                                  │ ▓▓░░░░░░░░ 21%  214k / 1M      │
+│ ▌ you                                                                            │ cache HOT · 212k read          │
+│   Add a --json flag to `aura agents` and cover it with a test.                   │                                │
+│                                                                                  │ THIS TURN                      │
+│ ● claude                                                                         │ in 4 · out 1.5k · 38 tok/s     │
+│   I'll add the flag in cli.rs, then a snapshot test.                             │ first token 0.9 s              │
+│                                                                                  │                                │
+│   ▸ read  src/cli.rs                                   212 lines        ✓        │ MONEY                          │
+│   ▾ edit  src/cli.rs                                   +14 −2           ✓        │ subscription · no charge       │
+│     41  -     Agents,                                                            │ ~$0.42 est. API value          │
+│     41  +     Agents { #[arg(long)] json: bool },                                │ session ~$3.10 est.            │
+│   ▸ run   cargo test agents_json                       3.2 s            ⠋        │                                │
+│                                                                                  │ PLAN WINDOWS                   │
+│                                                                                  │ 5h    ▓░░░░░░░░░  5%           │
+│                                                                                  │ week  ▓░░░░░░░░░  6%           │
+│                                                                                  │                                │
+│                                                                                  │ CHANGES  2 files  +14 −2       │
+│                                                                                  │ u undo turn · d full diff      │
+├──────────────────────────────────────────────────────────────────────────────────┴────────────────────────────────┤
+│ › also print the route column                                                            queued 1 · esc interrupt │
+╰─ ⏎ send · ⇧⏎ newline · ^K palette · ^R route · ^A agent · ^T tab · ^\ split · ^P permissions: bypass ─────────────╯

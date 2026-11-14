@@ -1,0 +1,15 @@
+╭─ AURA ── 1 Fleet  2 Live  3 Launch  4 Money ── meter ● :4104 ● :4110 · hub ● :8185 ──────────────╮
+│ AGENT   BUILD            LAST ROUTE          SESS 7d  TOKENS today      CHARGED  PLAN WINDOW     │
+│ claude  stock + footer   Opus 5.5              4,665  12.4M  ~$31 est.  $0.80    5h 5% · week 6% │
+│ agy     footer           Gemini 4 Carbon         500  n/a (no log)      plan     resets in 2h10m │
+│ codex   patched 0.167.2  gpt-6-astra · high      139   3.1M  ~$9 est.   plan     primary 34%     │
+│ grok    footer           grok-4.7 · xhigh        130  n/a (no log)      plan     —               │
+│ dsh     hub plugin       Opus 5.5                  9   0.4M  ~$2 est.   $0.00    Claude windows  │
+│ qwen    footer           Qwen3.8-27B · rocco       6   0.2M             local    —               │
+│ kimi    footer ?         kimi-code/k3              3   0.1M             plan     —               │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ LIVE claude 33e54ee9  ctx ▓▓░░░░░░░░ 21% 214k/1M  cache HOT 212k read  turn 4 in · 1.5k out      │
+│ LIVE codex  01a1ccf8  ctx ▓▓▓▓▓▓▓▓░░ 75% 196k     cache 99% of prompt  plan                      │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ MONEY today $0.80 charged (ledger) · abliteration balance live · NEAR AI 30 h old, not connected │
+╰─ 1-4 tab   ⏎ open session   r refresh   v verify   ? help   q quit ──────────────────────────────╯
