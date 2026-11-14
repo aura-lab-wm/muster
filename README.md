@@ -30,3 +30,24 @@ aura undo <session> 1           # restore the tree before turn 1 (itself undoabl
 ```
 
 Events are flat JSON (`session`, `t`, `type`, ...); see `crates/aura-core/src/event.rs`. Permissions default to bypass (aura answers `allow_once` and logs `permission_decided` by `policy`); `--ask` waits for `{"type":"permission","id":..,"option":..}` on stdin. aura records `~/.aura-ai/launches.jsonl` and `turns.jsonl` (0600, no conversation text) and keeps a git ref per turn under `refs/aura/<session>/`. Gateway routes launch through `rocco-agents exec`, which loads the gateway key itself. Step-2 notes: `docs/plans/2026-11-14-step-2-drivers.md`.
+
+## Platforms: macOS, Linux, Windows
+
+The engine builds and its tests run on all three (`.github/workflows/ci.yml`: fmt, clippy `-D warnings`, `cargo test`). macOS is the reference; Linux and Windows are held to the same tests except where a test is Unix-only by nature (signals, mode bits, `/bin/sh` fixtures), and those have a Windows counterpart where it matters.
+
+- **Process trees.** Unix: each agent leads its own process group and is killed with `killpg`. Windows: each agent is assigned to its own Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so closing a session, a timeout, or aura dying (even killed outright) ends the whole tree. Residual race: the job is assigned just after `CreateProcess` returns, so a grandchild started in the first microseconds of an agent's life is outside it; agents do not do that before their first stdin line. Interrupt (`cancel`) is SIGINT on Unix and Ctrl-Break on Windows (best effort: it needs a shared console).
+- **Undo and snapshots.** Unix: every directory is held by file descriptor and opened relative to it with `O_NOFOLLOW`. Windows has no equivalent, so every ancestor of a path is opened with `FILE_FLAG_OPEN_REPARSE_POINT`, its attributes are inspected, and a symlink, junction, mount point or other reparse point is refused; the handle is kept open without `FILE_SHARE_DELETE` while the delete or write below it runs, so the directory cannot be renamed away and replaced meanwhile. **Residual race (Windows):** the final component (the file or link being removed or created) is not pinned; another process running as the same user can swap it between aura's own calls. Deletes never follow (a link is removed, not its target) and creates use `CREATE_NEW`, so nothing is written *through* a link outside the work tree, but aura can remove or create an entry of the wrong kind inside it. Symlink entries are restored as plain files holding the target when Windows will not create a symlink (as git does with `core.symlinks=false`).
+- **Binaries.** On Windows a binary is found by `%PATHEXT%` (`.com;.exe;.bat;.cmd`), on `PATH` and in the manifest candidates. A manifest lists `candidates` (every OS) plus `candidates_macos`, `candidates_linux`, `candidates_windows`; the Linux and Windows lists are inferred install locations, not proven ones.
+- **State directory.** `~/.aura-ai` (`$AURA_HOME` overrides it) resolves on every OS: `$HOME` on Unix, `%USERPROFILE%` on Windows. Unix gets 0700 directories and 0600 files; Windows relies on the user profile's ACL and sets nothing.
+
+## Desktop app (`apps/desktop`)
+
+Tauri v2 shell, product **aura-ai v1** (`edu.wm.auralab.aura-ai.v1`). It runs aura-server in-process on `127.0.0.1` (a free port) and opens one window at `http://127.0.0.1:<port>/?t=<token>`. No Tauri commands, no plugins, no capability file (the page gets no IPC); navigation or new windows to any other origin are refused; devtools are off in release. Until `crates/aura-server` has merged the shell shows a static placeholder page: `apps/desktop/enable-server.sh` switches on the real server (feature `with-server`).
+
+```sh
+cd apps/desktop
+cargo tauri build              # .app + .dmg on macOS (.msi on Windows, .AppImage + .deb on Linux)
+"target/release/bundle/macos/aura-ai v1.app/Contents/MacOS/aura-ai" --selftest   # headless: no window
+```
+
+`--selftest` starts the server, GETs it over real HTTP (the bootstrap with the token, and proves the API refuses without it), prints the result and exits 0 without creating a window. Bundles are unsigned; `.github/workflows/desktop.yml` builds them on all three OSes as workflow artifacts and publishes nothing.
