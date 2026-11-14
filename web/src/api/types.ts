@@ -1,0 +1,239 @@
+// Types for the API contract in docs/plans/2026-11-14-step-3-web-desktop.md and the engine's
+// normalized event model (crates/aura-core/src/event.rs).
+
+export type Billing = "plan" | "metered" | "unpriced" | "free" | "gpu" | "local";
+export type Health = "ok" | "cold" | "down";
+export type SessionStatus = "starting" | "streaming" | "waiting" | "idle" | "done" | "error" | "exited";
+export type PermOption = "allow_once" | "allow_always" | "reject_once" | "reject_always";
+export type ToolKind = "read" | "edit" | "search" | "run" | "fetch" | "think" | "other";
+export type ToolStatus = "pending" | "running" | "ok" | "failed";
+
+export interface Bootstrap {
+  version: string;
+  platform: string;
+  port: number;
+  home: string;
+  cwd_default: string;
+  theme: string;
+  branch?: string;
+}
+
+export interface BuildInfo {
+  name: string;
+  exec?: string;
+  present?: boolean;
+  probe?: boolean;
+  proof?: string;
+  via?: string;
+}
+
+/** One entry of `aura agents --json` (`agents` array). */
+export interface AgentInfo {
+  name: string;
+  display?: string;
+  version: string | null;
+  version_error?: string | null;
+  driver: string;
+  installed: boolean;
+  path?: string | null;
+  builds: BuildInfo[];
+  patch: { state: string; detail?: string | null; drift?: unknown } | null;
+}
+
+export interface AgentsDoc {
+  agent_patcher?: { error: string | null; path: string | null };
+  agents: AgentInfo[];
+  installed?: number;
+  total?: number;
+}
+
+export interface Route {
+  id: string;
+  label: string;
+  model: string;
+  where: string;
+  group: string | null;
+  billing: Billing;
+  price: { in_per_m: number; out_per_m: number } | null;
+  plan_use: string | null;
+  context: number | null;
+  health: Health;
+  note: string;
+  /** Why this route cannot be picked (not installed, guard-refused, ...), or null. */
+  disabled?: string | null;
+  kind?: string;
+  vision?: boolean | null;
+  reasoning?: boolean | null;
+}
+
+export interface RoutesDoc {
+  agent: string;
+  routes: Route[];
+  installed?: boolean;
+  display?: string;
+  gateway?: { models: number; error: string | null } | null;
+}
+
+export interface DoctorAgent {
+  name: string;
+  driver: string;
+  version: string | null;
+  binary_found: boolean;
+  headless_resolved: boolean;
+  headless_command?: string[];
+  start_allowed: boolean;
+  guard: { state: string; reasons?: string[] } | null;
+  drift: unknown;
+  path: string | null;
+  patch: { state: string; detail?: string | null } | null;
+}
+
+export interface DoctorDoc {
+  agent_patcher: { path: string | null; error: string | null; drift: unknown[] };
+  agents: DoctorAgent[];
+  services: Record<string, { addr: string; reachable: boolean; healthy?: boolean; error?: string | null; http_status?: number; path?: string }>;
+  summary: { agents_total: number; banned_ids: number; headless_resolved: number; start_refused: string[] };
+  probes?: { agent: string; at?: string; sheet: Record<string, unknown> }[];
+}
+
+export interface FleetRow {
+  agent: string;
+  display?: string;
+  patch_drift?: unknown;
+  last_started_at?: string | null;
+  health_reason?: string | null;
+  version: string | null;
+  driver: string;
+  builds: string[];
+  patch_state: string | null;
+  sessions_7d: number;
+  last_route: string | null;
+  health: Health;
+}
+
+export interface SessionSummary {
+  id: string;
+  agent: string;
+  build: string;
+  route: string;
+  label: string;
+  billing: Billing;
+  status: SessionStatus;
+  needs_you: boolean;
+  context: { used: number; size: number } | null;
+  cost: { charged_usd: number; est_usd: number } | null;
+  started_at: string;
+  turns: number;
+}
+
+export interface TurnSummary {
+  n: number;
+  title: string;
+  started_at: string;
+  ended_at: string | null;
+  usage: Record<string, number | null> | null;
+  cost: { charged_usd: number; est_usd: number } | null;
+}
+
+export interface SessionDetail extends Omit<SessionSummary, "turns"> {
+  cwd: string;
+  /** null for a recent (non-live) session. */
+  permission: "bypass" | "ask" | null;
+  title?: string;
+  turns: TurnSummary[];
+  model_reported?: string | null;
+  queued?: number;
+  pending_permissions?: { id: string; tool: string; title: string; options: PermOption[] }[];
+}
+
+export interface ChangesDoc {
+  turns: { n: number; snapshot: string; files: { path: string; added: number; removed: number }[] }[];
+  session: { files: number; added: number; removed: number };
+}
+
+export interface MoneyDoc {
+  charged: {
+    total_usd: number;
+    by_agent: Record<string, number>;
+    by_provider: Record<string, number>;
+    by_billing: Record<string, number>;
+  };
+  est: { api_value_usd: number; estimate?: boolean; note?: string };
+  since?: string;
+  plan_windows: { provider: string; window: string; used_pct: number; resets_at: string | number | null; age_s: number; source?: string }[];
+  meter?: unknown;
+  balances: { provider: string; usd: number; cap_usd: number | null; age_s: number }[];
+  sources: string[];
+}
+
+export interface NewSession {
+  agent: string;
+  build: string;
+  route: string;
+  cwd: string;
+  permission: "bypass" | "ask";
+}
+
+// ---- normalized events --------------------------------------------------------------------
+
+export interface Diff {
+  path: string;
+  old: string | null;
+  new: string;
+  unified?: string;
+}
+export interface PlanEntry {
+  text: string;
+  status: "pending" | "running" | "done";
+}
+
+interface Base {
+  session: string;
+  t: number;
+}
+
+export type AuraEvent = Base &
+  (
+    | { type: "session_started"; agent: string; build: string; route: string | null; model_reported: string | null; agent_session_id: string | null; capabilities: unknown }
+    | { type: "chunk"; role: "agent" | "thought"; text: string }
+    | { type: "message_end"; role: "agent" | "thought" }
+    | { type: "tool_call"; id: string; kind: ToolKind; title: string; status: ToolStatus; locations: string[] }
+    | { type: "tool_update"; id: string; status: ToolStatus; output_delta: string | null; diff: Diff | null }
+    | { type: "plan"; entries: PlanEntry[] }
+    | {
+        type: "usage";
+        input: number | null;
+        output: number | null;
+        thought: number | null;
+        cache_read: number | null;
+        cache_write: number | null;
+        context_used: number | null;
+        context_size: number | null;
+        cost_usd: number | null;
+        source: "stream" | "estimate";
+      }
+    | { type: "rate_limit"; window: string; used_pct: number; resets_at: number | null }
+    | { type: "permission_request"; id: string; tool: string; title: string; options: PermOption[] }
+    | { type: "permission_decided"; id: string; option: PermOption; by: "policy" | "user" }
+    | { type: "compaction"; before: number | null; after: number | null }
+    | { type: "turn_end"; stop_reason: string; duration_ms: number }
+    | { type: "error"; kind: string; message: string; retryable: boolean }
+    | { type: "exited"; code: number | null; signal: number | null }
+    | { type: "notice"; level: string; message: string }
+    | { type: "raw"; payload: unknown }
+    /** Not in the engine's event table: the prompt text the user sent. The plan's WS contract does not
+     *  list it; the UI assumes the server emits it in the session's event log when a prompt starts a
+     *  turn (so replays show it) and when a steer is accepted (`steer: true`). */
+    | { type: "user_prompt"; text: string; steer?: boolean }
+  );
+
+export interface SeqEvent {
+  seq: number;
+  event: AuraEvent;
+}
+
+export type WsMessage =
+  | { type: "event"; session: string; seq: number; event: AuraEvent }
+  | { type: "sessions"; sessions: SessionSummary[] }
+  /** The server lagged: expect a fresh snapshot, then replay each live session from its last seq. */
+  | { type: "resync" };

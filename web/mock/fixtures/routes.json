@@ -1,0 +1,6102 @@
+{
+  "agents": [
+    {
+      "agent": "claude",
+      "banned_routes_dropped": 0,
+      "gateway_routes": 53,
+      "plan_routes": 6,
+      "route_count": 59,
+      "routes": [
+        {
+          "api_base": null,
+          "billing": "subscription",
+          "cost_per_token": null,
+          "ctx": null,
+          "group": null,
+          "id": "claude-opus-5-5[1m]",
+          "kind": "plan",
+          "label": "Claude Code · Opus 5.5 [1M] · Anthropic plan",
+          "model": "Opus 5.5 [1M]",
+          "reasoning": null,
+          "source": "rocco-model-picker.sh _ANTH_ORDER/_EMIT",
+          "upstream": null,
+          "vision": null,
+          "where": "Anthropic plan"
+        },
+        {
+          "api_base": null,
+          "billing": "subscription",
+          "cost_per_token": null,
+          "ctx": null,
+          "group": null,
+          "id": "claude-opus-4-8",
+          "kind": "plan",
+          "label": "Claude Code · Opus 4.8 · Anthropic plan",
+          "model": "Opus 4.8",
+          "reasoning": null,
+          "source": "rocco-model-picker.sh _ANTH_ORDER/_EMIT",
+          "upstream": null,
+          "vision": null,
+          "where": "Anthropic plan"
+        },
+        {
+          "api_base": null,
+          "billing": "subscription",
+          "cost_per_token": null,
+          "ctx": null,
+          "group": null,
+          "id": "claude-sonnet-5",
+          "kind": "plan",
+          "label": "Claude Code · Sonnet 5 · Anthropic plan",
+          "model": "Sonnet 5",
+          "reasoning": null,
+          "source": "rocco-model-picker.sh _ANTH_ORDER/_EMIT",
+          "upstream": null,
+          "vision": null,
+          "where": "Anthropic plan"
+        },
+        {
+          "api_base": null,
+          "billing": "subscription",
+          "cost_per_token": null,
+          "ctx": null,
+          "group": null,
+          "id": "sonnet",
+          "kind": "plan",
+          "label": "Claude Code · Sonnet (built-in alias) · Anthropic plan",
+          "model": "Sonnet (built-in alias)",
+          "reasoning": null,
+          "source": "rocco-model-picker.sh _ANTH_ORDER (bare alias)",
+          "upstream": null,
+          "vision": null,
+          "where": "Anthropic plan"
+        },
+        {
+          "api_base": null,
+          "billing": "subscription",
+          "cost_per_token": null,
+          "ctx": null,
+          "group": null,
+          "id": "haiku",
+          "kind": "plan",
+          "label": "Claude Code · Haiku (built-in alias) · Anthropic plan",
+          "model": "Haiku (built-in alias)",
+          "reasoning": null,
+          "source": "rocco-model-picker.sh _ANTH_ORDER (bare alias)",
+          "upstream": null,
+          "vision": null,
+          "where": "Anthropic plan"
+        },
+        {
+          "api_base": null,
+          "billing": "subscription",
+          "cost_per_token": null,
+          "ctx": null,
+          "group": null,
+          "id": "haiku-5.5",
+          "kind": "plan",
+          "label": "Claude Code · Haiku 5.5 · Anthropic plan",
+          "model": "Haiku 5.5",
+          "reasoning": null,
+          "source": "rocco-model-picker.sh label (haiku -> Haiku 5.5); live: init.model = claude-haiku-5-5",
+          "upstream": null,
+          "vision": null,
+          "where": "Anthropic plan"
+        },
+        {
+          "api_base": "cloud-api.near.ai",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 4e-8,
+            "out": 1.35e-6
+          },
+          "ctx": 262144,
+          "group": "NEAR",
+          "id": "claude-nearai-qwen3.8-27b-abliterated",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3.8-27b-abliterated · NEAR AI",
+          "model": "Qwen3.8-27b-abliterated",
+          "reasoning": true,
+          "source": "rocco-agents catalog --json",
+          "upstream": "custom_openai/Qwen/Qwen3.8-27B-abliterated",
+          "vision": true,
+          "where": "NEAR AI"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 3e-6,
+            "out": 3e-6
+          },
+          "ctx": 256000,
+          "group": "ablit",
+          "id": "claude-abliteration-base",
+          "kind": "gateway",
+          "label": "Claude Code · Base · abliteration.ai",
+          "model": "Base",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-base",
+          "vision": true,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 5e-6,
+            "out": 5e-6
+          },
+          "ctx": 1000000,
+          "group": "ablit",
+          "id": "claude-abliteration-glm53-large",
+          "kind": "gateway",
+          "label": "Claude Code · Glm53-large · abliteration.ai",
+          "model": "Glm53-large",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-glm53-large",
+          "vision": false,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "glm-5.2:cloud",
+          "kind": "gateway",
+          "label": "Claude Code · Glm-5.2 · Ollama cloud",
+          "model": "Glm-5.2",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/glm-5.2:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "kimi-k2.6:cloud",
+          "kind": "gateway",
+          "label": "Claude Code · Kimi-k2.6 · Ollama cloud",
+          "model": "Kimi-k2.6",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/kimi-k2.6:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-dots-ocr",
+          "kind": "gateway",
+          "label": "Claude Code · Dots-ocr · rocco",
+          "model": "Dots-ocr",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-dots-ocr",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-gemma3",
+          "kind": "gateway",
+          "label": "Claude Code · Gemma3 · rocco",
+          "model": "Gemma3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-gemma3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm",
+          "kind": "gateway",
+          "label": "Claude Code · Glm · rocco",
+          "model": "Glm",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-glm",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8005",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm53-flash",
+          "kind": "gateway",
+          "label": "Claude Code · Glm53-flash · rocco",
+          "model": "Glm53-flash",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/glm-5.3-flash",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8006",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm53-flash-original",
+          "kind": "gateway",
+          "label": "Claude Code · Glm53-flash-original · rocco",
+          "model": "Glm53-flash-original",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/glm-5.3-flash",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-internvl",
+          "kind": "gateway",
+          "label": "Claude Code · Internvl · rocco",
+          "model": "Internvl",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-internvl",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-kimi",
+          "kind": "gateway",
+          "label": "Claude Code · Kimi · rocco",
+          "model": "Kimi",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-kimi",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-llama3.3",
+          "kind": "gateway",
+          "label": "Claude Code · Llama3.3 · rocco",
+          "model": "Llama3.3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-llama3.3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-mistral",
+          "kind": "gateway",
+          "label": "Claude Code · Mistral · rocco",
+          "model": "Mistral",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-mistral",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen2.5",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen2.5 · rocco",
+          "model": "Qwen2.5",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen2.5",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen2.5-72b",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen2.5-72b · rocco",
+          "model": "Qwen2.5-72b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen2.5-72b",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3 · rocco",
+          "model": "Qwen3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-1m",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3.8-27b-uncensored-1m · rocco",
+          "model": "Qwen3.8-27b-uncensored-1m",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-262k",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3.8-27b-uncensored-262k · rocco",
+          "model": "Qwen3.8-27b-uncensored-262k",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-262k",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-500k",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3.8-27b-uncensored-500k · rocco",
+          "model": "Qwen3.8-27b-uncensored-500k",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 350000,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-q4",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3.8-27b-uncensored-q4 · rocco",
+          "model": "Qwen3.8-27b-uncensored-q4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-q4",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-flash-next",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen38-flash-next · rocco",
+          "model": "Qwen38-flash-next",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-flash-next",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8003",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-flash-next-uncensored",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen38-flash-next-uncensored · rocco",
+          "model": "Qwen38-flash-next-uncensored",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/qwen3.8-flash-next-uncensored",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-fp8",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen38-fp8 · rocco",
+          "model": "Qwen38-fp8",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-fp8",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3vl",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3vl · rocco",
+          "model": "Qwen3vl",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen3vl",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwq",
+          "kind": "gateway",
+          "label": "Claude Code · Qwq · rocco",
+          "model": "Qwq",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwq",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwythos",
+          "kind": "gateway",
+          "label": "Claude Code · Qwythos · rocco",
+          "model": "Qwythos",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwythos",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-secgpt-pentest",
+          "kind": "gateway",
+          "label": "Claude Code · Secgpt-pentest · rocco",
+          "model": "Secgpt-pentest",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-secgpt-pentest",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-whiterabbitneo-33b",
+          "kind": "gateway",
+          "label": "Claude Code · Whiterabbitneo-33b · rocco",
+          "model": "Whiterabbitneo-33b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-wrn33",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-whiterabbitneo-70b",
+          "kind": "gateway",
+          "label": "Claude Code · Whiterabbitneo-70b · rocco",
+          "model": "Whiterabbitneo-70b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-wrn",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 350000,
+          "group": "Mac",
+          "id": "claude-mac-qwen3.8-27b-uncensored-q4",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3.8-27b-uncensored-q4 · this Mac",
+          "model": "Qwen3.8-27b-uncensored-q4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/mac-qwen38-q4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:4105",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3.8-27b · this Mac",
+          "model": "Qwen3.8-27b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm//Users/me/Models/Qwen3.8-27B-Uncensored-MLX/8-bit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3.8-27b-mtp · this Mac",
+          "model": "Qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": null,
+            "out": null
+          },
+          "ctx": 131072,
+          "group": "Mac",
+          "id": "claude-flint",
+          "kind": "gateway",
+          "label": "Claude Code · Flint · this Mac",
+          "model": "Flint",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "ollama_chat/flint:latest",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:4106",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac",
+          "id": "claude-flint-fast",
+          "kind": "gateway",
+          "label": "Claude Code · Flint-fast · this Mac",
+          "model": "Flint-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/kapitsa/flint-fast",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "baronllm-tools",
+          "kind": "gateway",
+          "label": "Claude Code · Baronllm-tools · this Mac",
+          "model": "Baronllm-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/baronllm-tools",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma3:12b",
+          "kind": "gateway",
+          "label": "Claude Code · Gemma3:12b · this Mac",
+          "model": "Gemma3:12b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma3:12b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4",
+          "kind": "gateway",
+          "label": "Claude Code · Gemma4 · this Mac",
+          "model": "Gemma4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e2b",
+          "kind": "gateway",
+          "label": "Claude Code · Gemma4:e2b · this Mac",
+          "model": "Gemma4:e2b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e2b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e4b",
+          "kind": "gateway",
+          "label": "Claude Code · Gemma4:e4b · this Mac",
+          "model": "Gemma4:e4b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e4b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt",
+          "kind": "gateway",
+          "label": "Claude Code · Gpt · this Mac",
+          "model": "Gpt",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt-oss:20b",
+          "kind": "gateway",
+          "label": "Claude Code · Gpt-oss:20b · this Mac",
+          "model": "Gpt-oss:20b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt-oss:20b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "granite3.2-vision",
+          "kind": "gateway",
+          "label": "Claude Code · Granite3.2-vision · this Mac",
+          "model": "Granite3.2-vision",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/granite3.2-vision",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "Claude Code · Omlx/qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Omlx/qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "Claude Code · Omlx/qwen3.8-27b-mtp · this Mac",
+          "model": "Omlx/qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3-vl:8b",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3-vl:8b · this Mac",
+          "model": "Qwen3-vl:8b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3-vl:8b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:0.6b",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3:0.6b · this Mac",
+          "model": "Qwen3:0.6b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:0.6b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:1.7b",
+          "kind": "gateway",
+          "label": "Claude Code · Qwen3:1.7b · this Mac",
+          "model": "Qwen3:1.7b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:1.7b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "rabbit",
+          "kind": "gateway",
+          "label": "Claude Code · Rabbit · this Mac",
+          "model": "Rabbit",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/rabbit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbit-33b",
+          "kind": "gateway",
+          "label": "Claude Code · Whiterabbit-33b · this Mac",
+          "model": "Whiterabbit-33b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbit-33b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-2-70b",
+          "kind": "gateway",
+          "label": "Claude Code · Whiterabbitneo-2-70b · this Mac",
+          "model": "Whiterabbitneo-2-70b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-2-70b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-70b-tools",
+          "kind": "gateway",
+          "label": "Claude Code · Whiterabbitneo-70b-tools · this Mac",
+          "model": "Whiterabbitneo-70b-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-70b-tools",
+          "vision": false,
+          "where": "this Mac"
+        }
+      ]
+    },
+    {
+      "agent": "codex",
+      "banned_routes_dropped": 0,
+      "gateway_routes": 53,
+      "plan_routes": 1,
+      "route_count": 54,
+      "routes": [
+        {
+          "api_base": null,
+          "billing": "plan",
+          "cost_per_token": null,
+          "ctx": null,
+          "group": null,
+          "id": "gpt-6-astra",
+          "kind": "plan",
+          "label": "Codex · gpt-6-astra (effort high) · vendor plan",
+          "model": "gpt-6-astra (effort high)",
+          "reasoning": null,
+          "source": "v1 brainstorm table 2026-11-14; not read from Codex",
+          "upstream": null,
+          "vision": null,
+          "where": "vendor plan"
+        },
+        {
+          "api_base": "cloud-api.near.ai",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 4e-8,
+            "out": 1.35e-6
+          },
+          "ctx": 262144,
+          "group": "NEAR",
+          "id": "claude-nearai-qwen3.8-27b-abliterated",
+          "kind": "gateway",
+          "label": "Codex · Qwen3.8-27b-abliterated · NEAR AI",
+          "model": "Qwen3.8-27b-abliterated",
+          "reasoning": true,
+          "source": "rocco-agents catalog --json",
+          "upstream": "custom_openai/Qwen/Qwen3.8-27B-abliterated",
+          "vision": true,
+          "where": "NEAR AI"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 3e-6,
+            "out": 3e-6
+          },
+          "ctx": 256000,
+          "group": "ablit",
+          "id": "claude-abliteration-base",
+          "kind": "gateway",
+          "label": "Codex · Base · abliteration.ai",
+          "model": "Base",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-base",
+          "vision": true,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 5e-6,
+            "out": 5e-6
+          },
+          "ctx": 1000000,
+          "group": "ablit",
+          "id": "claude-abliteration-glm53-large",
+          "kind": "gateway",
+          "label": "Codex · Glm53-large · abliteration.ai",
+          "model": "Glm53-large",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-glm53-large",
+          "vision": false,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "glm-5.2:cloud",
+          "kind": "gateway",
+          "label": "Codex · Glm-5.2 · Ollama cloud",
+          "model": "Glm-5.2",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/glm-5.2:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "kimi-k2.6:cloud",
+          "kind": "gateway",
+          "label": "Codex · Kimi-k2.6 · Ollama cloud",
+          "model": "Kimi-k2.6",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/kimi-k2.6:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-dots-ocr",
+          "kind": "gateway",
+          "label": "Codex · Dots-ocr · rocco",
+          "model": "Dots-ocr",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-dots-ocr",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-gemma3",
+          "kind": "gateway",
+          "label": "Codex · Gemma3 · rocco",
+          "model": "Gemma3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-gemma3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm",
+          "kind": "gateway",
+          "label": "Codex · Glm · rocco",
+          "model": "Glm",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-glm",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8005",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm53-flash",
+          "kind": "gateway",
+          "label": "Codex · Glm53-flash · rocco",
+          "model": "Glm53-flash",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/glm-5.3-flash",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8006",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm53-flash-original",
+          "kind": "gateway",
+          "label": "Codex · Glm53-flash-original · rocco",
+          "model": "Glm53-flash-original",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/glm-5.3-flash",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-internvl",
+          "kind": "gateway",
+          "label": "Codex · Internvl · rocco",
+          "model": "Internvl",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-internvl",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-kimi",
+          "kind": "gateway",
+          "label": "Codex · Kimi · rocco",
+          "model": "Kimi",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-kimi",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-llama3.3",
+          "kind": "gateway",
+          "label": "Codex · Llama3.3 · rocco",
+          "model": "Llama3.3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-llama3.3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-mistral",
+          "kind": "gateway",
+          "label": "Codex · Mistral · rocco",
+          "model": "Mistral",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-mistral",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen2.5",
+          "kind": "gateway",
+          "label": "Codex · Qwen2.5 · rocco",
+          "model": "Qwen2.5",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen2.5",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen2.5-72b",
+          "kind": "gateway",
+          "label": "Codex · Qwen2.5-72b · rocco",
+          "model": "Qwen2.5-72b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen2.5-72b",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3",
+          "kind": "gateway",
+          "label": "Codex · Qwen3 · rocco",
+          "model": "Qwen3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-1m",
+          "kind": "gateway",
+          "label": "Codex · Qwen3.8-27b-uncensored-1m · rocco",
+          "model": "Qwen3.8-27b-uncensored-1m",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-262k",
+          "kind": "gateway",
+          "label": "Codex · Qwen3.8-27b-uncensored-262k · rocco",
+          "model": "Qwen3.8-27b-uncensored-262k",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-262k",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-500k",
+          "kind": "gateway",
+          "label": "Codex · Qwen3.8-27b-uncensored-500k · rocco",
+          "model": "Qwen3.8-27b-uncensored-500k",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 350000,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-q4",
+          "kind": "gateway",
+          "label": "Codex · Qwen3.8-27b-uncensored-q4 · rocco",
+          "model": "Qwen3.8-27b-uncensored-q4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-q4",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-flash-next",
+          "kind": "gateway",
+          "label": "Codex · Qwen38-flash-next · rocco",
+          "model": "Qwen38-flash-next",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-flash-next",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8003",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-flash-next-uncensored",
+          "kind": "gateway",
+          "label": "Codex · Qwen38-flash-next-uncensored · rocco",
+          "model": "Qwen38-flash-next-uncensored",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/qwen3.8-flash-next-uncensored",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-fp8",
+          "kind": "gateway",
+          "label": "Codex · Qwen38-fp8 · rocco",
+          "model": "Qwen38-fp8",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-fp8",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3vl",
+          "kind": "gateway",
+          "label": "Codex · Qwen3vl · rocco",
+          "model": "Qwen3vl",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen3vl",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwq",
+          "kind": "gateway",
+          "label": "Codex · Qwq · rocco",
+          "model": "Qwq",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwq",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwythos",
+          "kind": "gateway",
+          "label": "Codex · Qwythos · rocco",
+          "model": "Qwythos",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwythos",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-secgpt-pentest",
+          "kind": "gateway",
+          "label": "Codex · Secgpt-pentest · rocco",
+          "model": "Secgpt-pentest",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-secgpt-pentest",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-whiterabbitneo-33b",
+          "kind": "gateway",
+          "label": "Codex · Whiterabbitneo-33b · rocco",
+          "model": "Whiterabbitneo-33b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-wrn33",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-whiterabbitneo-70b",
+          "kind": "gateway",
+          "label": "Codex · Whiterabbitneo-70b · rocco",
+          "model": "Whiterabbitneo-70b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-wrn",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 350000,
+          "group": "Mac",
+          "id": "claude-mac-qwen3.8-27b-uncensored-q4",
+          "kind": "gateway",
+          "label": "Codex · Qwen3.8-27b-uncensored-q4 · this Mac",
+          "model": "Qwen3.8-27b-uncensored-q4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/mac-qwen38-q4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "Codex · Qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:4105",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b",
+          "kind": "gateway",
+          "label": "Codex · Qwen3.8-27b · this Mac",
+          "model": "Qwen3.8-27b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm//Users/me/Models/Qwen3.8-27B-Uncensored-MLX/8-bit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "Codex · Qwen3.8-27b-mtp · this Mac",
+          "model": "Qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": null,
+            "out": null
+          },
+          "ctx": 131072,
+          "group": "Mac",
+          "id": "claude-flint",
+          "kind": "gateway",
+          "label": "Codex · Flint · this Mac",
+          "model": "Flint",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "ollama_chat/flint:latest",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:4106",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac",
+          "id": "claude-flint-fast",
+          "kind": "gateway",
+          "label": "Codex · Flint-fast · this Mac",
+          "model": "Flint-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/kapitsa/flint-fast",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "baronllm-tools",
+          "kind": "gateway",
+          "label": "Codex · Baronllm-tools · this Mac",
+          "model": "Baronllm-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/baronllm-tools",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma3:12b",
+          "kind": "gateway",
+          "label": "Codex · Gemma3:12b · this Mac",
+          "model": "Gemma3:12b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma3:12b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4",
+          "kind": "gateway",
+          "label": "Codex · Gemma4 · this Mac",
+          "model": "Gemma4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e2b",
+          "kind": "gateway",
+          "label": "Codex · Gemma4:e2b · this Mac",
+          "model": "Gemma4:e2b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e2b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e4b",
+          "kind": "gateway",
+          "label": "Codex · Gemma4:e4b · this Mac",
+          "model": "Gemma4:e4b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e4b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt",
+          "kind": "gateway",
+          "label": "Codex · Gpt · this Mac",
+          "model": "Gpt",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt-oss:20b",
+          "kind": "gateway",
+          "label": "Codex · Gpt-oss:20b · this Mac",
+          "model": "Gpt-oss:20b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt-oss:20b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "granite3.2-vision",
+          "kind": "gateway",
+          "label": "Codex · Granite3.2-vision · this Mac",
+          "model": "Granite3.2-vision",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/granite3.2-vision",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "Codex · Omlx/qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Omlx/qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "Codex · Omlx/qwen3.8-27b-mtp · this Mac",
+          "model": "Omlx/qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3-vl:8b",
+          "kind": "gateway",
+          "label": "Codex · Qwen3-vl:8b · this Mac",
+          "model": "Qwen3-vl:8b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3-vl:8b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:0.6b",
+          "kind": "gateway",
+          "label": "Codex · Qwen3:0.6b · this Mac",
+          "model": "Qwen3:0.6b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:0.6b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:1.7b",
+          "kind": "gateway",
+          "label": "Codex · Qwen3:1.7b · this Mac",
+          "model": "Qwen3:1.7b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:1.7b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "rabbit",
+          "kind": "gateway",
+          "label": "Codex · Rabbit · this Mac",
+          "model": "Rabbit",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/rabbit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbit-33b",
+          "kind": "gateway",
+          "label": "Codex · Whiterabbit-33b · this Mac",
+          "model": "Whiterabbit-33b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbit-33b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-2-70b",
+          "kind": "gateway",
+          "label": "Codex · Whiterabbitneo-2-70b · this Mac",
+          "model": "Whiterabbitneo-2-70b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-2-70b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-70b-tools",
+          "kind": "gateway",
+          "label": "Codex · Whiterabbitneo-70b-tools · this Mac",
+          "model": "Whiterabbitneo-70b-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-70b-tools",
+          "vision": false,
+          "where": "this Mac"
+        }
+      ]
+    },
+    {
+      "agent": "grok",
+      "banned_routes_dropped": 0,
+      "gateway_routes": 53,
+      "plan_routes": 1,
+      "route_count": 54,
+      "routes": [
+        {
+          "api_base": null,
+          "billing": "plan",
+          "cost_per_token": null,
+          "ctx": null,
+          "group": null,
+          "id": "grok-4.7",
+          "kind": "plan",
+          "label": "Grok · grok-4.7 · vendor plan",
+          "model": "grok-4.7",
+          "reasoning": null,
+          "source": "v1 brainstorm table 2026-11-14; not read from Grok",
+          "upstream": null,
+          "vision": null,
+          "where": "vendor plan"
+        },
+        {
+          "api_base": "cloud-api.near.ai",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 4e-8,
+            "out": 1.35e-6
+          },
+          "ctx": 262144,
+          "group": "NEAR",
+          "id": "claude-nearai-qwen3.8-27b-abliterated",
+          "kind": "gateway",
+          "label": "Grok · Qwen3.8-27b-abliterated · NEAR AI",
+          "model": "Qwen3.8-27b-abliterated",
+          "reasoning": true,
+          "source": "rocco-agents catalog --json",
+          "upstream": "custom_openai/Qwen/Qwen3.8-27B-abliterated",
+          "vision": true,
+          "where": "NEAR AI"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 3e-6,
+            "out": 3e-6
+          },
+          "ctx": 256000,
+          "group": "ablit",
+          "id": "claude-abliteration-base",
+          "kind": "gateway",
+          "label": "Grok · Base · abliteration.ai",
+          "model": "Base",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-base",
+          "vision": true,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 5e-6,
+            "out": 5e-6
+          },
+          "ctx": 1000000,
+          "group": "ablit",
+          "id": "claude-abliteration-glm53-large",
+          "kind": "gateway",
+          "label": "Grok · Glm53-large · abliteration.ai",
+          "model": "Glm53-large",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-glm53-large",
+          "vision": false,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "glm-5.2:cloud",
+          "kind": "gateway",
+          "label": "Grok · Glm-5.2 · Ollama cloud",
+          "model": "Glm-5.2",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/glm-5.2:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "kimi-k2.6:cloud",
+          "kind": "gateway",
+          "label": "Grok · Kimi-k2.6 · Ollama cloud",
+          "model": "Kimi-k2.6",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/kimi-k2.6:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-dots-ocr",
+          "kind": "gateway",
+          "label": "Grok · Dots-ocr · rocco",
+          "model": "Dots-ocr",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-dots-ocr",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-gemma3",
+          "kind": "gateway",
+          "label": "Grok · Gemma3 · rocco",
+          "model": "Gemma3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-gemma3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm",
+          "kind": "gateway",
+          "label": "Grok · Glm · rocco",
+          "model": "Glm",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-glm",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8005",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm53-flash",
+          "kind": "gateway",
+          "label": "Grok · Glm53-flash · rocco",
+          "model": "Glm53-flash",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/glm-5.3-flash",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8006",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm53-flash-original",
+          "kind": "gateway",
+          "label": "Grok · Glm53-flash-original · rocco",
+          "model": "Glm53-flash-original",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/glm-5.3-flash",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-internvl",
+          "kind": "gateway",
+          "label": "Grok · Internvl · rocco",
+          "model": "Internvl",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-internvl",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-kimi",
+          "kind": "gateway",
+          "label": "Grok · Kimi · rocco",
+          "model": "Kimi",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-kimi",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-llama3.3",
+          "kind": "gateway",
+          "label": "Grok · Llama3.3 · rocco",
+          "model": "Llama3.3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-llama3.3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-mistral",
+          "kind": "gateway",
+          "label": "Grok · Mistral · rocco",
+          "model": "Mistral",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-mistral",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen2.5",
+          "kind": "gateway",
+          "label": "Grok · Qwen2.5 · rocco",
+          "model": "Qwen2.5",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen2.5",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen2.5-72b",
+          "kind": "gateway",
+          "label": "Grok · Qwen2.5-72b · rocco",
+          "model": "Qwen2.5-72b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen2.5-72b",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3",
+          "kind": "gateway",
+          "label": "Grok · Qwen3 · rocco",
+          "model": "Qwen3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-1m",
+          "kind": "gateway",
+          "label": "Grok · Qwen3.8-27b-uncensored-1m · rocco",
+          "model": "Qwen3.8-27b-uncensored-1m",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-262k",
+          "kind": "gateway",
+          "label": "Grok · Qwen3.8-27b-uncensored-262k · rocco",
+          "model": "Qwen3.8-27b-uncensored-262k",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-262k",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-500k",
+          "kind": "gateway",
+          "label": "Grok · Qwen3.8-27b-uncensored-500k · rocco",
+          "model": "Qwen3.8-27b-uncensored-500k",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 350000,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-q4",
+          "kind": "gateway",
+          "label": "Grok · Qwen3.8-27b-uncensored-q4 · rocco",
+          "model": "Qwen3.8-27b-uncensored-q4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-q4",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-flash-next",
+          "kind": "gateway",
+          "label": "Grok · Qwen38-flash-next · rocco",
+          "model": "Qwen38-flash-next",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-flash-next",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8003",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-flash-next-uncensored",
+          "kind": "gateway",
+          "label": "Grok · Qwen38-flash-next-uncensored · rocco",
+          "model": "Qwen38-flash-next-uncensored",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/qwen3.8-flash-next-uncensored",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-fp8",
+          "kind": "gateway",
+          "label": "Grok · Qwen38-fp8 · rocco",
+          "model": "Qwen38-fp8",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-fp8",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3vl",
+          "kind": "gateway",
+          "label": "Grok · Qwen3vl · rocco",
+          "model": "Qwen3vl",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen3vl",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwq",
+          "kind": "gateway",
+          "label": "Grok · Qwq · rocco",
+          "model": "Qwq",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwq",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwythos",
+          "kind": "gateway",
+          "label": "Grok · Qwythos · rocco",
+          "model": "Qwythos",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwythos",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-secgpt-pentest",
+          "kind": "gateway",
+          "label": "Grok · Secgpt-pentest · rocco",
+          "model": "Secgpt-pentest",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-secgpt-pentest",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-whiterabbitneo-33b",
+          "kind": "gateway",
+          "label": "Grok · Whiterabbitneo-33b · rocco",
+          "model": "Whiterabbitneo-33b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-wrn33",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-whiterabbitneo-70b",
+          "kind": "gateway",
+          "label": "Grok · Whiterabbitneo-70b · rocco",
+          "model": "Whiterabbitneo-70b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-wrn",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 350000,
+          "group": "Mac",
+          "id": "claude-mac-qwen3.8-27b-uncensored-q4",
+          "kind": "gateway",
+          "label": "Grok · Qwen3.8-27b-uncensored-q4 · this Mac",
+          "model": "Qwen3.8-27b-uncensored-q4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/mac-qwen38-q4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "Grok · Qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:4105",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b",
+          "kind": "gateway",
+          "label": "Grok · Qwen3.8-27b · this Mac",
+          "model": "Qwen3.8-27b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm//Users/me/Models/Qwen3.8-27B-Uncensored-MLX/8-bit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "Grok · Qwen3.8-27b-mtp · this Mac",
+          "model": "Qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": null,
+            "out": null
+          },
+          "ctx": 131072,
+          "group": "Mac",
+          "id": "claude-flint",
+          "kind": "gateway",
+          "label": "Grok · Flint · this Mac",
+          "model": "Flint",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "ollama_chat/flint:latest",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:4106",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac",
+          "id": "claude-flint-fast",
+          "kind": "gateway",
+          "label": "Grok · Flint-fast · this Mac",
+          "model": "Flint-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/kapitsa/flint-fast",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "baronllm-tools",
+          "kind": "gateway",
+          "label": "Grok · Baronllm-tools · this Mac",
+          "model": "Baronllm-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/baronllm-tools",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma3:12b",
+          "kind": "gateway",
+          "label": "Grok · Gemma3:12b · this Mac",
+          "model": "Gemma3:12b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma3:12b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4",
+          "kind": "gateway",
+          "label": "Grok · Gemma4 · this Mac",
+          "model": "Gemma4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e2b",
+          "kind": "gateway",
+          "label": "Grok · Gemma4:e2b · this Mac",
+          "model": "Gemma4:e2b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e2b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e4b",
+          "kind": "gateway",
+          "label": "Grok · Gemma4:e4b · this Mac",
+          "model": "Gemma4:e4b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e4b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt",
+          "kind": "gateway",
+          "label": "Grok · Gpt · this Mac",
+          "model": "Gpt",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt-oss:20b",
+          "kind": "gateway",
+          "label": "Grok · Gpt-oss:20b · this Mac",
+          "model": "Gpt-oss:20b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt-oss:20b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "granite3.2-vision",
+          "kind": "gateway",
+          "label": "Grok · Granite3.2-vision · this Mac",
+          "model": "Granite3.2-vision",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/granite3.2-vision",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "Grok · Omlx/qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Omlx/qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "Grok · Omlx/qwen3.8-27b-mtp · this Mac",
+          "model": "Omlx/qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3-vl:8b",
+          "kind": "gateway",
+          "label": "Grok · Qwen3-vl:8b · this Mac",
+          "model": "Qwen3-vl:8b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3-vl:8b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:0.6b",
+          "kind": "gateway",
+          "label": "Grok · Qwen3:0.6b · this Mac",
+          "model": "Qwen3:0.6b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:0.6b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:1.7b",
+          "kind": "gateway",
+          "label": "Grok · Qwen3:1.7b · this Mac",
+          "model": "Qwen3:1.7b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:1.7b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "rabbit",
+          "kind": "gateway",
+          "label": "Grok · Rabbit · this Mac",
+          "model": "Rabbit",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/rabbit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbit-33b",
+          "kind": "gateway",
+          "label": "Grok · Whiterabbit-33b · this Mac",
+          "model": "Whiterabbit-33b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbit-33b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-2-70b",
+          "kind": "gateway",
+          "label": "Grok · Whiterabbitneo-2-70b · this Mac",
+          "model": "Whiterabbitneo-2-70b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-2-70b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-70b-tools",
+          "kind": "gateway",
+          "label": "Grok · Whiterabbitneo-70b-tools · this Mac",
+          "model": "Whiterabbitneo-70b-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-70b-tools",
+          "vision": false,
+          "where": "this Mac"
+        }
+      ]
+    },
+    {
+      "agent": "agy",
+      "banned_routes_dropped": 0,
+      "gateway_routes": 0,
+      "plan_routes": 0,
+      "route_count": 0,
+      "routes": []
+    },
+    {
+      "agent": "qwen",
+      "banned_routes_dropped": 0,
+      "gateway_routes": 53,
+      "plan_routes": 0,
+      "route_count": 53,
+      "routes": [
+        {
+          "api_base": "cloud-api.near.ai",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 4e-8,
+            "out": 1.35e-6
+          },
+          "ctx": 262144,
+          "group": "NEAR",
+          "id": "claude-nearai-qwen3.8-27b-abliterated",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3.8-27b-abliterated · NEAR AI",
+          "model": "Qwen3.8-27b-abliterated",
+          "reasoning": true,
+          "source": "rocco-agents catalog --json",
+          "upstream": "custom_openai/Qwen/Qwen3.8-27B-abliterated",
+          "vision": true,
+          "where": "NEAR AI"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 3e-6,
+            "out": 3e-6
+          },
+          "ctx": 256000,
+          "group": "ablit",
+          "id": "claude-abliteration-base",
+          "kind": "gateway",
+          "label": "Qwen Code · Base · abliteration.ai",
+          "model": "Base",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-base",
+          "vision": true,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 5e-6,
+            "out": 5e-6
+          },
+          "ctx": 1000000,
+          "group": "ablit",
+          "id": "claude-abliteration-glm53-large",
+          "kind": "gateway",
+          "label": "Qwen Code · Glm53-large · abliteration.ai",
+          "model": "Glm53-large",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-glm53-large",
+          "vision": false,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "glm-5.2:cloud",
+          "kind": "gateway",
+          "label": "Qwen Code · Glm-5.2 · Ollama cloud",
+          "model": "Glm-5.2",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/glm-5.2:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "kimi-k2.6:cloud",
+          "kind": "gateway",
+          "label": "Qwen Code · Kimi-k2.6 · Ollama cloud",
+          "model": "Kimi-k2.6",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/kimi-k2.6:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-dots-ocr",
+          "kind": "gateway",
+          "label": "Qwen Code · Dots-ocr · rocco",
+          "model": "Dots-ocr",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-dots-ocr",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-gemma3",
+          "kind": "gateway",
+          "label": "Qwen Code · Gemma3 · rocco",
+          "model": "Gemma3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-gemma3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm",
+          "kind": "gateway",
+          "label": "Qwen Code · Glm · rocco",
+          "model": "Glm",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-glm",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8005",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm53-flash",
+          "kind": "gateway",
+          "label": "Qwen Code · Glm53-flash · rocco",
+          "model": "Glm53-flash",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/glm-5.3-flash",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8006",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm53-flash-original",
+          "kind": "gateway",
+          "label": "Qwen Code · Glm53-flash-original · rocco",
+          "model": "Glm53-flash-original",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/glm-5.3-flash",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-internvl",
+          "kind": "gateway",
+          "label": "Qwen Code · Internvl · rocco",
+          "model": "Internvl",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-internvl",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-kimi",
+          "kind": "gateway",
+          "label": "Qwen Code · Kimi · rocco",
+          "model": "Kimi",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-kimi",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-llama3.3",
+          "kind": "gateway",
+          "label": "Qwen Code · Llama3.3 · rocco",
+          "model": "Llama3.3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-llama3.3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-mistral",
+          "kind": "gateway",
+          "label": "Qwen Code · Mistral · rocco",
+          "model": "Mistral",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-mistral",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen2.5",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen2.5 · rocco",
+          "model": "Qwen2.5",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen2.5",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen2.5-72b",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen2.5-72b · rocco",
+          "model": "Qwen2.5-72b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen2.5-72b",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3 · rocco",
+          "model": "Qwen3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-1m",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3.8-27b-uncensored-1m · rocco",
+          "model": "Qwen3.8-27b-uncensored-1m",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-262k",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3.8-27b-uncensored-262k · rocco",
+          "model": "Qwen3.8-27b-uncensored-262k",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-262k",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-500k",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3.8-27b-uncensored-500k · rocco",
+          "model": "Qwen3.8-27b-uncensored-500k",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 350000,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-q4",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3.8-27b-uncensored-q4 · rocco",
+          "model": "Qwen3.8-27b-uncensored-q4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-q4",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-flash-next",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen38-flash-next · rocco",
+          "model": "Qwen38-flash-next",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-flash-next",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8003",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-flash-next-uncensored",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen38-flash-next-uncensored · rocco",
+          "model": "Qwen38-flash-next-uncensored",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/qwen3.8-flash-next-uncensored",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-fp8",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen38-fp8 · rocco",
+          "model": "Qwen38-fp8",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-fp8",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3vl",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3vl · rocco",
+          "model": "Qwen3vl",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen3vl",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwq",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwq · rocco",
+          "model": "Qwq",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwq",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwythos",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwythos · rocco",
+          "model": "Qwythos",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwythos",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-secgpt-pentest",
+          "kind": "gateway",
+          "label": "Qwen Code · Secgpt-pentest · rocco",
+          "model": "Secgpt-pentest",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-secgpt-pentest",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-whiterabbitneo-33b",
+          "kind": "gateway",
+          "label": "Qwen Code · Whiterabbitneo-33b · rocco",
+          "model": "Whiterabbitneo-33b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-wrn33",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-whiterabbitneo-70b",
+          "kind": "gateway",
+          "label": "Qwen Code · Whiterabbitneo-70b · rocco",
+          "model": "Whiterabbitneo-70b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-wrn",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 350000,
+          "group": "Mac",
+          "id": "claude-mac-qwen3.8-27b-uncensored-q4",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3.8-27b-uncensored-q4 · this Mac",
+          "model": "Qwen3.8-27b-uncensored-q4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/mac-qwen38-q4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:4105",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3.8-27b · this Mac",
+          "model": "Qwen3.8-27b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm//Users/me/Models/Qwen3.8-27B-Uncensored-MLX/8-bit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3.8-27b-mtp · this Mac",
+          "model": "Qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": null,
+            "out": null
+          },
+          "ctx": 131072,
+          "group": "Mac",
+          "id": "claude-flint",
+          "kind": "gateway",
+          "label": "Qwen Code · Flint · this Mac",
+          "model": "Flint",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "ollama_chat/flint:latest",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:4106",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac",
+          "id": "claude-flint-fast",
+          "kind": "gateway",
+          "label": "Qwen Code · Flint-fast · this Mac",
+          "model": "Flint-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/kapitsa/flint-fast",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "baronllm-tools",
+          "kind": "gateway",
+          "label": "Qwen Code · Baronllm-tools · this Mac",
+          "model": "Baronllm-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/baronllm-tools",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma3:12b",
+          "kind": "gateway",
+          "label": "Qwen Code · Gemma3:12b · this Mac",
+          "model": "Gemma3:12b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma3:12b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4",
+          "kind": "gateway",
+          "label": "Qwen Code · Gemma4 · this Mac",
+          "model": "Gemma4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e2b",
+          "kind": "gateway",
+          "label": "Qwen Code · Gemma4:e2b · this Mac",
+          "model": "Gemma4:e2b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e2b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e4b",
+          "kind": "gateway",
+          "label": "Qwen Code · Gemma4:e4b · this Mac",
+          "model": "Gemma4:e4b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e4b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt",
+          "kind": "gateway",
+          "label": "Qwen Code · Gpt · this Mac",
+          "model": "Gpt",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt-oss:20b",
+          "kind": "gateway",
+          "label": "Qwen Code · Gpt-oss:20b · this Mac",
+          "model": "Gpt-oss:20b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt-oss:20b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "granite3.2-vision",
+          "kind": "gateway",
+          "label": "Qwen Code · Granite3.2-vision · this Mac",
+          "model": "Granite3.2-vision",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/granite3.2-vision",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "Qwen Code · Omlx/qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Omlx/qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "Qwen Code · Omlx/qwen3.8-27b-mtp · this Mac",
+          "model": "Omlx/qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3-vl:8b",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3-vl:8b · this Mac",
+          "model": "Qwen3-vl:8b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3-vl:8b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:0.6b",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3:0.6b · this Mac",
+          "model": "Qwen3:0.6b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:0.6b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:1.7b",
+          "kind": "gateway",
+          "label": "Qwen Code · Qwen3:1.7b · this Mac",
+          "model": "Qwen3:1.7b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:1.7b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "rabbit",
+          "kind": "gateway",
+          "label": "Qwen Code · Rabbit · this Mac",
+          "model": "Rabbit",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/rabbit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbit-33b",
+          "kind": "gateway",
+          "label": "Qwen Code · Whiterabbit-33b · this Mac",
+          "model": "Whiterabbit-33b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbit-33b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-2-70b",
+          "kind": "gateway",
+          "label": "Qwen Code · Whiterabbitneo-2-70b · this Mac",
+          "model": "Whiterabbitneo-2-70b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-2-70b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-70b-tools",
+          "kind": "gateway",
+          "label": "Qwen Code · Whiterabbitneo-70b-tools · this Mac",
+          "model": "Whiterabbitneo-70b-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-70b-tools",
+          "vision": false,
+          "where": "this Mac"
+        }
+      ]
+    },
+    {
+      "agent": "kimi",
+      "banned_routes_dropped": 0,
+      "gateway_routes": 53,
+      "plan_routes": 1,
+      "route_count": 54,
+      "routes": [
+        {
+          "api_base": null,
+          "billing": "plan",
+          "cost_per_token": null,
+          "ctx": null,
+          "group": null,
+          "id": "kimi-code/k3",
+          "kind": "plan",
+          "label": "Kimi Code · kimi-code/k3 · vendor plan",
+          "model": "kimi-code/k3",
+          "reasoning": null,
+          "source": "v1 brainstorm table 2026-11-14; not read from Kimi",
+          "upstream": null,
+          "vision": null,
+          "where": "vendor plan"
+        },
+        {
+          "api_base": "cloud-api.near.ai",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 4e-8,
+            "out": 1.35e-6
+          },
+          "ctx": 262144,
+          "group": "NEAR",
+          "id": "claude-nearai-qwen3.8-27b-abliterated",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3.8-27b-abliterated · NEAR AI",
+          "model": "Qwen3.8-27b-abliterated",
+          "reasoning": true,
+          "source": "rocco-agents catalog --json",
+          "upstream": "custom_openai/Qwen/Qwen3.8-27B-abliterated",
+          "vision": true,
+          "where": "NEAR AI"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 3e-6,
+            "out": 3e-6
+          },
+          "ctx": 256000,
+          "group": "ablit",
+          "id": "claude-abliteration-base",
+          "kind": "gateway",
+          "label": "Kimi Code · Base · abliteration.ai",
+          "model": "Base",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-base",
+          "vision": true,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 5e-6,
+            "out": 5e-6
+          },
+          "ctx": 1000000,
+          "group": "ablit",
+          "id": "claude-abliteration-glm53-large",
+          "kind": "gateway",
+          "label": "Kimi Code · Glm53-large · abliteration.ai",
+          "model": "Glm53-large",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-glm53-large",
+          "vision": false,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "glm-5.2:cloud",
+          "kind": "gateway",
+          "label": "Kimi Code · Glm-5.2 · Ollama cloud",
+          "model": "Glm-5.2",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/glm-5.2:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "kimi-k2.6:cloud",
+          "kind": "gateway",
+          "label": "Kimi Code · Kimi-k2.6 · Ollama cloud",
+          "model": "Kimi-k2.6",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/kimi-k2.6:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-dots-ocr",
+          "kind": "gateway",
+          "label": "Kimi Code · Dots-ocr · rocco",
+          "model": "Dots-ocr",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-dots-ocr",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-gemma3",
+          "kind": "gateway",
+          "label": "Kimi Code · Gemma3 · rocco",
+          "model": "Gemma3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-gemma3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm",
+          "kind": "gateway",
+          "label": "Kimi Code · Glm · rocco",
+          "model": "Glm",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-glm",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8005",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm53-flash",
+          "kind": "gateway",
+          "label": "Kimi Code · Glm53-flash · rocco",
+          "model": "Glm53-flash",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/glm-5.3-flash",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8006",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-glm53-flash-original",
+          "kind": "gateway",
+          "label": "Kimi Code · Glm53-flash-original · rocco",
+          "model": "Glm53-flash-original",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/glm-5.3-flash",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-internvl",
+          "kind": "gateway",
+          "label": "Kimi Code · Internvl · rocco",
+          "model": "Internvl",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-internvl",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-kimi",
+          "kind": "gateway",
+          "label": "Kimi Code · Kimi · rocco",
+          "model": "Kimi",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-kimi",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-llama3.3",
+          "kind": "gateway",
+          "label": "Kimi Code · Llama3.3 · rocco",
+          "model": "Llama3.3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-llama3.3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-mistral",
+          "kind": "gateway",
+          "label": "Kimi Code · Mistral · rocco",
+          "model": "Mistral",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-mistral",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen2.5",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen2.5 · rocco",
+          "model": "Qwen2.5",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen2.5",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen2.5-72b",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen2.5-72b · rocco",
+          "model": "Qwen2.5-72b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen2.5-72b",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3 · rocco",
+          "model": "Qwen3",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen3",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-1m",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3.8-27b-uncensored-1m · rocco",
+          "model": "Qwen3.8-27b-uncensored-1m",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-262k",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3.8-27b-uncensored-262k · rocco",
+          "model": "Qwen3.8-27b-uncensored-262k",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-262k",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-500k",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3.8-27b-uncensored-500k · rocco",
+          "model": "Qwen3.8-27b-uncensored-500k",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 350000,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3.8-27b-uncensored-q4",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3.8-27b-uncensored-q4 · rocco",
+          "model": "Qwen3.8-27b-uncensored-q4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-q4",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-flash-next",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen38-flash-next · rocco",
+          "model": "Qwen38-flash-next",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-flash-next",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:8003",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-flash-next-uncensored",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen38-flash-next-uncensored · rocco",
+          "model": "Qwen38-flash-next-uncensored",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/qwen3.8-flash-next-uncensored",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen38-fp8",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen38-fp8 · rocco",
+          "model": "Qwen38-fp8",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen38-fp8",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwen3vl",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3vl · rocco",
+          "model": "Qwen3vl",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwen3vl",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwq",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwq · rocco",
+          "model": "Qwq",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwq",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-qwythos",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwythos · rocco",
+          "model": "Qwythos",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-qwythos",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-secgpt-pentest",
+          "kind": "gateway",
+          "label": "Kimi Code · Secgpt-pentest · rocco",
+          "model": "Secgpt-pentest",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-secgpt-pentest",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-whiterabbitneo-33b",
+          "kind": "gateway",
+          "label": "Kimi Code · Whiterabbitneo-33b · rocco",
+          "model": "Whiterabbitneo-33b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-wrn33",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "unpriced",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "rocco",
+          "id": "claude-rocco-whiterabbitneo-70b",
+          "kind": "gateway",
+          "label": "Kimi Code · Whiterabbitneo-70b · rocco",
+          "model": "Whiterabbitneo-70b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/rocco-wrn",
+          "vision": false,
+          "where": "rocco"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 350000,
+          "group": "Mac",
+          "id": "claude-mac-qwen3.8-27b-uncensored-q4",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3.8-27b-uncensored-q4 · this Mac",
+          "model": "Qwen3.8-27b-uncensored-q4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/mac-qwen38-q4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:4105",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3.8-27b · this Mac",
+          "model": "Qwen3.8-27b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm//Users/me/Models/Qwen3.8-27B-Uncensored-MLX/8-bit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3.8-27b-mtp · this Mac",
+          "model": "Qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": null,
+            "out": null
+          },
+          "ctx": 131072,
+          "group": "Mac",
+          "id": "claude-flint",
+          "kind": "gateway",
+          "label": "Kimi Code · Flint · this Mac",
+          "model": "Flint",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "ollama_chat/flint:latest",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:4106",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac",
+          "id": "claude-flint-fast",
+          "kind": "gateway",
+          "label": "Kimi Code · Flint-fast · this Mac",
+          "model": "Flint-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/kapitsa/flint-fast",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "baronllm-tools",
+          "kind": "gateway",
+          "label": "Kimi Code · Baronllm-tools · this Mac",
+          "model": "Baronllm-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/baronllm-tools",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma3:12b",
+          "kind": "gateway",
+          "label": "Kimi Code · Gemma3:12b · this Mac",
+          "model": "Gemma3:12b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma3:12b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4",
+          "kind": "gateway",
+          "label": "Kimi Code · Gemma4 · this Mac",
+          "model": "Gemma4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e2b",
+          "kind": "gateway",
+          "label": "Kimi Code · Gemma4:e2b · this Mac",
+          "model": "Gemma4:e2b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e2b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e4b",
+          "kind": "gateway",
+          "label": "Kimi Code · Gemma4:e4b · this Mac",
+          "model": "Gemma4:e4b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e4b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt",
+          "kind": "gateway",
+          "label": "Kimi Code · Gpt · this Mac",
+          "model": "Gpt",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt-oss:20b",
+          "kind": "gateway",
+          "label": "Kimi Code · Gpt-oss:20b · this Mac",
+          "model": "Gpt-oss:20b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt-oss:20b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "granite3.2-vision",
+          "kind": "gateway",
+          "label": "Kimi Code · Granite3.2-vision · this Mac",
+          "model": "Granite3.2-vision",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/granite3.2-vision",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "Kimi Code · Omlx/qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Omlx/qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "Kimi Code · Omlx/qwen3.8-27b-mtp · this Mac",
+          "model": "Omlx/qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3-vl:8b",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3-vl:8b · this Mac",
+          "model": "Qwen3-vl:8b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3-vl:8b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:0.6b",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3:0.6b · this Mac",
+          "model": "Qwen3:0.6b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:0.6b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:1.7b",
+          "kind": "gateway",
+          "label": "Kimi Code · Qwen3:1.7b · this Mac",
+          "model": "Qwen3:1.7b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:1.7b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "rabbit",
+          "kind": "gateway",
+          "label": "Kimi Code · Rabbit · this Mac",
+          "model": "Rabbit",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/rabbit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbit-33b",
+          "kind": "gateway",
+          "label": "Kimi Code · Whiterabbit-33b · this Mac",
+          "model": "Whiterabbit-33b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbit-33b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-2-70b",
+          "kind": "gateway",
+          "label": "Kimi Code · Whiterabbitneo-2-70b · this Mac",
+          "model": "Whiterabbitneo-2-70b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-2-70b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-70b-tools",
+          "kind": "gateway",
+          "label": "Kimi Code · Whiterabbitneo-70b-tools · this Mac",
+          "model": "Whiterabbitneo-70b-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-70b-tools",
+          "vision": false,
+          "where": "this Mac"
+        }
+      ]
+    },
+    {
+      "agent": "dsh",
+      "banned_routes_dropped": 0,
+      "gateway_routes": 28,
+      "plan_routes": 0,
+      "route_count": 28,
+      "routes": [
+        {
+          "api_base": "cloud-api.near.ai",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 4e-8,
+            "out": 1.35e-6
+          },
+          "ctx": 262144,
+          "group": "NEAR",
+          "id": "claude-nearai-qwen3.8-27b-abliterated",
+          "kind": "gateway",
+          "label": "DSH · Qwen3.8-27b-abliterated · NEAR AI",
+          "model": "Qwen3.8-27b-abliterated",
+          "reasoning": true,
+          "source": "rocco-agents catalog --json",
+          "upstream": "custom_openai/Qwen/Qwen3.8-27B-abliterated",
+          "vision": true,
+          "where": "NEAR AI"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 3e-6,
+            "out": 3e-6
+          },
+          "ctx": 256000,
+          "group": "ablit",
+          "id": "claude-abliteration-base",
+          "kind": "gateway",
+          "label": "DSH · Base · abliteration.ai",
+          "model": "Base",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-base",
+          "vision": true,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "127.0.0.1:4104",
+          "billing": "metered",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 5e-6,
+            "out": 5e-6
+          },
+          "ctx": 1000000,
+          "group": "ablit",
+          "id": "claude-abliteration-glm53-large",
+          "kind": "gateway",
+          "label": "DSH · Glm53-large · abliteration.ai",
+          "model": "Glm53-large",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/claude-abliteration-glm53-large",
+          "vision": false,
+          "where": "abliteration.ai"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "glm-5.2:cloud",
+          "kind": "gateway",
+          "label": "DSH · Glm-5.2 · Ollama cloud",
+          "model": "Glm-5.2",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/glm-5.2:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "cloud",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Ollama cloud",
+          "id": "kimi-k2.6:cloud",
+          "kind": "gateway",
+          "label": "DSH · Kimi-k2.6 · Ollama cloud",
+          "model": "Kimi-k2.6",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/kimi-k2.6:cloud",
+          "vision": false,
+          "where": "Ollama cloud"
+        },
+        {
+          "api_base": "localhost:4010",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 350000,
+          "group": "Mac",
+          "id": "claude-mac-qwen3.8-27b-uncensored-q4",
+          "kind": "gateway",
+          "label": "DSH · Qwen3.8-27b-uncensored-q4 · this Mac",
+          "model": "Qwen3.8-27b-uncensored-q4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/mac-qwen38-q4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "DSH · Qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:4105",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b",
+          "kind": "gateway",
+          "label": "DSH · Qwen3.8-27b · this Mac",
+          "model": "Qwen3.8-27b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm//Users/me/Models/Qwen3.8-27B-Uncensored-MLX/8-bit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac MLX",
+          "id": "claude-mlx-qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "DSH · Qwen3.8-27b-mtp · this Mac",
+          "model": "Qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": null,
+            "out": null
+          },
+          "ctx": 131072,
+          "group": "Mac",
+          "id": "claude-flint",
+          "kind": "gateway",
+          "label": "DSH · Flint · this Mac",
+          "model": "Flint",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "ollama_chat/flint:latest",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:4106",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac",
+          "id": "claude-flint-fast",
+          "kind": "gateway",
+          "label": "DSH · Flint-fast · this Mac",
+          "model": "Flint-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "anthropic/kapitsa/flint-fast",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "baronllm-tools",
+          "kind": "gateway",
+          "label": "DSH · Baronllm-tools · this Mac",
+          "model": "Baronllm-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/baronllm-tools",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma3:12b",
+          "kind": "gateway",
+          "label": "DSH · Gemma3:12b · this Mac",
+          "model": "Gemma3:12b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma3:12b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4",
+          "kind": "gateway",
+          "label": "DSH · Gemma4 · this Mac",
+          "model": "Gemma4",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e2b",
+          "kind": "gateway",
+          "label": "DSH · Gemma4:e2b · this Mac",
+          "model": "Gemma4:e2b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e2b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gemma4:e4b",
+          "kind": "gateway",
+          "label": "DSH · Gemma4:e4b · this Mac",
+          "model": "Gemma4:e4b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gemma4:e4b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt",
+          "kind": "gateway",
+          "label": "DSH · Gpt · this Mac",
+          "model": "Gpt",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "gpt-oss:20b",
+          "kind": "gateway",
+          "label": "DSH · Gpt-oss:20b · this Mac",
+          "model": "Gpt-oss:20b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/gpt-oss:20b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "granite3.2-vision",
+          "kind": "gateway",
+          "label": "DSH · Granite3.2-vision · this Mac",
+          "model": "Granite3.2-vision",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/granite3.2-vision",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.6-35b-a3b-fast",
+          "kind": "gateway",
+          "label": "DSH · Omlx/qwen3.6-35b-a3b-fast · this Mac",
+          "model": "Omlx/qwen3.6-35b-a3b-fast",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "127.0.0.1:8012",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 262144,
+          "group": "Mac Ollama",
+          "id": "omlx/qwen3.8-27b-mtp",
+          "kind": "gateway",
+          "label": "DSH · Omlx/qwen3.8-27b-mtp · this Mac",
+          "model": "Omlx/qwen3.8-27b-mtp",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "hosted_vllm/qwen38-local",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3-vl:8b",
+          "kind": "gateway",
+          "label": "DSH · Qwen3-vl:8b · this Mac",
+          "model": "Qwen3-vl:8b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3-vl:8b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:0.6b",
+          "kind": "gateway",
+          "label": "DSH · Qwen3:0.6b · this Mac",
+          "model": "Qwen3:0.6b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:0.6b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "qwen3:1.7b",
+          "kind": "gateway",
+          "label": "DSH · Qwen3:1.7b · this Mac",
+          "model": "Qwen3:1.7b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/qwen3:1.7b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "rabbit",
+          "kind": "gateway",
+          "label": "DSH · Rabbit · this Mac",
+          "model": "Rabbit",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/rabbit",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbit-33b",
+          "kind": "gateway",
+          "label": "DSH · Whiterabbit-33b · this Mac",
+          "model": "Whiterabbit-33b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbit-33b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-2-70b",
+          "kind": "gateway",
+          "label": "DSH · Whiterabbitneo-2-70b · this Mac",
+          "model": "Whiterabbitneo-2-70b",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-2-70b",
+          "vision": false,
+          "where": "this Mac"
+        },
+        {
+          "api_base": "localhost:11434",
+          "billing": "local",
+          "cost_per_token": {
+            "cache_read": null,
+            "in": 0.0,
+            "out": 0.0
+          },
+          "ctx": 131072,
+          "group": "Mac Ollama",
+          "id": "whiterabbitneo-70b-tools",
+          "kind": "gateway",
+          "label": "DSH · Whiterabbitneo-70b-tools · this Mac",
+          "model": "Whiterabbitneo-70b-tools",
+          "reasoning": false,
+          "source": "rocco-agents catalog --json",
+          "upstream": "openai/whiterabbitneo-70b-tools",
+          "vision": false,
+          "where": "this Mac"
+        }
+      ]
+    },
+    {
+      "agent": "copilot",
+      "banned_routes_dropped": 0,
+      "gateway_routes": 0,
+      "plan_routes": 0,
+      "route_count": 0,
+      "routes": []
+    },
+    {
+      "agent": "muse",
+      "banned_routes_dropped": 0,
+      "gateway_routes": 0,
+      "plan_routes": 0,
+      "route_count": 0,
+      "routes": []
+    },
+    {
+      "agent": "gemini",
+      "banned_routes_dropped": 0,
+      "gateway_routes": 0,
+      "plan_routes": 0,
+      "route_count": 0,
+      "routes": []
+    }
+  ],
+  "banned_ids": 0,
+  "banned_routes_dropped": 0,
+  "gateway": {
+    "error": null,
+    "models": 53,
+    "rejected_ids": 0,
+    "source": "/Users/me/RoccoAI/mac/cli/rocco-agents"
+  }
+}
