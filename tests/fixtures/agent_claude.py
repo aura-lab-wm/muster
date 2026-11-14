@@ -20,7 +20,7 @@ SID = "11111111-2222-3333-4444-555555555555"
 
 def record(obj):
     if log:
-        with open(log, "a") as f:
+        with open(log, "a", newline="\n") as f:
             f.write(json.dumps(obj) + "\n")
 
 

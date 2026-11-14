@@ -8,7 +8,7 @@ log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
 for line in sys.stdin:
     msg = json.loads(line)
     if log:
-        with open(log, "a") as f:
+        with open(log, "a", newline="\n") as f:
             f.write(json.dumps(msg) + "\n")
     m = msg.get("method")
     if m == "initialize":

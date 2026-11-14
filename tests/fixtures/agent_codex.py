@@ -19,7 +19,7 @@ TID = "thread-1"
 
 def record(obj):
     if log:
-        with open(log, "a") as f:
+        with open(log, "a", newline="\n") as f:
             f.write(json.dumps(obj) + "\n")
 
 

@@ -19,7 +19,7 @@ log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
 
 def record(obj):
     if log:
-        with open(log, "a") as f:
+        with open(log, "a", newline="\n") as f:
             f.write(json.dumps(obj) + "\n")
 
 

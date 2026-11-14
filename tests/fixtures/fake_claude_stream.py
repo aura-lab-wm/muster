@@ -19,7 +19,7 @@ if mode == "init":
     print(json.dumps(INIT), flush=True)
 for line in sys.stdin:
     if log:
-        with open(log, "a") as f:
+        with open(log, "a", newline="\n") as f:
             f.write(line)
     if mode == "late":
         print(json.dumps(INIT), flush=True)

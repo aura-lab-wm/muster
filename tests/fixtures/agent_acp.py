@@ -30,7 +30,7 @@ log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
 
 def record(obj):
     if log:
-        with open(log, "a") as f:
+        with open(log, "a", newline="\n") as f:
             f.write(json.dumps(obj) + "\n")
 
 
@@ -102,15 +102,15 @@ while True:
                     break
             continue
         if mode == "edit":
-            with open("a.txt", "w") as f:
+            with open("a.txt", "w", newline="\n") as f:
                 f.write("agent edit\n")
-            with open("new.txt", "w") as f:
+            with open("new.txt", "w", newline="\n") as f:
                 f.write("created\n")
         if mode == "slowedit":
-            with open("a.txt", "w") as f:
+            with open("a.txt", "w", newline="\n") as f:
                 f.write("turn %d partial\n" % turn)
             time.sleep(0.6)
-            with open("a.txt", "w") as f:
+            with open("a.txt", "w", newline="\n") as f:
                 f.write("turn %d final\n" % turn)
         chunk(SID, "agent_message_chunk", "")  # real agents (qwen) send empty chunks
         chunk(SID, "agent_thought_chunk", "thinking...")
