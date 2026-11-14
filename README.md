@@ -46,7 +46,7 @@ Tauri v2 shell, product **aura-ai v1** (`edu.wm.auralab.aura-ai.v1`). It runs au
 
 ```sh
 cd apps/desktop
-cargo tauri build              # .app + .dmg on macOS (.msi on Windows, .AppImage + .deb on Linux)
+tauri build                    # (cargo tauri build also works) .app + .dmg on macOS (.msi on Windows, .AppImage + .deb on Linux)
 "target/release/bundle/macos/aura-ai v1.app/Contents/MacOS/aura-ai" --selftest   # headless: no window
 ```
 

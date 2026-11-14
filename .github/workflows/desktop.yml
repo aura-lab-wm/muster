@@ -41,11 +41,11 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ~/.cargo/bin/cargo-tauri*
             apps/desktop/target
           key: desktop-${{ runner.os }}-${{ hashFiles('apps/desktop/Cargo.toml', 'apps/desktop/tauri.conf.json') }}
+      # The prebuilt CLI from npm: compiling tauri-cli from source takes 15+ minutes on Windows.
       - name: tauri-cli
-        run: command -v cargo-tauri >/dev/null || cargo install tauri-cli --version "^2" --locked
+        run: npm install --global @tauri-apps/cli@^2 && tauri --version
       # Until crates/aura-server has merged the shell builds with the static placeholder page.
       # The moment the crate exists, the real server is compiled in.
       - name: Wire the real aura-server when the crate exists
@@ -59,7 +59,7 @@ jobs:
           cargo test
       - name: Build bundles
         working-directory: apps/desktop
-        run: cargo tauri build
+        run: tauri build
       - name: Selftest the built binary (no window is created)
         working-directory: apps/desktop
         run: |
