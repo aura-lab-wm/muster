@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/aura-core", "crates/aura-drivers", "crates/aura"]
+members = ["crates/aura-core", "crates/aura-drivers", "crates/aura-server", "crates/aura"]
 # Later: crates/aura-tui.
 
 [workspace.package]
@@ -18,3 +18,10 @@ serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "io-std", "signal", "sync", "time"] }
 toml = "0.8"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+getrandom = "0.2"
+mime_guess = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+rust-embed = "8"
+tokio-tungstenite = "0.26"

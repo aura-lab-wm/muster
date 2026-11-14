@@ -1,0 +1,260 @@
+#![allow(clippy::result_large_err)] // handlers return axum Responses as their error
+
+//! aura-server: axum HTTP + WebSocket over the session engine (`aura-drivers`), serving the
+//! embedded web UI. It binds 127.0.0.1 only; see `security.rs` for the model.
+//!
+//! The desktop shell and `aura web` both call [`start`].
+
+mod api;
+mod assets;
+mod live;
+mod money;
+mod recent;
+mod security;
+mod util;
+mod ws;
+
+use anyhow::{Context, Result};
+use aura_core::registry::Registry;
+use aura_core::routes::Gateway;
+use axum::extract::DefaultBodyLimit;
+use axum::routing::{get, post};
+use axum::{middleware, Router};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, watch};
+
+pub use security::{COOKIE, CSP};
+
+/// The default port (reserved in `~/.claude/PORTS.md`).
+pub const DEFAULT_PORT: u16 = 3108;
+
+#[derive(Clone)]
+pub struct ServerConfig {
+    /// 0 picks a free port.
+    pub port: u16,
+    /// When `port` is taken, take a free one instead of failing (the desktop app).
+    pub fallback_to_free_port: bool,
+    /// The directory a new session starts in when the request names none.
+    pub cwd_default: PathBuf,
+    /// aura's state directory (`launches.jsonl`, `turns.jsonl`).
+    pub home: PathBuf,
+    /// The registry to use (`None` = the built-in one).
+    pub registry: Option<Registry>,
+    /// Test hook: a command to spawn instead of the agent's own, per agent name. Set per
+    /// server, never through the process environment.
+    pub argv_overrides: BTreeMap<String, Vec<String>>,
+    /// Call `agent-patcher quota report --json` and `dsh-hub status --json` for `/money`.
+    pub external_tools: bool,
+}
+
+impl ServerConfig {
+    pub fn new(cwd_default: PathBuf) -> ServerConfig {
+        ServerConfig {
+            port: port_from_env().unwrap_or(DEFAULT_PORT),
+            fallback_to_free_port: false,
+            cwd_default,
+            home: aura_core::paths::aura_home(),
+            registry: None,
+            argv_overrides: BTreeMap::new(),
+            external_tools: true,
+        }
+    }
+}
+
+/// `AURA_WEB_PORT`, when set and valid.
+pub fn port_from_env() -> Option<u16> {
+    std::env::var("AURA_WEB_PORT").ok()?.trim().parse().ok()
+}
+
+type Slot<T> = Mutex<Option<(Instant, T)>>;
+
+pub(crate) struct Cache {
+    pub inventory: Slot<Arc<aura_core::doctor::Inventory>>,
+    pub gateway: Slot<Gateway>,
+    pub tools: Slot<money::Tools>,
+}
+
+pub struct AppState {
+    pub port: u16,
+    pub token: String,
+    pub home: PathBuf,
+    pub cwd_default: PathBuf,
+    pub reg: Registry,
+    pub argv_overrides: BTreeMap<String, Vec<String>>,
+    pub external_tools: bool,
+    pub sessions: Mutex<BTreeMap<String, Arc<live::Live>>>,
+    pub tx: broadcast::Sender<Arc<str>>,
+    pub recent: Mutex<Vec<Value>>,
+    pub(crate) cache: Cache,
+    pub shutdown: watch::Sender<bool>,
+}
+
+impl AppState {
+    pub fn broadcast(&self, v: &Value) {
+        let _ = self.tx.send(Arc::from(v.to_string()));
+    }
+
+    /// Every session summary: the live ones, then the recent ones from the records.
+    pub fn sessions_list(&self) -> Vec<Value> {
+        let live: Vec<Arc<live::Live>> = live::lock(&self.sessions).values().cloned().collect();
+        let mut out: Vec<Value> = live.iter().map(|l| l.summary()).collect();
+        let ids: Vec<String> = live.iter().map(|l| l.meta.id.clone()).collect();
+        out.extend(
+            live::lock(&self.recent)
+                .iter()
+                .filter(|r| !ids.iter().any(|i| r["id"] == json!(i)))
+                .cloned(),
+        );
+        out.sort_by(|a, b| b["started_at"].as_str().cmp(&a["started_at"].as_str()));
+        out
+    }
+
+    pub fn publish_sessions(&self) {
+        self.broadcast(&json!({"type": "sessions", "sessions": self.sessions_list()}));
+    }
+
+    pub fn refresh_recent(&self) {
+        *live::lock(&self.recent) = recent::summaries(&self.home, 50);
+    }
+
+    pub fn live(&self, id: &str) -> Option<Arc<live::Live>> {
+        live::lock(&self.sessions).get(id).cloned()
+    }
+
+    pub(crate) fn gateway(&self) -> Gateway {
+        cached(&self.cache.gateway, Duration::from_secs(60), || {
+            aura_core::routes::load_gateway()
+        })
+    }
+
+    pub(crate) fn inventory(&self) -> Arc<aura_core::doctor::Inventory> {
+        cached(&self.cache.inventory, Duration::from_secs(20), || {
+            Arc::new(aura_core::doctor::inventory(&self.reg))
+        })
+    }
+}
+
+pub(crate) fn cached<T: Clone>(slot: &Slot<T>, ttl: Duration, f: impl FnOnce() -> T) -> T {
+    if let Some((at, v)) = live::lock(slot).as_ref() {
+        if at.elapsed() < ttl {
+            return v.clone();
+        }
+    }
+    let v = f();
+    *live::lock(slot) = Some((Instant::now(), v.clone()));
+    v
+}
+
+pub struct ServerHandle {
+    state: Arc<AppState>,
+    join: tokio::task::JoinHandle<()>,
+}
+
+impl ServerHandle {
+    /// Stop accepting, close every live session (its process group is killed after the grace
+    /// period) and wait for the server task.
+    pub async fn stop(self) {
+        let _ = self.state.shutdown.send(true);
+        let live: Vec<Arc<live::Live>> =
+            live::lock(&self.state.sessions).values().cloned().collect();
+        let closers = live.into_iter().map(|l| async move {
+            let s = l.session.lock().await.take();
+            if let Some(s) = s {
+                live::lock(&l.state).closed = true;
+                let _ = tokio::time::timeout(Duration::from_secs(8), s.close()).await;
+            }
+        });
+        futures_util::future::join_all(closers).await;
+        let mut join = self.join;
+        if tokio::time::timeout(Duration::from_secs(3), &mut join)
+            .await
+            .is_err()
+        {
+            join.abort();
+        }
+    }
+}
+
+fn router(st: Arc<AppState>) -> Router {
+    use api::*;
+    Router::new()
+        .route("/api/v1/bootstrap", get(bootstrap))
+        .route("/api/v1/agents", get(agents))
+        .route("/api/v1/routes", get(routes))
+        .route("/api/v1/doctor", get(doctor))
+        .route("/api/v1/fleet", get(fleet))
+        .route("/api/v1/money", get(money::money))
+        .route("/api/v1/sessions", get(sessions).post(create_session))
+        .route("/api/v1/sessions/{id}", get(session_detail))
+        .route("/api/v1/sessions/{id}/events", get(session_events))
+        .route("/api/v1/sessions/{id}/prompt", post(prompt))
+        .route("/api/v1/sessions/{id}/steer", post(steer))
+        .route("/api/v1/sessions/{id}/cancel", post(cancel))
+        .route("/api/v1/sessions/{id}/permission", post(permission))
+        .route("/api/v1/sessions/{id}/model", post(set_model))
+        .route("/api/v1/sessions/{id}/close", post(close))
+        .route("/api/v1/sessions/{id}/changes", get(changes))
+        .route("/api/v1/sessions/{id}/diff", get(diff))
+        .route("/api/v1/sessions/{id}/undo", post(undo))
+        .route("/ws", get(ws::handler))
+        .fallback(assets::serve)
+        .layer(DefaultBodyLimit::max(512 * 1024))
+        .layer(middleware::from_fn_with_state(st.clone(), security::guard))
+        .with_state(st)
+}
+
+/// Bind 127.0.0.1 and serve. Returns the bound address, the per-launch token (the URL to open is
+/// `http://127.0.0.1:<port>/?t=<token>`) and a handle to stop the server.
+pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandle)> {
+    let listener = match TcpListener::bind(("127.0.0.1", cfg.port)).await {
+        Ok(l) => l,
+        Err(e) if cfg.fallback_to_free_port && e.kind() == std::io::ErrorKind::AddrInUse => {
+            TcpListener::bind(("127.0.0.1", 0)).await?
+        }
+        Err(e) => {
+            return Err(e).with_context(|| format!("cannot bind 127.0.0.1:{}", cfg.port));
+        }
+    };
+    let addr = listener.local_addr()?;
+    let token = util::token()?;
+    let reg = match cfg.registry {
+        Some(r) => r,
+        None => Registry::builtin()?,
+    };
+    let (tx, _) = broadcast::channel(4096);
+    let (shutdown, mut shutdown_rx) = watch::channel(false);
+    let st = Arc::new(AppState {
+        port: addr.port(),
+        token: token.clone(),
+        home: cfg.home,
+        cwd_default: cfg.cwd_default,
+        reg,
+        argv_overrides: cfg.argv_overrides,
+        external_tools: cfg.external_tools,
+        sessions: Mutex::new(BTreeMap::new()),
+        tx,
+        recent: Mutex::new(Vec::new()),
+        cache: Cache {
+            inventory: Mutex::new(None),
+            gateway: Mutex::new(None),
+            tools: Mutex::new(None),
+        },
+        shutdown,
+    });
+    st.refresh_recent();
+    let app = router(st.clone());
+    let join = tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.wait_for(|v| *v).await;
+            })
+            .await;
+    });
+    Ok((addr, token, ServerHandle { state: st, join }))
+}

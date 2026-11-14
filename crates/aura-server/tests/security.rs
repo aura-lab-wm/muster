@@ -1,0 +1,274 @@
+//! The security model, against a real bound server.
+
+mod common;
+use common::*;
+use serde_json::json;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Error as WsError;
+
+const HOSTILE: &str = "https://evil.example";
+
+fn no_cors(r: &reqwest::Response) {
+    for k in r.headers().keys() {
+        assert!(
+            !k.as_str().starts_with("access-control-"),
+            "{} on a {} response",
+            k,
+            r.status()
+        );
+    }
+}
+
+async fn ws_status(s: &Srv, origin: Option<&str>, cookie: Option<&str>) -> Option<u16> {
+    let mut req = format!("ws://127.0.0.1:{}/ws", s.port)
+        .into_client_request()
+        .unwrap();
+    if let Some(o) = origin {
+        req.headers_mut()
+            .insert("Origin", HeaderValue::from_str(o).unwrap());
+    }
+    if let Some(c) = cookie {
+        req.headers_mut()
+            .insert("Cookie", HeaderValue::from_str(c).unwrap());
+    }
+    match tokio_tungstenite::connect_async(req).await {
+        Ok(_) => None,
+        Err(WsError::Http(r)) => Some(r.status().as_u16()),
+        Err(e) => panic!("unexpected {e}"),
+    }
+}
+
+#[tokio::test]
+async fn hostile_origin_gets_403_on_get_post_and_ws() {
+    let s = Srv::new(&[]).await;
+    // even with a valid cookie
+    for path in ["/api/v1/bootstrap", "/", "/api/v1/sessions"] {
+        let r = s
+            .http
+            .get(s.url(path))
+            .header("Cookie", s.cookie())
+            .header("Origin", HOSTILE)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 403, "GET {path}");
+        no_cors(&r);
+    }
+    for origin in [
+        HOSTILE,
+        "null",
+        "http://127.0.0.1:1",
+        "http://localhost.evil.example:80",
+        "http://127.0.0.1",
+    ] {
+        let r = s
+            .http
+            .post(s.url("/api/v1/sessions"))
+            .header("Cookie", s.cookie())
+            .header("Origin", origin)
+            .header("X-Aura", "1")
+            .json(&json!({"agent": "claude"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 403, "POST with Origin {origin}");
+    }
+    assert_eq!(
+        ws_status(&s, Some(HOSTILE), Some(&s.cookie())).await,
+        Some(403)
+    );
+    // a hostile Origin on the token exchange gets no cookie
+    let r = s
+        .http
+        .get(s.url(&format!("/?t={}", s.token)))
+        .header("Origin", HOSTILE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+    assert!(r.headers().get("set-cookie").is_none());
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn a_missing_or_wrong_token_gets_401() {
+    let s = Srv::new(&[]).await;
+    for path in [
+        "/api/v1/bootstrap",
+        "/api/v1/sessions",
+        "/api/v1/money",
+        "/api/v1/nothing",
+    ] {
+        let r = s.http.get(s.url(path)).send().await.unwrap();
+        assert_eq!(r.status(), 401, "{path}");
+        no_cors(&r);
+    }
+    let r = s
+        .http
+        .get(s.url("/api/v1/bootstrap"))
+        .header("Cookie", "aura_session=wrong")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    // `/` without the cookie is the plain page, and a wrong ?t= does not set one
+    let r = s.http.get(s.url("/")).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    assert!(r
+        .text()
+        .await
+        .unwrap()
+        .contains("Open the link aura printed"));
+    let r = s.http.get(s.url("/?t=nope")).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    assert!(r.headers().get("set-cookie").is_none());
+    // WebSocket: pinned Origin but no or wrong cookie
+    assert_eq!(ws_status(&s, Some(&s.origin()), None).await, Some(401));
+    assert_eq!(
+        ws_status(&s, Some(&s.origin()), Some("aura_session=wrong")).await,
+        Some(401)
+    );
+    // WebSocket without an Origin is refused even with the cookie
+    assert_eq!(ws_status(&s, None, Some(&s.cookie())).await, Some(403));
+    assert_eq!(
+        ws_status(&s, Some(&s.origin()), Some(&s.cookie())).await,
+        None
+    );
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn a_wrong_host_gets_403() {
+    let s = Srv::new(&[]).await;
+    for host in [
+        "evil.example",
+        "127.0.0.1",
+        "127.0.0.1:1",
+        "localhost",
+        "evil.example:80",
+        "[::1]:80",
+    ] {
+        let r = s
+            .http
+            .get(s.url("/api/v1/bootstrap"))
+            .header("Host", host)
+            .header("Cookie", s.cookie())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 403, "Host {host}");
+        no_cors(&r);
+    }
+    // localhost:<port> is fine, for both Host and Origin
+    let r = s
+        .http
+        .get(s.url("/api/v1/bootstrap"))
+        .header("Host", format!("localhost:{}", s.port))
+        .header("Origin", format!("http://localhost:{}", s.port))
+        .header("Cookie", s.cookie())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn writes_need_origin_and_x_aura() {
+    let s = Srv::new(&[]).await;
+    let body = json!({"agent": "no-such-agent"});
+    let url = s.url("/api/v1/sessions");
+    // no X-Aura
+    let r = s
+        .http
+        .post(&url)
+        .header("Cookie", s.cookie())
+        .header("Origin", s.origin())
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+    // X-Aura with another value
+    let r = s
+        .http
+        .post(&url)
+        .header("Cookie", s.cookie())
+        .header("Origin", s.origin())
+        .header("X-Aura", "0")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+    // no Origin
+    let r = s
+        .http
+        .post(&url)
+        .header("Cookie", s.cookie())
+        .header("X-Aura", "1")
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+    // other write verbs
+    for m in [
+        reqwest::Method::PUT,
+        reqwest::Method::DELETE,
+        reqwest::Method::PATCH,
+        reqwest::Method::OPTIONS,
+    ] {
+        let r = s
+            .http
+            .request(m.clone(), &url)
+            .header("Cookie", s.cookie())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 403, "{m}");
+        no_cors(&r);
+    }
+    // all three: it gets as far as the handler (an unknown agent is a 400, not a 403)
+    let r = s.post("/api/v1/sessions", body).await;
+    assert_eq!(r.status(), 400);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn the_token_exchange_sets_a_strict_http_only_cookie_and_csp_is_on_html() {
+    let s = Srv::new(&[]).await;
+    let r = s
+        .http
+        .get(s.url(&format!("/?t={}", s.token)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 303);
+    assert_eq!(r.headers()["location"], "/");
+    let c = r.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(c.starts_with(&format!("aura_session={}", s.token)), "{c}");
+    for part in ["HttpOnly", "SameSite=Strict", "Path=/"] {
+        assert!(c.contains(part), "{c}");
+    }
+    assert!(r.headers().contains_key("content-security-policy"));
+    no_cors(&r);
+    // the cookie opens the page and the API; the page carries the CSP exactly
+    let r = s.get("/").await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-security-policy"], aura_server::CSP);
+    assert_eq!(
+        aura_server::CSP,
+        "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+    );
+    no_cors(&r);
+    let b = s.get_json("/api/v1/bootstrap").await;
+    assert_eq!(b["port"], s.port);
+    assert_eq!(b["theme"], "system");
+    // 404s and API responses carry no CORS header either
+    let r = s.get("/api/v1/sessions/unknown").await;
+    assert_eq!(r.status(), 404);
+    no_cors(&r);
+    s.stop().await;
+}
