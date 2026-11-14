@@ -155,6 +155,19 @@ pub fn classify_error(code: Option<i64>, message: &str) -> (ErrorKind, bool) {
     }
 }
 
+/// The child could not be started at all (no executable, bad cwd). Unlike a failed handshake,
+/// it produces no event of its own.
+#[derive(Debug)]
+pub struct SpawnError(pub String);
+
+impl std::fmt::Display for SpawnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SpawnError {}
+
 pub struct ProtoDriver<P: Proto> {
     tx: mpsc::Sender<Event>,
     cmd_tx: Option<mpsc::Sender<Command>>,
@@ -179,14 +192,14 @@ impl<P: Proto> Driver for ProtoDriver<P> {
             bail!("session already started");
         }
         let host = Host::spawn(&spec.argv, &spec.cwd, &spec.env).map_err(|e| {
-            anyhow!(
+            anyhow::Error::new(SpawnError(format!(
                 "cannot start {}: {}",
                 aura_core::sanitize::clean_trunc(
                     spec.argv.first().map(String::as_str).unwrap_or(""),
                     120
                 ),
                 e
-            )
+            )))
         })?;
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let (ready_tx, ready_rx) = oneshot::channel();

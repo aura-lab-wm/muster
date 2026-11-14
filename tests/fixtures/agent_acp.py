@@ -10,6 +10,7 @@
   autherr   session/new answers an auth error
   nomodel   session/new reports no model
   edit      like turn, but rewrites a.txt and creates new.txt in its cwd first
+  late      like turn, but sends the usage_update just after the prompt result (kimi does)
   stubborn  like turn, but ignores stdin closing (sleeps), so aura must kill it
 Every prompt is answered, so several turns work. Whatever aura writes is appended to the log.
 """
@@ -118,7 +119,7 @@ while True:
         out({"jsonrpc": "2.0", "method": "_vendor/status", "params": {"x": 1}})
         out({"jsonrpc": "2.0", "id": "fs-1", "method": "fs/read_text_file", "params": {"path": "/etc/hosts"}})
         chunk(SID, "agent_message_chunk", "done")
-        if mode != "nousage":
+        if mode not in ("nousage", "late"):
             update(SID, {"sessionUpdate": "usage_update", "used": 1234, "size": 200000, "cost": {"amount": 0.0123, "currency": "USD"}})
         result = {"stopReason": "end_turn"}
         if mode == "nousage":
@@ -126,5 +127,8 @@ while True:
         else:
             result["usage"] = {"totalTokens": 110, "inputTokens": 100, "outputTokens": 10, "thoughtTokens": 4, "cachedReadTokens": 40}
         out({"jsonrpc": "2.0", "id": pid, "result": result})
+        if mode == "late":
+            time.sleep(0.05)
+            update(SID, {"sessionUpdate": "usage_update", "used": 4321, "size": 99000})
     elif "id" in msg and "method" not in msg:
         pass

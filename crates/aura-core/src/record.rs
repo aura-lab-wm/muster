@@ -86,11 +86,58 @@ impl Launch {
 }
 
 /// Builds the `aura.turn.v1` row for each turn from the event stream.
+///
+/// A turn's row is held after its `TurnEnd` until the next event that is not a `Usage`,
+/// `RateLimit` or `Notice` (or [`TurnRecorder::flush`]), because some agents (kimi) send their
+/// `usage_update` just after the prompt result.
 #[derive(Debug, Default)]
 pub struct TurnRecorder {
     turn: u32,
     model_reported: Option<String>,
     usage: Option<Value>,
+    held: Option<Value>,
+    ended: u32,
+}
+
+fn merge_usage(cur: &mut Value, body: &Body) {
+    let Body::Usage {
+        input,
+        output,
+        thought,
+        cache_read,
+        cache_write,
+        context_used,
+        context_size,
+        cost_usd,
+        source,
+    } = body
+    else {
+        return;
+    };
+    let o = cur.as_object_mut().expect("object");
+    for (k, v) in [
+        ("input", input),
+        ("output", output),
+        ("thought", thought),
+        ("cache_read", cache_read),
+        ("cache_write", cache_write),
+        ("context_used", context_used),
+        ("context_size", context_size),
+    ] {
+        if let Some(v) = v {
+            o.insert(k.into(), json!(v));
+        }
+    }
+    if let Some(c) = cost_usd {
+        o.insert("cost_usd".into(), json!(c));
+    }
+    o.insert(
+        "source".into(),
+        json!(match source {
+            UsageSource::Stream => "stream",
+            UsageSource::Estimate => "estimate",
+        }),
+    );
 }
 
 impl TurnRecorder {
@@ -105,72 +152,69 @@ impl TurnRecorder {
         self.turn
     }
 
-    /// Feed every event; a `TurnEnd` returns the row to append.
-    pub fn feed(&mut self, e: &Event) -> Option<Value> {
-        match &e.body {
-            Body::SessionStarted { model_reported, .. } => {
-                if model_reported.is_some() {
-                    self.model_reported = model_reported.clone();
+    /// How many turns have ended (the number of the turn whose `TurnEnd` came last).
+    pub fn ended(&self) -> u32 {
+        self.ended
+    }
+
+    /// The row still waiting for late usage, if any.
+    pub fn flush(&mut self) -> Option<Value> {
+        self.held.take()
+    }
+
+    pub fn has_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Feed every event; the rows that are now final (to append) come back.
+    pub fn feed(&mut self, e: &Event) -> Vec<Value> {
+        let mut ready = Vec::new();
+        if self.held.is_some() {
+            match &e.body {
+                Body::Usage { .. } => {
+                    let mut row = self.held.take().expect("held");
+                    merge_usage(&mut row, &e.body);
+                    let est = row["source"] == json!("estimate");
+                    row["est"] = json!(est);
+                    self.held = Some(row);
+                    return ready;
                 }
-                None
+                Body::RateLimit { .. } | Body::Notice { .. } => {}
+                _ => ready.extend(self.held.take()),
             }
-            Body::Usage {
-                input,
-                output,
-                thought,
-                cache_read,
-                cache_write,
-                context_used,
-                context_size,
-                cost_usd,
-                source,
-            } => {
-                // Usage events are running totals for the turn; fields a later event does not
-                // know keep the value an earlier one gave.
+        }
+        match &e.body {
+            Body::SessionStarted {
+                model_reported: Some(m),
+                ..
+            } => self.model_reported = Some(m.clone()),
+            Body::Error {
+                retryable: false, ..
+            } => self.ended = (self.ended + 1).min(self.turn),
+            Body::Usage { .. } => {
                 let mut cur = self.usage.take().unwrap_or_else(|| json!({}));
-                let o = cur.as_object_mut().expect("object");
-                for (k, v) in [
-                    ("input", input),
-                    ("output", output),
-                    ("thought", thought),
-                    ("cache_read", cache_read),
-                    ("cache_write", cache_write),
-                    ("context_used", context_used),
-                    ("context_size", context_size),
-                ] {
-                    if let Some(v) = v {
-                        o.insert(k.into(), json!(v));
-                    }
-                }
-                if let Some(c) = cost_usd {
-                    o.insert("cost_usd".into(), json!(c));
-                }
-                o.insert(
-                    "source".into(),
-                    json!(match source {
-                        UsageSource::Stream => "stream",
-                        UsageSource::Estimate => "estimate",
-                    }),
-                );
+                merge_usage(&mut cur, &e.body);
                 self.usage = Some(cur);
-                None
             }
             Body::TurnEnd { .. } => {
+                // With queued prompts `turn` runs ahead of the turn that just ended.
+                self.ended = (self.ended + 1).min(self.turn.max(1));
                 let u = self.usage.take().unwrap_or_else(|| json!({}));
                 let get = |k: &str| u.get(k).cloned().unwrap_or(Value::Null);
                 let source = u.get("source").cloned().unwrap_or(json!("none"));
-                Some(json!({
-                    "schema": TURN_SCHEMA, "ts": now(), "session": e.session, "turn": self.turn,
+                self.held = Some(json!({
+                    "schema": TURN_SCHEMA, "ts": now(), "session": e.session, "turn": self.ended,
                     "model_reported": self.model_reported.as_deref().map(sanitize::clean),
                     "input": get("input"), "output": get("output"), "thought": get("thought"),
                     "cache_read": get("cache_read"), "cache_write": get("cache_write"),
                     "context_used": get("context_used"), "context_size": get("context_size"),
                     "cost_usd": get("cost_usd"),
                     "est": source == json!("estimate"), "source": source,
-                }))
+                }));
             }
-            _ => None,
+            _ => {}
         }
+        ready
     }
 }
 
@@ -263,9 +307,10 @@ mod tests {
             },
         ));
         r.begin_turn();
-        assert!(r.feed(&usage(10, None)).is_none());
+        assert!(r.feed(&usage(10, None)).is_empty());
         r.feed(&usage(11, None));
-        let row = r.feed(&end()).unwrap();
+        assert!(r.feed(&end()).is_empty(), "the row is held for late usage");
+        let row = r.flush().unwrap();
         assert_eq!(row["schema"], TURN_SCHEMA);
         assert_eq!(
             (row["turn"].clone(), row["input"].clone()),
@@ -277,7 +322,8 @@ mod tests {
         assert_eq!(row["thought"], Value::Null);
         r.begin_turn();
         r.feed(&usage(20, Some(0.25)));
-        let row = r.feed(&end()).unwrap();
+        r.feed(&end());
+        let row = r.flush().unwrap();
         assert_eq!(
             (row["turn"].clone(), row["cost_usd"].clone()),
             (json!(2), json!(0.25))
@@ -288,9 +334,34 @@ mod tests {
     fn a_turn_without_usage_still_gets_a_row_marked_none() {
         let mut r = TurnRecorder::default();
         r.begin_turn();
-        let row = r.feed(&end()).unwrap();
+        r.feed(&end());
+        let row = r.flush().unwrap();
         assert_eq!(row["source"], "none");
         assert_eq!(row["input"], Value::Null);
+    }
+
+    #[test]
+    fn usage_arriving_after_the_turn_end_lands_in_that_turns_row() {
+        let mut r = TurnRecorder::default();
+        r.begin_turn();
+        r.feed(&end());
+        assert!(r.has_held());
+        assert!(r.feed(&usage(77, Some(0.5))).is_empty());
+        let next = Event::new(
+            "s",
+            12,
+            Body::Chunk {
+                role: crate::event::Role::Agent,
+                text: "x".into(),
+            },
+        );
+        let rows = r.feed(&next);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (rows[0]["input"].clone(), rows[0]["cost_usd"].clone()),
+            (json!(77), json!(0.5))
+        );
+        assert!(!r.has_held());
     }
 
     #[test]

@@ -445,3 +445,35 @@ async fn a_failed_start_still_tells_the_consumer_and_leaves_no_launch_row() {
     assert!(matches!(e.body, Body::Error { .. }));
     assert!(!record::launches_path(home.path()).exists());
 }
+
+#[tokio::test]
+async fn usage_that_trails_the_turn_end_still_lands_in_the_turn_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let reg = Registry::builtin().unwrap();
+    let p = planned_fake(&reg, "kimi", "agent_acp.py", "late", None, dir.path());
+    let (tx, mut rx) = mpsc::channel(1024);
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    s.prompt("x").await.unwrap();
+    drain_turn(&mut rx).await;
+    s.close().await.unwrap();
+    let rows = record::read_jsonl(&record::turns_path(home.path()));
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (
+            rows[0]["context_used"].clone(),
+            rows[0]["context_size"].clone()
+        ),
+        (4321.into(), 99000.into())
+    );
+    assert_eq!(rows[0]["input"], 100); // from the prompt result, before the late update
+}

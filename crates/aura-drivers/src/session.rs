@@ -9,7 +9,7 @@ use aura_core::record::{self, Launch, TurnRecorder};
 use aura_core::snapshot;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -50,7 +50,28 @@ impl Session {
             let (home, cwd, session) = (o.home.clone(), spec.cwd.clone(), spec.session.clone());
             let (expected, snaps) = (p.expected_model.clone(), o.snapshots);
             tokio::spawn(async move {
-                while let Some(e) = drv_rx.recv().await {
+                let write_rows = |rows: Vec<serde_json::Value>| {
+                    for r in rows {
+                        let _ = record::append_jsonl(&record::turns_path(&home), &r);
+                    }
+                };
+                loop {
+                    // A held turn row waits briefly for usage that trails the turn end.
+                    let held = rec.lock().unwrap_or_else(|x| x.into_inner()).has_held();
+                    let e = if held {
+                        match tokio::time::timeout(Duration::from_millis(250), drv_rx.recv()).await
+                        {
+                            Ok(e) => e,
+                            Err(_) => {
+                                let row = rec.lock().unwrap_or_else(|x| x.into_inner()).flush();
+                                write_rows(row.into_iter().collect());
+                                continue;
+                            }
+                        }
+                    } else {
+                        drv_rx.recv().await
+                    };
+                    let Some(e) = e else { break };
                     let mut extra: Vec<Event> = Vec::new();
                     if let Body::SessionStarted {
                         model_reported,
@@ -82,20 +103,17 @@ impl Session {
                             }
                         }
                     }
-                    let row = rec.lock().unwrap_or_else(|x| x.into_inner()).feed(&e);
-                    if let Some(row) = row {
-                        let _ = record::append_jsonl(&record::turns_path(&home), &row);
-                        if snaps {
-                            if let Some(turn) = row["turn"].as_u64() {
-                                let (c, s) = (cwd.clone(), session.clone());
-                                let _ = tokio::task::spawn_blocking(move || {
-                                    if snapshot::in_work_tree(&c) {
-                                        let _ = snapshot::snapshot(&c, &s, &format!("{turn}-end"));
-                                    }
-                                })
-                                .await;
+                    let rows = rec.lock().unwrap_or_else(|x| x.into_inner()).feed(&e);
+                    write_rows(rows);
+                    if snaps && e.is_turn_end() {
+                        let turn = rec.lock().unwrap_or_else(|x| x.into_inner()).ended();
+                        let (c, s) = (cwd.clone(), session.clone());
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if snapshot::in_work_tree(&c) {
+                                let _ = snapshot::snapshot(&c, &s, &format!("{turn}-end"));
                             }
-                        }
+                        })
+                        .await;
                     }
                     if out.send(e).await.is_err() {
                         break;
@@ -104,6 +122,8 @@ impl Session {
                         let _ = out.send(x).await;
                     }
                 }
+                let row = rec.lock().unwrap_or_else(|x| x.into_inner()).flush();
+                write_rows(row.into_iter().collect());
             })
         };
 
@@ -113,7 +133,7 @@ impl Session {
             Err(e) => {
                 // A spawn failure produces no event of its own; give the consumer one.
                 let msg = aura_core::sanitize::clean_trunc(&format!("{e:#}"), 400);
-                if !msg.contains("handshake") && !msg.contains("exited") {
+                if e.downcast_ref::<crate::proto::SpawnError>().is_some() {
                     let _ = out_tx
                         .send(Event::new(
                             &spec.session,
