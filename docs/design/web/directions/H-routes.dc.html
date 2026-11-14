@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>H · aura·ai routes</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&amp;family=Martian+Mono:wdth,wght@75..112.5,100..800&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.g{--bg:#ffffff;--rail:#f7f8f7;--tint:#f2f5f3;--line:#0b0f0d1c;--line2:#0b0f0d38;--rule:#0b0f0d;--ink:#0b0f0d;--ink2:#333935;--ink3:#5c635d;--teal:#17485a;--mint:#5fb8a2;--olive:#4f8a43;--green:#00713f;--live:#c2410c;--amber:#9a5a00;--amber-bg:#fff7ea;--plan:#2e5fd1;--dim:#0b0f0d29;--lift:0 18px 34px -26px rgba(11,15,13,.55)}
+.g.t-dark{--bg:#0d1210;--rail:#0a0e0c;--tint:#141b18;--line:#f4f6f41a;--line2:#f4f6f42e;--rule:#b6bdb8;--ink:#f4f6f4;--ink2:#c3cac5;--ink3:#8a938c;--teal:#4f9fb0;--mint:#75ccb1;--olive:#7fb06f;--green:#16b877;--live:#f0703a;--amber:#e3a43a;--amber-bg:rgba(227,164,58,.10);--plan:#7fa2ff;--dim:#f4f6f426;--lift:0 18px 34px -24px rgba(0,0,0,.9)}
+.g a{color:var(--green)}
+.g a.nv{color:#b6bdb8;text-decoration:none}
+.g a.nv.on{color:#f4f6f4}
+.mo{font-family:"Martian Mono",ui-monospace,monospace}
+.lb{font-family:"Martian Mono",monospace;font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink3)}
+.chip{box-sizing:border-box;width:100px;height:20px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid currentColor;font-family:"Archivo",sans-serif;font-size:11px;font-weight:700;font-variation-settings:"wdth" 106;white-space:nowrap;flex:none}
+.chip.plan{color:var(--plan);background:color-mix(in srgb,var(--plan) 9%,transparent)}
+.chip.metered{color:var(--amber);background:var(--amber-bg)}
+.chip.local{color:var(--green);background:color-mix(in srgb,var(--green) 9%,transparent)}
+.bt{box-sizing:border-box;height:32px;padding:0 12px;display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line2);background:var(--bg);color:var(--ink);font-family:"Archivo",sans-serif;font-size:13px;font-weight:700;font-variation-settings:"wdth" 108;cursor:pointer;white-space:nowrap}
+.bt kbd{font-family:"Martian Mono",monospace;font-size:9.5px;font-weight:400;color:var(--ink3)}
+.bt.go{background:var(--accent);border-color:var(--accent);color:#ffffff}
+.bt.go kbd{color:rgba(255,255,255,.72)}
+.nv{display:flex;align-items:center;height:52px;padding:0 12px;font-family:"Archivo",sans-serif;font-size:13.5px;font-weight:600;border-bottom:2px solid transparent}
+.nv.on{border-bottom-color:#16b877}
+.nd{position:absolute;box-sizing:border-box;height:46px;display:flex;align-items:center;gap:10px;padding:0 14px 0 18px;background:var(--bg);border:1px solid var(--line2);font-family:"Archivo",sans-serif}
+.nd b{font-size:14px;font-weight:700;font-variation-settings:"wdth" 106;white-space:nowrap}
+.nd small{display:block;font-family:"Martian Mono",monospace;font-size:9.5px;letter-spacing:.04em;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nd .pl,.nd .pr{position:absolute;top:50%;width:9px;height:9px;margin-top:-6.5px;border-radius:50%;border:2px solid var(--teal);background:var(--bg)}
+.nd .pl{left:-7px}.nd .pr{right:-7px}
+.nd.live{border-color:var(--green);box-shadow:var(--lift)}
+.nd.live .pl,.nd.live .pr{border-color:var(--green)}
+.nd.wait{border-color:var(--amber)}
+.nd.wait .pl,.nd.wait .pr{border-color:var(--amber)}
+.nd.dim{opacity:.42}
+.el{position:absolute;transform:translate(-50%,-100%);padding:1px 6px;font-size:9.5px !important;background:var(--bg);border:1px solid var(--line2);font-family:"Martian Mono",monospace;font-size:10px;color:var(--ink2);white-space:nowrap}
+.flt{display:flex;align-items:center;gap:9px;padding:6px 0;font-size:13px;color:var(--ink2);cursor:pointer}
+.flt input{width:14px;height:14px;margin:0;accent-color:var(--accent)}
+.flt span:last-child{margin-left:auto;font-family:"Martian Mono",monospace;font-size:10.5px;color:var(--ink3)}
+.alt{display:grid;grid-template-columns:10px minmax(0,1fr) 100px;gap:4px 10px;align-items:center;padding:10px 0;border-top:1px solid var(--line);font-size:13px}
+.alt b{font-weight:700;font-variation-settings:"wdth" 106}
+.alt small{grid-column:2 / 4;font-family:"Martian Mono",monospace;font-size:10.5px;color:var(--ink3)}
+.kv{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:4px 0;font-size:13px;color:var(--ink2)}
+.kv b{font-family:"Martian Mono",monospace;font-size:12px;font-weight:500;color:var(--ink);white-space:nowrap}
+@keyframes flow{to{stroke-dashoffset:-40}}
+@keyframes pulse{50%{opacity:.4}}
+.g :focus-visible{outline:2px solid var(--live);outline-offset:3px}
+@media (prefers-reduced-motion:reduce){.g *{animation:none !important}}
+@media (max-width:1100px){.cols{grid-template-columns:minmax(0,1fr) !important}.side{display:none !important}}
+</style>
+</helmet>
+<div class="g {{themeClass}}" style="--accent: {{accent}}; height: 100vh; min-height: 880px; display: grid; grid-template-rows: 52px minmax(0, 1fr); background: var(--bg); color: var(--ink); font-family: 'Archivo', -apple-system, sans-serif; font-size: 14px; font-variant-numeric: tabular-nums;">
+
+  <header style="display: flex; align-items: center; gap: 2px; padding: 0 16px 0 14px; background: #050505; color: #f4f6f4;">
+    <span style="display: flex; align-items: center; gap: 10px; margin-right: 22px;">
+      <img src="/_blob/a73145c1e4d6bff417ff7f0edb91a1c6" alt="AURA" style="height: 30px; width: auto; display: block;">
+      <span style="font-weight: 800; font-size: 18px; letter-spacing: -0.02em; font-variation-settings: 'wdth' 114;">aura<span style="color: #16b877;">·</span>ai</span>
+    </span>
+    <a class="nv" href="#">Sessions</a>
+    <a class="nv on" href="#">Routes</a>
+    <a class="nv" href="#">Fleet</a>
+    <a class="nv" href="#">Money</a>
+    <a class="nv" href="#">Doctor</a>
+    <div style="flex: 1;"></div>
+    <span class="mo" style="font-size: 11px; color: #848c86; margin: 0 14px;">catalogue synced 2 min ago · 53 gateway routes</span>
+    <button class="bt go" style="border-color: #00713f; background: #00713f;">New session <kbd>⌘T</kbd></button>
+  </header>
+
+  <div class="cols" style="display: grid; grid-template-columns: 248px minmax(0, 1fr) 340px; min-height: 0;">
+    <aside class="side" aria-label="Filters" style="background: var(--rail); border-right: 1px solid var(--line); overflow: auto; padding: 16px 18px;">
+      <div class="lb" style="color: var(--ink); padding-bottom: 8px; border-bottom: 1.5px solid var(--rule); margin-bottom: 8px;">Show</div>
+      <label class="flt"><input type="radio" name="show" checked="checked"><span>Live sessions and their options</span><span></span></label>
+      <label class="flt"><input type="radio" name="show"><span>Every route</span><span>69</span></label>
+      <div class="lb" style="color: var(--ink); padding: 16px 0 8px; border-bottom: 1.5px solid var(--rule); margin-bottom: 8px;">Billing</div>
+      <label class="flt"><input type="checkbox" checked="checked"><span class="chip plan" style="width: 74px;">Plan</span><span>9</span></label>
+      <label class="flt"><input type="checkbox" checked="checked"><span class="chip metered" style="width: 74px;">Metered</span><span>5</span></label>
+      <label class="flt"><input type="checkbox" checked="checked"><span class="chip local" style="width: 74px;">GPU server</span><span>6</span></label>
+      <label class="flt"><input type="checkbox"><span class="chip local" style="width: 74px;">This Mac</span><span>23</span></label>
+      <div class="lb" style="color: var(--ink); padding: 16px 0 8px; border-bottom: 1.5px solid var(--rule); margin-bottom: 8px;">Health</div>
+      <div class="flt" style="cursor: default;"><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--green);"></span><span>Answering</span><span>31</span></div>
+      <div class="flt" style="cursor: default;"><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--amber);"></span><span>Cold, loads on first message</span><span>6</span></div>
+      <div class="flt" style="cursor: default;"><span style="width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink3); box-sizing: border-box;"></span><span>Not answering</span><span>18</span></div>
+      <div style="margin-top: 16px; font-size: 12px; line-height: 1.5; color: var(--ink3);">The 18 Ollama routes on this Mac are hidden while nothing answers on :11434.</div>
+    </aside>
+
+    <main style="display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0;">
+      <section style="display: flex; align-items: flex-end; gap: 22px; padding: 16px 26px 14px; border-bottom: 1.5px solid var(--rule);">
+        <div style="flex: 1; min-width: 0;">
+          <div class="lb" style="color: var(--live); margin-bottom: 6px;">● Live · 4 sessions</div>
+          <h1 style="margin: 0; font-weight: 800; font-size: 30px; letter-spacing: -0.03em; font-variation-settings: 'wdth' 116;">Every agent, every <span style="color: var(--green);">route</span></h1>
+        </div>
+        <div style="display: flex; gap: 26px;">
+          <div><div style="font-weight: 800; font-size: 24px; letter-spacing: -0.03em; font-variation-settings: 'wdth' 112;">4</div><div class="lb" style="font-size: 9px;">Providers in use</div></div>
+          <div><div style="font-weight: 800; font-size: 24px; letter-spacing: -0.03em; font-variation-settings: 'wdth' 112;">$0.80</div><div class="lb" style="font-size: 9px;">Charged today</div></div>
+          <div><div style="font-weight: 800; font-size: 24px; letter-spacing: -0.03em; font-variation-settings: 'wdth' 112;">1</div><div class="lb" style="font-size: 9px;">Waiting on you</div></div>
+        </div>
+      </section>
+
+      <section aria-label="Route map" style="position: relative; overflow: hidden; background-color: var(--bg); background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 26px 26px;">
+        <span class="lb" style="position: absolute; left: 4%; top: 16px; color: var(--ink);">Agent</span>
+        <span class="lb" style="position: absolute; left: 39%; top: 16px; color: var(--ink);">Model</span>
+        <span class="lb" style="position: absolute; left: 72%; top: 16px; color: var(--ink);">Where it runs</span>
+
+        <svg viewBox="0 0 1000 760" preserveAspectRatio="none" width="100%" height="760" aria-hidden="true" style="position: absolute; left: 0; top: 0;">
+          <path d="M260 83 C 325 83, 325 163, 390 163" style="stroke: var(--dim);" stroke-width="1.5" fill="none" vector-effect="non-scaling-stroke"></path>
+          <path d="M260 83 C 325 83, 325 403, 390 403" style="stroke: var(--dim);" stroke-width="1.5" fill="none" vector-effect="non-scaling-stroke"></path>
+          <path d="M260 83 C 325 83, 325 483, 390 483" style="stroke: var(--dim);" stroke-width="1.5" fill="none" vector-effect="non-scaling-stroke"></path>
+          <path d="M260 83 C 325 83, 325 563, 390 563" style="stroke: var(--dim);" stroke-width="1.5" fill="none" vector-effect="non-scaling-stroke"></path>
+          <path d="M610 163 C 665 163, 665 83, 720 83" style="stroke: var(--dim);" stroke-width="1.5" fill="none" vector-effect="non-scaling-stroke"></path>
+          <path d="M610 563 C 665 563, 665 83, 720 83" style="stroke: var(--dim);" stroke-width="1.5" fill="none" vector-effect="non-scaling-stroke"></path>
+          <path d="M610 483 C 665 483, 665 513, 720 513" style="stroke: var(--dim);" stroke-width="1.5" fill="none" vector-effect="non-scaling-stroke"></path>
+          <path d="M610 403 C 665 403, 665 603, 720 603" style="stroke: var(--dim);" stroke-width="1.5" fill="none" stroke-dasharray="3 5" vector-effect="non-scaling-stroke"></path>
+          <path d="M610 403 C 665 403, 665 693, 720 693" style="stroke: var(--dim);" stroke-width="1.5" fill="none" vector-effect="non-scaling-stroke"></path>
+
+          <path d="M260 83 C 325 83, 325 83, 390 83" style="stroke: var(--green);" stroke-width="3" fill="none" vector-effect="non-scaling-stroke"></path>
+          <path d="M260 83 C 325 83, 325 83, 390 83" style="stroke: #ffffff; animation: flow 1s linear infinite;" stroke-width="3" fill="none" stroke-dasharray="3 17" vector-effect="non-scaling-stroke"></path>
+          <path d="M610 83 C 665 83, 665 83, 720 83" style="stroke: var(--green);" stroke-width="3" fill="none" vector-effect="non-scaling-stroke"></path>
+          <path d="M610 83 C 665 83, 665 83, 720 83" style="stroke: #ffffff; animation: flow 1s linear infinite;" stroke-width="3" fill="none" stroke-dasharray="3 17" vector-effect="non-scaling-stroke"></path>
+
+          <path d="M260 183 C 325 183, 325 243, 390 243" style="stroke: var(--amber);" stroke-width="2.4" fill="none" stroke-dasharray="7 5" vector-effect="non-scaling-stroke"></path>
+          <path d="M610 243 C 665 243, 665 243, 720 243" style="stroke: var(--amber);" stroke-width="2.4" fill="none" stroke-dasharray="7 5" vector-effect="non-scaling-stroke"></path>
+
+          <path d="M260 283 C 325 283, 325 323, 390 323" style="stroke: var(--teal);" stroke-width="2" fill="none" vector-effect="non-scaling-stroke"></path>
+          <path d="M610 323 C 665 323, 665 333, 720 333" style="stroke: var(--teal);" stroke-width="2" fill="none" vector-effect="non-scaling-stroke"></path>
+
+          <path d="M260 383 C 325 383, 325 403, 390 403" style="stroke: var(--teal);" stroke-width="2" fill="none" stroke-dasharray="2 4" vector-effect="non-scaling-stroke"></path>
+          <path d="M610 403 C 665 403, 665 423, 720 423" style="stroke: var(--amber);" stroke-width="2" fill="none" vector-effect="non-scaling-stroke"></path>
+        </svg>
+
+        <div class="nd live" style="left: 4%; top: 60px; width: 22%;"><span class="pr"></span><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--live); animation: pulse 1.4s infinite; flex: none;"></span><div style="min-width: 0;"><b>Claude Code</b><small>STREAMING · T03</small></div></div>
+        <div class="nd wait" style="left: 4%; top: 160px; width: 22%;"><span class="pr"></span><span style="width: 8px; height: 8px; background: var(--amber); flex: none;"></span><div style="min-width: 0;"><b>Codex</b><small>NEEDS YOU</small></div></div>
+        <div class="nd" style="left: 4%; top: 260px; width: 22%;"><span class="pr"></span><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--olive); flex: none;"></span><div style="min-width: 0;"><b>Grok</b><small>DONE · 4 MIN</small></div></div>
+        <div class="nd" style="left: 4%; top: 360px; width: 22%;"><span class="pr"></span><span style="width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink3); box-sizing: border-box; flex: none;"></span><div style="min-width: 0;"><b>Qwen Code</b><small>IDLE</small></div></div>
+        <div class="nd dim" style="left: 4%; top: 460px; width: 22%;"><span class="pr"></span><div style="min-width: 0;"><b>4 more agents</b><small>AGY · KIMI · COPILOT · MUSE</small></div></div>
+
+        <div class="nd live" style="left: 39%; top: 60px; width: 22%;"><span class="pl"></span><span class="pr"></span><div style="min-width: 0;"><b>Opus 5.5</b><small>21% USED · HOT</small></div></div>
+        <div class="nd dim" style="left: 39%; top: 140px; width: 22%;"><span class="pl"></span><span class="pr"></span><div style="min-width: 0;"><b>Sonnet 5.5</b><small>1M</small></div></div>
+        <div class="nd wait" style="left: 39%; top: 220px; width: 22%;"><span class="pl"></span><span class="pr"></span><div style="min-width: 0;"><b>gpt-6-astra</b><small>75% USED</small></div></div>
+        <div class="nd" style="left: 39%; top: 300px; width: 22%;"><span class="pl"></span><span class="pr"></span><div style="min-width: 0;"><b>grok-4.7</b><small>44% USED</small></div></div>
+        <div class="nd" style="left: 39%; top: 380px; width: 22%;"><span class="pl"></span><span class="pr"></span><div style="min-width: 0;"><b>Qwen3.8-27B</b><small>9% USED</small></div></div>
+        <div class="nd dim" style="left: 39%; top: 460px; width: 22%;"><span class="pl"></span><span class="pr"></span><div style="min-width: 0;"><b>GLM-5.3 large</b><small>1M</small></div></div>
+        <div class="nd dim" style="left: 39%; top: 540px; width: 22%;"><span class="pl"></span><span class="pr"></span><div style="min-width: 0;"><b>Haiku 5.5</b><small>200K</small></div></div>
+
+        <div class="nd live" style="left: 72%; top: 60px; width: 25%;"><span class="pl"></span><div style="flex: 1; min-width: 0;"><b>Anthropic</b><small>5H 5% · WK 6%</small></div><span class="chip plan" style="width: 64px;">Plan</span></div>
+        <div class="nd wait" style="left: 72%; top: 220px; width: 25%;"><span class="pl"></span><div style="flex: 1; min-width: 0;"><b>OpenAI</b><small>CHATGPT PLAN</small></div><span class="chip plan" style="width: 64px;">Plan</span></div>
+        <div class="nd" style="left: 72%; top: 310px; width: 25%;"><span class="pl"></span><div style="flex: 1; min-width: 0;"><b>xAI</b><small>YOUR PLAN</small></div><span class="chip plan" style="width: 64px;">Plan</span></div>
+        <div class="nd" style="left: 72%; top: 400px; width: 25%;"><span class="pl"></span><div style="flex: 1; min-width: 0;"><b>NEAR AI</b><small>VIA GATEWAY</small></div><span class="chip metered" style="width: 64px;">Metered</span></div>
+        <div class="nd dim" style="left: 72%; top: 490px; width: 25%;"><span class="pl"></span><div style="flex: 1; min-width: 0;"><b>abliteration.ai</b><small>VIA THE METER</small></div><span class="chip metered" style="width: 64px;">Metered</span></div>
+        <div class="nd dim" style="left: 72%; top: 580px; width: 25%;"><span class="pl"></span><div style="flex: 1; min-width: 0;"><b>This Mac</b><small>MLX · DOWN</small></div><span class="chip local" style="width: 64px;">Local</span></div>
+        <div class="nd dim" style="left: 72%; top: 670px; width: 25%;"><span class="pl"></span><div style="flex: 1; min-width: 0;"><b>rocco GPUs</b><small>COLD START</small></div><span class="chip local" style="width: 64px;">GPU</span></div>
+
+        <span class="el" style="left: 66.5%; top: 74px; border-color: var(--green); color: var(--green);">38 tok/s</span>
+        <span class="el" style="left: 66.5%; top: 234px; border-color: var(--amber); color: var(--amber);">waiting</span>
+        <span class="el" style="left: 66.5%; top: 405px;">$0.04/$1.35</span>
+        <div style="position: absolute; left: 4%; bottom: 16px; display: flex; gap: 20px; font-size: 12px; color: var(--ink3);">
+          <span><span style="display: inline-block; width: 22px; height: 3px; background: var(--green); vertical-align: middle; margin-right: 6px;"></span>live, tokens flowing</span>
+          <span><span style="display: inline-block; width: 22px; height: 0; border-top: 2.4px dashed var(--amber); vertical-align: middle; margin-right: 6px;"></span>waiting on you</span>
+          <span><span style="display: inline-block; width: 22px; height: 2px; background: var(--teal); vertical-align: middle; margin-right: 6px;"></span>in use</span>
+          <span><span style="display: inline-block; width: 22px; height: 2px; background: var(--dim); vertical-align: middle; margin-right: 6px;"></span>available</span>
+        </div>
+      </section>
+    </main>
+
+    <aside class="side" aria-label="Selected route" style="background: var(--bg); border-left: 1px solid var(--line); overflow: auto;">
+      <div style="padding: 16px 20px; border-bottom: 1.5px solid var(--rule);">
+        <div class="lb" style="color: var(--green); margin-bottom: 8px;">Selected route</div>
+        <div style="font-weight: 700; font-size: 16px; line-height: 1.35; font-variation-settings: 'wdth' 106;">Claude Code <span style="color: var(--teal);">→</span> Opus 5.5 <span style="color: var(--teal);">→</span> Anthropic</div>
+        <div style="display: flex; align-items: center; gap: 10px; margin-top: 8px;"><span class="chip plan">Plan</span><span style="font-size: 12.5px; color: var(--ink3);">$0 per call · uses plan windows</span></div>
+      </div>
+      <div style="padding: 14px 20px; border-bottom: 1px solid var(--line);">
+        <div class="kv"><span>Sessions on it</span><b>1 · claude</b></div>
+        <div class="kv"><span>Context</span><b>214k / 1M</b></div>
+        <div class="kv"><span>Cache</span><b style="color: var(--mint);">HOT 98%</b></div>
+        <div class="kv"><span>API value today</span><b>~$3.10</b></div>
+        <div class="kv"><span>5 hours · week</span><b>5% · 6%</b></div>
+      </div>
+      <div style="padding: 14px 20px;">
+        <div class="lb" style="color: var(--ink); margin-bottom: 4px;">Switch this session to</div>
+        <div class="alt"><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--green);"></span><b>Sonnet 5.5 <span style="font-weight: 400; color: var(--ink3);">· Anthropic</span></b><span class="chip plan">Plan</span><small>Same plan · 1M context · faster</small></div>
+        <div class="alt"><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--green);"></span><b>Haiku 5.5 <span style="font-weight: 400; color: var(--ink3);">· Anthropic</span></b><span class="chip plan">Plan</span><small>API value $0.10 / $0.50 per 1M</small></div>
+        <div class="alt"><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--green);"></span><b>Qwen3.8-27B <span style="font-weight: 400; color: var(--ink3);">· NEAR AI</span></b><span class="chip metered">Metered</span><small>$0.04 / $1.35 per 1M · counts toward caps</small></div>
+        <div class="alt"><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--green);"></span><b>GLM-5.3 large <span style="font-weight: 400; color: var(--ink3);">· abliteration.ai</span></b><span class="chip metered">Metered</span><small>$5 / $5 per 1M · counts toward caps</small></div>
+        <div class="alt"><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--amber);"></span><b>rocco-qwen38 <span style="font-weight: 400; color: var(--ink3);">· rocco</span></b><span class="chip local">GPU server</span><small>$0 · cold, loads on first message</small></div>
+        <div class="alt" style="opacity: .5;"><span style="width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink3); box-sizing: border-box;"></span><b>Qwen3.8-27B MLX <span style="font-weight: 400; color: var(--ink3);">· this Mac</span></b><span class="chip local">This Mac</span><small>Not answering on :4105</small></div>
+        <div style="display: flex; gap: 8px; margin-top: 14px;"><button class="bt go">Switch route <kbd>⌘R</kbd></button><button class="bt">Compare</button></div>
+        <div style="margin-top: 10px; font-size: 12px; line-height: 1.5; color: var(--ink3);">Switching across providers starts a new process and resumes the session; aura carries the turns over.</div>
+      </div>
+    </aside>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false,"section":"Theme"},"accent":{"editor":"color","default":"#00713f","options":["#00713f","#17485a","#c2410c","#2e5fd1"],"section":"Theme"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = this.props.dark ?? false;
+    return {
+      themeClass: dark ? 't-dark' : 't-light',
+      accent: this.props.accent ?? (dark ? '#16b877' : '#00713f')
+    };
+  }
+}
+</script>
+</body>
+</html>

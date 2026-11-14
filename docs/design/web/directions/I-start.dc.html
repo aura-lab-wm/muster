@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>I · aura·ai start a session</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&amp;family=Martian+Mono:wdth,wght@75..112.5,100..800&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.g{--bg:#ffffff;--rail:#f7f8f7;--tint:#f2f5f3;--line:#0b0f0d1c;--line2:#0b0f0d38;--rule:#0b0f0d;--ink:#0b0f0d;--ink2:#333935;--ink3:#5c635d;--teal:#17485a;--mint:#5fb8a2;--green:#00713f;--live:#c2410c;--amber:#9a5a00;--amber-bg:#fff7ea;--red:#a9523a;--plan:#2e5fd1}
+.g.t-dark{--bg:#0d1210;--rail:#0a0e0c;--tint:#141b18;--line:#f4f6f41a;--line2:#f4f6f42e;--rule:#b6bdb8;--ink:#f4f6f4;--ink2:#c3cac5;--ink3:#8a938c;--teal:#4f9fb0;--mint:#75ccb1;--green:#16b877;--live:#f0703a;--amber:#e3a43a;--amber-bg:rgba(227,164,58,.10);--red:#e8806a;--plan:#7fa2ff}
+.g a{color:var(--green)}
+.g a.nv{color:#b6bdb8;text-decoration:none}
+.g a.nv.on{color:#f4f6f4}
+.mo{font-family:"Martian Mono",ui-monospace,monospace}
+.lb{font-family:"Martian Mono",monospace;font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink3)}
+.chip{box-sizing:border-box;width:100px;height:20px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid currentColor;font-family:"Archivo",sans-serif;font-size:11px;font-weight:700;font-variation-settings:"wdth" 106;white-space:nowrap;flex:none}
+.chip.plan{color:var(--plan);background:color-mix(in srgb,var(--plan) 9%,transparent)}
+.chip.metered{color:var(--amber);background:var(--amber-bg)}
+.chip.local{color:var(--green);background:color-mix(in srgb,var(--green) 9%,transparent)}
+.bt{box-sizing:border-box;height:40px;padding:0 16px;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line2);background:var(--bg);color:var(--ink);font-family:"Archivo",sans-serif;font-size:14px;font-weight:700;font-variation-settings:"wdth" 108;cursor:pointer;white-space:nowrap}
+.bt kbd{font-family:"Martian Mono",monospace;font-size:10px;font-weight:400;color:var(--ink3)}
+.nv{display:flex;align-items:center;height:52px;padding:0 12px;font-family:"Archivo",sans-serif;font-size:13.5px;font-weight:600;border-bottom:2px solid transparent}
+.nv.on{border-bottom-color:#16b877}
+.op{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;align-items:baseline;width:100%;box-sizing:border-box;padding:12px 20px;border:0;border-bottom:1px solid var(--line);background:none;text-align:left;cursor:pointer;font-family:"Archivo",sans-serif;color:var(--ink)}
+.op:hover{background:var(--tint)}
+.op b{font-size:15.5px;font-weight:700;font-variation-settings:"wdth" 106}
+.op small{grid-column:1 / 3;font-size:12.5px;color:var(--ink3)}
+.op.on{background:var(--tint);box-shadow:inset 3px 0 0 var(--accent)}
+.rt{display:grid;grid-template-columns:12px minmax(0,1.5fr) 100px minmax(0,1.1fr) 70px;gap:14px;align-items:center;padding:11px 24px;border-bottom:1px solid var(--line);font-family:"Archivo",sans-serif;color:var(--ink)}
+.rt:hover{background:var(--tint)}
+.rt .nm{font-size:15px;font-weight:700;font-variation-settings:"wdth" 104;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt .nm small{display:block;font-family:"Martian Mono",monospace;font-size:10px;font-weight:400;letter-spacing:.03em;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt .pr{font-family:"Martian Mono",monospace;font-size:11.5px;color:var(--ink2);white-space:nowrap}
+.rt .cx{font-family:"Martian Mono",monospace;font-size:11px;color:var(--ink3);text-align:right}
+.rt.on{background:var(--tint);box-shadow:inset 3px 0 0 var(--accent)}
+.rt.off{opacity:.45}
+.gp{display:flex;align-items:center;gap:12px;padding:16px 24px 8px}
+.gp span:last-child{flex:1;height:1px;background:var(--line)}
+.dot{width:8px;height:8px;border-radius:50%}
+.g :focus-visible{outline:2px solid var(--live);outline-offset:3px}
+@media (max-width:1000px){.cols{grid-template-columns:minmax(0,1fr) !important}}
+</style>
+</helmet>
+<div class="g {{themeClass}}" style="--accent: {{accent}}; height: 100vh; min-height: 880px; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 52px auto minmax(0, 1fr) auto; background: var(--bg); color: var(--ink); font-family: 'Archivo', -apple-system, sans-serif; font-variant-numeric: tabular-nums;">
+
+  <header style="display: flex; align-items: center; gap: 2px; padding: 0 16px 0 14px; background: #050505; color: #f4f6f4;">
+    <span style="display: flex; align-items: center; gap: 10px; margin-right: 22px;">
+      <img src="/_blob/a73145c1e4d6bff417ff7f0edb91a1c6" alt="AURA" style="height: 30px; width: auto; display: block;">
+      <span style="font-weight: 800; font-size: 18px; letter-spacing: -0.02em; font-variation-settings: 'wdth' 114;">aura<span style="color: #16b877;">·</span>ai</span>
+    </span>
+    <a class="nv on" href="#">Sessions</a>
+    <a class="nv" href="#">Routes</a>
+    <a class="nv" href="#">Fleet</a>
+    <a class="nv" href="#">Money</a>
+    <a class="nv" href="#">Doctor</a>
+    <div style="flex: 1;"></div>
+    <span class="mo" style="font-size: 11px; color: #848c86;">~/Projects/aura-ai · main</span>
+  </header>
+
+  <section style="position: relative; overflow: hidden; display: flex; align-items: flex-end; gap: 40px; padding: 26px 32px 22px; border-bottom: 1.5px solid var(--rule); background-color: var(--rail); background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 26px 26px;">
+    <div aria-hidden="true" style="position: absolute; left: -80px; top: -140px; width: 520px; height: 300px; background: radial-gradient(closest-side, rgba(0,144,81,.16), rgba(23,72,90,.06), transparent); filter: blur(18px);"></div>
+    <div style="position: relative; flex: 1; min-width: 0;">
+      <div class="lb" style="color: var(--live); margin-bottom: 10px;">New session · ~/Projects/aura-ai</div>
+      <h1 style="margin: 0; font-weight: 800; font-size: 46px; line-height: 1.04; letter-spacing: -0.03em; font-variation-settings: 'wdth' 118;">Start a <span style="color: var(--green);">session</span></h1>
+      <p style="margin: 10px 0 0; max-width: 66ch; font-size: 17px; line-height: 1.55; color: var(--ink3);">Pick an agent, a build and a route. Every route says where it runs and what it costs before you start.</p>
+    </div>
+    <div style="position: relative; display: flex; gap: 30px;">
+      <div><div style="font-weight: 800; font-size: 30px; letter-spacing: -0.03em; font-variation-settings: 'wdth' 114;">9</div><div class="lb" style="font-size: 9px;">Agents installed</div></div>
+      <div><div style="font-weight: 800; font-size: 30px; letter-spacing: -0.03em; font-variation-settings: 'wdth' 114;">58</div><div class="lb" style="font-size: 9px;">Routes for Claude Code</div></div>
+      <div><div style="font-weight: 800; font-size: 30px; letter-spacing: -0.03em; font-variation-settings: 'wdth' 114;">$0.80</div><div class="lb" style="font-size: 9px;">Charged today</div></div>
+    </div>
+  </section>
+
+  <div class="cols" style="display: grid; grid-template-columns: 290px 290px minmax(0, 1fr); min-height: 0;">
+    <div style="border-right: 1px solid var(--line); overflow: auto;">
+      <div class="lb" style="padding: 16px 20px 10px; color: var(--ink); border-bottom: 1.5px solid var(--rule);">Agent</div>
+      <button class="op on"><b>Claude Code</b><span class="mo" style="font-size: 10.5px; color: var(--ink3);">2.1.325</span><small>Stream driver · 58 routes</small></button>
+      <button class="op"><b>Codex</b><span class="mo" style="font-size: 10.5px; color: var(--ink3);">0.167.2</span><small>App server · 54 routes</small></button>
+      <button class="op"><b>Grok</b><span class="mo" style="font-size: 10.5px; color: var(--ink3);">1.0.77</span><small>ACP · 54 routes</small></button>
+      <button class="op"><b>agy</b><span class="mo" style="font-size: 10.5px; color: var(--ink3);">1.5.9</span><small>ACP</small></button>
+      <button class="op"><b>Qwen Code</b><span class="mo" style="font-size: 10.5px; color: var(--ink3);">0.27.1</span><small>ACP · 53 routes</small></button>
+      <button class="op"><b>Kimi</b><span class="mo" style="font-size: 10.5px; color: var(--ink3);">1.40.0</span><small>ACP · sign-in needed</small></button>
+      <button class="op"><b>Copilot</b><span class="mo" style="font-size: 10.5px; color: var(--ink3);">0.0.400</span><small>ACP</small></button>
+      <button class="op"><b>Muse</b><span class="mo" style="font-size: 10.5px; color: var(--ink3);">1.4.14</span><small>ACP</small></button>
+      <button class="op" disabled="disabled" style="cursor: not-allowed;"><b style="color: var(--ink3);">DSH</b><span class="mo" style="font-size: 10.5px; color: var(--red);">BLOCKED</span><small>Its profile names a banned default</small></button>
+    </div>
+    <div style="border-right: 1px solid var(--line); overflow: auto;">
+      <div class="lb" style="padding: 16px 20px 10px; color: var(--ink); border-bottom: 1.5px solid var(--rule);">Build</div>
+      <button class="op on"><b>standard</b><span class="mo" style="font-size: 10.5px; color: var(--green);">STOCK</span><small>Claude Code 2.1.325, as shipped</small></button>
+      <button class="op"><b>max</b><span class="mo" style="font-size: 10.5px; color: var(--ink3);">LAUNCHER</span><small>Lean launcher, full tool set</small></button>
+      <button class="op"><b>lean</b><span class="mo" style="font-size: 10.5px; color: var(--ink3);">LAUNCHER</span><small>Slim tools for small contexts</small></button>
+      <button class="op"><b>tor</b><span class="mo" style="font-size: 10.5px; color: var(--ink3);">EGRESS</span><small>Traffic leaves through Tor</small></button>
+      <button class="op"><b>inj-280</b><span class="mo" style="font-size: 10.5px; color: var(--live);">PATCHED</span><small>Patched 2.1.280 tree</small></button>
+      <div style="margin: 18px 20px; padding: 14px 16px; border: 1px solid var(--line); border-top: 1.5px solid var(--rule); font-size: 13px; line-height: 1.5; color: var(--ink2);"><div class="lb" style="color: var(--ink); margin-bottom: 6px;">In aura</div>Footer patches are not used here: aura draws its own stats. Prompt patches, hooks and egress still apply.</div>
+    </div>
+    <div style="overflow: auto; min-width: 0;">
+      <div style="display: grid; grid-template-columns: 12px minmax(0, 1.5fr) 100px minmax(0, 1.1fr) 70px; gap: 14px; padding: 16px 24px 10px; border-bottom: 1.5px solid var(--rule);"><span></span><span class="lb" style="color: var(--ink);">Route · where it runs</span><span class="lb" style="color: var(--ink);">Billing</span><span class="lb" style="color: var(--ink);">Price or plan use</span><span class="lb" style="color: var(--ink); text-align: right;">Context</span></div>
+      <div class="gp"><span class="lb">Anthropic</span><span></span></div>
+      <div class="rt"><span class="dot" style="background: var(--green);"></span><span class="nm">Opus 5.5 · 1M<small>ANTHROPIC · YOUR PLAN</small></span><span class="chip plan">Plan</span><span class="pr">5h 5% · week 6%</span><span class="cx">1M</span></div>
+      <div class="rt"><span class="dot" style="background: var(--green);"></span><span class="nm">Sonnet 5.5<small>ANTHROPIC · YOUR PLAN</small></span><span class="chip plan">Plan</span><span class="pr">5h 5% · week 6%</span><span class="cx">1M</span></div>
+      <div class="rt"><span class="dot" style="background: var(--green);"></span><span class="nm">Haiku 5.5<small>ANTHROPIC · YOUR PLAN</small></span><span class="chip plan">Plan</span><span class="pr">API $0.10 / $0.50</span><span class="cx">200k</span></div>
+      <div class="rt off"><span class="dot" style="background: var(--red);"></span><span class="nm">Fable 5.2<small>WEEKLY LIMIT REACHED · RESETS NOV 19, 9:00</small></span><span class="chip plan">Plan</span><span class="pr">Fable week 100%</span><span class="cx">1M</span></div>
+      <div class="gp"><span class="lb">rocco gateway · metered through the meter</span><span></span></div>
+      <div class="rt on"><span class="dot" style="background: var(--green);"></span><span class="nm">Qwen3.8-27B<small>NEAR AI · VIA THE METER FRONT DOOR</small></span><span class="chip metered">Metered</span><span class="pr">$0.04 / $1.35 per 1M</span><span class="cx">262k</span></div>
+      <div class="rt"><span class="dot" style="background: var(--green);"></span><span class="nm">GLM-5.3 large<small>ABLITERATION.AI · VIA THE METER</small></span><span class="chip metered">Metered</span><span class="pr">$5 / $5 per 1M</span><span class="cx">1M</span></div>
+      <div class="rt"><span class="dot" style="background: var(--green);"></span><span class="nm">glm-5.2:cloud<small>OLLAMA CLOUD · PEAK RATE</small></span><span class="chip metered">Metered</span><span class="pr">$1.40 / $4.40 per 1M</span><span class="cx">131k</span></div>
+      <div class="gp"><span class="lb">This Mac · rocco GPUs</span><span></span></div>
+      <div class="rt off"><span class="dot" style="border: 1.5px solid var(--ink3); box-sizing: border-box;"></span><span class="nm">Qwen3.8-27B MLX<small>THIS MAC · NOT ANSWERING ON :4105</small></span><span class="chip local">This Mac</span><span class="pr">$0 · never capped</span><span class="cx">131k</span></div>
+      <div class="rt"><span class="dot" style="background: var(--amber);"></span><span class="nm">rocco-qwen38<small>GPU SERVER · COLD, LOADS ON FIRST MESSAGE</small></span><span class="chip local">GPU server</span><span class="pr">$0 · never capped</span><span class="cx">500k</span></div>
+      <div style="padding: 12px 24px; font-size: 13px; color: var(--ink3);">18 Ollama routes on this Mac are hidden: nothing answers on :11434. <a href="#">Show them →</a></div>
+    </div>
+  </div>
+
+  <footer style="display: flex; align-items: center; gap: 20px; padding: 14px 32px; background: #050505; color: #f4f6f4;">
+    <div style="min-width: 0; flex: 1;">
+      <div class="lb" style="color: #848c86; margin-bottom: 5px;">This session will run</div>
+      <div style="display: flex; align-items: center; gap: 10px; white-space: nowrap; overflow: hidden; font-size: 16px; font-weight: 700; font-variation-settings: 'wdth' 106;">
+        <span style="width: 8px; height: 8px; border-radius: 50%; border: 2px solid #4f9fb0;"></span>Claude Code 2.1.325 · standard
+        <span style="width: 20px; height: 2px; background: #4f9fb0;"></span><span style="width: 8px; height: 8px; border-radius: 50%; border: 2px solid #4f9fb0;"></span>Qwen3.8-27B
+        <span style="width: 20px; height: 2px; background: #4f9fb0;"></span><span style="width: 8px; height: 8px; border-radius: 50%; border: 2px solid #e3a43a;"></span>NEAR AI <span style="font-weight: 400; color: #b6bdb8;">via the rocco gateway · metered at $0.04 / $1.35 per 1M · counts toward your caps</span>
+      </div>
+    </div>
+    <button class="bt" style="background: transparent; color: #f4f6f4; border-color: #3a403c;">Cancel <kbd style="color: #848c86;">esc</kbd></button>
+    <button class="bt" style="background: #00713f; border-color: #00713f; color: #ffffff;">Start session <kbd style="color: #d6e9df;">⏎</kbd></button>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false,"section":"Theme"},"accent":{"editor":"color","default":"#00713f","options":["#00713f","#17485a","#c2410c","#2e5fd1"],"section":"Theme"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = this.props.dark ?? false;
+    return {
+      themeClass: dark ? 't-dark' : 't-light',
+      accent: this.props.accent ?? (dark ? '#16b877' : '#00713f')
+    };
+  }
+}
+</script>
+</body>
+</html>

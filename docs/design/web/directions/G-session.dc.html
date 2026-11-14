@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>G · aura·ai session</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&amp;family=Martian+Mono:wdth,wght@75..112.5,100..800&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+.g{--bg:#ffffff;--rail:#f7f8f7;--tint:#f2f5f3;--line:#0b0f0d1c;--line2:#0b0f0d38;--rule:#0b0f0d;--ink:#0b0f0d;--ink2:#333935;--ink3:#5c635d;--teal:#17485a;--teal2:#2f6f7a;--mint:#5fb8a2;--olive:#4f8a43;--green:#00713f;--live:#c2410c;--amber:#9a5a00;--amber-bg:#fff7ea;--red:#a9523a;--red-bg:#fbefec;--plan:#2e5fd1;--add-bg:#e9f5ee;--hatch:rgba(255,255,255,.42);--lift:0 18px 34px -26px rgba(11,15,13,.55)}
+.g.t-dark{--bg:#0d1210;--rail:#0a0e0c;--tint:#141b18;--line:#f4f6f41a;--line2:#f4f6f42e;--rule:#b6bdb8;--ink:#f4f6f4;--ink2:#c3cac5;--ink3:#8a938c;--teal:#4f9fb0;--teal2:#3c7d8a;--mint:#75ccb1;--olive:#7fb06f;--green:#16b877;--live:#f0703a;--amber:#e3a43a;--amber-bg:rgba(227,164,58,.10);--red:#e8806a;--red-bg:rgba(232,128,106,.10);--plan:#7fa2ff;--add-bg:rgba(22,184,119,.10);--hatch:rgba(13,18,16,.45);--lift:0 18px 34px -24px rgba(0,0,0,.9)}
+.g a{color:var(--green)}
+.g a.nv{color:#b6bdb8;text-decoration:none}
+.g a.nv.on{color:#f4f6f4}
+.g a.ss{color:var(--ink);text-decoration:none}
+.mo{font-family:"Martian Mono",ui-monospace,monospace}
+.lb{font-family:"Martian Mono",monospace;font-size:10px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink3)}
+.chip{box-sizing:border-box;width:100px;height:20px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border:1px solid currentColor;font-family:"Archivo",sans-serif;font-size:11px;font-weight:700;font-variation-settings:"wdth" 106;white-space:nowrap;flex:none}
+.chip.plan{color:var(--plan);background:color-mix(in srgb,var(--plan) 9%,transparent)}
+.chip.metered{color:var(--amber);background:var(--amber-bg)}
+.bt{box-sizing:border-box;height:32px;padding:0 12px;display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line2);background:var(--bg);color:var(--ink);font-family:"Archivo",sans-serif;font-size:13px;font-weight:700;font-variation-settings:"wdth" 108;cursor:pointer;white-space:nowrap;transition:transform .2s cubic-bezier(.2,.8,.25,1),border-color .2s}
+.bt:hover{border-color:var(--ink);transform:translateY(-1px)}
+.bt kbd{font-family:"Martian Mono",monospace;font-size:9.5px;font-weight:400;color:var(--ink3)}
+.bt.go{background:var(--accent);border-color:var(--accent);color:#ffffff}
+.bt.go kbd{color:rgba(255,255,255,.72)}
+.bt.sm{height:28px;padding:0 10px;font-size:12.5px}
+.nv{display:flex;align-items:center;height:52px;padding:0 12px;font-family:"Archivo",sans-serif;font-size:13.5px;font-weight:600;border-bottom:2px solid transparent}
+.nv.on{border-bottom-color:#16b877}
+.ss{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 10px;align-items:center;padding:11px 16px;border-bottom:1px solid var(--line);cursor:pointer}
+.ss:hover{background:var(--tint)}
+.ss.on{background:var(--bg);box-shadow:var(--lift);outline:1px solid var(--rule);outline-offset:-1px;position:relative}
+.node{display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap;font-family:"Archivo",sans-serif;font-weight:700;font-size:15px;font-variation-settings:"wdth" 106;letter-spacing:-.01em;color:var(--ink)}
+.node small{font-family:"Martian Mono",monospace;font-size:10.5px;font-weight:400;letter-spacing:.02em;color:var(--ink3)}
+.ring{display:inline-block;width:8px;height:8px;border-radius:50%;border:2px solid var(--teal);background:var(--bg);transform:translateY(1px);flex:none}
+.wire{display:inline-block;width:20px;height:2px;background:var(--teal);flex:none;transform:translateY(-4px)}
+.tr{display:grid;grid-template-columns:30px 68px minmax(0,1fr) 150px 70px;align-items:center;gap:10px;padding:6px 14px;border-top:1px solid var(--line);font-size:13px;color:var(--ink)}
+.tr .gb{display:block;height:6px;background:var(--mint)}
+.dl{display:grid;grid-template-columns:44px 44px 18px minmax(0,1fr);font-family:"Martian Mono",monospace;font-size:12px;line-height:1.8;white-space:pre;color:var(--ink2)}
+.dl .n{text-align:right;padding-right:10px;color:var(--ink3)}
+.dl.add{background:var(--add-bg);color:var(--green)}
+.dl.del{background:var(--red-bg);color:var(--red)}
+.it{height:42px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:none;color:var(--ink3);font-family:"Archivo",sans-serif;font-size:13px;font-weight:700;font-variation-settings:"wdth" 106;cursor:pointer;white-space:nowrap}
+.it.on{color:var(--ink);border-bottom-color:var(--accent)}
+.kv{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:4px 0;font-size:13px;color:var(--ink2)}
+.kv b{font-family:"Martian Mono",monospace;font-size:12px;font-weight:500;color:var(--ink);white-space:nowrap}
+.sc{padding:16px 20px;border-bottom:1px solid var(--line)}
+.num{font-family:"Archivo",sans-serif;font-weight:800;font-variation-settings:"wdth" 112;letter-spacing:-.03em;color:var(--ink);line-height:1.05}
+@keyframes pulse{50%{opacity:.4}}
+@keyframes blink{50%{opacity:0}}
+.g :focus-visible{outline:2px solid var(--live);outline-offset:3px}
+@media (prefers-reduced-motion:reduce){.g *{animation:none !important;transition:none !important}}
+@media (max-width:1100px){.cols{grid-template-columns:minmax(0,1fr) !important}.side{display:none !important}}
+</style>
+</helmet>
+<div class="g {{themeClass}}" style="--accent: {{accent}}; height: 100vh; min-height: 880px; display: grid; grid-template-rows: 52px minmax(0, 1fr); background: var(--bg); color: var(--ink); font-family: 'Archivo', -apple-system, sans-serif; font-size: 14px; font-variant-numeric: tabular-nums;">
+
+  <header style="display: flex; align-items: center; gap: 2px; padding: 0 16px 0 14px; background: #050505; color: #f4f6f4;">
+    <span style="display: flex; align-items: center; gap: 10px; margin-right: 22px;">
+      <img src="/_blob/a73145c1e4d6bff417ff7f0edb91a1c6" alt="AURA" style="height: 30px; width: auto; display: block;">
+      <span style="font-weight: 800; font-size: 18px; letter-spacing: -0.02em; font-variation-settings: 'wdth' 114;">aura<span style="color: #16b877;">·</span>ai</span>
+    </span>
+    <a class="nv on" href="#">Sessions</a>
+    <a class="nv" href="#">Routes</a>
+    <a class="nv" href="#">Fleet</a>
+    <a class="nv" href="#">Money</a>
+    <a class="nv" href="#">Doctor</a>
+    <label style="flex: 1; max-width: 440px; margin: 0 auto; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 1px solid #2a2f2c; background: #0e1210; color: #848c86; font-size: 13px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><span style="flex: 1;">Search sessions, switch route, run a command</span><kbd class="mo" style="font-size: 10px; padding: 1px 5px; border: 1px solid #2a2f2c;">⌘K</kbd></label>
+    <span class="mo" style="font-size: 11px; color: #848c86; margin: 0 14px;">~/Projects/aura-ai · main</span>
+    <span style="display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 11px; border: 1px solid #3a2a20; font-family: 'Martian Mono', monospace; font-size: 10px; letter-spacing: .09em; color: #f4f6f4;"><span style="width: 8px; height: 8px; background: #f0703a;"></span>BYPASS</span>
+    <button class="bt go" style="margin-left: 10px; border-color: #00713f; background: #00713f;">New session <kbd>⌘T</kbd></button>
+  </header>
+
+  <div class="cols" style="display: grid; grid-template-columns: 272px minmax(0, 1fr) 352px; min-height: 0;">
+
+    <aside class="side" aria-label="Sessions" style="display: flex; flex-direction: column; min-height: 0; background: var(--rail); border-right: 1px solid var(--line);">
+      <div style="padding: 16px 16px 10px; display: flex; justify-content: space-between; align-items: baseline;"><span class="lb" style="color: var(--amber);">Needs you</span><span class="mo" style="font-size: 11px; font-weight: 600; color: var(--amber);">1</span></div>
+      <div style="margin: 0 12px 4px; padding: 13px 14px; background: var(--bg); border: 1px solid var(--amber); box-shadow: var(--lift);">
+        <div style="display: flex; align-items: center; gap: 8px; font-size: 13.5px;"><span style="width: 8px; height: 8px; background: var(--amber);"></span><b style="font-variation-settings: 'wdth' 108;">codex</b><span style="color: var(--ink3);">gpt-6-astra</span><span style="flex: 1;"></span><span class="mo" style="font-size: 10.5px; color: var(--ink3);">0:42</span></div>
+        <div style="margin: 8px 0 4px; font-size: 13px; color: var(--ink2);">Wants to run a command</div>
+        <div class="mo" style="padding: 7px 9px; background: var(--tint); font-size: 12px; color: var(--ink); margin-bottom: 11px;">cargo test -p aura</div>
+        <sc-if value="{{pending}}" hint-placeholder-val="{{ true }}">
+          <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;"><button class="bt sm go" style="grid-column: 1 / 3; justify-content: center;" onClick="{{approve}}">Allow once <kbd>⌘⏎</kbd></button><button class="bt sm" style="justify-content: center;" onClick="{{approve}}">Always allow</button><button class="bt sm" style="justify-content: center;" onClick="{{reject}}">Reject</button></div>
+        </sc-if>
+        <sc-if value="{{decided}}" hint-placeholder-val="{{ false }}">
+          <div style="font-size: 12.5px; font-weight: 700; color: var(--green);">{{decision}}</div>
+        </sc-if>
+      </div>
+
+      <div style="padding: 16px 16px 10px; display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1.5px solid var(--rule);"><span class="lb" style="color: var(--ink);">Sessions</span><span class="mo" style="font-size: 10.5px; color: var(--ink3);">4 · 2 live</span></div>
+      <div style="flex: 1; overflow: auto;">
+        <a class="ss on" href="#">
+          <span style="width: 8px; height: 8px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 20%, transparent); animation: pulse 1.4s infinite;"></span>
+          <span style="font-weight: 700; font-size: 14px; font-variation-settings: 'wdth' 108;">claude <span style="font-weight: 400; color: var(--ink3);">Opus 5.5</span></span>
+          <span class="mo" style="font-size: 10.5px; color: var(--ink3);">~$3.10</span>
+          <span></span>
+          <span style="display: flex; align-items: center; gap: 8px; grid-column: 2 / 4; margin-top: 4px;"><span class="chip plan">Plan</span><span style="flex: 1;"></span><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" fill="none" style="stroke: var(--line2);" stroke-width="3" stroke-dasharray="2.2 1.4"></circle><circle cx="10" cy="10" r="7" fill="none" style="stroke: var(--mint);" stroke-width="3" pathLength="100" stroke-dasharray="21 79" transform="rotate(-90 10 10)"></circle></svg><span class="mo" style="font-size: 10.5px; color: var(--ink2);">21%</span></span>
+        </a>
+        <a class="ss" href="#">
+          <span style="width: 8px; height: 8px; background: var(--amber);"></span>
+          <span style="font-weight: 700; font-size: 14px; font-variation-settings: 'wdth' 108;">codex <span style="font-weight: 400; color: var(--ink3);">gpt-6-astra</span></span>
+          <span class="mo" style="font-size: 10.5px; color: var(--amber);">waiting</span>
+          <span></span>
+          <span style="display: flex; align-items: center; gap: 8px; grid-column: 2 / 4; margin-top: 4px;"><span class="chip plan">Plan</span><span style="flex: 1;"></span><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" fill="none" style="stroke: var(--line2);" stroke-width="3" stroke-dasharray="2.2 1.4"></circle><circle cx="10" cy="10" r="7" fill="none" style="stroke: var(--amber);" stroke-width="3" pathLength="100" stroke-dasharray="75 25" transform="rotate(-90 10 10)"></circle></svg><span class="mo" style="font-size: 10.5px; color: var(--ink2);">75%</span></span>
+        </a>
+        <a class="ss" href="#">
+          <span style="width: 8px; height: 8px; border-radius: 50%; background: var(--olive);"></span>
+          <span style="font-weight: 700; font-size: 14px; font-variation-settings: 'wdth' 108;">grok <span style="font-weight: 400; color: var(--ink3);">grok-4.7</span></span>
+          <span class="mo" style="font-size: 10.5px; color: var(--ink3);">done</span>
+          <span></span>
+          <span style="display: flex; align-items: center; gap: 8px; grid-column: 2 / 4; margin-top: 4px;"><span class="chip plan">Plan</span><span style="flex: 1;"></span><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" fill="none" style="stroke: var(--line2);" stroke-width="3" stroke-dasharray="2.2 1.4"></circle><circle cx="10" cy="10" r="7" fill="none" style="stroke: var(--teal);" stroke-width="3" pathLength="100" stroke-dasharray="44 56" transform="rotate(-90 10 10)"></circle></svg><span class="mo" style="font-size: 10.5px; color: var(--ink2);">44%</span></span>
+        </a>
+        <a class="ss" href="#">
+          <span style="width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink3); box-sizing: border-box;"></span>
+          <span style="font-weight: 700; font-size: 14px; font-variation-settings: 'wdth' 108;">qwen <span style="font-weight: 400; color: var(--ink3);">Qwen3.8-27B</span></span>
+          <span class="mo" style="font-size: 10.5px; color: var(--ink3);">$0.004</span>
+          <span></span>
+          <span style="display: flex; align-items: center; gap: 8px; grid-column: 2 / 4; margin-top: 4px;"><span class="chip metered">Metered</span><span style="flex: 1;"></span><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" fill="none" style="stroke: var(--line2);" stroke-width="3" stroke-dasharray="2.2 1.4"></circle><circle cx="10" cy="10" r="7" fill="none" style="stroke: var(--ink3);" stroke-width="3" pathLength="100" stroke-dasharray="9 91" transform="rotate(-90 10 10)"></circle></svg><span class="mo" style="font-size: 10.5px; color: var(--ink2);">9%</span></span>
+        </a>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1.5px solid var(--rule);">
+        <div style="padding: 12px 16px;"><div class="num" style="font-size: 18px;">$0.80</div><div class="lb" style="font-size: 9px;">Today</div></div>
+        <div style="padding: 12px 14px; border-left: 1px solid var(--line);"><div class="num" style="font-size: 18px;">5%</div><div class="lb" style="font-size: 9px;">5 hours</div></div>
+        <div style="padding: 12px 14px; border-left: 1px solid var(--line);"><div class="num" style="font-size: 18px;">6%</div><div class="lb" style="font-size: 9px;">Week</div></div>
+      </div>
+    </aside>
+
+    <main style="display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; min-width: 0; background: var(--bg);">
+      <section style="padding: 14px 26px 14px; border-bottom: 1.5px solid var(--rule); min-width: 0; overflow: hidden;">
+        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;"><span class="lb" style="color: var(--live);">● Streaming · turn 03 · 41 min</span><span style="flex: 1;"></span><button class="bt sm" aria-label="Split view" title="Split view ⌘\" style="width: 30px; padding: 0; justify-content: center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16"></rect><path d="M12 4v16"></path></svg></button><button class="bt sm" aria-label="More" style="width: 30px; padding: 0; justify-content: center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle></svg></button></div>
+        <div style="display: flex; align-items: center; gap: 10px; min-width: 0;" role="img" aria-label="Route: Claude Code 2.1.325 standard, to Opus 5.5 with 1M context, running on Anthropic, billed to your plan">
+          <span class="ring"></span><span class="node">Claude Code <small>2.1.325 · standard</small></span>
+          <span class="wire"></span><span class="ring"></span><span class="node">Opus 5.5 <small>1M</small></span>
+          <span class="wire"></span><span class="ring" style="border-color: var(--green);"></span><span class="node">Anthropic</span>
+          <span class="chip plan" style="margin-left: 6px;">Plan</span>
+        </div>
+        <div style="margin-top: 14px;">
+          <div style="position: relative; display: flex; height: 22px; background: var(--tint); box-shadow: inset 0 0 0 1px var(--line);" role="img" aria-label="Context 214k of 1M. System and tools 18k, turn 1 62k, turn 2 71k, turn 3 63k so far. 212k served from cache. Compacts at 80 percent.">
+            <div style="width: 1.8%; background: color-mix(in srgb, var(--ink3) 45%, transparent);"></div>
+            <div style="width: 6.2%; display: flex; align-items: center; padding-left: 6px; box-sizing: border-box; border-left: 1px solid var(--bg); background-color: var(--teal); background-image: repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 6px); font-family: 'Martian Mono', monospace; font-size: 9.5px; color: #ffffff; overflow: hidden;">01</div>
+            <div style="width: 7.1%; display: flex; align-items: center; padding-left: 6px; box-sizing: border-box; border-left: 1px solid var(--bg); background-color: var(--teal2); background-image: repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 6px); font-family: 'Martian Mono', monospace; font-size: 9.5px; color: #ffffff; overflow: hidden;">02</div>
+            <div style="width: 6.3%; display: flex; align-items: center; padding-left: 6px; box-sizing: border-box; border-left: 1px solid var(--bg); background: var(--live); font-family: 'Martian Mono', monospace; font-size: 9.5px; color: #ffffff; overflow: hidden; animation: pulse 2.4s infinite;">03</div>
+            <div style="position: absolute; left: 80%; top: -4px; bottom: -4px; width: 2px; background: var(--ink);"></div>
+          </div>
+          <div style="display: flex; gap: 20px; margin-top: 7px; font-size: 12.5px; color: var(--ink3); white-space: nowrap;">
+            <span><b class="mo" style="color: var(--ink); font-weight: 600;">214k</b> of 1M · 21%</span>
+            <span><b class="mo" style="color: var(--mint); font-weight: 600;">212k</b> from cache</span>
+            <span><b class="mo" style="color: var(--ink); font-weight: 600;">586k</b> to compaction</span>
+            <span style="flex: 1;"></span>
+            <span class="lb" style="color: var(--ink);">▲ compacts at 80%</span>
+          </div>
+        </div>
+      </section>
+
+      <section aria-label="Transcript" style="overflow: auto; padding: 16px 26px 18px;">
+        <button style="display: flex; align-items: center; gap: 14px; width: 100%; padding: 9px 14px; margin-bottom: 12px; border: 1px solid var(--line); background: var(--rail); color: var(--ink3); font-family: inherit; font-size: 13px; text-align: left; cursor: pointer;"><span class="mo" style="font-size: 11px; color: var(--live);">01–02</span><span style="color: var(--ink2); font-weight: 600;">Read the registry · Wire the registry into main</span><span style="flex: 1;"></span><span class="mo" style="font-size: 11px;">133k ctx · 52 s · ~$0.32</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+
+        <div style="display: flex; align-items: baseline; gap: 10px; margin: 2px 0 12px; padding-bottom: 6px; border-bottom: 1.5px solid var(--rule);"><span class="mo" style="font-size: 12px; font-weight: 600; color: var(--live);">03</span><span class="lb" style="color: var(--ink);">Turn</span><span style="flex: 1;"></span><span class="mo" style="font-size: 10.5px; color: var(--ink3);">12:41:04</span></div>
+
+        <div style="display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 14px; margin-bottom: 16px;">
+          <span class="lb" style="padding-top: 4px;">You</span>
+          <div style="font-size: 16px; line-height: 1.55;">Add a <code class="mo" style="font-size: 12.5px; padding: 1px 6px; background: var(--tint);">--json</code> flag to <code class="mo" style="font-size: 12.5px; padding: 1px 6px; background: var(--tint);">aura agents</code> and cover it with a test.</div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 14px;">
+          <span class="lb" style="padding-top: 4px; color: var(--green);">Claude</span>
+          <div style="min-width: 0;">
+            <p style="margin: 0 0 12px; font-size: 16px; line-height: 1.6; color: var(--ink2);">I’ll add the flag in <code class="mo" style="font-size: 12.5px; padding: 1px 6px; background: var(--tint); color: var(--ink);">crates/aura/src/main.rs</code>, then a test for the JSON shape.</p>
+            <div style="border: 1px solid var(--line); border-top: 1.5px solid var(--rule); margin-bottom: 12px;">
+              <div class="tr" style="border-top: 0; background: var(--rail);"><span class="lb">#</span><span class="lb">Step</span><span class="lb">Target</span><span class="lb">Time · 6.1 s</span><span class="lb" style="text-align: right;">Result</span></div>
+              <div class="tr"><span class="mo" style="font-size: 11px; color: var(--live);">01</span><span class="lb" style="color: var(--ink2);">Thought</span><span style="color: var(--ink3); font-style: italic;">Flag on the subcommand, then serialize the rows</span><span><span class="gb" style="width: 20%; background: color-mix(in srgb, var(--mint) 55%, transparent);"></span></span><span class="mo" style="font-size: 11px; color: var(--ink3); text-align: right;">1.2 s</span></div>
+              <div class="tr"><span class="mo" style="font-size: 11px; color: var(--live);">02</span><span class="lb" style="color: var(--ink2);">Read</span><span class="mo" style="font-size: 12px;">crates/aura/src/main.rs</span><span><span class="gb" style="width: 5%; margin-left: 20%;"></span></span><span class="mo" style="font-size: 11px; color: var(--ink3); text-align: right;">212 ln</span></div>
+              <div class="tr" style="background: color-mix(in srgb, var(--mint) 9%, transparent);"><span class="mo" style="font-size: 11px; color: var(--live);">03</span><span class="lb" style="color: var(--ink);">Edit</span><span class="mo" style="font-size: 12px;">crates/aura/src/main.rs</span><span><span class="gb" style="width: 3%; margin-left: 25%;"></span></span><span class="mo" style="font-size: 11px; text-align: right;"><span style="color: var(--green);">+5</span> <span style="color: var(--red);">−1</span></span></div>
+              <div class="tr"><span class="mo" style="font-size: 11px; color: var(--live);">04</span><span class="lb" style="color: var(--ink2);">Create</span><span class="mo" style="font-size: 12px;">crates/aura/tests/agents_json.rs</span><span><span class="gb" style="width: 3%; margin-left: 28%;"></span></span><span class="mo" style="font-size: 11px; color: var(--green); text-align: right;">+21</span></div>
+              <div class="tr"><span class="mo" style="font-size: 11px; color: var(--live);">05</span><span class="lb" style="color: var(--ink2);">Run</span><span class="mo" style="font-size: 12px;">cargo test -p aura agents_json</span><span><span class="gb" style="width: 52%; margin-left: 31%; background: var(--teal);"></span></span><span class="mo" style="font-size: 11px; color: var(--ink3); text-align: right;">exit 0</span></div>
+            </div>
+            <div style="border: 1px solid var(--line); margin-bottom: 14px;">
+              <div style="display: flex; align-items: center; gap: 12px; padding: 7px 14px; background: var(--rail); border-bottom: 1px solid var(--line);"><span class="mo" style="font-size: 11.5px; font-weight: 600;">crates/aura/src/main.rs</span><span class="mo" style="font-size: 10.5px; color: var(--ink3);">@@ −39,4 +39,6 @@ enum Cmd</span><span style="flex: 1;"></span><span class="mo" style="font-size: 11px;"><span style="color: var(--green);">+5</span> <span style="color: var(--red);">−1</span></span><a href="#" style="font-size: 12.5px; font-weight: 700; text-decoration: none;">Open diff →</a></div>
+              <div style="padding: 4px 0;">
+                <div class="dl"><span class="n">39</span><span class="n">39</span><span></span><span>enum Cmd {</span></div>
+                <div class="dl del"><span class="n">40</span><span class="n"></span><span>−</span><span>    Agents,</span></div>
+                <div class="dl add"><span class="n"></span><span class="n">40</span><span>+</span><span>    /// List agents. --json prints one object per agent.</span></div>
+                <div class="dl add"><span class="n"></span><span class="n">41</span><span>+</span><span>    Agents { #[arg(long)] json: bool },</span></div>
+              </div>
+            </div>
+            <p style="margin: 0; font-size: 16px; line-height: 1.6; color: var(--ink2);">The flag is in. <code class="mo" style="font-size: 12.5px; padding: 1px 6px; background: var(--tint); color: var(--ink);">aura agents --json</code> prints one object per agent with name, version, driver and installed. Next, the where column you asked for<span style="display: inline-block; width: 8px; height: 17px; margin-left: 3px; vertical-align: -3px; background: var(--live); animation: blink 1s steps(1) infinite;"></span></p>
+          </div>
+        </div>
+      </section>
+
+      <section aria-label="Message" style="padding: 12px 26px 14px; border-top: 1.5px solid var(--rule); background: var(--bg);">
+        <div style="border: 1px solid var(--line2); background: var(--bg);">
+          <div style="display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--rail);">
+            <button class="bt sm" style="gap: 8px;"><span class="ring" style="width: 6px; height: 6px;"></span>Opus 5.5 · Anthropic <span class="chip plan" style="width: auto; padding: 0 7px; height: 18px;">Plan</span><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+            <span style="font-size: 12.5px; color: var(--ink3);">Next turn ~$0.40 API value, covered by your plan</span>
+            <span style="flex: 1;"></span>
+            <span class="lb" style="color: var(--live);">1 queued</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 10px; padding: 11px 12px;">
+            <span style="flex: 1; min-width: 0; font-size: 15.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">And say in the README that <code class="mo" style="font-size: 12.5px;">--json</code> is stable.</span>
+            <button class="bt">Steer now <kbd>⌘⏎</kbd></button>
+            <button class="bt">Stop <kbd>esc</kbd></button>
+            <button class="bt go">Queue <kbd>⏎</kbd></button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="side" aria-label="Inspector" style="display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; background: var(--bg); border-left: 1px solid var(--line);">
+      <div role="tablist" aria-label="Inspector" style="display: flex; gap: 2px; padding: 0 10px; border-bottom: 1.5px solid var(--rule);">
+        <button class="{{tabOverviewCls}}" role="tab" onClick="{{showOverview}}">Overview</button>
+        <button class="{{tabChangesCls}}" role="tab" onClick="{{showChanges}}">Changes <span class="mo" style="font-size: 10.5px; color: var(--ink3);">2</span></button>
+        <button class="{{tabPlanCls}}" role="tab" onClick="{{showPlan}}">Plan <span class="mo" style="font-size: 10.5px; color: var(--ink3);">2/4</span></button>
+        <button class="{{tabEventsCls}}" role="tab" onClick="{{showEvents}}">Events</button>
+      </div>
+      <div style="overflow: auto;">
+        <sc-if value="{{isOverview}}" hint-placeholder-val="{{ true }}">
+          <div class="sc" style="display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 16px; align-items: center;">
+            <svg width="116" height="116" viewBox="0 0 120 120" role="img" aria-label="Context 21 percent of 1M used; compacts at 80 percent">
+              <circle cx="60" cy="60" r="50" fill="none" style="stroke: var(--line2);" stroke-width="10" stroke-dasharray="5 3.2"></circle>
+              <circle cx="60" cy="60" r="50" fill="none" style="stroke: var(--mint);" stroke-width="10" pathLength="100" stroke-dasharray="21 79" transform="rotate(-90 60 60)"></circle>
+              <circle cx="60" cy="60" r="50" fill="none" style="stroke: var(--ink);" stroke-width="14" pathLength="100" stroke-dasharray="0.7 99.3" stroke-dashoffset="-79.6" transform="rotate(-90 60 60)"></circle>
+              <text x="60" y="60" text-anchor="middle" style="font-family: Archivo, sans-serif; font-weight: 800; font-size: 26px; fill: var(--ink);">21%</text>
+              <text x="60" y="78" text-anchor="middle" style="font-family: 'Martian Mono', monospace; font-size: 8.5px; letter-spacing: .08em; fill: var(--ink3);">OF 1M</text>
+            </svg>
+            <div>
+              <div class="lb" style="margin-bottom: 4px;">Context · cache</div>
+              <div class="kv"><span>Used</span><b>214k</b></div>
+              <div class="kv"><span>From cache</span><b style="color: var(--mint);">212k · HOT</b></div>
+              <div class="kv"><span>Cache expires</span><b>~4:12</b></div>
+              <div class="kv"><span>Compacts at</span><b>80%</b></div>
+            </div>
+          </div>
+          <div class="sc">
+            <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px;"><span class="lb" style="color: var(--ink);">This turn</span><span class="lb" style="color: var(--live);">● live</span></div>
+            <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1.5px solid var(--rule);">
+              <div style="padding: 9px 0 4px;"><div class="num" style="font-size: 22px;">4.2k</div><div class="lb" style="font-size: 9px;">In</div></div>
+              <div style="padding: 9px 0 4px 12px; border-left: 1px solid var(--line);"><div class="num" style="font-size: 22px;">1.5k</div><div class="lb" style="font-size: 9px;">Out</div></div>
+              <div style="padding: 9px 0 4px 12px; border-left: 1px solid var(--line);"><div class="num" style="font-size: 22px;">212</div><div class="lb" style="font-size: 9px;">Thinking</div></div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 12px; margin-top: 8px;">
+              <svg width="120" height="26" viewBox="0 0 120 26" role="img" aria-label="Speed over the turn, steady near 38 tokens per second"><path d="M0 22 L10 14 L20 10 L30 12 L40 8 L50 9 L60 6 L70 9 L80 7 L90 8 L100 5 L110 7 L120 6" fill="none" style="stroke: var(--teal);" stroke-width="2"></path></svg>
+              <div style="flex: 1;"><div class="kv" style="padding: 1px 0;"><span>Speed</span><b>38 tok/s</b></div><div class="kv" style="padding: 1px 0;"><span>First token</span><b>0.9 s</b></div></div>
+            </div>
+          </div>
+          <div class="sc">
+            <div style="display: flex; justify-content: space-between; align-items: center;"><span class="lb" style="color: var(--ink);">Money</span><span class="chip plan">Plan</span></div>
+            <div style="display: flex; align-items: baseline; gap: 10px; margin: 6px 0 2px;"><span class="num" style="font-size: 34px;">$0</span><span style="font-size: 13px; color: var(--ink3);">charged · on your plan</span></div>
+            <div class="kv"><span>API value, this turn</span><b>~$0.42</b></div>
+            <div class="kv"><span>API value, session</span><b>~$3.10</b></div>
+            <div style="display: grid; grid-template-columns: 58px minmax(0, 1fr) 30px 92px; align-items: center; gap: 8px; margin-top: 8px; font-size: 12.5px; color: var(--ink2);">
+              <span>5 hours</span><span style="height: 5px; background: var(--line);"><span style="display: block; width: 5%; height: 5px; background: var(--plan);"></span></span><b class="mo" style="font-size: 11.5px; font-weight: 500; color: var(--ink); text-align: right;">5%</b><span class="mo" style="font-size: 10.5px; color: var(--ink3); white-space: nowrap;">resets 14:10</span>
+              <span>Week</span><span style="height: 5px; background: var(--line);"><span style="display: block; width: 6%; height: 5px; background: var(--plan);"></span></span><b class="mo" style="font-size: 11.5px; font-weight: 500; color: var(--ink); text-align: right;">6%</b><span class="mo" style="font-size: 10.5px; color: var(--ink3); white-space: nowrap;">resets Mon</span>
+            </div>
+            <div style="margin-top: 8px; font-size: 11.5px; color: var(--ink3);">~ estimate from the price table · charged amounts come from the ledger</div>
+          </div>
+          <div class="sc" style="border-bottom: 0;">
+            <span class="lb" style="color: var(--ink);">Model</span>
+            <div class="kv" style="margin-top: 4px;"><span>Context window</span><b>1M</b></div>
+            <div class="kv"><span>Effort</span><b>default</b></div>
+            <div class="kv"><span>Permissions</span><b style="color: var(--live);">bypass · undo per turn</b></div>
+          </div>
+        </sc-if>
+        <sc-if value="{{isChanges}}" hint-placeholder-val="{{ false }}">
+          <div class="sc">
+            <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px;"><span class="lb" style="color: var(--ink);">Turn 03 · 2 files</span><span class="mo" style="font-size: 11px;"><span style="color: var(--green);">+26</span> <span style="color: var(--red);">−1</span></span></div>
+            <div class="kv"><span class="mo" style="font-size: 12px; color: var(--ink);">crates/aura/src/main.rs</span><b><span style="color: var(--green);">+5</span> <span style="color: var(--red);">−1</span></b></div>
+            <div class="kv"><span class="mo" style="font-size: 12px; color: var(--ink);">crates/aura/tests/agents_json.rs</span><b style="color: var(--green);">+21</b></div>
+            <div style="display: flex; gap: 6px; margin-top: 12px;"><button class="bt sm">Undo turn 03 <kbd>⌘Z</kbd></button><button class="bt sm">Open diff</button></div>
+          </div>
+          <div class="sc" style="border-bottom: 0;"><div class="lb" style="margin-bottom: 6px;">Session · 5 files</div><div class="kv"><span>Snapshot before turn 03</span><b>4f2a91c</b></div><div class="kv"><span>Total</span><b><span style="color: var(--green);">+88</span> <span style="color: var(--red);">−12</span></b></div></div>
+        </sc-if>
+        <sc-if value="{{isPlan}}" hint-placeholder-val="{{ false }}">
+          <div class="sc" style="border-bottom: 0;">
+            <div class="lb" style="margin-bottom: 10px; color: var(--ink);">Agent plan · 2 of 4</div>
+            <div style="display: grid; grid-template-columns: 22px minmax(0, 1fr); row-gap: 9px; font-size: 14px;">
+              <span style="color: var(--green); font-weight: 800;">—</span><span style="color: var(--ink3); text-decoration: line-through;">Add the --json flag</span>
+              <span style="color: var(--green); font-weight: 800;">—</span><span style="color: var(--ink3); text-decoration: line-through;">Test the JSON shape</span>
+              <span style="color: var(--live);">●</span><span style="font-weight: 700;">Add the where column</span>
+              <span style="color: var(--ink3);">○</span><span>Update the README</span>
+            </div>
+          </div>
+        </sc-if>
+        <sc-if value="{{isEvents}}" hint-placeholder-val="{{ false }}">
+          <div class="sc" style="border-bottom: 0;">
+            <div class="lb" style="margin-bottom: 8px; color: var(--ink);">Events this session</div>
+            <div class="kv"><span class="mo" style="font-size: 11.5px;">session_started</span><b>1</b></div>
+            <div class="kv"><span class="mo" style="font-size: 11.5px;">chunk</span><b>1,284</b></div>
+            <div class="kv"><span class="mo" style="font-size: 11.5px;">tool_call</span><b>14</b></div>
+            <div class="kv"><span class="mo" style="font-size: 11.5px;">usage</span><b>6</b></div>
+            <div class="kv"><span class="mo" style="font-size: 11.5px;">rate_limit</span><b>3</b></div>
+            <div class="kv"><span class="mo" style="font-size: 11.5px;">turn_end</span><b>2</b></div>
+            <div style="margin-top: 8px; font-size: 11.5px; color: var(--ink3);">From aura run --json. Nothing an agent sends is dropped; unknown events are counted here.</div>
+          </div>
+        </sc-if>
+      </div>
+    </aside>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"dark":{"editor":"boolean","default":false,"section":"Theme"},"accent":{"editor":"color","default":"#00713f","options":["#00713f","#17485a","#c2410c","#2e5fd1"],"section":"Theme"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { tab: 'overview', decision: '' };
+  }
+  renderVals() {
+    const tab = this.state.tab;
+    const cls = (t) => (tab === t ? 'it on' : 'it');
+    const dark = this.props.dark ?? false;
+    return {
+      themeClass: dark ? 't-dark' : 't-light',
+      accent: this.props.accent ?? (dark ? '#16b877' : '#00713f'),
+      isOverview: tab === 'overview',
+      isChanges: tab === 'changes',
+      isPlan: tab === 'plan',
+      isEvents: tab === 'events',
+      tabOverviewCls: cls('overview'),
+      tabChangesCls: cls('changes'),
+      tabPlanCls: cls('plan'),
+      tabEventsCls: cls('events'),
+      showOverview: () => this.setState({ tab: 'overview' }),
+      showChanges: () => this.setState({ tab: 'changes' }),
+      showPlan: () => this.setState({ tab: 'plan' }),
+      showEvents: () => this.setState({ tab: 'events' }),
+      pending: this.state.decision === '',
+      decided: this.state.decision !== '',
+      decision: this.state.decision,
+      approve: () => this.setState({ decision: 'Allowed · codex is running cargo test' }),
+      reject: () => this.setState({ decision: 'Rejected · codex was told no' })
+    };
+  }
+}
+</script>
+</body>
+</html>
