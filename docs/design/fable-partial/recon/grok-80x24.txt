@@ -1,0 +1,24 @@
+
+  ~
+
+
+
+               Resume session                               ctrl+r
+               New worktree                                 ctrl+w
+               Changelog
+               Quit                                         ctrl+q
+
+               Grok 4.7 is here!
+               Select 'Grok 4.7' under /model.
+
+
+
+
+  Coming from Claude Code? Resume your session from moments ago using ctrl+u
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                        │
+  ╰────────────────────────────────────── Grok 4.7 (xhigh) · always-approve ─╯
+
+                                                   Grok Build  1.0.77 [stable]
+

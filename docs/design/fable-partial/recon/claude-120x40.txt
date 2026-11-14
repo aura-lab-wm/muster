@@ -1,0 +1,40 @@
+
+ ▐▛███▛█   Claude Code v2.1.325 + tweakcc v2.9.30
+▝▜██████▀  Fable 5.2 with xhigh effort · Claude Ultra
+ ▝▝   ▝▝   /Users/amastro
+┃ ✓ tweakcc-fixed patches are applied
+
+⚠ Safe mode: all customizations are disabled (CLAUDE.md, skills, plugins, hooks, MCP, agents, and more)
+  Restart without --safe-mode to re-enable
+
+▎ Using Fable 5.2 (from .claude/settings.json) · /model
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                     ◉ xhigh · /effort
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Try "fix lint errors"
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent · hold space to speak
