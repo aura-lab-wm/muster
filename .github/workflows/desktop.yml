@@ -4,9 +4,9 @@ name: desktop
 on:
   push:
     branches: [main, "desktop/**"]
-    paths: ["apps/desktop/**", "crates/**", "agents/**", ".github/workflows/desktop.yml"]
+    paths: ["apps/desktop/**", "crates/**", "agents/**", "web/**", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["apps/desktop/**", "crates/**", "agents/**", ".github/workflows/desktop.yml"]
+    paths: ["apps/desktop/**", "crates/**", "agents/**", "web/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
 
 permissions:
@@ -46,12 +46,16 @@ jobs:
       # The prebuilt CLI from npm: compiling tauri-cli from source takes 15+ minutes on Windows.
       - name: tauri-cli
         run: npm install --global @tauri-apps/cli@^2 && tauri --version
-      # Until crates/aura-server has merged the shell builds with the static placeholder page.
-      # The moment the crate exists, the real server is compiled in.
-      - name: Wire the real aura-server when the crate exists
-        working-directory: apps/desktop
-        run: |
-          if [ -f ../../crates/aura-server/Cargo.toml ]; then ./enable-server.sh; else echo "aura-server not present: placeholder build"; fi
+      # The UI is embedded into aura-server at compile time (and `tauri build` rebuilds it first via
+      # build.beforeBuildCommand); build it now so lint and tests see the real thing too.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web app
+        working-directory: web
+        run: npm ci && npm run build
       - name: Lint and unit tests
         working-directory: apps/desktop
         run: |

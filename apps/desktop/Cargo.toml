@@ -19,15 +19,15 @@ path = "src/main.rs"
 # `with-server` starts `aura_server::start` in-process. Off until the aura-server crate has merged
 # (then `./enable-server.sh` turns it on and it becomes the default). Without it the window shows
 # a static placeholder page served from a loopback listener of this binary.
-default = []
-with-server = ["dep:tokio"]
+default = ["with-server"]
+with-server = ["dep:aura-server", "dep:tokio"]
 
 [dependencies]
 # Only what one window needs: no plugins, no extra tauri features (no devtools in release).
 tauri = { version = "2", default-features = false, features = ["wry", "compression"] }
 # AFTER aura-server merges, `./enable-server.sh` uncomments the next line (a path dependency on a
 # crate that does not exist yet cannot even be declared, because Cargo reads its manifest):
-# aura-server = { path = "../../crates/aura-server", optional = true }
+aura-server = { path = "../../crates/aura-server", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 
 [build-dependencies]

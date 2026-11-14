@@ -21,7 +21,13 @@ use axum::response::{IntoResponse, Response};
 use std::sync::Arc;
 
 pub const COOKIE: &str = "aura_session";
-pub const CSP: &str = "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+/// The CSP of every HTML response. WebKit may not match `connect-src 'self'` against `ws:`, so the
+/// WebSocket origins are named, with the port the server actually bound.
+pub fn csp(port: u16) -> String {
+    format!(
+        "default-src 'self'; connect-src 'self' ws://127.0.0.1:{port} ws://localhost:{port}; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+    )
+}
 
 const PLAIN_PAGE: &str = "<!doctype html><meta charset=utf-8><title>aura</title>\
 <body style=\"font:16px system-ui;margin:3rem\"><p>Open the link aura printed.</p></body>";
@@ -102,10 +108,9 @@ pub async fn guard(State(st): State<Arc<AppState>>, req: Request, next: Next) ->
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/html"));
     if is_html {
-        h.insert(
-            header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(CSP),
-        );
+        if let Ok(v) = HeaderValue::from_str(&csp(st.port)) {
+            h.insert(header::CONTENT_SECURITY_POLICY, v);
+        }
     }
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,

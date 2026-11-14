@@ -461,11 +461,7 @@ async fn read_endpoints_have_the_contracts_fields() {
 #[tokio::test]
 async fn money_charges_only_metered_rows_and_flags_estimates() {
     let s = Srv::new(&[]).await;
-    let o = std::process::Command::new("date")
-        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
-        .output()
-        .unwrap();
-    let now = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    let now = aura_core::record::now();
     let launches = [
         json!({"schema": "aura.launch.v1", "phase": "end", "session": "m1", "agent": "claude", "build": "default", "route": "claude-nearai-qwen3.8-27b-abliterated", "billing": "metered", "cwd": "/x", "start": now, "end": now, "exit": {"code": 0}}),
         json!({"schema": "aura.launch.v1", "phase": "end", "session": "p1", "agent": "claude", "build": "default", "route": "haiku-5.5", "billing": "plan", "cwd": "/x", "start": now, "end": now, "exit": {"code": 0}}),

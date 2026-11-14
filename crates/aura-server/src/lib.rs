@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch};
 
-pub use security::{COOKIE, CSP};
+pub use security::{csp, COOKIE};
 
 /// The default port (reserved in `~/.claude/PORTS.md`).
 pub const DEFAULT_PORT: u16 = 3108;

@@ -257,10 +257,13 @@ async fn the_token_exchange_sets_a_strict_http_only_cookie_and_csp_is_on_html() 
     // the cookie opens the page and the API; the page carries the CSP exactly
     let r = s.get("/").await;
     assert_eq!(r.status(), 200);
-    assert_eq!(r.headers()["content-security-policy"], aura_server::CSP);
     assert_eq!(
-        aura_server::CSP,
-        "default-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+        r.headers()["content-security-policy"],
+        aura_server::csp(s.port).as_str()
+    );
+    assert_eq!(
+        aura_server::csp(s.port),
+        format!("default-src 'self'; connect-src 'self' ws://127.0.0.1:{p} ws://localhost:{p}; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'", p = s.port)
     );
     no_cors(&r);
     let b = s.get_json("/api/v1/bootstrap").await;

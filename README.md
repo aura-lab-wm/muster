@@ -42,7 +42,7 @@ The engine builds and its tests run on all three (`.github/workflows/ci.yml`: fm
 
 ## Desktop app (`apps/desktop`)
 
-Tauri v2 shell, product **aura-ai v1** (`edu.wm.auralab.aura-ai.v1`). It runs aura-server in-process on `127.0.0.1` (a free port) and opens one window at `http://127.0.0.1:<port>/?t=<token>`. No Tauri commands, no plugins, no capability file (the page gets no IPC); navigation or new windows to any other origin are refused; devtools are off in release. Until `crates/aura-server` has merged the shell shows a static placeholder page: `apps/desktop/enable-server.sh` switches on the real server (feature `with-server`).
+Tauri v2 shell, product **aura-ai v1** (`edu.wm.auralab.aura-ai.v1`). It runs aura-server in-process on `127.0.0.1` (a free port) and opens one window at `http://127.0.0.1:<port>/?t=<token>`. No Tauri commands, no plugins, no capability file (the page gets no IPC); navigation or new windows to any other origin are refused; devtools are off in release. The real server is compiled in (feature `with-server`, on by default); without it (`--no-default-features`) the shell shows a static placeholder page. `tauri build` builds the web app first (`build.beforeBuildCommand`), so the bundle embeds the real UI. The page CSP names the WebSocket origins with the bound port (`connect-src 'self' ws://127.0.0.1:<port> ws://localhost:<port>`).
 
 ```sh
 cd apps/desktop
@@ -50,4 +50,4 @@ tauri build                    # (cargo tauri build also works) .app + .dmg on m
 "target/release/bundle/macos/aura-ai v1.app/Contents/MacOS/aura-ai" --selftest   # headless: no window
 ```
 
-`--selftest` starts the server, GETs it over real HTTP (the bootstrap with the token, and proves the API refuses without it), prints the result and exits 0 without creating a window. Bundles are unsigned; `.github/workflows/desktop.yml` builds them on all three OSes as workflow artifacts and publishes nothing.
+`--selftest` starts the server, GETs it over real HTTP (the API refuses without the token; the bootstrap with it answers 200; `/` is the real UI's `index.html` with the CSP; a script asset is served as JavaScript), prints the result and exits 0 without creating a window. Bundles are unsigned; `.github/workflows/desktop.yml` builds them on all three OSes as workflow artifacts and publishes nothing.

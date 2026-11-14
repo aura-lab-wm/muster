@@ -158,6 +158,51 @@ fn check() -> Result<Vec<String>, String> {
             if b.status != 200 || !b.body.contains("\"version\"") {
                 return Err("bootstrap did not answer 200 with a version".into());
             }
+            // 4. the page itself: the real UI's index.html, not the "not built" placeholder
+            let page = get(addr, "/", Some(&cookie))?;
+            let csp = page.header("content-security-policy").unwrap_or("");
+            out.push(format!(
+                "GET / (token) -> {} {} ({} bytes)",
+                page.status,
+                page.header("content-type").unwrap_or("?"),
+                page.body.len()
+            ));
+            out.push(format!("Content-Security-Policy: {csp}"));
+            if page.status != 200 || !page.body.contains("<div id=\"root\">") {
+                return Err("`/` is not the web UI's index.html".into());
+            }
+            if page.body.contains("was not built") {
+                return Err("`/` is the placeholder page: the UI was not embedded".into());
+            }
+            let ws = format!(
+                "connect-src 'self' ws://127.0.0.1:{p} ws://localhost:{p}",
+                p = addr.port()
+            );
+            if !csp.contains(&ws) {
+                return Err(format!("the CSP does not carry `{ws}`"));
+            }
+            // 5. one asset the page references: served with a script type
+            let script = page
+                .body
+                .split('"')
+                .find(|p| p.starts_with("./assets/") && p.ends_with(".js"))
+                .map(|p| p.trim_start_matches('.').to_string())
+                .ok_or("the page references no script")?;
+            let js = get(addr, &script, Some(&cookie))?;
+            out.push(format!(
+                "GET {script} -> {} {} ({} bytes)",
+                js.status,
+                js.header("content-type").unwrap_or("?"),
+                js.body.len()
+            ));
+            if js.status != 200
+                || !js
+                    .header("content-type")
+                    .unwrap_or("")
+                    .contains("javascript")
+            {
+                return Err("the UI script was not served as JavaScript".into());
+            }
         } else {
             let r = get(addr, "/", None)?;
             out.push(format!("GET / -> {} {}", r.status, short(&r.body)));
@@ -166,8 +211,8 @@ fn check() -> Result<Vec<String>, String> {
             if r.status != 200 || !r.body.contains("aura-ai v1") {
                 return Err("the placeholder page did not answer 200".into());
             }
-            if !csp.contains(&format!("connect-src http://127.0.0.1:{}", addr.port())) {
-                return Err("connect-src is not pinned to the exact origin".into());
+            if !csp.contains(&format!("ws://127.0.0.1:{}", addr.port())) {
+                return Err("connect-src does not name the WebSocket origin".into());
             }
         }
         Ok(())

@@ -93,7 +93,7 @@ mod imp {
         l.set_nonblocking(true).map_err(|e| e.to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let origin = format!("http://127.0.0.1:{}", addr.port());
+        let port = addr.port();
         let thread = std::thread::spawn(move || {
             while !flag.load(Ordering::Relaxed) {
                 match l.accept() {
@@ -102,9 +102,9 @@ mod imp {
                         let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
                         let mut buf = [0u8; 2048];
                         let _ = s.read(&mut buf);
-                        // Same shape as the real server's page CSP, pinned to this exact origin.
+                        // Same shape as the real server's page CSP (WebSocket origins named).
                         let csp = format!(
-                            "default-src 'self'; connect-src {origin}; img-src 'self' data:; \
+                            "default-src 'self'; connect-src 'self' ws://127.0.0.1:{port} ws://localhost:{port}; img-src 'self' data:; \
                              style-src 'self' 'unsafe-inline'; font-src 'self'; \
                              frame-ancestors 'none'; base-uri 'none'"
                         );

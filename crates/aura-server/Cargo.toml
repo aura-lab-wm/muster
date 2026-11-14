@@ -14,12 +14,14 @@ aura-drivers = { path = "../aura-drivers" }
 axum.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
-libc.workspace = true
 mime_guess.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 reqwest.workspace = true

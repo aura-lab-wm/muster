@@ -13,7 +13,10 @@ async fn the_embedded_ui_is_served_with_the_right_types_the_spa_fallback_and_the
         .to_str()
         .unwrap()
         .starts_with("text/html"));
-    assert_eq!(r.headers()["content-security-policy"], aura_server::CSP);
+    assert_eq!(
+        r.headers()["content-security-policy"],
+        aura_server::csp(s.port).as_str()
+    );
     let html = r.text().await.unwrap();
     assert!(html.contains("<div id=\"root\">"), "{html}");
     // no inline script: every <script> has a src (the CSP is script-src 'self')
@@ -65,7 +68,10 @@ async fn without_a_web_build_a_placeholder_page_is_served() {
     let s = Srv::new(&[]).await;
     let r = s.get("/").await;
     assert_eq!(r.status(), 200);
-    assert_eq!(r.headers()["content-security-policy"], aura_server::CSP);
+    assert_eq!(
+        r.headers()["content-security-policy"],
+        aura_server::csp(s.port).as_str()
+    );
     assert!(r.text().await.unwrap().contains("was not built"));
     let r = s.get("/anything/else").await;
     assert_eq!(r.status(), 200);

@@ -19,7 +19,9 @@ pub fn fixture(name: &str) -> String {
 }
 
 pub fn fake(script: &str, mode: &str) -> Vec<String> {
-    vec!["python3".into(), fixture(script), mode.into()]
+    // `python3` on Unix, `python` on the Windows runners
+    let py = if cfg!(windows) { "python" } else { "python3" };
+    vec![py.into(), fixture(script), mode.into()]
 }
 
 pub struct Srv {

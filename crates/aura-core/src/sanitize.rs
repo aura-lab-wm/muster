@@ -67,10 +67,48 @@ fn is_uuid(t: &str) -> bool {
             .all(|(n, s)| s.len() == *n && s.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// Known credential prefixes: `sk-` (API keys), `ghp_`/`gho_`/`ghu_`/`ghs_`/`github_pat_` (GitHub),
+/// `xox` (Slack), `AKIA` (AWS access key ids).
+fn has_known_prefix(t: &str) -> bool {
+    let known = |p: &str, min: usize| t.starts_with(p) && t.len() >= min;
+    known("sk-", 12)
+        || known("ghp_", 16)
+        || known("gho_", 16)
+        || known("ghu_", 16)
+        || known("ghs_", 16)
+        || known("github_pat_", 20)
+        || known("xox", 12)
+        || (known("AKIA", 20)
+            && t.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+}
+
+/// A word that follows `key`, `token`, `password`...: only a credential-shaped one is masked.
+/// At least 16 characters of `[A-Za-z0-9_\-./+=]` (the tokenizer only collects those after such a
+/// word) with mixed character classes: letters and digits, or upper and lower case with a symbol.
+/// Ordinary words ("the key requirements") pass through.
+fn credential_shaped(t: &str) -> bool {
+    if t.len() < 16 || is_uuid(t) {
+        return false;
+    }
+    let (mut lower, mut upper, mut digit, mut symbol) = (false, false, false, false);
+    for c in t.chars() {
+        match c {
+            'a'..='z' => lower = true,
+            'A'..='Z' => upper = true,
+            '0'..='9' => digit = true,
+            _ => symbol = true,
+        }
+    }
+    ((lower || upper) && digit) || (lower && upper && symbol)
+}
+
 /// Replace anything that looks like a credential with `[redacted]`: a long run of letters,
-/// digits, `_` and `-` that mixes letters and digits (UUIDs excepted), and whatever follows a
-/// word such as `Bearer`, `token`, `key` or `password`. Applied to every string an agent can
-/// hand us that reaches output or records (errors, notices, raw payloads, stderr).
+/// digits, `_` and `-` that mixes letters and digits (UUIDs excepted); a token with a known
+/// prefix (`sk-`, `ghp_`, `xox`, `AKIA`...); a long value after `Bearer` or `Basic`; and a
+/// credential-shaped value (see [`credential_shaped`]) after a word such as `token`, `key`,
+/// `password` or `secret`. Applied to every string an agent can hand us that reaches output or
+/// records (errors, notices, raw payloads, stderr) and to the prompt text of a `user_prompt`.
 pub fn mask_secrets(s: &str) -> String {
     const LEADS: [&str; 9] = [
         "bearer",
@@ -83,10 +121,12 @@ pub fn mask_secrets(s: &str) -> String {
         "secret",
         "authorization",
     ];
+    const HEADER_LEADS: [&str; 2] = ["bearer", "basic"];
     let mut out = String::with_capacity(s.len());
     let mut tok = String::new();
-    let mut after_lead = false;
-    let flush = |tok: &mut String, out: &mut String, after_lead: &mut bool| {
+    let mut after_lead: Option<&'static str> = None;
+    let mut ext = false;
+    let flush = |tok: &mut String, out: &mut String, after_lead: &mut Option<&'static str>| {
         if tok.is_empty() {
             return;
         }
@@ -94,23 +134,33 @@ pub fn mask_secrets(s: &str) -> String {
         let digits = tok.chars().any(|c| c.is_ascii_digit());
         let lower = tok.to_ascii_lowercase();
         let looks = tok.len() >= 24 && letters && digits && !is_uuid(tok);
-        let led = *after_lead && tok.len() >= 12 && !LEADS.contains(&lower.as_str());
-        if looks || led {
+        let led = match *after_lead {
+            Some(_) if LEADS.contains(&lower.as_str()) => false,
+            Some(l) if HEADER_LEADS.contains(&l) => tok.len() >= 12,
+            Some(_) => credential_shaped(tok),
+            None => false,
+        };
+        if looks || led || has_known_prefix(tok) {
             out.push_str("[redacted]");
         } else {
             out.push_str(tok);
         }
-        *after_lead = LEADS.contains(&lower.as_str());
+        *after_lead = LEADS.iter().copied().find(|l| *l == lower.as_str());
         tok.clear();
     };
     for c in s.chars() {
-        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+        let basic = c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        if tok.is_empty() && basic {
+            // a value after a lead word may also hold `./+=` (base64, paths)
+            ext = after_lead.is_some();
+        }
+        if basic || (ext && !tok.is_empty() && matches!(c, '.' | '/' | '+' | '=')) {
             tok.push(c);
         } else {
             flush(&mut tok, &mut out, &mut after_lead);
             // separators between a lead word and its value keep the lead alive
             if !matches!(c, ' ' | ':' | '=' | '"' | '\'') {
-                after_lead = false;
+                after_lead = None;
             }
             out.push(c);
         }
@@ -186,6 +236,54 @@ mod tests {
         assert!(!t.contains("abcdefghijklmn"), "{t}");
         assert!(t.contains("3060f0ac-1477-4a18-aac0-e235c57aeb67"), "{t}");
         assert_eq!(mask_secrets("the key is short"), "the key is short");
+    }
+
+    #[test]
+    fn ordinary_words_after_a_lead_word_pass_through() {
+        for t in [
+            "the key point is clear",
+            "the key requirements are listed below",
+            "the key InternationalizationConsiderations matter",
+            "password management strategies",
+            "my token implementation details",
+            "the secret to good-looking-tables-without-digits",
+            "keep the key. Then rotate everything",
+            "Reply with exactly: pong",
+        ] {
+            assert_eq!(mask_secrets(t), t);
+        }
+    }
+
+    #[test]
+    fn credential_shaped_values_after_a_lead_word_and_known_prefixes_are_masked() {
+        for (t, secret) in [
+            (
+                "the key is a1b2c3d4e5f6a7b8c9d0e1f2",
+                "a1b2c3d4e5f6a7b8c9d0e1f2",
+            ),
+            ("token: Zm9vYmFy+L2Jhci9iYXo0Mg==", "Zm9vYmFy"),
+            ("password=Tr0ub4dor.and.3.horses", "Tr0ub4dor"),
+            ("use sk-abcdefghijkl please", "sk-abcdefghijkl"),
+            (
+                "ghp_abcdefghijklmnop1234 leaked",
+                "ghp_abcdefghijklmnop1234",
+            ),
+            ("slack xoxb-123-456-abcdef", "xoxb-123-456-abcdef"),
+            ("aws AKIAIOSFODNN7EXAMPLE here", "AKIAIOSFODNN7EXAMPLE"),
+            ("Authorization: Bearer abcdefghijklmn", "abcdefghijklmn"),
+        ] {
+            let m = mask_secrets(t);
+            assert!(
+                m.contains("[redacted]") && !m.contains(secret),
+                "{t} -> {m}"
+            );
+        }
+        // too short, or one character class: not a credential
+        assert_eq!(mask_secrets("the key a1b2c3"), "the key a1b2c3");
+        assert_eq!(
+            mask_secrets("the token abcdefghijklmnopqrstu"),
+            "the token abcdefghijklmnopqrstu"
+        );
     }
 
     #[test]

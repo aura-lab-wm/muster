@@ -5,7 +5,8 @@
   "version": "0.1.0",
   "identifier": "edu.wm.auralab.aura-ai.v1",
   "build": {
-    "frontendDist": "./ui"
+    "frontendDist": "./ui",
+    "beforeBuildCommand": { "script": "npm ci && npm run build", "cwd": "../../web", "wait": true }
   },
   "app": {
     "withGlobalTauri": false,
