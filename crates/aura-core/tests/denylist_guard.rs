@@ -40,8 +40,8 @@ fn the_name_appears_only_in_the_constant_and_its_own_tests() {
             .strip_prefix(&root)
             .unwrap()
             .to_string_lossy()
-            .into_owned();
-        // The constant lives in denylist.rs; this file's own test names it through the constant.
+            .replace('\\', "/"); // Windows paths use backslashes
+                                 // The constant lives in denylist.rs; this file's own test names it through the constant.
         if rel.ends_with("crates/aura-core/src/denylist.rs") || rel.ends_with("Cargo.lock") {
             continue;
         }

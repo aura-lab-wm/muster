@@ -95,9 +95,7 @@ pub fn dsh_acp_guard(dsh: &Path, home: &Path) -> Guard {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
-        let mut b = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        if b.create(&d).is_err() {
+        if crate::fsx::create_private_dir_all(&d).is_err() {
             reasons.push(
                 "cannot create a scratch directory to compose the shipped acp config".to_string(),
             );
@@ -153,12 +151,12 @@ fn run_cmd(mut c: std::process::Command, timeout: Duration) -> Option<proc::Outp
     use std::process::Stdio;
     use std::time::Instant;
     let start = Instant::now();
-    let mut child = c
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let mut child = proc::spawn(
+        c.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .ok()?;
     let pid = child.id();
     let mut stdout = child.stdout.take()?;
     let h = std::thread::spawn(move || {
@@ -194,7 +192,6 @@ fn run_cmd(mut c: std::process::Command, timeout: Duration) -> Option<proc::Outp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn b() -> &'static str {
         denylist::BANNED_FAMILY
@@ -215,17 +212,40 @@ mod tests {
         assert!(banned_default_lines("- id: a\n  config:\n    model: qwen3.8-27b\n").is_empty());
     }
 
-    fn fake_dsh(dir: &Path, body: &str) -> PathBuf {
-        let p = dir.join("dsh");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        p
+    /// A fake `dsh` that prints `lines` and exits with `exit`: a `/bin/sh` script on Unix, a
+    /// `.cmd` batch file on Windows (lines must hold no shell metacharacters or quotes).
+    fn fake_dsh(dir: &Path, lines: &[&str], exit: i32) -> PathBuf {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.join("dsh");
+            let quoted: Vec<String> = lines.iter().map(|l| format!("'{l}'")).collect();
+            let print = if lines.is_empty() {
+                String::new()
+            } else {
+                format!("printf '%s\\n' {}\n", quoted.join(" "))
+            };
+            std::fs::write(&p, format!("#!/bin/sh\n{print}exit {exit}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        }
+        #[cfg(windows)]
+        {
+            let p = dir.join("dsh.cmd");
+            let mut t = String::from("@echo off\r\n");
+            for l in lines {
+                t.push_str(&format!("echo {l}\r\n"));
+            }
+            t.push_str(&format!("exit /b {exit}\r\n"));
+            std::fs::write(&p, t).unwrap();
+            p
+        }
     }
 
     #[test]
     fn missing_acp_profile_blocks_even_when_the_shipped_config_is_clean() {
         let d = tempfile::tempdir().unwrap();
-        let dsh = fake_dsh(d.path(), "echo '- id: a\n  config:\n    model: qwen3'");
+        let dsh = fake_dsh(d.path(), &["- id: a", "  config:", "    model: qwen3"], 0);
         let home = d.path().join("home");
         std::fs::create_dir_all(home.join("profiles")).unwrap();
         let g = dsh_acp_guard(&dsh, &home);
@@ -239,13 +259,8 @@ mod tests {
     #[test]
     fn banned_default_blocks_and_is_never_named() {
         let d = tempfile::tempdir().unwrap();
-        let dsh = fake_dsh(
-            d.path(),
-            &format!(
-                "printf '%s\\n' '- id: m' '  config:' '    model: {}-v4'",
-                b()
-            ),
-        );
+        let banned = format!("    model: {}-v4", b());
+        let dsh = fake_dsh(d.path(), &["- id: m", "  config:", &banned], 0);
         let home = d.path().join("home");
         std::fs::create_dir_all(home.join("profiles/acp")).unwrap();
         let g = dsh_acp_guard(&dsh, &home);
@@ -258,7 +273,7 @@ mod tests {
     #[test]
     fn clean_profile_present_passes() {
         let d = tempfile::tempdir().unwrap();
-        let dsh = fake_dsh(d.path(), "echo '    model: qwen3'");
+        let dsh = fake_dsh(d.path(), &["    model: qwen3"], 0);
         let home = d.path().join("home");
         std::fs::create_dir_all(home.join("profiles/acp")).unwrap();
         assert!(dsh_acp_guard(&dsh, &home).ok());
@@ -267,7 +282,7 @@ mod tests {
     #[test]
     fn compose_failure_fails_closed() {
         let d = tempfile::tempdir().unwrap();
-        let dsh = fake_dsh(d.path(), "exit 3");
+        let dsh = fake_dsh(d.path(), &[], 3);
         let home = d.path().join("home");
         std::fs::create_dir_all(home.join("profiles/acp")).unwrap();
         let g = dsh_acp_guard(&dsh, &home);

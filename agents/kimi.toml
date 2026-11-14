@@ -8,6 +8,9 @@ gateway = true
 [binary]
 name = "kimi"
 candidates = ["~/.kimi-code/bin/kimi"]
+# INFERRED (not run on these OSes): the usual user-level install locations.
+candidates_linux = ["~/.local/bin/kimi", "/usr/local/bin/kimi", "/home/linuxbrew/.linuxbrew/bin/kimi"]
+candidates_windows = ["~/AppData/Roaming/npm/kimi.cmd", "~/AppData/Local/Programs/kimi/kimi.exe"]
 
 [[plan_routes]]
 id = "kimi-code/k3"

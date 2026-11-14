@@ -9,7 +9,6 @@ description = "aura-ai drivers: ACP, Claude stream-json and Codex app-server beh
 [dependencies]
 anyhow.workspace = true
 aura-core = { path = "../aura-core" }
-libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

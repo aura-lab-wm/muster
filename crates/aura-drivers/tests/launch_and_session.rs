@@ -10,11 +10,19 @@ use aura_core::snapshot;
 use aura_drivers::launch::{plan, PlanOpts};
 use aura_drivers::session::{Session, SessionOpts};
 use serde_json::Value;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command as Cmd;
 use std::time::Duration;
 use tokio::sync::mpsc;
+
+/// The interpreter of the fixture agents: `python3` on Unix, `python` on Windows runners.
+fn python() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
 
 fn fixture(name: &str) -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -25,10 +33,20 @@ fn fixture(name: &str) -> String {
 }
 
 /// A stand-in executable that answers `--version`.
+#[cfg(unix)]
 fn fake_bin(dir: &Path, name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
     let p = dir.join(name);
     std::fs::write(&p, "#!/bin/sh\necho \"fake 1.2.3\"\n").unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// Windows: a `.cmd` file (the extension is what makes it runnable).
+#[cfg(windows)]
+fn fake_bin(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(format!("{name}.cmd"));
+    std::fs::write(&p, "@echo off\r\necho fake 1.2.3\r\n").unwrap();
     p
 }
 
@@ -223,7 +241,7 @@ fn planned_fake(
     cwd: &Path,
 ) -> aura_drivers::launch::Planned {
     let mut o = opts(agent, route, cwd);
-    o.argv_override = Some(vec!["python3".into(), fixture(script), mode.into()]);
+    o.argv_override = Some(vec![python().into(), fixture(script), mode.into()]);
     plan(reg, &o, Gateway::default).unwrap()
 }
 
@@ -276,10 +294,8 @@ async fn a_session_records_launch_rows_a_turn_row_and_snapshots() {
 
     // launches: a start row and an end row, 0600
     let lp = record::launches_path(home.path());
-    assert_eq!(
-        std::fs::metadata(&lp).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    #[cfg(unix)]
+    assert_eq!(aura_core::fsx::mode_bits(&lp), Some(0o600));
     let rows = record::read_jsonl(&lp);
     assert_eq!(rows.len(), 2);
     assert_eq!(
@@ -298,10 +314,8 @@ async fn a_session_records_launch_rows_a_turn_row_and_snapshots() {
 
     // turns: one aura.turn.v1 row with the model and the tokens
     let tp = record::turns_path(home.path());
-    assert_eq!(
-        std::fs::metadata(&tp).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    #[cfg(unix)]
+    assert_eq!(aura_core::fsx::mode_bits(&tp), Some(0o600));
     let rows = record::read_jsonl(&tp);
     assert_eq!(rows.len(), 1);
     let t = &rows[0];

@@ -5,7 +5,6 @@ use crate::event::{Body, Event, UsageSource};
 use crate::{paths, sanitize};
 use serde_json::{json, Value};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub const TURN_SCHEMA: &str = "aura.turn.v1";
@@ -23,24 +22,19 @@ pub fn now() -> String {
     crate::probe::now_rfc3339()
 }
 
-/// Append one JSON line. The directory is created 0700 and the file 0600 (and fixed to 0600
-/// if it already exists with wider bits).
+/// Append one JSON line. On Unix the directory is created 0700 and the file 0600 (and fixed to
+/// 0600 if it already exists with wider bits); see `fsx` for Windows.
 pub fn append_jsonl(path: &Path, row: &Value) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         if !dir.exists() {
-            let mut b = std::fs::DirBuilder::new();
-            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-            b.recursive(true).create(dir)?;
+            crate::fsx::create_private_dir_all(dir)?;
         }
     }
-    let mut f = std::fs::OpenOptions::new()
+    let mut f = crate::fsx::private_open_options()
         .create(true)
         .append(true)
-        .mode(0o600)
         .open(path)?;
-    if f.metadata()?.permissions().mode() & 0o077 != 0 {
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
+    crate::fsx::ensure_private_file(&f)?;
     let mut line = serde_json::to_string(row).unwrap_or_else(|_| "{}".into());
     line.push('\n');
     f.write_all(line.as_bytes())
@@ -258,7 +252,19 @@ mod tests {
     }
 
     #[test]
+    fn append_creates_the_directory_and_appends() {
+        let d = tempfile::tempdir().unwrap();
+        let p = launches_path(&d.path().join("home/deeper"));
+        append_jsonl(&p, &json!({"a": 1})).unwrap();
+        append_jsonl(&p, &json!({"a": 2})).unwrap();
+        assert_eq!(read_jsonl(&p).len(), 2);
+    }
+
+    // Unix only by nature: Windows has no mode bits (see `fsx`).
+    #[cfg(unix)]
+    #[test]
     fn files_are_0600_and_the_dir_0700() {
+        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let p = launches_path(&d.path().join("home"));
         append_jsonl(&p, &json!({"a": 1})).unwrap();
@@ -278,8 +284,10 @@ mod tests {
         assert_eq!(read_jsonl(&p).len(), 2);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_wide_existing_file_is_tightened() {
+        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("t.jsonl");
         std::fs::write(&p, "").unwrap();

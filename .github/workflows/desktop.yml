@@ -1,0 +1,86 @@
+name: desktop
+
+# Unsigned desktop bundles of "aura-ai v1" as workflow artifacts. Nothing is published.
+on:
+  push:
+    branches: [main, "desktop/**"]
+    paths: ["apps/desktop/**", "crates/**", "agents/**", ".github/workflows/desktop.yml"]
+  pull_request:
+    paths: ["apps/desktop/**", "crates/**", "agents/**", ".github/workflows/desktop.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: bundle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-22.04]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux system libraries (WebKitGTK and the AppImage/deb tooling)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev patchelf xdg-utils
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/desktop/target
+          key: desktop-${{ runner.os }}-${{ hashFiles('apps/desktop/Cargo.toml', 'apps/desktop/tauri.conf.json') }}
+      # The prebuilt CLI from npm: compiling tauri-cli from source takes 15+ minutes on Windows.
+      - name: tauri-cli
+        run: npm install --global @tauri-apps/cli@^2 && tauri --version
+      # Until crates/aura-server has merged the shell builds with the static placeholder page.
+      # The moment the crate exists, the real server is compiled in.
+      - name: Wire the real aura-server when the crate exists
+        working-directory: apps/desktop
+        run: |
+          if [ -f ../../crates/aura-server/Cargo.toml ]; then ./enable-server.sh; else echo "aura-server not present: placeholder build"; fi
+      - name: Lint and unit tests
+        working-directory: apps/desktop
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+      - name: Build bundles
+        working-directory: apps/desktop
+        run: tauri build
+      - name: Selftest the built binary (no window is created)
+        working-directory: apps/desktop
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then BIN="target/release/bundle/macos/aura-ai v1.app/Contents/MacOS/aura-ai"
+          elif [ "$RUNNER_OS" = "Windows" ]; then BIN="target/release/aura-ai.exe"
+          else BIN="target/release/aura-ai"; fi
+          set +e
+          "$BIN" --selftest > selftest.out 2>&1
+          code=$?
+          cat selftest.out
+          echo "SELFTEST_EXIT=$code"
+          exit $code
+      - name: List the bundles
+        working-directory: apps/desktop
+        run: find target/release/bundle -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.AppImage' -o -name '*.deb' \) -exec ls -l {} \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aura-ai-v1-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            apps/desktop/target/release/bundle/dmg/*.dmg
+            apps/desktop/target/release/bundle/msi/*.msi
+            apps/desktop/target/release/bundle/appimage/*.AppImage
+            apps/desktop/target/release/bundle/deb/*.deb

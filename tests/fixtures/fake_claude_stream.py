@@ -6,6 +6,8 @@
 Pass the log path as argv[2] (per child, never via the environment) to record every line aura wrote to stdin (the test asserts there are none).
 """
 import json, os, sys, time
+# Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
+sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "init"
 log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None
@@ -17,7 +19,7 @@ if mode == "init":
     print(json.dumps(INIT), flush=True)
 for line in sys.stdin:
     if log:
-        with open(log, "a") as f:
+        with open(log, "a", newline="\n") as f:
             f.write(line)
     if mode == "late":
         print(json.dumps(INIT), flush=True)

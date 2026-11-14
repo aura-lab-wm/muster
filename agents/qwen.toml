@@ -7,7 +7,11 @@ gateway = true
 
 [binary]
 name = "qwen"
-candidates = ["/opt/homebrew/bin/qwen"]
+candidates = []
+candidates_macos = ["/opt/homebrew/bin/qwen"]
+# INFERRED (not run on these OSes): the usual user-level install locations.
+candidates_linux = ["~/.local/bin/qwen", "/usr/local/bin/qwen", "/home/linuxbrew/.linuxbrew/bin/qwen"]
+candidates_windows = ["~/AppData/Roaming/npm/qwen.cmd", "~/AppData/Local/Programs/qwen/qwen.exe"]
 
 [[builds]]
 name = "default"

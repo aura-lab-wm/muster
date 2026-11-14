@@ -7,6 +7,15 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// The interpreter of the fixture agents: `python3` on Unix, `python` on Windows runners.
+fn python() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
 fn fixture(name: &str) -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures")
@@ -17,13 +26,14 @@ fn fixture(name: &str) -> String {
 
 fn manifest(driver: &str) -> Manifest {
     Manifest::parse(&format!(
-        "name=\"fake\"\ndisplay=\"Fake\"\ndriver=\"{driver}\"\nversion_args=[\"--version\"]\nheadless_args=[\"x\"]\n[binary]\nname=\"python3\"\n"
+        "name=\"fake\"\ndisplay=\"Fake\"\ndriver=\"{driver}\"\nversion_args=[\"--version\"]\nheadless_args=[\"x\"]\n[binary]\nname=\"{}\"\n",
+        python()
     ))
     .unwrap()
 }
 
 fn argv(script: &str, mode: &str) -> Vec<String> {
-    vec!["python3".into(), fixture(script), mode.into()]
+    vec![python().into(), fixture(script), mode.into()]
 }
 
 fn opts() -> ProbeOpts {
@@ -63,6 +73,7 @@ fn logged(log: &Path) -> Vec<Value> {
 }
 
 // Only the AURA_HOME test touches the process environment; it is the sole user of this lock.
+#[cfg(unix)]
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
@@ -267,6 +278,8 @@ fn a_missing_executable_is_a_spawn_failure_not_a_panic() {
     assert_eq!(s["status"], "spawn_failed");
 }
 
+// Unix only by nature: Windows has no mode bits (the home is under the user profile's ACL).
+#[cfg(unix)]
 #[test]
 fn sheets_are_saved_0700_dir_0600_file() {
     use std::os::unix::fs::PermissionsExt;

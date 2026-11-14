@@ -13,6 +13,9 @@ notes = [
 [binary]
 name = "claude"
 candidates = ["~/.local/bin/claude", "~/.claude/bin/claude"]
+# INFERRED (not run on these OSes): the usual user-level install locations.
+candidates_linux = ["~/.local/bin/claude", "/usr/local/bin/claude", "/home/linuxbrew/.linuxbrew/bin/claude"]
+candidates_windows = ["~/AppData/Roaming/npm/claude.cmd", "~/AppData/Local/Programs/claude/claude.exe"]
 
 # Anthropic plan routes: ids from ~/.claude/scripts/rocco-model-picker.sh (_ANTH_ORDER, _EMIT), not read from Claude itself.
 [[plan_routes]]
