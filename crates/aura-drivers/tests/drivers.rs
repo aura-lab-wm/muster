@@ -500,7 +500,11 @@ async fn a_child_that_ignores_stdin_close_is_killed_after_the_grace_period() {
     let exit = r.driver.close().await.unwrap();
     assert!(exit.killed, "{exit:?}");
     assert!(t.elapsed() < Duration::from_secs(5));
+    // Unix reports the killing signal; Windows has no signals (TerminateJobObject: plain exit code).
+    #[cfg(unix)]
     assert_eq!(exit.signal, Some(9));
+    #[cfg(windows)]
+    assert_eq!(exit.signal, None);
 }
 
 #[tokio::test]
@@ -741,30 +745,35 @@ async fn claude_crash_hang_cancel_and_api_errors() {
     ));
     r.driver.close().await.unwrap();
 
-    // SIGINT cancels: the fake ends the turn with an error result
-    let mut r = rig(Kind::Claude);
-    let spec = r.spec(Kind::Claude, "hang");
-    r.driver.start(&spec).await.unwrap();
-    r.driver
-        .send(Command::Prompt { text: "x".into() })
-        .await
-        .unwrap();
-    r.until(|e| {
-        matches!(
-            &e.body,
-            Body::Chunk {
-                role: Role::Agent,
-                ..
-            }
-        )
-    })
-    .await;
-    r.driver.send(Command::Cancel).await.unwrap();
-    let evs = r.until(|e| matches!(e.body, Body::Error { .. })).await;
-    assert!(
-        matches!(&evs.last().unwrap().body, Body::Error { message, .. } if message == "interrupted")
-    );
-    r.driver.close().await.unwrap();
+    // SIGINT cancels: the fake ends the turn with an error result. Unix only by nature: on
+    // Windows the interrupt is Ctrl-Break to the child's process group, which needs a console
+    // shared with aura; CI has none, so that path is UNVERIFIED there (see README).
+    #[cfg(unix)]
+    {
+        let mut r = rig(Kind::Claude);
+        let spec = r.spec(Kind::Claude, "hang");
+        r.driver.start(&spec).await.unwrap();
+        r.driver
+            .send(Command::Prompt { text: "x".into() })
+            .await
+            .unwrap();
+        r.until(|e| {
+            matches!(
+                &e.body,
+                Body::Chunk {
+                    role: Role::Agent,
+                    ..
+                }
+            )
+        })
+        .await;
+        r.driver.send(Command::Cancel).await.unwrap();
+        let evs = r.until(|e| matches!(e.body, Body::Error { .. })).await;
+        assert!(
+            matches!(&evs.last().unwrap().body, Body::Error { message, .. } if message == "interrupted")
+        );
+        r.driver.close().await.unwrap();
+    }
 
     // a rate-limited result is a retryable rate_limit error, not a turn end
     let (_, evs, _) = one_turn_until_error(Kind::Claude, "error").await;
