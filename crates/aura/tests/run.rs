@@ -1,0 +1,437 @@
+//! `aura run`, `aura chat`, `aura undo` and `aura sessions`, the binary against fake agents.
+//! Each child gets its fixture arguments and its own AURA_HOME; nothing is process-global.
+
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+fn fixture(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn argv(script: &str, mode: &str) -> String {
+    serde_json::json!(["python3", fixture(script), mode]).to_string()
+}
+
+fn aura(home: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+    c.env("AURA_HOME", home);
+    c
+}
+
+fn events(stdout: &[u8]) -> Vec<Value> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .map(|l| {
+            serde_json::from_str(l).unwrap_or_else(|e| panic!("not an event line: {l:?}: {e}"))
+        })
+        .collect()
+}
+
+fn types(evs: &[Value]) -> Vec<&str> {
+    evs.iter().map(|e| e["type"].as_str().unwrap()).collect()
+}
+
+fn run_fake(
+    home: &Path,
+    agent: &str,
+    script: &str,
+    mode: &str,
+    extra: &[&str],
+) -> std::process::Output {
+    aura(home)
+        .args([
+            "run",
+            agent,
+            "--json",
+            "--prompt",
+            "Reply with exactly: pong",
+            "--cwd",
+        ])
+        .arg(home)
+        .args(["--test-argv", &argv(script, mode)])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn run_json_streams_a_whole_turn_for_every_driver() {
+    for (agent, script) in [
+        ("grok", "agent_acp.py"),
+        ("claude", "agent_claude.py"),
+        ("codex", "agent_codex.py"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let o = run_fake(home.path(), agent, script, "turn", &[]);
+        assert!(
+            o.status.success(),
+            "{agent}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let evs = events(&o.stdout);
+        let t = types(&evs);
+        for want in ["session_started", "chunk", "usage", "turn_end", "exited"] {
+            assert!(t.contains(&want), "{agent} lacks {want}: {t:?}");
+        }
+        assert_eq!(t.last(), Some(&"exited"));
+        let sid = evs[0]["session"].as_str().unwrap();
+        assert!(evs.iter().all(|e| e["session"] == sid && e["t"].is_u64()));
+        // a summary with the event counts goes to stderr, never stdout
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            err.contains("aura: summary") && err.contains("\"turn_end\":1"),
+            "{err}"
+        );
+        // one turn row, no conversation text
+        let turns = std::fs::read_to_string(home.path().join("turns.jsonl")).unwrap();
+        assert_eq!(turns.lines().count(), 1);
+        assert!(!turns.contains("pong"));
+    }
+}
+
+#[test]
+fn plain_mode_prints_the_agent_text_on_stdout_only() {
+    let home = tempfile::tempdir().unwrap();
+    let o = aura(home.path())
+        .args(["run", "grok", "--prompt", "x", "--cwd"])
+        .arg(home.path())
+        .args(["--test-argv", &argv("agent_acp.py", "turn")])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "pong\nline2\ndone\n");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("[tool] ls -la") && err.contains("[turn end: end_turn"),
+        "{err}"
+    );
+}
+
+#[test]
+fn bypass_auto_allows_and_logs_the_policy_decision() {
+    let home = tempfile::tempdir().unwrap();
+    let o = run_fake(home.path(), "grok", "agent_acp.py", "perm", &[]);
+    assert!(o.status.success());
+    let evs = events(&o.stdout);
+    let d = evs
+        .iter()
+        .find(|e| e["type"] == "permission_decided")
+        .unwrap();
+    assert_eq!(
+        (d["by"].as_str(), d["option"].as_str()),
+        (Some("policy"), Some("allow_once"))
+    );
+}
+
+struct Live {
+    child: Child,
+    lines: mpsc::Receiver<String>,
+}
+
+impl Live {
+    fn spawn(mut c: Command) -> Live {
+        let mut child = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for l in BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(l).is_err() {
+                    break;
+                }
+            }
+        });
+        Live { child, lines: rx }
+    }
+
+    fn send(&mut self, line: &str) {
+        let i = self.child.stdin.as_mut().unwrap();
+        writeln!(i, "{line}").unwrap();
+        i.flush().unwrap();
+    }
+
+    /// Lines until one is an event of this type.
+    fn until(&mut self, ty: &str) -> Vec<Value> {
+        let mut v = Vec::new();
+        loop {
+            let l = self
+                .lines
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap_or_else(|_| panic!("timeout waiting for {ty}; got {v:?}"));
+            let e: Value = serde_json::from_str(&l).unwrap();
+            let hit = e["type"] == ty;
+            v.push(e);
+            if hit {
+                return v;
+            }
+        }
+    }
+
+    fn wait(&mut self, within: Duration) -> std::process::ExitStatus {
+        let end = Instant::now() + within;
+        loop {
+            if let Some(s) = self.child.try_wait().unwrap() {
+                return s;
+            }
+            assert!(Instant::now() < end, "aura did not exit within {within:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[test]
+fn ask_waits_for_a_permission_response_on_stdin() {
+    let home = tempfile::tempdir().unwrap();
+    let mut c = aura(home.path());
+    c.args(["run", "grok", "--json", "--ask", "--prompt", "x", "--cwd"])
+        .arg(home.path())
+        .args(["--test-argv", &argv("agent_acp.py", "perm")]);
+    let mut l = Live::spawn(c);
+    let seen = l.until("permission_request");
+    let id = seen.last().unwrap()["id"].as_str().unwrap().to_string();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        l.child.try_wait().unwrap().is_none(),
+        "aura must wait for the answer"
+    );
+    assert!(
+        l.lines.try_recv().is_err(),
+        "nothing moves while the request is open"
+    );
+    l.send(&format!(
+        r#"{{"type":"permission","id":"{id}","option":"reject_once"}}"#
+    ));
+    let rest = l.until("exited");
+    let d = rest
+        .iter()
+        .find(|e| e["type"] == "permission_decided")
+        .unwrap();
+    assert_eq!(
+        (d["by"].as_str(), d["option"].as_str()),
+        (Some("user"), Some("reject_once"))
+    );
+    assert!(rest.iter().any(|e| e["text"] == "chose:no-once"));
+    assert!(l.wait(Duration::from_secs(5)).success());
+}
+
+#[test]
+fn a_child_that_dies_mid_turn_fails_the_run_within_two_seconds() {
+    let home = tempfile::tempdir().unwrap();
+    let t = Instant::now();
+    let o = run_fake(home.path(), "grok", "agent_acp.py", "crash", &[]);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert_eq!(o.status.code(), Some(1));
+    let evs = events(&o.stdout);
+    let t = types(&evs);
+    assert!(
+        t.contains(&"error") && t.last() == Some(&"exited") && !t.contains(&"turn_end"),
+        "{t:?}"
+    );
+}
+
+#[test]
+fn killing_the_child_from_outside_mid_turn_does_not_hang_the_run() {
+    let home = tempfile::tempdir().unwrap();
+    let mut c = aura(home.path());
+    c.args(["run", "grok", "--json", "--prompt", "x", "--cwd"])
+        .arg(home.path())
+        .args(["--test-argv", &argv("agent_acp.py", "hang")]);
+    let mut l = Live::spawn(c);
+    l.until("chunk"); // the turn is under way
+    let rows = std::fs::read_to_string(home.path().join("launches.jsonl")).unwrap();
+    let pid = serde_json::from_str::<Value>(rows.lines().next().unwrap()).unwrap()["pid"]
+        .as_u64()
+        .unwrap();
+    let t = Instant::now();
+    // the exact pid aura recorded, nothing else
+    assert!(Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .unwrap()
+        .success());
+    let rest = l.until("exited");
+    let st = l.wait(Duration::from_secs(2));
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(!st.success());
+    let exited = rest.last().unwrap();
+    assert_eq!(exited["signal"], 9);
+    assert!(rest.iter().any(|e| e["type"] == "error"));
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{args:?}");
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn read(p: PathBuf) -> Option<String> {
+    std::fs::read_to_string(p).ok()
+}
+
+#[test]
+fn edit_then_undo_then_redo_through_the_cli() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "init"]);
+
+    let o = aura(home.path())
+        .args(["run", "grok", "--json", "--prompt", "edit", "--cwd"])
+        .arg(repo.path())
+        .args(["--test-argv", &argv("agent_acp.py", "edit")])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let sid = events(&o.stdout)[0]["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(read(repo.path().join("a.txt")).unwrap(), "agent edit\n");
+
+    let o = aura(home.path())
+        .args(["sessions", "--json"])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let s = &v["sessions"][0];
+    assert_eq!(s["session"], sid.as_str());
+    assert_eq!(s["turns"].as_array().unwrap().len(), 1);
+    let labels: Vec<_> = s["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["1", "1-end"]);
+    assert!(s["snapshots"][0]["ref"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("refs/aura/{sid}/")));
+
+    // undo: back to the state before the turn
+    let o = aura(home.path())
+        .args(["undo", &sid, "1", "--json"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let u: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(read(repo.path().join("a.txt")).unwrap(), "one\n");
+    assert!(read(repo.path().join("new.txt")).is_none());
+    // redo
+    let redo = u["redo_with"].as_str().unwrap().to_string();
+    assert_eq!(redo, format!("aura undo {sid} undo-1"));
+    let o = aura(home.path())
+        .args(["undo", &sid, "undo-1"])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    assert_eq!(read(repo.path().join("a.txt")).unwrap(), "agent edit\n");
+    assert_eq!(read(repo.path().join("new.txt")).unwrap(), "created\n");
+
+    // the user's own edit is protected unless forced
+    std::fs::write(repo.path().join("a.txt"), "mine\n").unwrap();
+    let o = aura(home.path())
+        .args(["undo", &sid, "1"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--force"));
+    assert_eq!(read(repo.path().join("a.txt")).unwrap(), "mine\n");
+    assert!(aura(home.path())
+        .args(["undo", &sid, "1", "--force"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(git(repo.path(), &["log", "--oneline"]).lines().count(), 1);
+}
+
+#[test]
+fn chat_runs_two_turns_over_stdin_and_closes() {
+    let home = tempfile::tempdir().unwrap();
+    let mut c = aura(home.path());
+    c.args(["chat", "claude", "--json", "--cwd"])
+        .arg(home.path())
+        .args(["--test-argv", &argv("agent_claude.py", "turn")]);
+    let mut l = Live::spawn(c);
+    l.send(r#"{"type":"prompt","text":"one"}"#);
+    l.until("turn_end");
+    l.send(r#"{"type":"prompt","text":"two"}"#);
+    l.until("turn_end");
+    l.send(r#"{"type":"close"}"#);
+    let rest = l.until("exited");
+    assert_eq!(rest.last().unwrap()["code"], 0);
+    assert!(l.wait(Duration::from_secs(5)).success());
+    let turns = std::fs::read_to_string(home.path().join("turns.jsonl")).unwrap();
+    assert_eq!(turns.lines().count(), 2);
+    let rows: Vec<Value> = turns
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        (rows[0]["turn"].clone(), rows[1]["turn"].clone()),
+        (1.into(), 2.into())
+    );
+}
+
+#[test]
+fn chat_ends_when_stdin_closes() {
+    let home = tempfile::tempdir().unwrap();
+    let mut c = aura(home.path());
+    c.args(["chat", "codex", "--json", "--cwd"])
+        .arg(home.path())
+        .args(["--test-argv", &argv("agent_codex.py", "turn")]);
+    let mut l = Live::spawn(c);
+    l.until("session_started");
+    drop(l.child.stdin.take());
+    l.until("exited");
+    assert!(l.wait(Duration::from_secs(5)).success());
+}
+
+#[test]
+fn refusals_exit_2_and_never_print_a_banned_name() {
+    let home = tempfile::tempdir().unwrap();
+    let banned = format!("claude-nearai-{}-v4", aura_core::denylist::BANNED_FAMILY);
+    for args in [
+        vec!["run", "grok", "--prompt", "x", "--route", &banned],
+        vec!["run", "no-such-agent", "--prompt", "x"],
+        vec!["run", "grok", "--prompt", "x", "--build", "nope"],
+        vec!["chat", "grok"],
+    ] {
+        let o = aura(home.path()).args(&args).output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        let all = format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(!aura_core::denylist::is_banned(&all), "{args:?}: {all}");
+    }
+}

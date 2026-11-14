@@ -6,6 +6,8 @@ use aura_core::doctor;
 use aura_core::probe::{self, ProbeOpts};
 use aura_core::registry::Registry;
 use aura_core::routes;
+mod sessions;
+
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
 use std::process::ExitCode;
@@ -41,6 +43,69 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Run one turn headless: events as JSON lines (or a plain transcript)
+    Run {
+        agent: String,
+        #[arg(long)]
+        build: Option<String>,
+        /// A plan route id or a gateway route id (see `aura routes`)
+        #[arg(long)]
+        route: Option<String>,
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
+        /// Wait for a permission decision on stdin instead of auto-allowing
+        #[arg(long)]
+        ask: bool,
+        #[arg(long)]
+        prompt: String,
+        #[arg(long)]
+        json: bool,
+        /// Emit payloads aura has no mapping for as `raw` events
+        #[arg(long)]
+        raw: bool,
+        /// Give up after this many seconds without a turn end
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// Test hook: spawn this JSON argv instead of the agent's command
+        #[arg(long, hide = true)]
+        test_argv: Option<String>,
+    },
+    /// A live session: JSON commands on stdin, JSON events on stdout
+    Chat {
+        agent: String,
+        #[arg(long)]
+        build: Option<String>,
+        #[arg(long)]
+        route: Option<String>,
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
+        #[arg(long)]
+        ask: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        raw: bool,
+        #[arg(long, hide = true)]
+        test_argv: Option<String>,
+    },
+    /// Restore the work tree to the snapshot taken before a turn (itself undoable)
+    Undo {
+        session: String,
+        /// A turn number, `<n>-end`, or `undo-<k>` (to redo an undo)
+        target: String,
+        /// Undo even though the work tree holds changes no snapshot contains
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recorded sessions, their turns and snapshot refs
+    Sessions {
+        #[arg(long)]
+        json: bool,
+    },
     /// Handshake only: no prompt, no session. Saves a sheet to ~/.aura-ai/probe/<agent>.json
     Probe {
         /// An agent name; omit with --all
@@ -59,6 +124,13 @@ enum Cmd {
         #[arg(long, default_value_t = 20)]
         timeout: u64,
     },
+}
+
+fn parse_test_argv(a: Option<String>) -> Result<Option<Vec<String>>> {
+    match a {
+        None => Ok(None),
+        Some(t) => Ok(Some(serde_json::from_str(&t)?)),
+    }
 }
 
 fn print_json(v: &Value) {
@@ -234,6 +306,62 @@ fn run() -> Result<ExitCode> {
                 );
             }
         }
+        Some(Cmd::Run {
+            agent,
+            build,
+            route,
+            cwd,
+            ask,
+            prompt,
+            json,
+            raw,
+            timeout,
+            test_argv,
+        }) => {
+            let args = sessions::HostArgs {
+                agent,
+                build,
+                route,
+                cwd,
+                ask,
+                json,
+                raw,
+                timeout,
+                test_argv: parse_test_argv(test_argv)?,
+            };
+            return sessions::run(&reg, &args, &prompt);
+        }
+        Some(Cmd::Chat {
+            agent,
+            build,
+            route,
+            cwd,
+            ask,
+            json,
+            raw,
+            test_argv,
+        }) => {
+            let args = sessions::HostArgs {
+                agent,
+                build,
+                route,
+                cwd,
+                ask,
+                json,
+                raw,
+                timeout: 300,
+                test_argv: parse_test_argv(test_argv)?,
+            };
+            return sessions::chat(&reg, &args);
+        }
+        Some(Cmd::Undo {
+            session,
+            target,
+            force,
+            cwd,
+            json,
+        }) => return sessions::undo(&session, &target, force, cwd, json),
+        Some(Cmd::Sessions { json }) => return sessions::sessions(json),
         Some(Cmd::Probe {
             agent,
             all,

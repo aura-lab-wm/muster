@@ -64,7 +64,7 @@ fn routes_json_uses_rocco_agents_and_drops_banned_rows() {
         .iter()
         .find(|a| a["agent"] == "claude")
         .unwrap();
-    assert_eq!(claude["plan_routes"], 5);
+    assert_eq!(claude["plan_routes"], 6); // five picker routes plus the friendly haiku-5.5 alias
     assert_eq!(claude["gateway_routes"], 2);
     assert_eq!(claude["banned_routes_dropped"], 1);
     let labels: Vec<_> = claude["routes"]
