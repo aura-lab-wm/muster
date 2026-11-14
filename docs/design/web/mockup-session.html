@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>aura · session</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Martian+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#121722; --surface:#171D29; --raised:#1E2533; --sunk:#0E121B; --line:#2A3242; --line-soft:#222937;
+  --text:#E6E9EF; --dim:#9BA4B4; --faint:#677083;
+  --live:#A98BFF; --live-soft:rgba(169,139,255,.14);
+  --plan:#8FB1FF; --metered:#F2B84B; --unpriced:#FF7A6E; --local:#62D394; --free:#9BA4B4;
+  --add-bg:rgba(76,201,124,.13); --add-fg:#86E0A8; --del-bg:rgba(255,110,110,.12); --del-fg:#FF9E9E;
+  --code-kw:#C3A6FF; --code-str:#9BD7A8; --code-com:#6F7A8E;
+  --hatch:rgba(143,177,255,.30);
+  --ui:"Instrument Sans",ui-sans-serif,system-ui,sans-serif;
+  --data:"Martian Mono",ui-monospace,monospace;
+  --code:"JetBrains Mono",ui-monospace,monospace;
+}
+body.light{
+  --bg:#F2F4F7; --surface:#FFFFFF; --raised:#F6F7FA; --sunk:#E9EDF2; --line:#D7DCE4; --line-soft:#E4E8EE;
+  --text:#18202C; --dim:#556072; --faint:#8A93A2;
+  --live:#6B47E0; --live-soft:rgba(107,71,224,.10);
+  --plan:#2E5FD1; --metered:#9C6400; --unpriced:#C2372B; --local:#1D8A4B; --free:#5E6878;
+  --add-bg:rgba(29,138,75,.10); --add-fg:#16703C; --del-bg:rgba(194,55,43,.09); --del-fg:#A8302A;
+  --code-kw:#6B47E0; --code-str:#1D7A45; --code-com:#8A93A2;
+  --hatch:rgba(46,95,209,.28);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--text);font:14px/1.5 var(--ui);-webkit-font-smoothing:antialiased}
+.app{height:100vh;display:grid;grid-template-rows:auto auto auto 1fr auto auto;}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+
+/* top bar */
+.top{display:flex;align-items:center;gap:6px;padding:8px 14px;border-bottom:1px solid var(--line-soft);background:var(--surface)}
+.brand{font:600 13px var(--data);letter-spacing:.08em;margin-right:10px;color:var(--text)}
+.brand i{font-style:normal;color:var(--live)}
+.tab{display:flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:8px;border:1px solid transparent;background:none;cursor:pointer;color:var(--dim);font-size:13px}
+.tab b{font-weight:600;color:var(--text)}
+.tab.on{background:var(--raised);border-color:var(--line);color:var(--text)}
+.tab .st{width:8px;height:8px;border-radius:50%;flex:none}
+.st.live{background:var(--live);box-shadow:0 0 0 3px var(--live-soft)}
+.st.ask{background:var(--metered)} .st.done{background:var(--local)}
+.tab.add{color:var(--faint);font-size:16px;padding:0 10px}
+.spacer{flex:1}
+.nav{display:flex;gap:2px}
+.nav a{color:var(--dim);text-decoration:none;font-size:13px;padding:6px 10px;border-radius:6px}
+.nav a:hover{background:var(--raised);color:var(--text)}
+.where{font:12px var(--data);color:var(--faint);margin-left:14px}
+
+/* route line */
+.route{display:flex;align-items:center;gap:10px;padding:10px 18px 8px;background:var(--surface)}
+.hop{display:flex;flex-direction:column;line-height:1.2}
+.hop small{font:500 10px var(--data);letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+.hop span{font-size:14px;font-weight:500}
+.arrow{color:var(--faint);font:12px var(--data)}
+.chip{display:inline-flex;align-items:center;justify-content:center;gap:5px;width:100px;height:22px;border-radius:999px;border:1px solid currentColor;background:color-mix(in srgb,currentColor 12%,transparent);font:600 11px var(--ui);white-space:nowrap}
+.chip svg{width:12px;height:12px}
+.chip.plan{color:var(--plan)} .chip.metered{color:var(--metered)} .chip.unpriced{color:var(--unpriced)} .chip.local{color:var(--local)}
+.turnmeta{font:12px var(--data);color:var(--faint)}
+
+/* context tape (signature) */
+.tapewrap{padding:4px 18px 12px;background:var(--surface);border-bottom:1px solid var(--line-soft)}
+.tapehead{display:flex;justify-content:space-between;font:11px var(--data);color:var(--faint);margin-bottom:5px}
+.tapehead b{color:var(--text);font-weight:500}
+.tape{position:relative;height:18px;border-radius:5px;background:var(--sunk);border:1px solid var(--line-soft);display:flex;overflow:hidden}
+.seg{height:100%;border-right:1px solid var(--bg);position:relative}
+.seg.sys{background:color-mix(in srgb,var(--dim) 35%,transparent)}
+.seg.t{background:color-mix(in srgb,var(--plan) 55%,transparent)}
+.seg.t2{background:color-mix(in srgb,var(--plan) 42%,transparent)}
+.seg.cached{background-image:repeating-linear-gradient(135deg,var(--hatch) 0 3px,transparent 3px 7px)}
+.seg.now{background:var(--live);animation:breathe 1.6s ease-in-out infinite}
+@keyframes breathe{50%{opacity:.55}}
+.mark{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--metered)}
+.marklbl{position:absolute;top:-1px;font:10px var(--data);color:var(--metered);transform:translateX(6px)}
+.tapelegend{display:flex;gap:16px;margin-top:6px;font:11px var(--ui);color:var(--faint)}
+.tapelegend i{display:inline-block;width:10px;height:10px;border-radius:2px;vertical-align:-1px;margin-right:5px}
+
+/* main */
+.main{display:grid;grid-template-columns:1fr 330px;min-height:0}
+.transcript{overflow:auto;padding:22px 0 30px}
+.col{max-width:800px;margin:0 auto;padding:0 28px}
+.turnsep{display:flex;align-items:center;gap:10px;font:11px var(--data);color:var(--faint);margin:6px 0 18px}
+.turnsep::after{content:"";flex:1;height:1px;background:var(--line-soft)}
+.msg{margin:0 0 18px}
+.who{display:flex;align-items:baseline;gap:8px;margin-bottom:4px;font-size:12px;color:var(--faint)}
+.who b{font-size:13px;color:var(--text);font-weight:600}
+.you{background:var(--raised);border:1px solid var(--line-soft);border-radius:10px;padding:10px 14px}
+.prose{font-size:15px;line-height:1.6}
+code.i{font:13px var(--code);background:var(--sunk);border:1px solid var(--line-soft);border-radius:4px;padding:1px 5px}
+.tool{border:1px solid var(--line-soft);border-radius:10px;margin:8px 0;background:var(--surface);overflow:hidden}
+.toolhead{display:grid;grid-template-columns:18px 64px 1fr auto;align-items:center;gap:8px;padding:8px 12px;font-size:13px}
+.toolhead .k{font:500 11px var(--data);letter-spacing:.04em;color:var(--dim);text-transform:uppercase}
+.toolhead .p{font:13px var(--code);color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.toolhead .r{font:11px var(--data);color:var(--faint);white-space:nowrap}
+.ok{color:var(--local)} .tw{color:var(--faint)}
+.diff{border-top:1px solid var(--line-soft);font:12.5px/1.65 var(--code);background:var(--sunk)}
+.diff div{display:grid;grid-template-columns:44px 18px 1fr;padding:0 12px 0 0}
+.diff .c{white-space:pre}
+.diff .n{color:var(--faint);text-align:right;padding-right:10px}
+.diff .add{background:var(--add-bg)} .diff .add .s,.diff .add .c{color:var(--add-fg)}
+.diff .del{background:var(--del-bg)} .diff .del .s,.diff .del .c{color:var(--del-fg)}
+.kw{color:var(--code-kw)} .com{color:var(--code-com)} .str{color:var(--code-str)}
+.thought{font-style:italic;color:var(--dim)}
+.cursor{display:inline-block;width:8px;height:17px;background:var(--live);vertical-align:-3px;margin-left:2px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+
+/* rail */
+.rail{border-left:1px solid var(--line-soft);background:var(--surface);overflow:auto;padding:16px 18px 20px}
+.blk{padding:0 0 16px;margin:0 0 16px;border-bottom:1px solid var(--line-soft)}
+.blk:last-child{border-bottom:0}
+.bh{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.bh h3{margin:0;font:600 10.5px var(--data);letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+.bh .src{font:10.5px var(--data);color:var(--faint)}
+.big{font:500 22px var(--data);letter-spacing:-.02em}
+.big small{font:12px var(--data);color:var(--faint);letter-spacing:0}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font:13px var(--ui);color:var(--dim);margin:4px 0}
+.row b{font:500 12px var(--data);color:var(--text);white-space:nowrap}
+.trio{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:2px 0 8px}
+.trio div{background:var(--raised);border:1px solid var(--line-soft);border-radius:8px;padding:6px 8px}
+.trio small{display:block;font:10px var(--data);letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+.trio b{font:500 15px var(--data)}
+.turnsum{display:flex;align-items:center;gap:10px;width:100%;margin:0 0 16px;padding:8px 12px;border:1px dashed var(--line);border-radius:8px;background:none;cursor:pointer;font:11.5px var(--data);color:var(--faint);text-align:left}
+.turnsum b{color:var(--dim);font-weight:500}
+/* launch picker */
+.scrim{display:none;position:fixed;inset:0;background:rgba(6,9,15,.62);backdrop-filter:blur(2px);z-index:5}
+body.light .scrim{background:rgba(24,32,44,.28)}
+body.launch .scrim{display:grid;place-items:center}
+.picker{width:1040px;background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:0 24px 80px rgba(0,0,0,.45);overflow:hidden}
+.ph{display:flex;align-items:baseline;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line-soft)}
+.ph h2{margin:0;font:600 17px var(--ui)}
+.ph span{font-size:13px;color:var(--faint)}
+.cols{display:grid;grid-template-columns:230px 230px 1fr;min-height:430px}
+.pc{border-right:1px solid var(--line-soft);padding:12px 10px;overflow:hidden}
+.pc:last-child{border-right:0}
+.pc h4{margin:2px 8px 8px;font:600 10.5px var(--data);letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
+.opt{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border-radius:8px;border:1px solid transparent;background:none;text-align:left;cursor:pointer;font-size:14px;color:var(--text)}
+.opt small{display:block;font:11px var(--data);color:var(--faint)}
+.opt.on{background:var(--raised);border-color:var(--line)}
+.opt .ver{margin-left:auto;font:11px var(--data);color:var(--faint)}
+.grp{margin:10px 10px 4px;font:600 10.5px var(--data);letter-spacing:.1em;text-transform:uppercase;color:var(--faint)}
+.btn{white-space:nowrap}
+.rt{display:grid;grid-template-columns:10px 1fr 100px 176px;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;border:1px solid transparent}
+.rt.on{background:var(--raised);border-color:var(--line)}
+.rt .dot{width:8px;height:8px;border-radius:50%}
+.rt .nm{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt .nm small{display:block;font:11px var(--data);color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt .pr{font:11.5px var(--data);color:var(--dim);text-align:right;white-space:nowrap}
+.rt.off{opacity:.45}
+.pf{display:flex;align-items:center;gap:14px;padding:14px 20px;border-top:1px solid var(--line-soft);background:var(--raised)}
+.pf .sum{font-size:13.5px;color:var(--dim)}
+.pf .sum b{color:var(--text);font-weight:600}
+.bar{height:6px;border-radius:3px;background:var(--sunk);overflow:hidden;margin:6px 0 2px}
+.bar i{display:block;height:100%;background:var(--plan);border-radius:3px}
+.hot{color:var(--local);font-weight:600}
+.est{font-style:italic;color:var(--faint)}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:7px;border:1px solid var(--line);background:var(--raised);font:12px var(--ui);cursor:pointer;color:var(--text)}
+.btn kbd{font:10.5px var(--data);color:var(--faint)}
+.plan li{list-style:none;font-size:13px;margin:4px 0;display:flex;gap:8px}
+.plan ul{margin:0;padding:0}
+.plan .x{color:var(--local)} .plan .w{color:var(--live)} .plan .o{color:var(--faint)}
+
+/* composer + footer */
+.composer{border-top:1px solid var(--line-soft);background:var(--surface);padding:12px 18px}
+.cbox{max-width:1100px;margin:0 auto;display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end}
+.input{min-height:46px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:12px 14px;font-size:15px}
+.input .q{display:block;font:11px var(--data);color:var(--faint);margin-bottom:4px}
+.acts{display:flex;gap:6px}
+.btn.primary{background:var(--live);border-color:var(--live);color:#14101F;font-weight:600}
+body.light .btn.primary{color:#fff}
+.foot{display:flex;align-items:center;gap:16px;padding:7px 18px;border-top:1px solid var(--line-soft);background:var(--surface);font-size:12px;color:var(--faint)}
+.bypass{display:inline-flex;align-items:center;gap:6px;color:var(--metered);font-weight:600}
+.foot a{color:var(--dim)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="ticket" viewBox="0 0 256 256"><path fill="currentColor" d="M232,104a8,8,0,0,0,8-8V64a16,16,0,0,0-16-16H32A16,16,0,0,0,16,64V96a8,8,0,0,0,8,8,24,24,0,0,1,0,48,8,8,0,0,0-8,8v32a16,16,0,0,0,16,16H224a16,16,0,0,0,16-16V160a8,8,0,0,0-8-8,24,24,0,0,1,0-48ZM96,184a8,8,0,0,1-16,0V72a8,8,0,0,1,16,0Z"/></symbol>
+</svg>
+<div class="app">
+  <header class="top">
+    <span class="brand">aura<i>·</i></span>
+    <button class="tab on"><span class="st live"></span><b>claude</b> Opus 5.5</button>
+    <button class="tab"><span class="st ask"></span><b>codex</b> gpt-6-astra</button>
+    <button class="tab"><span class="st done"></span><b>grok</b> grok-4.7</button>
+    <button class="tab add" aria-label="New session">+</button>
+    <span class="spacer"></span>
+    <nav class="nav"><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
+    <span class="where">~/Projects/aura-ai · main</span>
+  </header>
+
+  <div class="route">
+    <div class="hop"><small>Harness</small><span>Claude Code 2.1.325 · standard</span></div>
+    <span class="arrow">──▶</span>
+    <div class="hop"><small>Model</small><span>Opus 5.5 · 1M</span></div>
+    <span class="arrow">──▶</span>
+    <div class="hop"><small>Runs on</small><span>Anthropic</span></div>
+    <span class="chip plan"><svg><use href="#ticket"/></svg>Plan</span>
+    <span class="spacer"></span>
+    <span class="turnmeta">turn 3 · 41 min · snapshot 4f2a91c</span>
+  </div>
+
+  <div class="tapewrap">
+    <div class="tapehead"><span>CONTEXT</span><span><b>214k</b> of 1M · 21% · compacts at 80%</span></div>
+    <div class="tape" role="img" aria-label="Context 214k of 1M: system and tools 18k, turn 1 62k, turn 2 71k, turn 3 63k so far; 212k served from cache">
+      <div class="seg sys cached" style="width:1.8%"></div>
+      <div class="seg t cached" style="width:6.2%"></div>
+      <div class="seg t2 cached" style="width:7.1%"></div>
+      <div class="seg t" style="width:5.4%"></div>
+      <div class="seg now" style="width:.9%"></div>
+      <div class="mark" style="left:80%"></div><span class="marklbl" style="left:80%">compact</span>
+    </div>
+    <div class="tapelegend"><span><i style="background:color-mix(in srgb,var(--dim) 35%,transparent)"></i>system + tools</span><span><i style="background:color-mix(in srgb,var(--plan) 55%,transparent)"></i>turns 1–3</span><span><i style="background-image:repeating-linear-gradient(135deg,var(--hatch) 0 3px,transparent 3px 7px)"></i>served from cache</span><span><i style="background:var(--live)"></i>this turn, live</span></div>
+  </div>
+
+  <main class="main">
+    <section class="transcript">
+      <div class="col">
+        <button class="turnsum">▸ <b>Turn 2</b> · “Wire the registry into main” · 18 s · in 3.1k · out 420 · cache 99% · ~$0.11 est.</button>
+        <div class="turnsep">TURN 3 · 12:41</div>
+        <div class="msg"><div class="who"><b>you</b></div>
+          <div class="you prose">Add a <code class="i">--json</code> flag to <code class="i">aura agents</code> and cover it with a test.</div></div>
+        <div class="msg"><div class="who"><b>claude</b> Opus 5.5</div>
+          <div class="prose">I'll add the flag in <code class="i">crates/aura/src/main.rs</code>, then a test for the JSON shape.</div>
+          <div class="tool"><div class="toolhead"><span class="tw">›</span><span class="k">Thought</span><span class="p thought" style="font-family:var(--ui)">Plan the change: flag on the subcommand, serialize the registry rows.</span><span class="r">1.2 s · 212 tok</span></div></div>
+          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Read</span><span class="p">crates/aura/src/main.rs</span><span class="r">212 lines</span></div></div>
+          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Edit</span><span class="p">crates/aura/src/main.rs</span><span class="r"><span class="ok">+5</span> <span style="color:var(--del-fg)">−1</span></span></div>
+            <div class="diff">
+              <div><span class="n">38</span><span class="s"></span><span class="c">#[derive(Subcommand)]</span></div>
+              <div><span class="n">39</span><span class="s"></span><span class="c"><span class="kw">enum</span> Cmd {</span></div>
+              <div class="del"><span class="n">40</span><span class="s">−</span><span class="c">    Agents,</span></div>
+              <div class="add"><span class="n">40</span><span class="s">+</span><span class="c">    <span class="com">/// List agents. --json prints one object per agent.</span></span></div>
+              <div class="add"><span class="n">41</span><span class="s">+</span><span class="c">    Agents {</span></div>
+              <div class="add"><span class="n">42</span><span class="s">+</span><span class="c">        #[arg(long)] json: <span class="kw">bool</span>,</span></div>
+              <div class="add"><span class="n">43</span><span class="s">+</span><span class="c">    },</span></div>
+              <div><span class="n">44</span><span class="s"></span><span class="c">    Routes,</span></div>
+            </div></div>
+          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Edit</span><span class="p">crates/aura/tests/agents_json.rs</span><span class="r">new · <span class="ok">+21</span></span></div></div>
+          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Run</span><span class="p">cargo test -p aura agents_json</span><span class="r">3.2 s · exit 0</span></div></div>
+          <div class="prose" style="margin-top:12px">The flag is in. <code class="i">aura agents --json</code> prints one object per agent with <code class="i">name</code>, <code class="i">version</code>, <code class="i">driver</code> and <code class="i">installed</code>. Next, the where column you asked for<span class="cursor"></span></div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="rail" aria-label="Session stats">
+      <div class="blk"><div class="bh"><h3>Cache</h3><span class="src">stream</span></div>
+        <div class="big"><span class="hot">HOT</span> 98% <small>read</small></div>
+        <div class="row"><span>read</span><b>212k</b></div><div class="row"><span>written</span><b>6.4k</b></div><div class="row"><span>expires in</span><b class="est">~4:12</b></div></div>
+      <div class="blk"><div class="bh"><h3>This turn</h3><span class="src">stream</span></div>
+        <div class="trio"><div><small>in</small><b>4.2k</b></div><div><small>out</small><b>1.5k</b></div><div><small>thinking</small><b>212</b></div></div>
+        <div class="row"><span>speed</span><b>38 tok/s</b></div><div class="row"><span>first token</span><b>0.9 s</b></div></div>
+      <div class="blk"><div class="bh"><h3>Money</h3><span class="chip plan" style="width:auto;padding:0 9px;height:20px"><svg><use href="#ticket"/></svg>Plan</span></div>
+        <div class="big">$0 <small>charged</small></div>
+        <div class="row"><span>API value this turn</span><b class="est">~$0.42</b></div>
+        <div class="row"><span>API value session</span><b class="est">~$3.10</b></div>
+        <div class="row" style="font-size:11px"><span class="est">estimates from the price table</span></div></div>
+      <div class="blk"><div class="bh"><h3>Plan windows</h3><span class="src">hub · 12 s ago</span></div>
+        <div class="row"><span>5 hours</span><b>5% · resets 14:10</b></div><div class="bar"><i style="width:5%"></i></div>
+        <div class="row"><span>week</span><b>6% · resets Mon</b></div><div class="bar"><i style="width:6%"></i></div></div>
+      <div class="blk"><div class="bh"><h3>Changes</h3><span class="src">snapshots</span></div>
+        <div class="row"><span>this turn · 2 files</span><b><span class="ok">+26</span> <span style="color:var(--del-fg)">−1</span></b></div>
+        <div class="row"><span>session · 5 files</span><b><span class="ok">+88</span> <span style="color:var(--del-fg)">−12</span></b></div>
+        <div style="display:flex;gap:6px;margin-top:8px"><button class="btn">Undo turn <kbd>⌘Z</kbd></button><button class="btn">View diff</button></div></div>
+      <div class="blk plan"><div class="bh"><h3>Plan</h3><span class="src">2 of 4</span></div>
+        <ul><li><span class="x">✓</span>Add the --json flag</li><li><span class="x">✓</span>Test the JSON shape</li><li><span class="w">◐</span>Add the where column</li><li><span class="o">○</span>Update the README</li></ul></div>
+    </aside>
+  </main>
+
+  <div class="composer"><div class="cbox">
+    <div class="input"><span class="q">QUEUED FOR NEXT TURN · 1</span>And say in the README that --json is stable.</div>
+    <div class="acts"><button class="btn">Steer now <kbd>⌘⏎</kbd></button><button class="btn">Stop <kbd>esc</kbd></button><button class="btn primary">Queue <kbd style="color:inherit;opacity:.7">⏎</kbd></button></div>
+  </div></div>
+  <div class="scrim"><div class="picker" role="dialog" aria-label="Start a session">
+    <div class="ph"><h2>Start a session</h2><span>in ~/Projects/aura-ai · pick an agent, a build and a route</span></div>
+    <div class="cols">
+      <div class="pc"><h4>Agent</h4>
+        <button class="opt on"><b>Claude Code</b><span class="ver">2.1.325</span></button>
+        <button class="opt">Codex<span class="ver">0.167.2</span></button>
+        <button class="opt">Grok<span class="ver">1.0.77</span></button>
+        <button class="opt">agy<span class="ver">1.5.9</span></button>
+        <button class="opt">Qwen Code<span class="ver">0.27.1</span></button>
+        <button class="opt">Kimi<span class="ver">1.40.0</span></button>
+        <button class="opt">Copilot<span class="ver">0.0.400</span></button>
+        <button class="opt">Muse<span class="ver">1.4.14</span></button>
+        <button class="opt" style="opacity:.45">DSH<span class="ver">blocked</span></button>
+      </div>
+      <div class="pc"><h4>Build</h4>
+        <button class="opt on"><span><b>standard</b><small>stock 2.1.325</small></span></button>
+        <button class="opt"><span>max<small>lean launcher</small></span></button>
+        <button class="opt"><span>lean<small>slim tools</small></span></button>
+        <button class="opt"><span>tor<small>egress via Tor</small></span></button>
+        <button class="opt"><span>inj-280<small>patched 2.1.280</small></span></button>
+      </div>
+      <div class="pc"><h4>Route</h4>
+        <div class="grp">Anthropic</div>
+        <div class="rt"><span class="dot" style="background:var(--local)"></span><span class="nm">Opus 5.5 · 1M<small>Anthropic</small></span><span class="chip plan"><svg><use href="#ticket"/></svg>Plan</span><span class="pr">5h 5% · week 6%</span></div>
+        <div class="rt"><span class="dot" style="background:var(--local)"></span><span class="nm">Haiku 5.5<small>Anthropic</small></span><span class="chip plan"><svg><use href="#ticket"/></svg>Plan</span><span class="pr">API $0.10 / $0.50</span></div>
+        <div class="grp">rocco gateway</div>
+        <div class="rt on"><span class="dot" style="background:var(--local)"></span><span class="nm">Qwen3.8-27B<small>NEAR AI via meter</small></span><span class="chip metered">Metered</span><span class="pr">$0.04 / $1.35 per 1M</span></div>
+        <div class="rt"><span class="dot" style="background:var(--local)"></span><span class="nm">GLM-5.3 large<small>abliteration.ai via meter</small></span><span class="chip metered">Metered</span><span class="pr">$5 / $5 per 1M</span></div>
+        <div class="rt"><span class="dot" style="background:var(--local)"></span><span class="nm">glm-5.2:cloud<small>Ollama cloud</small></span><span class="chip metered">Metered</span><span class="pr">$1.40 / $4.40 per 1M</span></div>
+        <div class="rt off"><span class="dot" style="background:var(--unpriced)"></span><span class="nm">Qwen3.8-27B MLX<small>this Mac · server not answering</small></span><span class="chip local">This Mac</span><span class="pr">$0</span></div>
+        <div class="grp">rocco GPUs</div>
+        <div class="rt"><span class="dot" style="background:var(--metered)"></span><span class="nm">rocco-qwen38<small>GPU server · cold, ~40 s to load</small></span><span class="chip local">GPU server</span><span class="pr">$0</span></div>
+      </div>
+    </div>
+    <div class="pf"><span class="sum"><b>Claude Code 2.1.325 · standard</b> → <b>Qwen3.8-27B</b> → rocco gateway → NEAR AI · metered at $0.04 / $1.35 per 1M · counts toward your caps</span><span class="spacer"></span><button class="btn">Cancel <kbd>esc</kbd></button><button class="btn primary">Start session <kbd style="color:inherit;opacity:.7">⏎</kbd></button></div>
+  </div></div>
+  <footer class="foot"><span class="bypass">▲ Bypass</span><span>Tools run without asking. Every turn can be undone.</span><a href="#">Ask before tools</a><span class="spacer"></span><span>⌘K command palette · ⌘T new session · ⌘\ split</span></footer>
+</div>
+</body>
+</html>
