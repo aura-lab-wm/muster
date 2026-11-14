@@ -437,6 +437,8 @@ impl Acp {
                 };
                 let content = up.get("content").cloned().unwrap_or(Value::Null);
                 match content_text(&content) {
+                    // qwen streams empty text chunks; they carry nothing and must not open a run.
+                    Some(t) if t.is_empty() => {}
                     Some(t) => self.chunk(cx, role, t),
                     None => {
                         let ty = content

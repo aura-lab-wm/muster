@@ -87,6 +87,7 @@ while True:
                 f.write("agent edit\n")
             with open("new.txt", "w") as f:
                 f.write("created\n")
+        chunk(SID, "agent_message_chunk", "")  # real agents (qwen) send empty chunks
         chunk(SID, "agent_thought_chunk", "thinking...")
         chunk(SID, "agent_message_chunk", "po")
         chunk(SID, "agent_message_chunk", "ng\nline2")
