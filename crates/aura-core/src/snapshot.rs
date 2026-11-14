@@ -385,6 +385,74 @@ pub fn list(cwd: &Path, session: Option<&str>) -> Result<Vec<SnapRef>> {
     Ok(v)
 }
 
+fn tree_id(t: &str) -> Result<&str> {
+    if (t.len() == 40 || t.len() == 64) && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(t)
+    } else {
+        bail!("{t:?} is not a tree id")
+    }
+}
+
+/// Per-file line counts between two snapshot trees: `(path, added, removed)`; binary files
+/// count 0 and 0. Read-only, and run with the same hardening as every other git call here.
+pub fn diff_stat(cwd: &Path, from_tree: &str, to_tree: &str) -> Result<Vec<(String, u64, u64)>> {
+    let (a, b) = (tree_id(from_tree)?, tree_id(to_tree)?);
+    let out = run_git(
+        cwd,
+        &[
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--no-ext-diff",
+            "--numstat",
+            "-z",
+            a,
+            b,
+        ],
+        &[],
+        None,
+    )?;
+    let mut v = Vec::new();
+    for rec in out.split('\0').filter(|r| !r.is_empty()) {
+        let mut p = rec.splitn(3, '\t');
+        if let (Some(add), Some(del), Some(path)) = (p.next(), p.next(), p.next()) {
+            v.push((
+                path.to_string(),
+                add.parse().unwrap_or(0),
+                del.parse().unwrap_or(0),
+            ));
+        }
+    }
+    Ok(v)
+}
+
+/// The unified diff of one path between two snapshot trees (literal path, no textconv or
+/// external diff program).
+pub fn diff_unified(cwd: &Path, from_tree: &str, to_tree: &str, path: &str) -> Result<String> {
+    let (a, b) = (tree_id(from_tree)?, tree_id(to_tree)?);
+    if path.is_empty() || path.contains('\0') || path.len() > 1000 {
+        bail!("not a usable path");
+    }
+    let spec = format!(":(literal){path}");
+    run_git(
+        cwd,
+        &[
+            "diff-tree",
+            "-p",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            a,
+            b,
+            "--",
+            &spec,
+        ],
+        &[],
+        None,
+    )
+}
+
 fn sort_key(label: &str) -> (u32, u32) {
     // "3" -> (3,0), "3-end" -> (3,1), "undo-2" -> (u32::MAX, 2)
     if let Some(n) = label.strip_prefix("undo-") {
