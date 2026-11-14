@@ -11,6 +11,12 @@
   nomodel   session/new reports no model
   edit      like turn, but rewrites a.txt and creates new.txt in its cwd first
   late      like turn, but sends the usage_update just after the prompt result (kimi does)
+  promptfail  session/prompt answers a JSON-RPC error: 429 rate limited
+  leak      session/prompt answers an error that carries a credential-shaped token
+  latecost  cumulative usage_update cost: 1.0 trails turn 1's result, 3.0 arrives inside turn 2
+  flood     like turn, then 5000 more chunks after the result (a consumer must keep reading)
+  slowedit  like turn, but a.txt is written half way through each turn ("turn N partial") and finished 0.6 s later ("turn N final")
+  deadhs    dies (exit 3) when session/new arrives, after writing to stderr
   stubborn  like turn, but ignores stdin closing (sleeps), so aura must kill it
 Every prompt is answered, so several turns work. Whatever aura writes is appended to the log.
 """
@@ -60,6 +66,10 @@ while True:
             "protocolVersion": 1, "agentInfo": {"name": "fake-acp", "version": "0.0.1"},
             "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": False}}}})
     elif m == "session/new":
+        if mode == "deadhs":
+            sys.stderr.write("boom: cannot start\n")
+            sys.stderr.flush()
+            os._exit(3)
         if mode == "autherr":
             out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "auth required: run fake login"}})
             continue
@@ -72,6 +82,12 @@ while True:
     elif m == "session/prompt":
         turn += 1
         pid = msg["id"]
+        if mode == "promptfail":
+            out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
+            continue
+        if mode == "leak":
+            out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "401 from upstream: Authorization: Bearer sk-or-v1-0123456789abcdef0123456789abcdef"}})
+            continue
         if mode == "crash":
             chunk(SID, "agent_message_chunk", "partial")
             os._exit(7)
@@ -88,6 +104,12 @@ while True:
                 f.write("agent edit\n")
             with open("new.txt", "w") as f:
                 f.write("created\n")
+        if mode == "slowedit":
+            with open("a.txt", "w") as f:
+                f.write("turn %d partial\n" % turn)
+            time.sleep(0.6)
+            with open("a.txt", "w") as f:
+                f.write("turn %d final\n" % turn)
         chunk(SID, "agent_message_chunk", "")  # real agents (qwen) send empty chunks
         chunk(SID, "agent_thought_chunk", "thinking...")
         chunk(SID, "agent_message_chunk", "po")
@@ -119,7 +141,9 @@ while True:
         out({"jsonrpc": "2.0", "method": "_vendor/status", "params": {"x": 1}})
         out({"jsonrpc": "2.0", "id": "fs-1", "method": "fs/read_text_file", "params": {"path": "/etc/hosts"}})
         chunk(SID, "agent_message_chunk", "done")
-        if mode not in ("nousage", "late"):
+        if mode == "latecost" and turn == 2:
+            update(SID, {"sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": {"amount": 3.0, "currency": "USD"}})
+        if mode not in ("nousage", "late", "latecost"):
             update(SID, {"sessionUpdate": "usage_update", "used": 1234, "size": 200000, "cost": {"amount": 0.0123, "currency": "USD"}})
         result = {"stopReason": "end_turn"}
         if mode == "nousage":
@@ -127,6 +151,12 @@ while True:
         else:
             result["usage"] = {"totalTokens": 110, "inputTokens": 100, "outputTokens": 10, "thoughtTokens": 4, "cachedReadTokens": 40}
         out({"jsonrpc": "2.0", "id": pid, "result": result})
+        if mode == "latecost" and turn == 1:
+            time.sleep(0.1)
+            update(SID, {"sessionUpdate": "usage_update", "used": 5, "size": 100, "cost": {"amount": 1.0, "currency": "USD"}})
+        if mode == "flood":
+            for i in range(5000):
+                chunk(SID, "agent_message_chunk", "f%d" % i)
         if mode == "late":
             time.sleep(0.05)
             update(SID, {"sessionUpdate": "usage_update", "used": 4321, "size": 99000})

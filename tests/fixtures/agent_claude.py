@@ -101,7 +101,8 @@ while True:
     ev({"type": "message_stop"})
     out({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "rateLimitType": "seven_day", "utilization": 0.73, "resetsAt": 1795096800}})
     if mode == "error":
-        out({"type": "result", "subtype": "success", "is_error": True, "result": "API Error: 429 rate limit", "api_error_status": 429,
+        # the shape the installed claude uses for execution failures: an `errors` list, no `result`
+        out({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["API Error: 429 rate limit"],
              "session_id": SID, "duration_ms": 5})
         continue
     out({"type": "result", "subtype": "success", "is_error": False, "result": "pong", "stop_reason": "end_turn",

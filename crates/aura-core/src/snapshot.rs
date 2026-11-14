@@ -106,7 +106,12 @@ fn run_git_bytes(
     Ok(out.stdout)
 }
 
-fn run_git(cwd: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Result<String> {
+fn run_git(
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: Option<&[u8]>,
+) -> Result<String> {
     run_git_bytes(cwd, args, env, stdin).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
@@ -124,7 +129,10 @@ fn toplevel(cwd: &Path) -> Result<PathBuf> {
 }
 
 fn git_dir(cwd: &Path) -> Result<PathBuf> {
-    Ok(PathBuf::from(git(cwd, &["rev-parse", "--absolute-git-dir"])?))
+    Ok(PathBuf::from(git(
+        cwd,
+        &["rev-parse", "--absolute-git-dir"],
+    )?))
 }
 
 struct TempIndex(PathBuf);
@@ -135,10 +143,9 @@ impl TempIndex {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        Ok(TempIndex(git_dir(cwd)?.join(format!(
-            "aura-index-{}-{n}",
-            std::process::id()
-        ))))
+        Ok(TempIndex(
+            git_dir(cwd)?.join(format!("aura-index-{}-{n}", std::process::id())),
+        ))
     }
     fn env(&self) -> [(&'static str, &str); 1] {
         [("GIT_INDEX_FILE", self.0.to_str().unwrap_or(""))]
@@ -208,7 +215,11 @@ pub fn work_tree_id(cwd: &Path) -> Result<String> {
             }
         } else if md.file_type().is_file() {
             files.push((
-                if md.mode() & 0o111 != 0 { "100755" } else { "100644" },
+                if md.mode() & 0o111 != 0 {
+                    "100755"
+                } else {
+                    "100644"
+                },
                 p.clone(),
             ));
         }
@@ -237,7 +248,11 @@ pub fn work_tree_id(cwd: &Path) -> Result<String> {
         )?;
         let shas: Vec<&str> = out.lines().collect();
         if shas.len() != plain.len() {
-            bail!("git hash-object returned {} ids for {} files", shas.len(), plain.len());
+            bail!(
+                "git hash-object returned {} ids for {} files",
+                shas.len(),
+                plain.len()
+            );
         }
         for ((mode, p), sha) in plain.iter().zip(shas) {
             put(mode, sha, p);
@@ -247,7 +262,13 @@ pub fn work_tree_id(cwd: &Path) -> Result<String> {
         let full = top.join(OsStr::from_bytes(p));
         let sha = run_git(
             &top,
-            &["hash-object", "-w", "--no-filters", "--", full.to_str().ok_or_else(|| anyhow!("non-utf8 path"))?],
+            &[
+                "hash-object",
+                "-w",
+                "--no-filters",
+                "--",
+                full.to_str().ok_or_else(|| anyhow!("non-utf8 path"))?,
+            ],
             &[],
             None,
         )?;
@@ -267,7 +288,9 @@ pub fn work_tree_id(cwd: &Path) -> Result<String> {
         &idx.env(),
         Some(&index_info),
     )?;
-    Ok(run_git(&top, &["write-tree"], &idx.env(), None)?.trim().to_string())
+    Ok(run_git(&top, &["write-tree"], &idx.env(), None)?
+        .trim()
+        .to_string())
 }
 
 fn commit_tree(cwd: &Path, tree: &str, message: &str) -> Result<String> {
@@ -392,7 +415,12 @@ impl Dir {
     fn root(p: &Path) -> Result<Dir> {
         let c = cstr(p.as_os_str().as_bytes())?;
         // SAFETY: plain open(2) on a NUL-terminated path.
-        let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+        let fd = unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
         if fd < 0 {
             bail!("cannot open {}: {}", p.display(), errno());
         }
@@ -434,7 +462,13 @@ impl Dir {
     fn unlink(&self, name: &[u8], dir: bool) -> std::io::Result<()> {
         let c = CString::new(name).map_err(|_| std::io::ErrorKind::InvalidInput)?;
         // SAFETY: unlinkat relative to a held directory fd; it never follows the final component.
-        let r = unsafe { libc::unlinkat(self.fd(), c.as_ptr(), if dir { libc::AT_REMOVEDIR } else { 0 }) };
+        let r = unsafe {
+            libc::unlinkat(
+                self.fd(),
+                c.as_ptr(),
+                if dir { libc::AT_REMOVEDIR } else { 0 },
+            )
+        };
         if r == 0 {
             Ok(())
         } else {
@@ -457,7 +491,10 @@ impl Dir {
 
 fn components(path: &str) -> Result<Vec<&[u8]>> {
     let comps: Vec<&[u8]> = path.as_bytes().split(|c| *c == b'/').collect();
-    if comps.iter().any(|c| c.is_empty() || *c == b"." || *c == b".." || *c == b".git") {
+    if comps
+        .iter()
+        .any(|c| c.is_empty() || *c == b"." || *c == b".." || *c == b".git")
+    {
         bail!("refusing a snapshot path that leaves the work tree: {path:?}");
     }
     Ok(comps)
@@ -502,7 +539,9 @@ fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Result<()> {
             Ok(Some(d)) => d,
             Ok(None) => {
                 parent.mkdir(c)?;
-                parent.open_sub(c)?.ok_or_else(|| anyhow!("directory vanished"))?
+                parent
+                    .open_sub(c)?
+                    .ok_or_else(|| anyhow!("directory vanished"))?
             }
             Err(_) => {
                 // a symlink or file sits where the snapshot has a directory: replace that entry
@@ -511,7 +550,9 @@ fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Result<()> {
                     .unlink(c, false)
                     .map_err(|e| anyhow!("cannot replace {:?}: {e}", String::from_utf8_lossy(c)))?;
                 parent.mkdir(c)?;
-                parent.open_sub(c)?.ok_or_else(|| anyhow!("directory vanished"))?
+                parent
+                    .open_sub(c)?
+                    .ok_or_else(|| anyhow!("directory vanished"))?
             }
         };
         chain.push(d);
@@ -541,7 +582,11 @@ fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Result<()> {
                 libc::openat(
                     parent.fd(),
                     c.as_ptr(),
-                    libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
                     0o600 as libc::c_uint,
                 )
             };
@@ -552,7 +597,11 @@ fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Result<()> {
             let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
             use std::io::Write;
             f.write_all(data)?;
-            f.set_permissions(std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }))?;
+            f.set_permissions(std::fs::Permissions::from_mode(if exec {
+                0o755
+            } else {
+                0o644
+            }))?;
         }
     }
     Ok(())
@@ -595,8 +644,16 @@ pub fn undo_with(
     if is_symref(cwd, &target_ref) {
         bail!("{target_ref} is a symbolic ref, not a snapshot");
     }
-    let snap_tree = git(cwd, &["rev-parse", "-q", "--verify", &format!("{target_ref}^{{tree}}")])
-        .map_err(|_| anyhow!("no snapshot {target:?} for session {session}"))?;
+    let snap_tree = git(
+        cwd,
+        &[
+            "rev-parse",
+            "-q",
+            "--verify",
+            &format!("{target_ref}^{{tree}}"),
+        ],
+    )
+    .map_err(|_| anyhow!("no snapshot {target:?} for session {session}"))?;
     let known = list(cwd, Some(session))?;
     let cur_tree = work_tree_id(cwd)?;
     if !force && !known.iter().any(|r| r.tree == cur_tree) {
@@ -606,7 +663,11 @@ pub fn undo_with(
         );
     }
     // Save the current state so this undo can itself be undone.
-    let k = known.iter().filter(|r| r.label.starts_with("undo-")).count() + 1;
+    let k = known
+        .iter()
+        .filter(|r| r.label.starts_with("undo-"))
+        .count()
+        + 1;
     let pre_label = format!("undo-{k}");
     let pre = snapshot(cwd, session, &pre_label)?;
     debug_assert_eq!(pre.tree, cur_tree);
@@ -614,7 +675,15 @@ pub fn undo_with(
     let top = toplevel(cwd)?;
     let diff = run_git(
         &top,
-        &["diff-tree", "-r", "--no-renames", "--name-status", "-z", &cur_tree, &snap_tree],
+        &[
+            "diff-tree",
+            "-r",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            &cur_tree,
+            &snap_tree,
+        ],
         &[],
         None,
     )?;
@@ -629,7 +698,12 @@ pub fn undo_with(
         }
     }
     // What to write: mode and blob of each path in the snapshot tree.
-    let ls = run_git_bytes(&top, &["ls-tree", "-r", "-z", "--full-tree", &snap_tree], &[], None)?;
+    let ls = run_git_bytes(
+        &top,
+        &["ls-tree", "-r", "-z", "--full-tree", &snap_tree],
+        &[],
+        None,
+    )?;
     let mut entries: BTreeMap<String, (String, String)> = BTreeMap::new();
     for rec in nul_split(&ls) {
         // "<mode> blob <sha>\t<path>"
@@ -655,7 +729,11 @@ pub fn undo_with(
             "100644" => Kind::File { exec: false },
             _ => continue, // submodules cannot be restored from a snapshot
         };
-        blobs.push((p.clone(), kind, run_git_bytes(&top, &["cat-file", "blob", sha], &[], None)?));
+        blobs.push((
+            p.clone(),
+            kind,
+            run_git_bytes(&top, &["cat-file", "blob", sha], &[], None)?,
+        ));
     }
 
     between();
@@ -868,10 +946,18 @@ mod tests {
             fs::remove_dir_all(p.join("sub")).unwrap();
             std::os::unix::fs::symlink(outside.path(), p.join("sub")).unwrap();
         };
-        let e = undo_with(p, "s", "1", false, &mut { swap }).unwrap_err().to_string();
+        let e = undo_with(p, "s", "1", false, &mut { swap })
+            .unwrap_err()
+            .to_string();
         assert!(e.contains("symlink"), "{e}");
-        assert_eq!(fs::read_to_string(outside.path().join("new.txt")).unwrap(), "precious\n");
-        assert!(fs::symlink_metadata(p.join("sub")).unwrap().file_type().is_symlink());
+        assert_eq!(
+            fs::read_to_string(outside.path().join("new.txt")).unwrap(),
+            "precious\n"
+        );
+        assert!(fs::symlink_metadata(p.join("sub"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     #[test]
@@ -885,13 +971,23 @@ mod tests {
         std::os::unix::fs::symlink(outside.path(), p.join("sub")).unwrap();
         // the work tree now differs from every snapshot, so force; the restore replaces the symlink
         undo(p, "s", "1", true).unwrap();
-        assert!(fs::read_dir(outside.path()).unwrap().next().is_none(), "nothing written outside");
+        assert!(
+            fs::read_dir(outside.path()).unwrap().next().is_none(),
+            "nothing written outside"
+        );
         assert_eq!(read(p, "sub/b.txt").unwrap(), "bee\n");
-        assert!(fs::symlink_metadata(p.join("sub")).unwrap().file_type().is_dir());
+        assert!(fs::symlink_metadata(p.join("sub"))
+            .unwrap()
+            .file_type()
+            .is_dir());
     }
 
     fn marker_script(path: &Path, marker: &Path) {
-        fs::write(path, format!("#!/bin/sh\ntouch {}\ncat\n", marker.display())).unwrap();
+        fs::write(
+            path,
+            format!("#!/bin/sh\ntouch {}\ncat\n", marker.display()),
+        )
+        .unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -909,11 +1005,21 @@ mod tests {
         marker_script(&p.join("filter.sh"), &m("filter"));
         marker_script(&p.join("fsmon.sh"), &m("fsmonitor"));
         let f = p.join("filter.sh");
-        sh(p, &["config", "core.hooksPath", hp.path().to_str().unwrap()]);
+        sh(
+            p,
+            &["config", "core.hooksPath", hp.path().to_str().unwrap()],
+        );
         sh(p, &["config", "filter.x.clean", f.to_str().unwrap()]);
         sh(p, &["config", "filter.x.smudge", f.to_str().unwrap()]);
         sh(p, &["config", "filter.x.process", f.to_str().unwrap()]);
-        sh(p, &["config", "core.fsmonitor", p.join("fsmon.sh").to_str().unwrap()]);
+        sh(
+            p,
+            &[
+                "config",
+                "core.fsmonitor",
+                p.join("fsmon.sh").to_str().unwrap(),
+            ],
+        );
         fs::write(p.join(".gitattributes"), "* filter=x\n").unwrap();
         fs::write(p.join(".git/info/attributes"), "* filter=x\n").unwrap();
 
@@ -925,7 +1031,10 @@ mod tests {
         assert_eq!(read(p, "a.txt").unwrap(), "one\n");
         undo(p, "s", "undo-1", false).unwrap();
         assert_eq!(read(p, "a.txt").unwrap(), "two\n");
-        let found: Vec<_> = fs::read_dir(marks.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let found: Vec<_> = fs::read_dir(marks.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert!(found.is_empty(), "a repo-configured program ran: {found:?}");
         // and the content is exactly what is on disk (no filter rewrote it)
         let s = list(p, Some("s")).unwrap();
@@ -965,7 +1074,11 @@ mod tests {
         undo(p, "s", "1", false).unwrap();
         assert_eq!(read(p, "t.txt").unwrap(), "v1\n");
         undo(p, "s", "undo-1", false).unwrap();
-        assert_eq!(read(p, "t.txt").unwrap(), "v2\n", "redo restores the agent's version");
+        assert_eq!(
+            read(p, "t.txt").unwrap(),
+            "v2\n",
+            "redo restores the agent's version"
+        );
     }
 
     #[test]
@@ -982,7 +1095,10 @@ mod tests {
         assert!(!p.join("link").exists() && fs::symlink_metadata(p.join("link")).is_err());
         undo(p, "s", "undo-1", false).unwrap();
         assert_eq!(fs::read_link(p.join("link")).unwrap(), Path::new("a.txt"));
-        assert_ne!(fs::metadata(p.join("run.sh")).unwrap().permissions().mode() & 0o111, 0);
+        assert_ne!(
+            fs::metadata(p.join("run.sh")).unwrap().permissions().mode() & 0o111,
+            0
+        );
         assert_eq!(read(p, "sp ace\u{e9}.txt").unwrap(), "x");
     }
 }

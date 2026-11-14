@@ -168,6 +168,90 @@ fn finish<T>(rt: tokio::runtime::Runtime, out: T) -> T {
     out
 }
 
+/// SIGINT / SIGTERM, as one future that yields the conventional exit code.
+struct Signals {
+    int: tokio::signal::unix::Signal,
+    term: tokio::signal::unix::Signal,
+}
+
+impl Signals {
+    fn new() -> Result<Signals> {
+        use tokio::signal::unix::{signal, SignalKind};
+        Ok(Signals {
+            int: signal(SignalKind::interrupt())?,
+            term: signal(SignalKind::terminate())?,
+        })
+    }
+
+    async fn next(&mut self) -> u8 {
+        tokio::select! {
+            _ = self.int.recv() => 130,
+            _ = self.term.recv() => 143,
+        }
+    }
+}
+
+/// Close the session while still reading its events: the agent's last events (and so its exit)
+/// can be held back by a full channel that nobody reads.
+async fn close_draining(
+    session: Session,
+    rx: &mut mpsc::Receiver<Event>,
+    p: &mut Printer,
+    failed: &mut bool,
+) -> Option<ExitInfo> {
+    let mut close = Box::pin(session.close());
+    let info = loop {
+        tokio::select! {
+            r = &mut close => break r.ok(),
+            ev = rx.recv() => match ev {
+                Some(ev) => {
+                    if matches!(ev.body, Body::Error { retryable: false, .. }) { *failed = true; }
+                    p.print(&ev);
+                }
+                None => break (&mut close).await.ok(),
+            },
+        }
+    };
+    while let Some(ev) = rx.recv().await {
+        if matches!(
+            ev.body,
+            Body::Error {
+                retryable: false,
+                ..
+            }
+        ) {
+            *failed = true;
+        }
+        p.print(&ev);
+    }
+    info
+}
+
+async fn open_or_report(
+    planned: aura_drivers::launch::Planned,
+    p: &mut Printer,
+    rx_out: (mpsc::Sender<Event>, &mut mpsc::Receiver<Event>),
+    sig: &mut Signals,
+) -> Result<std::result::Result<Session, u8>> {
+    let opts = SessionOpts {
+        home: record::home(),
+        snapshots: true,
+    };
+    let (out_tx, rx) = rx_out;
+    tokio::select! {
+        r = Session::open(planned, opts, out_tx) => match r {
+            Ok(s) => Ok(Ok(s)),
+            Err(e) => {
+                // A failed start has already put its Error event on the channel.
+                while let Ok(ev) = rx.try_recv() { p.print(&ev); }
+                summary(p, &None);
+                Err(e)
+            }
+        },
+        code = sig.next() => Ok(Err(code)),
+    }
+}
+
 /// `aura run`: one turn.
 pub fn run(reg: &Registry, a: &HostArgs, prompt: &str) -> Result<ExitCode> {
     let planned = plan_for(reg, a)?;
@@ -175,22 +259,13 @@ pub fn run(reg: &Registry, a: &HostArgs, prompt: &str) -> Result<ExitCode> {
         .enable_all()
         .build()?;
     let out = rt.block_on(async {
-        let opts = SessionOpts {
-            home: record::home(),
-            snapshots: true,
-        };
         let mut p = Printer::new(a.json);
+        let mut sig = Signals::new()?;
         let (out_tx, mut rx) = mpsc::channel::<Event>(1024);
-        let mut session = match Session::open(planned, opts, out_tx).await {
-            Ok(x) => x,
-            Err(e) => {
-                // A failed start has already put its Error event on the channel.
-                while let Ok(ev) = rx.try_recv() {
-                    p.print(&ev);
-                }
-                summary(&p, &None);
-                return Err(e);
-            }
+        let mut session = match open_or_report(planned, &mut p, (out_tx, &mut rx), &mut sig).await?
+        {
+            Ok(s) => s,
+            Err(code) => return Ok(ExitCode::from(code)),
         };
         session.prompt(prompt).await?;
         let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
@@ -199,13 +274,20 @@ pub fn run(reg: &Registry, a: &HostArgs, prompt: &str) -> Result<ExitCode> {
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(a.timeout);
         let (mut turn_end, mut failed, mut exited) = (false, false, false);
+        let mut interrupted = None;
         loop {
             tokio::select! {
                 ev = rx.recv() => match ev {
                     Some(ev) => {
                         p.print(&ev);
                         match &ev.body {
-                            Body::TurnEnd { .. } => { turn_end = true; break; }
+                            Body::TurnEnd { stop_reason, .. } => {
+                                turn_end = true;
+                                if stop_reason == "error" { failed = true; }
+                                break;
+                            }
+                            // Fatal: the agent is gone or broken. (A retryable error is followed
+                            // by the turn end, or by the agent's exit.)
                             Body::Error { retryable: false, .. } => { failed = true; break; }
                             Body::Exited { .. } => { exited = true; break; }
                             _ => {}
@@ -220,6 +302,7 @@ pub fn run(reg: &Registry, a: &HostArgs, prompt: &str) -> Result<ExitCode> {
                     Some(Command::Close) | None => { failed = true; break; }
                     Some(c) => { let _ = session.send(c).await; }
                 },
+                code = sig.next() => { interrupted = Some(code); break; }
                 _ = tokio::time::sleep_until(deadline) => {
                     p.print(&Event::new(&session.session, 0, Body::Error {
                         kind: ErrorKind::Offline,
@@ -232,24 +315,11 @@ pub fn run(reg: &Registry, a: &HostArgs, prompt: &str) -> Result<ExitCode> {
                 }
             }
         }
-        let info = session.close().await.ok();
-        while let Ok(ev) = rx.try_recv() {
-            if matches!(
-                ev.body,
-                Body::Error {
-                    retryable: false,
-                    ..
-                }
-            ) {
-                failed = true;
-            }
-            p.print(&ev);
-        }
-        // `rx` ends when the forwarder does; pick up the trailing Exited.
-        while let Some(ev) = rx.recv().await {
-            p.print(&ev);
-        }
+        let info = close_draining(session, &mut rx, &mut p, &mut failed).await;
         summary(&p, &info);
+        if let Some(code) = interrupted {
+            return Ok(ExitCode::from(code));
+        }
         let ok = turn_end && !failed && !exited;
         Ok(if ok {
             ExitCode::SUCCESS
@@ -270,25 +340,17 @@ pub fn chat(reg: &Registry, a: &HostArgs) -> Result<ExitCode> {
         .enable_all()
         .build()?;
     let out = rt.block_on(async {
-        let opts = SessionOpts {
-            home: record::home(),
-            snapshots: true,
-        };
         let mut p = Printer::new(true);
+        let mut sig = Signals::new()?;
         let (out_tx, mut rx) = mpsc::channel::<Event>(1024);
-        let mut session = match Session::open(planned, opts, out_tx).await {
-            Ok(x) => x,
-            Err(e) => {
-                while let Ok(ev) = rx.try_recv() {
-                    p.print(&ev);
-                }
-                summary(&p, &None);
-                return Err(e);
-            }
+        let mut session = match open_or_report(planned, &mut p, (out_tx, &mut rx), &mut sig).await? {
+            Ok(s) => s,
+            Err(code) => return Ok(ExitCode::from(code)),
         };
         let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
         spawn_stdin(cmd_tx);
         let mut failed = false;
+        let mut interrupted = None;
         loop {
             tokio::select! {
                 ev = rx.recv() => match ev {
@@ -310,13 +372,14 @@ pub fn chat(reg: &Registry, a: &HostArgs) -> Result<ExitCode> {
                         }
                     }
                 },
+                code = sig.next() => { interrupted = Some(code); break; }
             }
         }
-        let info = session.close().await.ok();
-        while let Some(ev) = rx.recv().await {
-            p.print(&ev);
-        }
+        let info = close_draining(session, &mut rx, &mut p, &mut failed).await;
         summary(&p, &info);
+        if let Some(code) = interrupted {
+            return Ok(ExitCode::from(code));
+        }
         Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
     });
     finish(rt, out)

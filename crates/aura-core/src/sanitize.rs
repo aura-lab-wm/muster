@@ -61,7 +61,10 @@ pub fn clean_trunc_keep(s: &str, max: usize) -> String {
 fn is_uuid(t: &str) -> bool {
     let p: Vec<&str> = t.split('-').collect();
     p.len() == 5
-        && [8, 4, 4, 4, 12].iter().zip(&p).all(|(n, s)| s.len() == *n && s.chars().all(|c| c.is_ascii_hexdigit()))
+        && [8, 4, 4, 4, 12]
+            .iter()
+            .zip(&p)
+            .all(|(n, s)| s.len() == *n && s.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// Replace anything that looks like a credential with `[redacted]`: a long run of letters,
@@ -70,7 +73,15 @@ fn is_uuid(t: &str) -> bool {
 /// hand us that reaches output or records (errors, notices, raw payloads, stderr).
 pub fn mask_secrets(s: &str) -> String {
     const LEADS: [&str; 9] = [
-        "bearer", "basic", "token", "key", "apikey", "api_key", "password", "secret", "authorization",
+        "bearer",
+        "basic",
+        "token",
+        "key",
+        "apikey",
+        "api_key",
+        "password",
+        "secret",
+        "authorization",
     ];
     let mut out = String::with_capacity(s.len());
     let mut tok = String::new();
@@ -113,7 +124,9 @@ pub fn mask_value(v: &Value) -> Value {
     match v {
         Value::String(s) => Value::String(mask_secrets(s)),
         Value::Array(a) => Value::Array(a.iter().map(mask_value).collect()),
-        Value::Object(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), mask_value(v))).collect()),
+        Value::Object(m) => {
+            Value::Object(m.iter().map(|(k, v)| (k.clone(), mask_value(v))).collect())
+        }
         other => other.clone(),
     }
 }

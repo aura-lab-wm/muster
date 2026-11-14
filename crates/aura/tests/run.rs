@@ -435,3 +435,101 @@ fn refusals_exit_2_and_never_print_a_banned_name() {
         assert!(!aura_core::denylist::is_banned(&all), "{args:?}: {all}");
     }
 }
+
+#[test]
+fn a_credential_in_a_protocol_error_reaches_neither_output_nor_records() {
+    let home = tempfile::tempdir().unwrap();
+    let o = run_fake(home.path(), "grok", "agent_acp.py", "leak", &[]);
+    assert_eq!(o.status.code(), Some(1));
+    let mut all =
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    for f in ["launches.jsonl", "turns.jsonl"] {
+        all += &std::fs::read_to_string(home.path().join(f)).unwrap_or_default();
+    }
+    assert!(!all.contains("0123456789abcdef"), "{all}");
+    assert!(all.contains("401 from upstream") && all.contains("[redacted]"));
+}
+
+#[test]
+fn a_retryable_prompt_failure_ends_the_run_at_once_not_at_the_deadline() {
+    let home = tempfile::tempdir().unwrap();
+    let t = Instant::now();
+    let o = run_fake(
+        home.path(),
+        "grok",
+        "agent_acp.py",
+        "promptfail",
+        &["--timeout", "60"],
+    );
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    assert_eq!(o.status.code(), Some(1));
+    let evs = events(&o.stdout);
+    let e = evs.iter().find(|e| e["type"] == "error").unwrap();
+    assert_eq!(
+        (e["kind"].as_str(), e["retryable"].as_bool()),
+        (Some("rate_limit"), Some(true))
+    );
+    let end = evs.iter().find(|e| e["type"] == "turn_end").unwrap();
+    assert_eq!(end["stop_reason"], "error");
+    assert!(!evs.iter().any(|e| e["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("no turn end after"))));
+}
+
+#[test]
+fn thousands_of_events_after_the_turn_end_do_not_wedge_shutdown() {
+    let home = tempfile::tempdir().unwrap();
+    let mut c = aura(home.path());
+    c.args(["run", "grok", "--json", "--prompt", "x", "--cwd"])
+        .arg(home.path())
+        .args(["--test-argv", &argv("agent_acp.py", "flood")]);
+    let mut l = Live::spawn(c);
+    // the reader thread keeps reading; wait for the process, then count what it printed
+    let st = l.wait(Duration::from_secs(30));
+    assert!(st.success(), "{st:?}");
+    let mut chunks = 0;
+    while let Ok(line) = l.lines.recv_timeout(Duration::from_millis(200)) {
+        chunks += usize::from(line.contains("\"type\":\"chunk\""));
+    }
+    assert!(chunks >= 5000, "only {chunks} chunk events");
+}
+
+fn alive(pid: u64) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn sigint_and_sigterm_to_aura_close_and_reap_the_agents_process_group() {
+    for (sig, code) in [("-INT", 130), ("-TERM", 143)] {
+        let home = tempfile::tempdir().unwrap();
+        let mut c = aura(home.path());
+        c.args(["run", "grok", "--json", "--prompt", "x", "--cwd"])
+            .arg(home.path())
+            .args(["--test-argv", &argv("agent_acp.py", "hang")]);
+        let mut l = Live::spawn(c);
+        l.until("chunk");
+        let rows = std::fs::read_to_string(home.path().join("launches.jsonl")).unwrap();
+        let agent = serde_json::from_str::<Value>(rows.lines().next().unwrap()).unwrap()["pid"]
+            .as_u64()
+            .unwrap();
+        assert!(alive(agent));
+        // the exact pid of the aura we started
+        assert!(Command::new("kill")
+            .args([sig, &l.child.id().to_string()])
+            .status()
+            .unwrap()
+            .success());
+        let st = l.wait(Duration::from_secs(10));
+        assert_eq!(st.code(), Some(code), "{sig}");
+        let end = Instant::now() + Duration::from_secs(3);
+        while alive(agent) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!alive(agent), "the agent outlived aura after {sig}");
+    }
+}

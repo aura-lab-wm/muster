@@ -218,6 +218,10 @@ impl CodexAppServer {
                     let msg = s(e, "message").unwrap_or("turn/start failed");
                     let (kind, retry) = classify_error(e.get("code").and_then(Value::as_i64), msg);
                     cx.error(kind, msg, retry);
+                    cx.emit(Body::TurnEnd {
+                        stop_reason: "error".into(),
+                        duration_ms: 0,
+                    });
                     self.queue.clear();
                 }
                 None => {
@@ -479,6 +483,14 @@ impl CodexAppServer {
                             .unwrap_or("turn failed");
                         let (kind, retry) = classify_error(None, msg);
                         cx.error(kind, msg, retry);
+                        cx.emit(Body::TurnEnd {
+                            stop_reason: "error".into(),
+                            duration_ms: t
+                                .get("durationMs")
+                                .and_then(Value::as_u64)
+                                .or(measured)
+                                .unwrap_or(0),
+                        });
                         self.queue.clear();
                     }
                     st => {

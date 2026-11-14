@@ -168,6 +168,23 @@ impl std::fmt::Display for SpawnError {
 
 impl std::error::Error for SpawnError {}
 
+/// The child started but the handshake failed (it crashed, timed out, or refused). The process
+/// did run, so it is recorded; `exit` says how it ended.
+#[derive(Debug)]
+pub struct HandshakeError {
+    pub message: String,
+    pub pid: u32,
+    pub exit: ExitInfo,
+}
+
+impl std::fmt::Display for HandshakeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for HandshakeError {}
+
 pub struct ProtoDriver<P: Proto> {
     tx: mpsc::Sender<Event>,
     cmd_tx: Option<mpsc::Sender<Command>>,
@@ -219,13 +236,14 @@ impl<P: Proto> Driver for ProtoDriver<P> {
         self.join = Some(join);
         match ready_rx.await {
             Ok(Ok(info)) => Ok(info),
-            Ok(Err(e)) => {
+            Ok(Err((message, pid))) => {
                 // The actor already shut the child down; reap its task.
-                if let Some(j) = self.join.take() {
-                    let _ = j.await;
-                }
+                let exit = match self.join.take() {
+                    Some(j) => j.await.unwrap_or_default(),
+                    None => ExitInfo::default(),
+                };
                 self.cmd_tx = None;
-                Err(anyhow!(e))
+                Err(anyhow::Error::new(HandshakeError { message, pid, exit }))
             }
             Err(_) => bail!("the session task ended during the handshake"),
         }
@@ -274,7 +292,7 @@ async fn actor<P: Proto>(
     mut cx: Ctx,
     tx: mpsc::Sender<Event>,
     mut cmd_rx: mpsc::Receiver<Command>,
-    ready_tx: oneshot::Sender<std::result::Result<SessionInfo, String>>,
+    ready_tx: oneshot::Sender<std::result::Result<SessionInfo, (String, u32)>>,
     handshake_timeout: Duration,
     grace: Duration,
 ) -> ExitInfo {
@@ -295,7 +313,7 @@ async fn actor<P: Proto>(
             if ready_tx.is_some() {
                 if let Some(msg) = p.failed() {
                     handshake_failed = Some(msg.clone());
-                    let _ = ready_tx.take().expect("some").send(Err(msg));
+                    let _ = ready_tx.take().expect("some").send(Err((msg, host.pid)));
                 } else if p.ready() {
                     let mut info = p.info();
                     info.pid = Some(host.pid);
@@ -391,6 +409,7 @@ async fn actor<P: Proto>(
             Ok(Some(In::Eof)) | Ok(None) | Err(_) => stdout_open = false,
         }
     }
+    host.mark_reaped();
     let st = status.unwrap_or(Status {
         code: None,
         signal: None,
@@ -411,7 +430,7 @@ async fn actor<P: Proto>(
             format!("{why}; stderr: {tail}")
         };
         cx.error(error_kind_for_handshake(&msg), &msg, false);
-        let _ = ready.send(Err(msg));
+        let _ = ready.send(Err((msg, host.pid)));
     } else if handshake_failed.is_none() && (p.in_turn() || (!was_closing && st.code != Some(0))) {
         let tail = host.stderr_tail();
         let mut msg = format!(

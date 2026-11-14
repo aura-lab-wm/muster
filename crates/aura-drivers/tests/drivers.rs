@@ -750,7 +750,10 @@ async fn claude_crash_hang_cancel_and_api_errors() {
         _ => None,
     });
     assert_eq!(e, Some((ErrorKind::RateLimit, true)));
-    assert!(!evs.iter().any(is_end));
+    // the failed turn still ends: a consumer is never left waiting for it
+    assert!(evs
+        .iter()
+        .any(|e| matches!(&e.body, Body::TurnEnd { stop_reason, .. } if stop_reason == "error")));
 }
 
 async fn one_turn_until_error(kind: Kind, mode: &str) -> (Rig, Vec<Event>, ExitInfo) {
@@ -761,7 +764,7 @@ async fn one_turn_until_error(kind: Kind, mode: &str) -> (Rig, Vec<Event>, ExitI
         .send(Command::Prompt { text: "x".into() })
         .await
         .unwrap();
-    let mut evs = r.until(|e| matches!(e.body, Body::Error { .. })).await;
+    let mut evs = r.until(is_end).await;
     let exit = r.driver.close().await.unwrap();
     evs.extend(r.rest().await);
     (r, evs, exit)
@@ -906,5 +909,87 @@ async fn codex_crash_and_failed_turn() {
             ..
         }
     )));
-    assert!(!evs.iter().any(is_end));
+    assert!(evs
+        .iter()
+        .any(|e| matches!(&e.body, Body::TurnEnd { stop_reason, .. } if stop_reason == "error")));
+}
+
+#[tokio::test]
+async fn acp_prompt_failure_ends_the_turn_with_a_retryable_error() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "promptfail");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let evs = r.until(is_end).await;
+    let n = evs.len();
+    assert!(
+        matches!(
+            &evs[n - 2].body,
+            Body::Error {
+                kind: ErrorKind::RateLimit,
+                retryable: true,
+                ..
+            }
+        ),
+        "{:?}",
+        types(&evs)
+    );
+    assert!(
+        matches!(&evs[n - 1].body, Body::TurnEnd { stop_reason, .. } if stop_reason == "error")
+    );
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_cumulative_cost_that_trails_a_turn_is_charged_to_that_turn() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "latecost");
+    r.driver.start(&spec).await.unwrap();
+    for _ in 0..2 {
+        r.driver
+            .send(Command::Prompt { text: "x".into() })
+            .await
+            .unwrap();
+    }
+    let mut evs = r.until(is_end).await;
+    evs.extend(r.until(is_end).await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(e) = r.rx.try_recv() {
+        evs.push(e);
+    }
+    let costs: Vec<f64> = evs
+        .iter()
+        .filter_map(|e| match &e.body {
+            Body::Usage {
+                cost_usd: Some(c), ..
+            } => Some(*c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(costs.len(), 2, "{costs:?}");
+    assert!(
+        (costs[0] - 1.0).abs() < 1e-9 && (costs[1] - 2.0).abs() < 1e-9,
+        "{costs:?}"
+    );
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_credential_in_a_protocol_error_never_reaches_an_event() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "leak");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let mut evs = r.until(is_end).await;
+    r.driver.close().await.unwrap();
+    evs.extend(r.rest().await);
+    let all: String = evs.iter().map(Event::to_line).collect();
+    assert!(!all.contains("0123456789abcdef"), "{all}");
+    assert!(all.contains("401 from upstream") && all.contains("[redacted]"));
 }

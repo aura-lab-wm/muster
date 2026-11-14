@@ -450,13 +450,25 @@ mod tests {
         let key = "sk-or-v1-0123456789abcdef0123456789abcdef";
         let msg = format!("401 from upstream: Authorization: Bearer {key}");
         for body in [
-            Body::Error { kind: ErrorKind::Auth, message: msg.clone(), retryable: false },
-            Body::Notice { level: "warn".into(), message: msg.clone() },
-            Body::Raw { payload: json!({"error": {"message": msg.clone()}}) },
+            Body::Error {
+                kind: ErrorKind::Auth,
+                message: msg.clone(),
+                retryable: false,
+            },
+            Body::Notice {
+                level: "warn".into(),
+                message: msg.clone(),
+            },
+            Body::Raw {
+                payload: json!({"error": {"message": msg.clone()}}),
+            },
         ] {
             let line = Event::new("s", 0, body).to_line();
             assert!(!line.contains("0123456789abcdef"), "{line}");
-            assert!(line.contains("[redacted]") && line.contains("401 from upstream"), "{line}");
+            assert!(
+                line.contains("[redacted]") && line.contains("401 from upstream"),
+                "{line}"
+            );
         }
     }
 

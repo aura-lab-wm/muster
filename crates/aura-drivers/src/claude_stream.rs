@@ -329,12 +329,32 @@ impl ClaudeStream {
             cx.emit(usage_body(u, used, ctx_size, cost));
         }
         if v.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
-            let msg = s(v, "result")
-                .map(str::to_string)
-                .unwrap_or_else(|| s(v, "subtype").unwrap_or("error").to_string());
+            // Execution failures carry `errors` (a list); plain API failures carry `result`.
+            let from_errors: Vec<String> = v
+                .get("errors")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| {
+                    e.as_str()
+                        .map(str::to_string)
+                        .or_else(|| s(e, "message").map(str::to_string))
+                })
+                .collect();
+            let msg = if !from_errors.is_empty() {
+                from_errors.join("; ")
+            } else {
+                s(v, "result")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| s(v, "subtype").unwrap_or("error").to_string())
+            };
             let code = n(v, "api_error_status").map(|c| c as i64);
             let (kind, retry) = classify_error(code, &format!("{} {}", code.unwrap_or(0), msg));
             cx.error(kind, &msg, retry);
+            cx.emit(Body::TurnEnd {
+                stop_reason: "error".into(),
+                duration_ms: n(v, "duration_ms").unwrap_or(0),
+            });
         } else {
             cx.emit(Body::TurnEnd {
                 stop_reason: s(v, "stop_reason")

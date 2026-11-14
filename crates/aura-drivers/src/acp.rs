@@ -47,6 +47,11 @@ pub struct Acp {
     /// `usage_update` cost is cumulative for the session; a turn reports the part since it began.
     cost_cum: f64,
     cost_base: f64,
+    /// The baseline of the turn before, and whether a trailing update for it may still arrive:
+    /// a `usage_update` that comes before any other update of the new turn belongs to the old one.
+    cost_base_prev: f64,
+    late_open: bool,
+    turns_started: u32,
 }
 
 fn id_string(v: &Value) -> String {
@@ -181,7 +186,10 @@ impl Acp {
         };
         let id = self.id(Pending::Prompt);
         self.turn = Some((id, Instant::now()));
+        self.cost_base_prev = self.cost_base;
         self.cost_base = self.cost_cum;
+        self.late_open = self.turns_started > 0;
+        self.turns_started += 1;
         cx.write(rpc::request(
             id,
             "session/prompt",
@@ -304,6 +312,11 @@ impl Acp {
                         .unwrap_or("prompt failed");
                     let (kind, retry) = classify_error(code, msg);
                     cx.error(kind, msg, retry);
+                    // The prompt is over: say so, so a consumer never waits for a turn that is not running.
+                    cx.emit(Body::TurnEnd {
+                        stop_reason: "error".into(),
+                        duration_ms: started.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0),
+                    });
                     self.queue.clear();
                     return;
                 }
@@ -428,6 +441,9 @@ impl Acp {
             .get("sessionUpdate")
             .and_then(Value::as_str)
             .unwrap_or("");
+        if kind != "usage_update" {
+            self.late_open = false;
+        }
         match kind {
             "agent_message_chunk" | "agent_thought_chunk" => {
                 let role = if kind == "agent_message_chunk" {
@@ -509,9 +525,16 @@ impl Acp {
                     .filter(|_| {
                         up.pointer("/cost/currency").and_then(Value::as_str) == Some("USD")
                     });
+                let mut base = self.cost_base;
                 if let Some(c) = cost {
                     self.cost_cum = c;
+                    if self.late_open {
+                        // trailing cumulative cost of the turn that just ended
+                        base = self.cost_base_prev;
+                        self.cost_base = c;
+                    }
                 }
+                self.late_open = false;
                 cx.emit(Body::Usage {
                     input: None,
                     output: None,
@@ -520,7 +543,7 @@ impl Acp {
                     cache_write: None,
                     context_used: u(&up, "used"),
                     context_size: u(&up, "size"),
-                    cost_usd: cost.map(|c| (c - self.cost_base).max(0.0)),
+                    cost_usd: cost.map(|c| (c - base).max(0.0)),
                     source: UsageSource::Stream,
                 });
             }
@@ -655,6 +678,9 @@ impl Proto for Acp {
             perm_order: Vec::new(),
             cost_cum: 0.0,
             cost_base: 0.0,
+            cost_base_prev: 0.0,
+            late_open: false,
+            turns_started: 0,
         }
     }
 

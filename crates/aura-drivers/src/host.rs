@@ -37,6 +37,7 @@ pub struct Host {
     /// Resolves when the child has been reaped.
     pub exit: oneshot::Receiver<Status>,
     w: mpsc::UnboundedSender<W>,
+    reaped: bool,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
@@ -173,8 +174,14 @@ impl Host {
             rx,
             exit,
             w,
+            reaped: false,
             stderr_tail,
         })
+    }
+
+    /// The child has been waited on; its pid may be reused, so the group is never signalled again.
+    pub fn mark_reaped(&mut self) {
+        self.reaped = true;
     }
 
     pub fn write(&self, line: String) {
@@ -187,7 +194,7 @@ impl Host {
 
     /// SIGINT to the child itself (what Ctrl-C does to a foreground agent).
     pub fn sigint(&self) {
-        if self.pid != 0 {
+        if self.pid != 0 && !self.reaped {
             // SAFETY: kill only sends a signal; a stale pid yields ESRCH.
             unsafe {
                 libc::kill(self.pid as libc::pid_t, libc::SIGINT);
@@ -197,7 +204,7 @@ impl Host {
 
     /// SIGKILL the whole process group.
     pub fn kill_group(&self) {
-        if self.pid != 0 {
+        if self.pid != 0 && !self.reaped {
             proc::kill_group(self.pid);
         }
     }
@@ -212,5 +219,13 @@ impl Host {
             .cloned()
             .collect::<Vec<_>>()
             .join(" | ")
+    }
+}
+
+impl Drop for Host {
+    /// Whoever drops a host that was never reaped (a cancelled start, a runtime shut down by a
+    /// signal) takes the agent's whole process group with it.
+    fn drop(&mut self) {
+        self.kill_group();
     }
 }

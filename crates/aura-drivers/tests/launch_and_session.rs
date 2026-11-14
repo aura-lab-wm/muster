@@ -268,7 +268,7 @@ async fn a_session_records_launch_rows_a_turn_row_and_snapshots() {
     .await
     .unwrap();
     let turn = s.prompt("hello").await.unwrap();
-    assert_eq!(turn, 1);
+    assert_eq!(turn, Some(1));
     let evs = drain_turn(&mut rx).await;
     assert!(evs.iter().any(|e| matches!(&e.body, Body::SessionStarted { model_reported: Some(m), .. } if m == "fake-model-1")));
     let exit = s.close().await.unwrap();
@@ -476,4 +476,166 @@ async fn usage_that_trails_the_turn_end_still_lands_in_the_turn_row() {
         (4321.into(), 99000.into())
     );
     assert_eq!(rows[0]["input"], 100); // from the prompt result, before the late update
+}
+
+async fn collect_turns(rx: &mut mpsc::Receiver<Event>, n: usize) -> Vec<Event> {
+    let mut v = Vec::new();
+    let mut ends = 0;
+    while ends < n {
+        let e = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+            .await
+            .expect("timeout")
+            .expect("closed");
+        ends += usize::from(matches!(e.body, Body::TurnEnd { .. }));
+        v.push(e);
+    }
+    v
+}
+
+fn repo_with_a() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "init"]);
+    repo
+}
+
+#[tokio::test]
+async fn a_queued_prompt_is_snapshotted_and_metered_when_its_turn_really_starts() {
+    let repo = repo_with_a();
+    let home = tempfile::tempdir().unwrap();
+    let reg = Registry::builtin().unwrap();
+    let p = planned_fake(&reg, "grok", "agent_acp.py", "slowedit", None, repo.path());
+    let sid = p.spec.session.clone();
+    let (tx, mut rx) = mpsc::channel(1024);
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: true,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(s.prompt("first").await.unwrap(), Some(1));
+    assert_eq!(
+        s.prompt("second").await.unwrap(),
+        None,
+        "queued while turn 1 runs"
+    );
+    collect_turns(&mut rx, 2).await;
+    s.close().await.unwrap();
+    let refs = snapshot::list(repo.path(), Some(&sid)).unwrap();
+    assert_eq!(
+        refs.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+        ["1", "1-end", "2", "2-end"]
+    );
+    // snapshot 2 holds the FINISHED state of turn 1, not a half-written one
+    assert_eq!(
+        git(repo.path(), &["show", &format!("{}:a.txt", refs[2].tree)]),
+        "turn 1 final"
+    );
+    assert_eq!(
+        git(repo.path(), &["show", &format!("{}:a.txt", refs[1].tree)]),
+        "turn 1 final"
+    );
+    assert_eq!(
+        git(repo.path(), &["show", &format!("{}:a.txt", refs[3].tree)]),
+        "turn 2 final"
+    );
+    // each turn keeps its own usage
+    let rows = record::read_jsonl(&record::turns_path(home.path()));
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["turn"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert!(
+        rows.iter().all(|r| r["input"] == 100 && r["output"] == 10),
+        "{rows:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_steer_that_becomes_a_turn_is_numbered_and_snapshotted_like_a_prompt() {
+    let repo = repo_with_a();
+    let home = tempfile::tempdir().unwrap();
+    let reg = Registry::builtin().unwrap();
+    let p = planned_fake(&reg, "grok", "agent_acp.py", "slowedit", None, repo.path());
+    let sid = p.spec.session.clone();
+    let (tx, mut rx) = mpsc::channel(1024);
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: true,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    s.prompt("first").await.unwrap();
+    s.send(aura_drivers::Command::Steer {
+        text: "while busy".into(),
+    })
+    .await
+    .unwrap();
+    collect_turns(&mut rx, 2).await;
+    // idle now: a steer starts a turn of its own
+    s.send(aura_drivers::Command::Steer {
+        text: "when idle".into(),
+    })
+    .await
+    .unwrap();
+    collect_turns(&mut rx, 1).await;
+    s.close().await.unwrap();
+    let labels: Vec<_> = snapshot::list(repo.path(), Some(&sid))
+        .unwrap()
+        .into_iter()
+        .map(|r| r.label)
+        .collect();
+    assert_eq!(labels, ["1", "1-end", "2", "2-end", "3", "3-end"]);
+    let rows = record::read_jsonl(&record::turns_path(home.path()));
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["turn"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+}
+
+#[tokio::test]
+async fn a_process_that_dies_in_the_handshake_still_leaves_a_launch_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let reg = Registry::builtin().unwrap();
+    let p = planned_fake(&reg, "grok", "agent_acp.py", "deadhs", None, dir.path());
+    let sid = p.spec.session.clone();
+    let (tx, mut rx) = mpsc::channel(64);
+    let e = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .err()
+    .expect("handshake must fail");
+    assert!(e.to_string().contains("handshake"), "{e}");
+    let rows = record::read_jsonl(&record::launches_path(home.path()));
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let r = &rows[0];
+    assert_eq!(
+        (r["phase"].clone(), r["session"].clone(), r["agent"].clone()),
+        ("end".into(), Value::String(sid), "grok".into())
+    );
+    assert!(r["pid"].as_u64().unwrap() > 1 && r["end"].is_string());
+    assert_eq!(r["exit"]["code"], 3);
+    assert!(r["exit"]["error"].as_str().unwrap().contains("boom"));
+    while rx.try_recv().is_ok() {}
 }
