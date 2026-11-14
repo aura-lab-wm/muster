@@ -1,0 +1,27 @@
+import { useEffect, useState } from "react";
+
+export type Screen = "sessions" | "start" | "routes" | "fleet" | "money" | "doctor";
+export interface Loc { screen: Screen; id: string | null }
+
+export function parse(hash: string): Loc {
+  const parts = hash.replace(/^#\/?/, "").split("?")[0].split("/").filter(Boolean);
+  const s = parts[0] as Screen | undefined;
+  if (s === "start" || s === "routes" || s === "fleet" || s === "money" || s === "doctor") return { screen: s, id: null };
+  return { screen: "sessions", id: parts[0] === "sessions" ? parts[1] ?? null : null };
+}
+
+export const href = (screen: Screen, id?: string | null) => `#/${screen}${id ? `/${id}` : ""}`;
+
+export function useLoc(): Loc {
+  const [loc, setLoc] = useState<Loc>(() => parse(window.location.hash));
+  useEffect(() => {
+    const on = () => setLoc(parse(window.location.hash));
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  return loc;
+}
+
+export const go = (screen: Screen, id?: string | null) => {
+  window.location.hash = href(screen, id);
+};
