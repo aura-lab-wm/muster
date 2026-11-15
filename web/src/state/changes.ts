@@ -39,3 +39,36 @@ export function undoToast(u: Undoable, redoRef: string): string {
   const k = Object.keys(u.files).length;
   return `Undid turn ${String(u.n).padStart(2, "0")} (${k} file${k === 1 ? "" : "s"}). Redo ref ${redoRef}`;
 }
+
+/** What a failed read of the server's snapshot record means for undo: nothing is undone, and the toast says so. */
+export const UNREADABLE_TOAST = "Couldn't read this session's changes; nothing was undone";
+
+export type UndoPick = { kind: "ok"; undoable: Undoable } | { kind: "none" } | { kind: "unreadable" };
+
+/**
+ * One selector for every undo entry point (Cmd-Z, the palette, the Changes panel). The log's diffs alone are not
+ * enough: a shell-only turn 2 has none, so on its own the log would name turn 1 and undo would revert both turns.
+ * A failed snapshot read (`snapTurns` null) therefore picks nothing.
+ */
+export function pickUndo(
+  logTurns: Parameters<typeof lastUndoable>[0],
+  snapTurns: Parameters<typeof lastUndoable>[1] | null,
+): UndoPick {
+  if (snapTurns === null) return { kind: "unreadable" };
+  const u = lastUndoable(logTurns, snapTurns);
+  return u ? { kind: "ok", undoable: u } : { kind: "none" };
+}
+
+/** Undo the last turn with file changes and return the toast. A failed read undoes nothing. */
+export async function undoLast(o: {
+  logTurns: Parameters<typeof lastUndoable>[0];
+  readChanges: () => Promise<{ turns: NonNullable<Parameters<typeof lastUndoable>[1]> }>;
+  undo: (n: number) => Promise<{ redo_ref: string }>;
+}): Promise<string> {
+  const doc = await o.readChanges().catch(() => null);
+  const pick = pickUndo(o.logTurns, doc ? doc.turns : null);
+  if (pick.kind === "unreadable") return UNREADABLE_TOAST;
+  if (pick.kind === "none") return "No turn with file changes to undo";
+  const r = await o.undo(pick.undoable.n);
+  return undoToast(pick.undoable, r.redo_ref);
+}

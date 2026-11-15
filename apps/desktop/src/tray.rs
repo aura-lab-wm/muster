@@ -7,8 +7,8 @@
 //! `/desktop/quit`), accepted from that window only and only in those shapes.
 
 use crate::tray_logic::{
-    click_shows, popover_nav, popover_position, route_script, view, Action, Counts, Glyph, Nav,
-    Rect, TrayView,
+    click_shows, place_popover, popover_nav, route_script, view, Action, Counts, Glyph,
+    MonitorGeom, Nav, Rect, TrayView,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,8 +17,8 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
 use tauri::{
-    ActivationPolicy, AppHandle, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindowBuilder,
-    WindowEvent,
+    ActivationPolicy, AppHandle, LogicalPosition, Manager, PhysicalPosition, Url, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
 };
 
 const IDLE: &[u8] = include_bytes!("../icons/tray/idle-template.png");
@@ -135,32 +135,44 @@ fn toggle_popover(app: &AppHandle, blur: &Blur, rect: tauri::Rect, click: Physic
     if !click_shows(visible, since) {
         return;
     }
-    let monitor = app
-        .monitor_from_point(click.x, click.y)
-        .ok()
-        .flatten()
-        .or_else(|| app.primary_monitor().ok().flatten());
-    let Some(monitor) = monitor else { return };
-    let scale = monitor.scale_factor();
-    let pos = rect.position.to_physical::<f64>(scale);
-    let size = rect.size.to_physical::<f64>(scale);
-    let work = monitor.work_area();
-    let (x, y) = popover_position(
+    // tray-icon reports the icon rect and the click as logical points x the icon screen's
+    // scale; the screen is not in the event, so `place_popover` resolves it per monitor.
+    let monitors: Vec<MonitorGeom> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let rect = |p: PhysicalPosition<i32>, s: tauri::PhysicalSize<u32>| Rect {
+                x: f64::from(p.x),
+                y: f64::from(p.y),
+                w: f64::from(s.width),
+                h: f64::from(s.height),
+            };
+            let work = m.work_area();
+            MonitorGeom {
+                scale: m.scale_factor(),
+                bounds: rect(*m.position(), *m.size()),
+                work: rect(work.position, work.size),
+            }
+        })
+        .collect();
+    let pos = rect.position.to_physical::<f64>(1.0);
+    let size = rect.size.to_physical::<f64>(1.0);
+    let Some((x, y)) = place_popover(
+        (click.x, click.y),
         Rect {
             x: pos.x,
             y: pos.y,
             w: size.width,
             h: size.height,
         },
-        (POPOVER.0 * scale, POPOVER.1 * scale),
-        Rect {
-            x: f64::from(work.position.x),
-            y: f64::from(work.position.y),
-            w: f64::from(work.size.width),
-            h: f64::from(work.size.height),
-        },
-    );
-    let _ = pop.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+        POPOVER,
+        &monitors,
+    ) else {
+        return;
+    };
+    // logical: the window's own current screen scale must not reinterpret the number
+    let _ = pop.set_position(LogicalPosition::new(x.round(), y.round()));
     let _ = pop.show();
     let _ = pop.set_focus();
 }

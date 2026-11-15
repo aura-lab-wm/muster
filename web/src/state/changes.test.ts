@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AuraEvent } from "../api/types";
-import { changesKey, latestChanged, lastUndoable, undoToast } from "./changes";
+import { changesKey, latestChanged, lastUndoable, pickUndo, undoLast, undoToast, UNREADABLE_TOAST } from "./changes";
 import { reduceAll } from "./events";
 
 const run = (evs: AuraEvent[]) => reduceAll("s", evs.map((event, i) => ({ seq: i + 1, event })));
@@ -46,5 +46,27 @@ describe("lastUndoable", () => {
   });
   it("toast uses the singular for one file", () => {
     expect(undoToast({ n: 7, files: { a: { added: 1, removed: 0 } }, from: "log" }, "r")).toBe("Undid turn 07 (1 file). Redo ref r");
+  });
+});
+
+describe("undo when the snapshot record cannot be read", () => {
+  const logT = (n: number, files: Record<string, { added: number; removed: number }>) => ({ n, files });
+  const snapT = (n: number, paths: string[]) => ({ n, files: paths.map((path) => ({ path, added: 1, removed: 0 })) });
+  const log = [logT(1, { "a.txt": { added: 2, removed: 1 } }), logT(2, {})];
+  it("picks nothing, instead of the older log-only turn 1", () => {
+    expect(pickUndo(log, null)).toEqual({ kind: "unreadable" });
+    expect(lastUndoable(log, undefined)?.n).toBe(1); // the trap: the log alone names turn 1
+  });
+  it("undoLast never calls undo and says so", async () => {
+    const undo = vi.fn(async () => ({ redo_ref: "r" }));
+    const msg = await undoLast({ logTurns: log, readChanges: () => Promise.reject(new Error("503")), undo });
+    expect(msg).toBe(UNREADABLE_TOAST);
+    expect(undo).not.toHaveBeenCalled();
+  });
+  it("a good read still undoes the newest changed turn (the shell-only turn 2)", async () => {
+    const undo = vi.fn(async () => ({ redo_ref: "r2" }));
+    const msg = await undoLast({ logTurns: log, readChanges: async () => ({ turns: [snapT(1, ["a.txt"]), snapT(2, ["b.txt"])] }), undo });
+    expect(undo).toHaveBeenCalledWith(2);
+    expect(msg).toBe("Undid turn 02 (1 file). Redo ref r2");
   });
 });

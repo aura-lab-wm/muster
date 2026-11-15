@@ -12,7 +12,7 @@ import { SessionsScreen } from "./screens/Sessions";
 import { StartScreen } from "./screens/Start";
 import { inboxOf, pickShown, useInboxSel } from "./state/inbox";
 import { cashOf } from "./state/weekly";
-import { lastUndoable, undoToast } from "./state/changes";
+import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
 import { StoreProvider, useAsync, useStore } from "./state/store";
 import { useTheme } from "./theme";
@@ -47,11 +47,8 @@ function Shell() {
     if (!current) return;
     try {
       // The same data the Changes panel shows: the log's diffs plus the server's snapshot record (a shell edit has no diff).
-      const doc = await api.changes(current.id).catch(() => null);
-      const u = lastUndoable(logs[current.id]?.turns, doc?.turns);
-      if (!u) { say("No turn with file changes to undo"); return; }
-      const r = await api.undo(current.id, u.n);
-      say(undoToast(u, r.redo_ref));
+      // A failed read undoes nothing; see undoLast.
+      say(await undoLast({ logTurns: logs[current.id]?.turns, readChanges: () => api.changes(current.id), undo: (n) => api.undo(current.id, n) }));
     } catch (e) { say((e as Error).message); }
   }, [current, logs, say]);
 
