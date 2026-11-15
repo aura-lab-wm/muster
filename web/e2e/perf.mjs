@@ -88,10 +88,10 @@ async function fresh(browser, url, { throttle = true } = {}) {
 const post = (page, p, body) => page.evaluate(([p, body]) => fetch(`/api/v1${p}`, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) }).then((r) => r.json()), [p, body]);
 const get = (page, p) => page.evaluate((p) => fetch(`/api/v1${p}`).then((r) => r.json()), p);
 async function idle(page, sid, turns) {
-  for (let i = 0; i < 6000; i++) {
+  for (let i = 0; i < 20000; i++) {
     const s = await get(page, `/sessions/${sid}`);
     if (s.status === "idle" && s.turns.length >= turns) return;
-    await new Promise((r) => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, 10));
   }
   throw new Error("session never went idle");
 }
@@ -106,9 +106,11 @@ try {
   const origin = new URL(aura.url).origin;
   const mk = async () => (await post(seed.page, "/sessions", { agent: "grok", build: "default", route: "grok-4.7", cwd: repo, permission: "bypass" })).id;
   const sid = await mk();
-  // every prompt at once: the server queues them and the fake agent answers them one after the other
-  for (let n = 1; n <= TURNS; n++) await post(seed.page, `/sessions/${sid}/prompt`, { text: `SHORT ${n}: read the file and report` });
-  await idle(seed.page, sid, TURNS);
+  for (let n = 1; n <= TURNS; n++) {
+    await post(seed.page, `/sessions/${sid}/prompt`, { text: `SHORT ${n}: read the file and report` });
+    await idle(seed.page, sid, n);
+    if (n % 50 === 0) log(`seeded ${n} turns`);
+  }
   const extra = [];
   for (let i = 0; i < 4; i++) extra.push(await mk());
   await seed.ctx.close();
