@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EXIT_MS, exitDelay, isTopOverlay, overlayCount, pushOverlay } from "./overlay";
+import { EXIT_MS, exitDelay, isTopOverlay, overlayCount, pushOverlay, oneShot } from "./overlay";
 
 describe("overlay stack", () => {
   it("only the topmost overlay answers Esc, and the one below takes over when it closes", () => {
@@ -26,5 +26,15 @@ describe("exit delay", () => {
     expect(EXIT_MS).toBeLessThanOrEqual(180);
     expect(exitDelay(false)).toBe(EXIT_MS);
     expect(exitDelay(true)).toBe(0);
+  });
+});
+
+describe("oneShot", () => {
+  it("runs the first activation only, so two Enters in the palette's exit run one command", () => {
+    const once = oneShot();
+    let n = 0;
+    expect(once(() => { n++; })).toBe(true);
+    expect(once(() => { n++; })).toBe(false);
+    expect(n).toBe(1);
   });
 });

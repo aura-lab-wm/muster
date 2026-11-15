@@ -1,17 +1,18 @@
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api/client";
 import { Chrome } from "./components/Chrome";
 import { Palette, type Cmd } from "./components/Palette";
 import { ToastStack } from "./components/Toasts";
 import { go } from "./route";
 import { useLoc } from "./route";
-import { DoctorScreen, FleetScreen, MoneyScreen, prefetchScreens, RoutesScreen } from "./screens/lazy";
+import { LazyScreen, prefetchScreens } from "./screens/lazy";
 import { SessionsScreen } from "./screens/Sessions";
 import { StartScreen } from "./screens/Start";
 import { inboxOf, pickShown, useInboxSel } from "./state/inbox";
 import { answerRequest, useHiddenRequests, withoutHidden } from "./state/answered";
 import { usePending } from "./state/pending";
-import { adjacentLive, isTyping, screenForKey, shortcutCommands, stepForKey } from "./state/shortcuts";
+import { adjacentLive, isTyping, screenForKey, sessionStep, shortcutCommands } from "./state/shortcuts";
+import { shellKind } from "./state/menubar";
 import { cashOf } from "./state/weekly";
 import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
@@ -63,9 +64,11 @@ function Shell() {
   // The request the needs-you bar shows (answered ones are already gone), which is the one the shortcut answers.
   const shownReq = pickShown(withoutHidden(inboxOf(sessions, logs), hidden), chosen)?.req ?? null;
   const allowShown = useCallback(() => {
-    if (shownReq && shownReq.perm.options.includes("allow_once")) void pending.run(`${shownReq.session}:${shownReq.perm.id}:allow_once`, () => answerRequest(api.permission, shownReq.session, shownReq.perm.id, "allow_once", say));
+    if (shownReq && shownReq.perm.options.includes("allow_once")) void pending.run(`${shownReq.session}:${shownReq.perm.id}:allow_once`, () => answerRequest(api.permission, shownReq.session, shownReq.perm.id, shownReq.perm.t, "allow_once", say));
   }, [shownReq, pending, say]);
-  // Cmd-[ and Cmd-]: the previous / next session that is still running.
+  // Cmd-[ and Cmd-] (previous / next running session) are bound in the desktop shell only: in a browser they are Back and
+  // Forward. The palette keeps the two commands everywhere.
+  const desktop = shellKind(window as unknown as { __auraShell?: unknown }) === "desktop";
   const stepSession = useCallback((dir: 1 | -1) => {
     const next = adjacentLive(sessions.filter((s) => !isEnded(s)), current && !isEnded(current) ? current.id : null, dir);
     if (next) go("sessions", next.id);
@@ -88,8 +91,9 @@ function Shell() {
       if (!typing) {
         const scr = screenForKey(e);
         if (scr) { e.preventDefault(); go(scr); return; }
-        const step = stepForKey(e);
-        if (step) { e.preventDefault(); stepSession(step); return; }
+        // never consumed when there is nowhere to go: the key then does what the platform does
+        const next = sessionStep(e, desktop, sessions.filter((s) => !isEnded(s)), current && !isEnded(current) ? current.id : null);
+        if (next) { e.preventDefault(); go("sessions", next.id); return; }
       }
       if (mod && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); void undo(); return; }
       if (e.key === "Escape") {
@@ -101,7 +105,7 @@ function Shell() {
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [palette, shownReq, allowShown, stepSession, loc.screen, current, undo]);
+  }, [palette, shownReq, allowShown, desktop, sessions, loc.screen, current, undo]);
 
   const [routeCmds, setRouteCmds] = useState<Cmd[]>([]);
   useEffect(() => {
@@ -128,7 +132,7 @@ function Shell() {
       "⌘Z": current ? () => void undo() : undefined,
       "⌘R": () => go("routes"),
       esc: noop,
-    }),
+    }, desktop ? [] : ["⌘[", "⌘]"]),
     { id: "theme", group: "Theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: toggleTheme },
     ...(current && !isEnded(current) ? [{ id: "close", group: "Session", label: "Close session", run: () => void api.close(current.id).then(() => say("Session closed")).catch((e: Error) => say(e.message)) } as Cmd] : []),
     ...routeCmds,
@@ -145,12 +149,7 @@ function Shell() {
       />
       {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={() => setPalette(true)} />}
       {screen === "start" && <StartScreen />}
-      <Suspense fallback={null}>
-        {screen === "routes" && <RoutesScreen />}
-        {screen === "fleet" && <FleetScreen />}
-        {screen === "money" && <MoneyScreen />}
-        {screen === "doctor" && <DoctorScreen />}
-      </Suspense>
+      {(screen === "routes" || screen === "fleet" || screen === "money" || screen === "doctor") && <LazyScreen name={screen} />}
       {palette && <Palette cmds={cmds} onClose={() => setPalette(false)} />}
       <ToastStack toast={toast} />
     </div>

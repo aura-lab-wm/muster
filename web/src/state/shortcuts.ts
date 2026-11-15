@@ -21,6 +21,17 @@ export function stepForKey(e: KeyLike): 1 | -1 | null {
   return e.key === "[" ? -1 : e.key === "]" ? 1 : null;
 }
 
+/**
+ * What Cmd-[ / Cmd-] does for this key press: the session to open, or null when the key must be left alone.
+ * Only the desktop shell binds them (in a browser they are Back and Forward), and an action that has nowhere
+ * to go (no other live session) is not consumed either.
+ */
+export function sessionStep<T extends { id: string }>(e: KeyLike, desktop: boolean, live: readonly T[], currentId: string | null): T | null {
+  if (!desktop) return null;
+  const dir = stepForKey(e);
+  return dir ? adjacentLive(live, currentId, dir) : null;
+}
+
 /** The live session `dir` steps from `currentId` in list order, wrapping; the first one when none is current. */
 export function adjacentLive<T extends { id: string }>(live: readonly T[], currentId: string | null, dir: 1 | -1): T | null {
   if (live.length === 0) return null;
@@ -54,10 +65,12 @@ export interface ShortcutCmd { id: string; group: string; label: string; hint: s
 /**
  * The palette entries for the shortcuts that can act right now: `actions` maps a shortcut's keys to what it does.
  * A shortcut with no action (no request waiting, no session to undo) is left out rather than shown dead.
+ * `unbound` lists keys that are not bound in this shell: their commands stay, with no key hint.
  */
-export function shortcutCommands(actions: Readonly<Record<string, (() => void) | undefined>>): ShortcutCmd[] {
+export function shortcutCommands(actions: Readonly<Record<string, (() => void) | undefined>>, unbound: readonly string[] = []): ShortcutCmd[] {
   return SHORTCUTS.flatMap((s): ShortcutCmd[] => {
     const run = actions[s.keys];
-    return run ? [{ id: `k:${s.keys}`, group: s.group, label: s.label, hint: s.keys, run }] : [];
+    // a command whose key is not bound here (Cmd-[ in a browser) stays in the palette, without a key hint
+    return run ? [{ id: `k:${s.keys}`, group: s.group, label: s.label, hint: unbound.includes(s.keys) ? "" : s.keys, run }] : [];
   });
 }

@@ -25,6 +25,7 @@ export function PageHead({ label, title, accent, stats, lead, aside, under, clas
   );
 }
 
-export function Page({ children }: { children: ReactNode }) {
-  return <main className="page-main">{children}</main>;
+/** `refreshing`: what is on screen is an earlier answer and a new one is on its way (aria-busy). */
+export function Page({ children, refreshing }: { children: ReactNode; refreshing?: boolean }) {
+  return <main className="page-main" aria-busy={refreshing || undefined}>{children}</main>;
 }

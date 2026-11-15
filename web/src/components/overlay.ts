@@ -80,3 +80,9 @@ export function useExit<T>(value: T | null): { value: T | null; leaving: boolean
   if (value !== null) { last.current = value; return { value, leaving: false }; }
   return { value: last.current, leaving: last.current !== null };
 }
+
+/** A synchronous one-shot: the returned function runs `fn` the first time and never again (a second Enter during an exit). */
+export function oneShot(): (fn: () => void) => boolean {
+  let used = false;
+  return (fn) => { if (used) return false; used = true; fn(); return true; };
+}

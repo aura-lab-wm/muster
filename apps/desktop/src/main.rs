@@ -75,6 +75,9 @@ fn main() {
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(900.0, 600.0)
                 .devtools(cfg!(debug_assertions))
+                // a fixed flag for the page (not IPC): it runs inside the desktop shell, so the app binds Cmd-[ and
+                // Cmd-] (previous / next session) there; in a browser they stay Back and Forward.
+                .initialization_script("window.__auraShell = 'desktop';")
                 // the shell's own request paths (`/desktop/...`) are taken from the popover only
                 .on_navigation(move |u| tray_logic::main_nav_allowed(u, port))
                 .on_new_window(|_url, _features| NewWindowResponse::Deny)

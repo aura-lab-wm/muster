@@ -20,3 +20,11 @@ export function resolveRecorded(reported: string, cwd: string | null | undefined
   const hits = recorded.filter((r) => clean(r) === rel);
   return hits.length === 1 ? hits[0] : null;
 }
+
+/**
+ * The file the Changes dialog opens on: the one it was asked for when that is an exact recorded path, otherwise
+ * the first changed file of the turn (never a bare "choose a file" pane while there are files). Empty when the turn has none.
+ */
+export function initialFile(reported: string, cwd: string | null | undefined, recorded: string[]): string {
+  return resolveRecorded(reported, cwd, recorded) ?? recorded[0] ?? "";
+}

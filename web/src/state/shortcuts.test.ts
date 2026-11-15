@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { adjacentLive, isTyping, NUMBERED, screenForKey, SHORTCUTS, shortcutCommands, stepForKey, type KeyLike } from "./shortcuts";
+import { adjacentLive, isTyping, NUMBERED, screenForKey, SHORTCUTS, sessionStep, shortcutCommands, stepForKey, type KeyLike } from "./shortcuts";
 
 const key = (k: string, o: Partial<KeyLike> = {}): KeyLike => ({ key: k, metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, ...o });
 
@@ -72,5 +72,26 @@ describe("shortcutCommands", () => {
     expect(cmds.some((c) => c.hint === "⌘Z")).toBe(false);
     cmds.find((c) => c.hint === "⌘T")!.run();
     expect(ran).toBe(1);
+  });
+});
+
+describe("Cmd-[ / Cmd-] are desktop-only and never consume an action that has nowhere to go", () => {
+  const live = [{ id: "a" }, { id: "b" }];
+  it("in a browser they are left to Back and Forward", () => {
+    expect(sessionStep(key("]"), false, live, "a")).toBeNull();
+    expect(sessionStep(key("["), false, live, "a")).toBeNull();
+  });
+  it("in the desktop shell they pick the neighbouring live session", () => {
+    expect(sessionStep(key("]"), true, live, "a")?.id).toBe("b");
+    expect(sessionStep(key("["), true, live, "a")?.id).toBe("b");
+  });
+  it("with no live session there is nothing to consume, even on desktop", () => {
+    expect(sessionStep(key("]"), true, [], null)).toBeNull();
+  });
+  it("other keys are never a step", () => { expect(sessionStep(key("1"), true, live, "a")).toBeNull(); });
+  it("the palette keeps both commands in a browser, without a key hint", () => {
+    const acts = { "⌘[": () => undefined, "⌘]": () => undefined };
+    expect(shortcutCommands(acts, ["⌘[", "⌘]"]).map((c) => [c.label, c.hint])).toEqual([["Previous live session", ""], ["Next live session", ""]]);
+    expect(shortcutCommands(acts).map((c) => c.hint)).toEqual(["⌘[", "⌘]"]);
   });
 });
