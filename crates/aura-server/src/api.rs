@@ -33,13 +33,21 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 pub async fn bootstrap(State(st): St) -> ApiResult {
     let cwd = st.cwd_default.clone();
-    let branch = blocking(move || crate::util::git_branch(&cwd)).await?;
+    let home = st.home.clone();
+    let (branch, folder) = blocking(move || {
+        (
+            crate::util::git_branch(&cwd),
+            recent::default_folder(&recent::load(&home), &home),
+        )
+    })
+    .await?;
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "platform": std::env::consts::OS,
         "port": st.port,
         "home": st.home.to_string_lossy(),
         "cwd_default": st.cwd_default.to_string_lossy(),
+        "default_folder": folder.to_string_lossy(),
         "branch": branch,
         "theme": "system",
     })))

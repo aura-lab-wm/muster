@@ -14,6 +14,8 @@ export interface Bootstrap {
   port: number;
   home: string;
   cwd_default: string;
+  /** Where the most recent session ran, if that folder still exists, else home. */
+  default_folder?: string;
   theme: string;
   branch?: string | null;
 }

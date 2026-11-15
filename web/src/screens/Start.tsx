@@ -60,6 +60,11 @@ export function agentUnavailable(a: { installed: boolean }, d?: { start_allowed:
 }
 
 /** The folder the field starts with: the linked one when it is an absolute path, else the default. */
+/** The folder the Start screen offers when the link names none: the last session's folder, else home, else the server's. */
+export function defaultFolder(boot: { default_folder?: string; home?: string; cwd_default: string }): string {
+  return boot.default_folder || boot.home || boot.cwd_default;
+}
+
 export function startFolder(linked: string | undefined, fallback: string): string {
   return linked && isAbsolutePath(linked) ? linked : fallback;
 }
@@ -95,7 +100,7 @@ export function StartScreen() {
   useEffect(() => {
     if (!boot || cwd) return;
     const c = pre.current.cwd;
-    setCwd(startFolder(c, boot.cwd_default));
+    setCwd(startFolder(c, defaultFolder(boot)));
   }, [boot, cwd]);
   useEffect(() => {
     setStartFolder(cwd || null);
@@ -148,7 +153,7 @@ export function StartScreen() {
     await pending.run("start", async () => {
       setError(null);
       try {
-        const r = await api.createSession({ agent: selected.name, build: buildName, route: route.id, cwd: cwd || boot?.cwd_default || ".", permission });
+        const r = await api.createSession({ agent: selected.name, build: buildName, route: route.id, cwd: cwd || (boot ? defaultFolder(boot) : "."), permission });
         go("sessions", r.id);
       } catch (e) {
         setError((e as Error).message);
