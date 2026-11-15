@@ -42,6 +42,36 @@ pub struct Planned {
     pub expected_model: Option<String>,
 }
 
+/// The env NAME the gateway key travels under (its value is never written to a file or a line).
+const GATEWAY_KEY_ENV: &str = "GATEWAY_MASTER_KEY";
+/// The gateway's front door, as the agents' own configs name it.
+const GATEWAY_BASE: &str = "http://127.0.0.1:4110/v1";
+
+fn read_gateway_key() -> Result<String> {
+    let path = aura_core::paths::home().join(".config/rocco/gateway.env");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| anyhow!("the gateway key file is missing ({})", path.display()))?;
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("GATEWAY_MASTER_KEY="))
+        .map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| anyhow!("no {GATEWAY_KEY_ENV} in {}", path.display()))
+}
+
+/// The patch overlay that makes `route` the one model the agent knows and its default. It holds
+/// the key's env NAME only, never the key. `route` was validated by `routes::valid_id`.
+fn write_overlay(session: &str, route: &str, ctx: Option<u64>) -> Result<PathBuf> {
+    let dir = aura_core::paths::aura_home().join("overlays");
+    aura_core::fsx::create_private_dir_all(&dir)?;
+    let path = dir.join(format!("{session}.patch.yml"));
+    let text = format!(
+        "- id: llm-pi-ai\n  config:\n    providers:\n      rocco-gateway:\n        displayName: rocco gateway\n        api: openai-completions\n        baseURL: \"{GATEWAY_BASE}\"\n        apiKeyEnv: {GATEWAY_KEY_ENV}\n        models:\n          - id: \"{route}\"\n            name: \"{route}\"\n            contextWindow: {}\n            input:\n              - text\n- id: agent-default-model\n  config:\n    provider: rocco-gateway\n    model: \"{route}\"\n- id: acp\n  config:\n    provider: rocco-gateway\n    model: \"{route}\"\n",
+        ctx.unwrap_or(131072)
+    );
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
 /// A fresh aura session id: a lowercase UUID (the shape the meter and ref names accept).
 pub fn new_session_id() -> String {
     use std::io::Read;
@@ -123,8 +153,13 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 .join(", ")
         )
     })?;
-    reg.launch_gate(m)
-        .map_err(|why| anyhow!("{} refused to start: {why}", m.name))?;
+    if m.route_required && o.route.is_none() {
+        bail!(
+            "{} starts only on a model you pick; choose a route (aura routes {})",
+            m.display,
+            m.name
+        );
+    }
     let resolved = match o.argv_override {
         Some(_) => None,
         None => Some(registry::resolve(m).ok_or_else(|| anyhow!("{} is not installed", m.name))?),
@@ -151,6 +186,7 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     }
 
     let mut billing = "default".to_string();
+    let mut env: Vec<(String, String)> = Vec::new();
     let mut model = None;
     let mut expected = None;
     if let Some(id) = o.route.as_deref() {
@@ -188,13 +224,23 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                         gw.error.map(|e| format!(" ({e})")).unwrap_or_default()
                     )
                 })?;
-            if !LAUNCHER_AGENTS.contains(&m.name.as_str()) {
+            if m.route_required {
+                // The agent takes the model through its own config: a per-session overlay names
+                // the route as its default, and the driver confirms it before any prompt.
+                billing = r.billing.clone();
+                model = Some(id.to_string());
+                expected = Some(id.to_string());
+                if o.argv_override.is_none() {
+                    let overlay = write_overlay(&session, id, r.ctx)?;
+                    argv.extend(["--patch".into(), overlay.to_string_lossy().into_owned()]);
+                    env.push((GATEWAY_KEY_ENV.into(), read_gateway_key()?));
+                }
+            } else if !LAUNCHER_AGENTS.contains(&m.name.as_str()) {
                 bail!(
                     "rocco-agents exec cannot launch {} on a gateway route",
                     m.name
                 );
-            }
-            if o.argv_override.is_some() {
+            } else if o.argv_override.is_some() {
                 billing = r.billing;
                 model = Some(id.to_string());
                 expected = Some(id.to_string());
@@ -232,7 +278,8 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     spec.raw = o.raw;
     // Claude takes `--model` on the command line (or from the launcher); only Codex selects it
     // in the protocol.
-    spec.model = if m.driver == aura_core::manifest::Driver::CodexAppServer {
+    spec.env = env;
+    spec.model = if m.driver == aura_core::manifest::Driver::CodexAppServer || m.route_required {
         model
     } else {
         None

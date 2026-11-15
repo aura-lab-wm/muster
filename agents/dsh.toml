@@ -6,11 +6,12 @@ headless_args = ["--profile", "acp"]
 gateway = true
 # The rocco group is reached through DSH's own provider, so it is not listed twice.
 gateway_skip_groups = ["rocco"]
-# DSH's shipped ACP profile is reported to default to the banned family. aura refuses to start DSH
-# until its acp profile exists and its composed config names no banned route as a default.
-guard = "dsh-acp-profile"
+# DSH's shipped default model is not trusted. aura starts DSH only on a route the user picks: a
+# per-session patch overlay makes that route the default, the ACP driver confirms the model before
+# any prompt (a failed or mismatched switch fails the start), and banned routes are never listed.
+route_required = true
 notes = [
-  "`dsh --profile acp` creates ~/.dsh/profiles/acp (a stub user layer) on first use, so doctor composes the shipped config in a scratch DSH_HOME and leaves the real one alone.",
+  "`dsh --profile acp` creates ~/.dsh/profiles/acp (a stub user layer) on first use; aura passes the route through `--patch`, so that profile is never edited.",
 ]
 
 [binary]

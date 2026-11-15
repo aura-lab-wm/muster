@@ -40,7 +40,7 @@ enum Cmd {
         /// Only this agent
         agent: Option<String>,
     },
-    /// Check each agent, the hub, the meter front door, agent-patcher drift and the DSH guard
+    /// Check each agent, the hub, the meter front door and agent-patcher drift
     Doctor {
         #[arg(long)]
         json: bool,
@@ -359,20 +359,13 @@ fn run() -> Result<ExitCode> {
                         a["driver"].as_str().unwrap_or(""),
                         a["headless_resolved"],
                         if a["start_allowed"] == true {
-                            "allowed"
+                            "ready"
                         } else {
-                            "REFUSED"
+                            a["headline"].as_str().unwrap_or("not ready")
                         },
-                        a["guard"]["reasons"]
-                            .as_array()
-                            .filter(|r| !r.is_empty())
-                            .map(|r| format!(
-                                "  [{}]",
-                                r.iter()
-                                    .filter_map(Value::as_str)
-                                    .collect::<Vec<_>>()
-                                    .join("; ")
-                            ))
+                        a["fix"]
+                            .as_str()
+                            .map(|f| format!("  [{f}]"))
                             .unwrap_or_default(),
                     );
                 }

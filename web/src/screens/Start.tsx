@@ -51,6 +51,14 @@ export function isAbsolutePath(p: string): boolean {
   return /^(\/|[A-Za-z]:[\\/]|\\\\[^\\/])/.test(p);
 }
 
+/** Why an agent cannot be started right now, or null when it can. An agent is only unavailable
+ * for a real reason: the model is always chosen by the route. */
+export function agentUnavailable(a: { installed: boolean }, d?: { start_allowed: boolean }): string | null {
+  if (!a.installed) return "Not installed";
+  if (d && !d.start_allowed) return "No headless command found";
+  return null;
+}
+
 /** The folder the field starts with: the linked one when it is an absolute path, else the default. */
 export function startFolder(linked: string | undefined, fallback: string): string {
   return linked && isAbsolutePath(linked) ? linked : fallback;
@@ -95,12 +103,7 @@ export function StartScreen() {
   }, [cwd]);
   useEffect(() => () => setStartFolder(null), []);
 
-  const guard = (a: AgentInfo): string | null => {
-    const d = doctor.data?.agents.find((x) => x.name === a.name);
-    if (!a.installed) return "Not installed";
-    if (d && !d.start_allowed) return d.guard?.state === "blocked" ? "Its profile names a banned default" : "Start refused";
-    return null;
-  };
+  const guard = (a: AgentInfo): string | null => agentUnavailable(a, doctor.data?.agents.find((x) => x.name === a.name));
   // Preselection from the link: once the agents are known, take the agent and build if they exist and can start.
   useEffect(() => {
     if (preDone.current.agent || agents.length === 0 || !doctor.data) return;

@@ -59,8 +59,9 @@ pub enum Command {
     Close,
 }
 
-/// Everything a driver needs to start one agent session.
-#[derive(Debug, Clone)]
+/// Everything a driver needs to start one agent session. Its `Debug` output names the extra
+/// environment variables but never prints their values (one of them carries the gateway key).
+#[derive(Clone)]
 pub struct LaunchSpec {
     pub agent: String,
     pub build: String,
@@ -81,6 +82,26 @@ pub struct LaunchSpec {
     pub handshake_timeout: Duration,
     /// After `Close`, how long the child gets to exit before its process group is killed.
     pub grace: Duration,
+}
+
+impl std::fmt::Debug for LaunchSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env_names: Vec<&str> = self.env.iter().map(|(k, _)| k.as_str()).collect();
+        f.debug_struct("LaunchSpec")
+            .field("agent", &self.agent)
+            .field("build", &self.build)
+            .field("route", &self.route)
+            .field("cwd", &self.cwd)
+            .field("policy", &self.policy)
+            .field("session", &self.session)
+            .field("argv", &self.argv)
+            .field("env (names only)", &env_names)
+            .field("model", &self.model)
+            .field("raw", &self.raw)
+            .field("handshake_timeout", &self.handshake_timeout)
+            .field("grace", &self.grace)
+            .finish()
+    }
 }
 
 impl LaunchSpec {
@@ -176,5 +197,26 @@ impl Driver for AnyDriver {
             AnyDriver::ClaudeStream(d) => d.close().await,
             AnyDriver::CodexAppServer(d) => d.close().await,
         }
+    }
+}
+
+#[cfg(test)]
+mod launch_spec_debug_tests {
+    use super::LaunchSpec;
+
+    #[test]
+    fn debug_output_names_env_vars_but_never_prints_their_values() {
+        let mut spec = LaunchSpec::new(
+            "dsh",
+            "default",
+            "s1",
+            std::path::PathBuf::from("/tmp"),
+            vec!["dsh".into()],
+        );
+        spec.env
+            .push(("GATEWAY_MASTER_KEY".into(), "not-a-real-value-123".into()));
+        let shown = format!("{spec:?}");
+        assert!(shown.contains("GATEWAY_MASTER_KEY"));
+        assert!(!shown.contains("not-a-real-value-123"));
     }
 }

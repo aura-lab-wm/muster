@@ -303,7 +303,7 @@ const fleet = () =>
       display: a.display ?? a.name,
       patch_drift: null,
       last_started_at: last ? new Date(last.startedAt).toISOString() : null,
-      health_reason: g && !g.start_allowed ? (g.guard?.reasons?.[0] ?? "start refused") : null,
+      health_reason: g && !g.start_allowed ? "no headless command" : null,
     };
   });
 
@@ -373,7 +373,7 @@ async function api(req, res, url) {
   if (p === "/sessions" && m === "POST") {
     const a = agentsDoc.agents.find((x) => x.name === body.agent);
     const g = doctorDoc.agents.find((x) => x.name === body.agent);
-    if (!a || (g && !g.start_allowed)) return json(res, 400, { error: `${body.agent}: start refused (its profile names a banned default)` });
+    if (!a || (g && !g.start_allowed)) return json(res, 400, { error: `${body.agent}: no headless command found` });
     if (/dsh|banned/i.test(body.route ?? "")) return json(res, 400, { error: "banned route" });
     const id = `s${nextId++}`;
     const route = routesFor(body.agent).routes.find((r) => r.id === body.route);

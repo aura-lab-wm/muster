@@ -653,3 +653,159 @@ async fn a_process_that_dies_in_the_handshake_still_leaves_a_launch_row() {
     assert!(r["exit"]["error"].as_str().unwrap().contains("boom"));
     while rx.try_recv().is_ok() {}
 }
+
+// ---------------------------------------------------------------- DSH: always an explicit model
+
+/// A DSH plan on `fake-model-2` against the ACP fixture in `mode`; the agent's own default is the
+/// banned family (built from the denylist, never typed).
+fn dsh_planned(
+    mode: &str,
+    route: &str,
+    log: &Path,
+    dir: &Path,
+) -> anyhow::Result<aura_drivers::launch::Planned> {
+    let reg = Registry::builtin().unwrap();
+    let mut o = opts("dsh", Some(route), dir);
+    o.argv_override = Some(vec![
+        python().into(),
+        fixture("agent_acp.py"),
+        mode.into(),
+        log.to_string_lossy().into_owned(),
+        format!("{}-flash", denylist::BANNED_FAMILY),
+    ]);
+    plan(&reg, &o, || gw(route, "metered"))
+}
+
+fn logged(log: &Path) -> Vec<Value> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn methods(log: &Path) -> Vec<String> {
+    logged(log)
+        .iter()
+        .filter_map(|m| m["method"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn dsh_cannot_be_planned_without_a_route() {
+    let d = tempfile::tempdir().unwrap();
+    let reg = Registry::builtin().unwrap();
+    let mut o = opts("dsh", None, d.path());
+    o.argv_override = Some(vec![
+        python().into(),
+        fixture("agent_acp.py"),
+        "turn".into(),
+    ]);
+    let e = plan(&reg, &o, Gateway::default).unwrap_err().to_string();
+    assert!(e.contains("starts only on a model you pick"), "{e}");
+}
+
+#[test]
+fn a_dsh_route_asks_the_driver_to_select_its_model() {
+    let d = tempfile::tempdir().unwrap();
+    let p = dsh_planned("cfgmodel", "fake-model-2", &d.path().join("l"), d.path()).unwrap();
+    assert_eq!(p.spec.model.as_deref(), Some("fake-model-2"));
+    assert_eq!(p.expected_model.as_deref(), Some("fake-model-2"));
+}
+
+#[tokio::test]
+async fn dsh_with_a_banned_default_starts_on_the_route_model_before_any_prompt() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("agent.log");
+    let p = dsh_planned("cfgmodel", "fake-model-2", &log, d.path()).unwrap();
+    let (tx, mut rx) = mpsc::channel(1024);
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .expect("a banned profile default is not a blocker");
+    s.prompt("reply with the word ok").await.unwrap();
+    let evs = drain_turn(&mut rx).await;
+    assert!(evs.iter().any(|e| matches!(&e.body, Body::SessionStarted { model_reported: Some(m), .. } if m == "fake-model-2")));
+    let m = methods(&log);
+    let sel = m
+        .iter()
+        .position(|x| x == "session/set_config_option")
+        .unwrap();
+    let prompt = m.iter().position(|x| x == "session/prompt").unwrap();
+    assert!(
+        sel < prompt,
+        "the model is set before the first prompt: {m:?}"
+    );
+    let set = logged(&log)
+        .into_iter()
+        .find(|x| x["method"] == "session/set_config_option")
+        .unwrap();
+    assert!(set["params"]["value"]
+        .as_str()
+        .unwrap()
+        .contains("fake-model-2"));
+    assert!(!denylist::is_banned(&set.to_string()));
+    s.close().await.unwrap();
+}
+
+async fn open_fails(mode: &str, route: &str) -> (String, Vec<String>) {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("agent.log");
+    let p = dsh_planned(mode, route, &log, d.path()).unwrap();
+    let (tx, _rx) = mpsc::channel(1024);
+    let e = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .err()
+    .expect("the start must fail closed");
+    (format!("{e:#}"), methods(&log))
+}
+
+#[tokio::test]
+async fn a_rejected_model_switch_fails_closed_with_no_prompt_sent() {
+    let (e, m) = open_fails("cfgdeny", "fake-model-2").await;
+    assert!(
+        e.contains("could not switch to fake-model-2; nothing was sent"),
+        "{e}"
+    );
+    assert!(!m.contains(&"session/prompt".to_string()), "{m:?}");
+    assert!(!denylist::is_banned(&e), "{e}");
+}
+
+#[tokio::test]
+async fn a_mismatched_model_switch_fails_closed_with_no_prompt_sent() {
+    let (e, m) = open_fails("cfgstick", "fake-model-2").await;
+    assert!(
+        e.contains("could not switch to fake-model-2; nothing was sent"),
+        "{e}"
+    );
+    assert!(!m.contains(&"session/prompt".to_string()), "{m:?}");
+}
+
+#[tokio::test]
+async fn a_model_the_agent_does_not_offer_fails_closed_with_no_prompt_sent() {
+    let (e, m) = open_fails("cfgmodel", "not-offered").await;
+    assert!(
+        e.contains("could not switch to not-offered; nothing was sent"),
+        "{e}"
+    );
+    assert!(!m.contains(&"session/prompt".to_string()), "{m:?}");
+    assert!(
+        !m.contains(&"session/set_config_option".to_string()),
+        "{m:?}"
+    );
+}

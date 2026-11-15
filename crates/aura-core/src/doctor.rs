@@ -2,7 +2,7 @@
 
 use crate::manifest::Manifest;
 use crate::registry::{self, AgentInfo, Registry};
-use crate::{denylist, guard, patcher, sanitize};
+use crate::{denylist, patcher, sanitize};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -115,27 +115,9 @@ pub fn http_get_loopback(
 }
 
 pub fn doctor_agent(m: &Manifest, i: &AgentInfo, patch: Option<&patcher::PatchState>) -> Value {
-    let (guard_json, refused) = match (m.guard.as_deref(), i.installed) {
-        (None, _) => (None, false),
-        (Some(g), false) => (
-            Some(json!({"guard": g, "state": "unknown", "reasons": ["not installed"]})),
-            false,
-        ),
-        (Some("dsh-acp-profile"), true) => {
-            let r = registry::resolve(m).expect("installed");
-            let gd = guard::dsh_acp_guard(&r.path, &guard::dsh_home());
-            let mut v = gd.to_json();
-            v["guard"] = json!("dsh-acp-profile");
-            (Some(v), !gd.ok())
-        }
-        (Some(g), true) => (
-            Some(json!({"guard": g, "state": "blocked", "reasons": ["unknown guard"]})),
-            true,
-        ),
-    };
     let headless_resolved = i.headless.is_some();
-    let start_allowed = headless_resolved && !refused;
-    let (headline, fix) = verdict(m, i, guard_json.as_ref(), headless_resolved, refused);
+    let start_allowed = headless_resolved;
+    let (headline, fix) = verdict(m, i, headless_resolved);
     json!({
         "name": m.name,
         "display": m.display,
@@ -150,53 +132,18 @@ pub fn doctor_agent(m: &Manifest, i: &AgentInfo, patch: Option<&patcher::PatchSt
         "headless_resolved": headless_resolved,
         "headless_command": i.headless,
         "start_allowed": start_allowed,
-        "guard": guard_json,
         "patch": patch.map(patch_json),
         "drift": patch.and_then(|p| p.drift.clone()),
     })
 }
 
 /// One short human line for an agent's row, and what to do about it when the fix is known.
-fn verdict(
-    m: &Manifest,
-    i: &AgentInfo,
-    guard: Option<&Value>,
-    headless_resolved: bool,
-    refused: bool,
-) -> (String, Option<String>) {
+fn verdict(m: &Manifest, i: &AgentInfo, headless_resolved: bool) -> (String, Option<String>) {
     if !i.installed {
         return (
             "Not installed".into(),
             Some(format!("Install {}, then run the check again.", m.display)),
         );
-    }
-    if refused {
-        let g = guard.cloned().unwrap_or(Value::Null);
-        if g["banned_default_lines"]
-            .as_array()
-            .is_some_and(|a| !a.is_empty())
-        {
-            return (
-                "Blocked: its profile names a banned default".into(),
-                Some(
-                    "Set another default model in its acp profile, then run the check again."
-                        .into(),
-                ),
-            );
-        }
-        if g["acp_profile_present"] == json!(false) {
-            return (
-                "Blocked: no acp profile yet".into(),
-                Some(format!(
-                    "Run `{} --profile acp` once to create the profile.",
-                    m.binary.name
-                )),
-            );
-        }
-        if g["composed_config_read"] == json!(false) {
-            return ("Blocked: its config cannot be read".into(), None);
-        }
-        return ("Blocked by a launch guard".into(), None);
     }
     if !headless_resolved {
         return ("No headless command found".into(), None);
@@ -289,6 +236,34 @@ pub fn count_banned(v: &Value) -> usize {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn dsh_is_ready_when_installed_and_never_called_blocked_or_banned() {
+        let reg = Registry::builtin().unwrap();
+        let m = reg.get("dsh").unwrap();
+        let info = AgentInfo {
+            name: "dsh".into(),
+            display: "DSH".into(),
+            driver: "acp",
+            installed: true,
+            path: Some("/x/dsh".into()),
+            resolved_via: Some("path"),
+            version: Some("1".into()),
+            version_error: None,
+            headless: Some(vec!["/x/dsh".into(), "--profile".into(), "acp".into()]),
+            builds: vec![],
+        };
+        let v = doctor_agent(m, &info, None);
+        assert_eq!(v["ready"], true);
+        assert_eq!(v["start_allowed"], true);
+        assert_eq!(v["headline"], "Ready to start");
+        assert!(v.get("guard").is_none());
+        let t = v.to_string().to_lowercase();
+        assert!(
+            !t.contains("blocked") && !t.contains("banned") && !t.contains("guard"),
+            "{t}"
+        );
+    }
 
     #[test]
     fn tcp_check_sees_a_listener_and_its_absence() {

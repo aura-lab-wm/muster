@@ -123,9 +123,10 @@ pub struct Manifest {
     /// The agent's shipped default model, when we know it. Checked against the denylist.
     #[serde(default)]
     pub default_model: Option<String>,
-    /// A launch guard that must pass before aura starts the agent.
+    /// The agent's own default model is not trusted: aura starts it only on a route the user
+    /// picked, sets that model before any prompt, and fails closed when it cannot.
     #[serde(default)]
-    pub guard: Option<String>,
+    pub route_required: bool,
     #[serde(default)]
     pub builds: Vec<Build>,
     #[serde(default)]

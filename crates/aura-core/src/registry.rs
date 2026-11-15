@@ -1,7 +1,7 @@
 //! The registry: the ten manifests, binary resolution, versions, and the launch gate.
 
 use crate::manifest::{Build, Manifest};
-use crate::{guard, paths, proc, sanitize};
+use crate::{paths, proc, sanitize};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -53,25 +53,6 @@ impl Registry {
 
     pub fn get(&self, name: &str) -> Option<&Manifest> {
         self.agents.iter().find(|m| m.name == name)
-    }
-
-    /// Refuse to start an agent whose guard fails. Today: DSH's ACP profile.
-    pub fn launch_gate(&self, m: &Manifest) -> Result<(), String> {
-        match m.guard.as_deref() {
-            Some("dsh-acp-profile") => {
-                let Some(r) = resolve(m) else {
-                    return Err("not installed".into());
-                };
-                let g = guard::dsh_acp_guard(&r.path, &guard::dsh_home());
-                if g.ok() {
-                    Ok(())
-                } else {
-                    Err(g.reasons.join("; "))
-                }
-            }
-            Some(other) => Err(format!("unknown guard {other}")),
-            None => Ok(()),
-        }
     }
 }
 
