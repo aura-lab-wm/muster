@@ -143,12 +143,13 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                 let billing = map_billing(&x.billing, x.group.as_deref());
                 let (health, note) = if !installed {
                     ("down", format!("{} is not installed", m.display))
-                } else if gateway && !launcher {
+                } else if gateway && !launcher && !m.route_required {
                     (
                         "down",
                         "rocco-agents not found; a gateway route needs it".into(),
                     )
                 } else if gateway
+                    && !m.route_required
                     && !aura_drivers::launch::LAUNCHER_AGENTS.contains(&m.name.as_str())
                 {
                     (
@@ -307,13 +308,7 @@ fn fleet_health(installed: bool, why: Option<&str>) -> (&'static str, Option<Str
         (false, _) => ("Not installed", Some("Install it to use it".into())),
         (true, None) => ("Ready", None),
         (true, Some(w)) => {
-            let short = if w.contains("names a banned route") {
-                "Its profile names a banned default".to_string()
-            } else if w.contains("profile is missing") {
-                "No acp profile yet".to_string()
-            } else {
-                sanitize::clean_trunc(w.split(';').next().unwrap_or(w), 60)
-            };
+            let short = sanitize::clean_trunc(w.split(';').next().unwrap_or(w), 60);
             ("Blocked", Some(short))
         }
     }

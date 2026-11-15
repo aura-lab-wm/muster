@@ -9,7 +9,6 @@
       "binary_found": true,
       "drift": null,
       "driver": "claude-stream",
-      "guard": null,
       "headless_command": [
         "/Users/me/.local/bin/claude",
         "-p",
@@ -38,7 +37,6 @@
       "binary_found": true,
       "drift": null,
       "driver": "codex-app-server",
-      "guard": null,
       "headless_command": [
         "/Users/me/.local/bin/codex",
         "app-server"
@@ -59,7 +57,6 @@
       "binary_found": true,
       "drift": null,
       "driver": "acp",
-      "guard": null,
       "headless_command": [
         "/Users/me/.grok/bin/grok",
         "agent",
@@ -81,7 +78,6 @@
       "binary_found": true,
       "drift": null,
       "driver": "acp",
-      "guard": null,
       "headless_command": [
         "/opt/homebrew/bin/agy",
         "acp"
@@ -102,7 +98,6 @@
       "binary_found": true,
       "drift": null,
       "driver": "acp",
-      "guard": null,
       "headless_command": [
         "/opt/homebrew/bin/qwen",
         "--acp"
@@ -123,7 +118,6 @@
       "binary_found": true,
       "drift": null,
       "driver": "acp",
-      "guard": null,
       "headless_command": [
         "/Users/me/.kimi-code/bin/kimi",
         "acp"
@@ -144,20 +138,6 @@
       "binary_found": true,
       "drift": null,
       "driver": "acp",
-      "guard": {
-        "acp_profile_present": false,
-        "banned_default_lines": [
-          60,
-          383
-        ],
-        "composed_config_read": true,
-        "guard": "dsh-acp-profile",
-        "reasons": [
-          "the acp profile is missing (dsh would create it from its shipped template)",
-          "the composed acp config names a banned route as a default model (2 line(s))"
-        ],
-        "state": "blocked"
-      },
       "headless_command": [
         "/opt/homebrew/bin/dsh",
         "--profile",
@@ -167,7 +147,7 @@
       "name": "dsh",
       "patch": null,
       "path": "/opt/homebrew/bin/dsh",
-      "start_allowed": false,
+      "start_allowed": true,
       "version": "0.2.2-rc.1",
       "version_error": null
     },
@@ -175,7 +155,6 @@
       "binary_found": true,
       "drift": null,
       "driver": "acp",
-      "guard": null,
       "headless_command": [
         "/Users/me/.local/bin/copilot",
         "--acp"
@@ -192,7 +171,6 @@
       "binary_found": true,
       "drift": null,
       "driver": "acp",
-      "guard": null,
       "headless_command": [
         "/Users/me/.local/bin/muse",
         "acp"
@@ -209,7 +187,6 @@
       "binary_found": true,
       "drift": null,
       "driver": "acp",
-      "guard": null,
       "headless_command": [
         "/opt/homebrew/bin/gemini",
         "--acp"
@@ -241,8 +218,6 @@
     "agents_total": 10,
     "banned_ids": 0,
     "headless_resolved": 10,
-    "start_refused": [
-      "dsh"
-    ]
+    "start_refused": []
   }
 }

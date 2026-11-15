@@ -40,7 +40,7 @@ enum Cmd {
         /// Only this agent
         agent: Option<String>,
     },
-    /// Check each agent, the hub, the meter front door, agent-patcher drift and the DSH guard
+    /// Check each agent, the hub, the meter front door and agent-patcher drift
     Doctor {
         #[arg(long)]
         json: bool,
