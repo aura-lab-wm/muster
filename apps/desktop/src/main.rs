@@ -1,4 +1,4 @@
-//! aura-ai v1: the desktop shell. One window onto the local aura-server.
+//! aura-ai: the desktop shell. One window onto the local aura-server.
 //!
 //! Hardening, all of it deliberate:
 //! * exactly one window, created here, loading `http://127.0.0.1:<port>/?t=<token>` (a free port,
@@ -10,25 +10,43 @@
 //! * the page's CSP comes from the server (`connect-src` is that exact origin); devtools are
 //!   compiled out of release builds;
 //! * `aura-ai --selftest` never creates a window (see `selftest.rs`).
+//!
+//! On macOS the app also has a menu bar item with a popover (`tray.rs`, decisions in
+//! `tray_logic.rs`): a second window on the same origin that reaches the shell only through
+//! exact same-origin paths its `on_navigation` intercepts. Still no commands, plugins or IPC.
+//! `aura-ai --selftest-tray` (macOS) creates only the status item and cycles its three states.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod console;
 mod selftest;
 mod server;
+#[cfg(target_os = "macos")]
+mod tray;
+mod tray_logic;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::webview::NewWindowResponse;
 use tauri::{Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
 
-/// Is `url` the exact origin the server listens on?
-fn same_origin(url: &Url, port: u16) -> bool {
-    url.scheme() == "http" && url.host_str() == Some("127.0.0.1") && url.port() == Some(port)
+/// The one place the app context is generated (the macro may be expanded once per binary).
+fn context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
 }
 
 fn main() {
-    if std::env::args().skip(1).any(|a| a == "--selftest") {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--selftest") {
         std::process::exit(selftest::run());
+    }
+    if args.iter().any(|a| a == "--selftest-tray") {
+        #[cfg(target_os = "macos")]
+        std::process::exit(tray::selftest());
+        #[cfg(not(target_os = "macos"))]
+        {
+            eprintln!("aura-ai: --selftest-tray is macOS only");
+            std::process::exit(2);
+        }
     }
 
     let running = match server::start() {
@@ -40,41 +58,64 @@ fn main() {
     };
     let port = running.addr.port();
     let url: Url = running.url().parse().expect("a loopback URL parses");
-    let slot = Mutex::new(Some(running));
+    #[cfg(target_os = "macos")]
+    let popover_url: Url = running
+        .menubar_url()
+        .parse()
+        .expect("a loopback URL parses");
+    let slot = Arc::new(Mutex::new(Some(running)));
+    #[cfg(target_os = "macos")]
+    let poll_slot = slot.clone();
 
     let app = tauri::Builder::default()
         .setup(move |app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("aura-ai v1")
+            #[allow(unused_variables)]
+            let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+                .title("aura-ai")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(900.0, 600.0)
                 .devtools(cfg!(debug_assertions))
-                .on_navigation(move |u| same_origin(u, port))
+                // the shell's own request paths (`/desktop/...`) are taken from the popover only
+                .on_navigation(move |u| tray_logic::main_nav_allowed(u, port))
                 .on_new_window(|_url, _features| NewWindowResponse::Deny)
                 .build()?;
+            #[cfg(target_os = "macos")]
+            {
+                tray::hide_on_close(&main);
+                tray::install(app, port, popover_url, move || {
+                    poll_slot
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .map(|r| r.counts())
+                })?;
+            }
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("cannot build the aura-ai v1 shell");
+        .build(context())
+        .expect("cannot build the aura-ai shell");
 
-    app.run(move |app, event| {
-        if let RunEvent::Exit = event {
+    app.run(move |app, event| match event {
+        RunEvent::Exit => {
             // Stopping the server closes every live session and ends its agent process tree.
             let _ = app.webview_windows(); // (windows are already gone; keeps `Manager` used)
             if let Some(r) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 r.stop();
             }
         }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => tray::reopen(app),
+        _ => {}
     });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::tray_logic::main_nav_allowed;
 
     #[test]
     fn only_the_exact_loopback_origin_may_be_navigated_to() {
-        let ok = |s: &str| same_origin(&s.parse().unwrap(), 4321);
+        let ok = |s: &str| main_nav_allowed(&s.parse().unwrap(), 4321);
         assert!(ok("http://127.0.0.1:4321/"));
         assert!(ok("http://127.0.0.1:4321/?t=abc"));
         assert!(!ok("http://127.0.0.1:4322/"));

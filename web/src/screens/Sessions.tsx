@@ -3,7 +3,7 @@ import { api, ApiError } from "../api/client";
 import type { PermOption, Route, SessionStatus } from "../api/types";
 import { Chip, Meter, Rich } from "../components/ui";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
-import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, pad2, pct, price, resetDate, seconds, sessionHeadline, startAgainHref, tokens, usd } from "../format";
+import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, startAgainHref, tokens, usd } from "../format";
 import { go, href } from "../route";
 import { contextTape, ganttOf, initSession, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { changesKey, latestChanged } from "../state/changes";
@@ -30,12 +30,6 @@ function useNow(ms = 1000): number {
 
 const mmss = (sec: number) => `${Math.floor(sec / 60)}:${pad2(Math.max(0, Math.floor(sec % 60)))}`;
 const lowerFirst = (s: string) => (s ? s[0].toLowerCase() + s.slice(1) : s);
-
-/** "Opus 5.5" from the session label ("Claude Code · Opus 5.5 · Anthropic plan"), else the route id. */
-function modelOf(s: SessionRow): string {
-  const parts = s.label.split("·").map((x) => x.trim());
-  return parts.length >= 2 ? parts[1] : s.route.replace(/^claude-/, "");
-}
 
 /** Output speed over a turn as polyline points in a w x h box, or null with fewer than two samples. */
 function sparkPoints(turn: Turn | undefined, w: number, h: number): string | null {
@@ -106,18 +100,6 @@ function NoSession() {
 }
 
 // ---- channel strip ---------------------------------------------------------------------------
-function folderOf(cwd: string | undefined): string {
-  const parts = (cwd ?? "").split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? "";
-}
-
-/** One line that tells two sessions on the same route apart: the first prompt, else the folder. */
-function rowTitle(s: SessionRow): string {
-  if (s.title) return s.title;
-  const f = folderOf(s.cwd);
-  return f ? `No prompt recorded · in ${f}` : "No prompt recorded";
-}
-
 function Strip({ current }: { current: string | null }) {
   const { sessions, logs, agents } = useStore();
   const live = sessions.filter((s) => !isEnded(s));

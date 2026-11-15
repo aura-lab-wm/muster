@@ -397,6 +397,24 @@ pub fn cost_json(c: Option<(f64, f64)>) -> Value {
     }
 }
 
+/// `(live, needs_you)` over session states: a session is live until it is done, errored or
+/// exited (the same three the web UI calls ended); it needs you while a permission request is
+/// open. A needs-you session is also live.
+pub fn tray_counts<'a>(states: impl IntoIterator<Item = &'a LState>) -> (usize, usize) {
+    let mut live = 0;
+    let mut needs = 0;
+    for s in states {
+        if matches!(s.status(), "done" | "error" | "exited") {
+            continue;
+        }
+        live += 1;
+        if !s.pending.is_empty() {
+            needs += 1;
+        }
+    }
+    (live, needs)
+}
+
 pub fn summary(m: &Meta, s: &LState) -> Value {
     json!({
         "id": m.id, "agent": m.agent, "build": m.build, "route": m.route.as_deref().unwrap_or("default"), "label": m.label,
@@ -559,6 +577,40 @@ mod tests {
         let mut s = LState::default();
         s.push_log_bounded(row(1), usize::MAX, 10);
         assert_eq!(s.log.len(), 1);
+    }
+
+    #[test]
+    fn tray_counts_live_and_needs_you() {
+        let open = || LState {
+            opened: OPEN,
+            ..LState::default()
+        };
+        let mut waiting = open();
+        waiting.pending.push(json!({"id": "p1", "tool": "bash"}));
+        let mut streaming = open();
+        streaming.active = true;
+        let idle = open();
+        let starting = LState::default();
+        let mut done = open();
+        done.mark_closed();
+        let mut exited = open();
+        exited.exited = true;
+        let mut errored = open();
+        errored.fatal = true;
+        // an ended session never counts, even with a stale open request
+        let mut ended_waiting = open();
+        ended_waiting.pending.push(json!({"id": "p2"}));
+        ended_waiting.closed = true;
+        assert_eq!(tray_counts([]), (0, 0));
+        assert_eq!(
+            tray_counts([&done, &exited, &errored, &ended_waiting]),
+            (0, 0)
+        );
+        assert_eq!(tray_counts([&idle, &starting, &streaming]), (3, 0));
+        assert_eq!(
+            tray_counts([&waiting, &streaming, &done, &idle, &ended_waiting]),
+            (3, 1)
+        );
     }
 
     #[test]

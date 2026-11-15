@@ -154,6 +154,14 @@ async fn permission_ask_waits_for_the_ui_and_the_answer_goes_through() {
         .await;
     let me = s.get_json(&format!("/api/v1/sessions/{id}")).await;
     assert_eq!(me["status"], "waiting");
+    // the menu bar item reads the same registry in process
+    assert_eq!(
+        s.tray_summary(),
+        aura_server::TraySummary {
+            live: 1,
+            needs_you: 1
+        }
+    );
     assert_eq!(me["pending_permissions"][0]["id"], rid.as_str());
     assert!(me["pending_permissions"][0]["options"]
         .as_array()
@@ -191,8 +199,16 @@ async fn permission_ask_waits_for_the_ui_and_the_answer_goes_through() {
     assert_eq!(decided["event"]["by"], "user");
     let me = s.get_json(&format!("/api/v1/sessions/{id}")).await;
     assert_eq!(me["needs_you"], false);
+    assert_eq!(
+        s.tray_summary(),
+        aura_server::TraySummary {
+            live: 1,
+            needs_you: 0
+        }
+    );
     s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
         .await;
+    assert_eq!(s.tray_summary(), aura_server::TraySummary::default());
     s.stop().await;
 }
 

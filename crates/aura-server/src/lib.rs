@@ -167,12 +167,30 @@ pub(crate) fn cached<T: Clone>(slot: &Slot<T>, ttl: Duration, f: impl FnOnce() -
     v
 }
 
+/// What the desktop menu bar item shows: how many sessions are live and how many of them wait
+/// on the operator (an open permission request).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TraySummary {
+    pub live: usize,
+    pub needs_you: usize,
+}
+
 pub struct ServerHandle {
     state: Arc<AppState>,
     join: tokio::task::JoinHandle<()>,
 }
 
 impl ServerHandle {
+    /// The live and needs-you counts, read in process from the same registry that feeds
+    /// `/api/v1/sessions` (`needs_you` there is the same open-request test).
+    pub fn tray_summary(&self) -> TraySummary {
+        let live: Vec<Arc<live::Live>> =
+            live::lock(&self.state.sessions).values().cloned().collect();
+        let guards: Vec<_> = live.iter().map(|l| live::lock(&l.state)).collect();
+        let (live, needs_you) = live::tray_counts(guards.iter().map(|g| &**g));
+        TraySummary { live, needs_you }
+    }
+
     /// Stop accepting, close every live session (its process group is killed after the grace
     /// period) and wait for the server task.
     pub async fn stop(self) {

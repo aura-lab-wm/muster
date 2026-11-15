@@ -6,6 +6,7 @@ import "@fontsource/fira-sans/latin-600.css";
 import "@fontsource/fira-sans/latin-700.css";
 import "@fontsource/fira-sans/latin-400-italic.css";
 import App from "./App";
+import MenubarApp from "./screens/Menubar";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/chrome.css";
@@ -15,5 +16,6 @@ import "./styles/routes.css";
 import "./styles/fleet.css";
 import "./styles/money.css";
 import "./styles/doctor.css";
+import "./styles/menubar.css";
 
-createRoot(document.getElementById("root") as HTMLElement).render(<StrictMode><App /></StrictMode>);
+createRoot(document.getElementById("root") as HTMLElement).render(<StrictMode>{window.location.pathname === "/menubar" ? <MenubarApp /> : <App />}</StrictMode>);
