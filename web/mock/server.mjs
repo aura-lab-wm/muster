@@ -68,7 +68,7 @@ function contractRoute(r, agent) {
 const routesFor = (agent) => {
   const a = routesDoc.agents.find((x) => x.agent === agent);
   const ag = agentsDoc.agents.find((x) => x.name === agent);
-  return { agent, display: ag?.display ?? agent, installed: !!ag?.installed, gateway: { models: routesDoc.gateway?.models ?? 53, error: null }, routes: (a?.routes ?? []).map((r) => contractRoute(r, agent)) };
+  return { agent, account: launchFor(agent, ag?.builds?.[0]?.name ?? ""), display: ag?.display ?? agent, installed: !!ag?.installed, gateway: { models: routesDoc.gateway?.models ?? 53, error: null }, routes: (a?.routes ?? []).map((r) => contractRoute(r, agent)) };
 };
 
 // ---- sessions ---------------------------------------------------------------------------------
@@ -265,6 +265,24 @@ function seedDemo() {
   sessions.set("s4", s4);
 }
 
+// ---- accounts (invented, fake addresses) ---------------------------------------------------------
+const acct = (email, name, org, plan) => ({ key: `email:${email}`, label: `${org ?? name} (${plan})`, email, name, org, plan });
+const ACCT = {
+  claude: acct("demo@example.test", "Demo", "Demo Lab", "Team"),
+  codex: acct("codex@example.test", "Codex Demo", null, "Pro"),
+};
+const launchFor = (agent, build) => {
+  const a = ACCT[agent] ?? null;
+  const prov = { claude: "Anthropic", codex: "OpenAI" }[agent] ?? agent;
+  const bad = agent === "kimi" ? "not_signed_in" : agent === "gemini" ? "no_licence" : "signed_in";
+  const fix = bad === "not_signed_in" ? "Kimi Code is not signed in: run `kimi login`" : bad === "no_licence" ? "Gemini CLI's Google account has no Code Assist licence" : null;
+  return { agent, build, provider: prov.toLowerCase(), provider_label: prov, kind: a ? "account" : "signed_in", label: a?.label ?? "signed in (identity not stored)", account: a, source: "mock", note: "", state: bad, state_reason: fix ?? "", fix };
+};
+const accountsDoc = () => ({
+  agents: agentsDoc.agents.map((a) => ({ agent: a.name, display: a.display ?? a.name, provider: a.name, provider_label: launchFor(a.name, "").provider_label, default_build: a.builds[0]?.name ?? null, builds: a.builds.map((b) => launchFor(a.name, b.name)) })),
+  hub: { reachable: true, error: null, active: ACCT.claude, accounts: [], accounts_error: null },
+});
+
 // ---- money / fleet (invented) -----------------------------------------------------------------
 const money = (since) => ({
   charged: since === "today"
@@ -273,9 +291,9 @@ const money = (since) => ({
   since,
   est: { api_value_usd: since === "today" ? 4.9 : 38.4, estimate: true, note: "API value from the price table; not what was charged" },
   plan_windows: [
-    { provider: "Anthropic", window: "5 hours", used_pct: 5, resets_at: new Date(Date.now() + 3 * 3600e3).toISOString(), age_s: 40 },
-    { provider: "Anthropic", window: "week", used_pct: 6, resets_at: new Date(Date.now() + 4 * 86400e3).toISOString(), age_s: 40 },
-    { provider: "OpenAI", window: "week", used_pct: 41, resets_at: new Date(Date.now() + 2 * 86400e3).toISOString(), age_s: 310 },
+    { provider: "Anthropic", account: { key: ACCT.claude.key, label: ACCT.claude.label }, window: "5 hours", used_pct: 5, resets_at: new Date(Date.now() + 3 * 3600e3).toISOString(), age_s: 40 },
+    { provider: "Anthropic", account: { key: ACCT.claude.key, label: ACCT.claude.label }, window: "week", used_pct: 6, resets_at: new Date(Date.now() + 4 * 86400e3).toISOString(), age_s: 40 },
+    { provider: "OpenAI", account: { key: ACCT.codex.key, label: ACCT.codex.label }, window: "week", used_pct: 41, resets_at: new Date(Date.now() + 2 * 86400e3).toISOString(), age_s: 310 },
     { provider: "xAI", window: "week", used_pct: 12, resets_at: new Date(Date.now() + 5 * 86400e3).toISOString(), age_s: 4300 },
   ],
   balances: [
@@ -293,6 +311,7 @@ const fleet = () =>
     const g = doctorDoc.agents.find((d) => d.name === a.name);
     return {
       agent: a.name,
+      account: launchFor(a.name, a.builds[0]?.name ?? ""),
       version: a.version,
       driver: a.driver,
       builds: a.builds.map((b) => b.name),
@@ -349,6 +368,7 @@ async function api(req, res, url) {
     if (p === "/agents") return json(res, 200, agentsDoc.agents);
     if (p === "/routes") return json(res, 200, routesFor(url.searchParams.get("agent") ?? "claude"));
     if (p === "/doctor") return json(res, 200, { ...doctorDoc, probes: probes.map((sheet) => ({ agent: sheet.agent, sheet })) });
+    if (p === "/accounts") return json(res, 200, accountsDoc());
     if (p === "/fleet") return json(res, 200, fleet());
     if (p === "/money") return json(res, 200, money(url.searchParams.get("since") === "7d" ? "7d" : "today"));
     if (p === "/sessions") return json(res, 200, [...sessions.values()].map((s) => s.summary()));

@@ -9,6 +9,8 @@ import { Chip, Meter, Skeleton, SkeletonGroup, StatusGlyph } from "../components
 import { BILLING_LABEL, HEALTH_LABEL, pct, price, routeNote, tokens, usd, whereName } from "../format";
 import { useRouteDocs } from "../state/routes";
 import { planFigures } from "../state/weekly";
+import { accountsFor, launchOf } from "../state/accounts";
+import { Who } from "../components/Who";
 import { turnTokensPerSec } from "../state/events";
 import { useStore } from "../state/store";
 import { RouteMap, groupKey, groupRoutes, planPct } from "./Start";
@@ -22,7 +24,7 @@ function Led({ health }: { health: Health }) {
 }
 
 export function RoutesScreen() {
-  const { sessions, logs, agents, money, boot, say } = useStore();
+  const { sessions, logs, agents, money, accounts, boot, say } = useStore();
   const docs = useRouteDocs(agents.map((a) => a.name));
   // Nothing has arrived yet: show the loading state, never "0 routes".
   const loadingRoutes = agents.length === 0 || Object.keys(docs).length === 0;
@@ -128,7 +130,8 @@ export function RoutesScreen() {
 
   const providers = new Set(liveSessions.map((s) => { const r = routeOf(s); return r ? whereName(r) : s.label.split("·")[2]?.trim() ?? s.agent; })).size;
   const waiting = sessions.filter((s) => s.needs_you).length;
-  const wins = sel ? planFigures(money?.plan_windows ?? [], sel.agent) : [];
+  const selLaunch = sel ? launchOf(accounts, sel.agent, sel.build) : null;
+  const wins = sel ? planFigures(money?.plan_windows ?? [], sel.agent, accounts ? selLaunch : undefined) : [];
   const sameRoute = sel ? liveSessions.filter((s) => s.route === sel.route) : [];
   const log = sel ? logs[sel.id] : undefined;
   const chosen = alternatives.find((a) => a.id === alt) ?? null;
@@ -216,7 +219,7 @@ export function RoutesScreen() {
                   {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} h={42} w={`${44 - (i % 3) * 4}%`} />)}
                 </SkeletonGroup>
               ) : view === "board" ? (
-                <RouteBoard groups={groupRoutes(everyRoutes)} agentsOf={agentsOf} selectedId={sel?.route ?? picked?.id ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} expandAll={expandAll} />
+                <RouteBoard groups={groupRoutes(everyRoutes)} agentsOf={agentsOf} accountsOf={(g) => accountsFor(accounts, g.title, agentsOf(g.routes).map((a) => a.name))} selectedId={sel?.route ?? picked?.id ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} expandAll={expandAll} />
               ) : <RouteMap display="Every agent" groups={groupRoutes(everyRoutes)} selectedId={sel?.route ?? picked?.id ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} />}
             </>
           )}
@@ -270,12 +273,14 @@ export function RoutesScreen() {
                   {sel.billing === "plan" && selPlan != null && <Meter pct={selPlan} label={`${selPlan} percent of the plan window`} />}
                   <span>{sel.billing === "plan" ? (selRoute?.limit ? routeNote(selRoute) : selRoute?.plan_use ?? "On your plan") : selRoute ? price(selRoute) : ""}</span>
                 </span>
+                {selLaunch && sel.billing === "plan" && <><span className="lbl">Account</span><span className="v"><Who label={selLaunch.label} email={selLaunch.account?.email} /></span></>}
                 <span className="lbl">Health</span><span className="v">{selRoute ? <><Led health={selRoute.health} />{HEALTH_LABEL[selRoute.health]}</> : "–"}</span>
                 <span className="lbl">Used by</span><span className="v bi-row bi-wrap">{sameRoute.map((s, i) => <span key={s.id} className="bi-row"><BrandIcon kind="agent" id={s.agent} size={16} />{dn(s.agent)}{i < sameRoute.length - 1 ? "," : ""}</span>)}</span>
                 <span className="lbl">Context</span><span className="v">{sel.context ? `${tokens(sel.context.used)} / ${tokens(sel.context.size)}` : "–"}</span>
                 <span className="lbl">Cache</span><span className="v" style={{ color: log?.cacheRead ? "var(--cache)" : undefined }}>{log?.cacheRead ? "HOT" : "–"}</span>
                 <span className="lbl">API value</span><span className="v">{sel.cost ? usd(sel.cost.est_usd, true) : "–"}</span>
                 {wins.length > 0 && <><span className="lbl">{wins.map((w) => w.label).join(" · ")}</span><span className="v">{wins.map((w) => `${Math.round(w.pct)}%`).join(" · ")}</span></>}
+                {wins.length === 0 && sel.billing === "plan" && selLaunch && ["anthropic", "openai"].includes(selLaunch.provider) && <><span className="lbl">Week</span><span className="v">not reported for {selLaunch.label}</span></>}
               </div>
               <div className="rtx-sw">
                 <span className="lbl">Switch {who} to…</span>

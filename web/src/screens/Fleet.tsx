@@ -6,6 +6,8 @@ import { ErrorLine } from "../components/ui";
 import { ageOf, agentDisplay, driverLabel, liveCount } from "../format";
 import { RackSkeleton } from "../components/Skeletons";
 import { useAsync, useStore } from "../state/store";
+import { Who } from "../components/Who";
+import { stateWord } from "./Start";
 
 export function FleetScreen() {
   const { data, error } = useAsync(() => api.fleet(), []);
@@ -23,7 +25,7 @@ export function FleetScreen() {
         <div className="rack" role="table" aria-label="Agents">
           <div className="rk-row rk-hdr" role="row">
             <span aria-hidden="true" /><span role="columnheader" className="lbl"><span className="sr-only">Status</span></span>
-            {["Agent", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"].map((h) => <span key={h} role="columnheader" className="lbl">{h}</span>)}
+            {["Agent", "Account", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"].map((h) => <span key={h} role="columnheader" className="lbl">{h}</span>)}
           </div>
           {!data && !error && <RackSkeleton label="Loading the agents" />}
           {rows.map((r, i) => {
@@ -42,6 +44,9 @@ export function FleetScreen() {
                   <div className="ear" aria-hidden="true"><i /><span>{String(i + 1).padStart(2, "0")}</span><i /></div>
                   <span className={`led${isOk ? " on" : ""}`} role="cell" aria-label={isOk ? "Status: answering" : "Status: not answering"} />
                   <div className="rk-nm" role="cell"><b className="bi-row"><BrandIcon kind="agent" id={r.agent} name={name} size={22} />{name}</b>{name.toLowerCase() !== r.agent.toLowerCase() && <span className="code">{r.agent}</span>}</div>
+                  <div className="rk-ac" role="cell" data-l="Account">
+                    {r.account ? <><span>{r.account.account ? <Who label={r.account.label} email={r.account.account.email} /> : r.account.label}</span>{stateWord(r.account) ? <span className="acct-bad" title={r.account.fix ?? undefined}>{stateWord(r.account)}</span> : <span className="acct-sub">{r.account.kind === "api_key" ? "API key" : r.account.provider_label}</span>}</> : <span className="acct-sub">–</span>}
+                  </div>
                   <span className="rk-ver" role="cell" data-l="Version">{r.version ?? "–"}</span>
                   <span className="rk-drv" role="cell" data-l="Driver">{driverLabel(r.driver)}</span>
                   <div className="rk-builds" role="cell" data-l="Builds">{r.builds.map((b) => <span key={b} className="bt">{b}</span>)}</div>

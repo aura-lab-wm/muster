@@ -7,6 +7,8 @@ export interface SourceDetail { name: string; gives?: string; kind?: string; use
 export interface WindowX {
   provider: string; provider_label?: string; window: string; label?: string; used_pct: number;
   resets_at: string | number | null; age_s: number | null; stale?: boolean;
+  /** The account the reading was taken for. */
+  account?: { key: string; label: string } | null;
 }
 export interface BalanceX { provider: string; label?: string; usd: number; cap_usd: number | null; age_s: number; stale?: boolean; error?: string | null }
 

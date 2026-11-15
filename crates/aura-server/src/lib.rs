@@ -223,6 +223,7 @@ fn router(st: Arc<AppState>) -> Router {
         .route("/api/v1/routes", get(routes))
         .route("/api/v1/doctor", get(doctor))
         .route("/api/v1/fleet", get(fleet))
+        .route("/api/v1/accounts", get(accounts))
         .route("/api/v1/money", get(money::money))
         .route("/api/v1/sessions", get(sessions).post(create_session))
         .route("/api/v1/sessions/{id}", get(session_detail))

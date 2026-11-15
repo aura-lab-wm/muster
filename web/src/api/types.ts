@@ -72,8 +72,34 @@ export interface Route {
   limit?: { window: string; resets_at: number | null } | null;
 }
 
+/** An identity read from local files: public profile fields only, never a credential. `key` matches a plan window to it. */
+export interface AccountId { key: string; label: string; email: string | null; name: string | null; org: string | null; plan: string | null }
+
+/** The account one launch of an agent build would use. `kind` is account, signed_in, api_key or none. */
+export interface LaunchAccount {
+  agent: string; build: string; provider: string; provider_label: string;
+  kind: "account" | "signed_in" | "api_key" | "none";
+  label: string; account: AccountId | null; source: string; note: string;
+  /** From the local identity files, then the last real start error. */
+  state?: "signed_in" | "not_signed_in" | "no_licence" | "unknown";
+  state_reason?: string;
+  /** What to do when the state is not signed_in, e.g. "Kimi Code is not signed in: run `kimi login`". */
+  fix?: string | null;
+}
+
+export interface AccountsDoc {
+  agents: { agent: string; display: string; provider: string; provider_label: string; default_build: string | null; builds: LaunchAccount[] }[];
+  hub: {
+    reachable: boolean; error: string | null; active: AccountId | null;
+    accounts: { provider: string; signed_in: boolean; health: string | null; expired: boolean; active: boolean; account: AccountId | null }[];
+    accounts_error: string | null;
+  };
+}
+
 export interface RoutesDoc {
   agent: string;
+  /** The account a launch of this build would use; plan use is read for it. */
+  account?: LaunchAccount | null;
   routes: Route[];
   installed?: boolean;
   display?: string;
@@ -108,6 +134,8 @@ export interface DoctorDoc {
 
 export interface FleetRow {
   agent: string;
+  /** The account a launch of the agent's first build would use. */
+  account?: LaunchAccount | null;
   display?: string;
   patch_drift?: unknown;
   last_started_at?: string | null;
@@ -175,7 +203,7 @@ export interface MoneyDoc {
   };
   est: { api_value_usd: number; estimate?: boolean; note?: string };
   since?: string;
-  plan_windows: { provider: string; window: string; used_pct: number; resets_at: string | number | null; age_s: number; source?: string }[];
+  plan_windows: { provider: string; window: string; used_pct: number; resets_at: string | number | null; age_s: number; source?: string; account?: { key: string; label: string } | null }[];
   meter?: unknown;
   balances: { provider: string; usd: number; cap_usd: number | null; age_s: number }[];
   sources: string[];

@@ -413,6 +413,15 @@ async fn read_endpoints_have_the_contracts_fields() {
         .iter()
         .any(|x| x["id"] == "haiku-5.5" && x["billing"] == "plan"));
     assert!(!aura_core::denylist::is_banned(&r.to_string()));
+    // every routes document names the account a launch would use
+    assert!(r["account"]["kind"].is_string() && r["account"]["label"].is_string());
+    let acc = s.get_json("/api/v1/accounts").await;
+    assert!(acc["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["agent"] == "claude"));
+    assert!(acc["hub"]["accounts"].is_array());
     assert_eq!(s.get("/api/v1/routes").await.status(), 400);
     assert_eq!(s.get("/api/v1/routes?agent=zzz").await.status(), 404);
 

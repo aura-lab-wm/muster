@@ -15,6 +15,7 @@ import { usePending } from "./state/pending";
 import { adjacentLive, isTyping, screenForKey, sessionStep, shortcutCommands } from "./state/shortcuts";
 import { shellKind } from "./state/menubar";
 import { cashOf } from "./state/weekly";
+import { launchOf } from "./state/accounts";
 import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
 import { StoreProvider, useAsync, useStore } from "./state/store";
@@ -28,7 +29,7 @@ function Shell() {
   const loc = useLoc();
   const [theme, toggleTheme] = useTheme();
   const [palette, setPalette] = useState(false);
-  const { sessions, logs, boot, toast, say, conn, agents, money } = useStore();
+  const { sessions, logs, boot, toast, say, conn, agents, money, accounts } = useStore();
 
   const current = useMemo(() => {
     if (loc.id) return sessions.find((s) => s.id === loc.id) ?? null;
@@ -44,7 +45,7 @@ function Shell() {
   const branch = loc.screen === "start" ? (cwd === boot?.cwd_default ? boot?.branch : null) : sessionCwd ? detail.data?.branch : boot?.branch;
   const folder = middleEllipsis(tildePath(cwd, home), 48);
   // The weekly figure is the current session's provider plan, all models; hidden when none applies.
-  const cash = cashOf(money, current?.agent);
+  const cash = cashOf(money, current?.agent, accounts ? launchOf(accounts, current?.agent, current?.build) : undefined);
   const chosen = useInboxSel();
   const hidden = useHiddenRequests();
   const pending = usePending();

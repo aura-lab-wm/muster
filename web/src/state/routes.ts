@@ -16,14 +16,16 @@ function stale(e: Entry, now: number): boolean {
   return !!e.doc?.routes.some((r) => r.limit?.resets_at != null && r.limit.resets_at * 1000 <= now);
 }
 
-export function loadRoutes(agent: string): Promise<RoutesDoc> {
+/** The routes of an agent; with `build`, the plan use read for the account that build would launch with. */
+export function loadRoutes(agent: string, build?: string | null): Promise<RoutesDoc> {
   const now = Date.now();
-  let e = cache.get(agent);
+  const k = build ? `${agent}|${build}` : agent;
+  let e = cache.get(k);
   if (!e || stale(e, now)) {
-    const p = api.routes(agent);
+    const p = api.routes(agent, build);
     const entry: Entry = { p, at: now };
-    p.then((d) => { entry.doc = d; }, () => { if (cache.get(agent) === entry) cache.delete(agent); });
-    cache.set(agent, entry);
+    p.then((d) => { entry.doc = d; }, () => { if (cache.get(k) === entry) cache.delete(k); });
+    cache.set(k, entry);
     e = entry;
   }
   return e.p;
@@ -60,4 +62,19 @@ export function useRouteDocs(names: string[]): Record<string, RoutesDoc> {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   return docs;
+}
+
+/** The routes of one agent for one build, asked for again while mounted. Null until the first answer. */
+export function useBuildRoutes(agent: string | null | undefined, build: string | null | undefined): RoutesDoc | null {
+  const [doc, setDoc] = useState<RoutesDoc | null>(null);
+  useEffect(() => {
+    let live = true;
+    setDoc(null);
+    if (!agent || !build) return undefined;
+    const pull = () => { loadRoutes(agent, build).then((d) => live && setDoc((x) => (x === d ? x : d))).catch(() => undefined); };
+    pull();
+    const t = setInterval(pull, ROUTES_REFRESH_MS);
+    return () => { live = false; clearInterval(t); };
+  }, [agent, build]);
+  return doc;
 }
