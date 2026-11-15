@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { planFigures, weeklyFor, windowsFor, type PlanWin } from "./weekly";
+import type { LaunchAccount } from "../api/types";
+import { planFigures, sessionWindows, weeklyFor, windowsFor, type PlanWin } from "./weekly";
 
 const w = (o: Partial<PlanWin> & { window: string; used_pct: number }): PlanWin => ({ provider: "anthropic", provider_label: "Anthropic", age_s: 10, ...o });
 
@@ -64,5 +65,23 @@ describe("week figure per account", () => {
     const untied = [w({ window: "weekly", window_id: "week", used_pct: 9 })];
     expect(weeklyFor(untied, "claude", launch(hub.key, hub.label))).toMatchObject({ pct: null });
     expect(weeklyFor(untied, "claude", undefined)).toMatchObject({ pct: 9 });
+  });
+});
+
+describe("a session's Money panel", () => {
+  const a = { key: "email:a@example.test", label: "A (Team)" };
+  const b = { key: "email:b@example.test", label: "B (Pro)" };
+  const wins = [w({ window: "weekly", window_id: "week", used_pct: 100, account: a })];
+  const launch = (acct: { key: string; label: string } | null) => ({ agent: "claude", build: "x", provider: "anthropic", provider_label: "Anthropic", kind: "account", label: acct?.label ?? "", account: acct && { ...acct, email: null, name: null, org: null, plan: null }, source: "", note: "" }) as LaunchAccount;
+  it("shows the readings of the account the session launched with", () => {
+    expect(sessionWindows(wins, "claude", launch(a))).toHaveLength(1);
+  });
+  it("never shows account A's 100% for a session of account B", () => {
+    expect(sessionWindows(wins, "claude", launch(b))).toEqual([]);
+  });
+  it("shows no percentage while the session's account is not known", () => {
+    expect(sessionWindows(wins, "claude", undefined)).toEqual([]);
+    expect(sessionWindows(wins, "claude", null)).toEqual([]);
+    expect(sessionWindows(wins, "claude", launch(null))).toEqual([]);
   });
 });

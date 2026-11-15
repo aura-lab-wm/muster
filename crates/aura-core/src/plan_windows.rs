@@ -15,14 +15,14 @@
 //! [`TAIL_CAP`] bytes of each, and no symlink below the sessions folder is followed (a link in
 //! the tree is skipped, a link as a file is refused; see `rollout_walk`).
 
-use crate::accounts::{self, AccountSel, Env, Identity, Login};
+use crate::accounts::{self, AccountSel, Env, Identity};
 use crate::clock::parse_rfc3339;
 use crate::routes::{ascii_prefix_rest, plan_use, PlanWindow, Route};
 use crate::{paths, proc, providers, sanitize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// A reading older than this is flagged stale.
@@ -292,6 +292,14 @@ pub struct CodexRead {
     pub files_read: usize,
 }
 
+/// Where Codex keeps its rollout files: `CODEX_HOME/sessions`, else `<home>/.codex/sessions`.
+pub fn codex_sessions_dir(home: &Path, env: &Env) -> PathBuf {
+    env.codex_home
+        .clone()
+        .unwrap_or_else(|| home.join(".codex"))
+        .join("sessions")
+}
+
 /// The newest reading of each Codex window across the newest rollout files under `root`
 /// (`~/.codex/sessions`). A window whose `resets_at` has passed is flagged stale: the figure
 /// belongs to a window that has since rolled over.
@@ -448,17 +456,19 @@ pub fn collect(i: &Inputs) -> Collected {
         ),
     }
     if let Some(home) = i.disk_home {
-        let c = read_codex(&home.join(".codex/sessions"), now);
+        // the rollouts of the CODEX_HOME that codex runs with (the one identity is read from too)
+        let c = read_codex(&codex_sessions_dir(home, &Env::from_process()), now);
         let n = c.windows.len();
         let age = c.windows.iter().filter_map(|w| w["age_s"].as_u64()).min();
         sources.push(json!({"name": "codex rollout files (~/.codex/sessions)", "kind": "plan windows",
             "gives": "plan window", "used": n > 0, "windows": n, "age_s": age, "files_read": c.files_read,
             "why": if n > 0 { "Newest rate_limits reading per window from Codex's own session files." }
                    else { "No recent Codex session file holds a rate_limits reading." }}));
+        // A rollout is written by whichever account was signed in when that session ran, and the
+        // file does not say which. The reading is left untied (never stamped with whoever is signed
+        // in now), so no account is shown another account's percentage.
         let mut cw = c.windows;
-        if let Login::Account(who) = accounts::codex_login(home, &Env::from_process()) {
-            tag_account(&mut cw, Some(&who));
-        }
+        tag_account(&mut cw, None);
         windows.extend(cw);
     }
     let windows = reconcile_windows(windows);
@@ -601,7 +611,6 @@ pub fn route_plan_use(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     const NOW: u64 = 1_795_000_000;
 
@@ -981,6 +990,76 @@ mod tests {
         assert_eq!(
             out.iter().find(|x| x["used_pct"] == 5.0).unwrap()["source"],
             "codex rollout file"
+        );
+    }
+
+    #[test]
+    fn account_a_at_100_percent_is_never_shown_for_account_b() {
+        let t = tempfile::tempdir().unwrap();
+        // the rollout was written while account A was signed in; B is signed in now
+        rollout(
+            &t.path().join(".codex/sessions"),
+            "2026/11/15",
+            "rollout-a.jsonl",
+            &[line("2026-11-15T16:30:00Z", 100.0, 10080, NOW + 5000)],
+        );
+        let now = parse_rfc3339("2026-11-15T16:31:00Z").unwrap();
+        let c = collect(&Inputs {
+            live: vec![],
+            hub: Err(Some("x")),
+            disk_home: Some(t.path()),
+            now,
+        });
+        let w = c
+            .windows
+            .iter()
+            .find(|x| x["provider"] == "OpenAI")
+            .unwrap();
+        assert_eq!(w["used_pct"], 100.0);
+        assert!(
+            w["account"].is_null(),
+            "a rollout reading is not stamped with the current login: {w}"
+        );
+        let b = AccountSel {
+            key: Some("email:b@example.test".into()),
+            label: "B".into(),
+        };
+        let r = Route {
+            agent: "codex".into(),
+            id: "default".into(),
+            kind: "plan",
+            model: "gpt".into(),
+            where_: "OpenAI plan".into(),
+            label: "x".into(),
+            where_note: String::new(),
+            billing: "plan".into(),
+            group: None,
+            ctx: None,
+            vision: None,
+            reasoning: None,
+            cost_per_token: None,
+            api_base: None,
+            upstream: None,
+            source: "t".into(),
+        };
+        let (text, limit) = route_plan_use(&r, &c.windows, now, Some(&b)).unwrap();
+        assert_eq!(text, "not reported for B");
+        assert!(limit.is_none());
+    }
+
+    #[test]
+    fn rollouts_are_read_from_the_codex_home_identity_is_read_from() {
+        let env = Env {
+            codex_home: Some(PathBuf::from("/elsewhere/codex")),
+            ..Env::default()
+        };
+        assert_eq!(
+            codex_sessions_dir(Path::new("/home/u"), &env),
+            PathBuf::from("/elsewhere/codex/sessions")
+        );
+        assert_eq!(
+            codex_sessions_dir(Path::new("/home/u"), &Env::default()),
+            PathBuf::from("/home/u/.codex/sessions")
         );
     }
 

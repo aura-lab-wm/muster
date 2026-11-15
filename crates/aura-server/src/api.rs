@@ -682,6 +682,29 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     let st3 = st.clone();
     let (label, group) = blocking(move || route_label(&st3, &m, route.as_deref())).await?;
     let id = planned.spec.session.clone();
+    // who this launch runs as, taken now and kept with the session
+    let launch = {
+        let (st5, m5, b5) = (
+            st.clone(),
+            planned.manifest.clone(),
+            planned.spec.build.clone(),
+        );
+        blocking(move || {
+            let tools = crate::money::cached_tools(&st5);
+            let hub_who = tools
+                .hub
+                .as_ref()
+                .and_then(aura_core::accounts::hub_identity);
+            aura_core::accounts::resolve_named(
+                &m5,
+                Some(&b5),
+                &aura_core::paths::home(),
+                &aura_core::accounts::Env::from_process(),
+                hub_who.as_ref(),
+            )
+        })
+        .await?
+    };
     let meta = Meta {
         id: id.clone(),
         agent: planned.manifest.name.clone(),
@@ -694,6 +717,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         started_at: now_rfc3339(),
         native_steer: planned.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
         opened: std::time::Instant::now(),
+        launch: Some(launch),
     };
     let lv = Arc::new(Live::new(meta));
     live::lock(&st.sessions).insert(id.clone(), lv.clone());

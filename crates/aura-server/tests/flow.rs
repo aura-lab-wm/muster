@@ -75,6 +75,9 @@ async fn a_session_streams_chunk_usage_and_turn_end_over_ws_and_replays() {
         .find(|x| x["id"] == id.as_str())
         .unwrap();
     assert_eq!(me["agent"], "claude");
+    // the account the session launched with is captured at start and travels with the summary
+    assert_eq!(me["account"]["agent"], "claude");
+    assert!(me["account"]["kind"].is_string(), "{}", me["account"]);
     assert_eq!(me["status"], "idle");
     assert_eq!(me["needs_you"], false);
     assert_eq!(me["turns"], 1);

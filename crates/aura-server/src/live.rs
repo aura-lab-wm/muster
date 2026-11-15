@@ -64,6 +64,10 @@ pub struct Meta {
     pub started_at: String,
     pub native_steer: bool,
     pub opened: Instant,
+    /// The account this session launched with, resolved ONCE when it started. Plan readings of the
+    /// session belong to it; it is never looked up again, so signing in as someone else while the
+    /// session runs does not change whose it is.
+    pub launch: Option<aura_core::accounts::Launch>,
 }
 
 #[derive(Clone)]
@@ -424,6 +428,7 @@ pub fn summary(m: &Meta, s: &LState) -> Value {
         "started_at": m.started_at,
         "turns": s.turns.len() + usize::from(s.active),
         "ended_at": s.ended_at, "cwd": m.cwd, "title": s.first_title,
+        "account": m.launch.as_ref().map(aura_core::accounts::Launch::to_json),
     })
 }
 
