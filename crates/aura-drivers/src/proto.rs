@@ -104,6 +104,42 @@ pub trait Proto: Send + 'static {
     fn on_exit(&mut self, _cx: &mut Ctx) {}
 }
 
+/// The text of a JSON-RPC error. Some agents (qwen) answer every upstream failure with the generic
+/// "Internal error" and put the real reason in `error.data.details` (or `data` as a string, or
+/// `data.message`); show that reason, never the generic word alone. Masking happens when the event
+/// is emitted, so the secrets a gateway echoes back never reach output or records.
+pub fn rpc_error_text(e: &Value, fallback: &str) -> String {
+    let msg = e
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(fallback);
+    let data = e.get("data");
+    let detail = data
+        .and_then(|d| {
+            d.as_str()
+                .or_else(|| d.get("details").and_then(Value::as_str))
+                .or_else(|| d.get("message").and_then(Value::as_str))
+                .or_else(|| d.get("error").and_then(Value::as_str))
+        })
+        .map(str::trim)
+        .filter(|d| !d.is_empty());
+    match detail {
+        None => msg.to_string(),
+        Some(d) if d.contains(msg) => d.to_string(),
+        Some(d)
+            if matches!(
+                msg.to_lowercase().as_str(),
+                "internal error" | "error" | "server error"
+            ) =>
+        {
+            d.to_string()
+        }
+        Some(d) => format!("{msg}: {d}"),
+    }
+}
+
 /// Map an error message to the event vocabulary.
 pub fn classify_error(code: Option<i64>, message: &str) -> (ErrorKind, bool) {
     let m = message.to_lowercase();
@@ -123,6 +159,8 @@ pub fn classify_error(code: Option<i64>, message: &str) -> (ErrorKind, bool) {
         "cap reached",
         "cap exceeded",
         "credit",
+        "spend guard",
+        "no confirmed price",
     ]) {
         (ErrorKind::Cap, false)
     } else if has(&[

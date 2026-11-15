@@ -7,7 +7,7 @@
 //! (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, response
 //! `{decision: accept|acceptForSession|decline}`), `turn/steer` and `turn/interrupt`.
 
-use crate::proto::{classify_error, Ctx, Proto};
+use crate::proto::{classify_error, rpc_error_text, Ctx, Proto};
 use crate::{Command, LaunchSpec, Policy, SessionInfo};
 use aura_core::event::*;
 use aura_core::rpc::{self, Frame};
@@ -140,7 +140,7 @@ impl CodexAppServer {
 
     fn fail(&mut self, cx: &mut Ctx, err: &Value, what: &str) {
         let code = err.get("code").and_then(Value::as_i64);
-        let msg = s(err, "message").unwrap_or("error");
+        let msg = &rpc_error_text(err, "error");
         let (kind, retry) = classify_error(code, msg);
         let full = format!("{what}: {msg}");
         cx.error(kind, &full, retry);
@@ -215,7 +215,7 @@ impl CodexAppServer {
                 Some(e) => {
                     self.turn_active = false;
                     self.turn_started = None;
-                    let msg = s(e, "message").unwrap_or("turn/start failed");
+                    let msg = &rpc_error_text(e, "turn/start failed");
                     let (kind, retry) = classify_error(e.get("code").and_then(Value::as_i64), msg);
                     cx.error(kind, msg, retry);
                     cx.emit(Body::TurnEnd {

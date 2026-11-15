@@ -51,6 +51,38 @@ pub struct Gateway {
     pub error: Option<String>,
     /// Rows dropped for an id outside the route-id grammar.
     pub rejected_ids: usize,
+    /// Gateway models the spend guard refuses (HTTP 402) until the operator confirms a price:
+    /// read from `agent-patcher quota prices` (read-only; aura never sets a price).
+    pub unpriced: std::collections::BTreeSet<String>,
+}
+
+/// The model ids `agent-patcher quota prices` lists as `UNPRICED`: one line per model, the id first.
+pub fn parse_unpriced(text: &str) -> std::collections::BTreeSet<String> {
+    text.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            let id = w.next()?;
+            let rest: Vec<&str> = w.collect();
+            (rest.first() == Some(&"UNPRICED") && valid_id(id)).then(|| id.to_string())
+        })
+        .collect()
+}
+
+/// The prices the gateway's spend guard has not confirmed. Best effort: no tool, a failure or a
+/// timeout means "nothing known", never an error for the route list.
+pub fn load_unpriced() -> std::collections::BTreeSet<String> {
+    let Some(bin) = crate::patcher::locate() else {
+        return Default::default();
+    };
+    let argv = vec![
+        bin.to_string_lossy().into_owned(),
+        "quota".into(),
+        "prices".into(),
+    ];
+    match proc::run(&argv, Duration::from_secs(10)) {
+        Ok(o) if o.success() => parse_unpriced(&o.stdout_text()),
+        _ => Default::default(),
+    }
 }
 
 /// `$AURA_ROCCO_AGENTS`, `rocco-agents` on `$PATH`, then the two known checkouts.
@@ -75,6 +107,12 @@ pub fn parse_catalog(text: &str) -> Result<Vec<GatewayModel>> {
 }
 
 pub fn load_gateway() -> Gateway {
+    let mut g = load_catalog();
+    g.unpriced = load_unpriced();
+    g
+}
+
+fn load_catalog() -> Gateway {
     let Some(bin) = locate_rocco_agents() else {
         return Gateway {
             error: Some("rocco-agents not found".into()),
@@ -96,6 +134,7 @@ pub fn load_gateway() -> Gateway {
                     models,
                     source: Some(bin),
                     error: None,
+                    ..Default::default()
                 }
             }
             Err(e) => Gateway {

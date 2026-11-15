@@ -211,3 +211,42 @@ async fn a_prompt_title_is_masked_in_the_session_detail() {
         .await;
     s.stop().await;
 }
+
+#[tokio::test]
+async fn closing_a_session_that_ended_in_error_is_a_quiet_200_not_a_409() {
+    // the agent refuses to start: the session ends in `error` and never opens
+    let s = Srv::new(&[("grok", fake("agent_acp.py", "autherr"))]).await;
+    let r = s
+        .post(
+            "/api/v1/sessions",
+            json!({"agent": "grok", "cwd": s.repo(), "permission": "bypass"}),
+        )
+        .await;
+    let id = r.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut status = String::new();
+    for _ in 0..100 {
+        let all = s.get_json("/api/v1/sessions").await;
+        status = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == id.as_str())
+            .map(|x| x["status"].as_str().unwrap_or("").to_string())
+            .unwrap_or_default();
+        if status == "error" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(status, "error");
+    for _ in 0..2 {
+        let r = s
+            .post(&format!("/api/v1/sessions/{id}/close"), json!({}))
+            .await;
+        assert_eq!(r.status(), 200, "closing an ended session");
+    }
+    s.stop().await;
+}

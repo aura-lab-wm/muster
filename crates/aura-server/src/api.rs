@@ -33,13 +33,21 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 pub async fn bootstrap(State(st): St) -> ApiResult {
     let cwd = st.cwd_default.clone();
-    let branch = blocking(move || crate::util::git_branch(&cwd)).await?;
+    let aura_home = st.home.clone();
+    let (branch, folder) = blocking(move || {
+        (
+            crate::util::git_branch(&cwd),
+            recent::default_folder(&recent::load(&aura_home), &aura_core::paths::home()),
+        )
+    })
+    .await?;
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "platform": std::env::consts::OS,
         "port": st.port,
         "home": st.home.to_string_lossy(),
         "cwd_default": st.cwd_default.to_string_lossy(),
+        "default_folder": folder.to_string_lossy(),
         "branch": branch,
         "theme": "system",
     })))
@@ -156,6 +164,8 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                         "down",
                         format!("rocco-agents exec cannot launch {} on a gateway route", m.name),
                     )
+                } else if let Some(why) = gateway_refusal(&x.id, gateway, &gw.unpriced) {
+                    ("down", why)
                 } else if matches!(billing, "gpu" | "local") {
                     ("cold", "not probed; a local model may need loading".into())
                 } else {
@@ -187,6 +197,21 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
     .await?
 }
 
+/// Why the operator's gateway will refuse a route, when it is known ahead of the first message:
+/// its spend guard answers HTTP 402 to a model without a confirmed price. `None` for a route the
+/// gateway will serve. Read-only: aura never sets a price.
+pub(crate) fn gateway_refusal(
+    id: &str,
+    gateway: bool,
+    unpriced: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    (gateway && unpriced.contains(id)).then(|| {
+        format!(
+            "Your gateway refuses it: no confirmed price; set one with llm-quota price {id} <in $/1M> <out $/1M>"
+        )
+    })
+}
+
 /// The price a route shows: a rate only for a route that has one. An unpriced route (Ollama
 /// cloud lists a cost of 0.0 for a service that bills per token) has none, so `0.0` never reads
 /// as a price.
@@ -198,6 +223,23 @@ fn route_price(x: &routes::Route, billing: &str) -> Option<Value> {
 
 #[cfg(test)]
 mod route_tests {
+    #[test]
+    fn a_gateway_route_the_spend_guard_refuses_is_not_answering() {
+        let un = aura_core::routes::parse_unpriced(
+            "claude-abliteration-base   in $1  out $3 /1M  cache-read x0.1  (meter.mjs, confirmed)\n\
+             glm-5.2:cloud              UNPRICED — llm-quota price glm-5.2:cloud <in $/1M> <out $/1M>\n",
+        );
+        assert_eq!(un.len(), 1);
+        let why = super::gateway_refusal("glm-5.2:cloud", true, &un).expect("refused");
+        assert!(
+            why.starts_with("Your gateway refuses it: no confirmed price"),
+            "{why}"
+        );
+        assert!(why.contains("llm-quota price glm-5.2:cloud"), "{why}");
+        assert!(super::gateway_refusal("claude-abliteration-base", true, &un).is_none());
+        assert!(super::gateway_refusal("glm-5.2:cloud", false, &un).is_none());
+    }
+
     use super::*;
     use aura_core::routes::{CostPerToken, GatewayModel};
 
@@ -790,8 +832,13 @@ pub async fn close(State(st): St, Path(id): Path<String>) -> ApiResult {
     let lv = get_live(&st, &id)?;
     let taken = lv.session.lock().await.take();
     let Some(s) = taken else {
-        let closed = lock(&lv.state).closed;
-        return if closed {
+        // Nothing to close once the session has ended: closed already, the agent exited, or it
+        // never opened (a failed start). A quiet 200, so a client that closes twice never errors.
+        let ended = {
+            let g = lock(&lv.state);
+            g.closed || g.exited || g.opened == crate::live::FAILED
+        };
+        return if ended {
             Ok(Json(json!({"ok": true})))
         } else {
             Err(conflict("the session is not open"))

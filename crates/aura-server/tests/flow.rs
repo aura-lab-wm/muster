@@ -379,6 +379,7 @@ async fn read_endpoints_have_the_contracts_fields() {
         "port",
         "home",
         "cwd_default",
+        "default_folder",
         "theme",
     ] {
         assert!(!b[k].is_null(), "bootstrap.{k}");

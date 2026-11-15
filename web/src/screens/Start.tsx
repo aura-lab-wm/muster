@@ -60,6 +60,11 @@ export function agentUnavailable(a: { installed: boolean }, d?: { start_allowed:
 }
 
 /** The folder the field starts with: the linked one when it is an absolute path, else the default. */
+/** The folder the Start screen offers when the link names none: the last session's folder, else home, else the server's. */
+export function defaultFolder(boot: { default_folder?: string; home?: string; cwd_default: string }): string {
+  return boot.default_folder || userHome(boot.home) || boot.cwd_default;
+}
+
 export function startFolder(linked: string | undefined, fallback: string): string {
   return linked && isAbsolutePath(linked) ? linked : fallback;
 }
@@ -78,7 +83,6 @@ export function readPreselect(hash: string): { agent?: string; build?: string; r
 export function StartScreen() {
   const { agents, boot, money, say } = useStore();
   const doctor = useAsync(() => api.doctor(), []);
-  const docs = useRouteDocs(agents.map((a) => a.name));
   const [agent, setAgent] = useState<string | null>(null);
   const [build, setBuild] = useState<string | null>(null);
   const [routeId, setRouteId] = useState<string | null>(null);
@@ -96,7 +100,7 @@ export function StartScreen() {
   useEffect(() => {
     if (!boot || cwd) return;
     const c = pre.current.cwd;
-    setCwd(startFolder(c, boot.cwd_default));
+    setCwd(startFolder(c, defaultFolder(boot)));
   }, [boot, cwd]);
   useEffect(() => {
     setStartFolder(cwd || null);
@@ -116,6 +120,7 @@ export function StartScreen() {
   }, [agents, doctor.data]);
   const selected = agents.find((a) => a.name === agent) ?? agents.find((a) => a.installed && !guard(a)) ?? null;
   const buildName = selected?.builds.find((b) => b.name === build)?.name ?? selected?.builds[0]?.name ?? null;
+  const docs = useRouteDocs(agents.map((a) => a.name), selected?.name);
   const doc = selected ? docs[selected.name] : undefined;
   const all = doc?.routes ?? [];
 
@@ -148,7 +153,7 @@ export function StartScreen() {
     await pending.run("start", async () => {
       setError(null);
       try {
-        const r = await api.createSession({ agent: selected.name, build: buildName, route: route.id, cwd: cwd || boot?.cwd_default || ".", permission });
+        const r = await api.createSession({ agent: selected.name, build: buildName, route: route.id, cwd: cwd || (boot ? defaultFolder(boot) : "."), permission });
         go("sessions", r.id);
       } catch (e) {
         setError((e as Error).message);

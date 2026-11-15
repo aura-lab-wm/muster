@@ -19,6 +19,7 @@ try {
   await page.getByRole("radio", { name: /^Claude/ }).click();
   await page.getByRole("button", { name: /Haiku 5\.5/ }).first().click();
   await shot(page, "real-1-start.png");
+  await page.locator("#cwd").fill(fs.realpathSync(work)); // the offered folder is the last session's or home
   await page.getByRole("button", { name: /Start session/ }).click();
   await page.waitForURL(/#\/sessions\/[0-9a-f-]{36}/);
   const sid = page.url().split("/").pop();
