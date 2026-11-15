@@ -201,14 +201,21 @@ pub fn model_matches(expected: &str, reported: &str) -> bool {
         .any(|v| r.contains(v.as_str()) || (r.len() >= 4 && v.contains(r.as_str())))
 }
 
-/// The model ids the agent offered: the override, or the catalogue its last probe saved.
-fn offered_ids(o: &PlanOpts, m: &Manifest) -> Vec<String> {
-    let list = o
-        .catalogue
+/// The catalogue the agent offered: the override, or the one its last probe saved.
+fn offered_list(o: &PlanOpts, m: &Manifest) -> Vec<aura_core::catalogue::Offered> {
+    o.catalogue
         .clone()
         .or_else(|| aura_core::catalogue::load(&aura_core::paths::aura_home(), &m.name))
-        .unwrap_or_default();
-    list.into_iter().map(|x| x.id).collect()
+        .unwrap_or_default()
+}
+
+/// The model ids the agent offered (the all-filtered marker names none).
+fn offered_ids(o: &PlanOpts, m: &Manifest) -> Vec<String> {
+    offered_list(o, m)
+        .into_iter()
+        .map(|x| x.id)
+        .filter(|x| !x.is_empty())
+        .collect()
 }
 
 pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> Result<Planned> {
@@ -261,6 +268,15 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         argv.extend(["--permission-mode".into(), "default".into()]);
     }
 
+    if routes::lists_offered_models(m)
+        && (o.route.is_none() || o.route.as_deref() == Some(routes::DEFAULT_ROUTE))
+        && aura_core::catalogue::is_all_filtered(&offered_list(o, m))
+    {
+        bail!(
+            "{} has no allowed model: every model it offers is filtered out",
+            m.display
+        );
+    }
     let mut billing = "default".to_string();
     let mut env: Vec<(String, String)> = Vec::new();
     let mut model = None;
@@ -277,7 +293,9 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
             billing = p.billing.clone();
             model = Some(p.flag_value().to_string());
             expected = Some(p.id.clone());
-            if routes::lists_offered_models(m) && offered_ids(o, m).contains(&p.id) {
+            // Whether or not a cached catalogue lists it, an ACP agent's concrete route is
+            // selected and confirmed by the driver before ready; the live agent decides.
+            if routes::lists_offered_models(m) {
                 select = Some(p.id.clone());
             }
             if m.driver == aura_core::manifest::Driver::ClaudeStream && o.argv_override.is_none() {
@@ -384,6 +402,9 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     } else {
         None
     };
+    // An ACP agent with no model asked for (Default, or no route) has its live model read and
+    // checked before ready; the agent's own default is never trusted unseen.
+    spec.verify_default = routes::lists_offered_models(m) && select.is_none() && expected.is_none();
     spec.select_model = select;
     Ok(Planned {
         spec,

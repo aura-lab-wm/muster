@@ -3,7 +3,7 @@
 
 use crate::launch::{model_matches, Planned};
 use crate::{AnyDriver, Command, Driver, ExitInfo, SessionInfo};
-use anyhow::Result;
+use anyhow::{bail, Result};
 use aura_core::event::{Body, ErrorKind, Event, EventMasker};
 use aura_core::record::{self, Launch, TurnRecorder};
 use aura_core::snapshot;
@@ -287,7 +287,9 @@ impl Session {
             let (rec, sid_slot) = (rec.clone(), agent_sid.clone());
             let stream = stream.clone();
             let (home, cwd, session) = (o.home.clone(), spec.cwd.clone(), spec.session.clone());
-            let (expected, snaps) = (p.expected_model.clone(), o.snapshots);
+            // An ACP session whose model does not match is stopped below, not just warned about.
+            let acp = p.manifest.driver == aura_core::manifest::Driver::Acp;
+            let (expected, snaps) = (p.expected_model.clone().filter(|_| !acp), o.snapshots);
             tokio::spawn(async move {
                 let write_rows = |rows: Vec<serde_json::Value>| {
                     for r in rows {
@@ -432,6 +434,43 @@ impl Session {
                 return Err(e);
             }
         };
+
+        // A mismatch between the route and the model the ACP agent reports ends the session: it
+        // must not go on running a model nobody chose.
+        if let (true, Some(want)) = (
+            p.manifest.driver == aura_core::manifest::Driver::Acp,
+            p.expected_model.as_deref(),
+        ) {
+            let why = match info.model_reported.as_deref() {
+                Some(got) if model_matches(want, got) => None,
+                Some(got) => Some(format!(
+                    "model mismatch: the route asked for {want}, the agent reports {got}"
+                )),
+                None => Some(format!(
+                    "the route asked for {want}, but the agent reports no model"
+                )),
+            };
+            if let Some(why) = why {
+                let msg = format!("{}; the session was stopped, nothing was sent", why);
+                stream
+                    .emit(Event::new(
+                        &spec.session,
+                        0,
+                        Body::Error {
+                            kind: ErrorKind::Agent,
+                            message: aura_core::sanitize::clean_trunc(&msg, 400),
+                            retryable: false,
+                        },
+                    ))
+                    .await;
+                drop(driver); // ends the agent's process group
+                let _ = fwd.await;
+                if let Some(t) = transcript {
+                    let _ = tokio::task::spawn_blocking(move || t.finish()).await;
+                }
+                bail!("{msg}");
+            }
+        }
 
         let launch = Launch {
             session: spec.session.clone(),

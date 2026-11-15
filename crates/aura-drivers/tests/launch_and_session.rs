@@ -377,11 +377,12 @@ async fn a_session_records_launch_rows_a_turn_row_and_snapshots() {
 }
 
 #[tokio::test]
-async fn a_route_the_agent_does_not_honour_raises_a_mismatch_banner() {
+async fn a_route_the_agent_does_not_honour_fails_closed_before_ready_and_a_default_is_read() {
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let reg = Registry::builtin().unwrap();
-    // grok-4.7 is a real plan route of grok; the fake reports fake-model-1.
+    // grok-4.7 is a real plan route of grok; the fake agent offers only fake-model-1/2, so the
+    // driver cannot select it and the start fails closed instead of running a model nobody chose.
     let p = planned_fake(
         &reg,
         "grok",
@@ -390,8 +391,9 @@ async fn a_route_the_agent_does_not_honour_raises_a_mismatch_banner() {
         Some("grok-4.7"),
         dir.path(),
     );
-    let (tx, mut rx) = mpsc::channel(1024);
-    let mut s = Session::open(
+    assert_eq!(p.spec.select_model.as_deref(), Some("grok-4.7"));
+    let (tx, _rx) = mpsc::channel(1024);
+    let e = Session::open(
         p,
         SessionOpts {
             home: home.path().to_path_buf(),
@@ -400,26 +402,14 @@ async fn a_route_the_agent_does_not_honour_raises_a_mismatch_banner() {
         tx,
     )
     .await
-    .unwrap();
-    s.prompt("x").await.unwrap();
-    let evs = drain_turn(&mut rx).await;
-    let i = evs
-        .iter()
-        .position(|e| matches!(e.body, Body::SessionStarted { .. }))
-        .unwrap();
-    let Body::Notice { level, message } = &evs[i + 1].body else {
-        panic!("no banner after SessionStarted")
-    };
-    assert_eq!(level, "warn");
+    .err()
+    .expect("the start must fail closed");
     assert!(
-        message.contains("model mismatch")
-            && message.contains("grok-4.7")
-            && message.contains("fake-model-1"),
-        "{message}"
+        format!("{e:#}").contains("could not switch to grok-4.7; nothing was sent"),
+        "{e:#}"
     );
-    s.close().await.unwrap();
 
-    // no route asked for: nothing to compare, so no banner
+    // no route asked for: the agent's live model is read (and allowed), no banner
     let p = planned_fake(&reg, "grok", "agent_acp.py", "turn", None, dir.path());
     let (tx, mut rx) = mpsc::channel(1024);
     let mut s = Session::open(

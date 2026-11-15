@@ -845,6 +845,23 @@ mod tests {
     }
 
     #[test]
+    fn an_all_filtered_list_gets_no_default_route_but_an_unknown_one_does() {
+        let reg = crate::registry::Registry::builtin().unwrap();
+        let m = reg.get("agy").unwrap();
+        let b = denylist::BANNED_FAMILY;
+        let all = crate::catalogue::parse_session_new(
+            &serde_json::json!({"models": {"availableModels": [{"modelId": format!("{b}-x")}]}}),
+        );
+        let r = routes_with_catalogue(m, &[], Some(&all));
+        assert!(
+            r.routes.iter().all(|x| x.id != DEFAULT_ROUTE),
+            "default stands in for nothing"
+        );
+        let r = routes_with_catalogue(m, &[], None);
+        assert!(r.routes.iter().any(|x| x.id == DEFAULT_ROUTE));
+    }
+
+    #[test]
     fn a_banned_offered_model_never_becomes_a_route() {
         let reg = Registry::builtin().unwrap();
         let b = denylist::BANNED_FAMILY;
