@@ -89,7 +89,8 @@ function Popover() {
       </main>
       <footer className="mb-foot">
         <button type="button" className="btn sm" onClick={() => visit(openHref(shell))}>Open aura-ai</button>
-        <button type="button" className="btn sm" onClick={() => visit(openHref(shell, { view: "start" }))}>New session</button>
+        {/* The empty state's centre button is the one New session; the footer repeats it only with live sessions. */}
+        {!empty && <button type="button" className="btn sm" onClick={() => visit(openHref(shell, { view: "start" }))}>New session</button>}
         {quit && <button type="button" className="btn quiet sm mb-quit" onClick={() => visit(quit)}>{model.quit}</button>}
       </footer>
       {toast && <div className="toast" role="status" key={toast.id}>{toast.text}</div>}
