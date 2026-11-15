@@ -1,3 +1,5 @@
+import { humanExit } from "../state/steps";
+import { stepStopped } from "../state/steps";
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { PermOption, Route, SessionStatus } from "../api/types";
@@ -77,18 +79,21 @@ export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette
 
   return (
     <div className="sx">
-      <Strip current={current?.id ?? null} />
-      {current ? (
-        <Fragment key={current.id}>
-          <div className="sx-body">
-            <Stage summary={current} log={logs[current.id]} hist={hist[current.id]} />
-            <Readout summary={current} log={logs[current.id]} hist={hist[current.id]} />
-          </div>
-        </Fragment>
-      ) : (
-        <NoSession />
-      )}
-      <NeedsYouBar />
+      <Rail current={current?.id ?? null} />
+      <div className="sx-main">
+        <Strip current={current?.id ?? null} />
+        {current ? (
+          <Fragment key={current.id}>
+            <div className="sx-body">
+              <Stage summary={current} log={logs[current.id]} hist={hist[current.id]} />
+              <Readout summary={current} log={logs[current.id]} hist={hist[current.id]} />
+            </div>
+          </Fragment>
+        ) : (
+          <NoSession />
+        )}
+        <NeedsYouBar />
+      </div>
     </div>
   );
 }
@@ -105,46 +110,55 @@ function NoSession() {
   );
 }
 
-// ---- channel strip ---------------------------------------------------------------------------
+// ---- earlier sessions: a full-height rail on the left ---------------------------------------
+function Rail({ current }: { current: string | null }) {
+  const { sessions, logs, agents } = useStore();
+  const earlier = sessions.filter(isEnded);
+  const [open, setOpen] = useState(true);
+  const [all, setAll] = useState(false);
+  const now = useNow();
+  const shown = all || earlier.length <= EARLIER_CAP ? earlier : earlier.slice(0, EARLIER_CAP);
+  const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
+  if (!open) {
+    return (
+      <button type="button" className="sx-rail-tab" aria-expanded="false" aria-label={`Earlier sessions, ${earlier.length}`} onClick={() => setOpen(true)}>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+        <span>Earlier {earlier.length}</span>
+      </button>
+    );
+  }
+  return (
+    <aside className="sx-rail" aria-label="Earlier sessions">
+      <div className="sx-rail-h">
+        <span className="lbl">Earlier · {earlier.length}</span>
+        <button type="button" className="sx-ib" aria-label={`Earlier sessions, ${earlier.length}, collapse`} onClick={() => setOpen(false)}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m10 3-5 5 5 5" /></svg>
+        </button>
+      </div>
+      <div className="sx-rail-list">
+        {earlier.length === 0 && <div className="sx-rail-none">Finished sessions appear here.</div>}
+        {shown.map((s) => <Channel key={s.id} s={s} sel={s.id === current} name={dn(s.agent)} now={now} log={logs[s.id]} />)}
+        {earlier.length > EARLIER_CAP && (
+          <button type="button" className="btn sm sx-earlier-more" aria-expanded={all} onClick={() => setAll((v) => !v)}>{all ? "Show fewer" : `Show all ${earlier.length}`}</button>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+// ---- live channel strip: only when something is running -------------------------------------
 function Strip({ current }: { current: string | null }) {
   const { sessions, logs, agents } = useStore();
   const hidden = useHiddenRequests();
   // A session whose requests were all just answered reads "Answering…" until the server confirms.
   const answering = answeringSessions(inboxOf(sessions, logs), hidden);
   const live = sessions.filter((s) => !isEnded(s));
-  const earlier = sessions.filter(isEnded);
-  const currentEnded = earlier.some((s) => s.id === current);
-  const [open, setOpen] = useState(currentEnded);
-  const [all, setAll] = useState(false);
-  // Opening an ended session shows the column it lives in.
-  useEffect(() => { if (currentEnded) setOpen(true); }, [currentEnded]);
   const now = useNow();
-  const shown = all || earlier.length <= EARLIER_CAP ? earlier : earlier.slice(0, EARLIER_CAP);
   const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
-
+  if (live.length === 0) return null;
   return (
     <nav className="sx-strip" aria-label="Sessions">
-      {earlier.length > 0 && (open ? (
-        <div className="sx-earlier">
-          <button type="button" className="sx-earlier-h" aria-expanded="true" aria-label={`Earlier sessions, ${earlier.length}, collapse`} onClick={() => setOpen(false)}>
-            <span className="lbl" style={{ color: "var(--ink-2)" }}>Earlier · {earlier.length}</span>
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m2.5 7.5 3.5-3.5 3.5 3.5" /></svg>
-          </button>
-          <div className="sx-earlier-list">
-            {shown.map((s) => <Channel key={s.id} s={s} sel={s.id === current} name={dn(s.agent)} now={now} log={logs[s.id]} answering={answering.has(s.id)} />)}
-            {earlier.length > EARLIER_CAP && (
-              <button type="button" className="btn sm sx-earlier-more" aria-expanded={all} onClick={() => setAll((v) => !v)}>{all ? "Show fewer" : `Show all ${earlier.length}`}</button>
-            )}
-          </div>
-        </div>
-      ) : (
-        <button type="button" className="sx-earlier-tab" aria-expanded="false" aria-label={`Earlier sessions, ${earlier.length}`} onClick={() => setOpen(true)}>
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
-          <span>EARLIER {earlier.length}</span>
-        </button>
-      ))}
       <div className="sx-chs">
-        {live.length === 0 && <div className="sx-idle">Nothing is running.</div>}
         {live.map((s, i) => <Channel key={s.id} s={s} n={i + 1} sel={s.id === current} name={dn(s.agent)} now={now} log={logs[s.id]} answering={answering.has(s.id)} />)}
       </div>
       <button type="button" className="sx-new" onClick={() => go("start")}><b aria-hidden="true">+</b><span>New session ⌘T</span></button>
@@ -159,6 +173,8 @@ function Channel({ s, n, sel, name, now, log, answering = false }: { s: SessionR
   const model = modelOf(s);
   const startMs = Date.parse(s.started_at);
   const perm = log?.pending[0];
+  // the same count as the session header: the summary can lag the log it was built from
+  const turnsShown = Math.max(s.turns, log?.turns.length ?? 0);
   const waited = perm ? Math.max(0, Math.round((now - startMs - perm.t) / 1000)) : 0;
   const turn = log?.turns[log.turns.length - 1];
   const rate = s.status === "streaming" && log && turn ? turnTokensPerSec(turn, log.lastT) : null;
@@ -185,7 +201,7 @@ function Channel({ s, n, sel, name, now, log, answering = false }: { s: SessionR
       <div className="sx-mod"><BrandIcon kind="model" id={model} size={16} /><span className="t">{model}{size && !ended ? ` · ${tokens(size)}` : ""}</span><Chip billing={s.billing} /></div>
       {ended ? (
         <>
-          <div className="sx-r5"><span>{s.turns} turn{s.turns === 1 ? "" : "s"}{ranMin != null ? ` · ran ${durationMin(ranMin)}` : ""}</span></div>
+          <div className="sx-r5"><span>{turnsShown} turn{turnsShown === 1 ? "" : "s"}{ranMin != null ? ` · ran ${durationMin(ranMin)}` : ""}</span></div>
           <div className="sx-title" title={s.title ?? undefined}>{rowTitle(s)}</div>
         </>
       ) : (
@@ -376,12 +392,12 @@ const UserMsg = memo(function UserMsg({ item }: { item: UserItem }) {
 });
 
 const AgentBlock = memo(
-  function AgentBlock({ items, turn, lastT, session, agentName, agentId, cursor }: { items: Item[]; turn: Turn | undefined; lastT: number; session: string; agentName: string; agentId: string; cursor: Item | null }) {
+  function AgentBlock({ items, turn, lastT, session, agentName, agentId, cursor, over = false }: { items: Item[]; turn: Turn | undefined; lastT: number; session: string; agentName: string; agentId: string; cursor: Item | null; over?: boolean }) {
     return (
       <div className="sx-msg">
         <span className="lbl w cl bi-row"><BrandIcon kind="agent" id={agentId} name={agentName} size={16} />{agentName}</span>
         <div className="ag" style={{ minWidth: 0 }}>
-          {items.map((it, ii) => <AgentItem key={ii} it={it} turn={turn} lastT={lastT} session={session} cursor={cursor === it} />)}
+          {items.map((it, ii) => <AgentItem key={ii} it={it} turn={turn} lastT={lastT} session={session} cursor={cursor === it} over={over} />)}
         </div>
       </div>
     );
@@ -447,7 +463,7 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
     else {
       out.push(
         <AgentBlock
-          key={`b${bi}`} items={b.items} turn={turn} lastT={fin ? 0 : L.lastT} session={summary.id} agentName={agentName} agentId={summary.agent}
+          key={`b${bi}`} items={b.items} turn={turn} lastT={fin ? 0 : L.lastT} session={summary.id} agentName={agentName} agentId={summary.agent} over={isEnded(summary)}
           cursor={cursor && b.items.includes(cursor) ? cursor : null}
         />,
       );
@@ -561,7 +577,7 @@ function summaryOf(ts: Turn[]): string {
   return [ctx != null ? `${tokens(ctx)} ctx` : null, ms ? seconds(ms) : null, cost ? usd(cost, true) : null].filter(Boolean).join(" · ");
 }
 
-function AgentItem({ it, turn, lastT, session, cursor }: { it: Item; turn: Turn | undefined; lastT: number; session: string; cursor: boolean }) {
+function AgentItem({ it, turn, lastT, session, cursor, over = false }: { it: Item; turn: Turn | undefined; lastT: number; session: string; cursor: boolean; over?: boolean }) {
   const [open, setOpen] = useState<{ turn: number; path: string } | null>(null);
   switch (it.k) {
     case "agent":
@@ -572,7 +588,7 @@ function AgentItem({ it, turn, lastT, session, cursor }: { it: Item; turn: Turn 
         </p>
       );
     case "trace":
-      return turn ? <TraceTable rows={it.rows} turn={turn} lastT={lastT} /> : null;
+      return turn ? <TraceTable rows={it.rows} turn={turn} lastT={lastT} over={over} /> : null;
     case "diff":
       return (
         <div className="sx-diff">
@@ -587,7 +603,7 @@ function AgentItem({ it, turn, lastT, session, cursor }: { it: Item; turn: Turn 
         </div>
       );
     case "note":
-      return <div role={it.level === "error" ? "alert" : "status"} className={`sx-note ${it.level === "error" ? "e" : "n"}`}><b>{it.level === "error" ? "Error: " : "Notice: "}</b>{it.text}</div>;
+      return <div role={it.level === "error" ? "alert" : "status"} className={`sx-note ${it.level === "error" ? "e" : "n"}`}><b>{it.level === "error" ? "Error: " : "Notice: "}</b>{humanExit(it.text)}</div>;
     default:
       return null;
   }
@@ -600,7 +616,8 @@ function stepOf(r: TraceRow): string {
   return STEP[r.kind] ?? r.kind;
 }
 
-function resultOf(r: TraceRow): React.ReactNode {
+function resultOf(r: TraceRow, over: boolean): React.ReactNode {
+  if (stepStopped(r, over)) return <span className="sx-stopped">stopped</span>;
   if (r.status === "pending" || r.status === "running") return "running";
   if (r.status === "failed") return <span className="minus">failed</span>;
   if (r.diff) {
@@ -612,7 +629,8 @@ function resultOf(r: TraceRow): React.ReactNode {
   return "ok";
 }
 
-function TraceTable({ rows, turn, lastT }: { rows: TraceRow[]; turn: Turn; lastT: number }) {
+function TraceTable({ rows, turn, lastT, over: sessionOver = false }: { rows: TraceRow[]; turn: Turn; lastT: number; over?: boolean }) {
+  const over = sessionOver || turn.endT != null;
   const span = (turn.endT ?? lastT) - turn.startT;
   return (
     <div className="sx-tt" role="table" aria-label="Steps this turn">
@@ -631,10 +649,10 @@ function TraceTable({ rows, turn, lastT }: { rows: TraceRow[]; turn: Turn; lastT
               ? <span className="tg it" title={r.title}>{r.title}</span>
               : <span className="tg" title={r.title}>{r.target}</span>}
             <span className="tc">
-              <span className="sx-trk" aria-hidden="true"><i className={r.endMs == null ? "lv" : undefined} style={{ left: `${g.left * 100 * (1 - g.width)}%`, width: `${g.width * 100}%` }} /></span>
+              <span className="sx-trk" aria-hidden="true"><i className={r.endMs == null && !over ? "lv" : undefined} style={{ left: `${g.left * 100 * (1 - g.width)}%`, width: `${g.width * 100}%` }} /></span>
               <span>{seconds(Math.max(0, dur))}</span>
             </span>
-            <span className="r">{resultOf(r)}</span>
+            <span className="r">{resultOf(r, over)}</span>
           </div>
         );
       })}
@@ -854,7 +872,7 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
   };
   return (
     <div className="sx-sec">
-      <div className="sx-sh"><span className="lbl bi-row">{wins[0] && <BrandIcon kind="provider" id={wins[0].provider} name={wins[0].provider} size={16} />}Money</span><Chip billing={summary.billing} /></div>
+      <div className="sx-sh"><span className="lbl">Money</span><Chip billing={summary.billing} /></div>
       <div className="sx-money">
         <span className="v">{usd(summary.cost?.charged_usd ?? 0)}</span>
         <span>charged · {summary.billing === "plan" ? "on your plan" : summary.billing === "metered" ? "from the ledger" : "no charge"}</span>

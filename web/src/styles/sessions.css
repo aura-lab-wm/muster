@@ -307,3 +307,29 @@
   .sx-changes .dbody { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); overflow: auto; }
   .sx-changes .turns { border-right: 0; border-bottom: 1px solid var(--line-2); max-height: 40vh; }
 }
+
+.sx-stopped { color: var(--ink-3); font-style: italic; }
+
+/* ---- layout: earlier-sessions rail on the left, everything else to its right ---- */
+.sx { flex-direction: row; }
+.sx-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.sx-rail { flex: 0 0 300px; min-height: 0; margin: 16px 0 16px 16px; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); overflow: hidden; }
+.sx-rail-h { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 48px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--line); }
+.sx-rail-list { flex: 1; min-height: 0; overflow: auto; }
+.sx-rail-list .sx-ch { max-width: none; min-width: 0; border-radius: 0; box-shadow: none; border-width: 0 0 1px 0; border-color: var(--line); padding: 12px 16px; }
+.sx-rail-list .sx-ch:hover { background: var(--hover); border-color: var(--line); }
+.sx-rail-list .sx-ch.sel, .sx-rail-list .sx-ch.ended.sel { background: var(--accent-bg); border-color: var(--line); box-shadow: inset 3px 0 0 var(--accent); }
+.sx-rail-none { padding: 16px; color: var(--ink-3); font-size: 13.5px; }
+.sx-rail-tab { flex: none; width: 40px; margin: 16px 0 16px 16px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px 0; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); color: var(--ink-3); cursor: pointer; font-size: var(--label-size); letter-spacing: var(--label-track); text-transform: uppercase; font-weight: 600; }
+.sx-rail-tab span { writing-mode: vertical-rl; }
+.sx-rail-tab:hover { color: var(--ink); }
+.sx-strip { padding: 16px 16px 0; }
+.sx-new { min-height: 120px; }
+/* the speaker sits at the top of its reply, not in the middle of it */
+.sx-msg .lbl.w { align-self: start; padding-top: 3px; }
+@media (max-width: 900px) {
+  .sx { flex-direction: column; }
+  .sx-rail { flex: none; max-height: 38vh; margin: 12px 12px 0; }
+  .sx-rail-tab { width: auto; flex-direction: row; justify-content: center; margin: 12px 12px 0; padding: 10px; }
+  .sx-rail-tab span { writing-mode: horizontal-tb; }
+}
