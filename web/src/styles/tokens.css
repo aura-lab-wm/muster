@@ -8,6 +8,11 @@
   --code: Menlo, Consolas, "DejaVu Sans Mono", ui-monospace, monospace;
   --ui-size: 14px; --label-size: 11px; --label-track: .09em; --display-weight: 600;
 
+  /* motion: quiet and functional. Opacity and transform only; every rule is switched off under prefers-reduced-motion (base.css). */
+  --dur-1: 120ms; --dur-2: 150ms; --dur-3: 180ms;
+  --ease-out: cubic-bezier(.2, .7, .2, 1);
+  --rise: 6px;
+
   /* the top bar is always dark, in both themes */
   --chrome: #050505; --on-chrome: #f2f5f3; --on-chrome-2: #bcc4bf; --on-chrome-3: #939c97;
   --chrome-line: #1f2523; --chrome-accent: #22c98a; --chrome-attn: #f08a4b;

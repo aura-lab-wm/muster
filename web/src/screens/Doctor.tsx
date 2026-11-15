@@ -1,12 +1,13 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { DoctorAgent } from "../api/types";
 import { PageHead, Page } from "../components/PageHead";
+import { SectionsSkeleton } from "../components/Skeletons";
 import { Button, ErrorLine } from "../components/ui";
 import { agentDisplay, driverLabel } from "../format";
 import { useAsync, useStore } from "../state/store";
 
-function Check({ ok, label, detail, headline, fix, recheck }: { ok: boolean; label: ReactNode; detail?: string; headline?: string; fix?: string | null; recheck?: () => void }) {
+function Check({ ok, label, detail, headline, fix, recheck, checking }: { ok: boolean; label: ReactNode; detail?: string; headline?: string; fix?: string | null; recheck?: () => void; checking?: boolean }) {
   return (
     <div className={`dr-rw${ok ? "" : " bad"}`}>
       <span className={`dr-verdict ${ok ? "pass" : "fail"}`}><span className="dr-led" aria-hidden="true" />{ok ? "Pass" : "Fail"}</span>
@@ -16,7 +17,7 @@ function Check({ ok, label, detail, headline, fix, recheck }: { ok: boolean; lab
         {detail}
         {fix && <span className="dr-fix">To fix: {fix.replace(/^([A-Z])([a-z])/, (_, a, b) => a.toLowerCase() + b)}</span>}
       </span>
-      {!ok && recheck ? <Button size="sm" onClick={recheck}>Run the check again</Button> : <span />}
+      {!ok && recheck ? <Button size="sm" onClick={recheck} disabled={checking} aria-busy={checking || undefined}>{checking ? "Checking…" : "Run the check again"}</Button> : <span />}
     </div>
   );
 }
@@ -31,6 +32,15 @@ function Head({ children, right }: { children: string; right?: string }) {
 export function DoctorScreen() {
   const { data: d, error, reload } = useAsync(() => api.doctor(), []);
   const { agents } = useStore();
+  // "Run the check again" shows Checking… until a fresh answer (or an error, or 8 s) arrives, and cannot be pressed twice.
+  const [checking, setChecking] = useState(false);
+  useEffect(() => { setChecking(false); }, [d, error]);
+  useEffect(() => {
+    if (!checking) return;
+    const t = setTimeout(() => setChecking(false), 8000);
+    return () => clearTimeout(t);
+  }, [checking]);
+  const recheck = () => { if (!checking) { setChecking(true); reload(); } };
   const isReady = (a: DoctorAgent) => a.ready ?? (a.binary_found && a.headless_resolved && a.start_allowed);
   const ready = d ? d.agents.filter(isReady).length : 0;
   const fails = d ? d.agents.length - ready : 0;
@@ -45,16 +55,17 @@ export function DoctorScreen() {
       <PageHead label="Checks" title="Is everything" accent="healthy" stats={d ? [{ v: String(d.summary.agents_total), l: "Agents" }, { v: String(ready), l: "Ready to start" }, { v: String(fails), l: "Needs attention", attn: fails > 0 }] : []} />
       <div className="dr-page">
         {error && <ErrorLine error={error} />}
+        {!d && !error && <SectionsSkeleton label="Running the checks" sections={2} rows={4} rowH={58} />}
         {d && (
           <>
             <section className="dr-sec" aria-label="Services">
               <Head right={`${svcPass} of ${svcTotal} pass`}>Services</Head>
               {svc.map(({ key, ok, s }) => (
-                <Check key={key} ok={ok} recheck={reload} label={SERVICE[key] ?? key.replace(/_/g, " ")}
+                <Check key={key} ok={ok} recheck={recheck} checking={checking} label={SERVICE[key] ?? key.replace(/_/g, " ")}
                   detail={`${s.reachable ? (s.healthy === false ? "Reachable, but not healthy" : "Answering") : "Not answering"} on ${s.addr}${s.http_status ? ` · HTTP ${s.http_status}` : ""}${s.error ? ` · ${s.error}` : ""}`}
                   fix={s.reachable ? null : key === "hub" ? "start the hub, then run the check again." : null} />
               ))}
-              <Check ok={patcherOk} recheck={reload} label="agent-patcher" detail={d.agent_patcher.error ?? (d.agent_patcher.drift.length === 0 ? "Found, no drift" : `Drift in ${d.agent_patcher.drift.length} agents`)} />
+              <Check ok={patcherOk} recheck={recheck} checking={checking} label="agent-patcher" detail={d.agent_patcher.error ?? (d.agent_patcher.drift.length === 0 ? "Found, no drift" : `Drift in ${d.agent_patcher.drift.length} agents`)} />
             </section>
             <section className="dr-sec" aria-label="Agents">
               <Head right={`${ready} pass · ${fails} fail`}>Agents</Head>
@@ -64,7 +75,7 @@ export function DoctorScreen() {
                 const detail = ok ? [driverLabel(a.driver), a.version, note].filter(Boolean).join(" · ") : undefined;
                 const name = agentDisplay(a.name, a.display);
                 return (
-                  <Check key={a.name} ok={ok} recheck={reload}
+                  <Check key={a.name} ok={ok} recheck={recheck} checking={checking}
                     label={<>{name}{name.toLowerCase() !== a.name.toLowerCase() || a.version ? <span className="dr-id">{[name.toLowerCase() !== a.name.toLowerCase() ? a.name : null, a.version].filter(Boolean).join(" ")}</span> : null}</>}
                     headline={ok ? undefined : a.headline ?? "Needs attention"} detail={detail} fix={ok ? null : a.fix} />
                 );

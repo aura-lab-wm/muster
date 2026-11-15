@@ -2,6 +2,8 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { PermOption, Route, SessionStatus } from "../api/types";
 import { Chip, Meter, Rich } from "../components/ui";
+import { ReadoutSkeleton, TranscriptSkeleton, TurnsSkeleton } from "../components/Skeletons";
+import { useEscape, useExit } from "../components/overlay";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
 import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, startAgainHref, tokens, usd } from "../format";
 import { go, href } from "../route";
@@ -12,6 +14,8 @@ import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../
 import { useRoutes } from "../state/routes";
 import { windowsFor } from "../state/weekly";
 import { useAsync, useStore, type History, type SessionRow } from "../state/store";
+import { answerRequest, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
+import { usePending } from "../state/pending";
 
 const EARLIER_CAP = 30;
 
@@ -208,24 +212,27 @@ function NeedsYouBar() {
   const { sessions, logs, agents, say } = useStore();
   const now = useNow();
   const chosen = useInboxSel();
-  const [busy, setBusy] = useState<string | null>(null);
-  const inbox = inboxOf(sessions, logs);
-  const shown = pickShown(inbox, chosen);
+  const hidden = useHiddenRequests();
+  const pending = usePending();
+  // A request answered a moment ago is gone from the bar at once; it returns, with an error toast, if the answer fails.
+  const inbox = withoutHidden(inboxOf(sessions, logs), hidden);
+  const live = pickShown(inbox, chosen);
+  // The bar stays a moment while it leaves, so it fades out instead of vanishing.
+  const { value: shown, leaving } = useExit(live);
   if (!shown) return null;
   const { session, perm } = shown.req;
   const sum = sessions.find((s) => s.id === session);
   const name = sum ? agents.find((a) => a.name === sum.agent)?.display ?? sum.agent : session;
-  const live = sessions.filter((s) => !isEnded(s));
-  const idx = live.findIndex((s) => s.id === session);
+  const liveSessions = sessions.filter((s) => !isEnded(s));
+  const idx = liveSessions.findIndex((s) => s.id === session);
   const waited = sum ? Math.max(0, Math.round((now - Date.parse(sum.started_at) - perm.t) / 1000)) : 0;
   const opts = perm.options;
-  const decide = async (opt: PermOption) => {
-    setBusy(perm.id);
-    try { await api.permission(session, perm.id, opt); } catch (e) { say(errText(e)); } finally { setBusy(null); }
-  };
+  const decide = (opt: PermOption) => void pending.run(`${session}:${perm.id}:${opt}`, () => answerRequest(api.permission, session, perm.id, opt, say));
+  const anyBusy = pending.busy();
+  const label = (opt: PermOption, text: string) => (pending.busy(`${session}:${perm.id}:${opt}`) ? pendingWord(opt) : text);
   const go_ = (dir: 1 | -1) => { const r = stepRequest(inbox, shown.index, dir); if (r) selectRequest({ session: r.session, perm: r.perm.id }); };
   return (
-    <section className="sx-need" aria-label="Needs you" data-perm={perm.id} data-session={session}>
+    <section className={`sx-need${leaving ? " leaving" : ""}`} aria-label="Needs you" aria-hidden={leaving || undefined} data-perm={perm.id} data-session={session}>
       <span className="tri" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1.5 15 14H1z" fill="currentColor" /><rect x="7.2" y="6" width="1.6" height="4.2" fill="var(--panel)" /><rect x="7.2" y="11" width="1.6" height="1.6" fill="var(--panel)" /></svg></span>
       <div className="mx" role="alert">
         <a className="lbl" href={href("sessions", session)}>{idx >= 0 ? `CH ${pad2(idx + 1)}` : "Session"}</a>
@@ -234,10 +241,10 @@ function NeedsYouBar() {
       </div>
       <span className="wt">waiting {mmss(waited)}</span>
       <div className="act">
-        {opts.includes("allow_once") && <button type="button" className="btn attn" disabled={busy === perm.id} onClick={() => void decide("allow_once")}>Allow once <kbd>⌘⏎</kbd></button>}
-        {opts.includes("allow_always") && <button type="button" className="btn" disabled={busy === perm.id} onClick={() => void decide("allow_always")}>Always allow</button>}
-        {opts.includes("reject_once") && <button type="button" className="btn" disabled={busy === perm.id} onClick={() => void decide("reject_once")}>Reject</button>}
-        {opts.includes("reject_always") && !opts.includes("reject_once") && <button type="button" className="btn" disabled={busy === perm.id} onClick={() => void decide("reject_always")}>Never allow</button>}
+        {opts.includes("allow_once") && <button type="button" className="btn attn" disabled={anyBusy || leaving} aria-busy={pending.busy(`${session}:${perm.id}:allow_once`) || undefined} onClick={() => decide("allow_once")}>{label("allow_once", "Allow once")} <kbd>⌘⏎</kbd></button>}
+        {opts.includes("allow_always") && <button type="button" className="btn" disabled={anyBusy || leaving} aria-busy={pending.busy(`${session}:${perm.id}:allow_always`) || undefined} onClick={() => decide("allow_always")}>{label("allow_always", "Always allow")}</button>}
+        {opts.includes("reject_once") && <button type="button" className="btn" disabled={anyBusy || leaving} aria-busy={pending.busy(`${session}:${perm.id}:reject_once`) || undefined} onClick={() => decide("reject_once")}>{label("reject_once", "Reject")}</button>}
+        {opts.includes("reject_always") && !opts.includes("reject_once") && <button type="button" className="btn" disabled={anyBusy || leaving} aria-busy={pending.busy(`${session}:${perm.id}:reject_always`) || undefined} onClick={() => decide("reject_always")}>{label("reject_always", "Never allow")}</button>}
         <span className="reqnav">
           {inbox.length > 1 && <button type="button" className="btn sm" aria-label="Previous request" onClick={() => go_(-1)}>‹</button>}
           <span className="lbl of" aria-live="polite">{shown.index + 1} of {inbox.length}</span>
@@ -272,6 +279,8 @@ function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState 
 function RouteLine({ summary, log, route, agentName, version }: { summary: SessionRow; log: SessionState | undefined; route: Route | null; agentName: string; version: string | null }) {
   const [menu, setMenu] = useState(false);
   const { say } = useStore();
+  const pending = usePending();
+  useEscape(menu, () => setMenu(false));
   const size = log?.context?.size ?? summary.context?.size ?? null;
   const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
   const where = route?.group ?? route?.where ?? summary.label.split("·")[2]?.trim() ?? "";
@@ -294,7 +303,7 @@ function RouteLine({ summary, log, route, agentName, version }: { summary: Sessi
       </div>
       {menu && (
         <div className="menu" role="menu" style={{ right: 20, top: 34 }}>
-          <button role="menuitem" onClick={async () => { setMenu(false); try { await api.close(summary.id); say("Session closed"); } catch (e) { say(errText(e)); } }}>Close session</button>
+          <button role="menuitem" disabled={pending.busy("close")} aria-busy={pending.busy("close") || undefined} onClick={() => void pending.run("close", async () => { try { await api.close(summary.id); say("Session closed"); } catch (e) { say(errText(e)); } finally { setMenu(false); } })}>{pending.busy("close") ? "Closing…" : "Close session"}</button>
           <button role="menuitem" onClick={() => { setMenu(false); void navigator.clipboard?.writeText(summary.id); say(`Copied ${summary.id}`); }}>Copy session id</button>
         </div>
       )}
@@ -427,9 +436,9 @@ function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefin
   const ended = isEnded(summary);
   if (hist === "error") return <section className="sx-pane" aria-label="Transcript">The transcript could not be loaded. It loads again when the connection is back.</section>;
   if (!ended) {
-    return <section className="sx-pane" aria-label="Transcript">{hist === "none" ? "No messages yet. Send a prompt below." : "Loading…"}</section>;
+    return hist === "none" ? <section className="sx-pane" aria-label="Transcript">No messages yet. Send a prompt below.</section> : <TranscriptSkeleton />;
   }
-  if (hist !== "none") return <section className="sx-pane" aria-label="Transcript">Loading…</section>;
+  if (hist !== "none") return <TranscriptSkeleton />;
   return <LegacyTurns summary={summary} />;
 }
 
@@ -446,7 +455,7 @@ function LegacyTurns({ summary }: { summary: SessionRow }) {
       </div>
       <div className="lbl" style={{ margin: "22px 0 8px", color: "var(--ink)" }}>Turns that were recorded</div>
       {error && <div role="alert" style={{ color: "var(--del-ink)", fontSize: 13.5 }}>{error}</div>}
-      {!data && !error && <div>Loading…</div>}
+      {!data && !error && <TurnsSkeleton />}
       {data && turns.length === 0 && <div style={{ fontSize: 13.5 }}>No turns were recorded either.</div>}
       {turns.length > 0 && (
         <div className="sx-tt" role="table" aria-label="Recorded turns">
@@ -578,6 +587,8 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
   const [text, setText] = useState("");
   const [queued, setQueued] = useState(0);
   const [menu, setMenu] = useState(false);
+  const pending = usePending();
+  useEscape(menu, () => setMenu(false));
   const streaming = summary.status === "streaming" || summary.status === "waiting";
   const ta = useRef<HTMLTextAreaElement>(null);
   const prompts = log?.counts.user_prompt ?? 0;
@@ -596,19 +607,21 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
   const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
   const where = route?.group ?? route?.where ?? "";
 
-  const send = async (steer: boolean) => {
+  const send = (steer: boolean) => {
     const t = text.trim();
-    if (!t) return;
-    try {
-      if (steer && streaming) await api.steer(summary.id, t);
-      else {
-        const r = await api.prompt(summary.id, t);
-        if (r.turn === null) setQueued((q) => q + 1);
-      }
-      setText("");
-    } catch (e) { say(errText(e)); }
+    if (!t) return Promise.resolve();
+    return pending.run(steer && streaming ? "steer" : "send", async () => {
+      try {
+        if (steer && streaming) await api.steer(summary.id, t);
+        else {
+          const r = await api.prompt(summary.id, t);
+          if (r.turn === null) setQueued((q) => q + 1);
+        }
+        setText("");
+      } catch (e) { say(errText(e)); }
+    });
   };
-  const stop = async () => { try { await api.cancel(summary.id); } catch (e) { say(errText(e)); } };
+  const stop = () => pending.run("stop", async () => { try { await api.cancel(summary.id); } catch (e) { say(errText(e)); } });
 
   useEffect(() => {
     const on = () => void stop();
@@ -617,10 +630,9 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [summary.id]);
 
-  const pick = async (r: Route) => {
-    setMenu(false);
-    try { await api.setModel(summary.id, r.id); say(`Switched to ${r.model}`); } catch (e) { say(errText(e)); }
-  };
+  const pick = (r: Route) => pending.run(`route:${r.id}`, async () => {
+    try { await api.setModel(summary.id, r.id); say(`Switched to ${r.model}`); } catch (e) { say(errText(e)); } finally { setMenu(false); }
+  });
   const choices = routes.filter((r) => r.health !== "down" && !r.disabled).slice(0, 14);
 
   return (
@@ -636,9 +648,9 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
       {menu && (
         <div className="menu" role="listbox" aria-label="Switch route">
           {choices.map((r) => (
-            <button key={r.id} role="option" aria-selected={r.id === summary.route} onClick={() => void pick(r)}>
+            <button key={r.id} role="option" aria-selected={r.id === summary.route} disabled={pending.busy() && !pending.busy(`route:${r.id}`)} aria-busy={pending.busy(`route:${r.id}`) || undefined} onClick={() => void pick(r)}>
               <span><b>{r.model}</b> <span style={{ color: "var(--ink-3)" }}>· {r.group ?? r.where}</span></span>
-              <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{price(r)}</span>
+              <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{pending.busy(`route:${r.id}`) ? "Switching…" : price(r)}</span>
             </button>
           ))}
         </div>
@@ -650,9 +662,9 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(e.metaKey || e.ctrlKey); }
           }} />
         <div className="btns">
-          {streaming && <button type="button" className="btn" onClick={() => void send(true)} disabled={!text.trim()}>Steer now</button>}
-          {streaming && <button type="button" className="btn" onClick={() => void stop()}>Stop <kbd>esc</kbd></button>}
-          <button type="button" className="btn fill" onClick={() => void send(false)} disabled={!text.trim()}>{streaming ? "Queue" : "Send"} <kbd>⏎</kbd></button>
+          {streaming && <button type="button" className="btn" onClick={() => void send(true)} disabled={!text.trim() || pending.busy("steer") || pending.busy("send")} aria-busy={pending.busy("steer") || undefined}>{pending.busy("steer") ? "Steering…" : "Steer now"}</button>}
+          {streaming && <button type="button" className="btn" onClick={() => void stop()} disabled={pending.busy("stop")} aria-busy={pending.busy("stop") || undefined}>{pending.busy("stop") ? "Stopping…" : "Stop"} <kbd>esc</kbd></button>}
+          <button type="button" className="btn fill" onClick={() => void send(false)} disabled={!text.trim() || pending.busy("send") || pending.busy("steer")} aria-busy={pending.busy("send") || undefined}>{pending.busy("send") ? (streaming ? "Queueing…" : "Sending…") : streaming ? "Queue" : "Send"} <kbd>⏎</kbd></button>
         </div>
       </div>
     </section>
@@ -674,7 +686,7 @@ function Readout({ summary, log: given, hist }: { summary: SessionRow; log: Sess
   if (!shown) return <aside className="sx-readout" aria-label="Readout" style={{ width: 0, padding: 0, borderLeft: 0 }} />;
   return (
     <aside className="sx-readout" aria-label="Readout">
-      {!settled ? <div className="sx-sec">Loading…</div> : (
+      {!settled ? <ReadoutSkeleton /> : (
         <>
           <ContextSec summary={summary} log={log} />
           <TurnSec summary={summary} log={log} />
@@ -790,6 +802,7 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
 
 function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const { say } = useStore();
+  const pendingUndo = usePending();
   // Refetch when a turn completes or a file diff arrives; the end-of-turn snapshot can land a moment after turn_end,
   // so a completed turn the record does not have yet is asked for again a few times.
   const key = changesKey(log);
@@ -814,7 +827,9 @@ function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }
   const paths = Object.keys(files);
   const undo = async () => {
     if (!turn) return;
-    try { const r = await api.undo(summary.id, turn.n); say(undoToast(latest!, r.redo_ref)); } catch (e) { say(errText(e)); }
+    await pendingUndo.run("undo", async () => {
+      try { const r = await api.undo(summary.id, turn.n); say(undoToast(latest!, r.redo_ref)); } catch (e) { say(errText(e)); }
+    });
   };
   return (
     <div className="sx-sec">
@@ -826,7 +841,7 @@ function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }
             return <div className="sx-file" key={p}><span title={p}>{p.split(/[\\/]/).pop()}</span><span><span className="plus">+{f.added}</span> {f.removed ? <span className="minus">−{f.removed}</span> : null}</span></div>;
           })}
           <div className="sx-acts2">
-            <button type="button" className="btn" onClick={() => void undo()}>Undo turn {pad2(turn.n)}</button>
+            <button type="button" className="btn" disabled={pendingUndo.busy("undo")} aria-busy={pendingUndo.busy("undo") || undefined} onClick={() => void undo()}>{pendingUndo.busy("undo") ? "Undoing…" : `Undo turn ${pad2(turn.n)}`}</button>
             <button type="button" className="btn" onClick={() => setOpen({ turn: turn.n, path: paths[0] })}>Open diff</button>
           </div>
           <div className="sx-fine">Session · {data?.session.files ?? 0} files <span className="plus">+{data?.session.added ?? 0}</span> <span className="minus">−{data?.session.removed ?? 0}</span></div>

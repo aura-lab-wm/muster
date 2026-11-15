@@ -11,7 +11,7 @@ body { overflow: hidden; background: var(--bg); }
 .app a { color: var(--accent); }
 .app :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .app .chrome :focus-visible { outline-color: var(--chrome-attn); }
-@media (prefers-reduced-motion: reduce) { .app * { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .app *, .app *::before, .app *::after { animation: none !important; transition: none !important; } }
 @keyframes pulse { 50% { opacity: .4; } }
 @keyframes blink { 50% { opacity: 0; } }
 @keyframes flow { to { stroke-dashoffset: -40; } }
@@ -71,5 +71,32 @@ code.c { font-size: 12.5px; padding: 1px 6px; background: var(--sunken); color: 
 .tbl .r { text-align: right; }
 .bar { height: 5px; background: var(--line); }
 .bar > i { display: block; height: 5px; background: var(--bar); }
-.toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 60; padding: 10px 16px; background: var(--chrome); color: var(--on-chrome); border: 1px solid var(--chrome-btn-line); font-size: 13.5px; font-weight: 600; }
+/* toasts: a stack anchored at the bottom; the oldest sits lowest and a newer one appears above it, so nothing already shown moves */
+.toasts { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 60; display: flex; flex-direction: column-reverse; align-items: center; gap: 8px; pointer-events: none; max-width: calc(100vw - 32px); }
+.toast { padding: 10px 16px; background: var(--chrome); color: var(--on-chrome); border: 1px solid var(--chrome-btn-line); font-size: 13.5px; font-weight: 600; animation: rise-in var(--dur-3) var(--ease-out) both; pointer-events: auto; }
+.toast.out { animation: fade-out var(--dur-2) var(--ease-out) both; }
+
+/* motion: one vocabulary (opacity + a small rise), the durations from tokens.css */
+@keyframes rise-in { from { opacity: 0; transform: translateY(var(--rise)); } to { opacity: 1; transform: none; } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fade-out { to { opacity: 0; } }
+@keyframes drop-out { to { opacity: 0; transform: translateY(var(--rise)); } }
+/* switching screens: the new screen's root fades up once; the chrome never moves */
+.app > .sx, .app > .st, .app > .rtx, .app > .page-main { animation: rise-in var(--dur-3) var(--ease-out) both; }
+.scrim { animation: fade-in var(--dur-2) var(--ease-out) both; }
+.scrim > .dlg { animation: rise-in var(--dur-3) var(--ease-out) both; }
+.scrim.leaving { animation: fade-out var(--dur-2) var(--ease-out) both; }
+.scrim.leaving > .dlg { animation: drop-out var(--dur-2) var(--ease-out) both; }
+.meter > i { transition: background-color var(--dur-2) var(--ease-out); }
+
+/* skeletons: the size of what they stand for, so nothing moves when the data lands. The shimmer is a slow, faint sweep. */
+.skel { position: relative; display: block; overflow: hidden; background: var(--line); height: 12px; max-width: 100%; }
+.skel::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--sunken), transparent); opacity: .7; transform: translateX(-100%); animation: skel-sweep 1.6s var(--ease-out) infinite; }
+@keyframes skel-sweep { to { transform: translateX(100%); } }
+.skel-grp { display: grid; gap: 10px; }
+.skel.round { border-radius: 50%; }
+
+/* an action that is running: the label changes, the button stays the same size and cannot be pressed twice */
+.btn[aria-busy="true"] { cursor: progress; }
+.btn[aria-busy="true"]:disabled { opacity: .7; }
 @media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr) !important; } .side { display: none !important; } }

@@ -189,6 +189,8 @@
 
 /* needs you */
 .sx-need { flex: none; display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 0 20px; background: var(--panel); border-top: 2px solid var(--attn); min-width: 0; flex-wrap: wrap; }
+.sx-need { animation: rise-in var(--dur-3) var(--ease-out) both; }
+.sx-need.leaving { animation: drop-out var(--dur-2) var(--ease-out) both; pointer-events: none; }
 .sx-need .tri { color: var(--attn); display: flex; }
 .sx-need .mx { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; white-space: nowrap; }
 .sx-need .mx > * { min-width: 0; }

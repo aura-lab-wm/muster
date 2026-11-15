@@ -79,6 +79,21 @@ export function ContextRing({ pct, label, compactAt = 80 }: { pct: number; label
   );
 }
 
+/** A placeholder block with the size of what it stands for (`w` and `h` in px or any CSS length), so nothing moves when the data lands. */
+export function Skeleton({ w, h = 12, round, className, style }: { w?: number | string; h?: number | string; round?: boolean; className?: string; style?: React.CSSProperties }) {
+  return <span className={`skel${round ? " round" : ""}${className ? ` ${className}` : ""}`} style={{ width: w ?? "100%", height: h, ...style }} aria-hidden="true" />;
+}
+
+/** The wrapper of a loading layout: announces `label` to a screen reader once and hides the blocks from it. */
+export function SkeletonGroup({ label, className, style, children }: { label: string; className?: string; style?: React.CSSProperties; children: ReactNode }) {
+  return (
+    <div className={`skel-grp${className ? ` ${className}` : ""}`} style={style} role="status" aria-busy="true">
+      <span className="sr-only">{label}</span>
+      {children}
+    </div>
+  );
+}
+
 export function Empty({ children }: { children: ReactNode }) {
   return <div style={{ padding: "28px 24px", color: "var(--ink-3)", fontSize: 14, lineHeight: 1.5 }}>{children}</div>;
 }

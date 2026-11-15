@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api/client";
 import { Chrome } from "./components/Chrome";
 import { Palette, type Cmd } from "./components/Palette";
+import { ToastStack } from "./components/Toasts";
 import { go } from "./route";
 import { useLoc } from "./route";
 import { DoctorScreen } from "./screens/Doctor";
@@ -11,6 +12,9 @@ import { RoutesScreen } from "./screens/Routes";
 import { SessionsScreen } from "./screens/Sessions";
 import { StartScreen } from "./screens/Start";
 import { inboxOf, pickShown, useInboxSel } from "./state/inbox";
+import { answerRequest, useHiddenRequests, withoutHidden } from "./state/answered";
+import { usePending } from "./state/pending";
+import { adjacentLive, isTyping, screenForKey, shortcutCommands, stepForKey } from "./state/shortcuts";
 import { cashOf } from "./state/weekly";
 import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
@@ -18,6 +22,8 @@ import { StoreProvider, useAsync, useStore } from "./state/store";
 import { useTheme } from "./theme";
 import { tildePath, middleEllipsis, isEnded, userHome } from "./format";
 import { useStartFolder } from "./state/folder";
+
+const noop = () => undefined;
 
 function Shell() {
   const loc = useLoc();
@@ -41,31 +47,52 @@ function Shell() {
   // The weekly figure is the current session's provider plan, all models; hidden when none applies.
   const cash = cashOf(money, current?.agent);
   const chosen = useInboxSel();
+  const hidden = useHiddenRequests();
+  const pending = usePending();
   const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
 
   const undo = useCallback(async () => {
     if (!current) return;
-    try {
-      // The same data the Changes panel shows: the log's diffs plus the server's snapshot record (a shell edit has no diff).
-      // A failed read undoes nothing; see undoLast.
-      say(await undoLast({ logTurns: logs[current.id]?.turns, readChanges: () => api.changes(current.id), undo: (n) => api.undo(current.id, n) }));
-    } catch (e) { say((e as Error).message); }
-  }, [current, logs, say]);
+    // One undo at a time: a second press while the first is in flight does nothing.
+    await pending.run("undo", async () => {
+      try {
+        // The same data the Changes panel shows: the log's diffs plus the server's snapshot record (a shell edit has no diff).
+        // A failed read undoes nothing; see undoLast.
+        say(await undoLast({ logTurns: logs[current.id]?.turns, readChanges: () => api.changes(current.id), undo: (n) => api.undo(current.id, n) }));
+      } catch (e) { say((e as Error).message); }
+    });
+  }, [current, logs, say, pending]);
+
+  // The request the needs-you bar shows (answered ones are already gone), which is the one the shortcut answers.
+  const shownReq = pickShown(withoutHidden(inboxOf(sessions, logs), hidden), chosen)?.req ?? null;
+  const allowShown = useCallback(() => {
+    if (shownReq && shownReq.perm.options.includes("allow_once")) void pending.run(`${shownReq.session}:${shownReq.perm.id}:allow_once`, () => answerRequest(api.permission, shownReq.session, shownReq.perm.id, "allow_once", say));
+  }, [shownReq, pending, say]);
+  // Cmd-[ and Cmd-]: the previous / next session that is still running.
+  const stepSession = useCallback((dir: 1 | -1) => {
+    const next = adjacentLive(sessions.filter((s) => !isEnded(s)), current && !isEnded(current) ? current.id : null, dir);
+    if (next) go("sessions", next.id);
+  }, [sessions, current]);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
       const t = e.target as HTMLElement | null;
-      const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable);
+      const typing = isTyping(t);
       const dialogOpen = !!document.querySelector("[role=dialog]");
       if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette((p) => !p); return; }
       if (palette || dialogOpen) return;
       if (mod && e.key.toLowerCase() === "t") { e.preventDefault(); go("start"); return; }
       if (mod && e.key === "Enter" && !(t && t.hasAttribute("data-composer"))) {
-        // The request the bar shows, which is the one this shortcut answers.
-        const first = pickShown(inboxOf(sessions, logs), chosen)?.req;
-        if (first && first.perm.options.includes("allow_once")) { e.preventDefault(); void api.permission(first.session, first.perm.id, "allow_once").catch((er: Error) => say(er.message)); }
+        if (shownReq && shownReq.perm.options.includes("allow_once")) { e.preventDefault(); allowShown(); }
         return;
+      }
+      // Cmd-1..5 and Cmd-[ / Cmd-] never take the key from a field the user is typing in.
+      if (!typing) {
+        const scr = screenForKey(e);
+        if (scr) { e.preventDefault(); go(scr); return; }
+        const step = stepForKey(e);
+        if (step) { e.preventDefault(); stepSession(step); return; }
       }
       if (mod && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); void undo(); return; }
       if (e.key === "Escape") {
@@ -77,7 +104,7 @@ function Shell() {
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [palette, logs, sessions, chosen, loc.screen, current, undo, say]);
+  }, [palette, shownReq, allowShown, stepSession, loc.screen, current, undo]);
 
   const [routeCmds, setRouteCmds] = useState<Cmd[]>([]);
   useEffect(() => {
@@ -95,11 +122,18 @@ function Shell() {
 
   const cmds: Cmd[] = [
     ...sessions.map((s): Cmd => ({ id: `s:${s.id}`, group: "Session", label: `${dn(s.agent)} · ${s.label.split("·")[1]?.trim() ?? s.route}`, hint: s.status, run: () => go("sessions", s.id) })),
-    { id: "new", group: "Start", label: "Start a new session", hint: "⌘T", run: () => go("start") },
-    ...(["sessions", "routes", "fleet", "money", "doctor"] as const).map((s): Cmd => ({ id: `go:${s}`, group: "Go to", label: s[0].toUpperCase() + s.slice(1), run: () => go(s) })),
+    // every shortcut, with its hint; one that cannot act right now (no request waiting, no session) is left out
+    ...shortcutCommands({
+      "⌘K": noop, "⌘T": () => go("start"),
+      "⌘1": () => go("sessions"), "⌘2": () => go("routes"), "⌘3": () => go("fleet"), "⌘4": () => go("money"), "⌘5": () => go("doctor"),
+      "⌘[": () => stepSession(-1), "⌘]": () => stepSession(1),
+      "⌘⏎": shownReq ? allowShown : undefined,
+      "⌘Z": current ? () => void undo() : undefined,
+      "⌘R": () => go("routes"),
+      esc: noop,
+    }),
     { id: "theme", group: "Theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: toggleTheme },
     ...(current && !isEnded(current) ? [{ id: "close", group: "Session", label: "Close session", run: () => void api.close(current.id).then(() => say("Session closed")).catch((e: Error) => say(e.message)) } as Cmd] : []),
-    ...(current ? [{ id: "undo", group: "Undo", label: "Undo the last turn with file changes", hint: "⌘Z", run: () => void undo() } as Cmd] : []),
     ...routeCmds,
   ];
 
@@ -119,7 +153,7 @@ function Shell() {
       {screen === "money" && <MoneyScreen />}
       {screen === "doctor" && <DoctorScreen />}
       {palette && <Palette cmds={cmds} onClose={() => setPalette(false)} />}
-      {toast && <div className="toast" role="status" key={toast.id}>{toast.text}</div>}
+      <ToastStack toast={toast} />
     </div>
   );
 }

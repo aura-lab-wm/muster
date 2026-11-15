@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { RoutesSkeleton } from "../components/Skeletons";
+import { usePending } from "../state/pending";
 import { api } from "../api/client";
 import type { AgentInfo, Route } from "../api/types";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
@@ -75,7 +77,8 @@ export function StartScreen() {
   const [showHidden, setShowHidden] = useState(false);
   const [permission, setPermission] = useState<"bypass" | "ask">("bypass");
   const [cwd, setCwd] = useState("");
-  const [busy, setBusy] = useState(false);
+  const pending = usePending();
+  const busy = pending.busy("start");
   const [error, setError] = useState<string | null>(null);
 
   const home = userHome(boot?.home);
@@ -136,18 +139,18 @@ export function StartScreen() {
   const pickAgent = (name: string) => { setAgent(name); setBuild(null); setRouteId(null); };
 
   const start = async () => {
-    if (!selected || !buildName || !route || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await api.createSession({ agent: selected.name, build: buildName, route: route.id, cwd: cwd || boot?.cwd_default || ".", permission });
-      go("sessions", r.id);
-    } catch (e) {
-      setError((e as Error).message);
-      say((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    if (!selected || !buildName || !route) return;
+    // one start at a time: Enter, the button and the shortcut event all land here
+    await pending.run("start", async () => {
+      setError(null);
+      try {
+        const r = await api.createSession({ agent: selected.name, build: buildName, route: route.id, cwd: cwd || boot?.cwd_default || ".", permission });
+        go("sessions", r.id);
+      } catch (e) {
+        setError((e as Error).message);
+        say((e as Error).message);
+      }
+    });
   };
   useEffect(() => {
     const s = () => void start();
@@ -247,7 +250,7 @@ export function StartScreen() {
             </div>
           </div>
           <div className="st-rack">
-            {!doc && <div className="st-empty">Loading routes…</div>}
+            {!doc && <RoutesSkeleton />}
             {doc && all.length === 0 && <div className="st-empty">{display} has no routes in the catalogue; it runs with its own default.</div>}
             {doc && view === "map" && all.length > 0 && <div className="st-map"><RouteMap display={display} groups={groups} selectedId={route?.id ?? null} onPick={setRouteId} platform={boot?.platform} /></div>}
             {doc && view === "list" && all.length > 0 && (
@@ -303,7 +306,7 @@ export function StartScreen() {
         {error && <span role="alert" className="perr">{error}</span>}
         <div className="acts">
           <button type="button" className="btn" onClick={() => go("sessions")}>Cancel <kbd>esc</kbd></button>
-          <button type="button" className="btn fill" disabled={!route || !buildName || busy} onClick={() => void start()}>Start session <kbd>⏎</kbd></button>
+          <button type="button" className="btn fill" disabled={!route || !buildName || busy} aria-busy={busy || undefined} onClick={() => void start()}>{busy ? "Starting…" : "Start session"} <kbd>⏎</kbd></button>
         </div>
       </footer>
       {doctor.error && <ErrorLine error={doctor.error} />}
