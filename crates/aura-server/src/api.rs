@@ -5,7 +5,7 @@ use crate::util::{bad, conflict, err, not_found, now_rfc3339, now_secs, parse_rf
 use crate::{recent, AppState};
 use aura_core::event::{Event, PermKind};
 use aura_core::manifest::Manifest;
-use aura_core::{doctor, routes, sanitize, snapshot, transcript};
+use aura_core::{doctor, plan_windows, routes, sanitize, snapshot, transcript};
 use aura_drivers::launch::{plan, PlanOpts};
 use aura_drivers::session::{Session, SessionOpts};
 use aura_drivers::Command;
@@ -46,7 +46,7 @@ pub async fn bootstrap(State(st): St) -> ApiResult {
 }
 
 /// The plan windows `/money` reports, read through the same handler so the two cannot disagree.
-async fn plan_windows(st: &Arc<AppState>) -> Vec<routes::PlanWindow> {
+async fn money_windows(st: &Arc<AppState>) -> Vec<Value> {
     let Ok(q) =
         Query::<crate::money::MoneyQ>::try_from_uri(&axum::http::Uri::from_static("/?since=today"))
     else {
@@ -55,19 +55,7 @@ async fn plan_windows(st: &Arc<AppState>) -> Vec<routes::PlanWindow> {
     let Ok(Json(v)) = crate::money::money(State(st.clone()), q).await else {
         return Vec::new();
     };
-    v["plan_windows"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|w| w["provider"] == "Anthropic")
-        .filter_map(|w| {
-            Some(routes::PlanWindow {
-                window: w["window"].as_str()?.to_string(),
-                used_pct: w["used_pct"].as_f64()?,
-                resets_at: w["resets_at"].as_u64(),
-            })
-        })
-        .collect()
+    v["plan_windows"].as_array().cloned().unwrap_or_default()
 }
 
 pub async fn agents(State(st): St) -> ApiResult {
@@ -133,7 +121,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
     let Some(name) = q.agent else {
         return Err(bad("agent is required"));
     };
-    let windows = plan_windows(&st).await;
+    let windows = money_windows(&st).await;
     blocking(move || {
         let m = st.reg.get(&name).ok_or_else(|| {
             not_found(format!("unknown agent {}", sanitize::clean_trunc(&name, 40)))
@@ -180,18 +168,11 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                     ("ok", x.price_note().unwrap_or_default())
                 };
                 let price = route_price(x, billing);
-                // Only Anthropic's windows are read today, so only an Anthropic plan route can be filled.
-                let used = (!gateway && x.where_.starts_with("Anthropic"))
-                    .then(|| routes::plan_use(&x.model, &windows))
-                    .flatten();
-                let plan_use = (!gateway).then(|| {
-                    used.as_ref()
-                        .map(|u| u.text.clone())
-                        .unwrap_or_else(|| "On your plan".to_string())
-                });
-                let limit = used.as_ref().and_then(|u| u.limited.as_ref()).map(
-                    |(w, at)| json!({"window": w, "resets_at": at}),
-                );
+                // plan use comes from the shared plan-window code, the same as `aura routes`
+                let (plan_use, limit) = match plan_windows::route_plan_use(x, &windows) {
+                    Some((t, l)) => (Some(t), l),
+                    None => (None, None),
+                };
                 json!({
                     "id": x.id, "label": x.label, "model": x.model, "where": x.where_, "group": x.group,
                     "where_note": x.where_note, "limit": limit,

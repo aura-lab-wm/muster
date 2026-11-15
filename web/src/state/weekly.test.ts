@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { weeklyFor, windowsFor, type PlanWin } from "./weekly";
+import { planFigures, weeklyFor, windowsFor, type PlanWin } from "./weekly";
 
 const w = (o: Partial<PlanWin> & { window: string; used_pct: number }): PlanWin => ({ provider: "anthropic", provider_label: "Anthropic", age_s: 10, ...o });
 
@@ -28,5 +28,19 @@ describe("weekly figure", () => {
   it("matches a provider by id or by label", () => {
     expect(windowsFor(wins, "claude")).toHaveLength(2);
     expect(windowsFor([w({ window: "week", used_pct: 1, provider: "Anthropic", provider_label: undefined })], "claude")).toHaveLength(1);
+  });
+});
+
+describe("windows of a non-Anthropic plan", () => {
+  const codex = [w({ window: "weekly", window_id: "week", used_pct: 7, provider: "OpenAI", provider_label: "OpenAI" })];
+  it("the top bar shows Codex's weekly figure for a Codex session", () => {
+    expect(weeklyFor(codex, "codex")).toEqual({ pct: 7, stale: false, provider: "OpenAI" });
+    expect(weeklyFor(codex, "claude")).toBeNull();
+  });
+  it("route figures name only the windows that exist", () => {
+    expect(planFigures(codex, "codex")).toEqual([{ label: "week", pct: 7 }]);
+    const both = [...codex, w({ window: "5-hour", window_id: "five_hour", used_pct: 2, provider: "OpenAI", provider_label: "OpenAI" }), w({ window: "weekly Spark", window_id: "week:spark", used_pct: 50, provider: "OpenAI", provider_label: "OpenAI" })];
+    expect(planFigures(both, "codex")).toEqual([{ label: "5 hours", pct: 2 }, { label: "week", pct: 7 }]);
+    expect(planFigures(both, "kimi")).toEqual([]);
   });
 });
