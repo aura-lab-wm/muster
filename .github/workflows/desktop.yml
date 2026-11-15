@@ -1,6 +1,6 @@
 name: desktop
 
-# Unsigned desktop bundles of "aura-ai v1" as workflow artifacts. Nothing is published.
+# Unsigned desktop bundles of "aura-ai" as workflow artifacts. Nothing is published.
 on:
   push:
     branches: [main, "desktop/**", "web/**"]
@@ -67,7 +67,7 @@ jobs:
       - name: Selftest the built binary (no window is created)
         working-directory: apps/desktop
         run: |
-          if [ "$RUNNER_OS" = "macOS" ]; then BIN="target/release/bundle/macos/aura-ai v1.app/Contents/MacOS/aura-ai"
+          if [ "$RUNNER_OS" = "macOS" ]; then BIN="target/release/bundle/macos/aura-ai.app/Contents/MacOS/aura-ai"
           elif [ "$RUNNER_OS" = "Windows" ]; then BIN="target/release/aura-ai.exe"
           else BIN="target/release/aura-ai"; fi
           set +e
@@ -81,7 +81,7 @@ jobs:
         run: find target/release/bundle -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.AppImage' -o -name '*.deb' \) -exec ls -l {} \;
       - uses: actions/upload-artifact@v4
         with:
-          name: aura-ai-v1-${{ runner.os }}
+          name: aura-ai-${{ runner.os }}
           if-no-files-found: error
           path: |
             apps/desktop/target/release/bundle/dmg/*.dmg

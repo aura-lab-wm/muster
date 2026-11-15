@@ -8,7 +8,7 @@ version = "0.1.0"
 edition = "2021"
 license = "UNLICENSED"
 publish = false
-description = "aura-ai v1: the desktop shell (one window onto the local aura-server)"
+description = "aura-ai: the desktop shell (one window onto the local aura-server)"
 build = "build.rs"
 
 [[bin]]

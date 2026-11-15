@@ -1,4 +1,4 @@
-//! aura-ai v1: the desktop shell. One window onto the local aura-server.
+//! aura-ai: the desktop shell. One window onto the local aura-server.
 //!
 //! Hardening, all of it deliberate:
 //! * exactly one window, created here, loading `http://127.0.0.1:<port>/?t=<token>` (a free port,
@@ -45,7 +45,7 @@ fn main() {
     let app = tauri::Builder::default()
         .setup(move |app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("aura-ai v1")
+                .title("aura-ai")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(900.0, 600.0)
                 .devtools(cfg!(debug_assertions))
@@ -55,7 +55,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("cannot build the aura-ai v1 shell");
+        .expect("cannot build the aura-ai shell");
 
     app.run(move |app, event| {
         if let RunEvent::Exit = event {
