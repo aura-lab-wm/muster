@@ -4,8 +4,8 @@
 //! 2. Any `Origin` must be exactly `http://127.0.0.1:<port>` or `http://localhost:<port>` -> 403.
 //!    Methods other than GET and HEAD also need that `Origin` present and `X-Aura: 1` -> 403.
 //!    A WebSocket upgrade needs the pinned `Origin` present.
-//! 3. `GET /?t=<token>` exchanges the per-launch token for the `aura_session` cookie and
-//!    redirects to `/`.
+//! 3. `GET /?t=<token>` (or `GET /menubar?t=<token>`, the desktop popover's own page) exchanges
+//!    the per-launch token for the `aura_session` cookie and redirects to the same path without it.
 //! 4. `/api/*` and `/ws` need the cookie -> 401; so does everything else (the plain page at `/`).
 //!
 //! No CORS header is ever set (any `Access-Control-*` header is stripped from every response).
@@ -141,15 +141,15 @@ async fn check(st: &AppState, req: Request, next: Next) -> Response {
         return forbidden("X-Aura header required");
     }
 
-    // The token exchange: only `GET /?t=...`.
-    if *req.method() == Method::GET && path == "/" {
+    // The token exchange: only `GET /?t=...` and `GET /menubar?t=...`.
+    if *req.method() == Method::GET && (path == "/" || path == "/menubar") {
         if let Some(t) = req.uri().query().and_then(query_token) {
             if !ct_eq(t, &st.token) {
                 return html(StatusCode::UNAUTHORIZED, PLAIN_PAGE);
             }
             return Response::builder()
                 .status(StatusCode::SEE_OTHER)
-                .header(header::LOCATION, "/")
+                .header(header::LOCATION, path.as_str())
                 .header(
                     header::SET_COOKIE,
                     format!("{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/", st.token),

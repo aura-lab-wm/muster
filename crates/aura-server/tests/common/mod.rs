@@ -170,6 +170,11 @@ impl Srv {
         v["id"].as_str().unwrap().to_string()
     }
 
+    /// The in-process counts the desktop menu bar item polls.
+    pub fn tray_summary(&self) -> aura_server::TraySummary {
+        self.handle.as_ref().unwrap().tray_summary()
+    }
+
     pub fn repo(&self) -> PathBuf {
         self.repo.path().to_path_buf()
     }

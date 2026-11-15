@@ -92,6 +92,56 @@ async fn hostile_origin_gets_403_on_get_post_and_ws() {
 }
 
 #[tokio::test]
+async fn the_popover_page_exchanges_the_token_too_and_nothing_else_does() {
+    let s = Srv::new(&[]).await;
+    let r = s
+        .http
+        .get(s.url(&format!("/menubar?t={}", s.token)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 303);
+    assert_eq!(r.headers()["location"], "/menubar");
+    assert!(r.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .starts_with(&format!("aura_session={};", s.token)));
+    // a wrong token on it sets nothing; any other path never exchanges
+    let r = s.http.get(s.url("/menubar?t=nope")).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    assert!(r.headers().get("set-cookie").is_none());
+    for p in [
+        "/menubar/x",
+        "/desktop/open",
+        "/api/v1/bootstrap",
+        "/menubarx",
+    ] {
+        let r = s
+            .http
+            .get(s.url(&format!("{p}?t={}", s.token)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401, "{p}");
+        assert!(r.headers().get("set-cookie").is_none(), "{p}");
+    }
+    // with the cookie the route is the app shell (a client route of the single-page app)
+    let r = s.get("/menubar").await;
+    assert_eq!(r.status(), 200);
+    // a hostile Origin on it gets no cookie
+    let r = s
+        .http
+        .get(s.url(&format!("/menubar?t={}", s.token)))
+        .header("Origin", HOSTILE)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+    assert!(r.headers().get("set-cookie").is_none());
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn a_missing_or_wrong_token_gets_401() {
     let s = Srv::new(&[]).await;
     for path in [
