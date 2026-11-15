@@ -10,6 +10,8 @@ export interface CNode {
   state?: "live" | "wait" | "dim" | "";
   chip?: Billing;
   marker?: ReactNode;
+  /** Brand icon shown before the title. */
+  icon?: ReactNode;
   sel?: boolean;
   /** Pixel top; defaults to the node's order within its column. */
   y?: number;
@@ -84,7 +86,7 @@ export function Circuit(p: {
               onClick={() => p.onSelect?.(n.id)} style={{ left: `${v.x}%`, top: v.y, width: `${v.w}%`, height: nodeH }}>
               {(c.ports === "l" || c.ports === "both") && <span className="pl" aria-hidden="true" />}
               {(c.ports === "r" || c.ports === "both") && <span className="pr" aria-hidden="true" />}
-              <span className="nd-t">{n.marker}<span className="nd-tt">{n.title}</span></span>
+              <span className="nd-t">{n.marker}{n.icon}<span className="nd-tt">{n.title}</span></span>
               {(n.sub || n.chip) && <span className="nd-s">{n.sub && <span className="nd-st">{n.sub}</span>}{n.chip && <Chip billing={n.chip} platform={p.platform} />}</span>}
             </button>
           );

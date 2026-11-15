@@ -1,10 +1,11 @@
+import type { ReactNode } from "react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { Billing } from "../api/types";
 import { BILLING_LABEL } from "../format";
 import { CHIP_CLASS } from "./ui";
 import { oneShot, useEscape, useLeave, useReturnFocus } from "./overlay";
 
-export interface Cmd { id: string; group: string; label: string; hint?: string; run: () => void }
+export interface Cmd { id: string; group: string; label: string; hint?: string; /** A brand icon shown before the label. */ icon?: ReactNode; run: () => void }
 
 /** The query words that match, marked in the label. */
 function Marked({ text, words }: { text: string; words: string[] }) {
@@ -62,7 +63,7 @@ export function Palette({ cmds, onClose: closed }: { cmds: Cmd[]; onClose: () =>
             <Fragment key={c.id}>
               {(k === 0 || shown[k - 1].group !== c.group) && <div className="grp lbl" role="presentation">{c.group}</div>}
               <button id={`pal-${k}`} role="option" aria-selected={k === i} aria-disabled={leaving || undefined} className="opt" tabIndex={-1} onMouseMove={() => setI(k)} onClick={() => run(c)}>
-                <span className="t"><Marked text={c.label} words={words} /></span>
+                {c.icon}<span className="t"><Marked text={c.label} words={words} /></span>
                 {c.hint && <span className="r"><Hint hint={c.hint} /></span>}
               </button>
             </Fragment>

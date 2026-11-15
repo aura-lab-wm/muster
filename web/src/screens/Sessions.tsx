@@ -1,6 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { PermOption, Route, SessionStatus } from "../api/types";
+import { BrandIcon } from "../components/BrandIcon";
 import { Chip, Meter, Rich } from "../components/ui";
 import { ReadoutSkeleton, TranscriptSkeleton, TurnsSkeleton } from "../components/Skeletons";
 import { useEscape, useExit } from "../components/overlay";
@@ -180,8 +181,8 @@ function Channel({ s, n, sel, name, now, log, answering = false }: { s: SessionR
           </>
         )}
       </div>
-      <div className="sx-who" title={s.title ?? undefined}>{name}</div>
-      <div className="sx-mod"><span className="t">{model}{size && !ended ? ` · ${tokens(size)}` : ""}</span><Chip billing={s.billing} /></div>
+      <div className="sx-who" title={s.title ?? undefined}><BrandIcon kind="agent" id={s.agent} name={name} size={20} />{name}</div>
+      <div className="sx-mod"><BrandIcon kind="model" id={model} size={16} /><span className="t">{model}{size && !ended ? ` · ${tokens(size)}` : ""}</span><Chip billing={s.billing} /></div>
       {ended ? (
         <>
           <div className="sx-r5"><span>{s.turns} turn{s.turns === 1 ? "" : "s"}{ranMin != null ? ` · ran ${durationMin(ranMin)}` : ""}</span></div>
@@ -292,11 +293,11 @@ function RouteLine({ summary, log, route, agentName, version }: { summary: Sessi
   const ok = !down && summary.status !== "error" && summary.status !== "exited";
   return (
     <section className="sx-routeln" aria-label={`Route: ${agentName} ${version ?? ""} ${summary.build}, to ${model}, running on ${where}, billed ${summary.billing === "plan" ? "to your plan" : summary.billing}`}>
-      <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><span className="nm">{agentName}</span><span className="v">{version ? `${version} · ` : ""}{summary.build}</span></div>
+      <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><BrandIcon kind="agent" id={summary.agent} name={agentName} size={22} /><span className="nm">{agentName}</span><span className="v">{version ? `${version} · ` : ""}{summary.build}</span></div>
       <span className="sx-wire" />
-      <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><span className="nm">{model}</span>{size ? <span className="v">{tokens(size)}</span> : null}</div>
+      <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><BrandIcon kind="model" id={model} size={22} /><span className="nm">{model}</span>{size ? <span className="v">{tokens(size)}</span> : null}</div>
       <span className="sx-wire" />
-      <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><span className="nm">{where || "Route"}</span><Chip billing={summary.billing} /></div>
+      <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><BrandIcon kind="provider" id={route?.where ?? where} name={where} size={22} /><span className="nm">{where || "Route"}</span><Chip billing={summary.billing} /></div>
       <div className="sx-acts">
         <button type="button" className="sx-ib" aria-label="Split view" title="Split view ⌘\" onClick={() => window.dispatchEvent(new CustomEvent("aura:toggle-inspector"))}>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><rect x="2" y="3" width="12" height="10" /><path d="M8 3v10" /></svg>
@@ -375,17 +376,17 @@ const UserMsg = memo(function UserMsg({ item }: { item: UserItem }) {
 });
 
 const AgentBlock = memo(
-  function AgentBlock({ items, turn, lastT, session, agentName, cursor }: { items: Item[]; turn: Turn | undefined; lastT: number; session: string; agentName: string; cursor: Item | null }) {
+  function AgentBlock({ items, turn, lastT, session, agentName, agentId, cursor }: { items: Item[]; turn: Turn | undefined; lastT: number; session: string; agentName: string; agentId: string; cursor: Item | null }) {
     return (
       <div className="sx-msg">
-        <span className="lbl w cl">{agentName}</span>
+        <span className="lbl w cl bi-row"><BrandIcon kind="agent" id={agentId} name={agentName} size={16} />{agentName}</span>
         <div className="ag" style={{ minWidth: 0 }}>
           {items.map((it, ii) => <AgentItem key={ii} it={it} turn={turn} lastT={lastT} session={session} cursor={cursor === it} />)}
         </div>
       </div>
     );
   },
-  (a, b) => a.turn === b.turn && a.lastT === b.lastT && a.session === b.session && a.agentName === b.agentName && a.cursor === b.cursor && sameItems(a.items, b.items),
+  (a, b) => a.turn === b.turn && a.lastT === b.lastT && a.session === b.session && a.agentName === b.agentName && a.agentId === b.agentId && a.cursor === b.cursor && sameItems(a.items, b.items),
 );
 
 function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined; agentName: string }) {
@@ -446,7 +447,7 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
     else {
       out.push(
         <AgentBlock
-          key={`b${bi}`} items={b.items} turn={turn} lastT={fin ? 0 : L.lastT} session={summary.id} agentName={agentName}
+          key={`b${bi}`} items={b.items} turn={turn} lastT={fin ? 0 : L.lastT} session={summary.id} agentName={agentName} agentId={summary.agent}
           cursor={cursor && b.items.includes(cursor) ? cursor : null}
         />,
       );
@@ -712,7 +713,7 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
     <section className="sx-comp" aria-label="Message">
       <div className="top">
         <button type="button" className="sx-rsel" aria-haspopup="listbox" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
-          <span className="sx-ring ok" style={{ width: 8, height: 8 }} />{model}{where ? ` · ${where}` : ""} <Chip billing={summary.billing} />
+          <span className="sx-ring ok" style={{ width: 8, height: 8 }} /><BrandIcon kind="model" id={model} size={16} />{model}{where ? ` · ${where}` : ""} <Chip billing={summary.billing} />
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
         </button>
         <span className="nt">{note}</span>
@@ -722,7 +723,7 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
         <div className="menu" role="listbox" aria-label="Switch route">
           {choices.map((r) => (
             <button key={r.id} role="option" aria-selected={r.id === summary.route} disabled={pending.busy() && !pending.busy(`route:${r.id}`)} aria-busy={pending.busy(`route:${r.id}`) || undefined} onClick={() => void pick(r)}>
-              <span><b>{r.model}</b> <span style={{ color: "var(--ink-3)" }}>· {r.group ?? r.where}</span></span>
+              <span className="bi-row"><BrandIcon kind="model" id={r.model} size={16} /><b>{r.model}</b>&nbsp;<span style={{ color: "var(--ink-3)" }}>· {r.group ?? r.where}</span></span>
               <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{pending.busy(`route:${r.id}`) ? "Switching…" : price(r)}</span>
             </button>
           ))}
@@ -853,7 +854,7 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
   };
   return (
     <div className="sx-sec">
-      <div className="sx-sh"><span className="lbl">Money</span><Chip billing={summary.billing} /></div>
+      <div className="sx-sh"><span className="lbl bi-row">{wins[0] && <BrandIcon kind="provider" id={wins[0].provider} name={wins[0].provider} size={16} />}Money</span><Chip billing={summary.billing} /></div>
       <div className="sx-money">
         <span className="v">{usd(summary.cost?.charged_usd ?? 0)}</span>
         <span>charged · {summary.billing === "plan" ? "on your plan" : summary.billing === "metered" ? "from the ledger" : "no charge"}</span>

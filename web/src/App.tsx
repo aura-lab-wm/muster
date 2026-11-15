@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api/client";
+import { BrandIcon } from "./components/BrandIcon";
 import { Chrome } from "./components/Chrome";
 import { Palette, type Cmd } from "./components/Palette";
 import { ToastStack } from "./components/Toasts";
@@ -114,7 +115,7 @@ function Shell() {
     loadRoutes(current.agent).then((d) => {
       if (!live) return;
       setRouteCmds(d.routes.filter((r) => r.health !== "down" && !r.disabled).slice(0, 25).map((r) => ({
-        id: `r:${r.id}`, group: "Route", label: `Switch ${dn(current.agent)} to ${r.model} · ${r.where}`, hint: r.billing,
+        id: `r:${r.id}`, group: "Route", label: `Switch ${dn(current.agent)} to ${r.model} · ${r.where}`, hint: r.billing, icon: <BrandIcon kind="model" id={r.model} size={18} />,
         run: () => void api.setModel(current.id, r.id).then(() => say(`Switched to ${r.model}`)).catch((e: Error) => say(e.message)),
       })));
     }).catch(() => undefined);
@@ -122,7 +123,7 @@ function Shell() {
   }, [palette, current?.id, current?.agent, say, agents]);
 
   const cmds: Cmd[] = [
-    ...sessions.map((s): Cmd => ({ id: `s:${s.id}`, group: "Session", label: `${dn(s.agent)} · ${s.label.split("·")[1]?.trim() ?? s.route}`, hint: s.status, run: () => go("sessions", s.id) })),
+    ...sessions.map((s): Cmd => ({ id: `s:${s.id}`, group: "Session", label: `${dn(s.agent)} · ${s.label.split("·")[1]?.trim() ?? s.route}`, hint: s.status, icon: <BrandIcon kind="agent" id={s.agent} name={dn(s.agent)} size={18} />, run: () => go("sessions", s.id) })),
     // every shortcut, with its hint; one that cannot act right now (no request waiting, no session) is left out
     ...shortcutCommands({
       "⌘K": noop, "⌘T": () => go("start"),

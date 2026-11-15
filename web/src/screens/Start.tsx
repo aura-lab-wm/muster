@@ -3,6 +3,7 @@ import { RoutesSkeleton } from "../components/Skeletons";
 import { usePending } from "../state/pending";
 import { api } from "../api/client";
 import type { AgentInfo, Route } from "../api/types";
+import { BrandIcon } from "../components/BrandIcon";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { Chip, ErrorLine, Meter } from "../components/ui";
 import { billingLabel, buildText, driverLabel, expandTilde, price, routeNote, tildePath, tokens, usd, userHome, whereName } from "../format";
@@ -193,7 +194,7 @@ export function StartScreen() {
               return (
                 <button key={a.name} type="button" role="radio" aria-checked={on} className={`st-it${on ? " sel" : ""}${why ? " dis" : ""}`} disabled={!!why} onClick={() => pickAgent(a.name)}>
                   <i className={`st-led${on ? " on" : why ? " off" : ""}`} aria-hidden="true" />
-                  <span className="nmx"><span className="nm">{name}</span>{name.toLowerCase() !== a.name.toLowerCase() && <> <span className="code id">{a.name}</span></>}{why && <> <span className="code id">{a.name}</span></>}</span>
+                  <span className="nmx"><span className="nm bi-row"><BrandIcon kind="agent" id={a.name} name={name} size={20} />{name}</span>{name.toLowerCase() !== a.name.toLowerCase() && <> <span className="code id">{a.name}</span></>}{why && <> <span className="code id">{a.name}</span></>}</span>
                   <span className="ver code">{a.version}</span>
                   {why
                     ? <span className="sub"><span className="chip blk">Blocked</span> {why}</span>
@@ -213,7 +214,7 @@ export function StartScreen() {
               return (
                 <button key={b.name} type="button" role="radio" aria-checked={on} className={`st-it${on ? " sel" : ""}`} onClick={() => setBuild(b.name)}>
                   <i className={`st-led${on ? " on" : ""}`} aria-hidden="true" />
-                  <span className="nmx"><span className="nm">{b.name}</span></span>
+                  <span className="nmx"><span className="nm bi-row"><BrandIcon kind="agent" id={selected.name} name={display} size={18} />{b.name}</span></span>
                   <span className="ver lbl">{k.tag}</span>
                   <span className="sub">{buildText(b.description, selected.version) || `${display} ${selected.version ?? ""}`}</span>
                 </button>
@@ -259,7 +260,7 @@ export function StartScreen() {
                 {groups.map((g) => (
                   <div key={g.key} role="group" aria-label={g.title}>
                     <div className="st-grp">
-                      <span className="gt">{g.routes[0]?.where_note ?? g.title}</span><Chip billing={g.billing} platform={boot?.platform} />
+                      <span className="gt bi-row"><BrandIcon kind="provider" id={g.title} size={18} />{g.routes[0]?.where_note ?? g.title}</span><Chip billing={g.billing} platform={boot?.platform} />
                       {g.billing === "unpriced" && <span className="gn">Bills per token; its rate isn’t in the catalogue</span>}
                     </div>
                     {g.routes.map((r) => {
@@ -268,7 +269,7 @@ export function StartScreen() {
                       return (
                         <button key={r.id} type="button" className={`st-rt${route?.id === r.id ? " sel" : ""}${off ? " off" : ""}`} disabled={!!r.disabled} onClick={() => setRouteId(r.id)} aria-pressed={route?.id === r.id} title={routeNote(r)}>
                           <i className={`st-led${r.health === "ok" ? " on" : r.health === "cold" ? " cold" : ""}`} aria-hidden="true" />
-                          <span className="rn"><span className="nm">{r.model}</span></span>
+                          <span className="rn"><span className="nm bi-row"><BrandIcon kind="model" id={r.model} size={18} />{r.model}</span></span>
                           <span className="hl">{r.limit ? "Limit reached" : r.disabled ? "Unavailable" : HEALTH_WORD[r.health]}</span>
                           <span><Chip billing={r.billing} platform={boot?.platform} /></span>
                           <span className={`pr${pp != null ? " pm" : ""}`}>{pp != null ? <><Meter pct={pp} label={`${Math.round(pp)} percent of the plan window`} /><span>{r.plan_use}</span></> : price(r)}</span>
@@ -294,11 +295,11 @@ export function StartScreen() {
       <footer className="st-path" aria-label="Signal path">
         {route && selected ? (
           <div className="hops">
-            <span className="hop">{display} {selected.version} <span className="d">· {buildName}</span></span>
+            <span className="hop"><BrandIcon kind="agent" id={selected.name} name={display} size={20} />{display} {selected.version} <span className="d">· {buildName}</span></span>
             <Arrow />
-            <span className="hop">{route.model}{route.context ? <span className="d"> · {tokens(route.context)}</span> : null}</span>
+            <span className="hop"><BrandIcon kind="model" id={route.model} size={20} />{route.model}{route.context ? <span className="d"> · {tokens(route.context)}</span> : null}</span>
             <Arrow />
-            <span className="hop">{whereName(route)} <Chip billing={route.billing} platform={boot?.platform} /></span>
+            <span className="hop"><BrandIcon kind="provider" id={whereName(route)} size={20} />{whereName(route)} <Chip billing={route.billing} platform={boot?.platform} /></span>
             <span className={`pnote${route.limit ? " lim" : ""}`}>{summaryText(route, boot?.platform)}</span>
           </div>
         ) : <div className="pnote">Pick an agent with an answering route.</div>}
@@ -339,7 +340,7 @@ export function RouteMap({ display, groups, selectedId, onPick, platform }: { di
       for (const r of g.routes) {
         const sel = r.id === selectedId;
         nodes.push({
-          id: r.id, col: 0, y: TOP + i * ROW, title: r.model, sub: price(r) + (r.context ? ` · ${tokens(r.context)}` : ""),
+          id: r.id, col: 0, y: TOP + i * ROW, title: r.model, icon: <BrandIcon kind="model" id={r.model} size={18} />, sub: price(r) + (r.context ? ` · ${tokens(r.context)}` : ""),
           state: sel ? "live" : r.disabled || r.health === "down" || r.limit ? "dim" : r.health === "cold" ? "wait" : "",
           marker: <i className={`st-led${r.health === "ok" ? " on" : r.health === "cold" ? " cold" : ""}`} aria-hidden="true" />,
           label: `${r.model}, ${g.title}, ${billingLabel(r.billing, platform)}, ${r.health === "ok" ? "answering" : r.health === "cold" ? "cold" : "not answering"}${r.disabled ? `, ${r.disabled}` : ""}`,
@@ -349,7 +350,7 @@ export function RouteMap({ display, groups, selectedId, onPick, platform }: { di
       }
       const y = TOP + ((first + i - 1) / 2) * ROW;
       const healthy = g.routes.filter((r) => r.health === "ok").length;
-      nodes.push({ id: g.key, col: 1, y, title: g.title, sub: `${g.routes.length} ${g.routes.length === 1 ? "route" : "routes"} · ${healthy} answering`, chip: g.billing, state: g.routes.some((r) => r.id === selectedId) ? "live" : healthy === 0 ? "dim" : "" });
+      nodes.push({ id: g.key, col: 1, y, title: g.title, icon: <BrandIcon kind="provider" id={g.title} size={18} />, sub: `${g.routes.length} ${g.routes.length === 1 ? "route" : "routes"} · ${healthy} answering`, chip: g.billing, state: g.routes.some((r) => r.id === selectedId) ? "live" : healthy === 0 ? "dim" : "" });
     }
     return { nodes, edges };
   }, [groups, selectedId, platform]);

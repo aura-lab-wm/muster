@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { DoctorAgent } from "../api/types";
+import { BrandIcon } from "../components/BrandIcon";
 import { PageHead, Page } from "../components/PageHead";
 import { SectionsSkeleton } from "../components/Skeletons";
 import { Button, ErrorLine } from "../components/ui";
@@ -76,7 +77,7 @@ export function DoctorScreen() {
                 const name = agentDisplay(a.name, a.display);
                 return (
                   <Check key={a.name} ok={ok} recheck={recheck} checking={checking}
-                    label={<>{name}{name.toLowerCase() !== a.name.toLowerCase() || a.version ? <span className="dr-id">{[name.toLowerCase() !== a.name.toLowerCase() ? a.name : null, a.version].filter(Boolean).join(" ")}</span> : null}</>}
+                    label={<><span className="bi-row"><BrandIcon kind="agent" id={a.name} name={name} size={20} />{name}</span>{name.toLowerCase() !== a.name.toLowerCase() || a.version ? <span className="dr-id">{[name.toLowerCase() !== a.name.toLowerCase() ? a.name : null, a.version].filter(Boolean).join(" ")}</span> : null}</>}
                     headline={ok ? undefined : a.headline ?? "Needs attention"} detail={detail} fix={ok ? null : a.fix} />
                 );
               })}
@@ -89,7 +90,7 @@ export function DoctorScreen() {
                     const facts = (p.sheet.facts && typeof p.sheet.facts === "object" ? p.sheet.facts : p.sheet) as Record<string, unknown>;
                     return (
                       <details key={p.agent} className="dr-sh">
-                        <summary>{agentDisplay(p.agent, agents.find((x) => x.name === p.agent)?.display)} <span className="dr-id">{String(p.sheet.driver ?? "")}</span></summary>
+                        <summary><span className="bi-row"><BrandIcon kind="agent" id={p.agent} name={p.agent} size={18} />{agentDisplay(p.agent, agents.find((x) => x.name === p.agent)?.display)}</span> <span className="dr-id">{String(p.sheet.driver ?? "")}</span></summary>
                         <dl className="dr-sheet">
                           {Object.entries(facts).map(([k, v]) => (<div key={k}><dt>{k}</dt><dd>{val(v)}</dd></div>))}
                         </dl>
