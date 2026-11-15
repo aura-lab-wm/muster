@@ -629,6 +629,9 @@ pub struct Launch {
     pub state_reason: String,
     /// What to do about it, when known (`Kimi Code is not signed in: run \`kimi login\``).
     pub fix: Option<String>,
+    /// The state is not a guess from local files: a real start of this build, as this account,
+    /// was refused for it (see [`note_start`]).
+    pub confirmed_failure: bool,
 }
 
 impl Launch {
@@ -655,6 +658,7 @@ impl Launch {
             "account": self.identity.as_ref().map(Identity::to_json),
             "source": self.source, "note": self.note,
             "state": self.state, "state_reason": self.state_reason, "fix": self.fix,
+            "confirmed_failure": self.confirmed_failure,
         })
     }
 }
@@ -715,6 +719,7 @@ fn resolve_identity(
         state: "unknown",
         state_reason: String::new(),
         fix: None,
+        confirmed_failure: false,
     };
     let from_login = |l: Login, source: &str, signed_note: &str, none_note: &str| match l {
         Login::Account(i) => mk("account", Some(i), source, ""),
@@ -1075,6 +1080,7 @@ pub fn overlay_start_error(l: &mut Launch, m: &Manifest, aura_home: &Path, home:
         l.state = state;
         l.state_reason = reason;
         l.fix = fix_line(m, state);
+        l.confirmed_failure = true;
     }
 }
 

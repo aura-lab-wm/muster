@@ -458,6 +458,13 @@ async fn read_endpoints_have_the_contracts_fields() {
     assert!(a["start_allowed"].is_boolean());
     assert_eq!(doc["probes"][0]["agent"], "grok");
     assert_eq!(doc["probes"][0]["sheet"]["status"], "ok");
+    // the flag spellings the page may send are all accepted by the real server (refresh=true and
+    // refresh=1 would probe installed agents, so only the no-refresh spellings run here)
+    for q in ["refresh=false", "refresh=0"] {
+        let r = s.get(&format!("/api/v1/doctor?{q}")).await;
+        assert!(r.status().is_success(), "{q}: {}", r.status());
+    }
+    assert_eq!(s.get("/api/v1/doctor?refresh=maybe").await.status(), 400);
 
     // money: empty is fine, and nothing is invented
     let m = s.get_json("/api/v1/money?since=today").await;
