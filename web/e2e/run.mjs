@@ -221,7 +221,8 @@ try {
 
   step("a shell-edit turn (no structured diff) shows its file and Undo after turn_end, with no remount");
   await stopCurrent();
-  current = await startAura(second("shelledit"));
+  const shellCfg = second("shelledit");
+  current = await startAura(shellCfg);
   await page.goto(current.url, { waitUntil: "networkidle" });
   const s3 = await startGrok("edit by shell");
   await until(async () => { const d = await api(page, `/sessions/${s3}`); return d.status === "idle" && d.turns.length === 1; }, "the shell-edit turn to end");
@@ -234,6 +235,15 @@ try {
   assert.match(await dlg3.locator(".sx-dpane .fh .p").innerText(), /^(a|new)\.txt$/, "Open diff resolved to an exact recorded path");
   await shot(page, "11-shell-edit-changes.png");
   await page.keyboard.press("Escape");
+  await dlg3.waitFor({ state: "detached" });
+
+  step("Cmd-Z undoes the shell-edit turn: the file on disk is restored");
+  assert.equal(fs.readFileSync(path.join(shellCfg.cwd, "a.txt"), "utf8"), "agent edit\n", "the shell edit is on disk before the undo");
+  await page.locator("body").click({ position: { x: 2, y: 2 } });
+  await page.keyboard.press("Control+z");
+  await page.getByText(/Undid turn 01 \(2 files\)\. Redo ref/).first().waitFor({ timeout: 20000 });
+  await until(() => readOrNull(path.join(shellCfg.cwd, "a.txt")) === "one\n", "a.txt restored by Cmd-Z");
+  assert.equal(fs.existsSync(path.join(shellCfg.cwd, "new.txt")), false, "new.txt removed by Cmd-Z");
 
   step("menu bar popover: the pending request is listed at /menubar and Allow once resolves it");
   await stopCurrent();

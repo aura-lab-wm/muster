@@ -6,7 +6,7 @@ import { DiffDialog, DiffLines } from "../components/DiffDialog";
 import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, startAgainHref, tokens, usd } from "../format";
 import { go, href } from "../route";
 import { contextTape, ganttOf, initSession, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
-import { changesKey, latestChanged } from "../state/changes";
+import { changesKey, lastUndoable, undoToast } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
 import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
 import { useRoutes } from "../state/routes";
@@ -660,11 +660,6 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
 }
 
 // ---- readout ---------------------------------------------------------------------------------
-function lastFiles(log: SessionState): Record<string, { added: number; removed: number }> {
-  for (let i = log.turns.length - 1; i >= 0; i--) if (Object.keys(log.turns[i].files).length) return log.turns[i].files;
-  return {};
-}
-
 function Readout({ summary, log: given, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
   // An ended session may have no stored events: the readout still works from the summary and turn records.
   const empty = useMemo(() => initSession(summary.id), [summary.id]);
@@ -795,7 +790,6 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
 
 function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const { say } = useStore();
-  const logTurn = [...log.turns].reverse().find((t) => Object.keys(t.files).length) ?? null;
   // Refetch when a turn completes or a file diff arrives; the end-of-turn snapshot can land a moment after turn_end,
   // so a completed turn the record does not have yet is asked for again a few times.
   const key = changesKey(log);
@@ -809,16 +803,15 @@ function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }
     return () => clearTimeout(t);
   }, [behind, tick, data]);
   useEffect(() => { setTick(0); }, [key]);
-  // A shell edit leaves no structured diff, so the snapshot record (what changed per turn) is read beside the log.
-  const snapTurn = data ? [...data.turns].reverse().find((t) => t.files.length) ?? null : null;
-  const latest = latestChanged(logTurn, snapTurn);
-  const files: Record<string, { added: number; removed: number }> = latest?.from === "log" ? lastFiles(log) : Object.fromEntries((snapTurn?.files ?? []).map((f) => [f.path, { added: f.added, removed: f.removed }]));
-  const turn: { n: number } | null = latest?.turn ?? null;
+  // A shell edit leaves no structured diff, so the snapshot record is read beside the log; one selector, shared with Cmd-Z.
+  const latest = lastUndoable(log.turns, data?.turns);
+  const files = latest?.files ?? {};
+  const turn: { n: number } | null = latest;
   const [open, setOpen] = useState<{ turn: number; path: string } | null>(null);
   const paths = Object.keys(files);
   const undo = async () => {
     if (!turn) return;
-    try { const r = await api.undo(summary.id, turn.n); say(`Undid turn ${pad2(turn.n)}. Redo ref ${r.redo_ref}`); } catch (e) { say(errText(e)); }
+    try { const r = await api.undo(summary.id, turn.n); say(undoToast(latest!, r.redo_ref)); } catch (e) { say(errText(e)); }
   };
   return (
     <div className="sx-sec">
