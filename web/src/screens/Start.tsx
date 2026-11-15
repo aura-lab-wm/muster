@@ -78,7 +78,6 @@ export function readPreselect(hash: string): { agent?: string; build?: string; r
 export function StartScreen() {
   const { agents, boot, money, say } = useStore();
   const doctor = useAsync(() => api.doctor(), []);
-  const docs = useRouteDocs(agents.map((a) => a.name));
   const [agent, setAgent] = useState<string | null>(null);
   const [build, setBuild] = useState<string | null>(null);
   const [routeId, setRouteId] = useState<string | null>(null);
@@ -116,6 +115,7 @@ export function StartScreen() {
   }, [agents, doctor.data]);
   const selected = agents.find((a) => a.name === agent) ?? agents.find((a) => a.installed && !guard(a)) ?? null;
   const buildName = selected?.builds.find((b) => b.name === build)?.name ?? selected?.builds[0]?.name ?? null;
+  const docs = useRouteDocs(agents.map((a) => a.name), selected?.name);
   const doc = selected ? docs[selected.name] : undefined;
   const all = doc?.routes ?? [];
 

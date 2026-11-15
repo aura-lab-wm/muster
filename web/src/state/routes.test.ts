@@ -4,7 +4,7 @@ import type { RoutesDoc } from "../api/types";
 const routes = vi.fn();
 vi.mock("../api/client", () => ({ api: { routes: (a: string) => routes(a) } }));
 
-import { ROUTES_TTL_MS, clearRoutesCache, loadRoutes } from "./routes";
+import { ROUTES_TTL_MS, clearRoutesCache, loadRoutes, pullRoutes } from "./routes";
 
 const doc = (limit: { window: string; resets_at: number | null } | null): RoutesDoc => ({
   agent: "claude", display: "Claude Code", installed: true, disabled: null,
@@ -43,5 +43,33 @@ describe("the route cache", () => {
     await Promise.resolve();
     await loadRoutes("claude");
     expect(routes).toHaveBeenCalledTimes(2);
+  });
+
+  it("never asks twice for a request still in flight, even one slower than the TTL", async () => {
+    let finish: (d: RoutesDoc) => void = () => undefined;
+    routes.mockReturnValueOnce(new Promise<RoutesDoc>((r) => { finish = r; }));
+    const a = loadRoutes("claude");
+    vi.setSystemTime(Date.now() + ROUTES_TTL_MS * 3);
+    const b = loadRoutes("claude");
+    expect(routes).toHaveBeenCalledTimes(1);
+    finish(doc(null));
+    expect(await a).toBe(await b);
+  });
+
+  it("asks for the selected agent first and for the others only once it has answered", async () => {
+    const order: string[] = [];
+    let finishFirst: (d: RoutesDoc) => void = () => undefined;
+    routes.mockImplementation((a: string) => {
+      order.push(a);
+      return a === "grok" ? new Promise<RoutesDoc>((r) => { finishFirst = r; }) : Promise.resolve(doc(null));
+    });
+    const got: string[] = [];
+    const done = pullRoutes(["claude", "grok", "qwen"], "grok", (n) => got.push(n));
+    await Promise.resolve();
+    expect(order).toEqual(["grok"]);
+    finishFirst(doc(null));
+    await done;
+    expect(got[0]).toBe("grok");
+    expect(order.sort()).toEqual(["claude", "grok", "qwen"]);
   });
 });

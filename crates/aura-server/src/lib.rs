@@ -86,6 +86,9 @@ pub fn port_from_env() -> Option<u16> {
 type Slot<T> = Mutex<Option<(Instant, T)>>;
 
 pub(crate) struct Cache {
+    /// Held while one caller computes a slow value, so concurrent callers wait for that answer
+    /// instead of each starting the same work (a Start screen asks for every agent's routes at once).
+    pub flight: Mutex<()>,
     pub inventory: Slot<Arc<aura_core::doctor::Inventory>>,
     pub gateway: Slot<Gateway>,
     pub tools: Slot<money::Tools>,
@@ -144,9 +147,12 @@ impl AppState {
     }
 
     pub(crate) fn gateway(&self) -> Gateway {
-        cached(&self.cache.gateway, Duration::from_secs(60), || {
-            aura_core::routes::load_gateway()
-        })
+        cached_once(
+            &self.cache.gateway,
+            &self.cache.flight,
+            Duration::from_secs(60),
+            || aura_core::routes::load_gateway(),
+        )
     }
 
     pub(crate) fn inventory(&self) -> Arc<aura_core::doctor::Inventory> {
@@ -154,6 +160,32 @@ impl AppState {
             Arc::new(aura_core::doctor::inventory(&self.reg))
         })
     }
+}
+
+/// Like [`cached`], but only one caller computes at a time: the others wait on `flight` and then
+/// read the value that caller stored.
+pub(crate) fn cached_once<T: Clone>(
+    slot: &Slot<T>,
+    flight: &Mutex<()>,
+    ttl: Duration,
+    f: impl FnOnce() -> T,
+) -> T {
+    let fresh = || {
+        live::lock(slot)
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < ttl)
+            .map(|(_, v)| v.clone())
+    };
+    if let Some(v) = fresh() {
+        return v;
+    }
+    let _turn = live::lock(flight);
+    if let Some(v) = fresh() {
+        return v;
+    }
+    let v = f();
+    *live::lock(slot) = Some((Instant::now(), v.clone()));
+    v
 }
 
 pub(crate) fn cached<T: Clone>(slot: &Slot<T>, ttl: Duration, f: impl FnOnce() -> T) -> T {
@@ -279,6 +311,7 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
         tx,
         recent: Mutex::new(Vec::new()),
         cache: Cache {
+            flight: Mutex::new(()),
             inventory: Mutex::new(None),
             gateway: Mutex::new(None),
             tools: Mutex::new(None),
@@ -295,4 +328,30 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
             .await;
     });
     Ok((addr, token, ServerHandle { state: st, join }))
+}
+
+#[cfg(test)]
+mod single_flight_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn concurrent_callers_share_one_computation() {
+        let slot: Slot<u32> = Mutex::new(None);
+        let flight = Mutex::new(());
+        let runs = AtomicUsize::new(0);
+        std::thread::scope(|sc| {
+            for _ in 0..8 {
+                sc.spawn(|| {
+                    let v = cached_once(&slot, &flight, Duration::from_secs(60), || {
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(150));
+                        7
+                    });
+                    assert_eq!(v, 7);
+                });
+            }
+        });
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
 }
