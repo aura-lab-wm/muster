@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { Billing, Health, Route, SessionSummary } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
+import { RouteBoard, type BoardAgent } from "../components/RouteBoard";
 import { Chip, Meter, Skeleton, SkeletonGroup, StatusGlyph } from "../components/ui";
 import { BILLING_LABEL, HEALTH_LABEL, pct, price, routeNote, tokens, usd, whereName } from "../format";
 import { useRouteDocs } from "../state/routes";
@@ -30,6 +31,9 @@ export function RoutesScreen() {
   const [hon, setHon] = useState<Record<Health, boolean>>({ ok: true, cold: true, down: true });
   const [selId, setSelId] = useState<string | null>(null);
   const [alt, setAlt] = useState<string | null>(null);
+  // Every route: the board (providers side by side) gives the whole picture; the wires are one click away.
+  const [view, setView] = useState<"board" | "wires">("board");
+  const [expandAll, setExpandAll] = useState(false);
   const [compare, setCompare] = useState(false);
 
 
@@ -144,6 +148,11 @@ export function RoutesScreen() {
   });
 
   const everyRoutes = unique.filter((r) => on[r.billing] && hon[r.health]);
+  /** The agents that can run any of these routes (for a board column's header). */
+  const agentsOf = (routes: Route[]): BoardAgent[] => {
+    const ids = new Set(routes.map((r) => r.id));
+    return agents.filter((a) => docs[a.name]?.routes.some((r) => ids.has(r.id))).map((a) => ({ name: a.name, display: a.display ?? a.name }));
+  };
   // A route picked on the catalogue map (no live session to follow): its own detail in the side panel.
   const picked = !sel && alt ? everyRoutes.find((r) => r.id === alt) ?? null : null;
   const selPlan = selRoute ? planPct(selRoute) : null;
@@ -163,7 +172,7 @@ export function RoutesScreen() {
           <div className={`rtx-stat${waiting > 0 ? " attn" : ""}`}><b>{waiting}</b><span className="lbl">Waiting on you</span></div>
         </div>
       </section>
-      <div className="rtx-cols">
+      <div className={`rtx-cols${mode === "every" && view === "board" && !sel && !picked ? " wide" : ""}`}>
         <aside className="rtx-pane rtx-rail" aria-label="Filters">
           <div className="rtx-sec" role="radiogroup" aria-label="Show">
             <span className="lbl">Show</span>
@@ -194,26 +203,35 @@ export function RoutesScreen() {
             />
           ) : (
             <>
-              <p className="rtx-note">{noneLive ? "No live sessions, so every route of every agent is shown. Start a session to see its own wires." : `${everyRoutes.length} routes across ${agents.length} agents, grouped by where they run.`}</p>
+              <div className="rtx-viewbar">
+                <p className="rtx-note">{`${everyRoutes.length} routes across ${agents.length} agents, grouped by where they run.`}{noneLive ? " Start a session to see its own wires." : ""}</p>
+                {view === "board" && <button type="button" className="btn sm" aria-pressed={expandAll} onClick={() => setExpandAll((v) => !v)}>{expandAll ? "Collapse all" : "Expand all"}</button>}
+                <div className="rtx-seg" role="radiogroup" aria-label="View">
+                  <button type="button" role="radio" aria-checked={view === "board"} className={view === "board" ? "on" : undefined} onClick={() => setView("board")}>Board</button>
+                  <button type="button" role="radio" aria-checked={view === "wires"} className={view === "wires" ? "on" : undefined} onClick={() => setView("wires")}>Wires</button>
+                </div>
+              </div>
               {loadingRoutes ? (
                 <SkeletonGroup label="Loading routes" className="rtx-skel">
                   {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} h={42} w={`${44 - (i % 3) * 4}%`} />)}
                 </SkeletonGroup>
+              ) : view === "board" ? (
+                <RouteBoard groups={groupRoutes(everyRoutes)} agentsOf={agentsOf} selectedId={sel?.route ?? picked?.id ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} expandAll={expandAll} />
               ) : <RouteMap display="Every agent" groups={groupRoutes(everyRoutes)} selectedId={sel?.route ?? picked?.id ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} />}
             </>
           )}
-          <div className="rtx-legend" role="group" aria-label="Legend">
+          {(mode === "live" || view === "wires") && <div className="rtx-legend" role="group" aria-label="Legend">
             <span className="lbl">Legend</span>
             <div className="rtx-lg"><i />Live, tokens flowing</div>
             <div className="rtx-lg"><i className="w" />Waiting on you</div>
             <div className="rtx-lg"><i className="a" />Available</div>
-          </div>
+          </div>}
         </main>
 
-        <aside className="rtx-pane rtx-side" aria-label="Selected route">
+        {!(mode === "every" && view === "board" && !sel && !picked) && <aside className="rtx-pane rtx-side" aria-label="Selected route">
           {!sel && picked ? (
             <div className="rtx-picked">
-              <h2 className="bi-row"><BrandIcon kind="model" id={picked.model || picked.label} size={22} />{picked.label}</h2>
+              <h2 className="bi-row"><BrandIcon kind="model" id={picked.model || picked.label} size={22} />{picked.model || picked.label}</h2>
               <div className="where"><BrandIcon kind="provider" id={picked.where} size={18} />{picked.where_note ?? picked.where}<Chip billing={picked.billing} platform={boot?.platform} /></div>
               <div className="rkv"><span className="lbl">Price</span><span className="v">{price(picked)}</span></div>
               <div className="rkv"><span className="lbl">Context</span><span className="v">{picked.context ? tokens(picked.context) : "Not listed"}</span></div>
@@ -292,7 +310,7 @@ export function RoutesScreen() {
               <div className="rtx-fine">Switching across providers starts a new process and resumes the session; aura carries the turns over.</div>
             </>
           )}
-        </aside>
+        </aside>}
       </div>
     </div>
   );
