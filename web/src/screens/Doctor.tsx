@@ -29,7 +29,7 @@ function Head({ children, right }: { children: string; right?: string }) {
 }
 
 export function DoctorScreen() {
-  const { data: d, error, reload } = useAsync(() => api.doctor(), []);
+  const { data: d, error, reload } = useAsync(() => api.doctor(), [], "doctor");
   const { agents } = useStore();
   const isReady = (a: DoctorAgent) => a.ready ?? (a.binary_found && a.headless_resolved && a.start_allowed);
   const ready = d ? d.agents.filter(isReady).length : 0;

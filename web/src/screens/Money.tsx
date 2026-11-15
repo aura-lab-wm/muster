@@ -195,7 +195,7 @@ function Sources({ rows }: { rows: SourceDetail[] }) {
 
 export function MoneyScreen() {
   const [since, setSince] = useState<"today" | "7d">("today");
-  const { data, error } = useAsync(() => api.money(since), [since]);
+  const { data, error } = useAsync(() => api.money(since), [since], `money:${since}`);
   const d = data as unknown as MoneyDocX | null;
   const period = since === "today" ? "today" : "last 7 days";
   const lead = d && (

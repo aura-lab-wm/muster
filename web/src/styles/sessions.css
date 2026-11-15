@@ -94,6 +94,8 @@
 .sx-thead .ts { margin-left: auto; }
 .sx-msg { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 10px; margin-bottom: 6px; }
 .sx-msg .w { padding-top: 1px; }
+/* the live end stays where the reader scrolled to; this puts them back on it */
+.sx-jump { position: sticky; bottom: 10px; display: flex; align-items: center; gap: 6px; margin: 8px auto 0; background: var(--raised); border: 1px solid var(--line-2); box-shadow: 0 2px 8px var(--shadow); z-index: 2; }
 .sx-msg .w.cl { color: var(--accent); }
 .sx-msg p { margin: 0 0 6px; line-height: 1.45; font-size: 14px; color: var(--ink); white-space: pre-wrap; }
 .sx-msg .ag p { color: var(--ink); }

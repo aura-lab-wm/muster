@@ -5,6 +5,8 @@ import { api, connectWs } from "../api/client";
 import type { AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
 import { isEnded } from "../format";
 import { catchUpPages } from "./catchup";
+import { createCoalescer, planBatch, type Msg } from "./coalesce";
+import { shareState } from "./share";
 import { initSession, reduceAll, reduceEvent, type SessionState } from "./events";
 import { limiter, MAX_FETCHES, planHistory, touchRecent } from "./history";
 
@@ -52,13 +54,13 @@ function reducer(st: State, a: Action): State {
     case "event": {
       const cur = st.logs[a.session] ?? initSession(a.session);
       if (a.ev.seq !== cur.lastSeq + 1) return st; // duplicate, or a gap that catchUp repairs
-      return { ...st, logs: { ...st.logs, [a.session]: reduceEvent(cur, a.ev.event, a.ev.seq) } };
+      return { ...st, logs: { ...st.logs, [a.session]: shareState(st.logs[a.session], reduceEvent(cur, a.ev.event, a.ev.seq)) } };
     }
     case "events": {
       const cur = st.logs[a.session] ?? initSession(a.session);
       const fresh = a.evs.filter((e) => e.seq > cur.lastSeq).sort((x, y) => x.seq - y.seq);
       if (!fresh.length && st.logs[a.session]) return st;
-      return { ...st, logs: { ...st.logs, [a.session]: reduceAll(a.session, fresh, cur) } };
+      return { ...st, logs: { ...st.logs, [a.session]: shareState(st.logs[a.session], reduceAll(a.session, fresh, cur)) } };
     }
   }
 }
@@ -185,6 +187,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     api.agents().then(setAgents).catch(() => undefined);
     refreshMoney();
     const iv = setInterval(refreshMoney, 30_000);
+    // Live events are applied once per animation frame, not once per socket message.
+    const live = createCoalescer<Msg<SeqEvent["event"]>>((batch) => {
+      const { apply, gaps } = planBatch((id) => ref.current.logs[id]?.lastSeq ?? 0, batch);
+      apply.forEach((evs, session) => {
+        dispatch({ t: "events", session, evs });
+        ref.current = reducer(ref.current, { t: "events", session, evs });
+      });
+      gaps.forEach((id) => void catchUp(id));
+    });
     const sock = connectWs({
       onState: setConn,
       onOpen: () => void resync(),
@@ -193,6 +204,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           dispatch({ t: "sessions", sessions: m.sessions });
           reconcile(m.sessions as SessionRow[]);
         } else if (m.type === "resync") {
+          live.flush();
           void resync();
         } else {
           // An ended session nobody has open has no log here; its transcript loads when opened.
@@ -200,16 +212,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const row = ref.current.sessions.find((x) => x.id === m.session);
             if (row && isEnded(row) && selected.current !== m.session) return;
           }
-          const last = ref.current.logs[m.session]?.lastSeq ?? 0;
-          if (m.seq === last + 1) {
-            dispatch({ t: "event", session: m.session, ev: { seq: m.seq, event: m.event } });
-            ref.current = reducer(ref.current, { t: "event", session: m.session, ev: { seq: m.seq, event: m.event } });
-          } else if (m.seq > last + 1) void catchUp(m.session);
+          live.push({ session: m.session, seq: m.seq, event: m.event });
         }
       },
     });
     return () => {
       clearInterval(iv);
+      live.cancel();
       sock.close();
     };
   }, [catchUp, resync, reconcile, refreshMoney]);
@@ -221,14 +230,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   return <C.Provider value={value}>{children}</C.Provider>;
 }
 
-/** Fetch-once hook for the read-only screens. */
-export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]): { data: T | null; error: string | null; reload: () => void } {
-  const [data, setData] = useState<T | null>(null);
+/** The last answer per key, so a screen opened again paints what it showed before while it asks again. */
+const lastAnswer = new Map<string, unknown>();
+
+/**
+ * Fetch-once hook for the read-only screens. With a `key`, the previous answer for that key is the first
+ * paint on a later visit (stale while revalidate) and the fresh answer replaces it.
+ */
+export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], key?: string): { data: T | null; error: string | null; reload: () => void } {
+  const [data, setData] = useState<T | null>(() => (key !== undefined && lastAnswer.has(key) ? (lastAnswer.get(key) as T) : null));
   const [error, setError] = useState<string | null>(null);
   const [n, setN] = useState(0);
   useEffect(() => {
     let live = true;
-    fn().then((d) => live && (setData(d), setError(null))).catch((e: Error) => live && setError(e.message));
+    fn().then((d) => {
+      if (key !== undefined) lastAnswer.set(key, d);
+      if (live) { setData(d); setError(null); }
+    }).catch((e: Error) => live && setError(e.message));
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, n]);

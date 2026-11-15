@@ -1,13 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api/client";
 import { Chrome } from "./components/Chrome";
 import { Palette, type Cmd } from "./components/Palette";
 import { go } from "./route";
 import { useLoc } from "./route";
-import { DoctorScreen } from "./screens/Doctor";
-import { FleetScreen } from "./screens/Fleet";
-import { MoneyScreen } from "./screens/Money";
-import { RoutesScreen } from "./screens/Routes";
+import { DoctorScreen, FleetScreen, MoneyScreen, prefetchScreens, RoutesScreen } from "./screens/lazy";
 import { SessionsScreen } from "./screens/Sessions";
 import { StartScreen } from "./screens/Start";
 import { inboxOf, pickShown, useInboxSel } from "./state/inbox";
@@ -114,10 +111,12 @@ function Shell() {
       />
       {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={() => setPalette(true)} />}
       {screen === "start" && <StartScreen />}
-      {screen === "routes" && <RoutesScreen />}
-      {screen === "fleet" && <FleetScreen />}
-      {screen === "money" && <MoneyScreen />}
-      {screen === "doctor" && <DoctorScreen />}
+      <Suspense fallback={null}>
+        {screen === "routes" && <RoutesScreen />}
+        {screen === "fleet" && <FleetScreen />}
+        {screen === "money" && <MoneyScreen />}
+        {screen === "doctor" && <DoctorScreen />}
+      </Suspense>
       {palette && <Palette cmds={cmds} onClose={() => setPalette(false)} />}
       {toast && <div className="toast" role="status" key={toast.id}>{toast.text}</div>}
     </div>
@@ -125,5 +124,6 @@ function Shell() {
 }
 
 export default function App() {
+  useEffect(() => { prefetchScreens(); }, []);
   return <StoreProvider><Shell /></StoreProvider>;
 }
