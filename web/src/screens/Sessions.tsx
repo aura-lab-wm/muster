@@ -305,7 +305,7 @@ function RouteLine({ summary, log, route, agentName, version }: { summary: Sessi
       {menu && (
         <div className="menu" role="menu" style={{ right: 20, top: 34 }}>
           <button role="menuitem" disabled={pending.busy("close")} aria-busy={pending.busy("close") || undefined} onClick={() => void pending.run("close", async () => { try { await api.close(summary.id); say("Session closed"); } catch (e) { say(errText(e)); } finally { setMenu(false); } })}>{pending.busy("close") ? "Closing…" : "Close session"}</button>
-          <button role="menuitem" onClick={() => { setMenu(false); void navigator.clipboard?.writeText(summary.id); say(`Copied ${summary.id}`); }}>Copy session id</button>
+          <button role="menuitem" onClick={() => { setMenu(false); void (navigator.clipboard?.writeText(summary.id) ?? Promise.reject(new Error("no clipboard"))).then(() => say(`Copied ${summary.id}`), () => say("Could not copy the session id")); }}>Copy session id</button>
         </div>
       )}
     </section>

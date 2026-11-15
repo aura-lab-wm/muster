@@ -24,7 +24,7 @@
 .sx-ch.attn { border-top-color: var(--attn); }
 .sx-ch.ended.sel { border-top-color: var(--rule); }
 .sx-r1 { display: flex; align-items: center; gap: 8px; font-size: var(--label-size); letter-spacing: var(--label-track); font-weight: 600; color: var(--ink-3); text-transform: uppercase; white-space: nowrap; }
-.sx-r1 .st { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); }
+.sx-r1 .st { display: inline-flex; flex-direction: row; align-items: center; gap: 5px; color: var(--ink); background: transparent; } /* start.css owns the bare .st class (a column) */
 .sx-r1 .st.attn { color: var(--attn); }
 .sx-r1 .st.err { color: var(--del-ink); }
 .sx-r1 .tm { margin-left: auto; }
