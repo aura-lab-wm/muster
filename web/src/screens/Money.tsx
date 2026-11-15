@@ -67,7 +67,7 @@ function Windows({ d }: { d: MoneyDocX }) {
         );
       })}
       {d.plan_windows_missing?.map((m) => (
-        <div key={m.label} className="mn-win off">
+        <div key={`${m.provider}:${m.label}`} className="mn-win off">
           <div><b>{m.label}</b> <span className="who">· {m.provider_label ?? m.provider}</span></div>
           <div className="pct off">Not reported</div>
           <Meter pct={0} label={`${m.label}: not reported`} />

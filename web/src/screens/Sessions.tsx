@@ -759,7 +759,7 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
   const turnApi = turn?.costUsd ?? (rec?.cost ? (summary.billing === "metered" ? rec.cost.charged_usd : rec.cost.est_usd) : null);
   const sessionEst = summary.cost?.est_usd ?? log.turns.reduce((a, t) => a + (t.costUsd ?? 0), 0);
   const wins = windowsFor(money?.plan_windows ?? [], summary.agent);
-  const has5 = wins.some((w) => /5/.test(w.window));
+  const has5 = wins.some((w) => /^5-hour/i.test(w.window));
   const resets = (iso: string | number | null | undefined) => {
     const d = resetDate(iso);
     if (!d) return "";
