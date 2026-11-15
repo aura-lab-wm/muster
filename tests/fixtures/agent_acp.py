@@ -14,6 +14,7 @@
   edit      like turn, but rewrites a.txt and creates new.txt in its cwd first
   late      like turn, but sends the usage_update just after the prompt result (kimi does)
   promptfail  session/prompt answers a JSON-RPC error: 429 rate limited
+  refused   session/prompt answers qwen's generic "Internal error" with the real reason in error.data.details (a 402 spend guard, plus a key)
   leak      session/prompt answers an error that carries a credential-shaped token
   latecost  cumulative usage_update cost: 1.0 trails turn 1's result, 3.0 arrives inside turn 2
   flood     like turn, then 5000 more chunks after the result (a consumer must keep reading)
@@ -125,6 +126,9 @@ while True:
         pid = msg["id"]
         if mode == "promptfail":
             out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
+            continue
+        if mode == "refused":
+            out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "Internal error", "data": {"details": "402 spend guard: ollama-cloud model has no confirmed price. Raise it: llm-quota price <model> <in $/1M> <out $/1M>. Authorization: Bearer sk-or-v1-0123456789abcdef0123456789abcdef"}}})
             continue
         if mode == "leak":
             out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "401 from upstream: Authorization: Bearer sk-or-v1-0123456789abcdef0123456789abcdef"}})

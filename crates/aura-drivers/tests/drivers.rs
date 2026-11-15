@@ -1000,6 +1000,32 @@ async fn acp_prompt_failure_ends_the_turn_with_a_retryable_error() {
 }
 
 #[tokio::test]
+async fn acp_generic_internal_error_shows_the_real_reason_from_the_error_data() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "refused");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let evs = r.until(is_end).await;
+    let msg = evs
+        .iter()
+        .find_map(|e| match &e.body {
+            Body::Error { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .expect("an error event");
+    assert!(msg.contains("402 spend guard"), "{msg}");
+    assert!(msg.contains("no confirmed price"), "{msg}");
+    assert!(
+        !msg.contains("sk-or-v1-0123456789abcdef"),
+        "secret leaked: {msg}"
+    );
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn acp_cumulative_cost_that_trails_a_turn_is_charged_to_that_turn() {
     let mut r = rig(Kind::Acp);
     let spec = r.spec(Kind::Acp, "latecost");

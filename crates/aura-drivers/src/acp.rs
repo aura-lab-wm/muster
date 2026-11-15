@@ -4,7 +4,7 @@
 //! aura's client capabilities are all false: an agent that calls `fs/*` or `terminal/*` gets
 //! JSON-RPC `-32601`.
 
-use crate::proto::{classify_error, Ctx, Proto};
+use crate::proto::{classify_error, rpc_error_text, Ctx, Proto};
 use crate::{Command, LaunchSpec, Policy, SessionInfo};
 use aura_core::event::*;
 use aura_core::probe::acp_initialize_params;
@@ -172,10 +172,7 @@ impl Acp {
 
     fn fail(&mut self, cx: &mut Ctx, err: &Value, what: &str) {
         let code = err.get("code").and_then(Value::as_i64);
-        let msg = err
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or("error");
+        let msg = &rpc_error_text(err, "error");
         let (kind, retry) = classify_error(code, msg);
         let full = format!("{what}: {msg}");
         cx.error(kind, &full, retry);
@@ -404,10 +401,7 @@ impl Acp {
                 self.close_run(cx);
                 if let Some(e) = error {
                     let code = e.get("code").and_then(Value::as_i64);
-                    let msg = e
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("prompt failed");
+                    let msg = &rpc_error_text(e, "prompt failed");
                     let (kind, retry) = classify_error(code, msg);
                     cx.error(kind, msg, retry);
                     // The prompt is over: say so, so a consumer never waits for a turn that is not running.
