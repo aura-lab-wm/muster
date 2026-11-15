@@ -1,3 +1,5 @@
+import { usd } from "../format";
+
 export interface PlanWin {
   provider: string; provider_label?: string; window: string; window_id?: string; label?: string;
   used_pct: number; age_s?: number | null; stale?: boolean;
@@ -25,4 +27,9 @@ export function weeklyFor<T extends PlanWin>(wins: T[], agent: string | null | u
   const w = windowsFor(wins, agent).find(isAllModelsWeek);
   if (!w) return null;
   return { pct: w.used_pct, stale: w.stale === true || (w.age_s != null && w.age_s > STALE_AFTER_S), provider: w.provider_label ?? w.provider };
+}
+
+/** The top bar's "$X today · week N%": today's charged amount and the weekly figure of `agent`'s provider plan. */
+export function cashOf(money: { charged: { total_usd: number }; plan_windows?: PlanWin[] } | null | undefined, agent: string | null | undefined) {
+  return { today: usd(money?.charged.total_usd), week: weeklyFor(money?.plan_windows ?? [], agent) };
 }

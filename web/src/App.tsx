@@ -11,11 +11,11 @@ import { RoutesScreen } from "./screens/Routes";
 import { SessionsScreen } from "./screens/Sessions";
 import { StartScreen } from "./screens/Start";
 import { inboxOf, pickShown, useInboxSel } from "./state/inbox";
-import { weeklyFor } from "./state/weekly";
+import { cashOf } from "./state/weekly";
 import { loadRoutes } from "./state/routes";
 import { StoreProvider, useAsync, useStore } from "./state/store";
 import { useTheme } from "./theme";
-import { tildePath, middleEllipsis, isEnded, usd, userHome } from "./format";
+import { tildePath, middleEllipsis, isEnded, userHome } from "./format";
 import { useStartFolder } from "./state/folder";
 
 function Shell() {
@@ -38,8 +38,7 @@ function Shell() {
   const branch = loc.screen === "start" ? (cwd === boot?.cwd_default ? boot?.branch : null) : sessionCwd ? detail.data?.branch : boot?.branch;
   const folder = middleEllipsis(tildePath(cwd, home), 48);
   // The weekly figure is the current session's provider plan, all models; hidden when none applies.
-  const week = weeklyFor(money?.plan_windows ?? [], current?.agent);
-  const cash = { today: usd(money?.charged.total_usd), week };
+  const cash = cashOf(money, current?.agent);
   const chosen = useInboxSel();
   const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
 

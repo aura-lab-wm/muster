@@ -76,6 +76,19 @@ jobs:
           cat selftest.out
           echo "SELFTEST_EXIT=$code"
           exit $code
+      # macOS only: creates the menu bar item (no window, no Dock icon), cycles its three states, exits 0.
+      - name: Selftest the menu bar item (no window is created)
+        if: runner.os == 'macOS'
+        working-directory: apps/desktop
+        run: |
+          BIN="target/release/bundle/macos/aura-ai.app/Contents/MacOS/aura-ai"
+          set +e
+          "$BIN" --selftest-tray > selftest-tray.out 2>&1
+          code=$?
+          cat selftest-tray.out
+          echo "SELFTEST_TRAY_EXIT=$code"
+          grep -qx "tray ok: idle live needs" selftest-tray.out || code=1
+          exit $code
       - name: List the bundles
         working-directory: apps/desktop
         run: find target/release/bundle -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.AppImage' -o -name '*.deb' \) -exec ls -l {} \;
