@@ -6,7 +6,7 @@ import { DiffDialog, DiffLines } from "../components/DiffDialog";
 import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, startAgainHref, tokens, usd } from "../format";
 import { go, href } from "../route";
 import { contextTape, ganttOf, initSession, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
-import { changesKey, lastUndoable, undoToast } from "../state/changes";
+import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
 import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
 import { useRoutes } from "../state/routes";
@@ -795,7 +795,7 @@ function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }
   const key = changesKey(log);
   const done = log.turns.filter((t) => t.endT != null).length;
   const [tick, setTick] = useState(0);
-  const { data } = useAsync(() => api.changes(summary.id), [summary.id, key, tick]);
+  const { data, error } = useAsync(() => api.changes(summary.id), [summary.id, key, tick]);
   const behind = log.open === null && done > 0 && (data?.turns.length ?? 0) < done;
   useEffect(() => {
     if (!behind || tick >= 8) return;
@@ -804,7 +804,10 @@ function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }
   }, [behind, tick, data]);
   useEffect(() => { setTick(0); }, [key]);
   // A shell edit leaves no structured diff, so the snapshot record is read beside the log; one selector, shared with Cmd-Z.
-  const latest = lastUndoable(log.turns, data?.turns);
+  // A failed read picks nothing: the log alone could name an older turn than the shell-only one it missed.
+  const pick = pickUndo(log.turns, error || !data ? null : data.turns);
+  const unreadable = pick.kind === "unreadable" && !!error;
+  const latest = pick.kind === "ok" ? pick.undoable : null;
   const files = latest?.files ?? {};
   const turn: { n: number } | null = latest;
   const [open, setOpen] = useState<{ turn: number; path: string } | null>(null);
@@ -828,7 +831,7 @@ function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }
           </div>
           <div className="sx-fine">Session · {data?.session.files ?? 0} files <span className="plus">+{data?.session.added ?? 0}</span> <span className="minus">−{data?.session.removed ?? 0}</span></div>
         </>
-      ) : <div className="sx-kv"><span>No file changes yet.</span></div>}
+      ) : <div className="sx-kv"><span>{unreadable ? UNREADABLE_TOAST.replace("; nothing was undone", "") + "." : "No file changes yet."}</span></div>}
       {open && <DiffDialog session={summary.id} turn={open.turn} path={open.path} onClose={() => setOpen(null)} />}
     </div>
   );
