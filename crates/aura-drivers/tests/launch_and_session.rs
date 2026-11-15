@@ -154,6 +154,52 @@ fn a_gateway_route_runs_through_the_launcher_with_the_session_id() {
 }
 
 #[test]
+fn a_model_the_agent_advertises_that_is_a_gateway_route_launches_as_the_gateway_route() {
+    use aura_core::catalogue::Offered;
+    let id = "claude-nearai-qwen3.8-27b-abliterated";
+    for agent in ["qwen", "grok"] {
+        let d = tempfile::tempdir().unwrap();
+        let (reg, _) = registry_with(d.path(), agent);
+        let launcher = fake_bin(d.path(), "rocco-agents");
+        let cat = vec![
+            Offered {
+                id: id.into(),
+                name: id.into(),
+                current: false,
+            },
+            Offered {
+                id: "plain-model".into(),
+                name: "Plain".into(),
+                current: false,
+            },
+        ];
+        let g = gw(id, "metered");
+        let listed = aura_core::routes::routes_with_catalogue(
+            reg.get(agent).unwrap(),
+            &g.models,
+            Some(&cat),
+        );
+        for (route, kind) in [(id, "gateway"), ("plain-model", "plan")] {
+            let row = listed.routes.iter().find(|r| r.id == route).unwrap();
+            assert_eq!(row.kind, kind, "{agent} {route}: the listing");
+            let mut o = opts(agent, Some(route), d.path());
+            o.catalogue = Some(cat.clone());
+            o.launcher = Some(launcher.clone());
+            let p = plan(&reg, &o, || gw(id, "metered")).unwrap();
+            // the launch agrees with the listing: billing, launcher and selection
+            assert_eq!(p.billing, row.billing, "{agent} {route}: billing");
+            let through_launcher = p.spec.argv[1] == "exec";
+            assert_eq!(through_launcher, kind == "gateway", "{agent} {route}");
+            assert_eq!(
+                p.spec.select_model.is_some(),
+                kind == "plan",
+                "{agent} {route}"
+            );
+        }
+    }
+}
+
+#[test]
 fn codex_selects_its_model_in_the_protocol() {
     let d = tempfile::tempdir().unwrap();
     let (reg, _) = registry_with(d.path(), "codex");

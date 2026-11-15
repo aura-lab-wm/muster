@@ -289,6 +289,25 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         if denylist::is_banned(id) {
             bail!("{}", denylist::BANNED_PLACEHOLDER);
         }
+        // Resolve the route once, then dispatch by what it resolved to: a model the agent
+        // advertises that is also a gateway route is the gateway route, exactly as the route
+        // listing shows it ([`routes::offered_is_gateway`] is the one rule both use).
+        let manifest_hit = m.plan_routes.iter().any(|p| p.id == id);
+        let mut gw_fetched: Option<Gateway> = None;
+        let mut gateway = Some(gateway);
+        let is_plan_choice = !manifest_hit
+            && routes::lists_offered_models(m)
+            && (id == routes::DEFAULT_ROUTE
+                || (offered_ids(o, m).iter().any(|x| x == id) && {
+                    if m.gateway {
+                        gw_fetched = gateway.take().map(|f| f());
+                    }
+                    !routes::offered_is_gateway(
+                        m,
+                        gw_fetched.as_ref().map_or(&[][..], |g| &g.models[..]),
+                        id,
+                    )
+                }));
         if let Some(p) = m.plan_routes.iter().find(|p| p.id == id) {
             billing = p.billing.clone();
             model = Some(p.flag_value().to_string());
@@ -301,9 +320,7 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
             if m.driver == aura_core::manifest::Driver::ClaudeStream && o.argv_override.is_none() {
                 argv.extend(["--model".into(), p.flag_value().to_string()]);
             }
-        } else if routes::lists_offered_models(m)
-            && (id == routes::DEFAULT_ROUTE || offered_ids(o, m).iter().any(|x| x == id))
-        {
+        } else if is_plan_choice {
             // A model the agent itself offered (or its own default): a plan route. The driver
             // selects the model before the session is ready; `default` selects nothing.
             billing = "plan".into();
@@ -319,11 +336,15 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                     sanitize::clean_trunc(id, 60)
                 );
             }
-            let gw = gateway();
+            let gw = gw_fetched
+                .take()
+                .or_else(|| gateway.take().map(|f| f()))
+                .unwrap_or_default();
+            let bare = id.strip_prefix("rocco/").unwrap_or(id);
             let r = routes::routes_for(m, &gw.models)
                 .routes
                 .into_iter()
-                .find(|r| r.kind == "gateway" && r.id == id)
+                .find(|r| r.kind == "gateway" && (r.id == id || r.id == bare))
                 .ok_or_else(|| {
                     anyhow!(
                         "route {:?} is not a plan route of {} or in the gateway catalogue{}",
@@ -332,6 +353,8 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                         gw.error.map(|e| format!(" ({e})")).unwrap_or_default()
                     )
                 })?;
+            // the route as the listing shows it
+            let id = r.id.as_str();
             if m.route_required {
                 // The agent takes the model through its own config: a per-session overlay names
                 // the route as its default, and the driver confirms it before any prompt.

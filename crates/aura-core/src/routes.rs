@@ -319,6 +319,14 @@ pub fn lists_offered_models(m: &Manifest) -> bool {
     m.driver == crate::manifest::Driver::Acp && !m.route_required
 }
 
+/// Is a model an agent advertises really a gateway route? An agent that is wired to the rocco
+/// gateway lists the gateway's models too: those are gateway routes (billed there), never plan
+/// routes. The route listing and the launch planner both decide with this one function.
+pub fn offered_is_gateway(m: &Manifest, gw: &[GatewayModel], id: &str) -> bool {
+    let bare = id.strip_prefix("rocco/").unwrap_or(id);
+    m.gateway && (id.starts_with("rocco/") || gw.iter().any(|g| g.id == bare))
+}
+
 /// [`routes_for`] plus what the agent itself offers: the manifest's plan routes, then one plan
 /// route per offered model (deduped by id, the denylist applied again), then the gateway rows. An
 /// ACP agent with no known catalogue (`offered` is `None` or empty) still gets one
@@ -345,8 +353,7 @@ pub fn routes_with_catalogue(
         }
         // An agent that is wired to the rocco gateway lists the gateway's models too; those are
         // gateway routes (billed there), never plan routes.
-        let bare = o.id.strip_prefix("rocco/").unwrap_or(&o.id);
-        if m.gateway && (o.id.starts_with("rocco/") || gw.iter().any(|g| g.id == bare)) {
+        if offered_is_gateway(m, gw, &o.id) {
             continue;
         }
         seen.push(o.id.clone());
