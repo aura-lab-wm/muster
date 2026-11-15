@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ageOf, agoMin, durationMin, minutesBetween, resetDate, sessionHeadline, startAgainHref } from "./format";
+import { ageOf, agoMin, durationMin, liveCount, minutesBetween, resetDate, sessionHeadline, startAgainHref } from "./format";
 
 describe("resetDate", () => {
   it("reads a number as epoch seconds, like the Money screen", () => {
@@ -70,5 +70,11 @@ describe("the Start again link", () => {
   });
   it("leaves the route out for the default one", () => {
     expect(startAgainHref({ agent: "grok", build: "x", route: "default", cwd: null })).toBe("#/start?agent=grok&build=x");
+  });
+});
+
+describe("liveCount", () => {
+  it("counts idle sessions as live, not only streaming or waiting", () => {
+    expect(liveCount([{ status: "idle" }, { status: "waiting" }, { status: "streaming" }, { status: "done" }])).toBe(3);
   });
 });

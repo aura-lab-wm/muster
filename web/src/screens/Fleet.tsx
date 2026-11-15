@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "../api/client";
 import { PageHead, Page } from "../components/PageHead";
 import { ErrorLine } from "../components/ui";
-import { ageOf, agentDisplay, driverLabel } from "../format";
+import { ageOf, agentDisplay, driverLabel, liveCount } from "../format";
 import { useAsync, useStore } from "../state/store";
 
 export function FleetScreen() {
@@ -11,7 +11,7 @@ export function FleetScreen() {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const rows = data ?? [];
   const ok = rows.filter((r) => r.health === "ok").length;
-  const live = sessions.filter((s) => s.status === "streaming" || s.status === "waiting").length;
+  const live = liveCount(sessions);
   const maxSess = Math.max(1, ...rows.map((r) => r.sessions_7d));
   return (
     <Page>

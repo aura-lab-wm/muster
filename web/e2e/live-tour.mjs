@@ -39,8 +39,8 @@ try {
   // bypass default in the operator's own settings never asks.
   const pick = (agent, r) => ({ agent, build: (agents.agents ?? agents).find((x) => x.name === agent)?.builds?.[0]?.name, route: r });
   const askWith = process.env.TOUR_ASK_AGENT ? pick(process.env.TOUR_ASK_AGENT, process.env.TOUR_ASK_ROUTE) : { agent: "claude", build, route };
-  const mk = async (permission, prompt) => {
-    const { id } = await post("/sessions", { ...(permission === "ask" ? askWith : { agent: "claude", build, route }), cwd: repo, permission });
+  const mk = async (permission, prompt, other) => {
+    const { id } = await post("/sessions", { ...(permission === "ask" || other ? askWith : { agent: "claude", build, route }), cwd: repo, permission });
     ids.push(id);
     await post(`/sessions/${id}/prompt`, { text: prompt });
     return id;
@@ -51,9 +51,10 @@ try {
   await post(`/sessions/${ended}/close`);
   await until(async () => ["done", "exited"].includes(await st(ended)), "ended");
   const a = await mk("bypass", "Create notes.txt containing one line, then stop.");
-  const b = await mk("bypass", "Create todo.txt containing two short lines, then stop.");
+  const b = await mk("bypass", "Create todo.txt containing two short lines, then stop.", true); // on the second plan agent when given: it writes files, so Changes has a diff
   const c = await mk("ask", "Run the shell command `ln -s README.md wait-link && ls -l wait-link` and show me the output.");
   await until(async () => (await st(a)) === "idle" && (await st(b)) === "idle", "bypass turns", 180000);
+  await until(async () => (await api(page, `/sessions/${b}/changes`)).turns?.length > 0, "the changes snapshot", 60000).catch(() => console.log("no changes snapshot for b"));
   await until(async () => (await api(page, `/sessions/${c}`)).pending_permissions?.length > 0 || (await page.evaluate((c) => fetch(`/api/v1/sessions/${c}/events`).then((r) => r.json()), c)).events.some((e) => e.type === "permission_request"), "permission", 120000).catch(async (e) => { const ev = await page.evaluate((c) => fetch(`/api/v1/sessions/${c}/events`).then((r) => r.json()), c); console.log("c events:", ev.events.map((x) => x.type).join(" ")); throw e; });
   console.log("sessions", JSON.stringify({ ended, a, b, c }), "statuses", await st(a), await st(b), await st(c));
   const base = aura.url.replace(/\/\?t=.*/, "/");

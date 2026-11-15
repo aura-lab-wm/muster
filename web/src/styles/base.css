@@ -20,6 +20,7 @@ body { overflow: hidden; background: var(--bg); }
 
 /* code: paths, commands, diffs, ids, the working folder, route ids */
 .code, code, kbd, pre { font-family: var(--code); }
+span.cb { display: block; margin: 6px 0; padding: 8px 12px; font-family: var(--code); font-size: 12px; line-height: 1.5; white-space: pre; overflow-x: auto; background: var(--sunken); color: var(--ink); border: 1px solid var(--line); }
 code.c { font-size: 12.5px; padding: 1px 6px; background: var(--sunken); color: var(--ink); }
 
 .lbl { font-size: var(--label-size); letter-spacing: var(--label-track); text-transform: uppercase; color: var(--ink-3); font-weight: 600; }

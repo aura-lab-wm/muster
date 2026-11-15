@@ -207,11 +207,12 @@
   .app:has(.sx) { height: auto; min-height: 100vh; overflow: visible; }
   .sx { overflow: visible; }
   body:has(.sx) { overflow: auto; }
-  .sx-strip { overflow-x: auto; }
-  .sx-chs { overflow: visible; }
-  .sx-ch { flex: 0 0 250px; }
+  .sx-strip { overflow: hidden; }
+  .sx-chs { overflow-x: auto; }
+  .sx-new { display: none; }
+  .sx-rl span:nth-child(3) { display: none; }
+  .sx-ch { flex: 0 0 250px; min-width: 250px; }
   .sx-earlier { flex: 0 0 230px; }
-  .sx-new { flex: 0 0 150px; }
   .sx-body { flex-direction: column; }
   .sx-readout { width: auto; border-left: 0; border-top: 1px solid var(--line-2); padding-left: 12px; padding-right: 12px; }
   .sx-scroll { overflow: visible; }
@@ -225,7 +226,12 @@
   .sx-comp .in { flex-direction: column; align-items: stretch; }
   .sx-comp .top { flex-wrap: wrap; padding: 6px 10px; }
   .sx-msg { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-  .sx-need .mx { flex-wrap: wrap; white-space: normal; }
+  .sx-need { position: sticky; bottom: 0; z-index: 5; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 10px; align-items: center; padding: 8px 12px 0; min-height: 0; }
+  .sx-need .mx { flex-direction: column; align-items: stretch; gap: 2px; }
+  .sx-need .mx .lbl { display: none; }
+  .sx-need .nm, .sx-need .cmdc { white-space: nowrap; }
+  .sx-need .act { grid-column: 1 / -1; flex-wrap: wrap; gap: 6px; padding: 8px 0 10px; }
+  .sx-need .act kbd { display: none; }
 }
 
 /* ---- ⌘K palette and Changes dialog ---- */
