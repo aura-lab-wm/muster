@@ -121,14 +121,21 @@ pub fn summary(home: &Path, id: &str, rec: &Rec) -> Value {
         .rev()
         .find(|t| !t["context_used"].is_null() || !t["context_size"].is_null());
     let label = status_label(rec);
+    let first = transcript::first_prompt(home, id);
     json!({
         "id": id, "agent": l["agent"], "build": l["build"], "route": l["route"].as_str().unwrap_or("default"), "label": label,
         "billing": billing_of(l), "status": status_of(l), "needs_you": false,
         "context": ctx.map(|t| json!({"used": t["context_used"], "size": t["context_size"]})),
-        "cost": cost_of(rec), "started_at": l["start"], "turns": rec.turns.len(),
+        "cost": cost_of(rec), "started_at": l["start"], "turns": turn_count(rec.turns.len(), first.is_some()),
         "ended_at": ended_at(home, id, l), "cwd": l["cwd"],
-        "title": transcript::first_prompt(home, id).map(|p| clip_title(&p)),
+        "title": first.map(|p| clip_title(&p)),
     })
+}
+
+/// Turn rows are written when a turn ends, so a turn the agent died in has none. A session with a
+/// prompt in its transcript but no turn row ran one turn that never finished: count it.
+fn turn_count(rows: usize, prompted: bool) -> usize {
+    rows.max(usize::from(prompted))
 }
 
 /// The prompts of a session in order, from its transcript: one per turn that a prompt started
@@ -205,4 +212,14 @@ pub fn summaries(home: &Path, limit: usize) -> Vec<Value> {
         .into_iter()
         .map(|(id, r)| summary(home, id, r))
         .collect()
+}
+
+#[cfg(test)]
+mod turn_count_tests {
+    #[test]
+    fn a_turn_the_agent_died_in_still_counts() {
+        assert_eq!(super::turn_count(0, true), 1);
+        assert_eq!(super::turn_count(0, false), 0);
+        assert_eq!(super::turn_count(3, true), 3);
+    }
 }

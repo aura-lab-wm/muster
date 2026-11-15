@@ -119,6 +119,8 @@ function Rail({ current }: { current: string | null }) {
   const now = useNow();
   const shown = all || earlier.length <= EARLIER_CAP ? earlier : earlier.slice(0, EARLIER_CAP);
   const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
+  // With no finished sessions there is nothing to list: the screen gets the whole width.
+  if (earlier.length === 0) return null;
   if (!open) {
     return (
       <button type="button" className="sx-rail-tab" aria-expanded="false" aria-label={`Earlier sessions, ${earlier.length}`} onClick={() => setOpen(true)}>

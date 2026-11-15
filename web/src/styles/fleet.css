@@ -13,7 +13,7 @@
 
 .rackwrap { flex: 1; min-height: 0; overflow: auto; padding: 4px 32px 32px; }
 .rack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.rk-row { display: grid; grid-template-columns: 30px 16px minmax(170px, 1.15fr) 96px 116px minmax(0, 1.25fr) 96px 120px minmax(170px, 1.35fr) 104px 128px; column-gap: 18px; align-items: center; min-width: 0; }
+.rk-row { display: grid; grid-template-columns: 16px minmax(170px, 1.15fr) 96px 116px minmax(0, 1.25fr) 96px 120px minmax(170px, 1.35fr) 104px 128px; column-gap: 18px; align-items: center; min-width: 0; }
 .rk-hdr { padding: 0 18px 2px 0; }
 .rk-hdr .lbl { white-space: nowrap; }
 .mod { background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); overflow: hidden; }
@@ -56,3 +56,12 @@
   .rk-detail { margin: 0 12px 12px 12px; }
 }
 .rk-short { margin: 0 14px 10px 48px; font-size: 12.5px; color: var(--ink-2); }
+
+/* the rack ears (slot numbers and screws) were decoration: the row starts at its status light */
+.rk-row > .ear, .rk-hdr > span:first-child { display: none; }
+.mod .rk-row { padding-left: 18px; }
+.rk-hdr { padding-left: 18px; }
+.rk-detail, .rk-short { margin-left: 52px; }
+@media (max-width: 900px) {
+  .rk-row { grid-template-columns: 0 20px minmax(0, 1fr) auto; column-gap: 12px; }
+}
