@@ -14,7 +14,8 @@ import { needsYou } from "./state/events";
 import { loadRoutes } from "./state/routes";
 import { StoreProvider, useAsync, useStore } from "./state/store";
 import { useTheme } from "./theme";
-import { shortPath } from "./format";
+import { folderLine, userHome } from "./format";
+import { useStartFolder } from "./state/folder";
 
 function Shell() {
   const loc = useLoc();
@@ -28,8 +29,14 @@ function Shell() {
   }, [sessions, loc.id]);
   const detail = useAsync(() => (current ? api.session(current.id) : Promise.resolve(null)), [current?.id]);
   const permission = loc.screen === "sessions" ? detail.data?.permission ?? null : null;
-  const cwd = detail.data?.cwd ?? boot?.cwd_default ?? "";
-  const meta = `${shortPath(cwd, boot?.home?.replace(/\/\.aura-ai$/, ""))}${boot?.branch ? ` · ${boot.branch}` : ""}`;
+  const startFolder = useStartFolder();
+  const home = userHome(boot?.home);
+  // Sessions: the selected session's folder. Start: the folder being started in. Both carry the branch when it is known.
+  const sessionCwd = detail.data?.cwd;
+  const cwd = loc.screen === "start" ? startFolder ?? boot?.cwd_default ?? "" : sessionCwd ?? boot?.cwd_default ?? "";
+  const branch = loc.screen === "start" ? (cwd === boot?.cwd_default ? boot?.branch : null) : sessionCwd ? detail.data?.branch : boot?.branch;
+  const meta = folderLine(cwd, home, branch);
+  const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
 
   const undo = useCallback(async () => {
     if (!current) return;
@@ -75,15 +82,15 @@ function Shell() {
     loadRoutes(current.agent).then((d) => {
       if (!live) return;
       setRouteCmds(d.routes.filter((r) => r.health !== "down" && !r.disabled).slice(0, 25).map((r) => ({
-        id: `r:${r.id}`, group: "Route", label: `Switch ${current.agent} to ${r.model} · ${r.group ?? r.where}`, hint: r.billing,
+        id: `r:${r.id}`, group: "Route", label: `Switch ${dn(current.agent)} to ${r.model} · ${r.where}`, hint: r.billing,
         run: () => void api.setModel(current.id, r.id).then(() => say(`Switched to ${r.model}`)).catch((e: Error) => say(e.message)),
       })));
     }).catch(() => undefined);
     return () => { live = false; };
-  }, [palette, current?.id, current?.agent, say]);
+  }, [palette, current?.id, current?.agent, say, agents]);
 
   const cmds: Cmd[] = [
-    ...sessions.map((s): Cmd => ({ id: `s:${s.id}`, group: "Session", label: `${s.agent} · ${s.label.split("·")[1]?.trim() ?? s.route}`, hint: s.status, run: () => go("sessions", s.id) })),
+    ...sessions.map((s): Cmd => ({ id: `s:${s.id}`, group: "Session", label: `${dn(s.agent)} · ${s.label.split("·")[1]?.trim() ?? s.route}`, hint: s.status, run: () => go("sessions", s.id) })),
     { id: "new", group: "Start", label: "Start a new session", hint: "⌘T", run: () => go("start") },
     ...(["sessions", "routes", "fleet", "money", "doctor"] as const).map((s): Cmd => ({ id: `go:${s}`, group: "Go to", label: s[0].toUpperCase() + s.slice(1), run: () => go(s) })),
     { id: "theme", group: "Theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: toggleTheme },

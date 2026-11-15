@@ -15,5 +15,6 @@ candidates_windows = ["~/AppData/Roaming/npm/qwen.cmd", "~/AppData/Local/Program
 
 [[builds]]
 name = "default"
+description = "Qwen Code {version}, as installed"
 via = "/opt/homebrew/bin/qwen -> node_modules/@qwen-code/qwen-code/cli-entry.js"
 proof = "PROVEN 2026-11-14: `qwen --help` lists --acp (Starts the agent in ACP mode)"

@@ -139,6 +139,70 @@ pub fn local_midnight() -> u64 {
     midnight_at(now, local_offset_secs(now))
 }
 
+/// The git branch of the checkout holding `cwd`, read from `.git/HEAD` and nothing else. git is
+/// never spawned (its hooks and filters must not run for a label). A `.git` file points at a
+/// worktree's gitdir only when that directory sits under a `worktrees` or `modules` folder; every
+/// file read is bounded; a symlinked `.git` or `HEAD`, a missing file or anything unexpected is
+/// `None`. A detached HEAD reads `detached 1a2b3c4`.
+pub fn git_branch(cwd: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    use std::path::{Path, PathBuf};
+    fn small(p: &Path) -> Option<String> {
+        let m = std::fs::symlink_metadata(p).ok()?;
+        if !m.is_file() || m.len() > 4096 {
+            return None;
+        }
+        let mut b = String::new();
+        std::fs::File::open(p)
+            .ok()?
+            .take(4096)
+            .read_to_string(&mut b)
+            .ok()?;
+        Some(b)
+    }
+    let mut dir: PathBuf = cwd.to_path_buf();
+    for _ in 0..40 {
+        let dot = dir.join(".git");
+        if let Ok(m) = std::fs::symlink_metadata(&dot) {
+            let gitdir = if m.is_dir() {
+                dot
+            } else if m.is_file() {
+                let text = small(&dot)?;
+                let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+                let t = Path::new(target);
+                let t = if t.is_absolute() {
+                    t.to_path_buf()
+                } else {
+                    dir.join(t)
+                };
+                let t = std::fs::canonicalize(t).ok()?;
+                let kind = t.parent()?.file_name()?.to_str()?;
+                if kind != "worktrees" && kind != "modules" {
+                    return None;
+                }
+                t
+            } else {
+                return None;
+            };
+            let head = small(&gitdir.join("HEAD"))?;
+            let head = head.lines().next()?.trim();
+            if let Some(r) = head.strip_prefix("ref: refs/heads/") {
+                let ok = !r.is_empty()
+                    && r.len() <= 100
+                    && !r.contains("..")
+                    && r.chars().all(|c| !c.is_control());
+                return ok.then(|| aura_core::sanitize::clean(r));
+            }
+            let hex = head.len() == 40 && head.chars().all(|c| c.is_ascii_hexdigit());
+            return hex.then(|| format!("detached {}", &head[..7]));
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+    None
+}
+
 pub fn token() -> anyhow::Result<String> {
     let mut b = [0u8; 32];
     getrandom::getrandom(&mut b).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
@@ -215,6 +279,75 @@ mod tests {
         assert!(off.abs() <= 14 * 3600 && off % 900 == 0, "offset {off}");
         let m = local_midnight();
         assert!(m <= now && now - m < 86400 + 3600, "midnight {m} now {now}");
+    }
+
+    fn repo(head: &str) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".git")).unwrap();
+        std::fs::write(d.path().join(".git/HEAD"), head).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_branch_comes_from_head_in_a_normal_repo_and_from_a_subfolder() {
+        let d = repo("ref: refs/heads/improve/names\n");
+        assert_eq!(git_branch(d.path()).as_deref(), Some("improve/names"));
+        let sub = d.path().join("a/b");
+        std::fs::create_dir_all(&sub).unwrap();
+        assert_eq!(git_branch(&sub).as_deref(), Some("improve/names"));
+    }
+
+    #[test]
+    fn a_worktree_git_file_is_followed_only_into_a_worktrees_folder() {
+        let main = repo("ref: refs/heads/main\n");
+        let wt = main.path().join(".git/worktrees/w1");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+        let tree = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tree.path().join(".git"),
+            format!("gitdir: {}\n", wt.display()),
+        )
+        .unwrap();
+        assert_eq!(git_branch(tree.path()).as_deref(), Some("feature"));
+        // a pointer anywhere else is refused, even to a real gitdir
+        let elsewhere = main.path().join(".git");
+        let t2 = tempfile::tempdir().unwrap();
+        std::fs::write(
+            t2.path().join(".git"),
+            format!("gitdir: {}\n", elsewhere.display()),
+        )
+        .unwrap();
+        assert_eq!(git_branch(t2.path()), None);
+    }
+
+    #[test]
+    fn detached_garbage_and_missing_heads_are_handled() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            git_branch(repo(&format!("{sha}\n")).path()).as_deref(),
+            Some("detached 0123456")
+        );
+        assert_eq!(git_branch(repo("what is this\n").path()), None);
+        assert_eq!(git_branch(repo("ref: refs/heads/a..b\n").path()), None);
+        assert_eq!(git_branch(repo(&"x".repeat(9000)).path()), None);
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".git")).unwrap();
+        assert_eq!(git_branch(d.path()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_head_or_git_dir_is_not_followed() {
+        let d = tempfile::tempdir().unwrap();
+        let real = repo("ref: refs/heads/secret\n");
+        std::fs::create_dir_all(d.path().join(".git")).unwrap();
+        std::os::unix::fs::symlink(real.path().join(".git/HEAD"), d.path().join(".git/HEAD"))
+            .unwrap();
+        assert_eq!(git_branch(d.path()), None);
+        let e = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(real.path().join(".git"), e.path().join(".git")).unwrap();
+        assert_eq!(git_branch(e.path()), None);
     }
 
     #[test]

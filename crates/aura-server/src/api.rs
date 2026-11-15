@@ -38,8 +38,34 @@ pub async fn bootstrap(State(st): St) -> ApiResult {
         "port": st.port,
         "home": st.home.to_string_lossy(),
         "cwd_default": st.cwd_default.to_string_lossy(),
+        "branch": crate::util::git_branch(&st.cwd_default),
         "theme": "system",
     })))
+}
+
+/// The plan windows `/money` reports, read through the same handler so the two cannot disagree.
+async fn plan_windows(st: &Arc<AppState>) -> Vec<routes::PlanWindow> {
+    let Ok(q) =
+        Query::<crate::money::MoneyQ>::try_from_uri(&axum::http::Uri::from_static("/?since=today"))
+    else {
+        return Vec::new();
+    };
+    let Ok(Json(v)) = crate::money::money(State(st.clone()), q).await else {
+        return Vec::new();
+    };
+    v["plan_windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["provider"] == "Anthropic")
+        .filter_map(|w| {
+            Some(routes::PlanWindow {
+                window: w["window"].as_str()?.to_string(),
+                used_pct: w["used_pct"].as_f64()?,
+                resets_at: w["resets_at"].as_u64(),
+            })
+        })
+        .collect()
 }
 
 pub async fn agents(State(st): St) -> ApiResult {
@@ -105,6 +131,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
     let Some(name) = q.agent else {
         return Err(bad("agent is required"));
     };
+    let windows = plan_windows(&st).await;
     blocking(move || {
         let m = st.reg.get(&name).ok_or_else(|| {
             not_found(format!("unknown agent {}", sanitize::clean_trunc(&name, 40)))
@@ -155,10 +182,23 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                         || json!({"in_per_m": i.map(|v| v * 1e6), "out_per_m": o.map(|v| v * 1e6)}),
                     )
                 });
+                // Only Anthropic's windows are read today, so only an Anthropic plan route can be filled.
+                let used = (!gateway && x.where_.starts_with("Anthropic"))
+                    .then(|| routes::plan_use(&x.model, &windows))
+                    .flatten();
+                let plan_use = (!gateway).then(|| {
+                    used.as_ref()
+                        .map(|u| u.text.clone())
+                        .unwrap_or_else(|| "On your plan".to_string())
+                });
+                let limit = used.as_ref().and_then(|u| u.limited.as_ref()).map(
+                    |(w, at)| json!({"window": w, "resets_at": at}),
+                );
                 json!({
                     "id": x.id, "label": x.label, "model": x.model, "where": x.where_, "group": x.group,
+                    "where_note": x.where_note, "limit": limit,
                     "billing": billing, "price": price,
-                    "plan_use": (!gateway).then(|| format!("counts against the {} plan", m.display)),
+                    "plan_use": plan_use,
                     "context": x.ctx, "health": health, "note": note,
                     "kind": x.kind, "vision": x.vision, "reasoning": x.reasoning,
                 })
@@ -214,8 +254,18 @@ pub async fn fleet(State(st): St) -> ApiResult {
                     ("ok", None)
                 };
                 let patch = inv.patch.by_agent.get(&m.name);
+                let last_route = last.and_then(|r| r.launch["route"].as_str());
+                let last_label = last_route.map(|id| {
+                    let pick = |rs: Vec<routes::Route>| rs.into_iter().find(|r| r.id == id);
+                    pick(routes::routes_for(m, &[]).routes)
+                        .or_else(|| m.gateway.then(|| pick(routes::routes_for(m, &st.gateway().models).routes)).flatten())
+                        .map(|r| format!("{} · {}", r.model, r.where_.strip_suffix(" plan").unwrap_or(&r.where_)))
+                        .unwrap_or_else(|| sanitize::clean_trunc(id, 60))
+                });
+                let (health_label, health_short) = fleet_health(i.installed, why.as_deref());
                 json!({
                     "agent": m.name, "display": m.display, "version": i.version, "driver": i.driver,
+                    "last_route_label": last_label, "health_label": health_label, "health_short": health_short,
                     "builds": i.builds.iter().filter_map(|b| b["name"].as_str()).collect::<Vec<_>>(), "builds_info": i.builds, "patch_state": patch.map(|p| p.state.clone()),
                     "patch_drift": patch.and_then(|p| p.drift.clone()),
                     "sessions_7d": n7, "last_route": last.and_then(|r| r.launch["route"].as_str()),
@@ -227,6 +277,24 @@ pub async fn fleet(State(st): St) -> ApiResult {
         Ok(Json(Value::Array(rows)))
     })
     .await?
+}
+
+/// The short status word and one short reason for a Fleet row; the full text stays in `health_reason`.
+fn fleet_health(installed: bool, why: Option<&str>) -> (&'static str, Option<String>) {
+    match (installed, why) {
+        (false, _) => ("Not installed", Some("Install it to use it".into())),
+        (true, None) => ("Ready", None),
+        (true, Some(w)) => {
+            let short = if w.contains("names a banned route") {
+                "Its profile names a banned default".to_string()
+            } else if w.contains("profile is missing") {
+                "No acp profile yet".to_string()
+            } else {
+                sanitize::clean_trunc(w.split(';').next().unwrap_or(w), 60)
+            };
+            ("Blocked", Some(short))
+        }
+    }
 }
 
 pub async fn sessions(State(st): St) -> ApiResult {
@@ -242,13 +310,22 @@ fn get_live(st: &AppState, id: &str) -> Result<Arc<Live>, Response> {
 
 pub async fn session_detail(State(st): St, Path(id): Path<String>) -> ApiResult {
     if let Some(l) = st.live(&id) {
-        return Ok(Json(detail(&l.meta, &lock(&l.state))));
+        let mut v = detail(&l.meta, &lock(&l.state));
+        let cwd = PathBuf::from(l.meta.cwd.clone());
+        v["branch"] = json!(blocking(move || crate::util::git_branch(&cwd)).await?);
+        return Ok(Json(v));
     }
     let home = st.home.clone();
     blocking(move || {
         recent::load(&home)
             .get(&id)
-            .map(|r| Json(recent::detail(&id, r)))
+            .map(|r| {
+                let mut v = recent::detail(&id, r);
+                if let Some(c) = v["cwd"].as_str() {
+                    v["branch"] = json!(crate::util::git_branch(FsPath::new(c)));
+                }
+                Json(v)
+            })
             .ok_or_else(|| not_found("no such session"))
     })
     .await?

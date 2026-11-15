@@ -37,12 +37,31 @@ pub fn inventory(reg: &Registry) -> Inventory {
     })
 }
 
+/// `footer footer wired` -> `footer wired`: agent-patcher repeats the word it just printed in its
+/// state column. Repeated neighbours collapse; control bytes were already stripped.
+pub fn tidy_words(s: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for w in s.split_whitespace() {
+        if out.last().is_none_or(|l| !l.eq_ignore_ascii_case(w)) {
+            out.push(w);
+        }
+    }
+    out.join(" ")
+}
+
+/// A patch state with its detail tidied.
+fn patch_json(p: &patcher::PatchState) -> Value {
+    let mut v = p.to_json();
+    v["detail"] = json!(tidy_words(&p.detail));
+    v
+}
+
 pub fn agents_json(inv: &Inventory) -> Value {
     let agents: Vec<Value> = inv
         .infos
         .iter()
         .map(|i| {
-            let patch = inv.patch.by_agent.get(&i.name).map(patcher::PatchState::to_json);
+            let patch = inv.patch.by_agent.get(&i.name).map(patch_json);
             json!({
                 "name": i.name, "display": i.display, "installed": i.installed, "path": i.path,
                 "resolved_via": i.resolved_via, "version": i.version, "version_error": i.version_error,
@@ -115,8 +134,14 @@ pub fn doctor_agent(m: &Manifest, i: &AgentInfo, patch: Option<&patcher::PatchSt
         ),
     };
     let headless_resolved = i.headless.is_some();
+    let start_allowed = headless_resolved && !refused;
+    let (headline, fix) = verdict(m, i, guard_json.as_ref(), headless_resolved, refused);
     json!({
         "name": m.name,
+        "display": m.display,
+        "ready": i.installed && start_allowed,
+        "headline": headline,
+        "fix": fix,
         "binary_found": i.installed,
         "path": i.path,
         "version": i.version,
@@ -124,11 +149,59 @@ pub fn doctor_agent(m: &Manifest, i: &AgentInfo, patch: Option<&patcher::PatchSt
         "driver": i.driver,
         "headless_resolved": headless_resolved,
         "headless_command": i.headless,
-        "start_allowed": headless_resolved && !refused,
+        "start_allowed": start_allowed,
         "guard": guard_json,
-        "patch": patch.map(patcher::PatchState::to_json),
+        "patch": patch.map(patch_json),
         "drift": patch.and_then(|p| p.drift.clone()),
     })
+}
+
+/// One short human line for an agent's row, and what to do about it when the fix is known.
+fn verdict(
+    m: &Manifest,
+    i: &AgentInfo,
+    guard: Option<&Value>,
+    headless_resolved: bool,
+    refused: bool,
+) -> (String, Option<String>) {
+    if !i.installed {
+        return (
+            "Not installed".into(),
+            Some(format!("Install {}, then run the check again.", m.display)),
+        );
+    }
+    if refused {
+        let g = guard.cloned().unwrap_or(Value::Null);
+        if g["banned_default_lines"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+        {
+            return (
+                "Blocked: its profile names a banned default".into(),
+                Some(
+                    "Set another default model in its acp profile, then run the check again."
+                        .into(),
+                ),
+            );
+        }
+        if g["acp_profile_present"] == json!(false) {
+            return (
+                "Blocked: no acp profile yet".into(),
+                Some(format!(
+                    "Run `{} --profile acp` once to create the profile.",
+                    m.binary.name
+                )),
+            );
+        }
+        if g["composed_config_read"] == json!(false) {
+            return ("Blocked: its config cannot be read".into(), None);
+        }
+        return ("Blocked by a launch guard".into(), None);
+    }
+    if !headless_resolved {
+        return ("No headless command found".into(), None);
+    }
+    ("Ready to start".into(), None)
 }
 
 pub fn doctor_json(reg: &Registry, inv: &Inventory) -> Value {
@@ -162,6 +235,7 @@ pub fn doctor_json(reg: &Registry, inv: &Inventory) -> Value {
         .iter()
         .filter(|a| a["headless_resolved"] == true)
         .count();
+    let ready = agents.iter().filter(|a| a["ready"] == true).count();
     let refused: Vec<&str> = agents
         .iter()
         .filter(|a| a["binary_found"] == true && a["start_allowed"] == false)
@@ -187,6 +261,8 @@ pub fn doctor_json(reg: &Registry, inv: &Inventory) -> Value {
         "summary": {
             "agents_total": reg.agents.len(),
             "headless_resolved": resolved,
+            "ready": ready,
+            "need_attention": reg.agents.len() - ready,
             "start_refused": refused,
             "banned_ids": 0,
         },
@@ -251,6 +327,27 @@ mod tests {
                 && !req.to_lowercase().contains("authorization")
         );
         assert!(http_get_loopback("8.8.8.8:80", "/", Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn repeated_words_in_the_patch_detail_collapse() {
+        assert_eq!(tidy_words("footer footer wired"), "footer wired");
+        assert_eq!(
+            tidy_words("stock 2.1.325 binary 2.1.325"),
+            "stock 2.1.325 binary 2.1.325"
+        );
+        assert_eq!(tidy_words("  a   A b "), "a b");
+    }
+
+    #[test]
+    fn a_missing_agent_says_what_to_do() {
+        let text = "name=\"ghost\"\ndisplay=\"Ghost\"\ndriver=\"acp\"\nversion_args=[\"-V\"]\nheadless_args=[\"acp\"]\n[binary]\nname=\"no-such-binary-xyz\"\n";
+        let m = Manifest::parse(text).unwrap();
+        let i = registry::inspect(&m);
+        let v = doctor_agent(&m, &i, None);
+        assert_eq!(v["ready"], false);
+        assert_eq!(v["headline"], "Not installed");
+        assert!(v["fix"].as_str().unwrap().contains("Install Ghost"));
     }
 
     #[test]

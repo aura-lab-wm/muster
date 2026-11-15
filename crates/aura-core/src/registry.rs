@@ -204,6 +204,7 @@ pub fn inspect(m: &Manifest) -> AgentInfo {
             let present = exec0.as_ref().is_some_and(|p| paths::is_executable(p));
             json!({
                 "name": b.name,
+                "description": sanitize::clean(&b.description),
                 "present": present,
                 "exec": exec0.map(|p| p.to_string_lossy().into_owned()),
                 "probe": b.probe,

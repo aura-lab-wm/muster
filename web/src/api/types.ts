@@ -15,11 +15,13 @@ export interface Bootstrap {
   home: string;
   cwd_default: string;
   theme: string;
-  branch?: string;
+  branch?: string | null;
 }
 
 export interface BuildInfo {
   name: string;
+  /** One human line; `{version}` stands for the agent's version. */
+  description?: string;
   exec?: string;
   present?: boolean;
   probe?: boolean;
@@ -64,6 +66,10 @@ export interface Route {
   kind?: string;
   vision?: boolean | null;
   reasoning?: boolean | null;
+  /** Second line of a route row: "Anthropic · your plan". */
+  where_note?: string;
+  /** A plan window at 100% that applies to this route; `resets_at` is epoch seconds. */
+  limit?: { window: string; resets_at: number | null } | null;
 }
 
 export interface RoutesDoc {
@@ -76,6 +82,11 @@ export interface RoutesDoc {
 
 export interface DoctorAgent {
   name: string;
+  display?: string;
+  ready?: boolean;
+  /** One short human line, and what to do when the fix is known. */
+  headline?: string;
+  fix?: string | null;
   driver: string;
   version: string | null;
   binary_found: boolean;
@@ -92,7 +103,7 @@ export interface DoctorDoc {
   agent_patcher: { path: string | null; error: string | null; drift: unknown[] };
   agents: DoctorAgent[];
   services: Record<string, { addr: string; reachable: boolean; healthy?: boolean; error?: string | null; http_status?: number; path?: string }>;
-  summary: { agents_total: number; banned_ids: number; headless_resolved: number; start_refused: string[] };
+  summary: { agents_total: number; banned_ids: number; headless_resolved: number; start_refused: string[]; ready?: number; need_attention?: number };
   probes?: { agent: string; at?: string; sheet: Record<string, unknown> }[];
 }
 
@@ -102,6 +113,10 @@ export interface FleetRow {
   patch_drift?: unknown;
   last_started_at?: string | null;
   health_reason?: string | null;
+  /** "Ready", "Blocked" or "Not installed", with one short reason. */
+  health_label?: string;
+  health_short?: string | null;
+  last_route_label?: string | null;
   version: string | null;
   driver: string;
   builds: string[];
@@ -137,6 +152,7 @@ export interface TurnSummary {
 
 export interface SessionDetail extends Omit<SessionSummary, "turns"> {
   cwd: string;
+  branch?: string | null;
   /** null for a recent (non-live) session. */
   permission: "bypass" | "ask" | null;
   title?: string;

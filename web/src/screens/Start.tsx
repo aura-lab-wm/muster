@@ -1,32 +1,47 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AgentInfo, Route, RoutesDoc } from "../api/types";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
-import { Chip, ErrorLine, HealthDot } from "../components/ui";
-import { billingLabel, driverLabel, price, tokens, usd } from "../format";
+import { AgentName, Chip, ErrorLine, HealthDot } from "../components/ui";
+import { billingLabel, buildText, driverLabel, expandTilde, price, routeNote, tildePath, tokens, usd, userHome, whereName } from "../format";
 import { go } from "../route";
+import { setStartFolder } from "../state/folder";
 import { loadRoutes } from "../state/routes";
 import { useAsync, useStore } from "../state/store";
 
 const buildKind = (n: string): { tag: string; color: string } => {
   if (n === "standard" || n === "default") return { tag: "STOCK", color: "var(--green)" };
   if (/tor/i.test(n)) return { tag: "EGRESS", color: "var(--ink3)" };
-  if (/^inj|patch/i.test(n)) return { tag: "PATCHED", color: "var(--live)" };
+  if (/^inj|patch/i.test(n)) return { tag: "TREE", color: "var(--live)" };
   return { tag: "LAUNCHER", color: "var(--ink3)" };
 };
 
 interface Group { key: string; title: string; billing: Route["billing"]; routes: Route[] }
 
+/** Routes are grouped by where they run (the display name), never by the raw gateway group. */
+export const groupKey = (r: Route): string => `${whereName(r)}|${r.billing}`;
+
 export function groupRoutes(routes: Route[]): Group[] {
   const m = new Map<string, Group>();
   for (const r of routes) {
-    const title = r.group ?? r.where ?? "Other";
-    const key = `${title}|${r.billing}`;
+    const title = whereName(r);
+    const key = groupKey(r);
     let g = m.get(key);
     if (!g) m.set(key, (g = { key, title, billing: r.billing, routes: [] }));
     g.routes.push(r);
   }
   return [...m.values()];
+}
+
+/** `#/start?agent=&build=&route=&cwd=`. Every parameter is optional; a value that does not match is ignored later. */
+export function readPreselect(hash: string): { agent?: string; build?: string; route?: string; cwd?: string } {
+  const q = new URLSearchParams(hash.includes("?") ? hash.slice(hash.indexOf("?") + 1) : "");
+  const clean = (k: string, max: number): string | undefined => {
+    const v = q.get(k);
+    // eslint-disable-next-line no-control-regex
+    return v && v.length <= max && !/[\u0000-\u001f]/.test(v) ? v : undefined;
+  };
+  return { agent: clean("agent", 40), build: clean("build", 60), route: clean("route", 120), cwd: clean("cwd", 1000) };
 }
 
 export function StartScreen() {
@@ -43,9 +58,18 @@ export function StartScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const home = userHome(boot?.home);
+  const pre = useRef(readPreselect(window.location.hash));
+  const preDone = useRef({ agent: false, route: false });
   useEffect(() => {
-    if (boot && !cwd) setCwd(boot.cwd_default);
+    if (!boot || cwd) return;
+    const c = pre.current.cwd;
+    setCwd(c && c.startsWith("/") ? c : boot.cwd_default);
   }, [boot, cwd]);
+  useEffect(() => {
+    setStartFolder(cwd || null);
+  }, [cwd]);
+  useEffect(() => () => setStartFolder(null), []);
   useEffect(() => {
     let live = true;
     for (const a of agents) loadRoutes(a.name).then((d) => live && setDocs((x) => ({ ...x, [a.name]: d }))).catch(() => undefined);
@@ -58,10 +82,17 @@ export function StartScreen() {
     if (d && !d.start_allowed) return d.guard?.state === "blocked" ? "Its profile names a banned default" : "Start refused";
     return null;
   };
-  const selected = agents.find((a) => a.name === agent) ?? agents.find((a) => a.installed && !guard(a)) ?? null;
+  // Preselection from the link: once the agents are known, take the agent and build if they exist and can start.
   useEffect(() => {
-    if (selected && agent !== selected.name) setAgent(selected.name);
-  }, [selected, agent]);
+    if (preDone.current.agent || agents.length === 0 || !doctor.data) return;
+    preDone.current.agent = true;
+    const a = agents.find((x) => x.name === pre.current.agent);
+    if (!a || guard(a)) return;
+    setAgent(a.name);
+    if (a.builds.some((b) => b.name === pre.current.build)) setBuild(pre.current.build ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agents, doctor.data]);
+  const selected = agents.find((a) => a.name === agent) ?? agents.find((a) => a.installed && !guard(a)) ?? null;
   const buildName = selected?.builds.find((b) => b.name === build)?.name ?? selected?.builds[0]?.name ?? null;
   const doc = selected ? docs[selected.name] : undefined;
   const all = doc?.routes ?? [];
@@ -71,14 +102,23 @@ export function StartScreen() {
     for (const g of groupRoutes(all)) if (g.routes.length > 3 && g.routes.every((r) => r.health === "down")) out.add(g.key);
     return out;
   }, [all]);
-  const visible = showHidden ? all : all.filter((r) => !hiddenGroups.has(`${r.group ?? r.where ?? "Other"}|${r.billing}`));
+  const visible = showHidden ? all : all.filter((r) => !hiddenGroups.has(groupKey(r)));
   const hiddenCount = all.length - visible.length;
   const groups = groupRoutes(visible);
   const picked = all.find((r) => r.id === routeId) ?? null;
-  const route = picked && !picked.disabled ? picked : (visible.find((r) => r.health !== "down" && !r.disabled) ?? null);
+  const route = picked && !picked.disabled ? picked : (visible.find((r) => r.health !== "down" && !r.disabled && !r.limit) ?? null);
+  // The linked route, once this agent's routes have loaded.
   useEffect(() => {
-    setRouteId(null);
-  }, [agent]);
+    const want = pre.current.route;
+    if (preDone.current.route || !want || !selected || !doc || !preDone.current.agent) return;
+    preDone.current.route = true;
+    const r = doc.routes.find((x) => x.id === want);
+    if (r && !r.disabled) {
+      setRouteId(r.id);
+      if (hiddenGroups.has(groupKey(r))) setShowHidden(true);
+    }
+  }, [doc, selected, hiddenGroups]);
+  const pickAgent = (name: string) => { setAgent(name); setBuild(null); setRouteId(null); };
 
   const start = async () => {
     if (!selected || !buildName || !route || busy) return;
@@ -110,7 +150,7 @@ export function StartScreen() {
       <section style={{ position: "relative", overflow: "hidden", display: "flex", alignItems: "flex-end", gap: 40, padding: "22px 32px 18px", borderBottom: "1.5px solid var(--rule)", backgroundColor: "var(--rail)", backgroundImage: "radial-gradient(var(--line) 1px, transparent 1px)", backgroundSize: "26px 26px" }}>
         <div aria-hidden="true" style={{ position: "absolute", left: -80, top: -140, width: 520, height: 300, background: "radial-gradient(closest-side, rgba(0,144,81,.16), rgba(23,72,90,.06), transparent)", filter: "blur(18px)" }} />
         <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
-          <div className="lb" style={{ color: "var(--live)", marginBottom: 8 }}>New session · {cwd ? cwd.replace(boot?.home?.replace(/\/\.aura-ai$/, "") ?? "\u0000", "~") : "…"}</div>
+          <div className="lb" style={{ color: "var(--live)", marginBottom: 8, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>New session · <span style={{ textTransform: "none", letterSpacing: ".02em" }}>{cwd ? tildePath(cwd, home) : "…"}{boot?.branch && cwd === boot.cwd_default ? ` · ${boot.branch}` : ""}</span></div>
           <h1 style={{ margin: 0, fontWeight: 800, fontSize: 46, lineHeight: 1.04, letterSpacing: "-.03em", fontVariationSettings: '"wdth" 118' }}>Start a <span style={{ color: "var(--green)" }}>session</span></h1>
           <p style={{ margin: "8px 0 0", maxWidth: "66ch", fontSize: 16, lineHeight: 1.5, color: "var(--ink3)" }}>Pick an agent, a build and a route. Every route says where it runs and what it costs before you start.</p>
         </div>
@@ -129,8 +169,8 @@ export function StartScreen() {
             const n = docs[a.name]?.routes.length;
             const on = selected?.name === a.name;
             return (
-              <button key={a.name} role="radio" aria-checked={on} className={`op${on ? " on" : ""}`} disabled={!!why} onClick={() => { setAgent(a.name); setBuild(null); }}>
-                <b style={why ? { color: "var(--ink3)" } : undefined}>{a.display ?? a.name}</b>
+              <button key={a.name} role="radio" aria-checked={on} className={`op${on ? " on" : ""}`} disabled={!!why} onClick={() => pickAgent(a.name)}>
+                <span style={why ? { color: "var(--ink3)" } : undefined}><AgentName name={a.name} display={a.display} size={15.5} /></span>
                 {why ? <span className="mo" style={{ fontSize: 10.5, color: "var(--red)" }}>BLOCKED</span> : <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{a.version}</span>}
                 <small>{why ?? `${driverLabel(a.driver)}${n ? ` · ${n} routes` : ""}`}</small>
               </button>
@@ -146,7 +186,8 @@ export function StartScreen() {
             return (
               <button key={b.name} role="radio" aria-checked={on} className={`op${on ? " on" : ""}`} onClick={() => setBuild(b.name)}>
                 <b>{b.name}</b><span className="mo" style={{ fontSize: 10.5, color: k.color }}>{k.tag}</span>
-                <small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{b.via ? b.via.split(" -> ")[0] : `${display} ${selected.version ?? ""}`}</small>
+                <small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{buildText(b.description, selected.version) || `${display} ${selected.version ?? ""}`}</small>
+                {on && b.via && <small className="mo" style={{ fontSize: 10.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={b.via.split(" -> ")[0]}>{tildePath(b.via.split(" -> ")[0], home)}</small>}
               </button>
             );
           })}
@@ -162,7 +203,7 @@ export function StartScreen() {
               ))}
             </div>
             <label className="lb" style={{ display: "block", margin: "14px 0 6px", color: "var(--ink)" }} htmlFor="cwd">Working folder</label>
-            <input id="cwd" className="mo" value={cwd} onChange={(e) => setCwd(e.target.value)} style={{ width: "100%", height: 32, padding: "0 8px", border: "1px solid var(--line2)", background: "var(--bg)", fontSize: 11.5, borderRadius: 0 }} />
+            <input id="cwd" className="mo" value={tildePath(cwd, home)} title={cwd} onChange={(e) => setCwd(expandTilde(e.target.value, home))} style={{ width: "100%", height: 32, padding: "0 8px", border: "1px solid var(--line2)", background: "var(--bg)", fontSize: 11.5, borderRadius: 0 }} />
           </div>
         </div>
 
@@ -187,9 +228,9 @@ export function StartScreen() {
                 <div key={g.key}>
                   <div className="gp"><span className="lb">{g.title}</span><span /></div>
                   {g.routes.map((r) => (
-                    <button key={r.id} className={`rt${route?.id === r.id ? " on" : ""}${r.disabled || r.health === "down" ? " off" : ""}`} disabled={!!r.disabled} onClick={() => setRouteId(r.id)} aria-pressed={route?.id === r.id}>
+                    <button key={r.id} className={`rt${route?.id === r.id ? " on" : ""}${r.disabled || r.health === "down" || r.limit ? " off" : ""}`} disabled={!!r.disabled} onClick={() => setRouteId(r.id)} aria-pressed={route?.id === r.id}>
                       <HealthDot health={r.health} />
-                      <span className="nm">{r.model}<small>{r.disabled ?? (r.note || r.where)}</small></span>
+                      <span className="nm">{r.model}<small>{routeNote(r)}</small></span>
                       <Chip billing={r.billing} platform={boot?.platform} />
                       <span className="pr">{price(r)}</span>
                       <span className="cx">{tokens(r.context)}</span>
@@ -211,8 +252,8 @@ export function StartScreen() {
             <div style={{ display: "flex", alignItems: "center", gap: 10, whiteSpace: "nowrap", overflow: "hidden", fontSize: 16, fontWeight: 700, fontVariationSettings: '"wdth" 106' }}>
               <Ring />{display} {selected.version} · {buildName}
               <Wire /><Ring />{route.model}
-              <Wire /><Ring warm={route.billing === "metered"} />{route.group ?? route.where}
-              <span style={{ fontWeight: 400, color: "#b6bdb8", overflow: "hidden", textOverflow: "ellipsis" }}>{summaryText(route, boot?.platform)}</span>
+              <Wire /><Ring warm={route.billing === "metered"} />{whereName(route)}
+              <span style={{ fontWeight: 400, color: route.limit ? "#e8806a" : "#b6bdb8", overflow: "hidden", textOverflow: "ellipsis" }}>· {summaryText(route, boot?.platform)}</span>
             </div>
           ) : <div style={{ fontSize: 15, color: "#b6bdb8" }}>Pick an agent with an answering route.</div>}
         </div>
@@ -225,9 +266,13 @@ export function StartScreen() {
   );
 }
 
-function summaryText(r: Route, platform?: string): string {
-  const base = r.billing === "plan" ? "on your plan" : r.billing === "metered" ? `metered at ${price(r)} · counts toward your caps` : r.billing === "gpu" || r.billing === "local" ? "$0 · never capped" : billingLabel(r.billing, platform);
-  return `via ${r.where || "the rocco gateway"} · ${base}`;
+/** What the footer says after the route's name and where it runs. Nothing repeats those two. */
+export function summaryText(r: Route, platform?: string): string {
+  if (r.limit) return routeNote(r);
+  if (r.billing === "plan") return `on your plan${r.plan_use && r.plan_use !== "On your plan" ? ` · ${r.plan_use}` : ""}`;
+  if (r.billing === "metered") return `metered at ${price(r)} · counts toward your caps`;
+  if (r.billing === "gpu" || r.billing === "local") return "$0 · never capped";
+  return billingLabel(r.billing, platform);
 }
 
 const Ring = ({ warm }: { warm?: boolean }) => <span style={{ width: 8, height: 8, borderRadius: "50%", border: `2px solid ${warm ? "#e3a43a" : "#4f9fb0"}`, flex: "none", display: "inline-block" }} />;
@@ -250,7 +295,7 @@ export function RouteMap({ display, groups, selectedId, onPick, platform }: { di
         const sel = r.id === selectedId;
         nodes.push({
           id: r.id, col: 0, y: TOP + i * ROW, title: r.model, sub: price(r) + (r.context ? ` · ${tokens(r.context)}` : ""),
-          state: sel ? "live" : r.disabled || r.health === "down" ? "dim" : r.health === "cold" ? "wait" : "",
+          state: sel ? "live" : r.disabled || r.health === "down" || r.limit ? "dim" : r.health === "cold" ? "wait" : "",
           marker: <HealthDot health={r.health} />, label: `${r.model}, ${g.title}, ${billingLabel(r.billing, platform)}, ${r.health === "ok" ? "answering" : r.health === "cold" ? "cold" : "not answering"}${r.disabled ? `, ${r.disabled}` : ""}`,
         });
         edges.push({ from: r.id, to: g.key, kind: sel ? "sel" : "avail", label: sel && r.price ? price(r).replace(" per 1M", "") : undefined });
