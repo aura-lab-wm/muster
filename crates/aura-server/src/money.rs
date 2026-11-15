@@ -814,6 +814,8 @@ mod tests {
                 window: w["window"].as_str().unwrap().into(),
                 used_pct: w["used_pct"].as_f64().unwrap(),
                 resets_at: None,
+                stale: false,
+                reset_passed: false,
             })
             .collect()
     }

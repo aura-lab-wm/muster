@@ -303,6 +303,11 @@ pub struct PlanWindow {
     pub window: String,
     pub used_pct: f64,
     pub resets_at: Option<u64>,
+    /// The reading is old (see `plan_windows::STALE_S`) or its window has since reset.
+    pub stale: bool,
+    /// The window's reset time has passed: the figure belongs to a window that no longer exists.
+    /// Such a reading is shown (labelled stale) but never enforced as a current limit.
+    pub reset_passed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -335,12 +340,19 @@ pub fn plan_use(model: &str, windows: &[PlanWindow]) -> Option<PlanUse> {
             }
         }
     }
-    let pct = |w: &PlanWindow| format!("{:.0}%", w.used_pct);
+    let pct = |w: &PlanWindow| {
+        if w.stale || w.reset_passed {
+            format!("{:.0}% (stale)", w.used_pct)
+        } else {
+            format!("{:.0}%", w.used_pct)
+        }
+    };
     let mut parts = Vec::new();
     let mut limited = None;
     let mut note = |label: String, w: &PlanWindow, name: &str| {
         parts.push(format!("{label} {}", pct(w)));
-        if w.used_pct >= 100.0 && limited.is_none() {
+        // a reading whose reset has passed is history, not a current limit
+        if w.used_pct >= 100.0 && !w.reset_passed && limited.is_none() {
             limited = Some((name.to_string(), w.resets_at));
         }
     };
@@ -490,6 +502,8 @@ mod tests {
             window: w.into(),
             used_pct: p,
             resets_at: Some(1_795_000_000),
+            stale: false,
+            reset_passed: false,
         }
     }
 

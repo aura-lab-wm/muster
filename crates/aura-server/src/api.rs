@@ -169,7 +169,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                 };
                 let price = route_price(x, billing);
                 // plan use comes from the shared plan-window code, the same as `aura routes`
-                let (plan_use, limit) = match plan_windows::route_plan_use(x, &windows) {
+                let (plan_use, limit) = match plan_windows::route_plan_use(x, &windows, plan_windows::unix_now()) {
                     Some((t, l)) => (Some(t), l),
                     None => (None, None),
                 };

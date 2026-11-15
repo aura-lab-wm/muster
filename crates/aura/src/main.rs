@@ -275,7 +275,7 @@ fn run() -> Result<ExitCode> {
                     "banned_routes_dropped": r.banned_dropped,
                     "routes": r.routes.iter().map(|x| {
                         let mut j = x.to_json();
-                        if let Some((text, limit)) = aura_core::plan_windows::route_plan_use(x, &pw.windows) {
+                        if let Some((text, limit)) = aura_core::plan_windows::route_plan_use(x, &pw.windows, aura_core::plan_windows::unix_now()) {
                             j["plan_use"] = json!(text);
                             j["limit"] = limit.unwrap_or(serde_json::Value::Null);
                         }
@@ -314,9 +314,11 @@ fn run() -> Result<ExitCode> {
                             x.label,
                             x.where_note
                         );
-                        if let Some((text, limit)) =
-                            aura_core::plan_windows::route_plan_use(x, &pw.windows)
-                        {
+                        if let Some((text, limit)) = aura_core::plan_windows::route_plan_use(
+                            x,
+                            &pw.windows,
+                            aura_core::plan_windows::unix_now(),
+                        ) {
                             let at = limit
                                 .as_ref()
                                 .map(|l| {
