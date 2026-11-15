@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AuraEvent } from "../api/types";
-import { changesKey, latestChanged } from "./changes";
+import { changesKey, latestChanged, lastUndoable, undoToast } from "./changes";
 import { reduceAll } from "./events";
 
 const run = (evs: AuraEvent[]) => reduceAll("s", evs.map((event, i) => ({ seq: i + 1, event })));
@@ -21,5 +21,30 @@ describe("latest changed turn", () => {
     expect(latestChanged({ n: 1 }, null)?.from).toBe("log");
     expect(latestChanged(null, { n: 3 })?.turn.n).toBe(3);
     expect(latestChanged(null, null)).toBeNull();
+  });
+});
+
+describe("lastUndoable", () => {
+  const logT = (n: number, files: Record<string, { added: number; removed: number }>) => ({ n, files });
+  const snapT = (n: number, paths: string[]) => ({ n, files: paths.map((path) => ({ path, added: 1, removed: 0 })) });
+  it("structured-only", () => {
+    const u = lastUndoable([logT(1, { "a.txt": { added: 2, removed: 1 } })], []);
+    expect(u?.n).toBe(1); expect(u?.from).toBe("log"); expect(Object.keys(u!.files)).toEqual(["a.txt"]);
+  });
+  it("shell-only (no structured diff, snapshot has the files)", () => {
+    const u = lastUndoable([logT(1, {})], [snapT(1, ["a.txt", "b.txt"])]);
+    expect(u?.n).toBe(1); expect(u?.from).toBe("snap"); expect(Object.keys(u!.files)).toHaveLength(2);
+    expect(undoToast(u!, "undo-1")).toBe("Undid turn 01 (2 files). Redo ref undo-1");
+  });
+  it("mixed: the newer turn wins, and a tie keeps the log's diffs", () => {
+    expect(lastUndoable([logT(1, { "a": { added: 1, removed: 0 } })], [snapT(1, ["a"]), snapT(2, ["x"])])?.n).toBe(2);
+    expect(lastUndoable([logT(2, { "a": { added: 1, removed: 0 } })], [snapT(2, ["a", "b"])])?.from).toBe("log");
+  });
+  it("none", () => {
+    expect(lastUndoable([logT(1, {})], [snapT(1, [])])).toBeNull();
+    expect(lastUndoable(undefined, undefined)).toBeNull();
+  });
+  it("toast uses the singular for one file", () => {
+    expect(undoToast({ n: 7, files: { a: { added: 1, removed: 0 } }, from: "log" }, "r")).toBe("Undid turn 07 (1 file). Redo ref r");
   });
 });
