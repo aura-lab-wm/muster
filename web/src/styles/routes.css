@@ -101,3 +101,13 @@
   .rtx-stat b { font-size: 20px; }
   .rtx-band h1 { font-size: 24px; }
 }
+
+/* the side panel before a route is picked: where the routes run, one row per provider */
+.rtx-where h2 { margin: 2px 0 6px; font-size: 18px; font-weight: var(--display-weight); }
+.rtx-provs { list-style: none; margin: 14px 0 0; padding: 0; }
+.rtx-provs li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.rtx-provs li .bi { margin-right: 0; }
+.rtx-provs .pv { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rtx-provs .pv b { font-weight: 600; }
+.rtx-provs .pv span { color: var(--ink-3); font-size: 12.5px; }
+.rtx-skel { display: grid; gap: 10px; margin-top: 14px; }

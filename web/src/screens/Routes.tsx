@@ -4,7 +4,7 @@ import { api } from "../api/client";
 import type { Billing, Health, Route, SessionSummary } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
-import { Chip, Meter, StatusGlyph } from "../components/ui";
+import { Chip, Meter, Skeleton, SkeletonGroup, StatusGlyph } from "../components/ui";
 import { BILLING_LABEL, HEALTH_LABEL, pct, price, routeNote, tokens, usd, whereName } from "../format";
 import { useRouteDocs } from "../state/routes";
 import { planFigures } from "../state/weekly";
@@ -23,6 +23,8 @@ function Led({ health }: { health: Health }) {
 export function RoutesScreen() {
   const { sessions, logs, agents, money, boot, say } = useStore();
   const docs = useRouteDocs(agents.map((a) => a.name));
+  // Nothing has arrived yet: show the loading state, never "0 routes".
+  const loadingRoutes = agents.length === 0 || Object.keys(docs).length === 0;
   const [modeChoice, setMode] = useState<"live" | "every">("live");
   const [on, setOn] = useState<Record<Billing, boolean>>({ plan: true, metered: true, gpu: true, free: true, local: false, unpriced: true });
   const [hon, setHon] = useState<Record<Health, boolean>>({ ok: true, cold: true, down: true });
@@ -164,7 +166,7 @@ export function RoutesScreen() {
           <div className="rtx-sec" role="radiogroup" aria-label="Show">
             <span className="lbl">Show</span>
             <button type="button" role="radio" aria-checked={mode === "live"} className={`rtx-opt${mode === "live" ? " sel" : ""}`} disabled={noneLive} onClick={() => setMode("live")}><span className="sq" aria-hidden="true" />Live sessions and their options</button>
-            <button type="button" role="radio" aria-checked={mode === "every"} className={`rtx-opt${mode === "every" ? " sel" : ""}`} onClick={() => setMode("every")}><span className="sq" aria-hidden="true" />Every route<span className="n">{unique.length}</span></button>
+            <button type="button" role="radio" aria-checked={mode === "every"} className={`rtx-opt${mode === "every" ? " sel" : ""}`} onClick={() => setMode("every")}><span className="sq" aria-hidden="true" />Every route<span className="n">{loadingRoutes ? "–" : unique.length}</span></button>
           </div>
           <div className="rtx-sec">
             <span className="lbl">Billing</span>
@@ -178,7 +180,7 @@ export function RoutesScreen() {
               <label key={h} className="rtx-chk"><input type="checkbox" checked={hon[h]} onChange={() => setHon((x) => ({ ...x, [h]: !x[h] }))} /><Led health={h} /><span className="tx">{HEALTH_LABEL[h]}</span><span className="n">{hcount(h)}</span></label>
             ))}
           </div>
-          <p className="rtx-hint">{unique.length} routes across {agents.length} agents.{mode === "live" ? " This view draws the live sessions and a few options for each." : ""}{hcount("down") > 0 ? ` ${hcount("down")} not answering, shown dimmed.` : ""}</p>
+          <p className="rtx-hint">{loadingRoutes ? "Reading every agent's routes…" : `${unique.length} routes across ${agents.length} agents.`}{mode === "live" ? " This view draws the live sessions and a few options for each." : ""}{hcount("down") > 0 ? ` ${hcount("down")} not answering, shown dimmed.` : ""}</p>
         </aside>
 
         <main className="rtx-pane rtx-centre" aria-label="Patch bay">
@@ -191,7 +193,11 @@ export function RoutesScreen() {
           ) : (
             <>
               <p className="rtx-note">{noneLive ? "No live sessions, so every route of every agent is shown. Start a session to see its own wires." : `${everyRoutes.length} routes across ${agents.length} agents, grouped by where they run.`}</p>
-              <RouteMap display="Every agent" groups={groupRoutes(everyRoutes)} selectedId={sel?.route ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} />
+              {loadingRoutes ? (
+                <SkeletonGroup label="Loading routes" className="rtx-skel">
+                  {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} h={42} w={`${44 - (i % 3) * 4}%`} />)}
+                </SkeletonGroup>
+              ) : <RouteMap display="Every agent" groups={groupRoutes(everyRoutes)} selectedId={sel?.route ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} />}
             </>
           )}
           <div className="rtx-legend" role="group" aria-label="Legend">
@@ -203,7 +209,24 @@ export function RoutesScreen() {
         </main>
 
         <aside className="rtx-pane rtx-side" aria-label="Selected route">
-          {!sel ? <div style={{ color: "var(--ink-3)" }}>No live session. Start one to see its route.</div> : (
+          {!sel ? (
+            <div className="rtx-where">
+              <h2>Where your routes run</h2>
+              <p className="rtx-fine">Pick a route on the map to see its price, plan use and alternatives{noneLive ? ", or start a session to see its own wires" : ""}.</p>
+              <ul className="rtx-provs">
+                {!loadingRoutes && groupRoutes(everyRoutes).map((g) => {
+                  const up = g.routes.filter((r) => r.health === "ok").length;
+                  return (
+                    <li key={g.key}>
+                      <BrandIcon kind="provider" id={g.routes[0]?.where ?? g.title} name={g.title} size={22} />
+                      <span className="pv"><b>{g.title}</b><span>{g.routes.length} route{g.routes.length === 1 ? "" : "s"} · {up} answering</span></span>
+                      <Chip billing={g.billing} platform={boot?.platform} />
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : (
             <>
               <span className="lbl">Selected route</span>
               <h2 className="bi-row"><BrandIcon kind="model" id={selRoute?.model ?? sel.route} size={26} />{selRoute?.model ?? sel.route}</h2>
