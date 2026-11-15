@@ -7,7 +7,8 @@ import type { PermOption } from "../api/types";
 import markUrl from "../assets/aura-mark-on-chrome.svg";
 import { ToastStack } from "../components/Toasts";
 import { Chip, Meter } from "../components/ui";
-import { answerRequest, pendingWord, requestKey, useHiddenRequests } from "../state/answered";
+import { answerRequest, answeringSessions, pendingWord, requestKey, useHiddenRequests } from "../state/answered";
+import { inboxOf } from "../state/inbox";
 import { usePending } from "../state/pending";
 import { menubarModel, openHref, quitHref, shellKind, type MbLive, type MbRequest } from "../state/menubar";
 import { StoreProvider, useStore } from "../state/store";
@@ -41,7 +42,7 @@ function Request({ r, nav }: { r: MbRequest; nav: Go }) {
   const { say } = useStore();
   const pending = usePending();
   // The request leaves the list as soon as a button is pressed, and comes back with an error toast if the answer fails.
-  const decide = (opt: PermOption) => void pending.run(`${r.request}`, () => answerRequest(api.permission, r.session, r.request, opt, say));
+  const decide = (opt: PermOption) => void pending.run(`${r.request}`, () => answerRequest(api.permission, r.session, r.request, r.t, opt, say));
   const busy = pending.busy();
   const word = (opt: PermOption, text: string) => (busy ? pendingWord(opt) : text);
   return (
@@ -57,11 +58,12 @@ function Request({ r, nav }: { r: MbRequest; nav: Go }) {
   );
 }
 
-function Live({ s, nav }: { s: MbLive; nav: Go }) {
+function Live({ s, nav, answering }: { s: MbLive; nav: Go; answering: boolean }) {
+  const attn = s.attn && !answering;
   return (
     <li>
-      <button type="button" className={`mb-row${s.attn ? " attn" : ""}`} aria-busy={nav.going === `live:${s.id}` || undefined} disabled={nav.going !== null} onClick={() => nav.go(`live:${s.id}`, openHref(shell, { session: s.id }))} aria-label={`${s.agent}, ${s.title}, ${s.state}. Open`}>
-        <span className="mb-r1"><i className={`sx-led${s.state === "Idle" ? " off" : ""}`} aria-hidden="true" /><b>{s.agent}</b><span className="mb-st">{s.state}</span></span>
+      <button type="button" className={`mb-row${attn ? " attn" : ""}`} aria-busy={nav.going === `live:${s.id}` || undefined} disabled={nav.going !== null} onClick={() => nav.go(`live:${s.id}`, openHref(shell, { session: s.id }))} aria-label={`${s.agent}, ${s.title}, ${answering ? "Answering…" : s.state}. Open`}>
+        <span className="mb-r1"><i className={`sx-led${s.state === "Idle" || answering ? " off" : ""}`} aria-hidden="true" /><b>{s.agent}</b><span className="mb-st">{answering ? "Answering…" : s.state}</span></span>
         <span className="mb-ttl" title={s.title}>{s.title}</span>
         <span className="mb-r3">
           {s.ctx != null ? <><span className="lbl">CTX</span><Meter pct={s.ctx} limit label={`Context ${Math.round(s.ctx)} percent`} /><span className="mb-pc">{Math.round(s.ctx)}%</span></> : <span className="mb-model code">{s.model}</span>}
@@ -78,9 +80,10 @@ function Popover() {
   const display = (a: string) => agents.find((x) => x.name === a)?.display ?? a;
   const hidden = useHiddenRequests();
   const nav = useGo();
+  const answering = useMemo(() => answeringSessions(inboxOf(sessions, logs), hidden), [sessions, logs, hidden]);
   const built = useMemo(() => menubarModel(sessions, logs, display), [sessions, logs, agents]);
   // answered requests are already gone from the list
-  const model = useMemo(() => (hidden.size ? { ...built, requests: built.requests.filter((r) => !hidden.has(requestKey(r.session, r.request))) } : built), [built, hidden]);
+  const model = useMemo(() => (hidden.size ? { ...built, requests: built.requests.filter((r) => !hidden.has(requestKey(r.session, r.request, r.t))) } : built), [built, hidden]);
   const current = sessions.find((s) => s.needs_you) ?? sessions.find((s) => s.status === "streaming") ?? sessions[0] ?? null;
   const cash = cashOf(money, current?.agent);
   const quit = quitHref(shell);
@@ -102,7 +105,7 @@ function Popover() {
         {model.live.length > 0 && (
           <section className="mb-sec live" aria-label="Live">
             <h2 className="lbl">Live <b>{model.live.length}</b></h2>
-            <ul>{model.live.map((s) => <Live key={s.id} s={s} nav={nav} />)}</ul>
+            <ul>{model.live.map((s) => <Live key={s.id} s={s} nav={nav} answering={answering.has(s.id)} />)}</ul>
           </section>
         )}
         {empty && (

@@ -10,12 +10,12 @@ import { go, href } from "../route";
 import { contextTape, ganttOf, initSession, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
-import { afterScroll, initialStick, showJump, type Stick } from "../state/stick";
+import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
 import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
 import { useRoutes } from "../state/routes";
 import { windowsFor } from "../state/weekly";
 import { useAsync, useStore, type History, type SessionRow } from "../state/store";
-import { answerRequest, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
+import { answerRequest, answeringSessions, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
 import { usePending } from "../state/pending";
 
 const EARLIER_CAP = 30;
@@ -107,6 +107,9 @@ function NoSession() {
 // ---- channel strip ---------------------------------------------------------------------------
 function Strip({ current }: { current: string | null }) {
   const { sessions, logs, agents } = useStore();
+  const hidden = useHiddenRequests();
+  // A session whose requests were all just answered reads "Answering…" until the server confirms.
+  const answering = answeringSessions(inboxOf(sessions, logs), hidden);
   const live = sessions.filter((s) => !isEnded(s));
   const earlier = sessions.filter(isEnded);
   const currentEnded = earlier.some((s) => s.id === current);
@@ -127,7 +130,7 @@ function Strip({ current }: { current: string | null }) {
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m2.5 7.5 3.5-3.5 3.5 3.5" /></svg>
           </button>
           <div className="sx-earlier-list">
-            {shown.map((s) => <Channel key={s.id} s={s} sel={s.id === current} name={dn(s.agent)} now={now} log={logs[s.id]} />)}
+            {shown.map((s) => <Channel key={s.id} s={s} sel={s.id === current} name={dn(s.agent)} now={now} log={logs[s.id]} answering={answering.has(s.id)} />)}
             {earlier.length > EARLIER_CAP && (
               <button type="button" className="btn sm sx-earlier-more" aria-expanded={all} onClick={() => setAll((v) => !v)}>{all ? "Show fewer" : `Show all ${earlier.length}`}</button>
             )}
@@ -141,14 +144,14 @@ function Strip({ current }: { current: string | null }) {
       ))}
       <div className="sx-chs">
         {live.length === 0 && <div className="sx-idle">Nothing is running.</div>}
-        {live.map((s, i) => <Channel key={s.id} s={s} n={i + 1} sel={s.id === current} name={dn(s.agent)} now={now} log={logs[s.id]} />)}
+        {live.map((s, i) => <Channel key={s.id} s={s} n={i + 1} sel={s.id === current} name={dn(s.agent)} now={now} log={logs[s.id]} answering={answering.has(s.id)} />)}
       </div>
       <button type="button" className="sx-new" onClick={() => go("start")}><b aria-hidden="true">+</b><span>New session ⌘T</span></button>
     </nav>
   );
 }
 
-function Channel({ s, n, sel, name, now, log }: { s: SessionRow; n?: number; sel: boolean; name: string; now: number; log: SessionState | undefined }) {
+function Channel({ s, n, sel, name, now, log, answering = false }: { s: SessionRow; n?: number; sel: boolean; name: string; now: number; log: SessionState | undefined; answering?: boolean }) {
   const ended = isEnded(s);
   const size = s.context?.size ?? null;
   const p = s.context ? pct(s.context.used, size) : 0;
@@ -160,9 +163,9 @@ function Channel({ s, n, sel, name, now, log }: { s: SessionRow; n?: number; sel
   const rate = s.status === "streaming" && log && turn ? turnTokensPerSec(turn, log.lastT) : null;
   const spark = s.status === "streaming" ? sparkPoints(turn, 64, 16) : null;
   const metered = s.billing === "metered";
-  const status = STATUS_WORD[s.status];
+  const status = answering ? "Answering…" : STATUS_WORD[s.status];
   const ranMin = minutesBetween(s.started_at, s.ended_at);
-  const cls = ["sx-ch", sel ? "sel" : "", s.needs_you ? "attn" : "", ended ? "ended" : ""].filter(Boolean).join(" ");
+  const cls = ["sx-ch", sel ? "sel" : "", s.needs_you && !answering ? "attn" : "", ended ? "ended" : ""].filter(Boolean).join(" ");
   const idleMin = !ended && s.status === "idle" && log ? Math.max(0, Math.round((now - startMs - log.lastT) / 60_000)) : null;
   return (
     <a href={href("sessions", s.id)} className={cls} aria-current={sel ? "true" : undefined} onClick={() => selectRequest({ session: s.id })} aria-label={`${n ? `Channel ${n}, ` : ""}${name}, ${model}, ${rowTitle(s)}, ${ended ? `ended ${ageOf(s.ended_at ?? s.started_at)}` : status.toLowerCase()}`}>
@@ -172,7 +175,7 @@ function Channel({ s, n, sel, name, now, log }: { s: SessionRow; n?: number; sel
         ) : (
           <>
             <span>CH {pad2(n ?? 0)}</span>
-            <span className={`st${s.status === "waiting" ? " attn" : s.status === "error" ? " err" : ""}`}><Led status={s.status} />{status}</span>
+            <span className={`st${answering ? "" : s.status === "waiting" ? " attn" : s.status === "error" ? " err" : ""}`} aria-busy={answering || undefined}>{answering ? <i className="sx-led off" aria-hidden="true" /> : <Led status={s.status} />}{status}</span>
             <span className="tm">{s.status === "waiting" ? mmss(waited) : durationMin(minutesSince(s.started_at, now))}</span>
           </>
         )}
@@ -228,7 +231,7 @@ function NeedsYouBar() {
   const idx = liveSessions.findIndex((s) => s.id === session);
   const waited = sum ? Math.max(0, Math.round((now - Date.parse(sum.started_at) - perm.t) / 1000)) : 0;
   const opts = perm.options;
-  const decide = (opt: PermOption) => void pending.run(`${session}:${perm.id}:${opt}`, () => answerRequest(api.permission, session, perm.id, opt, say));
+  const decide = (opt: PermOption) => void pending.run(`${session}:${perm.id}:${opt}`, () => answerRequest(api.permission, session, perm.id, perm.t, opt, say));
   const anyBusy = pending.busy();
   const label = (opt: PermOption, text: string) => (pending.busy(`${session}:${perm.id}:${opt}`) ? pendingWord(opt) : text);
   const go_ = (dir: 1 | -1) => { const r = stepRequest(inbox, shown.index, dir); if (r) selectRequest({ session: r.session, perm: r.perm.id }); };
@@ -391,6 +394,7 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
   const stick = useRef<Stick>(initialStick());
   const programmatic = useRef(false);
   const lastInput = useRef(0);
+  const dragging = useRef(false);
   const [away, setAway] = useState(false);
   const L = log;
   const turns = L?.turns ?? [];
@@ -451,12 +455,23 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
 
   const onScroll = (e: React.UIEvent<HTMLElement>) => {
     const el = e.currentTarget;
-    const next = afterScroll(stick.current, { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop, clientHeight: el.clientHeight }, { programmatic: programmatic.current, byUser: performance.now() - lastInput.current < 800 });
+    const next = afterScroll(stick.current, { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop, clientHeight: el.clientHeight }, { programmatic: programmatic.current, byUser: scrolledByUser(performance.now(), lastInput.current, dragging.current) });
     programmatic.current = false;
     stick.current = next;
     setAway(showJump(next, out.length > 0));
   };
   const touch = () => { lastInput.current = performance.now(); };
+  // A pressed pointer (the scrollbar thumb included) is the reader's until it is released, however long they pause.
+  const press = () => {
+    touch();
+    dragging.current = true;
+    const end = () => {
+      dragging.current = false;
+      lastInput.current = performance.now();
+      for (const t of ["pointerup", "pointercancel", "mouseup", "blur"]) window.removeEventListener(t, end, true);
+    };
+    for (const t of ["pointerup", "pointercancel", "mouseup", "blur"]) window.addEventListener(t, end, true);
+  };
   const jump = () => {
     const el = scroller.current;
     stick.current = { pinned: true, top: el?.scrollTop ?? 0 };
@@ -466,7 +481,7 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
 
   return (
     <section ref={scroller} className="sx-scroll" aria-label="Transcript" aria-live="polite" aria-relevant="additions"
-      onScroll={onScroll} onWheel={touch} onTouchMove={touch} onPointerDown={touch} onKeyDown={touch}>
+      onScroll={onScroll} onWheel={touch} onTouchMove={touch} onPointerDown={press} onKeyDown={touch}>
       {hidden > 0 && (
         <button type="button" className="sx-collapsed" onClick={() => setExpanded(true)} aria-expanded={false}>
           <span className="ids">{pad2(1)}{hidden > 1 ? `–${pad2(hidden)}` : ""}</span>

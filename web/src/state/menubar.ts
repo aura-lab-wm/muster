@@ -12,6 +12,8 @@ export interface MbRequest {
   key: string;
   session: string;
   request: string;
+  /** When the agent raised it: with the id, tells a reused id apart. */
+  t: number;
   agent: string;
   /** The session's first prompt (or its folder). */
   title: string;
@@ -58,7 +60,7 @@ export function menubarModel(sessions: SessionRow[], logs: Record<string, Sessio
       : opts.includes("reject_always")
         ? { option: "reject_always" as const, label: "Never allow" }
         : null;
-    return [{ key: `${r.session}:${r.perm.id}`, session: r.session, request: r.perm.id, agent: display(s.agent), title: rowTitle(s), tool: r.perm.tool, target: r.perm.title, allowOnce: opts.includes("allow_once"), reject }];
+    return [{ key: `${r.session}:${r.perm.id}`, session: r.session, request: r.perm.id, t: r.perm.t, agent: display(s.agent), title: rowTitle(s), tool: r.perm.tool, target: r.perm.title, allowOnce: opts.includes("allow_once"), reject }];
   });
   const live = sessions
     .filter((s) => !isEnded(s))

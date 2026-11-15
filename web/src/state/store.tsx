@@ -4,8 +4,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import { api, connectWs } from "../api/client";
 import type { AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
 import { isEnded } from "../format";
+import { pendingKeys, retireResolved } from "./answered";
+import { createAnswers } from "./answers";
 import { catchUpPages } from "./catchup";
-import { createCoalescer, planBatch, type Msg } from "./coalesce";
+import { createCoalescer, evictAfterFlush, planBatch, type Coalescer, type Msg } from "./coalesce";
 import { shareState } from "./share";
 import { initSession, reduceAll, reduceEvent, type SessionState } from "./events";
 import { limiter, MAX_FETCHES, planHistory, touchRecent } from "./history";
@@ -102,6 +104,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const selected = useRef<string | null>(null);
   const recent = useRef<string[]>([]);
   const fetchSlot = useRef(limiter(MAX_FETCHES));
+  const liveQueue = useRef<Coalescer<Msg<SeqEvent["event"]>> | null>(null);
 
   const say = useCallback((text: string) => {
     const id = Date.now();
@@ -150,10 +153,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...Object.entries(ref.current.hist).filter(([, v]) => v !== "error").map(([id]) => id),
       ];
       const p = planHistory(list, selected.current, recent.current, have);
-      if (p.drop.length) {
-        dispatch({ t: "drop", sessions: p.drop });
-        ref.current = reducer(ref.current, { t: "drop", sessions: p.drop });
-      }
+      // Events still queued for a log about to go (a session's exit) are applied first; see evictAfterFlush.
+      evictAfterFlush(p.drop, () => liveQueue.current?.flush(), (ids) => {
+        dispatch({ t: "drop", sessions: ids });
+        ref.current = reducer(ref.current, { t: "drop", sessions: ids });
+      });
       p.fetch.forEach((id) => void catchUp(id));
     },
     [catchUp],
@@ -196,6 +200,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
       gaps.forEach((id) => void catchUp(id));
     });
+    liveQueue.current = live;
     const sock = connectWs({
       onState: setConn,
       onOpen: () => void resync(),
@@ -219,9 +224,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => {
       clearInterval(iv);
       live.cancel();
+      liveQueue.current = null;
       sock.close();
     };
   }, [catchUp, resync, reconcile, refreshMoney]);
+
+  // An optimistically hidden request is retired as soon as its decision (or the session's end) leaves the logs.
+  useEffect(() => { retireResolved(pendingKeys(st.logs)); }, [st.logs]);
 
   const value = useMemo<Ctx>(
     () => ({ boot, conn, sessions: st.sessions, logs: st.logs, hist: st.hist, agents, money, toast, say, refreshMoney, select }),
@@ -230,25 +239,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   return <C.Provider value={value}>{children}</C.Provider>;
 }
 
-/** The last answer per key, so a screen opened again paints what it showed before while it asks again. */
-const lastAnswer = new Map<string, unknown>();
+const answers = createAnswers();
 
 /**
  * Fetch-once hook for the read-only screens. With a `key`, the previous answer for that key is the first
- * paint on a later visit (stale while revalidate) and the fresh answer replaces it.
+ * paint on a later visit (stale while revalidate) and the fresh answer replaces it. `refreshing` is true while
+ * that earlier answer is on screen and the new one is on its way.
  */
-export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], key?: string): { data: T | null; error: string | null; reload: () => void } {
-  const [data, setData] = useState<T | null>(() => (key !== undefined && lastAnswer.has(key) ? (lastAnswer.get(key) as T) : null));
+export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], key?: string): { data: T | null; error: string | null; refreshing: boolean; reload: () => void } {
+  const [data, setData] = useState<T | null>(() => (key !== undefined && answers.has(key) ? (answers.get<T>(key) as T) : null));
   const [error, setError] = useState<string | null>(null);
+  const [fresh, setFresh] = useState(false);
   const [n, setN] = useState(0);
   useEffect(() => {
     let live = true;
+    setFresh(false);
+    const token = key !== undefined ? answers.begin(key) : 0;
     fn().then((d) => {
-      if (key !== undefined) lastAnswer.set(key, d);
-      if (live) { setData(d); setError(null); }
+      // an older request that finishes after a newer one began must not write the cache; see answers.ts
+      if (key !== undefined) answers.commit(key, token, d);
+      if (live) { setData(d); setError(null); setFresh(true); }
     }).catch((e: Error) => live && setError(e.message));
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, n]);
-  return { data, error, reload: () => setN((x) => x + 1) };
+  return { data, error, refreshing: data !== null && !fresh && error === null, reload: () => setN((x) => x + 1) };
 }
