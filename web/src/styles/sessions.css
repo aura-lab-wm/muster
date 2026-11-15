@@ -333,3 +333,8 @@
   .sx-rail-tab { width: auto; flex-direction: row; justify-content: center; margin: 12px 12px 0; padding: 10px; }
   .sx-rail-tab span { writing-mode: horizontal-tb; }
 }
+
+/* narrow windows: the composer wraps its buttons under the text instead of crushing it */
+.sx-comp .in { flex-wrap: wrap; }
+.sx-comp textarea { min-width: 220px; }
+@media (max-width: 1279px) { .sx-rail { flex-basis: 250px; } .sx-readout { width: 300px; } }

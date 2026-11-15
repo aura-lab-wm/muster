@@ -114,7 +114,8 @@ function NoSession() {
 function Rail({ current }: { current: string | null }) {
   const { sessions, logs, agents } = useStore();
   const earlier = sessions.filter(isEnded);
-  const [open, setOpen] = useState(true);
+  // On a narrow window the rail starts folded so the stage keeps room for the composer.
+  const [open, setOpen] = useState(() => typeof window === "undefined" || window.innerWidth >= 1280);
   const [all, setAll] = useState(false);
   const now = useNow();
   const shown = all || earlier.length <= EARLIER_CAP ? earlier : earlier.slice(0, EARLIER_CAP);
@@ -404,7 +405,7 @@ const AgentBlock = memo(
       </div>
     );
   },
-  (a, b) => a.turn === b.turn && a.lastT === b.lastT && a.session === b.session && a.agentName === b.agentName && a.agentId === b.agentId && a.cursor === b.cursor && sameItems(a.items, b.items),
+  (a, b) => a.turn === b.turn && a.lastT === b.lastT && a.session === b.session && a.agentName === b.agentName && a.agentId === b.agentId && a.cursor === b.cursor && a.over === b.over && sameItems(a.items, b.items),
 );
 
 function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined; agentName: string }) {

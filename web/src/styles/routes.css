@@ -111,3 +111,7 @@
 .rtx-provs .pv b { font-weight: 600; }
 .rtx-provs .pv span { color: var(--ink-3); font-size: 12.5px; }
 .rtx-skel { display: grid; gap: 10px; margin-top: 14px; }
+.rtx-picked h2 { margin: 2px 0 6px; font-size: 19px; font-weight: var(--display-weight); }
+.rtx-picked .where { display: flex; align-items: center; gap: 8px; color: var(--ink-2); margin-bottom: 8px; }
+.rtx-picked .where .bi { margin-right: 0; }
+.rtx-picked .rkv .v.code { font-family: var(--code); font-size: 12px; overflow-wrap: anywhere; }

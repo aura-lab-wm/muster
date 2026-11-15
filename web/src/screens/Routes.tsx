@@ -144,6 +144,8 @@ export function RoutesScreen() {
   });
 
   const everyRoutes = unique.filter((r) => on[r.billing] && hon[r.health]);
+  // A route picked on the catalogue map (no live session to follow): its own detail in the side panel.
+  const picked = !sel && alt ? everyRoutes.find((r) => r.id === alt) ?? null : null;
   const selPlan = selRoute ? planPct(selRoute) : null;
   const who = sel ? `${dn(sel.agent)} · ${sel.id.slice(0, 8)}` : "";
 
@@ -197,7 +199,7 @@ export function RoutesScreen() {
                 <SkeletonGroup label="Loading routes" className="rtx-skel">
                   {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} h={42} w={`${44 - (i % 3) * 4}%`} />)}
                 </SkeletonGroup>
-              ) : <RouteMap display="Every agent" groups={groupRoutes(everyRoutes)} selectedId={sel?.route ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} />}
+              ) : <RouteMap display="Every agent" groups={groupRoutes(everyRoutes)} selectedId={sel?.route ?? picked?.id ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} />}
             </>
           )}
           <div className="rtx-legend" role="group" aria-label="Legend">
@@ -209,7 +211,19 @@ export function RoutesScreen() {
         </main>
 
         <aside className="rtx-pane rtx-side" aria-label="Selected route">
-          {!sel ? (
+          {!sel && picked ? (
+            <div className="rtx-picked">
+              <h2 className="bi-row"><BrandIcon kind="model" id={picked.model || picked.label} size={22} />{picked.label}</h2>
+              <div className="where"><BrandIcon kind="provider" id={picked.where} size={18} />{picked.where_note ?? picked.where}<Chip billing={picked.billing} platform={boot?.platform} /></div>
+              <div className="rkv"><span className="lbl">Price</span><span className="v">{price(picked)}</span></div>
+              <div className="rkv"><span className="lbl">Context</span><span className="v">{picked.context ? tokens(picked.context) : "Not listed"}</span></div>
+              <div className="rkv"><span className="lbl">Health</span><span className="v">{HEALTH_LABEL[picked.health]}</span></div>
+              {picked.plan_use && <div className="rkv"><span className="lbl">Plan use</span><span className="v">{picked.plan_use}</span></div>}
+              {picked.disabled && <div className="rkv"><span className="lbl">Limit</span><span className="v">{picked.disabled}</span></div>}
+              <div className="rkv"><span className="lbl">Route id</span><span className="v code">{picked.id}</span></div>
+              <div className="rtx-actions"><button type="button" className="btn sm" onClick={() => setAlt(null)}>Back to providers</button></div>
+            </div>
+          ) : !sel ? (
             <div className="rtx-where">
               <h2>Where your routes run</h2>
               <p className="rtx-fine">Pick a route on the map to see its price, plan use and alternatives{noneLive ? ", or start a session to see its own wires" : ""}.</p>
