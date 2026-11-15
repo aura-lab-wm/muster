@@ -237,7 +237,7 @@ impl Acp {
         } else if let Some(id) = self
             .model_ids
             .iter()
-            .find(|v| model_value_is(v, &want))
+            .find(|v| !aura_core::denylist::is_banned(v) && model_value_is(v, &want))
             .cloned()
         {
             self.request(
@@ -378,7 +378,9 @@ impl Acp {
                         .unwrap_or("rejected");
                     return self.fail_start(cx, &aura_core::sanitize::clean_trunc(why, 120));
                 }
-                // The reply may carry the new state: what the agent says it runs now decides.
+                // Only an explicit, valid confirmation of the exact route model makes the
+                // session ready. A reply without model state (`{}`, an empty option list, a
+                // malformed value) proves nothing: the agent may still run its old default.
                 let reported = result
                     .and_then(|r| r.get("configOptions"))
                     .and_then(Value::as_array)
@@ -388,12 +390,13 @@ impl Acp {
                     })
                     .and_then(|o| o.get("currentValue").and_then(Value::as_str))
                     .map(str::to_string);
-                if let Some(got) = &reported {
-                    if aura_core::denylist::is_banned(got) || !model_value_is(got, &want) {
-                        return self.fail_start(cx, "the agent reports a different model");
-                    }
+                let confirmed = reported.as_deref().is_some_and(|got| {
+                    !aura_core::denylist::is_banned(got) && model_value_is(got, &want)
+                });
+                if !confirmed {
+                    return self.fail_start(cx, "the agent did not confirm that model");
                 }
-                self.info.model_reported = Some(model_label(reported.as_deref().unwrap_or(&want)));
+                self.info.model_reported = Some(model_label(&want));
                 self.become_ready(cx);
             }
             Pending::Prompt => {
@@ -771,6 +774,9 @@ fn option_values(o: &Value) -> Vec<String> {
     out
 }
 
+/// The provider DSH is pinned to: the per-session overlay defines this one provider and nothing else.
+const PINNED_PROVIDER: &str = "rocco-gateway";
+
 /// The model id inside an agent's model value: some agents encode it as a JSON array
 /// `["provider","model"]`; the id is the last element. Anything else is the id itself.
 fn model_label(v: &str) -> String {
@@ -780,9 +786,14 @@ fn model_label(v: &str) -> String {
     }
 }
 
-/// Is this agent model value exactly the model the route asked for?
+/// Is this agent model value exactly the pinned provider and the model the route asked for?
+/// The identity is the exact pair `["rocco-gateway", <route>]`: another provider's alias, a
+/// bare id and arrays of any other length all differ.
 fn model_value_is(value: &str, want: &str) -> bool {
-    !value.is_empty() && (value == want || model_label(value) == want)
+    matches!(
+        serde_json::from_str::<Vec<String>>(value),
+        Ok(a) if a.len() == 2 && a[0] == PINNED_PROVIDER && a[1] == want && !want.is_empty()
+    )
 }
 
 fn has_output(v: &Value) -> bool {
@@ -894,19 +905,59 @@ impl Proto for Acp {
                 let Some(sid) = self.session_id.clone() else {
                     return cx.error(ErrorKind::Agent, "no session to set a model on", false);
                 };
-                if let Some(opt) = self.model_option.clone() {
-                    self.request(
-                        cx,
-                        Pending::SetModel(model.clone()),
-                        "session/set_config_option",
-                        json!({"sessionId": sid, "configId": opt, "value": model}),
+                // A pinned session runs its route's model only: changing the route is a new
+                // launch (new overlay, new confirmation), never a protocol call mid-session.
+                let pinned = self.want_model.clone();
+                if let Some(want) = &pinned {
+                    if model != *want && !model_value_is(&model, want) {
+                        return cx.error(
+                            ErrorKind::Agent,
+                            "this session is pinned to its route's model; start a new session to change it",
+                            false,
+                        );
+                    }
+                }
+                if pinned.is_none() {
+                    // Agents that are not pinned to a route keep the plain behavior.
+                    if let Some(opt) = self.model_option.clone() {
+                        return self.request(
+                            cx,
+                            Pending::SetModel(model.clone()),
+                            "session/set_config_option",
+                            json!({"sessionId": sid, "configId": opt, "value": model}),
+                        );
+                    } else if self.model_ids.contains(&model) {
+                        return self.request(
+                            cx,
+                            Pending::SetModel(model.clone()),
+                            "session/set_model",
+                            json!({"sessionId": sid, "modelId": model}),
+                        );
+                    }
+                    return cx.error(
+                        ErrorKind::Agent,
+                        "this agent does not advertise a way to change the model",
+                        false,
                     );
-                } else if self.model_ids.contains(&model) {
+                }
+                let want = pinned.unwrap_or_default();
+                let ok = |v: &str| !aura_core::denylist::is_banned(v) && model_value_is(v, &want);
+                if let (Some(opt), Some(value)) = (
+                    self.model_option.clone(),
+                    self.model_values.iter().find(|v| ok(v)).cloned(),
+                ) {
                     self.request(
                         cx,
-                        Pending::SetModel(model.clone()),
+                        Pending::SetModel(model_label(&value)),
+                        "session/set_config_option",
+                        json!({"sessionId": sid, "configId": opt, "value": value}),
+                    );
+                } else if let Some(id) = self.model_ids.iter().find(|v| ok(v)).cloned() {
+                    self.request(
+                        cx,
+                        Pending::SetModel(model_label(&id)),
                         "session/set_model",
-                        json!({"sessionId": sid, "modelId": model}),
+                        json!({"sessionId": sid, "modelId": id}),
                     );
                 } else {
                     cx.error(
