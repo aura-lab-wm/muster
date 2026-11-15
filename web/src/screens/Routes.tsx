@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { Billing, Health, Route, RoutesDoc, SessionSummary } from "../api/types";
+import type { Billing, Health, Route, SessionSummary } from "../api/types";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { Chip, StatusGlyph } from "../components/ui";
 import { BILLING_LABEL, HEALTH_LABEL, billingLabel, pct, price, routeNote, tokens, usd, whereName } from "../format";
-import { loadRoutes } from "../state/routes";
+import { useRouteDocs } from "../state/routes";
 import { turnTokensPerSec } from "../state/events";
 import { useStore } from "../state/store";
 import { RouteMap, groupKey, groupRoutes } from "./Start";
@@ -18,18 +18,13 @@ function Dot({ health }: { health: Health }) {
 
 export function RoutesScreen() {
   const { sessions, logs, agents, money, boot, say } = useStore();
-  const [docs, setDocs] = useState<Record<string, RoutesDoc>>({});
+  const docs = useRouteDocs(agents.map((a) => a.name));
   const [modeChoice, setMode] = useState<"live" | "every">("live");
   const [on, setOn] = useState<Record<Billing, boolean>>({ plan: true, metered: true, gpu: true, free: true, local: false, unpriced: true });
   const [selId, setSelId] = useState<string | null>(null);
   const [alt, setAlt] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
 
-  useEffect(() => {
-    let live = true;
-    for (const a of agents) loadRoutes(a.name).then((d) => live && setDocs((x) => ({ ...x, [a.name]: d }))).catch(() => undefined);
-    return () => { live = false; };
-  }, [agents]);
 
   const liveSessions = sessions.filter((s) => s.status !== "done" && s.status !== "exited");
   // With nothing live the map would be an empty canvas: show every route and say why.

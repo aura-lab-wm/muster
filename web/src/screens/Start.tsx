@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import type { AgentInfo, Route, RoutesDoc } from "../api/types";
+import type { AgentInfo, Route } from "../api/types";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { AgentName, Chip, ErrorLine, HealthDot } from "../components/ui";
 import { billingLabel, buildText, driverLabel, expandTilde, price, routeNote, tildePath, tokens, usd, userHome, whereName } from "../format";
 import { go } from "../route";
 import { setStartFolder } from "../state/folder";
-import { loadRoutes } from "../state/routes";
+import { useRouteDocs } from "../state/routes";
 import { useAsync, useStore } from "../state/store";
 
 const buildKind = (n: string): { tag: string; color: string } => {
@@ -33,6 +33,17 @@ export function groupRoutes(routes: Route[]): Group[] {
   return [...m.values()];
 }
 
+/** An absolute folder on any platform: `/x`, `C:\x`, `C:/x`, a UNC share, or a verbatim `C:` path.
+ *  The server still validates whatever is sent; this only decides what the field starts with. */
+export function isAbsolutePath(p: string): boolean {
+  return /^(\/|[A-Za-z]:[\\/]|\\\\[^\\/])/.test(p);
+}
+
+/** The folder the field starts with: the linked one when it is an absolute path, else the default. */
+export function startFolder(linked: string | undefined, fallback: string): string {
+  return linked && isAbsolutePath(linked) ? linked : fallback;
+}
+
 /** `#/start?agent=&build=&route=&cwd=`. Every parameter is optional; a value that does not match is ignored later. */
 export function readPreselect(hash: string): { agent?: string; build?: string; route?: string; cwd?: string } {
   const q = new URLSearchParams(hash.includes("?") ? hash.slice(hash.indexOf("?") + 1) : "");
@@ -47,7 +58,7 @@ export function readPreselect(hash: string): { agent?: string; build?: string; r
 export function StartScreen() {
   const { agents, boot, money, say } = useStore();
   const doctor = useAsync(() => api.doctor(), []);
-  const [docs, setDocs] = useState<Record<string, RoutesDoc>>({});
+  const docs = useRouteDocs(agents.map((a) => a.name));
   const [agent, setAgent] = useState<string | null>(null);
   const [build, setBuild] = useState<string | null>(null);
   const [routeId, setRouteId] = useState<string | null>(null);
@@ -64,17 +75,12 @@ export function StartScreen() {
   useEffect(() => {
     if (!boot || cwd) return;
     const c = pre.current.cwd;
-    setCwd(c && c.startsWith("/") ? c : boot.cwd_default);
+    setCwd(startFolder(c, boot.cwd_default));
   }, [boot, cwd]);
   useEffect(() => {
     setStartFolder(cwd || null);
   }, [cwd]);
   useEffect(() => () => setStartFolder(null), []);
-  useEffect(() => {
-    let live = true;
-    for (const a of agents) loadRoutes(a.name).then((d) => live && setDocs((x) => ({ ...x, [a.name]: d }))).catch(() => undefined);
-    return () => { live = false; };
-  }, [agents]);
 
   const guard = (a: AgentInfo): string | null => {
     const d = doctor.data?.agents.find((x) => x.name === a.name);

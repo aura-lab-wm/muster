@@ -293,8 +293,14 @@ fn run() -> Result<ExitCode> {
                     for x in &r.routes {
                         println!(
                             "  {:8} {:11} {}  [{}]",
-                            x.kind, x.billing, x.label, x.where_note
+                            x.kind,
+                            x.billing_class(),
+                            x.label,
+                            x.where_note
                         );
+                        if let Some(n) = x.price_note() {
+                            println!("  {:20} {n}", "");
+                        }
                     }
                 }
                 if dropped > 0 {

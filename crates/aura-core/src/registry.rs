@@ -245,6 +245,23 @@ mod tests {
     }
 
     #[test]
+    fn a_build_description_fits_one_picker_row() {
+        let r = Registry::builtin().unwrap();
+        for m in &r.agents {
+            for b in &m.builds {
+                let n = b.description.chars().count();
+                assert!(
+                    n <= 46,
+                    "{} build {} is {n} chars: {}",
+                    m.name,
+                    b.name,
+                    b.description
+                );
+            }
+        }
+    }
+
+    #[test]
     fn headless_argv_matches_the_v2_table() {
         let r = Registry::builtin().unwrap();
         let args = |n: &str| r.get(n).unwrap().headless_args.join(" ");

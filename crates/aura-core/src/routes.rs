@@ -158,10 +158,30 @@ pub struct Route {
 }
 
 impl Route {
+    /// What the route costs, as a class: the gateway catalogue's `cloud` (an Ollama cloud model,
+    /// which bills per token but lists a cost of 0) is `unpriced`, never free. A zero cost in the
+    /// catalogue alone never makes a route free; only an explicit `free` does.
+    pub fn billing_class(&self) -> &str {
+        match self.billing.as_str() {
+            "cloud" => "unpriced",
+            other => other,
+        }
+    }
+
+    /// Why a route has no price, for a route the catalogue lists without a real rate.
+    pub fn price_note(&self) -> Option<String> {
+        (self.billing == "cloud").then(|| {
+            format!(
+                "{} bills per token; its rate isn't in the catalogue",
+                self.where_
+            )
+        })
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "id": self.id, "kind": self.kind, "model": self.model, "where": self.where_,
-            "label": self.label, "where_note": self.where_note, "billing": self.billing, "group": self.group, "ctx": self.ctx,
+            "label": self.label, "where_note": self.where_note, "billing": self.billing, "billing_class": self.billing_class(), "price_note": self.price_note(), "group": self.group, "ctx": self.ctx,
             "vision": self.vision, "reasoning": self.reasoning,
             "cost_per_token": self.cost_per_token.map(|(i, o, c)| json!({"in": i, "out": o, "cache_read": c})),
             "api_base": self.api_base, "upstream": self.upstream, "source": self.source,
@@ -301,16 +321,17 @@ pub fn plan_use(model: &str, windows: &[PlanWindow]) -> Option<PlanUse> {
     let mut week = None;
     let mut scoped: Vec<(String, &PlanWindow)> = Vec::new();
     for w in windows {
-        let l = w.window.to_lowercase();
-        if l.starts_with('5') {
+        if w.window.starts_with('5') {
             five = Some(w);
-        } else if let Some(rest) = l.strip_prefix("weekly") {
+        } else if let Some(rest) = ascii_prefix_rest(&w.window, "weekly") {
+            // the prefix is cut from the ORIGINAL text: lowercasing can change byte lengths
+            // (the Kelvin sign shrinks, a dotted capital I grows), so offsets never cross strings
             let rest = rest.trim();
+            let lower = rest.to_lowercase();
             if rest.is_empty() {
                 week = Some(w);
-            } else if rest != "scoped" && model.contains(rest) {
-                let name = w.window[w.window.len() - rest.len()..].to_string();
-                scoped.push((name, w));
+            } else if lower != "scoped" && model.contains(&lower) {
+                scoped.push((rest.to_string(), w));
             }
         }
     }
@@ -339,6 +360,14 @@ pub fn plan_use(model: &str, windows: &[PlanWindow]) -> Option<PlanUse> {
         text: parts.join(" \u{b7} "),
         limited,
     })
+}
+
+/// What follows `prefix` (ASCII, compared case-insensitively) at the start of `s`; `None` when `s`
+/// does not start with it or the cut would fall inside a multi-byte character.
+pub fn ascii_prefix_rest<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &s[prefix.len()..])
 }
 
 /// A route id is `[A-Za-z0-9._:/[]-]{1,120}`; anything else never reaches a picker or an argv.
@@ -394,6 +423,29 @@ mod tests {
             .unwrap();
         assert!(!denylist::is_banned(&text));
         assert!(text.contains("qwen3.8-27b") && text.contains("glm-5.2:cloud"));
+    }
+
+    #[test]
+    fn an_ollama_cloud_route_with_a_zero_cost_is_unpriced_never_free() {
+        let reg = Registry::builtin().unwrap();
+        let mut cloud = gm("glm-5.2:cloud", "Ollama cloud", "ollama/glm");
+        cloud.billing = "cloud".into();
+        cloud.cost_per_token.input = Some(0.0);
+        cloud.cost_per_token.out = Some(0.0);
+        let mut free = gm("kimi-free", "Ollama cloud", "ollama/kimi");
+        free.billing = "free".into();
+        let r = routes_for(reg.get("claude").unwrap(), &[cloud, free]);
+        let get = |m: &str| r.routes.iter().find(|x| x.model.contains(m)).unwrap();
+        let c = get("GLM");
+        assert_eq!(c.billing_class(), "unpriced");
+        assert_eq!(
+            c.price_note().unwrap(),
+            "Ollama cloud bills per token; its rate isn't in the catalogue"
+        );
+        assert_eq!(c.to_json()["billing_class"], "unpriced");
+        // a real `free` from the catalogue stays free
+        let f = r.routes.iter().find(|x| x.billing == "free").unwrap();
+        assert_eq!((f.billing_class(), f.price_note()), ("free", None));
     }
 
     #[test]
@@ -458,9 +510,39 @@ mod tests {
             Some(("weekly Fable".into(), Some(1_795_000_000)))
         );
         assert_eq!(plan_use("Opus", &[win("weekly scoped", 100.0)]), None);
+        assert_eq!(
+            plan_use("Opus", &[win("weekly", 100.0), win("weekly scoped", 100.0)])
+                .unwrap()
+                .text,
+            "week 100%"
+        );
         assert_eq!(plan_use("Opus", &[]), None);
         let full = plan_use("Opus", &[win("weekly", 100.0)]).unwrap();
         assert_eq!(full.limited.unwrap().0, "weekly");
+    }
+
+    #[test]
+    fn plan_use_survives_case_folding_that_changes_byte_lengths() {
+        // Kelvin sign (3 bytes) lowercases to `k` (1 byte): a contraction
+        let ws = [win("weekly \u{212A}imi", 40.0)];
+        assert_eq!(
+            plan_use("Kimi K2", &ws).unwrap().text,
+            "\u{212A}imi week 40%"
+        );
+        assert_eq!(plan_use("Opus", &ws), None);
+        // a dotted capital I (2 bytes) lowercases to two chars, 3 bytes: an expansion
+        let ws = [win("weekly \u{130}x", 10.0)];
+        assert_eq!(plan_use("Opus", &ws), None);
+        assert!(plan_use("i\u{307}x model", &ws).is_some());
+        // a multi-byte character straddling the prefix length is not a panic
+        for bad in [
+            "wee\u{212A}ly",
+            "weekl\u{130}",
+            "\u{212A}\u{212A}\u{212A}",
+            "w\u{130}",
+        ] {
+            let _ = plan_use("Opus", &[win(bad, 1.0)]);
+        }
     }
 
     #[test]

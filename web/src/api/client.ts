@@ -56,6 +56,7 @@ interface RawRoute {
   health?: Health;
   plan_use?: string | null;
   note?: string;
+  price_note?: string | null;
   disabled?: string | null;
   vision?: boolean | null;
   reasoning?: boolean | null;
@@ -68,13 +69,16 @@ function billingOf(r: RawRoute): Billing {
     case "plan": case "metered": case "unpriced": case "free": case "gpu": case "local":
       return r.billing;
     case "subscription": return "plan";
-    case "cloud": return "free";
+    // the gateway's `cloud` (Ollama cloud) bills per token and lists a cost of 0: unpriced, not free
+    case "cloud": return "unpriced";
     default: return "unpriced";
   }
 }
 
 export function normalizeRoute(r: RawRoute): Route {
-  const price = r.price ?? (r.cost_per_token && r.cost_per_token.in != null && r.cost_per_token.out != null
+  const billing = billingOf(r);
+  // an unpriced route has no rate: a 0 in the catalogue means "not listed", never "$0.00"
+  const price = billing === "unpriced" ? null : r.price ?? (r.cost_per_token && r.cost_per_token.in != null && r.cost_per_token.out != null
     ? { in_per_m: r.cost_per_token.in * 1e6, out_per_m: r.cost_per_token.out * 1e6 }
     : null);
   return {
@@ -83,12 +87,12 @@ export function normalizeRoute(r: RawRoute): Route {
     model: r.model ?? r.id,
     where: r.where ?? "",
     group: r.group ?? null,
-    billing: billingOf(r),
+    billing,
     price,
     plan_use: r.plan_use ?? null,
     context: r.context ?? r.ctx ?? null,
     health: r.health ?? "ok",
-    note: r.note ?? "",
+    note: r.note || r.price_note || "",
     disabled: r.disabled ?? null,
     kind: r.kind,
     vision: r.vision ?? null,

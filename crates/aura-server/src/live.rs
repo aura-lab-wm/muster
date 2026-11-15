@@ -22,14 +22,16 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The billing class the UI shows. `raw` is what the manifest or the gateway catalogue says:
 /// `plan` and `subscription` are the agent's own plan; `metered`, `unpriced` map to themselves;
-/// the gateway's `cloud` (free-tier cloud models) is `free`; `local` is `gpu` when the model
+/// the gateway's `cloud` (Ollama cloud: billed per token, rate not in the catalogue) is
+/// `unpriced`, and only an explicit `free` is free; `local` is `gpu` when the model
 /// runs on the rocco GPU group and `local` otherwise.
 pub fn map_billing(raw: &str, group: Option<&str>) -> &'static str {
     match raw {
         "plan" | "subscription" | "default" => "plan",
         "metered" => "metered",
         "unpriced" => "unpriced",
-        "cloud" | "free" => "free",
+        "free" => "free",
+        "cloud" => "unpriced",
         "local" | "gpu" => {
             if raw == "gpu" || group.is_some_and(|g| g.eq_ignore_ascii_case("rocco")) {
                 "gpu"
