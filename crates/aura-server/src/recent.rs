@@ -82,7 +82,7 @@ fn label_of(agent: &str, route: Option<&str>) -> String {
         return format!("{display} · default");
     };
     let plan = m.and_then(|m| {
-        routes::routes_for(m, &[])
+        routes::routes_live(m, &[], &aura_core::paths::aura_home())
             .routes
             .into_iter()
             .find(|r| r.id == route)

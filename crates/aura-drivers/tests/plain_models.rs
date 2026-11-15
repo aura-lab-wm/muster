@@ -1,0 +1,225 @@
+//! A plan route that names a model the agent itself offered (not DSH): the driver selects it
+//! before the session is ready and confirms it, or the start fails closed with no prompt sent.
+
+use aura_core::catalogue::Offered;
+use aura_core::event::*;
+use aura_core::registry::Registry;
+use aura_core::routes::Gateway;
+use aura_drivers::launch::{plan, PlanOpts, Planned};
+use aura_drivers::session::{Session, SessionOpts};
+use serde_json::Value;
+use std::path::Path;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+fn python() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
+fn fixture(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn offered(ids: &[&str]) -> Vec<Offered> {
+    ids.iter()
+        .map(|i| Offered {
+            id: (*i).into(),
+            name: (*i).into(),
+            current: false,
+        })
+        .collect()
+}
+
+fn planned(mode: &str, route: &str, log: &Path, dir: &Path) -> anyhow::Result<Planned> {
+    let reg = Registry::builtin().unwrap();
+    let o = PlanOpts {
+        agent: "agy".into(),
+        route: Some(route.into()),
+        cwd: dir.to_path_buf(),
+        catalogue: Some(offered(&["fake-model-1", "fake-model-2"])),
+        argv_override: Some(vec![
+            python().into(),
+            fixture("agent_acp.py"),
+            mode.into(),
+            log.to_string_lossy().into_owned(),
+        ]),
+        ..PlanOpts::default()
+    };
+    plan(&reg, &o, Gateway::default)
+}
+
+fn logged(log: &Path) -> Vec<Value> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn methods(log: &Path) -> Vec<String> {
+    logged(log)
+        .iter()
+        .filter_map(|m| m["method"].as_str().map(str::to_string))
+        .collect()
+}
+
+async fn open(p: Planned, home: &Path) -> anyhow::Result<(Session, mpsc::Receiver<Event>)> {
+    let (tx, rx) = mpsc::channel(1024);
+    let s = Session::open(
+        p,
+        SessionOpts {
+            home: home.to_path_buf(),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await?;
+    Ok((s, rx))
+}
+
+async fn started_model(rx: &mut mpsc::Receiver<Event>) -> Option<String> {
+    loop {
+        let e = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+            .await
+            .ok()??;
+        if let Body::SessionStarted { model_reported, .. } = e.body {
+            return model_reported;
+        }
+    }
+}
+
+#[test]
+fn an_offered_model_route_asks_the_driver_to_select_it_and_the_default_selects_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let p = planned("turn", "fake-model-2", &log, d.path()).unwrap();
+    assert_eq!(p.spec.select_model.as_deref(), Some("fake-model-2"));
+    assert_eq!(p.spec.model, None, "DSH's pinned model stays unset");
+    assert_eq!(p.billing, "plan");
+    let p = planned("turn", "default", &log, d.path()).unwrap();
+    assert_eq!(p.spec.select_model, None);
+    let e = planned("turn", "not-offered", &log, d.path())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("has no route"), "{e}");
+}
+
+#[tokio::test]
+async fn set_model_is_sent_before_any_prompt_and_the_model_is_reported() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let p = planned("turn", "fake-model-2", &log, d.path()).unwrap();
+    let (mut s, mut rx) = open(p, home.path()).await.unwrap();
+    assert_eq!(
+        started_model(&mut rx).await.as_deref(),
+        Some("fake-model-2")
+    );
+    s.prompt("ok").await.unwrap();
+    while let Some(e) = rx.recv().await {
+        if matches!(e.body, Body::TurnEnd { .. }) {
+            break;
+        }
+    }
+    let m = methods(&log);
+    let set = m.iter().position(|x| x == "session/set_model").unwrap();
+    assert!(set < m.iter().position(|x| x == "session/prompt").unwrap());
+    let sent = logged(&log)
+        .into_iter()
+        .find(|x| x["method"] == "session/set_model")
+        .unwrap();
+    assert_eq!(sent["params"]["modelId"], "fake-model-2");
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_agents_current_model_needs_no_switch() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let p = planned("turn", "fake-model-1", &log, d.path()).unwrap();
+    let (s, mut rx) = open(p, home.path()).await.unwrap();
+    assert_eq!(
+        started_model(&mut rx).await.as_deref(),
+        Some("fake-model-1")
+    );
+    assert!(!methods(&log).contains(&"session/set_model".to_string()));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_config_option_agent_is_switched_through_its_option_and_confirmed_by_its_state() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let p = planned("plaincfg", "fake-model-2", &log, d.path()).unwrap();
+    let (s, mut rx) = open(p, home.path()).await.unwrap();
+    assert_eq!(
+        started_model(&mut rx).await.as_deref(),
+        Some("fake-model-2")
+    );
+    assert!(methods(&log).contains(&"session/set_config_option".to_string()));
+    s.close().await.unwrap();
+}
+
+async fn fails(mode: &str, route: &str) -> (String, Vec<String>) {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let p = planned(mode, route, &log, d.path()).unwrap();
+    let e = open(p, home.path())
+        .await
+        .err()
+        .expect("the start must fail closed");
+    (format!("{e:#}"), methods(&log))
+}
+
+#[tokio::test]
+async fn a_switch_that_is_refused_or_not_confirmed_fails_the_start_with_no_prompt_sent() {
+    for mode in ["setdeny", "setwrong", "plaincfgstick", "plaincfgempty"] {
+        let (e, m) = fails(mode, "fake-model-2").await;
+        assert!(
+            e.to_lowercase()
+                .contains("could not switch to fake-model-2; nothing was sent"),
+            "{mode}: {e}"
+        );
+        assert!(!m.contains(&"session/prompt".to_string()), "{mode}: {m:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_the_agent_stopped_offering_fails_the_start_without_asking_for_a_switch() {
+    // the saved list says fake-model-3 exists; the live agent does not offer it
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let reg = Registry::builtin().unwrap();
+    let o = PlanOpts {
+        agent: "agy".into(),
+        route: Some("fake-model-3".into()),
+        cwd: d.path().to_path_buf(),
+        catalogue: Some(offered(&["fake-model-3"])),
+        argv_override: Some(vec![
+            python().into(),
+            fixture("agent_acp.py"),
+            "turn".into(),
+            log.to_string_lossy().into_owned(),
+        ]),
+        ..PlanOpts::default()
+    };
+    let p = plan(&reg, &o, Gateway::default).unwrap();
+    let e = open(p, home.path()).await.err().expect("fails closed");
+    assert!(format!("{e:#}").contains("could not switch to fake-model-3; nothing was sent"));
+    let m = methods(&log);
+    assert!(
+        !m.contains(&"session/set_model".to_string()) && !m.contains(&"session/prompt".to_string())
+    );
+}

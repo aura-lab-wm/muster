@@ -53,6 +53,11 @@ export function isAbsolutePath(p: string): boolean {
 
 /** Why an agent cannot be started right now, or null when it can. An agent is only unavailable
  * for a real reason: the model is always chosen by the route. */
+/** The route Start will use: the one picked, else the first that can start. An agent whose only route is its own default can start. */
+export function chooseRoute<R extends { health: string; disabled?: string | null; limit?: unknown }>(picked: R | null, visible: R[]): R | null {
+  return picked && !picked.disabled ? picked : (visible.find((r) => r.health !== "down" && !r.disabled && !r.limit) ?? null);
+}
+
 export function agentUnavailable(a: { installed: boolean }, d?: { start_allowed: boolean }): string | null {
   if (!a.installed) return "Not installed";
   if (d && !d.start_allowed) return "No headless command found";
@@ -128,7 +133,7 @@ export function StartScreen() {
   const hiddenCount = all.length - visible.length;
   const groups = groupRoutes(visible);
   const picked = all.find((r) => r.id === routeId) ?? null;
-  const route = picked && !picked.disabled ? picked : (visible.find((r) => r.health !== "down" && !r.disabled && !r.limit) ?? null);
+  const route = chooseRoute(picked, visible);
   // The linked route, once this agent's routes have loaded.
   useEffect(() => {
     const want = pre.current.route;

@@ -31,6 +31,10 @@ describe("modelBrand", () => {
     expect(key(modelBrand("o3-mini"))).toBe("openai");
     expect(key(modelBrand("gpt-5-codex"))).toBe("openai");
     expect(key(modelBrand("Gemini 3 Pro"))).toBe("gemini-color");
+    // the ids an agent offers over ACP, as the route rack shows them
+    expect(key(modelBrand("gemini-4-carbon-medium"))).toBe("gemini-color");
+    expect(key(modelBrand("claude-opus-5-5-high"))).toBe("claude-color");
+    expect(key(modelBrand("grok-4.7-build-fast"))).toBe("grok");
     expect(key(modelBrand("Gemma-3-27b"))).toBe("gemma-color");
     expect(key(modelBrand("grok-4.7"))).toBe("grok");
     expect(key(modelBrand("Qwen3.8-27B"))).toBe("qwen-color");

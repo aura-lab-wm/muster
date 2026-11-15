@@ -63,8 +63,22 @@ pub async fn agents(State(st): St) -> ApiResult {
     Ok(Json(v["agents"].clone()))
 }
 
-pub async fn doctor(State(st): St) -> ApiResult {
+#[derive(Deserialize)]
+pub struct DoctorQ {
+    /// "Run the check again": read each ACP agent's model list again before answering.
+    #[serde(default)]
+    refresh: bool,
+}
+
+pub async fn doctor(State(st): St, Query(q): Query<DoctorQ>) -> ApiResult {
     let v = blocking(move || {
+        if q.refresh {
+            let _ = aura_core::probe::refresh_catalogues(
+                &st.reg,
+                None,
+                &aura_core::probe::ProbeOpts::default(),
+            );
+        }
         let mut v = doctor::doctor_json(&st.reg, &st.inventory());
         v["probes"] = probes(&st.home);
         v
@@ -134,7 +148,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
             Default::default()
         };
         let launcher = routes::locate_rocco_agents().is_some();
-        let r = routes::routes_for(m, &gw.models);
+        let r = routes::routes_live(m, &gw.models, &st.home);
         let list: Vec<Value> = r
             .routes
             .iter()
@@ -280,8 +294,8 @@ pub async fn fleet(State(st): St) -> ApiResult {
                 let last_route = last.and_then(|r| r.launch["route"].as_str());
                 let last_label = last_route.map(|id| {
                     let pick = |rs: Vec<routes::Route>| rs.into_iter().find(|r| r.id == id);
-                    pick(routes::routes_for(m, &[]).routes)
-                        .or_else(|| m.gateway.then(|| pick(routes::routes_for(m, &st.gateway().models).routes)).flatten())
+                    pick(routes::routes_live(m, &[], &st.home).routes)
+                        .or_else(|| m.gateway.then(|| pick(routes::routes_live(m, &st.gateway().models, &st.home).routes)).flatten())
                         .map(|r| format!("{} · {}", r.model, r.where_.strip_suffix(" plan").unwrap_or(&r.where_)))
                         .unwrap_or_else(|| sanitize::clean_trunc(id, 60))
                 });
@@ -553,9 +567,9 @@ fn route_label(st: &AppState, m: &Manifest, route: Option<&str>) -> (String, Opt
         return (format!("{} · default", m.display), None);
     };
     let pick = |rs: Vec<routes::Route>| rs.into_iter().find(|r| r.id == id);
-    let found = pick(routes::routes_for(m, &[]).routes).or_else(|| {
+    let found = pick(routes::routes_live(m, &[], &st.home).routes).or_else(|| {
         m.gateway
-            .then(|| pick(routes::routes_for(m, &st.gateway().models).routes))
+            .then(|| pick(routes::routes_live(m, &st.gateway().models, &st.home).routes))
             .flatten()
     });
     match found {

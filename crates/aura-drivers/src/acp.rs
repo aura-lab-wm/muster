@@ -18,6 +18,10 @@ enum Pending {
     NewSession,
     Prompt,
     SetModel(String),
+    /// A plain model the agent offered, being selected while the session opens. `true` when it was
+    /// asked through a config option (whose reply must show the new state), `false` through
+    /// `session/set_model` (whose reply is empty by the protocol: success is the confirmation).
+    SelectPlain(String, bool),
     /// The model the route asked for, being selected while the session opens (before any prompt).
     Select(String),
 }
@@ -46,6 +50,8 @@ pub struct Acp {
     /// The model the route asked for. When set, the session is not ready until the agent has
     /// confirmed it; a failed or mismatched switch fails the start and no prompt is sent.
     want_model: Option<String>,
+    /// A model the agent offered, selected by its plain id (see `LaunchSpec::select_model`).
+    select_model: Option<String>,
     turn: Option<(u64, Instant)>,
     queue: VecDeque<String>,
     open_role: Option<Role>,
@@ -187,7 +193,10 @@ impl Acp {
         let msg = format!(
             "{} could not switch to {}; nothing was sent ({why})",
             self.agent.to_uppercase(),
-            self.want_model.as_deref().unwrap_or("the route's model"),
+            self.want_model
+                .as_deref()
+                .or(self.select_model.as_deref())
+                .unwrap_or("the route's model"),
         );
         cx.error(ErrorKind::Agent, &msg, false);
         self.failed = Some(aura_core::sanitize::clean_trunc(&msg, 300));
@@ -210,7 +219,7 @@ impl Acp {
     /// default is never trusted; a banned model is never accepted, whatever was asked.
     fn settle_model(&mut self, cx: &mut Ctx) {
         let Some(want) = self.want_model.clone() else {
-            return self.become_ready(cx);
+            return self.settle_plain(cx);
         };
         if aura_core::denylist::is_banned(&want) {
             return self.fail_start(cx, "that model is not allowed");
@@ -245,6 +254,46 @@ impl Acp {
                 Pending::Select(want),
                 "session/set_model",
                 json!({"sessionId": sid, "modelId": id}),
+            );
+        } else {
+            self.fail_start(cx, "the agent does not offer it");
+        }
+    }
+
+    /// A model the agent itself offered, selected by its plain id before the session is ready.
+    /// Fails the start closed when the agent does not offer it or will not switch to it.
+    fn settle_plain(&mut self, cx: &mut Ctx) {
+        let Some(want) = self.select_model.clone() else {
+            return self.become_ready(cx);
+        };
+        if aura_core::denylist::is_banned(&want) {
+            return self.fail_start(cx, "that model is not allowed");
+        }
+        let current = self.info.model_reported.clone().unwrap_or_default();
+        if !aura_core::denylist::is_banned(&current) && plain_is(&current, &want) {
+            self.info.model_reported = Some(want);
+            return self.become_ready(cx);
+        }
+        let sid = self.session_id.clone().unwrap_or_default();
+        let by_option = self.model_option.clone().zip(
+            self.model_values
+                .iter()
+                .find(|v| !aura_core::denylist::is_banned(v) && plain_is(v, &want))
+                .cloned(),
+        );
+        if let Some((opt, value)) = by_option {
+            self.request(
+                cx,
+                Pending::SelectPlain(want, true),
+                "session/set_config_option",
+                json!({"sessionId": sid, "configId": opt, "value": value}),
+            );
+        } else if self.model_ids.iter().any(|v| v == &want) {
+            self.request(
+                cx,
+                Pending::SelectPlain(want.clone(), false),
+                "session/set_model",
+                json!({"sessionId": sid, "modelId": want}),
             );
         } else {
             self.fail_start(cx, "the agent does not offer it");
@@ -397,6 +446,42 @@ impl Acp {
                     return self.fail_start(cx, "the agent did not confirm that model");
                 }
                 self.info.model_reported = Some(model_label(&want));
+                self.become_ready(cx);
+            }
+            Pending::SelectPlain(want, by_option) => {
+                if let Some(e) = error {
+                    let why = e
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("rejected");
+                    return self.fail_start(cx, &aura_core::sanitize::clean_trunc(why, 120));
+                }
+                let shown = |o: &Value| o.get("category").and_then(Value::as_str) == Some("model");
+                let state = result
+                    .and_then(|r| r.get("configOptions"))
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.iter().find(|o| shown(o)))
+                    .and_then(|o| o.get("currentValue").and_then(Value::as_str))
+                    .map(str::to_string);
+                let confirmed = match (by_option, state) {
+                    // a config option answers with its new state, which must be the model asked for
+                    (true, Some(got)) => {
+                        !aura_core::denylist::is_banned(&got) && plain_is(&got, &want)
+                    }
+                    (true, None) => false,
+                    // `session/set_model` has an empty result; an explicit success is the answer,
+                    // unless the reply does name a model, which must then be the one asked for
+                    (false, _) => {
+                        let named = result
+                            .and_then(|r| r.pointer("/models/currentModelId"))
+                            .and_then(Value::as_str);
+                        named.is_none_or(|got| plain_is(got, &want))
+                    }
+                };
+                if !confirmed {
+                    return self.fail_start(cx, "the agent did not confirm that model");
+                }
+                self.info.model_reported = Some(want);
                 self.become_ready(cx);
             }
             Pending::Prompt => {
@@ -796,6 +881,12 @@ fn model_value_is(value: &str, want: &str) -> bool {
     )
 }
 
+/// Is this agent model value the plain model id asked for? The value is the id itself or a
+/// `["provider","model"]` pair whose model is that id.
+fn plain_is(value: &str, want: &str) -> bool {
+    !want.is_empty() && (value == want || model_label(value) == want)
+}
+
 fn has_output(v: &Value) -> bool {
     v.get("content")
         .and_then(Value::as_array)
@@ -819,6 +910,7 @@ impl Proto for Acp {
             model_option: None,
             model_values: Vec::new(),
             want_model: spec.model.clone(),
+            select_model: spec.select_model.clone(),
             turn: None,
             queue: VecDeque::new(),
             open_role: None,

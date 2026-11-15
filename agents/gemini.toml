@@ -3,6 +3,7 @@ display = "Gemini CLI"
 driver = "acp"
 version_args = ["--version"]
 headless_args = ["--acp"]
+plan_where = "Google plan"
 notes = ["Account not eligible (operator note of 2026-11-13, not re-tested). Probe may stop at a login or an auth error."]
 
 [binary]

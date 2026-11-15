@@ -27,6 +27,13 @@
   cfgwrongprov  like cfgmodel, but set_config_option answers the right id under another provider
   cfgonlyother  the model is offered only under another provider
   cfglong   like cfgmodel, but set_config_option answers a 3-element identity
+  setdeny   (plain agent) session/set_model answers an error
+  setwrong  (plain agent) session/set_model answers ok but names another model in its reply
+  plaincfg  the model is a config option with plain values (fake-model-1 current, fake-model-2, banned-looking ids excluded);
+            set_config_option answers the new state
+  plaincfgstick  like plaincfg, but set_config_option answers ok while the model stays fake-model-1
+  plaincfgempty  like plaincfg, but set_config_option answers {} (no state)
+  withbanned  session/new also offers a model whose id and name carry argv[3] (the test passes the denylisted family)
 Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel tests).
   deadhs    dies (exit 3) when session/new arrives, after writing to stderr
   stubborn  like turn, but ignores stdin closing (sleeps), so aura must kill it
@@ -71,6 +78,8 @@ def chunk(sid, kind, text):
 
 
 SID = "fake-session-1"
+PCFG = lambda cur: [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": cur,
+                     "options": [{"value": "fake-model-1", "name": "One"}, {"value": "fake-model-2", "name": "Two"}]}]
 turn = 0
 while True:
     msg = read()
@@ -98,9 +107,21 @@ while True:
                                     {"value": json.dumps([PV, "fake-model-2"]), "name": "fake-model-2"},
                                     {"value": json.dumps([PV, "fake-model-3"]), "name": "fake-model-3"}]}]}]
             res["configOptions"] = CFG(dflt)
+        elif mode.startswith("plaincfg"):
+            res["configOptions"] = PCFG("fake-model-1")
         elif mode != "nomodel":
-            res["models"] = {"currentModelId": "fake-model-1", "availableModels": [{"modelId": "fake-model-1"}, {"modelId": "fake-model-2"}]}
+            av = [{"modelId": "fake-model-1"}, {"modelId": "fake-model-2"}]
+            if mode == "withbanned":
+                bad = sys.argv[3] if len(sys.argv) > 3 else "banned-x"
+                av.append({"modelId": bad + "-x", "name": bad.upper()})
+            res["models"] = {"currentModelId": "fake-model-1", "availableModels": av}
         out({"jsonrpc": "2.0", "id": msg["id"], "result": res})
+    elif m == "session/set_config_option" and mode.startswith("plaincfg"):
+        want = msg["params"]["value"]
+        if mode == "plaincfgempty":
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+        else:
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": PCFG("fake-model-1" if mode == "plaincfgstick" else want)}})
     elif m == "session/set_config_option":
         if mode == "cfgdeny":
             out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32602, "message": "unknown model"}})
@@ -119,7 +140,12 @@ while True:
         else:
             out({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": CFG(json.loads(msg["params"]["value"])[1])}})
     elif m == "session/set_model":
-        out({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+        if mode == "setdeny":
+            out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32602, "message": "model not available on this plan"}})
+        elif mode == "setwrong":
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"models": {"currentModelId": "fake-model-1"}}})
+        else:
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
     elif m == "session/prompt":
         turn += 1
         pid = msg["id"]
