@@ -115,3 +115,34 @@
 .rtx-picked .where { display: flex; align-items: center; gap: 8px; color: var(--ink-2); margin-bottom: 8px; }
 .rtx-picked .where .bi { margin-right: 0; }
 .rtx-picked .rkv .v.code { font-family: var(--code); font-size: 12px; overflow-wrap: anywhere; }
+
+/* ---- every route as a board: one column per place a route runs, side by side ---- */
+.rtx-viewbar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.rtx-viewbar .rtx-note { margin: 0 auto 0 0; }
+.rtx-seg { display: inline-flex; padding: 3px; gap: 2px; background: var(--sunken); border: 1px solid var(--card-line); border-radius: var(--radius); }
+.rtx-seg button { height: 28px; padding: 0 14px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink-2); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.rtx-seg button.on { background: var(--panel); color: var(--ink); box-shadow: var(--shadow-xs); }
+.rb { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(230px, 1fr); gap: 12px; align-items: start; overflow-x: auto; padding-bottom: 6px; }
+.rb-col { min-width: 0; display: flex; flex-direction: column; background: var(--sunken); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.rb-h { padding: 12px 14px 11px; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.rb-t { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rb-t .bi { margin-right: 0; }
+.rb-t b { font-size: 15.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; margin-right: auto; }
+.rb-meta { font-size: 12.5px; color: var(--ink-2); }
+.rb-meta b { color: var(--ink); font-weight: 650; }
+.rb-agents { display: flex; flex-wrap: wrap; gap: 6px; }
+.rb-agents .bi { margin-right: 0; }
+.rb-list { list-style: none; margin: 0; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+.rb-m { width: 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) 8px; grid-template-areas: "i n d" ". s s"; column-gap: 8px; row-gap: 1px; align-items: center; padding: 8px 10px; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius-sm); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.rb-m:hover { border-color: var(--line-2); }
+.rb-m.sel { border-color: var(--accent); background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
+.rb-m.dim { opacity: .65; }
+.rb-m > .bi { grid-area: i; margin-right: 0; }
+.rb-n { grid-area: n; font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rb-m > .dot { grid-area: d; }
+.rb-s { grid-area: s; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rb-more { margin: 0 6px 8px; height: 30px; border: 1px dashed var(--line-2); border-radius: var(--radius-sm); background: transparent; color: var(--ink-2); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.rb-more:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
+@media (max-width: 900px) { .rb { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: minmax(0, 1fr); } .rtx-viewbar { flex-wrap: wrap; } }
+.rtx-cols.wide { grid-template-columns: 280px minmax(0, 1fr); }
+@media (max-width: 1100px) { .rtx-cols.wide { grid-template-columns: 240px minmax(0, 1fr); } }
