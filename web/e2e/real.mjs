@@ -4,10 +4,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { launch, startAura, stopAura, shot, api, until } from "./lib.mjs";
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "aura-real-"));
 const aura = await startAura({ cwd: work });
+let current = aura;
 console.log("aura web pid", aura.pid);
 const { browser, page, errors } = await launch();
 try {
@@ -39,6 +41,31 @@ try {
   assert.deepEqual(errors, []);
   await api(page, `/sessions/${sid}`);
   await page.evaluate((sid) => fetch(`/api/v1/sessions/${sid}/close`, { method: "POST", headers: { "X-Aura": "1" } }), sid);
+  // restart on the same home: the session reads from its stored transcript, light and dark
+  await until(async () => ["done", "exited"].includes((await api(page, `/sessions/${sid}`)).status), "the session to end");
+  const exited = new Promise((r) => aura.child.once("exit", r));
+  stopAura(aura.child);
+  await exited;
+  current = await startAura({ cwd: work });
+  const out = process.env.REAL_OUT || path.join(os.tmpdir(), "aura-real-out");
+  fs.mkdirSync(out, { recursive: true });
+  for (const theme of ["light", "dark"]) {
+    await page.goto(current.url, { waitUntil: "networkidle" });
+    await page.evaluate((t) => localStorage.setItem("aura-theme", t), theme);
+    await page.goto(`${current.url.replace(/\/\?t=.*/, "/")}#/sessions/${sid}`, { waitUntil: "networkidle" });
+    await page.reload({ waitUntil: "networkidle" });
+    const t = page.getByRole("region", { name: "Transcript" });
+    await t.getByText("pong").first().waitFor();
+    await page.getByText("This session has ended.").waitFor();
+    assert.ok(!(await t.innerText()).includes("Loading…"));
+    await page.waitForTimeout(500);
+    await page.screenshot({ path: path.join(out, `session-after-restart-${theme}.png`) });
+  }
+  const stored = await api(page, `/sessions/${sid}/events`);
+  assert.equal(stored.live, false);
+  assert.ok(stored.events.some((e) => e.type === "chunk"));
+  console.log("SHOW:\n" + execFileSync(path.join(process.cwd(), "target/debug/aura"), ["sessions", "show", sid], { encoding: "utf8" }));
+  console.log("screenshots in", out);
   console.log("REAL RUN PASS");
 } catch (e) {
   await shot(page, "real-failure.png").catch(() => undefined);
@@ -46,5 +73,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
-  stopAura(aura.child);
+  stopAura(current.child);
 }

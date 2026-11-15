@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { PermOption, Route } from "../api/types";
 import { Chip, ContextRing, MiniRing, Rich, StatusGlyph } from "../components/ui";
@@ -29,8 +29,17 @@ export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette
   return (
     <div className="cols" style={{ display: "grid", gridTemplateColumns: "272px minmax(0, 1fr) 352px", minHeight: 0 }}>
       <Rail current={current?.id ?? null} />
-      {current ? <SessionView key={current.id} summary={current} log={logs[current.id]} hist={hist[current.id]} /> : <NoSession />}
-      {current ? <Inspector key={current.id} summary={current} log={logs[current.id]} hist={hist[current.id]} /> : <aside className="side" style={{ borderLeft: "1px solid var(--line)" }} />}
+      {current ? (
+        <Fragment key={current.id}>
+          <SessionView summary={current} log={logs[current.id]} hist={hist[current.id]} />
+          <Inspector summary={current} log={logs[current.id]} hist={hist[current.id]} />
+        </Fragment>
+      ) : (
+        <>
+          <NoSession />
+          <aside className="side" style={{ borderLeft: "1px solid var(--line)" }} />
+        </>
+      )}
     </div>
   );
 }
