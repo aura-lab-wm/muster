@@ -582,3 +582,21 @@ async fn queued_prompts_and_steers_emit_user_prompt_when_their_turn_starts() {
         .await;
     s.stop().await;
 }
+
+#[tokio::test]
+async fn dsh_cannot_start_without_a_route_and_says_so_plainly() {
+    let s = Srv::new(&[("dsh", fake("agent_acp.py", "turn"))]).await;
+    let r = s
+        .post(
+            "/api/v1/sessions",
+            json!({"agent": "dsh", "cwd": s.repo.path(), "permission": "bypass"}),
+        )
+        .await;
+    assert_eq!(r.status(), 400);
+    let t = r.text().await.unwrap();
+    assert!(t.contains("starts only on a model you pick"), "{t}");
+    assert!(
+        !t.to_lowercase().contains("blocked") && !t.to_lowercase().contains("banned"),
+        "{t}"
+    );
+}

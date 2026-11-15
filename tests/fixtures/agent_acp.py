@@ -18,6 +18,16 @@
   latecost  cumulative usage_update cost: 1.0 trails turn 1's result, 3.0 arrives inside turn 2
   flood     like turn, then 5000 more chunks after the result (a consumer must keep reading)
   slowedit  like turn, but a.txt is written half way through each turn ("turn N partial") and finished 0.6 s later ("turn N final")
+  cfgmodel  session/new offers the model as a config option (values ["prov", id]) whose default is argv[3]
+            (default-x); session/set_config_option switches it and answers the new state
+  cfgdeny   like cfgmodel, but session/set_config_option answers an error
+  cfgstick  like cfgmodel, but set_config_option answers ok while the model stays the default
+  cfgempty  like cfgmodel, but set_config_option answers {} (no model state at all)
+  cfgemptylist  like cfgmodel, but set_config_option answers {"configOptions": []}
+  cfgwrongprov  like cfgmodel, but set_config_option answers the right id under another provider
+  cfgonlyother  the model is offered only under another provider
+  cfglong   like cfgmodel, but set_config_option answers a 3-element identity
+Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel tests).
   deadhs    dies (exit 3) when session/new arrives, after writing to stderr
   stubborn  like turn, but ignores stdin closing (sleeps), so aura must kill it
 Every prompt is answered, so several turns work. Whatever aura writes is appended to the log.
@@ -78,9 +88,36 @@ while True:
             out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "auth required: run fake login"}})
             continue
         res = {"sessionId": SID}
-        if mode != "nomodel":
+        if mode.startswith("cfg"):
+            dflt = sys.argv[3] if len(sys.argv) > 3 else "default-x"
+            PV = "other-provider" if mode == "cfgonlyother" else "rocco-gateway"
+            CFG = lambda cur, pv=None: [{"id": "model", "name": "Model", "category": "model", "type": "select",
+                                "currentValue": json.dumps([pv or "rocco-gateway", cur]),
+                                "options": [{"group": PV, "name": PV, "options": [
+                                    {"value": json.dumps(["rocco-gateway", dflt]), "name": dflt},
+                                    {"value": json.dumps([PV, "fake-model-2"]), "name": "fake-model-2"},
+                                    {"value": json.dumps([PV, "fake-model-3"]), "name": "fake-model-3"}]}]}]
+            res["configOptions"] = CFG(dflt)
+        elif mode != "nomodel":
             res["models"] = {"currentModelId": "fake-model-1", "availableModels": [{"modelId": "fake-model-1"}, {"modelId": "fake-model-2"}]}
         out({"jsonrpc": "2.0", "id": msg["id"], "result": res})
+    elif m == "session/set_config_option":
+        if mode == "cfgdeny":
+            out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32602, "message": "unknown model"}})
+        elif mode == "cfgstick":
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": CFG(dflt)}})
+        elif mode == "cfgempty":
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+        elif mode == "cfgemptylist":
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": []}})
+        elif mode == "cfgwrongprov":
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": CFG(json.loads(msg["params"]["value"])[1], "other-provider")}})
+        elif mode == "cfglong":
+            cfg = CFG(json.loads(msg["params"]["value"])[1])
+            cfg[0]["currentValue"] = json.dumps(["rocco-gateway", "x", json.loads(msg["params"]["value"])[1]])
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": cfg}})
+        else:
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": CFG(json.loads(msg["params"]["value"])[1])}})
     elif m == "session/set_model":
         out({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
     elif m == "session/prompt":

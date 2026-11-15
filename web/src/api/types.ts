@@ -61,7 +61,7 @@ export interface Route {
   context: number | null;
   health: Health;
   note: string;
-  /** Why this route cannot be picked (not installed, guard-refused, ...), or null. */
+  /** Why this route cannot be picked (a limit, ...), or null. */
   disabled?: string | null;
   kind?: string;
   vision?: boolean | null;
@@ -93,7 +93,6 @@ export interface DoctorAgent {
   headless_resolved: boolean;
   headless_command?: string[];
   start_allowed: boolean;
-  guard: { state: string; reasons?: string[] } | null;
   drift: unknown;
   path: string | null;
   patch: { state: string; detail?: string | null } | null;

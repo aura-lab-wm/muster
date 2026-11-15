@@ -6,9 +6,9 @@
 pub mod clock;
 pub mod denylist;
 pub mod doctor;
+pub mod dshpin;
 pub mod event;
 pub mod fsx;
-pub mod guard;
 pub mod labels;
 pub mod manifest;
 pub mod patcher;

@@ -456,6 +456,28 @@ async fn acp_cancel_ends_the_turn_with_stop_reason_cancelled() {
 }
 
 #[tokio::test]
+async fn acp_set_model_refuses_a_banned_model_without_asking_the_agent() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "turn");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::SetModel {
+            model: format!("{}-flash", aura_core::denylist::BANNED_FAMILY),
+        })
+        .await
+        .unwrap();
+    let evs = r.until(|e| matches!(e.body, Body::Error { .. })).await;
+    assert!(
+        matches!(&evs.last().unwrap().body, Body::Error { message, .. } if message == "that model is not allowed")
+    );
+    assert!(!r
+        .logged()
+        .iter()
+        .any(|m| m["method"].as_str().is_some_and(|x| x.contains("set_"))));
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn acp_set_model_uses_the_advertised_method_or_says_it_cannot() {
     let mut r = rig(Kind::Acp);
     let spec = r.spec(Kind::Acp, "turn");
