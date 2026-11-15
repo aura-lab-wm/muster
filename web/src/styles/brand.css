@@ -27,3 +27,8 @@
 .sx-msg .lbl.w .bi { margin-right: 6px; }
 .mb-model.bi-row .bi { margin-right: 5px; }
 .pal .opt > .bi { margin-right: 0; }
+
+/* Two colour marks draw part of themselves in black (Kimi's K is currentColor, which an <img> cannot inherit; Qwen's blue
+   is very dark). On the dark theme they are lifted so they stay legible; the hue of the brand colour is kept. */
+.t-dark .bi-img[data-brand="kimi-color"] { filter: invert(1) hue-rotate(180deg); }
+.t-dark .bi-img[data-brand="qwen-color"] { filter: brightness(1.9) saturate(1.1); }

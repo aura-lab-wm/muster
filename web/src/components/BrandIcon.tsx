@@ -34,7 +34,7 @@ export function BrandIcon({ kind, id, name, size = 18 }: BrandIconProps) {
   const brand = lookup(kind, id);
   const url = brand ? brandUrl(brand.key) : null;
   if (brand && url) {
-    if (!brand.mono) return <img className="bi bi-img" src={url} alt="" aria-hidden="true" width={size} height={size} />;
+    if (!brand.mono) return <img className="bi bi-img" data-brand={brand.key} src={url} alt="" aria-hidden="true" width={size} height={size} />;
     // The mark is a mask over the current text colour, so it follows the theme.
     const m = `url("${url}")`;
     return <span className="bi bi-mono" aria-hidden="true" style={{ width: size, height: size, WebkitMaskImage: m, maskImage: m }} />;
