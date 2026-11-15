@@ -112,6 +112,8 @@ export const STATUS_WORD: Record<SessionStatus, string> = {
 };
 
 export const ENDED: ReadonlySet<SessionStatus> = new Set(["done", "error", "exited"]);
+/** Live sessions: every one not ended (streaming, waiting or idle). */
+export const liveCount = (rows: Pick<SessionSummary, "status">[]): number => rows.filter((s) => !isEnded(s)).length;
 export const isEnded = (s: Pick<SessionSummary, "status">): boolean => ENDED.has(s.status);
 
 export function sessionRight(s: SessionSummary): string {

@@ -87,12 +87,18 @@ export function ErrorLine({ error }: { error: string }) {
   return <div role="alert" style={{ padding: "14px 24px", color: "var(--del-ink)", background: "var(--del-bg)", fontSize: 13.5 }}>{error}</div>;
 }
 
-/** Inline text with `code` spans. */
+/** Inline text with `code` spans and ``` fenced blocks (a block-level span, so it nests inside a paragraph). */
 export function Rich({ text }: { text: string }) {
-  const parts = text.split(/(`[^`]+`)/g);
+  const parts = text.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
   return (
     <>
-      {parts.map((p, i) => (p.startsWith("`") && p.endsWith("`") && p.length > 2 ? <code key={i} className="c">{p.slice(1, -1)}</code> : <span key={i}>{p}</span>))}
+      {parts.map((p, i) => {
+        if (p.length > 6 && p.startsWith("```") && p.endsWith("```")) {
+          const body = p.slice(3, -3).replace(/^[A-Za-z0-9_+-]*\n/, "").replace(/\n$/, "");
+          return <span key={i} className="cb">{body}</span>;
+        }
+        return p.startsWith("`") && p.endsWith("`") && p.length > 2 ? <code key={i} className="c">{p.slice(1, -1)}</code> : <span key={i}>{p}</span>;
+      })}
     </>
   );
 }
