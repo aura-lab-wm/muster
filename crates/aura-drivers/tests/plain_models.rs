@@ -367,7 +367,7 @@ fn an_agent_whose_every_advertised_model_was_filtered_has_no_default_route() {
             ]),
             ..PlanOpts::default()
         };
-        let e = plan(&reg, &o, Gateway::default).err().expect("no default");
+        let e = plan(&reg, &o, Gateway::default).expect_err("no default");
         assert!(e.to_string().contains("no allowed model"), "{e}");
     }
 }
