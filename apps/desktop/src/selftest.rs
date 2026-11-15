@@ -181,6 +181,31 @@ fn check() -> Result<Vec<String>, String> {
             if !csp.contains(&ws) {
                 return Err(format!("the CSP does not carry `{ws}`"));
             }
+            // 4b. the menu bar popover's page: its own token exchange, then the app shell
+            let px = get(addr, &format!("/menubar?t={}", srv.token), None)?;
+            let pcookie = px
+                .header("set-cookie")
+                .and_then(|c| c.split(';').next())
+                .map(str::to_string)
+                .ok_or("the /menubar token exchange set no cookie")?;
+            out.push(format!(
+                "GET /menubar?t=<token> -> {} (cookie set, location {})",
+                px.status,
+                px.header("location").unwrap_or("?")
+            ));
+            if px.status != 303 || px.header("location") != Some("/menubar") {
+                return Err("the /menubar token exchange did not redirect to /menubar".into());
+            }
+            let menubar = get(addr, "/menubar", Some(&pcookie))?;
+            out.push(format!(
+                "GET /menubar (token) -> {} {} ({} bytes)",
+                menubar.status,
+                menubar.header("content-type").unwrap_or("?"),
+                menubar.body.len()
+            ));
+            if menubar.status != 200 || !menubar.body.contains("<div id=\"root\">") {
+                return Err("`/menubar` is not the web UI's app shell".into());
+            }
             // 5. one asset the page references: served with a script type
             let script = page
                 .body

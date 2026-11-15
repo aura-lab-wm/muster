@@ -30,6 +30,11 @@ tauri = { version = "2", default-features = false, features = ["wry", "compressi
 aura-server = { path = "../../crates/aura-server", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 
+# The menu bar item (macOS only): the tray and its PNG icons. Cargo unifies these features with the
+# line above on macOS, so Windows and Linux builds are unchanged and need no tray library.
+[target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", default-features = false, features = ["wry", "compression", "tray-icon", "image-png"] }
+
 [build-dependencies]
 tauri-build = { version = "2", default-features = false, features = [] }
 

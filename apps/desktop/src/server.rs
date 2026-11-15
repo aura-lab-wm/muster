@@ -4,6 +4,7 @@
 //! * default: a tiny loopback listener serves the static placeholder page, so the window (and
 //!   `--selftest`) behave the same in both builds: one `http://127.0.0.1:<port>/` origin.
 
+use crate::tray_logic::Counts;
 use std::net::SocketAddr;
 
 /// A running server: where it listens, its per-launch token, and how to stop it.
@@ -21,6 +22,23 @@ impl Running {
         format!("http://127.0.0.1:{}/?t={}", self.addr.port(), self.token)
     }
 
+    /// `http://127.0.0.1:<port>/menubar?t=<token>`: the menu bar popover's page. The token
+    /// exchange on this path sets the cookie, then redirects to `/menubar`. Never logged.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the menu bar item is macOS only
+    pub fn menubar_url(&self) -> String {
+        format!(
+            "http://127.0.0.1:{}/menubar?t={}",
+            self.addr.port(),
+            self.token
+        )
+    }
+
+    /// Live and needs-you counts for the menu bar item, read in process.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the menu bar item is macOS only
+    pub fn counts(&self) -> Counts {
+        imp::counts(&self.inner)
+    }
+
     pub fn stop(self) {
         imp::stop(self.inner);
     }
@@ -33,7 +51,7 @@ pub fn start() -> Result<Running, String> {
 // ---- the real server ------------------------------------------------------------------------
 #[cfg(feature = "with-server")]
 mod imp {
-    use super::Running;
+    use super::{Counts, Running};
 
     pub struct Inner {
         rt: tokio::runtime::Runtime,
@@ -65,6 +83,15 @@ mod imp {
         })
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the menu bar item is macOS only
+    pub fn counts(inner: &Inner) -> Counts {
+        let t = inner.handle.tray_summary();
+        Counts {
+            live: t.live,
+            needs_you: t.needs_you,
+        }
+    }
+
     pub fn stop(inner: Inner) {
         // closes every live session (their process trees are killed) before the runtime goes
         inner.rt.block_on(inner.handle.stop());
@@ -74,7 +101,7 @@ mod imp {
 // ---- the placeholder ------------------------------------------------------------------------
 #[cfg(not(feature = "with-server"))]
 mod imp {
-    use super::Running;
+    use super::{Counts, Running};
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -130,6 +157,12 @@ mod imp {
             real: false,
             inner: Inner { stop, thread },
         })
+    }
+
+    /// The placeholder has no sessions.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the menu bar item is macOS only
+    pub fn counts(_inner: &Inner) -> Counts {
+        Counts::default()
     }
 
     pub fn stop(inner: Inner) {
