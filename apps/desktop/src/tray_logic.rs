@@ -62,6 +62,18 @@ pub fn view(c: Counts) -> TrayView {
     }
 }
 
+/// How often the menu bar item re-reads the in-process counts. The read takes the session
+/// registry's locks for a few microseconds and touches no socket, so a short period is cheap; it
+/// keeps a new permission request from waiting more than about a quarter of a second before the
+/// icon turns orange.
+pub const POLL_MS: u64 = 250;
+
+/// What to draw for a fresh reading: `Some` only when the counts differ from the ones on show, so
+/// an unchanged reading never touches the status item (no redraw, no flicker).
+pub fn changed_view(shown: Counts, now: Counts) -> Option<TrayView> {
+    (now != shown).then(|| view(now))
+}
+
 /// A rectangle; the unit is stated by whoever holds it (physical pixels of one monitor, or
 /// logical points).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -254,6 +266,47 @@ pub fn route_script(action: &Action) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poll_is_fast_enough_for_a_half_second_budget() {
+        // worst case: one full period plus the draw; a busy loop is also wrong
+        let worst_ms = std::hint::black_box(POLL_MS) * 2;
+        assert!(
+            worst_ms <= 500,
+            "a request shows within about half a second"
+        );
+        assert!(std::hint::black_box(POLL_MS) >= 100, "not a busy loop");
+    }
+
+    #[test]
+    fn changed_view_is_none_for_an_unchanged_reading() {
+        let c = Counts {
+            live: 2,
+            needs_you: 0,
+        };
+        assert_eq!(changed_view(c, c), None);
+        assert_eq!(changed_view(Counts::default(), Counts::default()), None);
+    }
+
+    #[test]
+    fn changed_view_turns_orange_when_a_request_arrives() {
+        let before = Counts {
+            live: 2,
+            needs_you: 0,
+        };
+        let after = Counts {
+            live: 2,
+            needs_you: 1,
+        };
+        let v = changed_view(before, after).expect("a change draws");
+        assert_eq!(v.glyph, Glyph::Needs);
+        assert_eq!(v, view(after));
+        // and back to green once it is answered
+        assert_eq!(
+            changed_view(after, before).map(|v| v.glyph),
+            Some(Glyph::Live)
+        );
+    }
 
     const PORT: u16 = 4321;
     const ID: &str = "0b7d6c1e-8a3f-4c52-9d10-1f2e3a4b5c6d";

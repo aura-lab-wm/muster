@@ -7,8 +7,8 @@
 //! `/desktop/quit`), accepted from that window only and only in those shapes.
 
 use crate::tray_logic::{
-    click_shows, place_popover, popover_nav, route_script, view, Action, Counts, Glyph,
-    MonitorGeom, Nav, Rect, TrayView,
+    changed_view, click_shows, place_popover, popover_nav, route_script, view, Action, Counts,
+    Glyph, MonitorGeom, Nav, Rect, TrayView, POLL_MS,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -217,8 +217,9 @@ fn build_popover(app: &tauri::App, port: u16, url: Url, blur: Blur) -> tauri::Re
     Ok(())
 }
 
-/// Install the menu bar item and the popover, and poll `counts` every 2 s; the tray changes only
-/// when the counts do. `counts` returns `None` once the server is gone, which ends the poll.
+/// Install the menu bar item and the popover, and poll `counts` every `POLL_MS` (a quarter of a
+/// second, so a new permission request turns the icon orange within about half a second); the tray
+/// changes only when the counts do (`changed_view`). `counts` returns `None` once the server is gone, which ends the poll.
 pub fn install(
     app: &mut tauri::App,
     port: u16,
@@ -231,10 +232,12 @@ pub fn install(
     std::thread::spawn(move || {
         let mut shown = Counts::default();
         loop {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(POLL_MS));
             let Some(now) = counts() else { break };
-            if now != shown && apply(&tray, &view(now)).is_ok() {
-                shown = now;
+            if let Some(v) = changed_view(shown, now) {
+                if apply(&tray, &v).is_ok() {
+                    shown = now;
+                }
             }
         }
     });
