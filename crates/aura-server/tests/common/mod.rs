@@ -174,6 +174,26 @@ impl Srv {
         self.repo.path().to_path_buf()
     }
 
+    /// Stop this server and start a new one on the same home and repo (a new process, as far
+    /// as the session records go): new port, new token, nothing live.
+    pub async fn restart(mut self, overrides: &[(&str, Vec<String>)]) -> Srv {
+        if let Some(h) = self.handle.take() {
+            h.stop().await;
+        }
+        let mut cfg = ServerConfig::new(self.repo.path().to_path_buf());
+        cfg.port = 0;
+        cfg.home = self.home.path().to_path_buf();
+        cfg.external_tools = false;
+        for (a, v) in overrides {
+            cfg.argv_overrides.insert(a.to_string(), v.clone());
+        }
+        let (addr, token, handle) = start(cfg).await.unwrap();
+        self.port = addr.port();
+        self.token = token;
+        self.handle = Some(handle);
+        self
+    }
+
     pub async fn stop(mut self) {
         if let Some(h) = self.handle.take() {
             h.stop().await;

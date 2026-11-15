@@ -3,9 +3,9 @@
 use crate::live::{self, detail, lock, map_billing, Live, Meta, FAILED, MAX_QUEUED, OPEN};
 use crate::util::{bad, conflict, err, not_found, now_rfc3339, now_secs, parse_rfc3339, ApiResult};
 use crate::{recent, AppState};
-use aura_core::event::{Body, Event, PermKind};
+use aura_core::event::{Event, PermKind};
 use aura_core::manifest::Manifest;
-use aura_core::{doctor, routes, sanitize, snapshot};
+use aura_core::{doctor, routes, sanitize, snapshot, transcript};
 use aura_drivers::launch::{plan, PlanOpts};
 use aura_drivers::session::{Session, SessionOpts};
 use aura_drivers::Command;
@@ -32,14 +32,42 @@ pub(crate) async fn blocking<T: Send + 'static>(
 }
 
 pub async fn bootstrap(State(st): St) -> ApiResult {
+    let cwd = st.cwd_default.clone();
+    let branch = blocking(move || crate::util::git_branch(&cwd)).await?;
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "platform": std::env::consts::OS,
         "port": st.port,
         "home": st.home.to_string_lossy(),
         "cwd_default": st.cwd_default.to_string_lossy(),
+        "branch": branch,
         "theme": "system",
     })))
+}
+
+/// The plan windows `/money` reports, read through the same handler so the two cannot disagree.
+async fn plan_windows(st: &Arc<AppState>) -> Vec<routes::PlanWindow> {
+    let Ok(q) =
+        Query::<crate::money::MoneyQ>::try_from_uri(&axum::http::Uri::from_static("/?since=today"))
+    else {
+        return Vec::new();
+    };
+    let Ok(Json(v)) = crate::money::money(State(st.clone()), q).await else {
+        return Vec::new();
+    };
+    v["plan_windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["provider"] == "Anthropic")
+        .filter_map(|w| {
+            Some(routes::PlanWindow {
+                window: w["window"].as_str()?.to_string(),
+                used_pct: w["used_pct"].as_f64()?,
+                resets_at: w["resets_at"].as_u64(),
+            })
+        })
+        .collect()
 }
 
 pub async fn agents(State(st): St) -> ApiResult {
@@ -105,6 +133,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
     let Some(name) = q.agent else {
         return Err(bad("agent is required"));
     };
+    let windows = plan_windows(&st).await;
     blocking(move || {
         let m = st.reg.get(&name).ok_or_else(|| {
             not_found(format!("unknown agent {}", sanitize::clean_trunc(&name, 40)))
@@ -148,17 +177,26 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                 } else if matches!(billing, "gpu" | "local") {
                     ("cold", "not probed; a local model may need loading".into())
                 } else {
-                    ("ok", String::new())
+                    ("ok", x.price_note().unwrap_or_default())
                 };
-                let price = x.cost_per_token.and_then(|(i, o, _)| {
-                    (i.is_some() || o.is_some()).then(
-                        || json!({"in_per_m": i.map(|v| v * 1e6), "out_per_m": o.map(|v| v * 1e6)}),
-                    )
+                let price = route_price(x, billing);
+                // Only Anthropic's windows are read today, so only an Anthropic plan route can be filled.
+                let used = (!gateway && x.where_.starts_with("Anthropic"))
+                    .then(|| routes::plan_use(&x.model, &windows))
+                    .flatten();
+                let plan_use = (!gateway).then(|| {
+                    used.as_ref()
+                        .map(|u| u.text.clone())
+                        .unwrap_or_else(|| "On your plan".to_string())
                 });
+                let limit = used.as_ref().and_then(|u| u.limited.as_ref()).map(
+                    |(w, at)| json!({"window": w, "resets_at": at}),
+                );
                 json!({
                     "id": x.id, "label": x.label, "model": x.model, "where": x.where_, "group": x.group,
+                    "where_note": x.where_note, "limit": limit,
                     "billing": billing, "price": price,
-                    "plan_use": (!gateway).then(|| format!("counts against the {} plan", m.display)),
+                    "plan_use": plan_use,
                     "context": x.ctx, "health": health, "note": note,
                     "kind": x.kind, "vision": x.vision, "reasoning": x.reasoning,
                 })
@@ -172,6 +210,63 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
         })))
     })
     .await?
+}
+
+/// The price a route shows: a rate only for a route that has one. An unpriced route (Ollama
+/// cloud lists a cost of 0.0 for a service that bills per token) has none, so `0.0` never reads
+/// as a price.
+fn route_price(x: &routes::Route, billing: &str) -> Option<Value> {
+    let (i, o, _) = x.cost_per_token.filter(|_| billing != "unpriced")?;
+    (i.is_some() || o.is_some())
+        .then(|| json!({"in_per_m": i.map(|v| v * 1e6), "out_per_m": o.map(|v| v * 1e6)}))
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use aura_core::routes::{CostPerToken, GatewayModel};
+
+    fn model(billing: &str, cost: f64) -> GatewayModel {
+        GatewayModel {
+            id: "glm-5.2:cloud".into(),
+            group: "Ollama cloud".into(),
+            label: "x".into(),
+            ctx: 1,
+            vision: false,
+            reasoning: false,
+            cost_per_token: CostPerToken {
+                input: Some(cost),
+                out: Some(cost),
+                cache_read: None,
+            },
+            billing: billing.into(),
+            api_base: "x".into(),
+            upstream: "ollama/glm".into(),
+        }
+    }
+
+    #[test]
+    fn ollama_cloud_is_unpriced_with_no_price_and_a_note_while_real_free_stays_free() {
+        let reg = aura_core::registry::Registry::builtin().unwrap();
+        let r = routes::routes_for(
+            reg.get("claude").unwrap(),
+            &[
+                model("cloud", 0.0),
+                model("free", 0.0),
+                model("metered", 4e-8),
+            ],
+        );
+        let by = |b: &str| r.routes.iter().find(|x| x.billing == b).unwrap();
+        let cloud = by("cloud");
+        let class = map_billing(&cloud.billing, cloud.group.as_deref());
+        assert_eq!(class, "unpriced");
+        assert_eq!(route_price(cloud, class), None);
+        assert!(cloud.price_note().unwrap().contains("bills per token"));
+        let free = by("free");
+        assert_eq!(map_billing(&free.billing, free.group.as_deref()), "free");
+        let m = by("metered");
+        assert_eq!(route_price(m, "metered").unwrap()["in_per_m"], 0.04);
+    }
 }
 
 pub async fn fleet(State(st): St) -> ApiResult {
@@ -214,8 +309,18 @@ pub async fn fleet(State(st): St) -> ApiResult {
                     ("ok", None)
                 };
                 let patch = inv.patch.by_agent.get(&m.name);
+                let last_route = last.and_then(|r| r.launch["route"].as_str());
+                let last_label = last_route.map(|id| {
+                    let pick = |rs: Vec<routes::Route>| rs.into_iter().find(|r| r.id == id);
+                    pick(routes::routes_for(m, &[]).routes)
+                        .or_else(|| m.gateway.then(|| pick(routes::routes_for(m, &st.gateway().models).routes)).flatten())
+                        .map(|r| format!("{} · {}", r.model, r.where_.strip_suffix(" plan").unwrap_or(&r.where_)))
+                        .unwrap_or_else(|| sanitize::clean_trunc(id, 60))
+                });
+                let (health_label, health_short) = fleet_health(i.installed, why.as_deref());
                 json!({
                     "agent": m.name, "display": m.display, "version": i.version, "driver": i.driver,
+                    "last_route_label": last_label, "health_label": health_label, "health_short": health_short,
                     "builds": i.builds.iter().filter_map(|b| b["name"].as_str()).collect::<Vec<_>>(), "builds_info": i.builds, "patch_state": patch.map(|p| p.state.clone()),
                     "patch_drift": patch.and_then(|p| p.drift.clone()),
                     "sessions_7d": n7, "last_route": last.and_then(|r| r.launch["route"].as_str()),
@@ -227,6 +332,24 @@ pub async fn fleet(State(st): St) -> ApiResult {
         Ok(Json(Value::Array(rows)))
     })
     .await?
+}
+
+/// The short status word and one short reason for a Fleet row; the full text stays in `health_reason`.
+fn fleet_health(installed: bool, why: Option<&str>) -> (&'static str, Option<String>) {
+    match (installed, why) {
+        (false, _) => ("Not installed", Some("Install it to use it".into())),
+        (true, None) => ("Ready", None),
+        (true, Some(w)) => {
+            let short = if w.contains("names a banned route") {
+                "Its profile names a banned default".to_string()
+            } else if w.contains("profile is missing") {
+                "No acp profile yet".to_string()
+            } else {
+                sanitize::clean_trunc(w.split(';').next().unwrap_or(w), 60)
+            };
+            ("Blocked", Some(short))
+        }
+    }
 }
 
 pub async fn sessions(State(st): St) -> ApiResult {
@@ -242,13 +365,22 @@ fn get_live(st: &AppState, id: &str) -> Result<Arc<Live>, Response> {
 
 pub async fn session_detail(State(st): St, Path(id): Path<String>) -> ApiResult {
     if let Some(l) = st.live(&id) {
-        return Ok(Json(detail(&l.meta, &lock(&l.state))));
+        let mut v = detail(&l.meta, &lock(&l.state));
+        let cwd = PathBuf::from(l.meta.cwd.clone());
+        v["branch"] = json!(blocking(move || crate::util::git_branch(&cwd)).await?);
+        return Ok(Json(v));
     }
     let home = st.home.clone();
     blocking(move || {
         recent::load(&home)
             .get(&id)
-            .map(|r| Json(recent::detail(&id, r)))
+            .map(|r| {
+                let mut v = recent::detail(&home, &id, r);
+                if let Some(c) = v["cwd"].as_str() {
+                    v["branch"] = json!(crate::util::git_branch(FsPath::new(c)));
+                }
+                Json(v)
+            })
             .ok_or_else(|| not_found("no such session"))
     })
     .await?
@@ -280,15 +412,27 @@ pub async fn session_events(
             .last()
             .and_then(|e| e["seq"].as_u64())
             .unwrap_or(since);
-        return Ok(Json(json!({"events": events, "next": next, "live": true})));
+        return Ok(Json(
+            json!({"events": events, "next": next, "live": true, "recorded": true, "truncated": false}),
+        ));
     }
+    // A session from an earlier process: its events come from the transcript file, with the same
+    // paging and shape as a live one. `recorded: false` = it ran before aura kept transcripts.
     let home = st.home.clone();
-    let known = blocking(move || recent::load(&home).contains_key(&id)).await?;
-    if known {
-        // Events are not recorded; only live sessions can replay.
-        Ok(Json(json!({"events": [], "next": since, "live": false})))
-    } else {
-        Err(not_found("no such session"))
+    let page = blocking(move || {
+        recent::load(&home)
+            .contains_key(&id)
+            .then(|| transcript::read(&home, &id, since, limit))
+    })
+    .await?;
+    match page {
+        Some(Some(p)) => Ok(Json(
+            json!({"events": p.events, "next": p.next, "live": false, "recorded": true, "truncated": p.truncated}),
+        )),
+        Some(None) => Ok(Json(
+            json!({"events": [], "next": since, "live": false, "recorded": false, "truncated": false}),
+        )),
+        None => Err(not_found("no such session")),
     }
 }
 
@@ -459,9 +603,10 @@ fn route_label(st: &AppState, m: &Manifest, route: Option<&str>) -> (String, Opt
 }
 
 /// Fold one event into the session's log, send it over the WebSocket and push the summaries when
-/// they changed. A turn end that starts a queued prompt is followed by that prompt's `user_prompt`.
+/// they changed. The event arrives numbered by the session's stream (the same number is in
+/// `events.jsonl`), already masked, and includes the "You" lines and notices aura itself adds.
 fn ingest(st: &AppState, lv: &Live, ev: &Event) {
-    let (msg, changed, next) = {
+    let (msg, changed) = {
         let mut s = lock(&lv.state);
         let before = live::summary(&lv.meta, &s);
         let mut row = s.apply(ev);
@@ -476,29 +621,12 @@ fn ingest(st: &AppState, lv: &Live, ev: &Event) {
         }
         s.push_log(row);
         let changed = before != live::summary(&lv.meta, &s);
-        (msg, changed, s.started_next.take())
+        (msg, changed)
     };
     st.broadcast(&msg);
     if changed {
         st.publish_sessions();
     }
-    if let Some((text, steer)) = next {
-        emit_user_prompt(st, lv, &text, steer);
-    }
-}
-
-/// The transcript's "You" line: a synthetic event in the session's log, with a seq.
-fn emit_user_prompt(st: &AppState, lv: &Live, text: &str, steer: bool) {
-    let t = lv.meta.opened.elapsed().as_millis() as u64;
-    let ev = Event::new(
-        &lv.meta.id,
-        t,
-        Body::UserPrompt {
-            text: text.to_string(),
-            steer,
-        },
-    );
-    ingest(st, lv, &ev);
 }
 
 /// Drains one session's events into its log and the WebSocket.
@@ -581,10 +709,8 @@ pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) 
         s.note_prompt(&b.text, started, false);
         started
     };
-    // Before the send, so the "You" line comes ahead of the agent's first event.
-    if started {
-        emit_user_prompt(&st, &lv, &b.text, false);
-    }
+    // The session emits the "You" line itself, when the turn really starts, into the same
+    // ordered stream as the agent's events.
     match sess.prompt(&b.text).await {
         Ok(turn) => {
             drop(g);
@@ -593,23 +719,22 @@ pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) 
         }
         Err(e) => {
             lock(&lv.state).revert_prompt(started);
-            undelivered(&st, &lv, &format!("{e:#}"));
+            undelivered(&lv, sess, &format!("{e:#}")).await;
             Err(conflict(format!("{e:#}")))
         }
     }
 }
 
-/// The engine refused a prompt that was already announced: say so in the log.
-fn undelivered(st: &AppState, lv: &Live, why: &str) {
-    let ev = Event::new(
-        &lv.meta.id,
-        lv.meta.opened.elapsed().as_millis() as u64,
-        Body::Notice {
-            level: "error".into(),
-            message: format!("the last prompt was not delivered: {why}"),
-        },
-    );
-    ingest(st, lv, &ev);
+/// The engine refused a prompt that was already accepted: say so in the log (through the
+/// session's own stream, so the notice has the number the transcript gives it).
+async fn undelivered(lv: &Live, sess: &Session, why: &str) {
+    sess.stream()
+        .notice(
+            &lv.meta.id,
+            "error",
+            format!("the last prompt was not delivered: {why}"),
+        )
+        .await;
 }
 
 pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -> ApiResult {
@@ -633,9 +758,6 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
             None
         }
     };
-    if noted.is_none_or(|started| started) {
-        emit_user_prompt(&st, &lv, &b.text, true);
-    }
     match sess.send(Command::Steer { text: b.text }).await {
         Ok(()) => {
             drop(g);
@@ -646,7 +768,7 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
             if let Some(started) = noted {
                 lock(&lv.state).revert_prompt(started);
             }
-            undelivered(&st, &lv, &format!("{e:#}"));
+            undelivered(&lv, sess, &format!("{e:#}")).await;
             Err(conflict(format!("{e:#}")))
         }
     }
@@ -713,7 +835,7 @@ pub async fn close(State(st): St, Path(id): Path<String>) -> ApiResult {
             Err(conflict("the session is not open"))
         };
     };
-    lock(&lv.state).closed = true;
+    lock(&lv.state).mark_closed();
     st.publish_sessions();
     let r = tokio::time::timeout(std::time::Duration::from_secs(20), s.close()).await;
     let st2 = st.clone();
@@ -796,7 +918,9 @@ pub async fn diff(State(st): St, Path(id): Path<String>, Query(q): Query<DiffQ>)
             .ok_or_else(|| not_found("no finished turn with that number"))?;
         let unified =
             snapshot::diff_unified(&cwd, a, b, &q.path).map_err(|e| bad(format!("{e:#}")))?;
-        Ok(Json(json!({"unified": sanitize::clean_text(&unified)})))
+        Ok(Json(
+            json!({"unified": sanitize::mask_secrets(&sanitize::clean_text(&unified))}),
+        ))
     })
     .await?
 }

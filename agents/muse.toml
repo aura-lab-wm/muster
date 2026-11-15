@@ -13,5 +13,6 @@ candidates_windows = ["~/AppData/Roaming/npm/muse.cmd", "~/AppData/Local/Program
 
 [[builds]]
 name = "default"
+description = "Muse {version}, as installed"
 via = "~/.local/bin/muse (launcher) -> ~/.local/bin/muse-bin-<v>"
 proof = "PROVEN 2026-11-14: `muse acp --help` = serve the Agent Client Protocol (ACP v1) to an editor over stdio"

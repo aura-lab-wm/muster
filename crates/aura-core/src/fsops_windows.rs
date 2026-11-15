@@ -40,7 +40,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 /// A directory held open: while this value lives nobody else can open it for write or delete.
-pub(super) struct Dir {
+pub(crate) struct Dir {
     path: PathBuf,
     _pin: File,
 }
@@ -82,7 +82,7 @@ fn name_str(name: &[u8]) -> Result<&str> {
 }
 
 impl Dir {
-    pub(super) fn root(p: &Path) -> Result<Dir> {
+    pub(crate) fn root(p: &Path) -> Result<Dir> {
         let f = open_dir_pinned(p).map_err(|e| anyhow!("cannot open {}: {e}", p.display()))?;
         let attrs = f.metadata()?.file_attributes();
         if !is_dir(attrs) {
@@ -396,5 +396,71 @@ mod tests {
             0,
             "a write went through the junction"
         );
+    }
+}
+
+/// How [`Chain::open_file`] opens a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Open {
+    /// Read only.
+    Read,
+    /// Read, and append (created when missing).
+    Append,
+}
+
+/// A directory reached from a root by going down named subdirectories. Every directory on the
+/// way is opened as itself, refused if it is a reparse point, and stays pinned (see the module
+/// notes) while the chain lives, so nothing can swap one for a junction between the check and the
+/// file open.
+pub(crate) struct Chain {
+    root: Dir,
+    dirs: Vec<Dir>,
+}
+
+/// Go down `names` from `root`; missing directories are made when `create`. `Ok(None)` = a
+/// directory is missing (and `create` is off). A link, junction, reparse point or file in the way
+/// is an error.
+pub(crate) fn open_chain(root: &Path, names: &[&str], create: bool) -> Result<Option<Chain>> {
+    let mut ch = Chain {
+        root: Dir::root(root)?,
+        dirs: Vec::new(),
+    };
+    for n in names {
+        let parent = ch.dirs.last().unwrap_or(&ch.root);
+        let b = n.as_bytes();
+        let d = match parent.open_sub(b)? {
+            Some(d) => d,
+            None if create => {
+                parent.mkdir(b)?;
+                parent
+                    .open_sub(b)?
+                    .ok_or_else(|| anyhow!("directory vanished"))?
+            }
+            None => return Ok(None),
+        };
+        ch.dirs.push(d);
+    }
+    Ok(Some(ch))
+}
+
+impl Chain {
+    /// Open `name` in the last directory as itself (a link there is opened, then refused) and
+    /// accept only a regular file.
+    pub(crate) fn open_file(&self, name: &str, how: Open) -> std::io::Result<File> {
+        let leaf = self.dirs.last().unwrap_or(&self.root);
+        let mut o = OpenOptions::new();
+        o.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        if how == Open::Append {
+            o.append(true).create(true);
+        }
+        let f = o.open(leaf.path.join(name))?;
+        let md = f.metadata()?;
+        if is_reparse(md.file_attributes()) || !md.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{name} is not a regular file"),
+            ));
+        }
+        Ok(f)
     }
 }

@@ -65,9 +65,9 @@ body { overflow: hidden; background: #fff; }
 .chrome .search { flex: 1; max-width: 440px; margin: 0 auto; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 1px solid var(--chrome-line);
   background: #0e1210; color: var(--chrome-mute); font-size: 13px; cursor: pointer; text-align: left; border-radius: 0; }
 .chrome .search span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chrome .search { flex: 1 1 200px; min-width: 120px; }
+.chrome .search { flex: 1 1 280px; min-width: 240px; }
 .chrome .search kbd { flex: none; font-family: var(--mono); font-size: 10px; padding: 1px 5px; border: 1px solid var(--chrome-line); }
-.chrome .meta { font-family: var(--mono); font-size: 11px; color: var(--chrome-mute); margin: 0 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.chrome .meta { font-family: var(--mono); font-size: 11px; color: var(--chrome-mute); margin: 0 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 100 auto; max-width: 46%; }
 .chrome .bypass { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 11px; border: 1px solid #3a2a20; font-family: var(--mono); font-size: 10px; letter-spacing: .09em; color: #f4f6f4; text-transform: uppercase; white-space: nowrap; }
 .chrome .bypass i { width: 8px; height: 8px; background: #f0703a; }
 .chrome .bypass.ask i { background: #e3a43a; border-radius: 50%; }
@@ -185,3 +185,59 @@ code.c { font-family: var(--mono); font-size: 12.5px; padding: 1px 6px; backgrou
 .g .chrome :focus-visible { outline-color: #f0703a; }
 @media (prefers-reduced-motion: reduce) { .g * { animation: none !important; transition: none !important; } }
 @media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr) !important; } .side { display: none !important; } }
+
+/* improve/names */
+.tbl.fleet { table-layout: fixed; }
+.tbl.fleet td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tbl.fleet td.wrapok { white-space: normal; overflow: visible; }
+.tbl.fleet .bl { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 11.5px; }
+.tbl.fleet .bl span { white-space: nowrap; }
+.tbl.fleet td.wrapok .mo { overflow-wrap: anywhere; }
+.agn { white-space: nowrap; }
+.tbl.fleet th { padding-left: 12px; padding-right: 12px; letter-spacing: .06em; }
+.tbl.fleet td { padding-left: 12px; padding-right: 12px; }
+/* improve/money */
+.sr-only { position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.mn-page { overflow: auto; flex: 1; min-height: 0; padding: 0 26px 26px; }
+.mn-period { display: flex; align-items: center; margin: 16px 0 0; }
+.mn-sum { margin-left: 16px; }
+.mn-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; }
+.mn-grid2 { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 32px; margin-top: 8px; }
+.mn-col { padding-top: 18px; min-width: 0; }
+.mn-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding-bottom: 8px; border-bottom: 1.5px solid var(--rule); }
+.mn-head .lb:last-child:not(:first-child) { text-transform: none; letter-spacing: .02em; font-size: 10.5px; }
+.mn-empty { padding: 12px 0; color: var(--ink3); font-size: 13px; line-height: 1.5; }
+.mn-row { display: grid; grid-template-columns: minmax(220px, 36%) minmax(0, 1fr) 72px; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.mn-win { display: grid; grid-template-columns: minmax(150px, 200px) minmax(0, 1fr) 44px minmax(120px, 160px); align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.mn-bal { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(110px, 150px); align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.mn-name { min-width: 0; overflow-wrap: anywhere; }
+.mn-name small { display: block; font-family: var(--mono); font-size: 10.5px; color: var(--ink3); letter-spacing: .02em; }
+.mn-row .mo, .mn-win .mo, .mn-bal .mo { font-size: 12px; text-align: right; }
+.mn-meta { font-size: 10.5px !important; color: var(--ink3); line-height: 1.5; }
+.mn-bal b.mo { font-size: 13px; white-space: nowrap; }
+.mn-of { font-weight: 400; color: var(--ink3); }
+.mn-stale { color: var(--amber); font-weight: 700; }
+.mn-missing .mn-name { color: var(--ink3); }
+.mn-none { grid-column: 2 / 5; color: var(--ink3); font-size: 12.5px; }
+.mn-hist { margin-top: 22px; }
+.mn-legend { display: flex; align-items: center; gap: 22px; padding: 10px 0 2px; font-size: 12.5px; color: var(--ink2); }
+.mn-legend > span { display: inline-flex; align-items: center; gap: 7px; }
+.mn-legend .bt { margin-left: auto; }
+.mn-sw { width: 12px; height: 12px; display: inline-block; }
+.mn-chart { display: block; width: 100%; height: auto; max-height: 240px; }
+.mn-tick { font-family: var(--mono); font-size: 10.5px; fill: var(--ink3); }
+.mn-wd { font-size: 9.5px; text-transform: uppercase; letter-spacing: .06em; }
+.mn-val { font-family: var(--mono); font-size: 11px; font-weight: 700; fill: var(--ink); }
+.mn-note { margin-top: 10px; font-size: 12px; line-height: 1.6; color: var(--ink3); }
+.mn-sources td { vertical-align: top; padding: 9px 16px 9px 0; font-size: 13px; }
+.mn-sources th { padding-left: 0; }
+.mn-sources .mo { font-size: 12px; white-space: nowrap; }
+.mn-why { color: var(--ink2); }
+.mn-used { font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--green); }
+.mn-unused { font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink3); }
+.mn-table th[scope="row"] { font-family: var(--mono); font-weight: 400; text-transform: none; letter-spacing: 0; font-size: 12px; }
+@media (max-width: 1100px) { .mn-grid3, .mn-grid2 { grid-template-columns: minmax(0, 1fr); } }
+
+/* improve/fix-data */
+.mn-bal .mn-meta { white-space: nowrap; text-align: right; }
+.mn-bal { grid-template-columns: minmax(0, 1fr) auto auto; }

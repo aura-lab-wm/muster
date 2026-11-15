@@ -14,5 +14,6 @@ candidates_windows = ["~/AppData/Roaming/npm/agy.cmd", "~/AppData/Local/Programs
 
 [[builds]]
 name = "default"
+description = "Antigravity {version}, as installed"
 via = "/opt/homebrew/bin/agy"
 proof = "PROVEN 2026-11-14: `agy acp --help` = Start the Agent Client Protocol (ACP) stdio server"

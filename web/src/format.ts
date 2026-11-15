@@ -34,6 +34,41 @@ export function minutesSince(iso: string, now = Date.now()): number {
   return Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
 }
 
+/** A span of minutes in words: 3 -> "3 min", 445 -> "7 h 25 min", 120 -> "2 h", 3000 -> "2 d 2 h". */
+export function durationMin(min: number): string {
+  const m = Math.max(0, Math.round(min));
+  if (m < 1) return "<1 min";
+  if (m < 60) return `${m} min`;
+  if (m < 2880) {
+    const h = Math.floor(m / 60), r = m % 60;
+    return r ? `${h} h ${r} min` : `${h} h`;
+  }
+  const d = Math.floor(m / 1440), h = Math.round((m % 1440) / 60);
+  return h ? `${d} d ${h} h` : `${d} d`;
+}
+
+/** Whole minutes from `a` to `b` (ISO strings); null when either is missing or unreadable. */
+export function minutesBetween(a: string | null | undefined, b: string | null | undefined): number | null {
+  if (!a || !b) return null;
+  const x = Date.parse(a), y = Date.parse(b);
+  return Number.isFinite(x) && Number.isFinite(y) ? Math.max(0, Math.round((y - x) / 60_000)) : null;
+}
+
+/** How long ago, from minutes: "just now", "12 min ago", "7 h ago", "3 d ago". */
+export function agoMin(min: number): string {
+  const m = Math.max(0, min);
+  if (m < 1) return "just now";
+  if (m < 90) return `${Math.round(m)} min ago`;
+  if (m < 2880) return `${Math.round(m / 60)} h ago`;
+  return `${Math.round(m / 1440)} d ago`;
+}
+
+/** The age of an ISO time ("7 h ago"); "" when the time is missing or unreadable. */
+export function ageOf(iso: string | null | undefined, now = Date.now()): string {
+  const t = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(t) ? agoMin((now - t) / 60_000) : "";
+}
+
 export function ago(s: number): string {
   if (s < 90) return `${Math.round(s)} s ago`;
   if (s < 5400) return `${Math.round(s / 60)} min ago`;
@@ -76,6 +111,9 @@ export const STATUS_WORD: Record<SessionStatus, string> = {
   starting: "starting", streaming: "streaming", waiting: "waiting", idle: "idle", done: "done", error: "error", exited: "exited",
 };
 
+export const ENDED: ReadonlySet<SessionStatus> = new Set(["done", "error", "exited"]);
+export const isEnded = (s: Pick<SessionSummary, "status">): boolean => ENDED.has(s.status);
+
 export function sessionRight(s: SessionSummary): string {
   if (s.status === "waiting") return "waiting";
   if (s.status === "done" || s.status === "error" || s.status === "exited") return s.status;
@@ -89,8 +127,70 @@ export function titleCase(s: string): string {
   return s.slice(0, 1).toUpperCase() + s.slice(1);
 }
 
+/** `/bootstrap.home` is aura's state folder (`~/.aura-ai`); the user's home is its parent. */
+export function userHome(auraHome?: string | null): string | undefined {
+  if (!auraHome) return undefined;
+  return auraHome.replace(/[\\/]\.aura-ai[\\/]?$/, "") || undefined;
+}
+
+/** `/Users/me/Projects/x` -> `~/Projects/x`. Only a whole path segment counts as the home folder. */
+export function tildePath(p: string, home?: string | null): string {
+  if (!home) return p;
+  const h = home.replace(/[\\/]+$/, "");
+  if (p === h) return "~";
+  return p.startsWith(h + "/") || p.startsWith(h + "\\") ? `~${p.slice(h.length)}` : p;
+}
+
+/** `~/x` -> `/Users/me/x`; anything else is returned as typed. */
+export function expandTilde(p: string, home?: string | null): string {
+  if (!home) return p;
+  if (p === "~") return home;
+  return p.startsWith("~/") ? home.replace(/[\\/]+$/, "") + p.slice(1) : p;
+}
+
+/** Cut the middle of a long path so the last folders (the ones that matter) stay: `~/Pro…/aura-ai`. */
+export function middleEllipsis(s: string, max: number): string {
+  if (s.length <= max || max < 8) return s;
+  const keep = max - 1;
+  const tail = Math.ceil(keep * 0.62);
+  return `${s.slice(0, keep - tail)}…${s.slice(s.length - tail)}`;
+}
+
+/** The chrome's folder line: `~/Projects/aura-ai · main`, shortened to fit. */
+export function folderLine(cwd: string, home?: string | null, branch?: string | null, max = 56): string {
+  const b = branch ? ` · ${branch}` : "";
+  return middleEllipsis(tildePath(cwd, home), Math.max(16, max - b.length)) + b;
+}
+
 export function shortPath(p: string, home?: string): string {
-  return home && p.startsWith(home) ? `~${p.slice(home.length)}` : p;
+  return tildePath(p, home);
+}
+
+/** Where a route runs, as a heading: `Anthropic plan` -> `Anthropic`; gateway rows keep their name. */
+export function whereName(r: Pick<Route, "where" | "group">): string {
+  const w = r.where || r.group || "Other";
+  return w.endsWith(" plan") ? w.slice(0, -5) : w;
+}
+
+/** `Nov 19, 9:00` in the viewer's zone. */
+export function resetText(epoch: number | null | undefined): string {
+  if (epoch == null) return "";
+  const d = new Date(epoch * 1000);
+  return `${d.toLocaleString("en-US", { month: "short", day: "numeric" })}, ${d.getHours()}:${pad2(d.getMinutes())}`;
+}
+
+/** The second line of a route row: the limit when one is reached, else why it is down, else where it runs. */
+export function routeNote(r: Route): string {
+  if (r.limit) {
+    const w = r.limit.window.toLowerCase().startsWith("5") ? "5-hour" : "weekly";
+    return `${w} limit reached${r.limit.resets_at ? ` · resets ${resetText(r.limit.resets_at)}` : ""}`;
+  }
+  return r.disabled ?? (r.health !== "ok" && r.note ? r.note : r.where_note ?? r.where);
+}
+
+/** `Claude Code {version}, as shipped` -> `Claude Code 2.1.325, as shipped`. */
+export function buildText(description: string | undefined, version: string | null | undefined): string {
+  return (description ?? "").replace("{version}", version ?? "").replace(/\s+,/g, ",").replace(/\s{2,}/g, " ").trim();
 }
 
 export function agentDisplay(name: string, display?: string): string {
@@ -106,4 +206,31 @@ export function resetDate(r: string | number | null | undefined): Date | null {
   if (r == null) return null;
   const d = new Date(typeof r === "number" && r < 1e12 ? r * 1000 : r);
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** The header line of a session: `ENDED 7 H AGO · 1 TURN · RAN 3 MIN` for an ended one, else its state. */
+export function sessionHeadline(
+  s: Pick<SessionSummary, "status" | "started_at"> & { ended_at?: string | null },
+  turns: number,
+  now = Date.now(),
+): string {
+  const n = `${turns} turn${turns === 1 ? "" : "s"}`;
+  const ran = minutesBetween(s.started_at, s.ended_at);
+  if (isEnded(s)) {
+    const age = ageOf(s.ended_at, now);
+    const head = s.status === "error" ? "Ended with an error" : "Ended";
+    return [age ? `${head} ${age}` : head, n, ran != null ? `Ran ${durationMin(ran)}` : null].filter(Boolean).join(" · ");
+  }
+  const up = minutesBetween(s.started_at, new Date(now).toISOString());
+  const state = s.status === "streaming" ? "Streaming" : s.status === "waiting" ? "Needs you" : s.status === "idle" ? "Idle" : "Starting";
+  if (s.status === "waiting") return `${state} · turn ${pad2(turns)}`;
+  return [state, `turn ${pad2(turns)}`, up != null ? durationMin(up) : null].filter(Boolean).join(" · ");
+}
+
+/** The Start screen link that opens a new session like this one (the contract with improve/names). */
+export function startAgainHref(s: { agent: string; build: string; route: string; cwd?: string | null }): string {
+  const q = [`agent=${encodeURIComponent(s.agent)}`, `build=${encodeURIComponent(s.build)}`];
+  if (s.route && s.route !== "default") q.push(`route=${encodeURIComponent(s.route)}`);
+  if (s.cwd) q.push(`cwd=${encodeURIComponent(s.cwd)}`);
+  return `#/start?${q.join("&")}`;
 }

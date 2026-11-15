@@ -536,11 +536,20 @@ fn thousands_of_events_after_the_turn_end_do_not_wedge_shutdown() {
     // the reader thread keeps reading; wait for the process, then count what it printed
     let st = l.wait(Duration::from_secs(30));
     assert!(st.success(), "{st:?}");
-    let mut chunks = 0;
+    // Chunks that run together are delivered coalesced (the last word of a piece waits for the
+    // next one, see EventMasker), and the run `f0f1f2...` is one long letters-and-digits word,
+    // so it reads as a credential and arrives masked: check that the flood arrived at all.
+    let mut all = String::new();
     while let Ok(line) = l.lines.recv_timeout(Duration::from_millis(200)) {
-        chunks += usize::from(line.contains("\"type\":\"chunk\""));
+        if line.contains("\"type\":\"chunk\"") {
+            all.push_str(&line);
+        }
     }
-    assert!(chunks >= 5000, "only {chunks} chunk events");
+    assert!(
+        all.contains("[redacted]") && !all.contains("f4999"),
+        "the flood was not delivered: {} bytes",
+        all.len()
+    );
 }
 
 #[cfg(unix)]
@@ -613,4 +622,86 @@ fn killing_aura_takes_the_agents_whole_tree_with_it() {
         !aura_core::proc::pid_exists(agent),
         "the agent outlived aura"
     );
+}
+
+#[test]
+fn sessions_show_prints_the_stored_transcript_and_refuses_what_is_missing() {
+    let home = tempfile::tempdir().unwrap();
+    let o = run_fake(home.path(), "claude", "agent_claude.py", "turn", &[]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let sid = events(&o.stdout)[0]["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // the file is private and holds the run's events
+    let f = home.path().join("sessions").join(&sid).join("events.jsonl");
+    let stored = std::fs::read_to_string(&f).expect("a run keeps its transcript");
+    assert!(stored.contains("\"type\":\"turn_end\""), "{stored}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(f.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+
+    // plain: a readable transcript, found by a unique prefix
+    let o = aura(home.path())
+        .args(["sessions", "show", &sid[..8]])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let t = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(t.contains(&format!("session {sid}")), "{t}");
+    assert!(t.contains("== turn 01 =="), "{t}");
+    assert!(t.contains("you: "), "{t}");
+    assert!(t.contains("-- turn 01 ended"), "{t}");
+    assert!(t.contains("\n  ["), "tool steps are listed: {t}");
+
+    // --json: the stored events, one per line
+    let o = aura(home.path())
+        .args(["sessions", "show", &sid, "--json"])
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    let evs = events(&o.stdout);
+    assert_eq!(evs[0]["seq"], 1);
+    assert!(types(&evs).contains(&"user_prompt"));
+    assert!(types(&evs).contains(&"turn_end"));
+
+    // a session with no transcript: one clear line, non-zero
+    let legacy = "11111111-1111-4111-8111-111111111111";
+    let row = serde_json::json!({"schema": "aura.launch.v1", "phase": "end", "session": legacy,
+        "agent": "claude", "build": "default", "start": "2026-11-01T10:00:00Z"});
+    let mut l = std::fs::OpenOptions::new()
+        .append(true)
+        .open(home.path().join("launches.jsonl"))
+        .unwrap();
+    writeln!(l, "{row}").unwrap();
+    let o = aura(home.path())
+        .args(["sessions", "show", legacy])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(err.trim().lines().count(), 1, "{err}");
+    assert!(err.contains("no transcript was recorded"), "{err}");
+    // an unknown id or a non-id is refused too
+    for bad in ["ffffffff", "../../etc", ""] {
+        let o = aura(home.path())
+            .args(["sessions", "show", bad])
+            .output()
+            .unwrap();
+        assert!(!o.status.success(), "{bad:?}");
+    }
 }

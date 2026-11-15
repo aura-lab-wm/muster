@@ -55,3 +55,15 @@ export function Rich({ text }: { text: string }) {
     </>
   );
 }
+
+/** One agent vocabulary: the display name, then the short id in mono when it adds something ("Antigravity" `agy`). */
+export function AgentName({ name, display, size }: { name: string; display?: string | null; size?: number }) {
+  const d = display && display.length ? display : name;
+  const showId = d.toLowerCase() !== name.toLowerCase();
+  return (
+    <span style={{ whiteSpace: "nowrap" }}>
+      <b style={{ fontVariationSettings: '"wdth" 106', fontSize: size }}>{d}</b>
+      {showId && <span className="mo" style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink3)", marginLeft: 8 }}>{name}</span>}
+    </span>
+  );
+}

@@ -62,6 +62,9 @@ impl BinarySpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Build {
     pub name: String,
+    /// One human line for pickers. `{version}` is replaced by the agent's version.
+    #[serde(default)]
+    pub description: String,
     /// argv prefix. Empty means "the manifest's resolved binary".
     #[serde(default)]
     pub exec: Vec<String>,
@@ -199,6 +202,7 @@ name = "fake"
 candidates = ["~/.local/bin/fake"]
 [[builds]]
 name = "default"
+description = "Fake {version}, as installed"
 [[plan_routes]]
 id = "m1"
 model = "M One"
@@ -214,6 +218,7 @@ billing = "plan"
         assert_eq!(m.binary.candidates, ["~/.local/bin/fake"]);
         assert_eq!(m.binary.candidates_here()[0], "~/.local/bin/fake");
         assert_eq!(m.builds[0].name, "default");
+        assert_eq!(m.builds[0].description, "Fake {version}, as installed");
         assert!(m.builds[0].probe);
         assert_eq!(m.plan_routes[0].where_, "vendor plan");
         assert_eq!(m.plan_routes[0].flag_value(), "m1");
@@ -257,6 +262,24 @@ billing = "plan"
         assert!(Manifest::parse(&with_default).is_err());
         let with_route = GOOD.replace("id = \"m1\"", &format!("id = \"{banned}\""));
         assert!(Manifest::parse(&with_route).is_err());
+    }
+
+    #[test]
+    fn a_build_without_a_description_parses_with_an_empty_one() {
+        let m =
+            Manifest::parse(&GOOD.replace("description = \"Fake {version}, as installed\"\n", ""))
+                .unwrap();
+        assert_eq!(m.builds[0].description, "");
+    }
+
+    #[test]
+    fn every_shipped_build_has_a_description() {
+        let r = crate::registry::Registry::builtin().unwrap();
+        for m in &r.agents {
+            for b in &m.builds {
+                assert!(!b.description.is_empty(), "{} {}", m.name, b.name);
+            }
+        }
     }
 
     #[test]

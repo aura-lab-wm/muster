@@ -22,14 +22,16 @@ pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The billing class the UI shows. `raw` is what the manifest or the gateway catalogue says:
 /// `plan` and `subscription` are the agent's own plan; `metered`, `unpriced` map to themselves;
-/// the gateway's `cloud` (free-tier cloud models) is `free`; `local` is `gpu` when the model
+/// the gateway's `cloud` (Ollama cloud: billed per token, rate not in the catalogue) is
+/// `unpriced`, and only an explicit `free` is free; `local` is `gpu` when the model
 /// runs on the rocco GPU group and `local` otherwise.
 pub fn map_billing(raw: &str, group: Option<&str>) -> &'static str {
     match raw {
         "plan" | "subscription" | "default" => "plan",
         "metered" => "metered",
         "unpriced" => "unpriced",
-        "cloud" | "free" => "free",
+        "free" => "free",
+        "cloud" => "unpriced",
         "local" | "gpu" => {
             if raw == "gpu" || group.is_some_and(|g| g.eq_ignore_ascii_case("rocco")) {
                 "gpu"
@@ -101,8 +103,6 @@ pub struct LState {
     pub pending: Vec<Value>,
     /// Prompts accepted but not started yet: `(text, steer)`.
     waiting: VecDeque<(String, bool)>,
-    /// Set when a turn end started the next waiting prompt; the caller emits its `user_prompt`.
-    pub started_next: Option<(String, bool)>,
     pub context: Option<(Option<u64>, Option<u64>)>,
     pub turns: Vec<TurnInfo>,
     titles: VecDeque<String>,
@@ -112,6 +112,10 @@ pub struct LState {
     cur_est: bool,
     pub rate: BTreeMap<String, RateInfo>,
     pub model_reported: Option<String>,
+    /// The first prompt, one line (masked); the session's title in lists.
+    pub first_title: Option<String>,
+    /// When the session ended (closed, or the agent exited).
+    pub ended_at: Option<String>,
 }
 
 impl Default for LState {
@@ -129,7 +133,6 @@ impl Default for LState {
             log_bytes: 0,
             pending: Vec::new(),
             waiting: VecDeque::new(),
-            started_next: None,
             context: None,
             turns: Vec::new(),
             titles: VecDeque::new(),
@@ -139,6 +142,8 @@ impl Default for LState {
             cur_est: false,
             rate: BTreeMap::new(),
             model_reported: None,
+            first_title: None,
+            ended_at: None,
         }
     }
 }
@@ -178,7 +183,11 @@ impl LState {
 
     /// A prompt (or a steer on an idle session) was accepted. `started` = a turn began now.
     pub fn note_prompt(&mut self, text: &str, started: bool, steer: bool) {
-        self.titles.push_back(clip(text, 120));
+        let title = clip(text, 120);
+        if self.first_title.is_none() {
+            self.first_title = Some(title.clone());
+        }
+        self.titles.push_back(title);
         if started {
             self.active = true;
             self.cur_start = now_rfc3339();
@@ -186,6 +195,12 @@ impl LState {
             self.queued += 1;
             self.waiting.push_back((text.to_string(), steer));
         }
+    }
+
+    /// The session was closed from the UI or the API.
+    pub fn mark_closed(&mut self) {
+        self.closed = true;
+        self.ended_at.get_or_insert_with(now_rfc3339);
     }
 
     pub fn has_pending(&self, id: &str) -> bool {
@@ -211,7 +226,9 @@ impl LState {
 
     /// Fold one event into the state; the returned entry is the log row (`seq` first).
     pub fn apply(&mut self, e: &Event) -> Value {
-        self.seq += 1;
+        // The number the session's stream gave the event (the one in `events.jsonl`); an event
+        // that has none (a unit test) is numbered after the last.
+        self.seq = if e.seq != 0 { e.seq } else { self.seq + 1 };
         let mut row = serde_json::to_value(e).unwrap_or_else(|_| json!({}));
         if let Some(o) = row.as_object_mut() {
             o.insert("seq".into(), json!(self.seq));
@@ -308,7 +325,7 @@ impl LState {
                 if self.queued > 0 {
                     self.queued -= 1;
                     self.active = true;
-                    self.started_next = self.waiting.pop_front();
+                    self.waiting.pop_front();
                 } else {
                     self.active = false;
                 }
@@ -318,6 +335,7 @@ impl LState {
             } => self.fatal = true,
             Body::Exited { .. } => {
                 self.exited = true;
+                self.ended_at.get_or_insert_with(now_rfc3339);
                 self.active = false;
                 self.queued = 0;
                 self.waiting.clear();
@@ -387,6 +405,7 @@ pub fn summary(m: &Meta, s: &LState) -> Value {
         "cost": cost_json(s.cost(m.billing)),
         "started_at": m.started_at,
         "turns": s.turns.len() + usize::from(s.active),
+        "ended_at": s.ended_at, "cwd": m.cwd, "title": s.first_title,
     })
 }
 
@@ -408,6 +427,7 @@ pub fn detail(m: &Meta, s: &LState) -> Value {
     v["permission"] = json!(m.permission);
     v["model_reported"] = json!(s.model_reported);
     v["queued"] = json!(s.queued);
+    v["recorded"] = json!(true);
     v["pending_permissions"] = json!(s.pending);
     v["turns"] = json!(s
         .turns

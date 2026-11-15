@@ -144,6 +144,8 @@ pub struct Route {
     pub model: String,
     pub where_: String,
     pub label: String,
+    /// Second line of a route row: "Anthropic · your plan".
+    pub where_note: String,
     pub billing: String,
     pub group: Option<String>,
     pub ctx: Option<u64>,
@@ -156,10 +158,30 @@ pub struct Route {
 }
 
 impl Route {
+    /// What the route costs, as a class: the gateway catalogue's `cloud` (an Ollama cloud model,
+    /// which bills per token but lists a cost of 0) is `unpriced`, never free. A zero cost in the
+    /// catalogue alone never makes a route free; only an explicit `free` does.
+    pub fn billing_class(&self) -> &str {
+        match self.billing.as_str() {
+            "cloud" => "unpriced",
+            other => other,
+        }
+    }
+
+    /// Why a route has no price, for a route the catalogue lists without a real rate.
+    pub fn price_note(&self) -> Option<String> {
+        (self.billing == "cloud").then(|| {
+            format!(
+                "{} bills per token; its rate isn't in the catalogue",
+                self.where_
+            )
+        })
+    }
+
     pub fn to_json(&self) -> Value {
         json!({
             "id": self.id, "kind": self.kind, "model": self.model, "where": self.where_,
-            "label": self.label, "billing": self.billing, "group": self.group, "ctx": self.ctx,
+            "label": self.label, "where_note": self.where_note, "billing": self.billing, "billing_class": self.billing_class(), "price_note": self.price_note(), "group": self.group, "ctx": self.ctx,
             "vision": self.vision, "reasoning": self.reasoning,
             "cost_per_token": self.cost_per_token.map(|(i, o, c)| json!({"in": i, "out": o, "cache_read": c})),
             "api_base": self.api_base, "upstream": self.upstream, "source": self.source,
@@ -184,13 +206,15 @@ pub fn routes_for(m: &Manifest, gw: &[GatewayModel]) -> AgentRoutes {
             continue;
         }
         let anthropic = m.name == "claude";
+        let model = labels::plan_model(&sanitize::clean(&p.model));
         out.routes.push(Route {
             agent: m.name.clone(),
             id: sanitize::clean(&p.id),
             kind: "plan",
-            model: sanitize::clean(&p.model),
             where_: sanitize::clean(&p.where_),
-            label: labels::compose(&m.display, &p.model, &p.where_, anthropic),
+            label: labels::compose(&m.display, &model, &p.where_, anthropic),
+            where_note: labels::where_note("plan", &sanitize::clean(&p.where_), &p.billing),
+            model,
             billing: sanitize::clean(&p.billing),
             group: None,
             ctx: None,
@@ -221,6 +245,11 @@ pub fn routes_for(m: &Manifest, gw: &[GatewayModel]) -> AgentRoutes {
                 model: labels::model_name(&sanitize::clean(&g.id)),
                 where_: labels::where_of_group(&g.group).to_string(),
                 label: labels::gateway_label(&m.display, &g.id, &g.group),
+                where_note: labels::where_note(
+                    "gateway",
+                    labels::where_of_group(&g.group),
+                    &g.billing,
+                ),
                 billing: sanitize::clean(&g.billing),
                 group: Some(sanitize::clean(&g.group)),
                 ctx: Some(g.ctx),
@@ -237,7 +266,108 @@ pub fn routes_for(m: &Manifest, gw: &[GatewayModel]) -> AgentRoutes {
             });
         }
     }
+    order_plan_routes(&mut out.routes);
     out
+}
+
+/// A built-in alias (`Sonnet · newest alias`) follows the explicit routes of its family.
+fn order_plan_routes(routes: &mut [Route]) {
+    let family = |r: &Route| {
+        r.model
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_lowercase()
+    };
+    let mut firsts: Vec<String> = Vec::new();
+    for r in routes.iter().filter(|r| r.kind == "plan") {
+        let f = family(r);
+        if !firsts.contains(&f) {
+            firsts.push(f);
+        }
+    }
+    let plan_end = routes.iter().take_while(|r| r.kind == "plan").count();
+    routes[..plan_end].sort_by_key(|r| {
+        (
+            firsts.iter().position(|f| *f == family(r)),
+            r.model.contains("newest alias"),
+        )
+    });
+}
+
+/// One reading of the plan windows `/money` reports (the same pool: live `rate_limit` events and
+/// `dsh-hub status`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanWindow {
+    /// `5-hour`, `weekly`, or a model-scoped one such as `weekly Fable`.
+    pub window: String,
+    pub used_pct: f64,
+    pub resets_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanUse {
+    /// `5h 5% · week 6%`
+    pub text: String,
+    /// A window at 100% that applies to this route: its name and reset time.
+    pub limited: Option<(String, Option<u64>)>,
+}
+
+/// Plan use for one plan route. A model-scoped window applies only to a route whose model names
+/// the scope; a window that cannot say its scope is ignored. `None` when no window applies.
+pub fn plan_use(model: &str, windows: &[PlanWindow]) -> Option<PlanUse> {
+    let model = model.to_lowercase();
+    let mut five = None;
+    let mut week = None;
+    let mut scoped: Vec<(String, &PlanWindow)> = Vec::new();
+    for w in windows {
+        if w.window.starts_with('5') {
+            five = Some(w);
+        } else if let Some(rest) = ascii_prefix_rest(&w.window, "weekly") {
+            // the prefix is cut from the ORIGINAL text: lowercasing can change byte lengths
+            // (the Kelvin sign shrinks, a dotted capital I grows), so offsets never cross strings
+            let rest = rest.trim();
+            let lower = rest.to_lowercase();
+            if rest.is_empty() {
+                week = Some(w);
+            } else if lower != "scoped" && model.contains(&lower) {
+                scoped.push((rest.to_string(), w));
+            }
+        }
+    }
+    let pct = |w: &PlanWindow| format!("{:.0}%", w.used_pct);
+    let mut parts = Vec::new();
+    let mut limited = None;
+    let mut note = |label: String, w: &PlanWindow, name: &str| {
+        parts.push(format!("{label} {}", pct(w)));
+        if w.used_pct >= 100.0 && limited.is_none() {
+            limited = Some((name.to_string(), w.resets_at));
+        }
+    };
+    if let Some(w) = five {
+        note("5h".into(), w, "5-hour");
+    }
+    if let Some(w) = week {
+        note("week".into(), w, "weekly");
+    }
+    for (name, w) in &scoped {
+        note(format!("{name} week"), w, &format!("weekly {name}"));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(PlanUse {
+        text: parts.join(" \u{b7} "),
+        limited,
+    })
+}
+
+/// What follows `prefix` (ASCII, compared case-insensitively) at the start of `s`; `None` when `s`
+/// does not start with it or the cut would fall inside a multi-byte character.
+pub fn ascii_prefix_rest<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &s[prefix.len()..])
 }
 
 /// A route id is `[A-Za-z0-9._:/[]-]{1,120}`; anything else never reaches a picker or an argv.
@@ -296,6 +426,29 @@ mod tests {
     }
 
     #[test]
+    fn an_ollama_cloud_route_with_a_zero_cost_is_unpriced_never_free() {
+        let reg = Registry::builtin().unwrap();
+        let mut cloud = gm("glm-5.2:cloud", "Ollama cloud", "ollama/glm");
+        cloud.billing = "cloud".into();
+        cloud.cost_per_token.input = Some(0.0);
+        cloud.cost_per_token.out = Some(0.0);
+        let mut free = gm("kimi-free", "Ollama cloud", "ollama/kimi");
+        free.billing = "free".into();
+        let r = routes_for(reg.get("claude").unwrap(), &[cloud, free]);
+        let get = |m: &str| r.routes.iter().find(|x| x.model.contains(m)).unwrap();
+        let c = get("GLM");
+        assert_eq!(c.billing_class(), "unpriced");
+        assert_eq!(
+            c.price_note().unwrap(),
+            "Ollama cloud bills per token; its rate isn't in the catalogue"
+        );
+        assert_eq!(c.to_json()["billing_class"], "unpriced");
+        // a real `free` from the catalogue stays free
+        let f = r.routes.iter().find(|x| x.billing == "free").unwrap();
+        assert_eq!((f.billing_class(), f.price_note()), ("free", None));
+    }
+
+    #[test]
     fn claude_gets_plan_routes_and_the_gateway_but_agy_gets_neither_gateway() {
         let reg = Registry::builtin().unwrap();
         let gw = vec![gm("claude-rocco-qwen3.8-27b", "rocco", "openai/qwen")];
@@ -324,12 +477,92 @@ mod tests {
         let gw = vec![gm("claude-rocco-qwen3.8-27b", "rocco", "openai/qwen")];
         let r = routes_for(reg.get("claude").unwrap(), &gw);
         let g = r.routes.iter().find(|r| r.kind == "gateway").unwrap();
-        assert_eq!(g.label, "Claude Code · Qwen3.8-27b · rocco");
+        assert_eq!(g.label, "Claude Code · Qwen3.8 27B · rocco");
         let r = routes_for(reg.get("grok").unwrap(), &gw);
         assert_eq!(
             r.routes.iter().find(|r| r.kind == "gateway").unwrap().label,
-            "Grok · Qwen3.8-27b · rocco"
+            "Grok · Qwen3.8 27B · rocco"
         );
+    }
+
+    fn win(w: &str, p: f64) -> PlanWindow {
+        PlanWindow {
+            window: w.into(),
+            used_pct: p,
+            resets_at: Some(1_795_000_000),
+        }
+    }
+
+    #[test]
+    fn plan_use_fills_from_the_windows_and_scopes_by_model() {
+        let ws = [
+            win("5-hour", 5.0),
+            win("weekly", 6.0),
+            win("weekly Fable", 100.0),
+        ];
+        let u = plan_use("Opus 5.5 \u{b7} 1M", &ws).unwrap();
+        assert_eq!(u.text, "5h 5% \u{b7} week 6%");
+        assert!(u.limited.is_none());
+        let f = plan_use("Fable 5.2", &ws).unwrap();
+        assert_eq!(f.text, "5h 5% \u{b7} week 6% \u{b7} Fable week 100%");
+        assert_eq!(
+            f.limited,
+            Some(("weekly Fable".into(), Some(1_795_000_000)))
+        );
+        assert_eq!(plan_use("Opus", &[win("weekly scoped", 100.0)]), None);
+        assert_eq!(
+            plan_use("Opus", &[win("weekly", 100.0), win("weekly scoped", 100.0)])
+                .unwrap()
+                .text,
+            "week 100%"
+        );
+        assert_eq!(plan_use("Opus", &[]), None);
+        let full = plan_use("Opus", &[win("weekly", 100.0)]).unwrap();
+        assert_eq!(full.limited.unwrap().0, "weekly");
+    }
+
+    #[test]
+    fn plan_use_survives_case_folding_that_changes_byte_lengths() {
+        // Kelvin sign (3 bytes) lowercases to `k` (1 byte): a contraction
+        let ws = [win("weekly \u{212A}imi", 40.0)];
+        assert_eq!(
+            plan_use("Kimi K2", &ws).unwrap().text,
+            "\u{212A}imi week 40%"
+        );
+        assert_eq!(plan_use("Opus", &ws), None);
+        // a dotted capital I (2 bytes) lowercases to two chars, 3 bytes: an expansion
+        let ws = [win("weekly \u{130}x", 10.0)];
+        assert_eq!(plan_use("Opus", &ws), None);
+        assert!(plan_use("i\u{307}x model", &ws).is_some());
+        // a multi-byte character straddling the prefix length is not a panic
+        for bad in [
+            "wee\u{212A}ly",
+            "weekl\u{130}",
+            "\u{212A}\u{212A}\u{212A}",
+            "w\u{130}",
+        ] {
+            let _ = plan_use("Opus", &[win(bad, 1.0)]);
+        }
+    }
+
+    #[test]
+    fn plan_models_are_normalised_and_aliases_follow_their_family() {
+        let reg = Registry::builtin().unwrap();
+        let r = routes_for(reg.get("claude").unwrap(), &[]);
+        let names: Vec<_> = r.routes.iter().map(|x| x.model.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Opus 5.5 \u{b7} 1M",
+                "Opus 4.8",
+                "Sonnet 5",
+                "Sonnet \u{b7} newest alias",
+                "Haiku 5.5",
+                "Haiku \u{b7} newest alias"
+            ]
+        );
+        assert_eq!(r.routes[0].where_note, "Anthropic \u{b7} your plan");
+        assert!(r.routes[0].label.contains("Opus 5.5 \u{b7} 1M"));
     }
 
     #[test]

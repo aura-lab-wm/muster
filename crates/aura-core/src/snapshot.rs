@@ -504,10 +504,10 @@ fn sort_key(label: &str) -> (u32, u32) {
 
 #[cfg(unix)]
 #[path = "fsops_unix.rs"]
-mod fsops;
+pub(crate) mod fsops;
 #[cfg(windows)]
 #[path = "fsops_windows.rs"]
-mod fsops;
+pub(crate) mod fsops;
 
 use fsops::{remove_below, write_below, Dir};
 

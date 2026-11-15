@@ -6,6 +6,7 @@ use aura_core::doctor;
 use aura_core::probe::{self, ProbeOpts};
 use aura_core::registry::Registry;
 use aura_core::routes;
+mod money;
 mod sessions;
 mod web;
 
@@ -41,6 +42,14 @@ enum Cmd {
     },
     /// Check each agent, the hub, the meter front door, agent-patcher drift and the DSH guard
     Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// What it costs: charged by agent, provider and billing, plan windows, balances, 7-day history
+    Money {
+        /// today or 7d
+        #[arg(long, default_value = "today")]
+        since: String,
         #[arg(long)]
         json: bool,
     },
@@ -102,10 +111,12 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// List recorded sessions, their turns and snapshot refs
+    /// List recorded sessions, their turns and snapshot refs; `show <id>` prints one transcript
     Sessions {
-        #[arg(long)]
+        #[arg(long, global = true)]
         json: bool,
+        #[command(subcommand)]
+        action: Option<SessionsCmd>,
     },
     /// Serve the web UI and API on 127.0.0.1 and print the one link that opens it
     Web {
@@ -136,6 +147,15 @@ enum Cmd {
         /// Hard timeout per agent, in seconds
         #[arg(long, default_value_t = 20)]
         timeout: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionsCmd {
+    /// Print a session's transcript: prompts, agent text, tool steps and usage per turn
+    Show {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
     },
 }
 
@@ -203,6 +223,24 @@ fn run() -> Result<ExitCode> {
                     );
                 }
                 println!("{} of {} installed", v["installed"], v["total"]);
+                for a in v["agents"].as_array().into_iter().flatten() {
+                    let ver = a["version"].as_str().unwrap_or("");
+                    println!(
+                        "\n{} ({})",
+                        a["display"].as_str().unwrap_or(""),
+                        a["name"].as_str().unwrap_or("")
+                    );
+                    for b in a["builds"].as_array().into_iter().flatten() {
+                        println!(
+                            "  {:10} {}",
+                            b["name"].as_str().unwrap_or(""),
+                            b["description"]
+                                .as_str()
+                                .unwrap_or("")
+                                .replace("{version}", ver)
+                        );
+                    }
+                }
             }
         }
         Some(Cmd::Routes { json, agent }) => {
@@ -253,7 +291,16 @@ fn run() -> Result<ExitCode> {
                         r.routes.iter().filter(|x| x.kind == "gateway").count()
                     );
                     for x in &r.routes {
-                        println!("  {:8} {:11} {}", x.kind, x.billing, x.label);
+                        println!(
+                            "  {:8} {:11} {}  [{}]",
+                            x.kind,
+                            x.billing_class(),
+                            x.label,
+                            x.where_note
+                        );
+                        if let Some(n) = x.price_note() {
+                            println!("  {:20} {n}", "");
+                        }
                     }
                 }
                 if dropped > 0 {
@@ -269,8 +316,12 @@ fn run() -> Result<ExitCode> {
             } else {
                 for a in v["agents"].as_array().into_iter().flatten() {
                     println!(
-                        "{:8} found={:5} version={:10} driver={:17} headless={:5} start={}{}",
-                        a["name"].as_str().unwrap_or(""),
+                        "{:12} found={:5} version={:10} driver={:17} headless={:5} start={}{}",
+                        format!(
+                            "{} ({})",
+                            a["display"].as_str().unwrap_or(""),
+                            a["name"].as_str().unwrap_or("")
+                        ),
                         a["binary_found"],
                         a["version"].as_str().unwrap_or("-"),
                         a["driver"].as_str().unwrap_or(""),
@@ -292,6 +343,19 @@ fn run() -> Result<ExitCode> {
                             ))
                             .unwrap_or_default(),
                     );
+                }
+                for a in v["agents"].as_array().into_iter().flatten() {
+                    if a["ready"] != true {
+                        println!(
+                            "{}: {}{}",
+                            a["name"].as_str().unwrap_or(""),
+                            a["headline"].as_str().unwrap_or(""),
+                            a["fix"]
+                                .as_str()
+                                .map(|f| format!(" -> {f}"))
+                                .unwrap_or_default()
+                        );
+                    }
                 }
                 let s = &v["services"];
                 println!(
@@ -315,9 +379,10 @@ fn run() -> Result<ExitCode> {
                 );
                 println!("agent-patcher drift: {}", v["agent_patcher"]["drift"]);
                 println!(
-                    "headless command resolved for {} of {} agents; banned ids in output: {}",
-                    v["summary"]["headless_resolved"],
+                    "{} of {} agents ready to start; headless command resolved for {}; banned ids in output: {}",
+                    v["summary"]["ready"],
                     v["summary"]["agents_total"],
+                    v["summary"]["headless_resolved"],
                     v["summary"]["banned_ids"]
                 );
             }
@@ -377,7 +442,12 @@ fn run() -> Result<ExitCode> {
             cwd,
             json,
         }) => return sessions::undo(&session, &target, force, cwd, json),
-        Some(Cmd::Sessions { json }) => return sessions::sessions(json),
+        Some(Cmd::Sessions {
+            json,
+            action: Some(SessionsCmd::Show { session }),
+        }) => return sessions::show(&session, json),
+        Some(Cmd::Sessions { json, action: None }) => return sessions::sessions(json),
+        Some(Cmd::Money { since, json }) => return money::money(&since, json),
         Some(Cmd::Web {
             port,
             cwd,

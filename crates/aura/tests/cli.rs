@@ -78,7 +78,7 @@ fn routes_json_uses_rocco_agents_and_drops_banned_rows() {
         .map(|r| r["label"].as_str().unwrap().to_string())
         .collect();
     assert!(
-        labels.contains(&"Claude Code · Qwen3.8-27b · rocco".to_string()),
+        labels.contains(&"Claude Code · Qwen3.8 27B · rocco".to_string()),
         "{labels:?}"
     );
     let agy = v["agents"]

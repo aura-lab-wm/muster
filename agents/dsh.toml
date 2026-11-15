@@ -23,5 +23,6 @@ candidates_windows = ["~/AppData/Roaming/npm/dsh.cmd", "~/AppData/Local/Programs
 
 [[builds]]
 name = "default"
+description = "DSH {version}, as installed"
 via = "/opt/homebrew/bin/dsh -> the dsh package bin.js"
 proof = "PROVEN 2026-11-14: `dsh --profile acp --help` = Serve automation clients over Agent Client Protocol stdio"

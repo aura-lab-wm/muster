@@ -12,9 +12,17 @@ export const root = path.resolve(here, "../..");
 export const shots = path.join(here, "screenshots");
 fs.mkdirSync(shots, { recursive: true });
 
+/** The Python the fake agents run under: `python3` on macOS/Linux, `python` on Windows runners. */
+export const PY = process.env.AURA_E2E_PYTHON || (process.platform === "win32" ? "python" : "python3");
+
+/**
+ * The headless browser: env CHROME_PATH, else the newest headless shell cached on this Mac. When
+ * neither exists (CI after `npx playwright-core install chromium-headless-shell`, Linux, Windows)
+ * it returns undefined and playwright-core resolves its own installed headless shell.
+ */
 export function chromePath() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
-  const base = path.join(os.homedir(), "Library/Caches/ms-playwright");
+  const base = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), "Library/Caches/ms-playwright");
   const dirs = fs.existsSync(base) ? fs.readdirSync(base).filter((d) => d.startsWith("chromium_headless_shell-")).sort().reverse() : [];
   for (const d of dirs) {
     for (const sub of ["chrome-headless-shell-mac-arm64/chrome-headless-shell", "chrome-headless-shell-linux64/chrome-headless-shell"]) {
@@ -29,9 +37,24 @@ export function git(dir, ...args) {
   return execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
 }
 
+/**
+ * A folder with do-nothing executables named like the given agents, for a runner (CI) that has none
+ * installed: the start screen enables only installed agents, and the fake agent is handed to the
+ * server by --test-argv. The stub answers `--version` and exits.
+ */
+export function stubAgents(names) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-bin-"));
+  for (const n of names) {
+    if (process.platform === "win32") fs.writeFileSync(path.join(dir, `${n}.cmd`), `@echo ${n} 1.0.0\r\n`);
+    else fs.writeFileSync(path.join(dir, n), `#!/bin/sh\necho "${n} 1.0.0"\n`, { mode: 0o755 });
+  }
+  return dir;
+}
+
 /** Start `aura web --port 0`; resolves with the printed link and the child (kill it by its pid). */
-export async function startAura({ cwd, env = {}, args = [] }) {
-  const bin = process.env.AURA_BIN || path.join(root, "target/debug/aura");
+export async function startAura({ cwd, env = {}, args = [], stub = [] }) {
+  if (stub.length) env = { ...env, PATH: `${stubAgents(stub)}${path.delimiter}${process.env.PATH}` };
+  const bin = process.env.AURA_BIN || path.join(root, process.platform === "win32" ? "target/debug/aura.exe" : "target/debug/aura");
   const child = spawn(bin, ["web", "--port", "0", "--cwd", cwd, ...args], {
     env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -71,6 +94,16 @@ export async function until(fn, what, ms = 60000) {
     if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 150));
   }
+}
+
+/**
+ * End a session through the API and wait until it reports ended, so its end is on record before
+ * the server stops. On Windows `stopAura` is a forced kill (no signal reaches the process), which
+ * leaves no closing row for a session that is still open.
+ */
+export async function closeSession(page, sid) {
+  await page.evaluate((sid) => fetch(`/api/v1/sessions/${sid}/close`, { method: "POST", headers: { "X-Aura": "1" } }), sid);
+  await until(async () => ["done", "exited"].includes((await api(page, `/sessions/${sid}`)).status), "the session to end");
 }
 
 export function stopAura(child) {

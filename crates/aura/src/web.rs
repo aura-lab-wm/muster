@@ -53,5 +53,20 @@ async fn wait_for_signal() {
             return;
         }
     }
+    #[cfg(windows)]
+    {
+        // Ctrl-Break, closing the console window and logging off all end the server the same way
+        // Ctrl-C does: every session is closed and its end is recorded.
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_shutdown};
+        if let (Ok(mut b), Ok(mut c), Ok(mut s)) = (ctrl_break(), ctrl_close(), ctrl_shutdown()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = b.recv() => {}
+                _ = c.recv() => {}
+                _ = s.recv() => {}
+            }
+            return;
+        }
+    }
     let _ = tokio::signal::ctrl_c().await;
 }

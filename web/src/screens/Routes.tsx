@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
-import type { Billing, Health, Route, RoutesDoc, SessionSummary } from "../api/types";
+import type { Billing, Health, Route, SessionSummary } from "../api/types";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { Chip, StatusGlyph } from "../components/ui";
-import { BILLING_LABEL, HEALTH_LABEL, billingLabel, pct, price, tokens, usd } from "../format";
-import { loadRoutes } from "../state/routes";
+import { BILLING_LABEL, HEALTH_LABEL, billingLabel, pct, price, routeNote, tokens, usd, whereName } from "../format";
+import { useRouteDocs } from "../state/routes";
 import { turnTokensPerSec } from "../state/events";
 import { useStore } from "../state/store";
-import { RouteMap, groupRoutes } from "./Start";
+import { RouteMap, groupKey, groupRoutes } from "./Start";
 
 const BILLINGS: Billing[] = ["plan", "metered", "gpu", "free", "local", "unpriced"];
 const PROVIDER: Record<string, string> = { claude: "Anthropic", codex: "OpenAI", grok: "xAI" };
@@ -18,20 +18,18 @@ function Dot({ health }: { health: Health }) {
 
 export function RoutesScreen() {
   const { sessions, logs, agents, money, boot, say } = useStore();
-  const [docs, setDocs] = useState<Record<string, RoutesDoc>>({});
-  const [mode, setMode] = useState<"live" | "every">("live");
+  const docs = useRouteDocs(agents.map((a) => a.name));
+  const [modeChoice, setMode] = useState<"live" | "every">("live");
   const [on, setOn] = useState<Record<Billing, boolean>>({ plan: true, metered: true, gpu: true, free: true, local: false, unpriced: true });
   const [selId, setSelId] = useState<string | null>(null);
   const [alt, setAlt] = useState<string | null>(null);
   const [compare, setCompare] = useState(false);
 
-  useEffect(() => {
-    let live = true;
-    for (const a of agents) loadRoutes(a.name).then((d) => live && setDocs((x) => ({ ...x, [a.name]: d }))).catch(() => undefined);
-    return () => { live = false; };
-  }, [agents]);
 
   const liveSessions = sessions.filter((s) => s.status !== "done" && s.status !== "exited");
+  // With nothing live the map would be an empty canvas: show every route and say why.
+  const mode: "live" | "every" = modeChoice === "every" || liveSessions.length === 0 ? "every" : "live";
+  const noneLive = liveSessions.length === 0;
   const sel = liveSessions.find((s) => s.id === selId) ?? liveSessions.find((s) => s.needs_you) ?? liveSessions[0] ?? null;
   const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
 
@@ -59,7 +57,7 @@ export function RoutesScreen() {
   const circuit = useMemo(() => {
     const nodes: CNode[] = [];
     const edges: CEdge[] = [];
-    const whereKey = (r: Route) => `${r.group ?? r.where ?? "Other"}|${r.billing}`;
+    const whereKey = groupKey;
     const modelY: number[] = [];
     const whereAt = new Map<string, { title: string; billing: Billing; ys: number[]; state: CNode["state"]; sub: string; health: Health[] }>();
     let mi = 0;
@@ -81,7 +79,7 @@ export function RoutesScreen() {
       nodes.push({ id: `m:${s.id}`, col: 1, y, title: model, sub: `${ctxPct != null ? `${ctxPct}% used` : "idle"}${log?.cacheRead ? " · hot" : ""}`, state: st, sel: sel?.id === s.id });
       edges.push({ from: `a:${s.id}`, to: `m:${s.id}`, kind, label: undefined });
       const where = r ? whereKey(r) : `${s.label.split("·")[2]?.trim() ?? s.agent}|${s.billing}`;
-      const w = whereAt.get(where) ?? { title: r?.group ?? r?.where ?? s.label.split("·")[2]?.trim() ?? "Provider", billing: s.billing, ys: [], state: "" as CNode["state"], sub: r?.note ?? "", health: [] };
+      const w = whereAt.get(where) ?? { title: r ? whereName(r) : s.label.split("·")[2]?.trim() ?? "Provider", billing: s.billing, ys: [], state: "" as CNode["state"], sub: r?.note ?? "", health: [] };
       w.ys.push(y);
       if (st === "live" || (st === "wait" && w.state !== "live")) w.state = st;
       w.health.push(r?.health ?? "ok");
@@ -97,7 +95,7 @@ export function RoutesScreen() {
         nodes.push({ id, col: 1, y: ay, title: a.model, sub: a.context ? tokens(a.context) : a.billing, state: "dim" });
         edges.push({ from: `a:${s.id}`, to: id, kind: "avail" });
         const k = whereKey(a);
-        const ww = whereAt.get(k) ?? { title: a.group ?? a.where ?? "Other", billing: a.billing, ys: [], state: "" as CNode["state"], sub: a.note, health: [] };
+        const ww = whereAt.get(k) ?? { title: whereName(a), billing: a.billing, ys: [], state: "" as CNode["state"], sub: a.note, health: [] };
         ww.ys.push(ay);
         ww.health.push(a.health);
         whereAt.set(k, ww);
@@ -117,7 +115,7 @@ export function RoutesScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveSessions.map((s) => s.id + s.status + s.route).join(","), docs, on, logs, sel?.id]);
 
-  const providers = new Set(liveSessions.map((s) => routeOf(s)?.group ?? s.label.split("·")[2]?.trim() ?? s.agent)).size;
+  const providers = new Set(liveSessions.map((s) => { const r = routeOf(s); return r ? whereName(r) : s.label.split("·")[2]?.trim() ?? s.agent; })).size;
   const waiting = sessions.filter((s) => s.needs_you).length;
   const wins = sel ? money?.plan_windows.filter((w) => w.provider === PROVIDER[sel.agent]) ?? [] : [];
   const sameRoute = sel ? liveSessions.filter((s) => s.route === sel.route) : [];
@@ -138,7 +136,7 @@ export function RoutesScreen() {
     <div className="cols" style={{ display: "grid", gridTemplateColumns: "248px minmax(0, 1fr) 340px", minHeight: 0 }}>
       <aside className="side" aria-label="Filters" style={{ background: "var(--rail)", borderRight: "1px solid var(--line)", overflow: "auto", padding: "16px 18px" }}>
         <div className="lb" style={{ color: "var(--ink)", paddingBottom: 8, borderBottom: "1.5px solid var(--rule)", marginBottom: 8 }}>Show</div>
-        <label className="flt"><input type="radio" name="show" checked={mode === "live"} onChange={() => setMode("live")} /><span>Live sessions and their options</span><span /></label>
+        <label className="flt"><input type="radio" name="show" checked={mode === "live"} disabled={noneLive} onChange={() => setMode("live")} /><span>Live sessions and their options</span><span /></label>
         <label className="flt"><input type="radio" name="show" checked={mode === "every"} onChange={() => setMode("every")} /><span>Every route</span><span>{unique.length}</span></label>
         <div className="lb" style={{ color: "var(--ink)", padding: "16px 0 8px", borderBottom: "1.5px solid var(--rule)", marginBottom: 8 }}>Billing</div>
         {BILLINGS.filter((b) => bcount(b) > 0 || b === "plan").map((b) => (
@@ -176,7 +174,12 @@ export function RoutesScreen() {
               }
             />
           ) : (
-            selDoc ? <RouteMap display={dn(sel!.agent)} groups={groupRoutes(selDoc.routes.filter((r) => on[r.billing]))} selectedId={sel!.route} onPick={(id) => setAlt(id)} platform={boot?.platform} /> : <div style={{ padding: 24, color: "var(--ink3)" }}>No live session to anchor the map.</div>
+            <>
+              <div style={{ padding: "12px 26px 0", fontSize: 13, color: "var(--ink3)", position: "relative", zIndex: 2 }}>
+                {noneLive ? "No live sessions, so every route of every agent is shown. Start a session to see its own wires." : `${unique.filter((r) => on[r.billing]).length} routes across ${agents.length} agents, grouped by where they run.`}
+              </div>
+              <RouteMap display="Every agent" groups={groupRoutes(unique.filter((r) => on[r.billing]))} selectedId={sel?.route ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} />
+            </>
           )}
         </section>
       </main>
@@ -187,7 +190,7 @@ export function RoutesScreen() {
             <div style={{ padding: "16px 20px", borderBottom: "1.5px solid var(--rule)" }}>
               <div className="lb" style={{ color: "var(--green)", marginBottom: 8 }}>Selected route</div>
               <div style={{ fontWeight: 700, fontSize: 16, lineHeight: 1.35, fontVariationSettings: '"wdth" 106' }}>
-                {dn(sel.agent)} <span style={{ color: "var(--teal)" }}>→</span> {selRoute?.model ?? sel.route} <span style={{ color: "var(--teal)" }}>→</span> {selRoute?.group ?? selRoute?.where ?? ""}
+                {dn(sel.agent)} <span style={{ color: "var(--teal)" }}>→</span> {selRoute?.model ?? sel.route} <span style={{ color: "var(--teal)" }}>→</span> {selRoute ? whereName(selRoute) : ""}
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8 }}>
                 <Chip billing={sel.billing} platform={boot?.platform} />
@@ -195,7 +198,7 @@ export function RoutesScreen() {
               </div>
             </div>
             <div style={{ padding: "14px 20px", borderBottom: "1px solid var(--line)" }}>
-              <div className="kv"><span>Sessions on it</span><b>{sameRoute.length} · {sameRoute.map((s) => s.agent).join(", ")}</b></div>
+              <div className="kv"><span>Sessions on it</span><b>{sameRoute.length} · {sameRoute.map((s) => dn(s.agent)).join(", ")}</b></div>
               <div className="kv"><span>Context</span><b>{sel.context ? `${tokens(sel.context.used)} / ${tokens(sel.context.size)}` : "–"}</b></div>
               <div className="kv"><span>Cache</span><b style={{ color: "var(--mint)" }}>{log?.cacheRead ? "HOT" : "–"}</b></div>
               <div className="kv"><span>API value today</span><b>{sel.cost ? usd(sel.cost.est_usd, true) : "–"}</b></div>
@@ -207,9 +210,9 @@ export function RoutesScreen() {
                 {alternatives.map((a) => (
                   <button key={a.id} role="radio" aria-checked={alt === a.id} className={`alt${alt === a.id ? " on" : ""}`} disabled={!!a.disabled} style={a.disabled ? { opacity: 0.5, cursor: "not-allowed" } : undefined} onClick={() => setAlt(a.id)}>
                     <Dot health={a.health} />
-                    <b>{a.model} <span>· {a.group ?? a.where}</span></b>
+                    <b>{a.model} <span>· {whereName(a)}</span></b>
                     <Chip billing={a.billing} platform={boot?.platform} />
-                    <small>{a.disabled ?? (a.health === "cold" ? `${price(a)} · cold, loads on first message` : price(a))}</small>
+                    <small>{a.limit ? routeNote(a) : a.disabled ?? (a.health === "cold" ? `${price(a)} · cold, loads on first message` : price(a))}</small>
                   </button>
                 ))}
                 {alternatives.length === 0 && <div style={{ fontSize: 13, color: "var(--ink3)", padding: "8px 0" }}>No other routes match the filters.</div>}

@@ -1,16 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
-import type { PermOption, Route, SessionSummary } from "../api/types";
+import type { PermOption, Route } from "../api/types";
 import { Chip, ContextRing, MiniRing, Rich, StatusGlyph } from "../components/ui";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
-import { clock, minutesSince, pad2, pct, price, resetDate, seconds, sessionRight, tokens, usd } from "../format";
+import { ageOf, clock, isEnded, pad2, pct, price, resetDate, seconds, sessionHeadline, sessionRight, startAgainHref, tokens, usd } from "../format";
 import { go, href } from "../route";
-import { contextTape, ganttOf, needsYou, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { contextTape, ganttOf, initSession, needsYou, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { useRoutes } from "../state/routes";
-import { useAsync, useStore } from "../state/store";
+import { useAsync, useStore, type History, type SessionRow } from "../state/store";
 
 const PROVIDER: Record<string, string> = { claude: "Anthropic", codex: "OpenAI", grok: "xAI" };
-const ringColor = (s: SessionSummary) =>
+const ringColor = (s: SessionRow) =>
   s.status === "streaming" ? "var(--mint)" : s.status === "waiting" ? "var(--amber)" : s.status === "done" ? "var(--teal)" : "var(--ink3)";
 
 function errText(e: unknown): string {
@@ -20,17 +20,31 @@ function errText(e: unknown): string {
 // ---------------------------------------------------------------------------------------------
 export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette?: () => void }) {
   void onPalette;
-  const { sessions, logs } = useStore();
+  const { sessions, logs, hist, select } = useStore();
   const current = useMemo(() => {
     if (id) return sessions.find((s) => s.id === id) ?? null;
     return sessions.find((s) => s.needs_you) ?? sessions.find((s) => s.status === "streaming") ?? sessions[0] ?? null;
   }, [sessions, id]);
+  // The open session's transcript is loaded now (an ended one is not fetched before it is opened).
+  const currentId = current?.id ?? null;
+  useEffect(() => {
+    select(currentId);
+  }, [currentId, select]);
 
   return (
     <div className="cols" style={{ display: "grid", gridTemplateColumns: "272px minmax(0, 1fr) 352px", minHeight: 0 }}>
       <Rail current={current?.id ?? null} />
-      {current ? <SessionView key={current.id} summary={current} log={logs[current.id]} /> : <NoSession />}
-      {current ? <Inspector key={current.id} summary={current} log={logs[current.id]} /> : <aside className="side" style={{ borderLeft: "1px solid var(--line)" }} />}
+      {current ? (
+        <Fragment key={current.id}>
+          <SessionView summary={current} log={logs[current.id]} hist={hist[current.id]} />
+          <Inspector summary={current} log={logs[current.id]} hist={hist[current.id]} />
+        </Fragment>
+      ) : (
+        <>
+          <NoSession />
+          <aside className="side" style={{ borderLeft: "1px solid var(--line)" }} />
+        </>
+      )}
     </div>
   );
 }
@@ -50,8 +64,13 @@ function NoSession() {
 // ---- rail ------------------------------------------------------------------------------------
 function Rail({ current }: { current: string | null }) {
   const { sessions, logs, money, say } = useStore();
-  const inbox = needsYou(logs);
-  const live = sessions.filter((s) => s.status === "streaming" || s.status === "waiting").length;
+  // A permission request left open in an ended session's log is history, not something to answer.
+  const inbox = needsYou(logs).filter((x) => sessions.find((s) => s.id === x.session)?.needs_you);
+  const liveRows = sessions.filter((s) => !isEnded(s));
+  const earlier = sessions.filter(isEnded);
+  const [showAll, setShowAll] = useState(false);
+  const shown = showAll || earlier.length <= EARLIER_CAP ? earlier : earlier.slice(0, EARLIER_CAP);
+  const live = liveRows.length;
   const today = money?.charged.total_usd;
   const w5 = money?.plan_windows.find((w) => /5/.test(w.window));
   const wk = money?.plan_windows.find((w) => /week/i.test(w.window));
@@ -101,23 +120,17 @@ function Rail({ current }: { current: string | null }) {
         <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{sessions.length} · {live} live</span>
       </div>
       <div style={{ flex: 1, overflow: "auto" }}>
-        {sessions.map((s) => {
-          const p = s.context ? pct(s.context.used, s.context.size) : 0;
-          const m = s.route.replace(/^claude-/, "");
-          return (
-            <a key={s.id} href={href("sessions", s.id)} className={`ss${s.id === current ? " on" : ""}`} style={{ textDecoration: "none" }} aria-current={s.id === current ? "true" : undefined}>
-              <StatusGlyph status={s.status} />
-              <span className="nm">{s.agent} <span>{modelOf(s, m)}</span></span>
-              <span className="mo" style={{ fontSize: 10.5, color: s.status === "waiting" ? "var(--amber)" : "var(--ink3)" }}>{sessionRight(s)}</span>
-              <span />
-              <span style={{ display: "flex", alignItems: "center", gap: 8, gridColumn: "2 / 4", marginTop: 4 }}>
-                <Chip billing={s.billing} />
-                <span style={{ flex: 1 }} />
-                {s.context && <><MiniRing pct={p} color={ringColor(s)} /><span className="mo" style={{ fontSize: 10.5, color: "var(--ink2)" }}>{Math.round(p)}%</span></>}
-              </span>
-            </a>
-          );
-        })}
+        <RailHead label="Live" n={liveRows.length} />
+        {liveRows.length === 0 && <div style={{ margin: "0 16px 10px", fontSize: 12.5, color: "var(--ink3)" }}>Nothing is running.</div>}
+        {liveRows.map((s) => <RailRow key={s.id} s={s} current={current} />)}
+        <RailHead label="Earlier" n={earlier.length} />
+        {earlier.length === 0 && <div style={{ margin: "0 16px 10px", fontSize: 12.5, color: "var(--ink3)" }}>No finished sessions yet.</div>}
+        {shown.map((s) => <RailRow key={s.id} s={s} current={current} />)}
+        {earlier.length > EARLIER_CAP && (
+          <button className="bt sm" aria-expanded={showAll} style={{ margin: "10px 16px 14px" }} onClick={() => setShowAll((v) => !v)}>
+            {showAll ? "Show fewer" : `Show all ${earlier.length}`}
+          </button>
+        )}
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", borderTop: "1.5px solid var(--rule)" }}>
         <Stat v={today == null ? "–" : usd(today)} l="Today" />
@@ -128,8 +141,54 @@ function Rail({ current }: { current: string | null }) {
   );
 }
 
+const EARLIER_CAP = 8;
+
+function RailHead({ label, n }: { label: string; n: number }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "12px 16px 6px", borderBottom: "1px solid var(--line)", background: "var(--rail)" }}>
+      <span className="lb" style={{ color: "var(--ink2)" }}>{label}</span>
+      <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{n}</span>
+    </div>
+  );
+}
+
+function folderOf(cwd: string | undefined): string {
+  const parts = (cwd ?? "").split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? "";
+}
+
+/** One line that tells two sessions on the same route apart: the first prompt, else the folder. */
+function rowTitle(s: SessionRow): string {
+  if (s.title) return s.title;
+  const f = folderOf(s.cwd);
+  if (isEnded(s)) return f ? `No prompt recorded · in ${f}` : "No prompt recorded";
+  return "No prompt yet";
+}
+
+function RailRow({ s, current }: { s: SessionRow; current: string | null }) {
+  const p = s.context ? pct(s.context.used, s.context.size) : 0;
+  const ended = isEnded(s);
+  const age = ageOf(ended ? (s.ended_at ?? s.started_at) : s.started_at);
+  return (
+    <a href={href("sessions", s.id)} className={`ss${s.id === current ? " on" : ""}`} style={{ textDecoration: "none" }} aria-current={s.id === current ? "true" : undefined}>
+      <StatusGlyph status={s.status} />
+      <span className="nm">{s.agent} <span>{modelOf(s, s.route.replace(/^claude-/, ""))}</span></span>
+      <span className="mo" style={{ fontSize: 10.5, color: s.status === "waiting" ? "var(--amber)" : "var(--ink3)", whiteSpace: "nowrap" }}>{ended ? age : sessionRight(s)}</span>
+      <span />
+      <span title={s.title ?? undefined} style={{ gridColumn: "2 / 4", minWidth: 0, fontSize: 12.5, lineHeight: 1.35, color: "var(--ink2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{rowTitle(s)}</span>
+      <span />
+      <span style={{ display: "flex", alignItems: "center", gap: 8, gridColumn: "2 / 4", marginTop: 4 }}>
+        <Chip billing={s.billing} />
+        {ended && <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)", whiteSpace: "nowrap" }}>{s.turns} turn{s.turns === 1 ? "" : "s"}</span>}
+        <span style={{ flex: 1 }} />
+        {s.context && <><MiniRing pct={p} color={ringColor(s)} /><span className="mo" style={{ fontSize: 10.5, color: "var(--ink2)" }}>{Math.round(p)}%</span></>}
+      </span>
+    </a>
+  );
+}
+
 /** "Opus 5.5" from the session label ("Claude Code · Opus 5.5 · Anthropic plan"), else the route id. */
-function modelOf(s: SessionSummary, fallback: string): string {
+function modelOf(s: SessionRow, fallback: string): string {
   const parts = s.label.split("·").map((x) => x.trim());
   return parts.length >= 2 ? parts[1] : fallback;
 }
@@ -144,7 +203,7 @@ function Stat({ v, l, border }: { v: string; l: string; border?: boolean }) {
 }
 
 // ---- main ------------------------------------------------------------------------------------
-function SessionView({ summary, log }: { summary: SessionSummary; log: SessionState | undefined }) {
+function SessionView({ summary, log, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
   const { agents } = useStore();
   const doc = useRoutes(summary.agent);
   const route = doc?.routes.find((r) => r.id === summary.route) ?? null;
@@ -153,21 +212,23 @@ function SessionView({ summary, log }: { summary: SessionSummary; log: SessionSt
   return (
     <main style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: "auto minmax(0, 1fr) auto", minHeight: 0, minWidth: 0, overflow: "hidden", background: "var(--bg)" }}>
       <Header summary={summary} log={L} route={route} agentName={agent?.display ?? summary.agent} version={agent?.version ?? null} />
-      <Transcript summary={summary} log={L} agentName={summary.agent} />
-      <Composer summary={summary} log={L} routes={doc?.routes ?? []} route={route} />
+      <Transcript summary={summary} log={L} hist={hist} agentName={summary.agent} />
+      {isEnded(summary)
+        ? <EndedBar summary={summary} route={route} />
+        : <Composer summary={summary} log={L} routes={doc?.routes ?? []} route={route} />}
     </main>
   );
 }
 
-function Header({ summary, log, route, agentName, version }: { summary: SessionSummary; log: SessionState | undefined; route: Route | null; agentName: string; version: string | null }) {
-  const turnN = log?.turns.length ?? summary.turns;
-  const mins = minutesSince(summary.started_at);
+function Header({ summary, log, route, agentName, version }: { summary: SessionRow; log: SessionState | undefined; route: Route | null; agentName: string; version: string | null }) {
+  const turnN = isEnded(summary) ? Math.max(summary.turns, log?.turns.length ?? 0) : (log?.turns.length ?? summary.turns);
   const [menu, setMenu] = useState(false);
   const { say } = useStore();
+  const head = sessionHeadline(summary, turnN);
   const label =
-    summary.status === "streaming" ? { t: `● Streaming · turn ${pad2(turnN)} · ${mins} min`, c: "var(--live)" }
-    : summary.status === "waiting" ? { t: `■ Needs you · turn ${pad2(turnN)}`, c: "var(--amber)" }
-    : { t: `${summary.status === "idle" ? "Idle" : summary.status === "done" ? "Done" : summary.status === "exited" ? "Exited" : summary.status === "error" ? "Error" : "Starting"} · turn ${pad2(turnN)} · ${mins} min`, c: "var(--ink3)" };
+    summary.status === "streaming" ? { t: `● ${head}`, c: "var(--live)" }
+    : summary.status === "waiting" ? { t: `■ ${head}`, c: "var(--amber)" }
+    : { t: head, c: summary.status === "error" ? "var(--red)" : "var(--ink3)" };
   const tape = log ? contextTape(log) : [];
   const size = log?.context?.size ?? summary.context?.size ?? null;
   const used = log?.context?.used ?? summary.context?.used ?? 0;
@@ -233,7 +294,7 @@ function Header({ summary, log, route, agentName, version }: { summary: SessionS
 // ---- transcript ------------------------------------------------------------------------------
 type Block = { k: "user"; item: Extract<Item, { k: "user" }> } | { k: "agent"; items: Item[] };
 
-function Transcript({ summary, log, agentName }: { summary: SessionSummary; log: SessionState | undefined; agentName: string }) {
+function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined; agentName: string }) {
   const [expanded, setExpanded] = useState(false);
   const scroller = useRef<HTMLElement>(null);
   const pinned = useRef(true);
@@ -247,7 +308,7 @@ function Transcript({ summary, log, agentName }: { summary: SessionSummary; log:
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   });
 
-  if (!L) return <section aria-label="Transcript" style={{ padding: 26, color: "var(--ink3)" }}>Loading…</section>;
+  if (!L) return <NoLog summary={summary} hist={hist} />;
 
   const items = L.items.filter((i) => i.turn > hidden);
   const blocks: Block[] = [];
@@ -312,9 +373,58 @@ function Transcript({ summary, log, agentName }: { summary: SessionSummary; log:
         </button>
       )}
       {expanded && turns.length > 1 && <button className="bt sm" style={{ marginBottom: 12 }} onClick={() => setExpanded(false)}>Collapse earlier turns</button>}
-      {out.length === 0 && <div style={{ color: "var(--ink3)" }}>No messages yet. Send a prompt below.</div>}
+      {out.length === 0 && <div style={{ color: "var(--ink3)" }}>{isEnded(summary) ? "This session has no messages." : "No messages yet. Send a prompt below."}</div>}
       {out}
-      {L.items.filter((i) => i.k === "note").length > 0 && null}
+      {L.truncated && <div role="status" className="mo" style={{ margin: "8px 0 0", padding: "8px 12px", fontSize: 12, background: "var(--amber-bg)", color: "var(--amber)" }}>This transcript stops here: the stored copy reached its size limit.</div>}
+    </section>
+  );
+}
+
+/** What the transcript pane shows while there is no log: loading, no transcript, or the turn records. */
+function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefined }) {
+  const ended = isEnded(summary);
+  const pane = { padding: "22px 26px", color: "var(--ink3)", overflow: "auto" } as const;
+  if (hist === "error") return <section aria-label="Transcript" style={pane}>The transcript could not be loaded. It loads again when the connection is back.</section>;
+  if (!ended) {
+    return <section aria-label="Transcript" style={pane}>{hist === "none" ? "No messages yet. Send a prompt below." : "Loading…"}</section>;
+  }
+  if (hist !== "none") return <section aria-label="Transcript" style={pane}>Loading…</section>;
+  return <LegacyTurns summary={summary} />;
+}
+
+/** An ended session with no stored events: say so, and still show what was recorded per turn. */
+function LegacyTurns({ summary }: { summary: SessionRow }) {
+  const { data, error } = useAsync(() => api.session(summary.id), [summary.id]);
+  const turns = data?.turns ?? [];
+  const metered = summary.billing === "metered";
+  return (
+    <section aria-label="Transcript" style={{ padding: "22px 26px", overflow: "auto" }}>
+      <div data-testid="no-transcript" style={{ padding: "12px 14px", background: "var(--tint)", boxShadow: "inset 3px 0 0 var(--line2)", color: "var(--ink2)", fontSize: 14.5, lineHeight: 1.5 }}>
+        No transcript was recorded for this session; it ran before aura kept transcripts.
+      </div>
+      <div className="lb" style={{ margin: "22px 0 8px", color: "var(--ink)" }}>Turns that were recorded</div>
+      {error && <div role="alert" style={{ color: "var(--red)", fontSize: 13.5 }}>{error}</div>}
+      {!data && !error && <div style={{ color: "var(--ink3)" }}>Loading…</div>}
+      {data && turns.length === 0 && <div style={{ color: "var(--ink3)", fontSize: 13.5 }}>No turns were recorded either.</div>}
+      {turns.length > 0 && (
+        <div role="table" aria-label="Recorded turns" style={{ border: "1px solid var(--line)", borderTop: "1.5px solid var(--rule)" }}>
+          <div role="row" className="tr" style={{ borderTop: 0, background: "var(--rail)", gridTemplateColumns: "56px repeat(3, minmax(0, 1fr)) minmax(0, 1fr)" }}>
+            {["Turn", "In", "Out", "Thinking", "API value"].map((h, i) => <span key={h} className="lb" role="columnheader" style={i ? { textAlign: "right" } : undefined}>{h}</span>)}
+          </div>
+          {turns.map((t) => {
+            const c = t.cost ? (metered ? t.cost.charged_usd : t.cost.est_usd) : null;
+            return (
+              <div role="row" className="tr" key={t.n} style={{ gridTemplateColumns: "56px repeat(3, minmax(0, 1fr)) minmax(0, 1fr)" }}>
+                <span className="mo" style={{ fontSize: 11, color: "var(--live)" }}>{pad2(t.n)}</span>
+                <span className="mo" style={{ fontSize: 12, textAlign: "right" }}>{tokens(t.usage?.input)}</span>
+                <span className="mo" style={{ fontSize: 12, textAlign: "right" }}>{tokens(t.usage?.output)}</span>
+                <span className="mo" style={{ fontSize: 12, textAlign: "right" }}>{tokens(t.usage?.thought)}</span>
+                <span className="mo" style={{ fontSize: 12, textAlign: "right" }}>{c != null ? usd(c, !metered) : "–"}</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
@@ -405,8 +515,23 @@ function TraceTable({ rows, turn, lastT }: { rows: TraceRow[]; turn: Turn; lastT
   );
 }
 
+// ---- ended -----------------------------------------------------------------------------------
+/** Takes the composer's place once a session has ended: it cannot take another message. */
+function EndedBar({ summary, route }: { summary: SessionRow; route: Route | null }) {
+  const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
+  const again = () => { window.location.hash = startAgainHref(summary); };
+  return (
+    <section aria-label="Session ended" style={{ display: "flex", alignItems: "center", gap: 16, padding: "14px 26px", borderTop: "1.5px solid var(--rule)", background: "var(--rail)" }}>
+      <span style={{ fontSize: 15, fontWeight: 700, whiteSpace: "nowrap" }}>This session has ended.</span>
+      <span style={{ fontSize: 13, color: "var(--ink3)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Read-only. Starting again keeps the agent, route and folder.</span>
+      <span style={{ flex: 1 }} />
+      <button className="bt go" onClick={again} style={{ whiteSpace: "nowrap" }}>Start again on {model}</button>
+    </section>
+  );
+}
+
 // ---- composer --------------------------------------------------------------------------------
-function Composer({ summary, log, routes, route }: { summary: SessionSummary; log: SessionState | undefined; routes: Route[]; route: Route | null }) {
+function Composer({ summary, log, routes, route }: { summary: SessionRow; log: SessionState | undefined; routes: Route[]; route: Route | null }) {
   const { say, agents } = useStore();
   const [text, setText] = useState("");
   const [queued, setQueued] = useState(0);
@@ -499,8 +624,12 @@ function Composer({ summary, log, routes, route }: { summary: SessionSummary; lo
 // ---- inspector -------------------------------------------------------------------------------
 type Tab = "overview" | "changes" | "plan" | "events";
 
-function Inspector({ summary, log }: { summary: SessionSummary; log: SessionState | undefined }) {
+function Inspector({ summary, log: given, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
   const [tab, setTab] = useState<Tab>("overview");
+  // An ended session may have no stored events: its tabs still work from the summary and turn records.
+  const empty = useMemo(() => initSession(summary.id), [summary.id]);
+  const log = given ?? empty;
+  const settled = !!given || hist === "none" || hist === "error" || isEnded(summary);
   const [shown, setShown] = useState(true);
   useEffect(() => {
     const on = () => setShown((s) => !s);
@@ -509,8 +638,8 @@ function Inspector({ summary, log }: { summary: SessionSummary; log: SessionStat
   }, []);
   const tabs: { id: Tab; label: string; n?: string }[] = [
     { id: "overview", label: "Overview" },
-    { id: "changes", label: "Changes", n: log ? String(Object.keys(lastFiles(log)).length || "") : "" },
-    { id: "plan", label: "Plan", n: log && log.plan.length ? `${log.plan.filter((p) => p.status === "done").length}/${log.plan.length}` : "" },
+    { id: "changes", label: "Changes", n: String(Object.keys(lastFiles(log)).length || "") },
+    { id: "plan", label: "Plan", n: log.plan.length ? `${log.plan.filter((p) => p.status === "done").length}/${log.plan.length}` : "" },
     { id: "events", label: "Events" },
   ];
   if (!shown) return <aside className="side" aria-label="Inspector" style={{ borderLeft: "1px solid var(--line)" }} />;
@@ -524,7 +653,7 @@ function Inspector({ summary, log }: { summary: SessionSummary; log: SessionStat
         ))}
       </div>
       <div role="tabpanel" style={{ overflow: "auto" }}>
-        {!log ? <div className="sc">Loading…</div> : tab === "overview" ? <Overview summary={summary} log={log} /> : tab === "changes" ? <Changes summary={summary} log={log} /> : tab === "plan" ? <PlanTab log={log} /> : <EventsTab log={log} />}
+        {!settled ? <div className="sc">Loading…</div> : tab === "overview" ? <Overview summary={summary} log={log} /> : tab === "changes" ? <Changes summary={summary} log={log} /> : tab === "plan" ? <PlanTab log={log} recorded={!!given} /> : <EventsTab log={log} summary={summary} recorded={!!given} />}
       </div>
     </aside>
   );
@@ -535,13 +664,20 @@ function lastFiles(log: SessionState): Record<string, { added: number; removed: 
   return {};
 }
 
-function Overview({ summary, log }: { summary: SessionSummary; log: SessionState }) {
+function Overview({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const { money } = useStore();
   const det = useAsync(() => api.session(summary.id), [summary.id]).data;
   const turn = log.turns[log.turns.length - 1];
   const size = log.context?.size ?? summary.context?.size ?? null;
   const used = log.context?.used ?? summary.context?.used ?? 0;
-  const live = log.open !== null;
+  const ended = isEnded(summary);
+  const live = log.open !== null && !ended;
+  // With no stored events (an older session) the last recorded turn stands in for the live one.
+  const rec = det?.turns[det.turns.length - 1];
+  const inTok = turn?.usage.input ?? rec?.usage?.input ?? 0;
+  const outTok = turn?.usage.output ?? rec?.usage?.output ?? 0;
+  const thinkTok = turn?.usage.thought ?? rec?.usage?.thought ?? 0;
+  const turnApi = turn?.costUsd ?? (rec?.cost ? (summary.billing === "metered" ? rec.cost.charged_usd : rec.cost.est_usd) : null);
   const p = pct(used, size);
   const rate = turn ? turnTokensPerSec(turn, log.lastT) : null;
   const first = turn && turn.firstChunkT != null ? (turn.firstChunkT - turn.startT) / 1000 : null;
@@ -577,19 +713,19 @@ function Overview({ summary, log }: { summary: SessionSummary; log: SessionState
           <div className="lb" style={{ marginBottom: 4 }}>Context · cache</div>
           <div className="kv"><span>Used</span><b>{tokens(used)}</b></div>
           <div className="kv"><span>From cache</span><b style={{ color: "var(--mint)" }}>{log.cacheRead != null ? `${tokens(log.cacheRead)}${cacheHot ? " · HOT" : ""}` : "–"}</b></div>
-          <div className="kv"><span>Cache expires</span><b>{cacheHot ? "~4:12" : "–"}</b></div>
+          <div className="kv"><span>Cache expires</span><b>{cacheHot && !ended ? "~4:12" : "–"}</b></div>
           <div className="kv"><span>Compacts at</span><b>80%</b></div>
         </div>
       </div>
       <div className="sc">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
-          <span className="lb" style={{ color: "var(--ink)" }}>This turn</span>
+          <span className="lb" style={{ color: "var(--ink)" }}>{ended ? "Last turn" : "This turn"}</span>
           {live ? <span className="lb" style={{ color: "var(--live)" }}>● live</span> : <span className="lb">finished</span>}
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", borderTop: "1.5px solid var(--rule)" }}>
-          <div style={{ padding: "9px 0 4px" }}><div className="num" style={{ fontSize: 22 }}>{tokens(turn?.usage.input ?? 0)}</div><div className="lb" style={{ fontSize: 9 }}>In</div></div>
-          <div style={{ padding: "9px 0 4px 12px", borderLeft: "1px solid var(--line)" }}><div className="num" style={{ fontSize: 22 }}>{tokens(turn?.usage.output ?? 0)}</div><div className="lb" style={{ fontSize: 9 }}>Out</div></div>
-          <div style={{ padding: "9px 0 4px 12px", borderLeft: "1px solid var(--line)" }}><div className="num" style={{ fontSize: 22 }}>{tokens(turn?.usage.thought ?? 0)}</div><div className="lb" style={{ fontSize: 9 }}>Thinking</div></div>
+          <div style={{ padding: "9px 0 4px" }}><div className="num" style={{ fontSize: 22 }}>{tokens(inTok)}</div><div className="lb" style={{ fontSize: 9 }}>In</div></div>
+          <div style={{ padding: "9px 0 4px 12px", borderLeft: "1px solid var(--line)" }}><div className="num" style={{ fontSize: 22 }}>{tokens(outTok)}</div><div className="lb" style={{ fontSize: 9 }}>Out</div></div>
+          <div style={{ padding: "9px 0 4px 12px", borderLeft: "1px solid var(--line)" }}><div className="num" style={{ fontSize: 22 }}>{tokens(thinkTok)}</div><div className="lb" style={{ fontSize: 9 }}>Thinking</div></div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 8 }}>
           <svg width="120" height="26" viewBox="0 0 120 26" role="img" aria-label="Output speed over the turn">{spark ? <path d={spark} fill="none" style={{ stroke: "var(--teal)" }} strokeWidth="2" /> : <path d="M0 22 L120 22" style={{ stroke: "var(--line2)" }} strokeWidth="2" />}</svg>
@@ -605,7 +741,7 @@ function Overview({ summary, log }: { summary: SessionSummary; log: SessionState
           <span className="num" style={{ fontSize: 34 }}>{usd(summary.cost?.charged_usd ?? 0)}</span>
           <span style={{ fontSize: 13, color: "var(--ink3)" }}>charged · {summary.billing === "plan" ? "on your plan" : summary.billing === "metered" ? "from the ledger" : "no charge"}</span>
         </div>
-        <div className="kv"><span>API value, this turn</span><b>{turn?.costUsd != null ? usd(turn.costUsd, true) : "–"}</b></div>
+        <div className="kv"><span>{ended ? "API value, last turn" : "API value, this turn"}</span><b>{turnApi != null ? usd(turnApi, true) : "–"}</b></div>
         <div className="kv"><span>API value, session</span><b>{usd(sessionEst, true)}</b></div>
         {(w5 || wk) && (
           <div style={{ display: "grid", gridTemplateColumns: "58px minmax(0, 1fr) 30px 92px", alignItems: "center", gap: 8, marginTop: 8, fontSize: 12.5, color: "var(--ink2)" }}>
@@ -637,11 +773,15 @@ function Win({ label, pct: p, resets }: { label: string; pct: number; resets: st
   );
 }
 
-function Changes({ summary, log }: { summary: SessionSummary; log: SessionState }) {
+function Changes({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const { say } = useStore();
-  const files = lastFiles(log);
-  const turn = [...log.turns].reverse().find((t) => Object.keys(t.files).length) ?? null;
-  const { data } = useAsync(() => api.changes(summary.id), [summary.id, log.turns.length, Object.keys(files).length]);
+  const logFiles = lastFiles(log);
+  const logTurn = [...log.turns].reverse().find((t) => Object.keys(t.files).length) ?? null;
+  const { data } = useAsync(() => api.changes(summary.id), [summary.id, log.turns.length, Object.keys(logFiles).length]);
+  // With no stored events the snapshot record (what changed per turn) stands in for the log.
+  const snapTurn = !logTurn && data ? [...data.turns].reverse().find((t) => t.files.length) ?? null : null;
+  const files: Record<string, { added: number; removed: number }> = logTurn ? logFiles : Object.fromEntries((snapTurn?.files ?? []).map((f) => [f.path, { added: f.added, removed: f.removed }]));
+  const turn: { n: number } | null = logTurn ?? snapTurn;
   const [open, setOpen] = useState<{ turn: number; path: string } | null>(null);
   const added = Object.values(files).reduce((a, f) => a + f.added, 0);
   const removed = Object.values(files).reduce((a, f) => a + f.removed, 0);
@@ -679,12 +819,12 @@ function Changes({ summary, log }: { summary: SessionSummary; log: SessionState 
   );
 }
 
-function PlanTab({ log }: { log: SessionState }) {
+function PlanTab({ log, recorded }: { log: SessionState; recorded: boolean }) {
   const done = log.plan.filter((p) => p.status === "done").length;
   return (
     <div className="sc" style={{ borderBottom: 0 }}>
       <div className="lb" style={{ marginBottom: 10, color: "var(--ink)" }}>Agent plan · {done} of {log.plan.length}</div>
-      {log.plan.length === 0 && <div style={{ color: "var(--ink3)", fontSize: 13.5 }}>The agent has not shared a plan.</div>}
+      {log.plan.length === 0 && <div style={{ color: "var(--ink3)", fontSize: 13.5 }}>{recorded ? "The agent has not shared a plan." : "Plan steps were not recorded for this session."}</div>}
       <div style={{ display: "grid", gridTemplateColumns: "22px minmax(0, 1fr)", rowGap: 9, fontSize: 14 }}>
         {log.plan.map((p, i) => (
           <PlanRow key={i} status={p.status} text={p.text} />
@@ -705,13 +845,15 @@ function PlanRow({ status, text }: { status: "pending" | "running" | "done"; tex
   );
 }
 
-function EventsTab({ log }: { log: SessionState }) {
+function EventsTab({ log, summary, recorded }: { log: SessionState; summary: SessionRow; recorded: boolean }) {
   const rows = Object.entries(log.counts).sort((a, b) => b[1] - a[1]);
   return (
     <div className="sc" style={{ borderBottom: 0 }}>
       <div className="lb" style={{ marginBottom: 8, color: "var(--ink)" }}>Events this session</div>
+      {!recorded && <div style={{ color: "var(--ink3)", fontSize: 13.5, lineHeight: 1.5 }}>No events were recorded for this session.</div>}
       {rows.map(([k, n]) => <div className="kv" key={k}><span className="mo" style={{ fontSize: 11.5 }}>{k}</span><b>{n.toLocaleString("en-US")}</b></div>)}
-      <div style={{ marginTop: 8, fontSize: 11.5, color: "var(--ink3)" }}>From aura run --json. Nothing an agent sends is dropped; unknown events are counted here.</div>
+      <div style={{ marginTop: 8, fontSize: 11.5, color: "var(--ink3)" }}>Nothing an agent sends is dropped; unknown events are counted here.</div>
+      {recorded && isEnded(summary) && <div className="mo" style={{ marginTop: 8, fontSize: 11.5, color: "var(--ink3)", overflowWrap: "anywhere" }}>aura sessions show {summary.id.slice(0, 8)}</div>}
     </div>
   );
 }

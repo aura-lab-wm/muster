@@ -204,6 +204,7 @@ pub fn inspect(m: &Manifest) -> AgentInfo {
             let present = exec0.as_ref().is_some_and(|p| paths::is_executable(p));
             json!({
                 "name": b.name,
+                "description": sanitize::clean(&b.description),
                 "present": present,
                 "exec": exec0.map(|p| p.to_string_lossy().into_owned()),
                 "probe": b.probe,
@@ -241,6 +242,23 @@ mod tests {
                 "gemini"
             ]
         );
+    }
+
+    #[test]
+    fn a_build_description_fits_one_picker_row() {
+        let r = Registry::builtin().unwrap();
+        for m in &r.agents {
+            for b in &m.builds {
+                let n = b.description.chars().count();
+                assert!(
+                    n <= 46,
+                    "{} build {} is {n} chars: {}",
+                    m.name,
+                    b.name,
+                    b.description
+                );
+            }
+        }
     }
 
     #[test]

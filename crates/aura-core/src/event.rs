@@ -195,8 +195,17 @@ pub enum Body {
 pub struct Event {
     pub session: String,
     pub t: u64,
+    /// The position in the session's one ordered stream (1, 2, ...), the same number the live
+    /// log, the WebSocket and `events.jsonl` use. `0` = not numbered yet (a driver's event,
+    /// before it passes the session's stream); omitted from the wire then.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seq: u64,
     #[serde(flatten)]
     pub body: Body,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Event {
@@ -204,6 +213,7 @@ impl Event {
         Event {
             session: session.to_string(),
             t,
+            seq: 0,
             body,
         }
         .sanitized()
@@ -217,8 +227,11 @@ impl Event {
         serde_json::to_string(self).unwrap_or_else(|_| "{}".into())
     }
 
-    /// Control and escape bytes stripped from every text field; banned ids redacted.
-    /// Streamed text keeps its newlines and tabs; one-line fields lose them.
+    /// Control and escape bytes stripped from every text field; banned ids redacted; secrets
+    /// masked in every field that is a whole value (titles, diffs, plan entries, errors, notices,
+    /// prompts, raw payloads). Streamed text (a chunk, a tool's output delta) keeps its newlines
+    /// and tabs and is masked by [`EventMasker`], which sees the chunks in order: a credential
+    /// can be split across two of them.
     pub fn sanitized(mut self) -> Event {
         let c = sanitize::clean;
         let t = sanitize::clean_text;
@@ -250,7 +263,7 @@ impl Event {
                 ..
             } => {
                 *id = c(id);
-                *title = c(title);
+                *title = sanitize::mask_secrets(&c(title));
                 locations.iter_mut().for_each(|l| *l = c(l));
             }
             Body::ToolUpdate {
@@ -264,17 +277,12 @@ impl Event {
                     *o = t(o);
                 }
                 if let Some(d) = diff {
-                    d.path = c(&d.path);
-                    if let Some(o) = &mut d.old {
-                        *o = t(o);
-                    }
-                    d.new = t(&d.new);
-                    if let Some(u) = &mut d.unified {
-                        *u = t(u);
-                    }
+                    mask_diff(d);
                 }
             }
-            Body::Plan { entries } => entries.iter_mut().for_each(|e| e.text = c(&e.text)),
+            Body::Plan { entries } => entries
+                .iter_mut()
+                .for_each(|e| e.text = sanitize::mask_secrets(&c(&e.text))),
             Body::Usage { .. } => {}
             Body::RateLimit { window, .. } => *window = c(window),
             Body::PermissionRequest {
@@ -282,7 +290,7 @@ impl Event {
             } => {
                 *id = c(id);
                 *tool = c(tool);
-                *title = c(title);
+                *title = sanitize::mask_secrets(&c(title));
             }
             Body::PermissionDecided { id, .. } => *id = c(id),
             Body::Compaction { .. } => {}
@@ -299,6 +307,159 @@ impl Event {
             }
         }
         self
+    }
+}
+
+fn mask_diff(d: &mut Diff) {
+    let (c, t) = (sanitize::clean, sanitize::clean_text);
+    d.path = c(&d.path);
+    if let Some(o) = &mut d.old {
+        *o = sanitize::mask_secrets(&t(o));
+    }
+    d.new = sanitize::mask_secrets(&t(&d.new));
+    if let Some(u) = &mut d.unified {
+        *u = sanitize::mask_secrets(&t(u));
+    }
+}
+
+/// Which stream of text a held fragment belongs to.
+#[derive(Debug, Clone, PartialEq)]
+enum Chan {
+    Chunk(Role),
+    Tool(String),
+}
+
+/// The one place streamed text is masked, before an event is delivered live or stored.
+///
+/// Agent chunks and a running tool's output arrive in pieces. Each piece is masked, except the
+/// trailing fragment that could still turn into (or be the lead of) a credential: that waits for
+/// the next piece of the same stream, or for any event that ends the stream (another kind of
+/// event, a finished tool, the end of the session), and is then released masked. At most one
+/// stream holds a fragment at a time, at most [`sanitize::HOLD_MAX`] bytes.
+#[derive(Debug, Default)]
+pub struct EventMasker {
+    chan: Option<Chan>,
+    hold: sanitize::TextHold,
+    session: String,
+    t: u64,
+    tool_status: Option<ToolStatus>,
+}
+
+impl EventMasker {
+    pub fn new() -> EventMasker {
+        EventMasker::default()
+    }
+
+    /// Bytes of text held back right now.
+    pub fn held_bytes(&self) -> usize {
+        self.hold.len()
+    }
+
+    /// Whether text is held back.
+    pub fn is_holding(&self) -> bool {
+        self.chan.is_some() && !self.hold.is_empty()
+    }
+
+    /// The stream went quiet: release the held fragment when it is one ordinary word (see
+    /// [`sanitize::TextHold::is_plain_word`]). Anything that could still be part of a credential
+    /// stays held until more text or a boundary event arrives.
+    pub fn flush_idle(&mut self) -> Option<Event> {
+        if self.hold.is_plain_word() {
+            self.flush()
+        } else {
+            None
+        }
+    }
+
+    /// The held fragment as an event (masked), if there is one.
+    pub fn flush(&mut self) -> Option<Event> {
+        let chan = self.chan.take()?;
+        let text = self.hold.flush();
+        if text.is_empty() {
+            return None;
+        }
+        let body = match chan {
+            Chan::Chunk(role) => Body::Chunk { role, text },
+            Chan::Tool(id) => Body::ToolUpdate {
+                id,
+                status: self.tool_status.unwrap_or(ToolStatus::Running),
+                output_delta: Some(text),
+                diff: None,
+            },
+        };
+        Some(Event {
+            session: self.session.clone(),
+            t: self.t,
+            seq: 0,
+            body,
+        })
+    }
+
+    /// Mask one event; returns the events to deliver now, in order (a released fragment first).
+    pub fn push(&mut self, mut e: Event) -> Vec<Event> {
+        let mut out = Vec::new();
+        let key = match &e.body {
+            Body::Chunk { role, .. } => Some(Chan::Chunk(*role)),
+            Body::ToolUpdate {
+                id,
+                output_delta: Some(_),
+                ..
+            } => Some(Chan::Tool(id.clone())),
+            _ => None,
+        };
+        let Some(key) = key else {
+            // Usage, a notice and the like do not interrupt the text around them.
+            let passive = matches!(
+                e.body,
+                Body::Usage { .. }
+                    | Body::RateLimit { .. }
+                    | Body::Plan { .. }
+                    | Body::Compaction { .. }
+                    | Body::SessionStarted { .. }
+                    | Body::Notice { .. }
+            );
+            if !passive {
+                out.extend(self.flush());
+            }
+            out.push(e);
+            return out;
+        };
+        if self.chan.as_ref() != Some(&key) {
+            out.extend(self.flush());
+            self.chan = Some(key);
+        }
+        self.session.clone_from(&e.session);
+        self.t = e.t;
+        match &mut e.body {
+            Body::Chunk { text, .. } => {
+                *text = self.hold.push(text);
+                if text.is_empty() {
+                    return out;
+                }
+            }
+            Body::ToolUpdate {
+                status,
+                output_delta,
+                diff,
+                ..
+            } => {
+                self.tool_status = Some(*status);
+                if let Some(d) = diff {
+                    mask_diff(d);
+                }
+                let o = output_delta.take().unwrap_or_default();
+                let mut text = self.hold.push(&o);
+                // A finished tool has no more output coming: nothing is held back.
+                if matches!(status, ToolStatus::Ok | ToolStatus::Failed) {
+                    text.push_str(&self.hold.flush());
+                    self.chan = None;
+                }
+                *output_delta = (!text.is_empty()).then_some(text);
+            }
+            _ => {}
+        }
+        out.push(e);
+        out
     }
 }
 
@@ -524,5 +685,126 @@ mod tests {
         assert!(text.contains("line2") && !steer);
         let v: Value = serde_json::from_str(&e.to_line()).unwrap();
         assert_eq!(v["type"], "user_prompt");
+    }
+
+    fn chunk(text: &str) -> Event {
+        Event::new(
+            "s",
+            1,
+            Body::Chunk {
+                role: Role::Agent,
+                text: text.into(),
+            },
+        )
+    }
+
+    fn tool_out(id: &str, status: ToolStatus, text: &str) -> Event {
+        Event::new(
+            "s",
+            1,
+            Body::ToolUpdate {
+                id: id.into(),
+                status,
+                output_delta: Some(text.into()),
+                diff: None,
+            },
+        )
+    }
+
+    /// Every text the masker delivers for events of one kind, joined.
+    fn texts(evs: &[Event]) -> String {
+        evs.iter()
+            .filter_map(|e| match &e.body {
+                Body::Chunk { text, .. } => Some(text.clone()),
+                Body::ToolUpdate { output_delta, .. } => output_delta.clone(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn titles_and_diffs_are_masked_by_the_event_itself() {
+        let t = Event::new(
+            "s",
+            1,
+            Body::ToolCall {
+                id: "1".into(),
+                kind: ToolKind::Run,
+                title: "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuv' x".into(),
+                status: ToolStatus::Running,
+                locations: vec![],
+            },
+        );
+        assert!(!t.to_line().contains("abcdefghijkl"));
+        let d = Event::new(
+            "s",
+            1,
+            Body::ToolUpdate {
+                id: "1".into(),
+                status: ToolStatus::Ok,
+                output_delta: None,
+                diff: Some(Diff {
+                    path: "a.env".into(),
+                    old: Some("password=oldhunter2".into()),
+                    new: "password=hunter2\nAKIAIOSFODNN7EXAMPLE".into(),
+                    unified: Some("+password=hunter2".into()),
+                }),
+            },
+        );
+        let line = d.to_line();
+        assert!(
+            !line.contains("hunter2") && !line.contains("AKIAIOSFODNN7EXAMPLE"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn the_masker_holds_a_split_credential_across_chunks_and_releases_it_masked() {
+        let mut m = EventMasker::new();
+        let mut out = Vec::new();
+        for p in ["Sure, reading .env: pass", "word=hun", "ter2\nnext line"] {
+            out.extend(m.push(chunk(p)));
+        }
+        // the turn ends: the held fragment is released before the boundary event
+        out.extend(m.push(Event::new("s", 9, Body::MessageEnd { role: Role::Agent })));
+        let all = texts(&out);
+        assert!(!all.contains("hunter2") && !all.contains("hun"), "{all}");
+        assert!(
+            all.contains("password=[redacted]") && all.contains("next line"),
+            "{all}"
+        );
+        assert!(matches!(out.last().unwrap().body, Body::MessageEnd { .. }));
+        assert_eq!(m.held_bytes(), 0);
+    }
+
+    #[test]
+    fn tool_output_split_across_updates_is_masked_and_a_finished_tool_holds_nothing() {
+        let mut m = EventMasker::new();
+        let mut out = Vec::new();
+        out.extend(m.push(tool_out("t1", ToolStatus::Running, "export PASS")));
+        out.extend(m.push(tool_out("t1", ToolStatus::Running, "WORD=hunter")));
+        out.extend(m.push(tool_out("t1", ToolStatus::Running, "2 ok\npassword=h")));
+        out.extend(m.push(tool_out("t1", ToolStatus::Ok, "unter2")));
+        let all = texts(&out);
+        assert!(!all.contains("hunter2") && !all.contains("hunter"), "{all}");
+        assert!(!all.contains("=h\n") && !all.ends_with("=h"), "{all}");
+        assert_eq!(m.held_bytes(), 0, "a finished tool left text held");
+        assert!(matches!(
+            out.last().unwrap().body,
+            Body::ToolUpdate {
+                status: ToolStatus::Ok,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_different_stream_releases_what_the_first_held() {
+        let mut m = EventMasker::new();
+        let mut out = m.push(chunk("see sk-ant-api03-abcdefghijklmn"));
+        out.extend(m.push(tool_out("t", ToolStatus::Running, "out")));
+        let all = texts(&out);
+        assert!(!all.contains("abcdefghijklmn"), "{all}");
+        assert!(all.contains("[redacted]"), "{all}");
     }
 }
