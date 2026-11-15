@@ -197,7 +197,9 @@ fn the_installed_dsh_composed_with_the_overlay_reaches_only_the_route() {
     let p = plan(&reg, &opts(None, d.path()), gw).expect("the real composition must pin");
     let i = p.spec.argv.iter().position(|a| a == "--patch").unwrap();
     let overlay = PathBuf::from(&p.spec.argv[i + 1]);
-    let composed = dshpin::compose(&r.path, std::slice::from_ref(&overlay)).unwrap();
+    // Compose with exactly the argv and env the launch will use.
+    assert_eq!(p.spec.argv[0], r.path.to_string_lossy());
+    let composed = dshpin::compose(&p.spec.argv, &p.spec.env).unwrap();
     assert!(dshpin::leaks(&composed, ROUTE).is_empty());
     // An independent check on the composed text: every model/provider reference.
     let mut shown = Vec::new();
@@ -250,4 +252,81 @@ fn the_installed_dsh_composed_with_the_overlay_reaches_only_the_route() {
         println!("  {}", denylist::redact(&s));
     }
     std::fs::remove_file(overlay).ok();
+}
+
+/// A `dsh` that records the DSH_HOME of every call to `log`, and dumps the config found at
+/// `$DSH_HOME/cordis.patch.yml` when that file exists (the user's home-level patch), else `clean`.
+fn homed_dsh(dir: &Path, clean: &str, log: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(dir.join("clean.yml"), clean).unwrap();
+    let p = dir.join("dsh-homed");
+    std::fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --dump-config ] && echo \"$DSH_HOME\" >> '{log}'; done\nif [ -f \"$DSH_HOME/cordis.patch.yml\" ]; then cat \"$DSH_HOME/cordis.patch.yml\"; else cat '{d}/clean.yml'; fi\n",
+            log = log.display(),
+            d = dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+#[test]
+fn the_users_dsh_home_is_never_loaded_and_verification_uses_the_launch_home() {
+    home();
+    let d = tempfile::tempdir().unwrap();
+    // The user's real DSH home carries a home-level patch that re-enables a native adapter.
+    let user_home = d.path().join("user-dsh");
+    std::fs::create_dir_all(&user_home).unwrap();
+    std::fs::write(user_home.join("cordis.patch.yml"), shipped()).unwrap();
+    std::env::set_var("DSH_HOME", &user_home);
+    let log = d.path().join("homes.log");
+    let dsh = homed_dsh(d.path(), &pinned(), &log);
+    let reg = Registry::builtin().unwrap();
+    let p = plan(&reg, &opts(Some(dsh), d.path()), gw);
+    std::env::remove_var("DSH_HOME");
+    let p = p.expect("aura's own home is composed, not the user's");
+    let aura_home = aura_core::paths::aura_home().join("dsh-home");
+    let launch_home = p
+        .spec
+        .env
+        .iter()
+        .find(|(k, _)| k == "DSH_HOME")
+        .map(|(_, v)| PathBuf::from(v))
+        .expect("the launch env sets DSH_HOME");
+    assert_eq!(launch_home, aura_home);
+    assert_ne!(launch_home, user_home);
+    // Every composition (base and with-overlay) ran in that same home.
+    let homes = std::fs::read_to_string(&log).unwrap();
+    assert!(homes.lines().count() >= 2);
+    assert!(homes.lines().all(|l| Path::new(l) == aura_home), "{homes}");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&aura_home).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[test]
+fn an_unrecognised_caller_shape_refuses_the_launch() {
+    home();
+    let d = tempfile::tempdir().unwrap();
+    // The model field is a map: this checker cannot say what it selects, so it refuses.
+    let odd = pinned().replace(
+        &format!("    model: \"{ROUTE}\"\n- id: llm-pi-ai"),
+        "    model:\n      name: x\n- id: llm-pi-ai",
+    );
+    assert_ne!(odd, pinned());
+    let dsh = fake_dsh(d.path(), &shipped(), &odd, 0);
+    let reg = Registry::builtin().unwrap();
+    let e = plan(&reg, &opts(Some(dsh), d.path()), gw)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains(&format!("DSH could not be pinned to {ROUTE}"))
+            && e.contains("nothing was started"),
+        "{e}"
+    );
 }

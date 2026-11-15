@@ -78,21 +78,26 @@ fn write_overlay(session: &str, route: &str, ctx: Option<u64>, callers: &str) ->
 }
 
 /// Write the session's overlay and prove, before anything starts, that DSH's composed config with
-/// it reaches no model but `route` on the gateway. Any other model caller found in the base config
-/// is switched off in the overlay; if the composed result still leaks, or cannot be composed, the
-/// launch is refused (fail closed) and the overlay is removed.
+/// it reaches no model but `route` on the gateway. The composition runs the exact command the
+/// launch will run (`argv` + the overlay, same binary, same env including aura's own DSH home), so
+/// verification and launch see one configuration. Any other model caller found in the base config
+/// is switched off in the overlay; if the composed result still leaks, or cannot be composed or
+/// recognised, the launch is refused (fail closed) and the overlay is removed.
 fn pinned_overlay(
-    dsh: &std::path::Path,
+    argv: &[String],
+    env: &[(String, String)],
     session: &str,
     route: &str,
     ctx: Option<u64>,
 ) -> Result<PathBuf> {
     let refuse =
         |why: String| anyhow!("DSH could not be pinned to {route}: {why}; nothing was started");
-    let base = dshpin::compose(dsh, &[]).map_err(&refuse)?;
+    let base = dshpin::compose(argv, env).map_err(&refuse)?;
     let callers = dshpin::disable_patches(&base, route);
     let overlay = write_overlay(session, route, ctx, &callers)?;
-    let composed = match dshpin::compose(dsh, std::slice::from_ref(&overlay)) {
+    let mut launch = argv.to_vec();
+    launch.extend(["--patch".into(), overlay.to_string_lossy().into_owned()]);
+    let composed = match dshpin::compose(&launch, env) {
         Ok(c) => c,
         Err(e) => {
             let _ = std::fs::remove_file(&overlay);
@@ -276,10 +281,17 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 model = Some(id.to_string());
                 expected = Some(id.to_string());
                 if o.argv_override.is_none() {
-                    let dsh = &resolved.as_ref().expect("resolved unless overridden").path;
-                    let overlay = pinned_overlay(dsh, &session, id, r.ctx)?;
+                    // aura's own DSH home and the gateway key are the whole env the agent gets
+                    // beyond aura's; the composition below uses the identical env and argv.
+                    let home = dshpin::aura_dsh_home().map_err(|e| {
+                        anyhow!("DSH could not be pinned to {id}: {e}; nothing was started")
+                    })?;
+                    let mut denv =
+                        vec![("DSH_HOME".to_string(), home.to_string_lossy().into_owned())];
+                    denv.push((GATEWAY_KEY_ENV.into(), read_gateway_key()?));
+                    let overlay = pinned_overlay(&argv, &denv, &session, id, r.ctx)?;
                     argv.extend(["--patch".into(), overlay.to_string_lossy().into_owned()]);
-                    env.push((GATEWAY_KEY_ENV.into(), read_gateway_key()?));
+                    env.extend(denv);
                 }
             } else if !LAUNCHER_AGENTS.contains(&m.name.as_str()) {
                 bail!(

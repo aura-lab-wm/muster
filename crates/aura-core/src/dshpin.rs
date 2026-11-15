@@ -5,12 +5,18 @@
 //! (2) switches off every other model caller found in the composed config, and the launch
 //! verifies the composed result with [`leaks`] before anything starts.
 //!
-//! The text handled here is DSH's `--dump-config` output (a YAML list of entries). It is scanned
-//! line by line, never printed: the family names inside it reach no message, only
-//! [`denylist::BANNED_PLACEHOLDER`] does.
+//! Verification and launch are the same configuration: aura runs DSH with its own home
+//! ([`aura_dsh_home`], never the user's `~/.dsh`, so no home-level patch file or saved credential
+//! is ever loaded) and composes with exactly the argv and env the launch will use.
+//!
+//! The text handled here is DSH's `--dump-config` output (a YAML list of entries). It is parsed
+//! structurally, every entry and mapping at any depth is checked, and any shape that is not
+//! recognised counts as a leak (fail closed). It is never printed: the family names inside it
+//! reach no message, only [`denylist::BANNED_PLACEHOLDER`] does.
 
 use crate::{denylist, paths};
-use std::path::{Path, PathBuf};
+use serde_yaml::{Mapping, Value};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// The one provider the overlay defines.
@@ -24,63 +30,16 @@ const CALLER_WORDS: [&str; 5] = ["llm", "web", "account", "search", "api"];
 /// that wraps it without calling anything itself).
 const ALLOWED_LLM: [&str; 3] = ["llm", "llm-pi-ai", "llm-retry"];
 
-#[derive(Debug, Clone, Default)]
-struct Entry {
-    id: String,
-    name: String,
-    disabled: bool,
-    /// `(key, value)` of every line in the entry, in order, indentation dropped.
-    kv: Vec<(String, String, usize)>,
+/// The entries that select the main model and its provider.
+const SELECTORS: [&str; 2] = ["agent-default-model", "acp"];
+
+/// One finding: the entry it was found in and a description free of the denylisted family.
+#[derive(Debug, Clone)]
+struct Finding {
+    msg: String,
 }
 
-fn unquote(s: &str) -> &str {
-    s.trim().trim_matches(|c| c == '"' || c == '\'')
-}
-
-fn entries(text: &str) -> Vec<Entry> {
-    let mut out: Vec<Entry> = Vec::new();
-    for line in text.lines() {
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        let indent = line.len() - line.trim_start().len();
-        let t = line.trim_start();
-        if indent == 0 && t.starts_with("- id:") {
-            out.push(Entry {
-                id: unquote(&t["- id:".len()..]).to_string(),
-                ..Entry::default()
-            });
-            continue;
-        }
-        let Some(e) = out.last_mut() else { continue };
-        let t = t.trim_start_matches("- ").trim_start();
-        let Some((k, v)) = t.split_once(':') else {
-            continue;
-        };
-        let (k, v) = (unquote(k).to_string(), v.trim().to_string());
-        if indent == 2 && k == "name" {
-            e.name = unquote(&v).to_string();
-        }
-        if indent == 2 && k == "disabled" {
-            // Only a literal `true` is off; an expression may evaluate either way.
-            e.disabled = v == "true";
-        }
-        e.kv.push((k, v, indent));
-    }
-    out
-}
-
-/// A package name without its `@scope/`.
-fn base_name(name: &str) -> &str {
-    name.rsplit('/').next().unwrap_or(name)
-}
-
-fn is_caller(e: &Entry) -> bool {
-    let hay = format!("{} {}", e.id, base_name(&e.name)).to_ascii_lowercase();
-    let banned = denylist::is_banned(&e.id) || denylist::is_banned(base_name(&e.name));
-    (banned && CALLER_WORDS.iter().any(|w| hay.contains(w)))
-        || (e.id.starts_with("llm") && !ALLOWED_LLM.contains(&e.id.as_str()))
-}
+const ROUTE_MISSING: &str = "the picked route is not the default model";
 
 fn is_model_key(k: &str) -> bool {
     matches!(
@@ -89,164 +48,385 @@ fn is_model_key(k: &str) -> bool {
     )
 }
 
-fn is_null(v: &str) -> bool {
-    matches!(v.trim(), "" | "null" | "~")
+fn base_name(name: &str) -> &str {
+    name.rsplit('/').next().unwrap_or(name)
 }
 
-/// Model-selecting values that are not the pinned route (provider keys are checked on the entries
-/// that select a provider for the main model).
-fn bad_values(e: &Entry, route: &str) -> Vec<String> {
-    let mut v = Vec::new();
-    for (k, val, _) in &e.kv {
-        let val = unquote(val);
-        let lk = k.to_ascii_lowercase();
-        let bad = if is_model_key(&lk) {
-            !is_null(val) && val != route
-        } else if lk == "provider" && matches!(e.id.as_str(), "agent-default-model" | "acp") {
-            val != PROVIDER
-        } else if lk == "searchprovider" {
-            !is_null(val)
-        } else {
-            false
-        };
-        if bad {
-            v.push(format!(
-                "{}.{} = {}",
-                denylist::redact(&e.id),
-                k,
-                denylist::redact(val)
-            ));
+fn is_caller(id: &str, name: &str, top_level: bool) -> bool {
+    let hay = format!("{id} {}", base_name(name)).to_ascii_lowercase();
+    let banned = denylist::is_banned(id) || denylist::is_banned(base_name(name));
+    (banned && CALLER_WORDS.iter().any(|w| hay.contains(w)))
+        || (top_level && id.starts_with("llm") && !ALLOWED_LLM.contains(&id))
+}
+
+fn get<'a>(m: &'a Mapping, key: &str) -> Option<&'a Value> {
+    m.get(Value::String(key.to_string()))
+}
+
+fn scalar_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+struct Walk<'a> {
+    route: &'a str,
+    findings: Vec<Finding>,
+    saw_route: bool,
+}
+
+impl<'a> Walk<'a> {
+    fn new(route: &'a str) -> Self {
+        Walk {
+            route,
+            findings: Vec::new(),
+            saw_route: false,
         }
     }
-    v
+
+    fn add(&mut self, msg: String) {
+        self.findings.push(Finding { msg });
+    }
+
+    fn unrecognised(&mut self, entry: &str, what: &str) {
+        self.add(format!(
+            "{}: unrecognised shape ({what})",
+            denylist::redact(entry)
+        ));
+    }
+
+    fn value(&mut self, v: &Value, entry: &str, suppressed: bool) {
+        match v {
+            Value::Mapping(m) => self.mapping(m, entry, suppressed, false),
+            Value::Sequence(s) => s.iter().for_each(|i| self.value(i, entry, suppressed)),
+            Value::Tagged(t) => self.value(&t.value, entry, suppressed),
+            _ => {}
+        }
+    }
+
+    /// `top` is true for the items of the config's own list.
+    fn mapping(&mut self, m: &Mapping, entry: &str, suppressed: bool, top: bool) {
+        let id = match get(m, "id") {
+            None => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                self.unrecognised(entry, "an id that is not text");
+                None
+            }
+        };
+        if top && id.is_none() {
+            self.unrecognised(entry, "a top-level item without an id");
+        }
+        let is_entry = id.is_some();
+        let entry_id = id.unwrap_or_else(|| entry.to_string());
+        let disabled = match get(m, "disabled") {
+            None | Some(Value::Bool(false)) | Some(Value::Null) => false,
+            Some(Value::Bool(true)) => true,
+            // An expression may evaluate either way: treated as enabled.
+            Some(Value::Tagged(_)) => false,
+            Some(_) => {
+                self.unrecognised(&entry_id, "a disabled flag that is not a boolean");
+                false
+            }
+        };
+        let off = suppressed || (is_entry && disabled);
+        if !off && is_entry {
+            let name = match get(m, "name") {
+                None => String::new(),
+                Some(Value::String(s)) => s.clone(),
+                Some(_) => {
+                    self.unrecognised(&entry_id, "a name that is not text");
+                    String::new()
+                }
+            };
+            if is_caller(&entry_id, &name, top) {
+                self.add(format!(
+                    "{} is an enabled model caller",
+                    denylist::redact(&entry_id)
+                ));
+            }
+        }
+        for (k, val) in m {
+            let Value::String(k) = k else {
+                self.unrecognised(&entry_id, "a key that is not text");
+                continue;
+            };
+            let lk = k.to_ascii_lowercase();
+            if !off {
+                self.check_field(&entry_id, k, &lk, val);
+            }
+            // Model definitions are data, not entries.
+            if lk == "models" && !off {
+                self.models(&entry_id, val);
+                continue;
+            }
+            self.value(val, &entry_id, off);
+        }
+    }
+
+    fn models(&mut self, entry: &str, v: &Value) {
+        let Value::Sequence(items) = v else {
+            if !matches!(v, Value::Null) {
+                self.unrecognised(entry, "a models list that is not a list");
+            }
+            return;
+        };
+        let e = denylist::redact(entry);
+        for it in items {
+            match it {
+                Value::Mapping(m) => {
+                    match get(m, "id") {
+                        Some(Value::String(s)) if s == self.route => {}
+                        _ => self.add(format!("{e}: a model definition other than the route")),
+                    }
+                    if let Some(Value::String(n)) = get(m, "name") {
+                        if n != self.route {
+                            self.add(format!("{e}: a model definition other than the route"));
+                        }
+                    }
+                }
+                _ => self.unrecognised(entry, "a model definition that is not a mapping"),
+            }
+        }
+    }
+
+    fn check_field(&mut self, entry: &str, k: &str, lk: &str, val: &Value) {
+        let e = denylist::redact(entry);
+        if denylist::is_banned(k) {
+            self.add(format!("{e}: a setting key names the banned family"));
+        }
+        if is_model_key(lk) {
+            match val {
+                Value::Null => {}
+                Value::String(s) if s == self.route => {
+                    if SELECTORS.contains(&entry) {
+                        self.saw_route = true;
+                    }
+                }
+                Value::String(s) => self.add(format!("{e}.{k} = {}", denylist::redact(s))),
+                Value::Number(_) => self.add(format!("{e}.{k} is not the route")),
+                _ => self.unrecognised(entry, &format!("{k} is not a plain value")),
+            }
+        } else if lk == "provider" || lk == "providername" || lk == "searchprovider" {
+            match val {
+                Value::Null if lk != "provider" || !SELECTORS.contains(&entry) => {}
+                Value::Null => self.add(format!("{e}.{k} is not the gateway provider")),
+                Value::String(s) => {
+                    let bad = if lk == "searchprovider" {
+                        true
+                    } else if lk == "provider" && SELECTORS.contains(&entry) {
+                        s != PROVIDER
+                    } else {
+                        denylist::is_banned(s)
+                    };
+                    if bad {
+                        self.add(format!("{e}.{k} = {}", denylist::redact(s)));
+                    }
+                }
+                _ => self.unrecognised(entry, &format!("{k} is not a plain value")),
+            }
+        } else if lk == "providers" {
+            match val {
+                Value::Mapping(pm) => {
+                    for (pk, _) in pm {
+                        match pk {
+                            Value::String(s) if s == PROVIDER => {}
+                            other => self.add(format!(
+                                "{e}: a provider other than the gateway ({})",
+                                denylist::redact(&scalar_text(other).unwrap_or_default())
+                            )),
+                        }
+                    }
+                }
+                Value::Null => {}
+                _ => self.unrecognised(entry, "providers is not a mapping"),
+            }
+        } else if lk == "apikeyenv" || lk == "baseurl" {
+            if let Some(s) = scalar_text(val) {
+                if denylist::is_banned(&s) {
+                    self.add(format!("{e}.{k} names the banned family"));
+                }
+            }
+        }
+    }
+}
+
+fn walk(composed: &str, route: &str) -> Vec<Finding> {
+    let mut w = Walk::new(route);
+    match serde_yaml::from_str::<Value>(composed) {
+        Ok(Value::Sequence(items)) if !items.is_empty() => {
+            for item in &items {
+                match item {
+                    Value::Mapping(m) => w.mapping(m, "config", false, true),
+                    _ => w.unrecognised("config", "a top-level item that is not a mapping"),
+                }
+            }
+            if !w.saw_route {
+                w.add(ROUTE_MISSING.to_string());
+            }
+        }
+        Ok(_) => w.unrecognised("config", "not a non-empty list of entries"),
+        Err(_) => w.unrecognised("config", "not readable as YAML"),
+    }
+    w.findings
 }
 
 /// Every way the composed config can still reach a model other than the picked route: an enabled
-/// model caller, a model or provider field that is not the route on the gateway, a search provider.
-/// Empty means pinned. Descriptions never contain the denylisted family.
+/// model caller, a model or provider field that is not the route on the gateway, a search provider,
+/// or any shape this checker does not recognise. Empty means pinned. Descriptions never contain
+/// the denylisted family.
 pub fn leaks(composed: &str, route: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let es = entries(composed);
-    let mut saw_route = false;
-    for e in es.iter().filter(|e| !e.disabled) {
-        if is_caller(e) {
-            out.push(format!(
-                "{} is an enabled model caller",
-                denylist::redact(&e.id)
-            ));
+    walk(composed, route).into_iter().map(|f| f.msg).collect()
+}
+
+fn collect_entries<'a>(v: &'a Value, suppressed: bool, top: bool, out: &mut Vec<&'a Mapping>) {
+    match v {
+        Value::Sequence(s) => s
+            .iter()
+            .for_each(|i| collect_entries(i, suppressed, top, out)),
+        Value::Tagged(t) => collect_entries(&t.value, suppressed, false, out),
+        Value::Mapping(m) => {
+            let has_id = matches!(get(m, "id"), Some(Value::String(_)));
+            let off =
+                suppressed || (has_id && matches!(get(m, "disabled"), Some(Value::Bool(true))));
+            if has_id && !off && (top || get(m, "name").is_some()) {
+                out.push(m);
+            }
+            for (k, val) in m {
+                if !matches!(k, Value::String(s) if s.eq_ignore_ascii_case("models")) {
+                    collect_entries(val, off, false, out);
+                }
+            }
         }
-        out.extend(bad_values(e, route));
-        if matches!(e.id.as_str(), "agent-default-model" | "acp")
-            && e.kv
-                .iter()
-                .any(|(k, v, _)| is_model_key(k) && unquote(v) == route)
-        {
-            saw_route = true;
-        }
+        _ => {}
     }
-    if !saw_route {
-        out.push("the picked route is not the default model".to_string());
-    }
-    out
+}
+
+fn plain_scalar(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null
+    )
+}
+
+fn has_leak(m: &Mapping, route: &str) -> bool {
+    let mut w = Walk::new(route);
+    w.mapping(m, "config", false, true);
+    w.findings.iter().any(|f| f.msg != ROUTE_MISSING)
 }
 
 /// The overlay entries (YAML) that switch the base config's other model callers off. `base` is
-/// the composed config before the overlay. A caller whose config is a flat list of scalars keeps
-/// its other settings with the model or search fields nulled; anything else is disabled.
+/// the composed config before the overlay. A caller is disabled. Any other entry with a model or
+/// search leak keeps its other settings when its config is a flat map of plain values (the model
+/// and search fields are nulled); anything else is disabled. Entries at any depth are found. The
+/// result is only a proposal: the launch verifies the composed outcome with [`leaks`].
 pub fn disable_patches(base: &str, route: &str) -> String {
-    let mut out = String::new();
-    for e in entries(base).iter().filter(|e| !e.disabled) {
-        if is_caller(e) {
-            out.push_str(&format!("- id: {}\n  disabled: true\n", e.id));
-            continue;
-        }
-        if bad_values(e, route).is_empty() || matches!(e.id.as_str(), "agent-default-model" | "acp")
-        {
-            continue;
-        }
-        // Flat config: `config:` at indent 2, scalar `key: value` lines at indent 4.
-        let cfg: Vec<&(String, String, usize)> =
-            e.kv.iter()
-                .skip_while(|(k, _, i)| !(*i == 2 && k == "config"))
-                .skip(1)
-                .collect();
-        let flat = !cfg.is_empty() && cfg.iter().all(|(_, v, i)| *i == 4 && !v.is_empty());
-        if flat {
-            out.push_str(&format!("- id: {}\n  config:\n", e.id));
-            for (k, v, _) in cfg {
-                let lk = k.to_ascii_lowercase();
-                if is_model_key(&lk) || lk == "searchprovider" {
-                    out.push_str(&format!("    {k}: null\n"));
-                } else {
-                    out.push_str(&format!("    {k}: {v}\n"));
-                }
-            }
-        } else {
-            out.push_str(&format!("- id: {}\n  disabled: true\n", e.id));
-        }
-    }
-    out
-}
-
-/// `$DSH_HOME`, else `~/.dsh`.
-pub fn dsh_home() -> PathBuf {
-    match std::env::var_os("DSH_HOME") {
-        Some(p) if !p.is_empty() => PathBuf::from(p),
-        _ => paths::home().join(".dsh"),
-    }
-}
-
-/// Compose DSH's ACP profile with `patches` applied (`dsh --profile acp --patch .. --dump-config`)
-/// and return the composed text. Read-only: when the user's `profiles/acp` is missing `dsh` would
-/// create it on first use, so the shipped config is composed in a throwaway `DSH_HOME` instead.
-/// The text is for scanning only and is never printed or saved. Fails closed on any error.
-pub fn compose(dsh: &Path, patches: &[PathBuf]) -> Result<String, String> {
-    let real = dsh_home();
-    let scratch = if real.join("profiles").join("acp").is_dir() {
-        None
-    } else {
-        let d = std::env::temp_dir().join(format!(
-            "aura-dsh-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        crate::fsx::create_private_dir_all(&d)
-            .map_err(|_| "cannot create a scratch directory to compose the acp config")?;
-        Some(d)
+    let Ok(root) = serde_yaml::from_str::<Value>(base) else {
+        return String::new();
     };
-    let home = scratch.clone().unwrap_or(real);
-    let mut argv = vec![
-        dsh.to_string_lossy().into_owned(),
-        "--profile".into(),
-        "acp".into(),
-    ];
-    for p in patches {
-        argv.push("--patch".into());
-        argv.push(p.to_string_lossy().into_owned());
+    let mut entries = Vec::new();
+    collect_entries(&root, false, true, &mut entries);
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for m in entries {
+        let Some(Value::String(id)) = get(m, "id") else {
+            continue;
+        };
+        if SELECTORS.contains(&id.as_str()) || !seen.insert(id.clone()) {
+            continue;
+        }
+        let name = match get(m, "name") {
+            Some(Value::String(s)) => s.clone(),
+            _ => String::new(),
+        };
+        let disable = || {
+            let mut d = Mapping::new();
+            d.insert(Value::String("id".into()), Value::String(id.clone()));
+            d.insert(Value::String("disabled".into()), Value::Bool(true));
+            Value::Mapping(d)
+        };
+        if is_caller(id, &name, true) {
+            out.push(disable());
+            continue;
+        }
+        if !has_leak(m, route) {
+            continue;
+        }
+        let cfg = match get(m, "config") {
+            Some(Value::Mapping(c)) if !c.is_empty() && c.values().all(plain_scalar) => c,
+            _ => {
+                out.push(disable());
+                continue;
+            }
+        };
+        let mut nulled = Mapping::new();
+        for (k, v) in cfg {
+            let lk = k.as_str().unwrap_or("").to_ascii_lowercase();
+            let nv = if is_model_key(&lk) || lk == "searchprovider" {
+                Value::Null
+            } else {
+                v.clone()
+            };
+            nulled.insert(k.clone(), nv);
+        }
+        let mut probe = m.clone();
+        probe.insert(
+            Value::String("config".into()),
+            Value::Mapping(nulled.clone()),
+        );
+        if has_leak(&probe, route) {
+            out.push(disable());
+            continue;
+        }
+        let mut p = Mapping::new();
+        p.insert(Value::String("id".into()), Value::String(id.clone()));
+        p.insert(Value::String("config".into()), Value::Mapping(nulled));
+        out.push(Value::Mapping(p));
     }
-    argv.push("--dump-config".into());
-    let res = run(&argv, &home);
-    if let Some(d) = scratch {
-        let _ = std::fs::remove_dir_all(d);
+    if out.is_empty() {
+        return String::new();
     }
-    res
+    serde_yaml::to_string(&Value::Sequence(out)).unwrap_or_default()
 }
 
-fn run(argv: &[String], home: &Path) -> Result<String, String> {
+/// aura's own DSH home (`<aura home>/dsh-home`, 0700), created on first use. DSH runs here and
+/// nowhere else: the user's `~/.dsh` (its patch files, saved credentials, settings) is never read.
+pub fn aura_dsh_home() -> Result<PathBuf, String> {
+    let d = paths::aura_home().join("dsh-home");
+    crate::fsx::create_private_dir_all(&d).map_err(|_| "cannot create aura's DSH home")?;
+    crate::fsx::set_private_dir(&d).map_err(|_| "cannot restrict aura's DSH home")?;
+    Ok(d)
+}
+
+/// Compose DSH's config with exactly the argv and env a launch uses (`argv` is the launch command
+/// including its `--patch` overlays; `--dump-config` is appended) and return the composed text.
+/// The text is for scanning only and is never printed or saved. Fails closed on any error.
+pub fn compose(argv: &[String], env: &[(String, String)]) -> Result<String, String> {
     use std::io::Read;
     use std::process::Stdio;
-    let mut c = crate::proc::command(argv);
-    c.env("DSH_HOME", home)
-        .stdin(Stdio::null())
+    if argv.is_empty() {
+        return Err("no dsh command to compose".into());
+    }
+    let mut full = argv.to_vec();
+    full.push("--dump-config".into());
+    let mut c = crate::proc::command(&full);
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = c
-        .spawn()
-        .map_err(|_| "cannot run dsh to compose its config")?;
-    let mut out = child.stdout.take().ok_or("no output from dsh")?;
+    let mut child =
+        crate::proc::spawn(&mut c).map_err(|_| "cannot run dsh to compose its config")?;
+    let pid = child.id();
+    let Some(mut out) = child.stdout.take() else {
+        crate::proc::kill_group(pid);
+        let _ = child.wait();
+        return Err("no output from dsh".into());
+    };
     let reader = std::thread::spawn(move || {
         let mut v = Vec::new();
         let _ = out.read_to_end(&mut v);
@@ -260,12 +440,15 @@ fn run(argv: &[String], home: &Path) -> Result<String, String> {
                 std::thread::sleep(Duration::from_millis(25))
             }
             _ => {
-                let _ = child.kill();
+                crate::proc::kill_group(pid);
                 let _ = child.wait();
+                let _ = reader.join();
                 return Err("dsh did not compose its config in time".into());
             }
         }
     };
+    // Stragglers that inherited the pipe would keep the reader alive.
+    crate::proc::kill_group(pid);
     let bytes = reader.join().unwrap_or_default();
     if !status.success() {
         return Err("dsh could not compose its config".into());
@@ -334,5 +517,67 @@ mod tests {
             leaks(&pinned, "r1")
         );
         assert!(!leaks(&pinned, "r2").is_empty());
+    }
+
+    #[test]
+    fn an_adapter_with_name_before_id_is_found() {
+        let f = denylist::BANNED_FAMILY;
+        let t = format!(
+            "- id: agent-default-model\n  config:\n    provider: {PROVIDER}\n    model: r1\n\
+- name: '@{f}-ai/dsh-llm-{f}-account'\n  id: llm-{f}-account\n"
+        );
+        let l = leaks(&t, "r1");
+        assert!(
+            l.iter().any(|m| m.contains("enabled model caller")),
+            "{l:?}"
+        );
+        assert!(l.iter().all(|m| !denylist::is_banned(m)), "{l:?}");
+        // And the patch generator names it too.
+        assert!(disable_patches(&t, "r1").contains(&format!("llm-{f}-account")));
+    }
+
+    #[test]
+    fn an_adapter_nested_in_a_group_is_found_and_disabled() {
+        let f = denylist::BANNED_FAMILY;
+        let t = format!(
+            "- id: agent-default-model\n  config:\n    provider: {PROVIDER}\n    model: r1\n\
+- id: group\n  name: x/dsh-group\n  plugins:\n    - id: web-search-{f}\n      name: '@{f}-ai/dsh-web-search-{f}'\n    - id: more\n      children:\n        - name: '@{f}-ai/dsh-llm-{f}'\n          id: llm-{f}\n"
+        );
+        let l = leaks(&t, "r1");
+        assert_eq!(
+            l.iter()
+                .filter(|m| m.contains("enabled model caller"))
+                .count(),
+            2,
+            "{l:?}"
+        );
+        // A disabled group takes its children out.
+        let off = t.replace("- id: group\n", "- id: group\n  disabled: true\n");
+        assert!(leaks(&off, "r1").is_empty(), "{:?}", leaks(&off, "r1"));
+    }
+
+    #[test]
+    fn unrecognised_shapes_and_native_providers_fail_closed() {
+        let f = denylist::BANNED_FAMILY;
+        let ok = format!(
+            "- id: agent-default-model\n  config:\n    provider: {PROVIDER}\n    model: r1\n"
+        );
+        assert!(leaks(&ok, "r1").is_empty());
+        for bad in [
+            "not: a list\n".to_string(),
+            "[]\n".to_string(),
+            ":::: {".to_string(),
+            format!("{ok}- config: {{}}\n"),
+            format!("{ok}- id: x\n  disabled: maybe\n"),
+            format!("{ok}- id: x\n  config:\n    model: [a, b]\n"),
+            format!("{ok}- id: x\n  config:\n    model: other\n"),
+            format!("{ok}- id: x\n  config:\n    providers:\n      {f}-official: {{}}\n"),
+            format!("{ok}- id: x\n  config:\n    providers:\n      {PROVIDER}:\n        models:\n          - id: other\n"),
+            format!("{ok}- id: x\n  config:\n    searchProvider: whatever\n"),
+        ] {
+            let l = leaks(&bad, "r1");
+            assert!(!l.is_empty(), "accepted: {bad}");
+            assert!(l.iter().all(|m| !denylist::is_banned(m)), "{l:?}");
+        }
     }
 }
