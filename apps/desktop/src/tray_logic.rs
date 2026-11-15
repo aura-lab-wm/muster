@@ -62,7 +62,8 @@ pub fn view(c: Counts) -> TrayView {
     }
 }
 
-/// A rectangle in physical pixels.
+/// A rectangle; the unit is stated by whoever holds it (physical pixels of one monitor, or
+/// logical points).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
     pub x: f64,
@@ -71,7 +72,7 @@ pub struct Rect {
     pub h: f64,
 }
 
-/// The popover's top-left: centred horizontally on the status item, its top edge at the icon's
+/// The popover's top-left (in whatever one unit all three rects share): centred horizontally on the status item, its top edge at the icon's
 /// bottom, then moved to lie inside the monitor (the left/top edge wins when it cannot fit).
 pub fn popover_position(icon: Rect, size: (f64, f64), monitor: Rect) -> (f64, f64) {
     let clamp = |v: f64, lo: f64, hi: f64| v.min(hi).max(lo);
@@ -81,6 +82,68 @@ pub fn popover_position(icon: Rect, size: (f64, f64), monitor: Rect) -> (f64, f6
         clamp(x, monitor.x, monitor.x + monitor.w - size.0),
         clamp(y, monitor.y, monitor.y + monitor.h - size.1),
     )
+}
+
+/// One monitor as tao reports it on macOS (tao 0.37.2, `platform_impl/macos/monitor.rs`):
+/// `bounds` is `CGDisplayBounds` (logical points, global, top-left origin) multiplied by THIS
+/// monitor's own `scale`; `work` is its `visibleFrame` in the same unit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MonitorGeom {
+    pub scale: f64,
+    pub bounds: Rect,
+    pub work: Rect,
+}
+
+impl MonitorGeom {
+    fn logical(&self, r: Rect) -> Rect {
+        Rect {
+            x: r.x / self.scale,
+            y: r.y / self.scale,
+            w: r.w / self.scale,
+            h: r.h / self.scale,
+        }
+    }
+}
+
+/// Where the popover goes, in LOGICAL points (global, top-left origin), given what the tray
+/// event holds. tray-icon 0.25.1 (`macos/mod.rs`, `get_tray_rect`) reports the icon rect and
+/// the click as logical points times the scale of the screen the icon lives on, and tao's
+/// `monitor_from_point` compares its argument to logical `CGDisplayBounds`, so feeding it the
+/// event's physical click is wrong on any scaled screen. The screen is not in the event, so each
+/// monitor is tried: the click divided by that monitor's scale must fall inside that monitor's
+/// logical bounds. Where two monitors both accept it (a 2.0 screen beside a 1.0 one), the
+/// icon's logical height must match the menu bar's thickness there (`work.y - bounds.y`); the
+/// closer match wins, and a tie keeps the earlier monitor. With no accepting monitor the one at
+/// the origin (the main display) is used. Everything after that, the clamp included, happens
+/// in that monitor's logical space, and the caller positions with `LogicalPosition`, so the
+/// window's current screen scale never enters.
+pub fn place_popover(
+    click: (f64, f64),
+    icon: Rect,
+    size: (f64, f64),
+    monitors: &[MonitorGeom],
+) -> Option<(f64, f64)> {
+    let mut best: Option<(&MonitorGeom, f64)> = None;
+    for m in monitors {
+        let b = m.logical(m.bounds);
+        let (cx, cy) = (click.0 / m.scale, click.1 / m.scale);
+        if cx < b.x || cx >= b.x + b.w || cy < b.y || cy >= b.y + b.h {
+            continue;
+        }
+        let bar = m.logical(m.work).y - b.y;
+        let score = (icon.h / m.scale - bar).abs();
+        if best.is_none_or(|(_, s)| score < s) {
+            best = Some((m, score));
+        }
+    }
+    let m = match best {
+        Some((m, _)) => m,
+        None => monitors
+            .iter()
+            .find(|m| m.bounds.x == 0.0 && m.bounds.y == 0.0)
+            .or(monitors.first())?,
+    };
+    Some(popover_position(m.logical(icon), size, m.logical(m.work)))
 }
 
 /// A click on the status item while the popover is shown must close it, but that click first
@@ -305,6 +368,93 @@ mod tests {
             h: 24.0,
         };
         assert_eq!(popover_position(icon, size, second), (-1175.0, 24.0));
+    }
+
+    // ---- place_popover: mixed-scale layouts ----------------------------------------------
+
+    fn mon(scale: f64, lx: f64, w: f64, h: f64, bar: f64) -> MonitorGeom {
+        // logical x origin / size in points, converted the way tao does (own scale)
+        MonitorGeom {
+            scale,
+            bounds: Rect {
+                x: lx * scale,
+                y: 0.0,
+                w: w * scale,
+                h: h * scale,
+            },
+            work: Rect {
+                x: lx * scale,
+                y: bar * scale,
+                w: w * scale,
+                h: (h - bar) * scale,
+            },
+        }
+    }
+    /// The icon as tray-icon reports it: logical points times its own screen's scale.
+    fn icon_at(scale: f64, lx: f64, ly: f64) -> (Rect, (f64, f64)) {
+        let r = Rect {
+            x: lx * scale,
+            y: ly * scale,
+            w: 30.0 * scale,
+            h: 24.0 * scale,
+        };
+        (r, (r.x + r.w / 2.0, r.y + r.h / 2.0))
+    }
+    const POP: (f64, f64) = (380.0, 520.0);
+
+    #[test]
+    fn retina_main_left_external_right_icon_on_the_external_screen() {
+        // main 1440x900 @2 at x 0; external 1920x1080 @1 at x 1440 (logical)
+        let ms = [
+            mon(2.0, 0.0, 1440.0, 900.0, 24.0),
+            mon(1.0, 1440.0, 1920.0, 1080.0, 24.0),
+        ];
+        // icon at logical x 2000 on the external screen: the physical click (2000) divided by
+        // the Retina scale lands inside the Retina screen too; the menu bar height breaks it
+        let (icon, click) = icon_at(1.0, 2000.0, 0.0);
+        let (x, y) = place_popover(click, icon, POP, &ms).unwrap();
+        assert_eq!((x, y), (2015.0 - 190.0, 24.0));
+        // at the far right edge it is clamped inside the external screen's own logical bounds
+        let (icon, click) = icon_at(1.0, 3340.0, 0.0);
+        let (x, _) = place_popover(click, icon, POP, &ms).unwrap();
+        assert_eq!(x, 1440.0 + 1920.0 - 380.0);
+        // and an icon on the Retina screen still resolves to it
+        let (icon, click) = icon_at(2.0, 1000.0, 0.0);
+        let (x, y) = place_popover(click, icon, POP, &ms).unwrap();
+        assert_eq!((x, y), (1015.0 - 190.0, 24.0));
+    }
+
+    #[test]
+    fn external_main_left_retina_right_icon_on_the_retina_screen() {
+        // main external 1920x1080 @1 at x 0; Retina 1440x900 @2 at x 1920 (logical)
+        let ms = [
+            mon(1.0, 0.0, 1920.0, 1080.0, 24.0),
+            mon(2.0, 1920.0, 1440.0, 900.0, 24.0),
+        ];
+        // icon at logical x 2500 on the Retina screen: physical click 5000 matches only it
+        let (icon, click) = icon_at(2.0, 2500.0, 0.0);
+        let (x, y) = place_popover(click, icon, POP, &ms).unwrap();
+        assert_eq!((x, y), (2515.0 - 190.0, 24.0));
+        // icon at logical x 1000 on the main external screen
+        let (icon, click) = icon_at(1.0, 1000.0, 0.0);
+        let (x, y) = place_popover(click, icon, POP, &ms).unwrap();
+        assert_eq!((x, y), (1015.0 - 190.0, 24.0));
+        // far right of the Retina screen: clamped to its logical right edge, not a physical one
+        let (icon, click) = icon_at(2.0, 3340.0, 0.0);
+        let (x, _) = place_popover(click, icon, POP, &ms).unwrap();
+        assert_eq!(x, 1920.0 + 1440.0 - 380.0);
+    }
+
+    #[test]
+    fn a_click_outside_every_monitor_falls_back_to_the_main_display() {
+        let ms = [
+            mon(1.0, 1440.0, 1920.0, 1080.0, 24.0),
+            mon(2.0, 0.0, 1440.0, 900.0, 24.0),
+        ];
+        let (icon, _) = icon_at(2.0, 700.0, 0.0);
+        let (x, y) = place_popover((-5.0, -5.0), icon, POP, &ms).unwrap();
+        assert_eq!((x, y), (715.0 - 190.0, 24.0));
+        assert_eq!(place_popover((0.0, 0.0), icon, POP, &[]), None);
     }
 
     #[test]
