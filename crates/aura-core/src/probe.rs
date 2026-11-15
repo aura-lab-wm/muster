@@ -812,6 +812,10 @@ pub fn refresh_catalogues(
                         .unwrap_or_else(|| format!("probe {st}"))),
                 };
                 let _ = save_sheet(n, &sheet);
+                if r.is_ok() {
+                    // the agent just opened a session: an old sign-in failure no longer holds
+                    crate::accounts::clear_start_error(&paths::aura_home(), n);
+                }
                 (n.to_string(), r)
             })
             .collect()
