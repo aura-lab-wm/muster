@@ -18,6 +18,7 @@ git(repo, "commit", "-q", "-m", "init");
 const fixture = path.join(root, "tests/fixtures/agent_acp.py");
 const aura = await startAura({
   cwd: repo,
+  stub: ["grok"], // a runner with no agent installed still gets an enabled Grok card
   env: { AURA_HOME: home },
   args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, "permedit"])}`],
 });

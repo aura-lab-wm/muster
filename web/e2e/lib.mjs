@@ -37,8 +37,23 @@ export function git(dir, ...args) {
   return execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
 }
 
+/**
+ * A folder with do-nothing executables named like the given agents, for a runner (CI) that has none
+ * installed: the start screen enables only installed agents, and the fake agent is handed to the
+ * server by --test-argv. The stub answers `--version` and exits.
+ */
+export function stubAgents(names) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-bin-"));
+  for (const n of names) {
+    if (process.platform === "win32") fs.writeFileSync(path.join(dir, `${n}.cmd`), `@echo ${n} 1.0.0\r\n`);
+    else fs.writeFileSync(path.join(dir, n), `#!/bin/sh\necho "${n} 1.0.0"\n`, { mode: 0o755 });
+  }
+  return dir;
+}
+
 /** Start `aura web --port 0`; resolves with the printed link and the child (kill it by its pid). */
-export async function startAura({ cwd, env = {}, args = [] }) {
+export async function startAura({ cwd, env = {}, args = [], stub = [] }) {
+  if (stub.length) env = { ...env, PATH: `${stubAgents(stub)}${path.delimiter}${process.env.PATH}` };
   const bin = process.env.AURA_BIN || path.join(root, process.platform === "win32" ? "target/debug/aura.exe" : "target/debug/aura");
   const child = spawn(bin, ["web", "--port", "0", "--cwd", cwd, ...args], {
     env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
