@@ -127,8 +127,70 @@ export function titleCase(s: string): string {
   return s.slice(0, 1).toUpperCase() + s.slice(1);
 }
 
+/** `/bootstrap.home` is aura's state folder (`~/.aura-ai`); the user's home is its parent. */
+export function userHome(auraHome?: string | null): string | undefined {
+  if (!auraHome) return undefined;
+  return auraHome.replace(/[\\/]\.aura-ai[\\/]?$/, "") || undefined;
+}
+
+/** `/Users/me/Projects/x` -> `~/Projects/x`. Only a whole path segment counts as the home folder. */
+export function tildePath(p: string, home?: string | null): string {
+  if (!home) return p;
+  const h = home.replace(/[\\/]+$/, "");
+  if (p === h) return "~";
+  return p.startsWith(h + "/") || p.startsWith(h + "\\") ? `~${p.slice(h.length)}` : p;
+}
+
+/** `~/x` -> `/Users/me/x`; anything else is returned as typed. */
+export function expandTilde(p: string, home?: string | null): string {
+  if (!home) return p;
+  if (p === "~") return home;
+  return p.startsWith("~/") ? home.replace(/[\\/]+$/, "") + p.slice(1) : p;
+}
+
+/** Cut the middle of a long path so the last folders (the ones that matter) stay: `~/Pro…/aura-ai`. */
+export function middleEllipsis(s: string, max: number): string {
+  if (s.length <= max || max < 8) return s;
+  const keep = max - 1;
+  const tail = Math.ceil(keep * 0.62);
+  return `${s.slice(0, keep - tail)}…${s.slice(s.length - tail)}`;
+}
+
+/** The chrome's folder line: `~/Projects/aura-ai · main`, shortened to fit. */
+export function folderLine(cwd: string, home?: string | null, branch?: string | null, max = 56): string {
+  const b = branch ? ` · ${branch}` : "";
+  return middleEllipsis(tildePath(cwd, home), Math.max(16, max - b.length)) + b;
+}
+
 export function shortPath(p: string, home?: string): string {
-  return home && p.startsWith(home) ? `~${p.slice(home.length)}` : p;
+  return tildePath(p, home);
+}
+
+/** Where a route runs, as a heading: `Anthropic plan` -> `Anthropic`; gateway rows keep their name. */
+export function whereName(r: Pick<Route, "where" | "group">): string {
+  const w = r.where || r.group || "Other";
+  return w.endsWith(" plan") ? w.slice(0, -5) : w;
+}
+
+/** `Nov 19, 9:00` in the viewer's zone. */
+export function resetText(epoch: number | null | undefined): string {
+  if (epoch == null) return "";
+  const d = new Date(epoch * 1000);
+  return `${d.toLocaleString("en-US", { month: "short", day: "numeric" })}, ${d.getHours()}:${pad2(d.getMinutes())}`;
+}
+
+/** The second line of a route row: the limit when one is reached, else why it is down, else where it runs. */
+export function routeNote(r: Route): string {
+  if (r.limit) {
+    const w = r.limit.window.toLowerCase().startsWith("5") ? "5-hour" : "weekly";
+    return `${w} limit reached${r.limit.resets_at ? ` · resets ${resetText(r.limit.resets_at)}` : ""}`;
+  }
+  return r.disabled ?? (r.health !== "ok" && r.note ? r.note : r.where_note ?? r.where);
+}
+
+/** `Claude Code {version}, as shipped` -> `Claude Code 2.1.325, as shipped`. */
+export function buildText(description: string | undefined, version: string | null | undefined): string {
+  return (description ?? "").replace("{version}", version ?? "").replace(/\s+,/g, ",").replace(/\s{2,}/g, " ").trim();
 }
 
 export function agentDisplay(name: string, display?: string): string {

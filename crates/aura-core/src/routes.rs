@@ -144,6 +144,8 @@ pub struct Route {
     pub model: String,
     pub where_: String,
     pub label: String,
+    /// Second line of a route row: "Anthropic · your plan".
+    pub where_note: String,
     pub billing: String,
     pub group: Option<String>,
     pub ctx: Option<u64>,
@@ -159,7 +161,7 @@ impl Route {
     pub fn to_json(&self) -> Value {
         json!({
             "id": self.id, "kind": self.kind, "model": self.model, "where": self.where_,
-            "label": self.label, "billing": self.billing, "group": self.group, "ctx": self.ctx,
+            "label": self.label, "where_note": self.where_note, "billing": self.billing, "group": self.group, "ctx": self.ctx,
             "vision": self.vision, "reasoning": self.reasoning,
             "cost_per_token": self.cost_per_token.map(|(i, o, c)| json!({"in": i, "out": o, "cache_read": c})),
             "api_base": self.api_base, "upstream": self.upstream, "source": self.source,
@@ -184,13 +186,15 @@ pub fn routes_for(m: &Manifest, gw: &[GatewayModel]) -> AgentRoutes {
             continue;
         }
         let anthropic = m.name == "claude";
+        let model = labels::plan_model(&sanitize::clean(&p.model));
         out.routes.push(Route {
             agent: m.name.clone(),
             id: sanitize::clean(&p.id),
             kind: "plan",
-            model: sanitize::clean(&p.model),
             where_: sanitize::clean(&p.where_),
-            label: labels::compose(&m.display, &p.model, &p.where_, anthropic),
+            label: labels::compose(&m.display, &model, &p.where_, anthropic),
+            where_note: labels::where_note("plan", &sanitize::clean(&p.where_), &p.billing),
+            model,
             billing: sanitize::clean(&p.billing),
             group: None,
             ctx: None,
@@ -221,6 +225,11 @@ pub fn routes_for(m: &Manifest, gw: &[GatewayModel]) -> AgentRoutes {
                 model: labels::model_name(&sanitize::clean(&g.id)),
                 where_: labels::where_of_group(&g.group).to_string(),
                 label: labels::gateway_label(&m.display, &g.id, &g.group),
+                where_note: labels::where_note(
+                    "gateway",
+                    labels::where_of_group(&g.group),
+                    &g.billing,
+                ),
                 billing: sanitize::clean(&g.billing),
                 group: Some(sanitize::clean(&g.group)),
                 ctx: Some(g.ctx),
@@ -237,7 +246,99 @@ pub fn routes_for(m: &Manifest, gw: &[GatewayModel]) -> AgentRoutes {
             });
         }
     }
+    order_plan_routes(&mut out.routes);
     out
+}
+
+/// A built-in alias (`Sonnet · newest alias`) follows the explicit routes of its family.
+fn order_plan_routes(routes: &mut [Route]) {
+    let family = |r: &Route| {
+        r.model
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_lowercase()
+    };
+    let mut firsts: Vec<String> = Vec::new();
+    for r in routes.iter().filter(|r| r.kind == "plan") {
+        let f = family(r);
+        if !firsts.contains(&f) {
+            firsts.push(f);
+        }
+    }
+    let plan_end = routes.iter().take_while(|r| r.kind == "plan").count();
+    routes[..plan_end].sort_by_key(|r| {
+        (
+            firsts.iter().position(|f| *f == family(r)),
+            r.model.contains("newest alias"),
+        )
+    });
+}
+
+/// One reading of the plan windows `/money` reports (the same pool: live `rate_limit` events and
+/// `dsh-hub status`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanWindow {
+    /// `5-hour`, `weekly`, or a model-scoped one such as `weekly Fable`.
+    pub window: String,
+    pub used_pct: f64,
+    pub resets_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanUse {
+    /// `5h 5% · week 6%`
+    pub text: String,
+    /// A window at 100% that applies to this route: its name and reset time.
+    pub limited: Option<(String, Option<u64>)>,
+}
+
+/// Plan use for one plan route. A model-scoped window applies only to a route whose model names
+/// the scope; a window that cannot say its scope is ignored. `None` when no window applies.
+pub fn plan_use(model: &str, windows: &[PlanWindow]) -> Option<PlanUse> {
+    let model = model.to_lowercase();
+    let mut five = None;
+    let mut week = None;
+    let mut scoped: Vec<(String, &PlanWindow)> = Vec::new();
+    for w in windows {
+        let l = w.window.to_lowercase();
+        if l.starts_with('5') {
+            five = Some(w);
+        } else if let Some(rest) = l.strip_prefix("weekly") {
+            let rest = rest.trim();
+            if rest.is_empty() {
+                week = Some(w);
+            } else if rest != "scoped" && model.contains(rest) {
+                let name = w.window[w.window.len() - rest.len()..].to_string();
+                scoped.push((name, w));
+            }
+        }
+    }
+    let pct = |w: &PlanWindow| format!("{:.0}%", w.used_pct);
+    let mut parts = Vec::new();
+    let mut limited = None;
+    let mut note = |label: String, w: &PlanWindow, name: &str| {
+        parts.push(format!("{label} {}", pct(w)));
+        if w.used_pct >= 100.0 && limited.is_none() {
+            limited = Some((name.to_string(), w.resets_at));
+        }
+    };
+    if let Some(w) = five {
+        note("5h".into(), w, "5-hour");
+    }
+    if let Some(w) = week {
+        note("week".into(), w, "weekly");
+    }
+    for (name, w) in &scoped {
+        note(format!("{name} week"), w, &format!("weekly {name}"));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(PlanUse {
+        text: parts.join(" \u{b7} "),
+        limited,
+    })
 }
 
 /// A route id is `[A-Za-z0-9._:/[]-]{1,120}`; anything else never reaches a picker or an argv.
@@ -324,12 +425,62 @@ mod tests {
         let gw = vec![gm("claude-rocco-qwen3.8-27b", "rocco", "openai/qwen")];
         let r = routes_for(reg.get("claude").unwrap(), &gw);
         let g = r.routes.iter().find(|r| r.kind == "gateway").unwrap();
-        assert_eq!(g.label, "Claude Code · Qwen3.8-27b · rocco");
+        assert_eq!(g.label, "Claude Code · Qwen3.8 27B · rocco");
         let r = routes_for(reg.get("grok").unwrap(), &gw);
         assert_eq!(
             r.routes.iter().find(|r| r.kind == "gateway").unwrap().label,
-            "Grok · Qwen3.8-27b · rocco"
+            "Grok · Qwen3.8 27B · rocco"
         );
+    }
+
+    fn win(w: &str, p: f64) -> PlanWindow {
+        PlanWindow {
+            window: w.into(),
+            used_pct: p,
+            resets_at: Some(1_795_000_000),
+        }
+    }
+
+    #[test]
+    fn plan_use_fills_from_the_windows_and_scopes_by_model() {
+        let ws = [
+            win("5-hour", 5.0),
+            win("weekly", 6.0),
+            win("weekly Fable", 100.0),
+        ];
+        let u = plan_use("Opus 5.5 \u{b7} 1M", &ws).unwrap();
+        assert_eq!(u.text, "5h 5% \u{b7} week 6%");
+        assert!(u.limited.is_none());
+        let f = plan_use("Fable 5.2", &ws).unwrap();
+        assert_eq!(f.text, "5h 5% \u{b7} week 6% \u{b7} Fable week 100%");
+        assert_eq!(
+            f.limited,
+            Some(("weekly Fable".into(), Some(1_795_000_000)))
+        );
+        assert_eq!(plan_use("Opus", &[win("weekly scoped", 100.0)]), None);
+        assert_eq!(plan_use("Opus", &[]), None);
+        let full = plan_use("Opus", &[win("weekly", 100.0)]).unwrap();
+        assert_eq!(full.limited.unwrap().0, "weekly");
+    }
+
+    #[test]
+    fn plan_models_are_normalised_and_aliases_follow_their_family() {
+        let reg = Registry::builtin().unwrap();
+        let r = routes_for(reg.get("claude").unwrap(), &[]);
+        let names: Vec<_> = r.routes.iter().map(|x| x.model.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Opus 5.5 \u{b7} 1M",
+                "Opus 4.8",
+                "Sonnet 5",
+                "Sonnet \u{b7} newest alias",
+                "Haiku 5.5",
+                "Haiku \u{b7} newest alias"
+            ]
+        );
+        assert_eq!(r.routes[0].where_note, "Anthropic \u{b7} your plan");
+        assert!(r.routes[0].label.contains("Opus 5.5 \u{b7} 1M"));
     }
 
     #[test]

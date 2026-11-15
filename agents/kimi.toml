@@ -15,11 +15,12 @@ candidates_windows = ["~/AppData/Roaming/npm/kimi.cmd", "~/AppData/Local/Program
 [[plan_routes]]
 id = "kimi-code/k3"
 model = "kimi-code/k3"
-where = "vendor plan"
+where = "Moonshot plan"
 billing = "plan"
 source = "v1 brainstorm table 2026-11-14; not read from Kimi"
 
 [[builds]]
 name = "default"
+description = "Kimi Code {version}, as installed"
 via = "~/.kimi-code/bin/kimi"
 proof = "PROVEN 2026-11-14: `kimi acp --help` = Run kimi-code as an Agent Client Protocol (ACP) server over stdio"

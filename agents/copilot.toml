@@ -13,5 +13,6 @@ candidates_windows = ["~/AppData/Roaming/npm/copilot.cmd", "~/AppData/Local/Prog
 
 [[builds]]
 name = "default"
+description = "Copilot {version}, as installed"
 via = "~/.local/bin/copilot"
 proof = "PROVEN 2026-11-14: `copilot --help` lists --acp (Start as Agent Client Protocol server)"

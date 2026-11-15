@@ -65,9 +65,9 @@ body { overflow: hidden; background: #fff; }
 .chrome .search { flex: 1; max-width: 440px; margin: 0 auto; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 1px solid var(--chrome-line);
   background: #0e1210; color: var(--chrome-mute); font-size: 13px; cursor: pointer; text-align: left; border-radius: 0; }
 .chrome .search span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chrome .search { flex: 1 1 200px; min-width: 120px; }
+.chrome .search { flex: 1 1 280px; min-width: 240px; }
 .chrome .search kbd { flex: none; font-family: var(--mono); font-size: 10px; padding: 1px 5px; border: 1px solid var(--chrome-line); }
-.chrome .meta { font-family: var(--mono); font-size: 11px; color: var(--chrome-mute); margin: 0 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.chrome .meta { font-family: var(--mono); font-size: 11px; color: var(--chrome-mute); margin: 0 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 100 auto; max-width: 46%; }
 .chrome .bypass { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 11px; border: 1px solid #3a2a20; font-family: var(--mono); font-size: 10px; letter-spacing: .09em; color: #f4f6f4; text-transform: uppercase; white-space: nowrap; }
 .chrome .bypass i { width: 8px; height: 8px; background: #f0703a; }
 .chrome .bypass.ask i { background: #e3a43a; border-radius: 50%; }
@@ -185,3 +185,14 @@ code.c { font-family: var(--mono); font-size: 12.5px; padding: 1px 6px; backgrou
 .g .chrome :focus-visible { outline-color: #f0703a; }
 @media (prefers-reduced-motion: reduce) { .g * { animation: none !important; transition: none !important; } }
 @media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr) !important; } .side { display: none !important; } }
+
+/* improve/names */
+.tbl.fleet { table-layout: fixed; }
+.tbl.fleet td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tbl.fleet td.wrapok { white-space: normal; overflow: visible; }
+.tbl.fleet .bl { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 11.5px; }
+.tbl.fleet .bl span { white-space: nowrap; }
+.tbl.fleet td.wrapok .mo { overflow-wrap: anywhere; }
+.agn { white-space: nowrap; }
+.tbl.fleet th { padding-left: 12px; padding-right: 12px; letter-spacing: .06em; }
+.tbl.fleet td { padding-left: 12px; padding-right: 12px; }

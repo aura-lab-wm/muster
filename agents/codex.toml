@@ -21,17 +21,19 @@ candidates_windows = ["~/AppData/Roaming/npm/codex.cmd", "~/AppData/Local/Progra
 [[plan_routes]]
 id = "gpt-6-astra"
 model = "gpt-6-astra (effort high)"
-where = "vendor plan"
+where = "OpenAI plan"
 billing = "plan"
 source = "v1 brainstorm table 2026-11-14; not read from Codex"
 
 [[builds]]
 name = "default"
+description = "Codex {version} with the status-line wrapper"
 via = "~/.local/bin/codex (cxstatusline wrapper) -> ~/.local/libexec/cxstatusline/current/{bin/,}codex"
 proof = "PROVEN 2026-11-14 (script read) for the wrapper; `codex --version` = codex-cli 0.167.2"
 
 [[builds]]
 name = "kira"
+description = "Codex through the kira launcher"
 exec = ["~/.local/bin/codex-kira"]
 via = "~/.local/bin/codex-kira (109-byte launcher)"
 proof = "INFERRED: the launcher exists; its target was not read"

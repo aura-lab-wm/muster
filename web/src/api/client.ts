@@ -59,6 +59,8 @@ interface RawRoute {
   disabled?: string | null;
   vision?: boolean | null;
   reasoning?: boolean | null;
+  where_note?: string;
+  limit?: { window: string; resets_at: number | null } | null;
 }
 
 function billingOf(r: RawRoute): Billing {
@@ -91,6 +93,8 @@ export function normalizeRoute(r: RawRoute): Route {
     kind: r.kind,
     vision: r.vision ?? null,
     reasoning: r.reasoning ?? null,
+    where_note: r.where_note,
+    limit: r.limit ?? null,
   };
 }
 

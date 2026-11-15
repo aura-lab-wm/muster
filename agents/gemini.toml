@@ -15,5 +15,6 @@ candidates_windows = ["~/AppData/Roaming/npm/gemini.cmd", "~/AppData/Local/Progr
 
 [[builds]]
 name = "default"
+description = "Gemini CLI {version}, as installed"
 via = "/opt/homebrew/bin/gemini -> node_modules/@google/gemini-cli/bundle/gemini.js"
 proof = "PROVEN 2026-11-14: `gemini --help` lists --acp (Starts the agent in ACP mode)"

@@ -15,11 +15,12 @@ candidates_windows = ["~/AppData/Roaming/npm/grok.cmd", "~/AppData/Local/Program
 [[plan_routes]]
 id = "grok-4.7"
 model = "grok-4.7"
-where = "vendor plan"
+where = "xAI plan"
 billing = "plan"
 source = "v1 brainstorm table 2026-11-14; not read from Grok"
 
 [[builds]]
 name = "default"
+description = "Grok {version}, as installed"
 via = "~/.grok/bin/grok -> ~/.grok/downloads/grok-<v>-macos-aarch64"
 proof = "PROVEN 2026-11-14: symlink read; `grok --version` = grok 1.0.77"
