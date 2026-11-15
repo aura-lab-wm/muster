@@ -33,6 +33,15 @@ export function windowsFor<T extends PlanWin>(wins: T[], agent: string | null | 
   return key == null ? [] : mine.filter((w) => w.account?.key === key);
 }
 
+/**
+ * The plan windows a SESSION's Money panel shows: the readings of the account the session launched
+ * with. A session whose account is not known (null/undefined) shows no per-account percentage at all,
+ * never the figures of whoever else is signed in.
+ */
+export function sessionWindows<T extends PlanWin>(wins: T[], agent: string | null | undefined, account: LaunchAccount | null | undefined): T[] {
+  return windowsFor(wins, agent, account ?? null);
+}
+
 /** The all-models weekly window: the server's id `week`, else a bare "week"/"weekly"/"7 day" name with no model scope. */
 const isAllModelsWeek = (w: PlanWin): boolean => (w.window_id ? w.window_id === "week" : /^(week(ly)?|7[\s-]?d(ay)?s?)$/i.test(w.window.trim()));
 

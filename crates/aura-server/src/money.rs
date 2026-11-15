@@ -455,27 +455,14 @@ pub async fn money(State(st): State<Arc<AppState>>, Query(q): Query<MoneyQ>) -> 
     blocking(move || {
         let now = now_secs();
         let tools = cached_tools(&st);
-        let hub_who = tools
-            .hub
-            .as_ref()
-            .and_then(aura_core::accounts::hub_identity);
-        let env = aura_core::accounts::Env::from_process();
         let live_sessions: Vec<Arc<live::Live>> =
             live::lock(&st.sessions).values().cloned().collect();
         let mut live_windows = Vec::new();
         for l in &live_sessions {
             let provider = providers::display_name(&l.meta.agent);
-            // a live reading belongs to the account that session's build launched with
-            let who = st.reg.get(&l.meta.agent).and_then(|m| {
-                let r = aura_core::accounts::resolve_named(
-                    m,
-                    Some(&l.meta.build),
-                    &paths::home(),
-                    &env,
-                    hub_who.as_ref(),
-                );
-                r.identity
-            });
+            // a live reading belongs to the account the session launched with, captured when it
+            // started; never looked up again for a session that is already running
+            let who = l.meta.launch.as_ref().and_then(|x| x.identity.clone());
             for w in live::rate_json(&live::lock(&l.state), &provider, now) {
                 let mut j = [window_json(
                     &provider,

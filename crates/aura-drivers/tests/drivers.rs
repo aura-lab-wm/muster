@@ -1099,3 +1099,32 @@ async fn a_credential_in_a_protocol_error_never_reaches_an_event() {
     assert!(!all.contains("0123456789abcdef"), "{all}");
     assert!(all.contains("401 from upstream") && all.contains("[redacted]"));
 }
+
+#[test]
+fn rpc_error_details_with_cookies_and_refresh_tokens_are_masked_at_the_source() {
+    use serde_json::json;
+    let uuid = "00000000-1111-2222-3333-444444444444";
+    for (details, secret) in [
+        (
+            "Cookie: session=fakecookie1; theme=x".to_string(),
+            "fakecookie1",
+        ),
+        ("Set-Cookie: sid=fakesid22; Path=/".to_string(), "fakesid22"),
+        (
+            "Authorization: Bearer fake-bearer-abc".to_string(),
+            "fake-bearer-abc",
+        ),
+        (format!("refresh_token={uuid}"), uuid),
+        ("access_token=fakeaccess".to_string(), "fakeaccess"),
+        ("api_key=fakeapikey".to_string(), "fakeapikey"),
+        ("password=fakepass".to_string(), "fakepass"),
+        ("client_secret=fakeclient".to_string(), "fakeclient"),
+    ] {
+        let e = json!({"code": -32603, "message": "Internal error", "data": {"details": details}});
+        let t = aura_drivers::proto::rpc_error_text(&e, "x");
+        assert!(
+            !t.contains(secret) && t.contains("[redacted]"),
+            "{details} -> {t}"
+        );
+    }
+}

@@ -16,7 +16,7 @@ import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
 import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
 import { useRoutes } from "../state/routes";
-import { windowsFor } from "../state/weekly";
+import { sessionWindows } from "../state/weekly";
 import { useAsync, useStore, type History, type SessionRow } from "../state/store";
 import { answerRequest, answeringSessions, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
 import { usePending } from "../state/pending";
@@ -866,7 +866,7 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
   const rec = det?.turns[det.turns.length - 1];
   const turnApi = turn?.costUsd ?? (rec?.cost ? (summary.billing === "metered" ? rec.cost.charged_usd : rec.cost.est_usd) : null);
   const sessionEst = summary.cost?.est_usd ?? log.turns.reduce((a, t) => a + (t.costUsd ?? 0), 0);
-  const wins = windowsFor(money?.plan_windows ?? [], summary.agent);
+  const wins = sessionWindows(money?.plan_windows ?? [], summary.agent, summary.account);
   const has5 = wins.some((w) => /^5-hour/i.test(w.window));
   const resets = (iso: string | number | null | undefined) => {
     const d = resetDate(iso);

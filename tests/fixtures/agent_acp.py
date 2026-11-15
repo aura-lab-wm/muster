@@ -8,6 +8,7 @@
   crash     one chunk, then dies mid-turn (exit 7)
   hang      one chunk, then waits; session/cancel ends the turn with stopReason cancelled
   autherr   session/new answers an auth error
+  secreterr session/new answers an error that echoes fake credentials
   nomodel   session/new reports no model
   permedit  like perm, and like edit: it edits a.txt and new.txt, then asks permission
   shelledit like edit, but the tool call carries no structured diff (a shell edit), so only the snapshot sees the change
@@ -95,6 +96,9 @@ while True:
             sys.stderr.write("boom: cannot start\n")
             sys.stderr.flush()
             os._exit(3)
+        if mode == "secreterr":
+            out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "auth required: refresh_token=00000000-1111-2222-3333-444444444444 then Cookie: session=fakecookievalue1; theme=x"}})
+            continue
         if mode == "autherr":
             out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "auth required: run fake login"}})
             continue

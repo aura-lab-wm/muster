@@ -411,7 +411,7 @@ pub fn probe_one(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &Pr
         Err(e) => {
             let mut sheet = sheet;
             sheet["status"] = json!("spawn_failed");
-            sheet["error"] = json!(sanitize::clean_trunc(&e.to_string(), 160));
+            sheet["error"] = json!(sanitize::mask_trunc(&e.to_string(), 160));
             return sheet;
         }
     };
@@ -440,7 +440,7 @@ pub fn capture_models(
         Err(e) => {
             return vec![(
                 "models_offered_error",
-                json!(sanitize::clean_trunc(&e.to_string(), 160)),
+                json!(sanitize::mask_trunc(&e.to_string(), 160)),
             )]
         }
     };
@@ -450,7 +450,7 @@ pub fn capture_models(
     let err = |why: String| {
         vec![(
             "models_offered_error",
-            json!(sanitize::clean_trunc(&why, 160)),
+            json!(sanitize::mask_trunc(&why, 160)),
         )]
     };
     if !s.send(&rpc::request(1, "initialize", acp_initialize_params())) {
@@ -723,6 +723,16 @@ pub fn sheet_path(agent: &str) -> PathBuf {
 /// Write a sheet atomically: directory 0700, file 0600.
 pub fn save_sheet(agent: &str, sheet: &Value) -> std::io::Result<PathBuf> {
     let path = sheet_path(agent);
+    // An agent's error text can echo a credential: whatever the caller did, mask it on the way to disk.
+    let mut masked_sheet;
+    let sheet = match sheet.get("models_offered_error").and_then(Value::as_str) {
+        Some(e) => {
+            masked_sheet = sheet.clone();
+            masked_sheet["models_offered_error"] = json!(sanitize::mask_trunc(e, 160));
+            &masked_sheet
+        }
+        None => sheet,
+    };
     // A probe that could not read the model list does not erase the list an earlier one saved.
     let mut carried;
     let mut sheet = sheet;
@@ -798,10 +808,14 @@ pub fn refresh_catalogues(
                     Some(a) => Ok(a.len()),
                     None => Err(sheet["models_offered_error"]
                         .as_str()
-                        .map(str::to_string)
+                        .map(|e| sanitize::mask_trunc(e, 160))
                         .unwrap_or_else(|| format!("probe {st}"))),
                 };
                 let _ = save_sheet(n, &sheet);
+                if r.is_ok() {
+                    // the agent just opened a session: an old sign-in failure no longer holds
+                    crate::accounts::clear_start_error(&paths::aura_home(), n);
+                }
                 (n.to_string(), r)
             })
             .collect()

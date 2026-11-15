@@ -74,8 +74,19 @@ pub async fn agents(State(st): St) -> ApiResult {
 #[derive(Deserialize)]
 pub struct DoctorQ {
     /// "Run the check again": read each ACP agent's model list again before answering.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flag")]
     refresh: bool,
+}
+
+/// A query flag: `true`/`1` and `false`/`0` (the page used to send `1`).
+fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    match String::deserialize(d)?.as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" | "" => Ok(false),
+        other => Err(serde::de::Error::custom(format!(
+            "expected true or false, got {other:?}"
+        ))),
+    }
 }
 
 pub async fn doctor(State(st): St, Query(q): Query<DoctorQ>) -> ApiResult {
@@ -233,9 +244,8 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                     )
                 } else if let Some(why) = gateway_refusal(&x.id, gateway, &gw.unpriced) {
                     ("down", why)
-                } else if let (false, Some(fix)) = (gateway, launch.fix.as_deref()) {
-                    // a plan route runs on the agent's own login: say why it may not start
-                    ("ok", fix.to_string())
+                } else if let (false, Some(h)) = (gateway, plan_login_health(&launch)) {
+                    h
                 } else if matches!(billing, "gpu" | "local") {
                     ("cold", "not probed; a local model may need loading".into())
                 } else {
@@ -267,6 +277,25 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
     .await?
 }
 
+/// A plan route runs on the agent's own login. After a real start of this account was refused,
+/// the route is not answering (until the check is run again, or the login changes); before that
+/// the fix line is only a warning. `None` when the login raises nothing.
+pub(crate) fn plan_login_health(
+    launch: &aura_core::accounts::Launch,
+) -> Option<(&'static str, String)> {
+    let fix = launch.fix.as_deref()?;
+    Some(if launch.confirmed_failure {
+        ("down", retry_note(fix))
+    } else {
+        ("ok", fix.to_string())
+    })
+}
+
+/// The plain reason of an unavailable route, and the way back: Doctor's "Run the check again".
+pub(crate) fn retry_note(fix: &str) -> String {
+    format!("{fix}. After you fix it, use Run the check again in Doctor.")
+}
+
 /// Why the operator's gateway will refuse a route, when it is known ahead of the first message:
 /// its spend guard answers HTTP 402 to a model without a confirmed price. `None` for a route the
 /// gateway will serve. Read-only: aura never sets a price.
@@ -293,6 +322,58 @@ fn route_price(x: &routes::Route, billing: &str) -> Option<Value> {
 
 #[cfg(test)]
 mod route_tests {
+    use aura_core::accounts::Launch;
+
+    #[test]
+    fn the_doctor_query_the_page_sends_parses() {
+        let q = |u: &str| {
+            axum::extract::Query::<super::DoctorQ>::try_from_uri(&u.parse().unwrap())
+                .map(|q| q.0.refresh)
+        };
+        assert_eq!(q("/api/v1/doctor?refresh=true").ok(), Some(true));
+        assert_eq!(q("/api/v1/doctor?refresh=1").ok(), Some(true));
+        assert_eq!(q("/api/v1/doctor?refresh=false").ok(), Some(false));
+        assert_eq!(q("/api/v1/doctor?refresh=0").ok(), Some(false));
+        assert_eq!(q("/api/v1/doctor").ok(), Some(false));
+        assert!(q("/api/v1/doctor?refresh=maybe").is_err());
+    }
+
+    fn launch(confirmed: bool, fix: Option<&str>) -> Launch {
+        Launch {
+            agent: "k".into(),
+            build: "b".into(),
+            provider: "p".into(),
+            kind: "account",
+            identity: None,
+            key_label: None,
+            source: String::new(),
+            note: String::new(),
+            state: "not_signed_in",
+            state_reason: String::new(),
+            fix: fix.map(str::to_string),
+            confirmed_failure: confirmed,
+        }
+    }
+
+    #[test]
+    fn a_confirmed_login_failure_makes_the_plan_route_unavailable_with_a_retry_path() {
+        let fix = "Kimi Code is not signed in: run `kimi login`";
+        let (h, note) = super::plan_login_health(&launch(true, Some(fix))).unwrap();
+        assert_eq!(h, "down");
+        assert!(
+            note.starts_with(fix) && note.contains("Run the check again"),
+            "{note}"
+        );
+        // a guess from local files is only a warning
+        assert_eq!(
+            super::plan_login_health(&launch(false, Some(fix)))
+                .unwrap()
+                .0,
+            "ok"
+        );
+        assert!(super::plan_login_health(&launch(true, None)).is_none());
+    }
+
     #[test]
     fn a_gateway_route_the_spend_guard_refuses_is_not_answering() {
         let un = aura_core::routes::parse_unpriced(
@@ -601,6 +682,29 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     let st3 = st.clone();
     let (label, group) = blocking(move || route_label(&st3, &m, route.as_deref())).await?;
     let id = planned.spec.session.clone();
+    // who this launch runs as, taken now and kept with the session
+    let launch = {
+        let (st5, m5, b5) = (
+            st.clone(),
+            planned.manifest.clone(),
+            planned.spec.build.clone(),
+        );
+        blocking(move || {
+            let tools = crate::money::cached_tools(&st5);
+            let hub_who = tools
+                .hub
+                .as_ref()
+                .and_then(aura_core::accounts::hub_identity);
+            aura_core::accounts::resolve_named(
+                &m5,
+                Some(&b5),
+                &aura_core::paths::home(),
+                &aura_core::accounts::Env::from_process(),
+                hub_who.as_ref(),
+            )
+        })
+        .await?
+    };
     let meta = Meta {
         id: id.clone(),
         agent: planned.manifest.name.clone(),
@@ -613,6 +717,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         started_at: now_rfc3339(),
         native_steer: planned.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
         opened: std::time::Instant::now(),
+        launch: Some(launch),
     };
     let lv = Arc::new(Live::new(meta));
     live::lock(&st.sessions).insert(id.clone(), lv.clone());

@@ -396,3 +396,38 @@ fn a_failed_read_keeps_the_list_an_earlier_probe_saved() {
     assert_eq!(v["models_offered"][0]["id"], "a");
     assert!(v["models_offered_error"].is_string());
 }
+
+#[test]
+fn a_credential_in_a_session_new_error_is_masked_in_the_result_and_in_the_saved_sheet() {
+    let got = aura_core::probe::capture_models(
+        &manifest("acp"),
+        &argv("agent_acp.py", "secreterr"),
+        &opts(),
+    );
+    let why = got
+        .iter()
+        .find(|(n, _)| *n == "models_offered_error")
+        .unwrap()
+        .1
+        .clone();
+    let why = why.as_str().unwrap();
+    assert!(why.contains("auth required"), "{why}");
+    for secret in ["00000000-1111-2222-3333-444444444444", "fakecookievalue1"] {
+        assert!(!why.contains(secret), "{why}");
+    }
+    // whatever a caller hands save_sheet, the file never carries the secret
+    let d = std::env::temp_dir().join(format!("aura-mask-{}", std::process::id()));
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("AURA_HOME", &d);
+    let raw = serde_json::json!({"agent": "m", "models_offered_error":
+        "session/new: refresh_token=00000000-1111-2222-3333-444444444444 Cookie: session=fakecookievalue1"});
+    aura_core::probe::save_sheet("m", &raw).unwrap();
+    let text = std::fs::read_to_string(aura_core::probe::sheet_path("m")).unwrap();
+    std::env::remove_var("AURA_HOME");
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(
+        !text.contains("00000000-1111") && !text.contains("fakecookievalue1"),
+        "{text}"
+    );
+    assert!(text.contains("[redacted]"), "{text}");
+}

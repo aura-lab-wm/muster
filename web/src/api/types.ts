@@ -168,6 +168,9 @@ export interface SessionSummary {
   cost: { charged_usd: number; est_usd: number } | null;
   started_at: string;
   turns: number;
+  /** The account the session launched with, captured when it started. Absent for a session whose
+   *  start was not seen by this server (a recent one): its plan use is then not shown. */
+  account?: LaunchAccount | null;
 }
 
 export interface TurnSummary {

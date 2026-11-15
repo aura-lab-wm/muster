@@ -182,6 +182,18 @@ fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
+/// One `aura routes --refresh` row. The reason can come from an agent's own error text, so it is
+/// masked here again, at the output boundary.
+fn refresh_line(n: &str, r: &Result<usize, String>) -> String {
+    match r {
+        Ok(k) => format!("{n}: {k} models offered"),
+        Err(e) => format!(
+            "{n}: could not read the model list ({})",
+            aura_core::sanitize::mask_trunc(e, 160)
+        ),
+    }
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
@@ -266,10 +278,7 @@ fn run() -> Result<ExitCode> {
                 let rows = probe::refresh_catalogues(&reg, agent.as_deref(), &ProbeOpts::default());
                 if !json {
                     for (n, r) in &rows {
-                        match r {
-                            Ok(k) => eprintln!("{n}: {k} models offered"),
-                            Err(e) => eprintln!("{n}: could not read the model list ({e})"),
-                        }
+                        eprintln!("{}", refresh_line(n, r));
                     }
                 }
             }
@@ -583,4 +592,19 @@ fn run() -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refresh_line;
+
+    #[test]
+    fn the_refresh_row_masks_a_credential_in_the_reason() {
+        let line = refresh_line(
+            "k",
+            &Err("session/new: refresh_token=00000000-1111-2222-3333-444444444444".into()),
+        );
+        assert!(!line.contains("00000000-1111"), "{line}");
+        assert!(line.contains("[redacted]"), "{line}");
+    }
 }

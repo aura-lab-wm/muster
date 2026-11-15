@@ -112,6 +112,103 @@ impl Identity {
     }
 }
 
+// ---- presence-only projections ----------------------------------------------------------------
+
+/// "Is there a non-empty value here?" without keeping the value: the deserializer looks at the
+/// value and drops it, so a key or token never lands in memory as a `String` or `Value`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Present(pub bool);
+
+impl<'de> Deserialize<'de> for Present {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Present;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_str<E: Error>(self, v: &str) -> Result<Present, E> {
+                Ok(Present(!v.is_empty()))
+            }
+            fn visit_bool<E: Error>(self, _: bool) -> Result<Present, E> {
+                Ok(Present(true))
+            }
+            fn visit_i64<E: Error>(self, _: i64) -> Result<Present, E> {
+                Ok(Present(true))
+            }
+            fn visit_u64<E: Error>(self, _: u64) -> Result<Present, E> {
+                Ok(Present(true))
+            }
+            fn visit_f64<E: Error>(self, _: f64) -> Result<Present, E> {
+                Ok(Present(true))
+            }
+            fn visit_unit<E: Error>(self) -> Result<Present, E> {
+                Ok(Present(false))
+            }
+            fn visit_none<E: Error>(self) -> Result<Present, E> {
+                Ok(Present(false))
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(self, d: D2) -> Result<Present, D2::Error> {
+                d.deserialize_any(V)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Present, A::Error> {
+                let mut any = false;
+                while a.next_element::<IgnoredAny>()?.is_some() {
+                    any = true;
+                }
+                Ok(Present(any))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Present, A::Error> {
+                let mut any = false;
+                while a.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {
+                    any = true;
+                }
+                Ok(Present(any))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// `security.auth.selectedType` of a Gemini / Qwen settings file: the type, nothing else.
+#[derive(Debug, Deserialize)]
+pub(crate) struct AuthSettings {
+    security: Option<AuthSecurity>,
+}
+#[derive(Debug, Deserialize)]
+struct AuthSecurity {
+    auth: Option<AuthSelected>,
+}
+#[derive(Debug, Deserialize)]
+struct AuthSelected {
+    #[serde(rename = "selectedType")]
+    selected_type: Option<String>,
+}
+impl AuthSettings {
+    fn selected_type(self) -> Option<String> {
+        self.security?.auth?.selected_type.map(|t| t.to_lowercase())
+    }
+}
+
+/// Muse's `auth.json`: whether any provider is listed, never what is in it.
+#[derive(Debug, Deserialize)]
+pub(crate) struct MuseAuth {
+    providers: Option<Present>,
+}
+
+/// `accounts-state.json`: per provider, the terminal flag and the error kind.
+#[derive(Debug, Deserialize)]
+pub(crate) struct HubState {
+    providers: Option<BTreeMap<String, HubProviderState>>,
+}
+#[derive(Debug, Deserialize)]
+struct HubProviderState {
+    terminal: Option<bool>,
+    #[serde(rename = "errorKind")]
+    error_kind: Option<String>,
+}
+
 // ---- file reading -------------------------------------------------------------------------
 
 fn read_capped(p: &Path) -> Option<Vec<u8>> {
@@ -229,17 +326,23 @@ pub fn claude_login(home: &Path, env: &Env) -> Login {
     }
 }
 
-#[derive(Deserialize)]
-struct CodexAuth {
+#[derive(Debug, Deserialize)]
+pub(crate) struct CodexAuth {
     auth_mode: Option<String>,
+    /// Whether an API key is set; the key itself is dropped while parsing.
     #[serde(rename = "OPENAI_API_KEY")]
-    api_key: Option<Value>,
+    has_api_key: Option<Present>,
     tokens: Option<CodexTokens>,
 }
 #[derive(Deserialize)]
 struct CodexTokens {
     id_token: Option<String>,
     account_id: Option<String>,
+}
+impl std::fmt::Debug for CodexTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CodexTokens { .. }")
+    }
 }
 #[derive(Deserialize)]
 struct CodexClaims {
@@ -270,11 +373,7 @@ pub fn codex_login(home: &Path, env: &Env) -> Login {
     let Some(a) = read_json::<CodexAuth>(&dir.join("auth.json")) else {
         return Login::None;
     };
-    let key_set = a
-        .api_key
-        .as_ref()
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.is_empty());
+    let key_set = a.has_api_key.is_some_and(|p| p.0);
     let mode = a.auth_mode.as_deref().unwrap_or("").to_lowercase();
     if mode == "apikey" || (key_set && mode.is_empty()) {
         return Login::ApiKey;
@@ -311,11 +410,8 @@ struct GoogleAccounts {
 
 /// Gemini CLI: the active Google account of `~/.gemini/google_accounts.json`.
 pub fn gemini_login(home: &Path) -> Login {
-    let mode = read_json::<Value>(&home.join(".gemini/settings.json")).and_then(|v| {
-        v["security"]["auth"]["selectedType"]
-            .as_str()
-            .map(str::to_lowercase)
-    });
+    let mode = read_json::<AuthSettings>(&home.join(".gemini/settings.json"))
+        .and_then(AuthSettings::selected_type);
     if mode.as_deref().is_some_and(|m| m.contains("api-key")) {
         return Login::ApiKey;
     }
@@ -409,11 +505,8 @@ pub fn kimi_login(home: &Path) -> Login {
 /// Qwen Code: `security.auth.selectedType` of `~/.qwen/settings.json`; an OpenAI-compatible type
 /// runs on an API key from its `env` block. Only the type is read, never a key value.
 pub fn qwen_login(home: &Path) -> Login {
-    let t = read_json::<Value>(&home.join(".qwen/settings.json")).and_then(|v| {
-        v["security"]["auth"]["selectedType"]
-            .as_str()
-            .map(str::to_lowercase)
-    });
+    let t = read_json::<AuthSettings>(&home.join(".qwen/settings.json"))
+        .and_then(AuthSettings::selected_type);
     match t.as_deref() {
         Some("qwen-oauth") => Login::SignedIn,
         Some(_) => Login::ApiKey,
@@ -423,13 +516,8 @@ pub fn qwen_login(home: &Path) -> Login {
 
 /// Muse: `~/.config/muse/auth.json` lists provider names only.
 pub fn muse_login(home: &Path) -> Login {
-    let has = read_json::<Value>(&home.join(".config/muse/auth.json")).is_some_and(|v| {
-        match &v["providers"] {
-            Value::Array(a) => !a.is_empty(),
-            Value::Object(o) => !o.is_empty(),
-            _ => false,
-        }
-    });
+    let has = read_json::<MuseAuth>(&home.join(".config/muse/auth.json"))
+        .is_some_and(|a| a.providers.is_some_and(|p| p.0));
     if has {
         Login::SignedIn
     } else {
@@ -503,15 +591,15 @@ pub fn hub_accounts_json(accounts: &Value, status_identity: Option<&Identity>) -
 /// accounts. Only the provider names and whether each is in a terminal failure are returned.
 pub fn hub_state_file(home: &Path) -> Value {
     let p = home.join(".dsh/model-hub/accounts-state.json");
-    let Some(v) = read_json::<Value>(&p) else {
+    let Some(v) = read_json::<HubState>(&p) else {
         return json!({"present": false, "providers": []});
     };
-    let provs: Vec<Value> = v["providers"]
-        .as_object()
+    let provs: Vec<Value> = v
+        .providers
         .into_iter()
         .flatten()
         .map(|(k, s)| {
-            json!({"provider": k, "terminal": s["terminal"] == true, "error": s["errorKind"].as_str()})
+            json!({"provider": k, "terminal": s.terminal == Some(true), "error": s.error_kind})
         })
         .collect();
     json!({"present": true, "lists_accounts": false, "providers": provs})
@@ -541,6 +629,9 @@ pub struct Launch {
     pub state_reason: String,
     /// What to do about it, when known (`Kimi Code is not signed in: run \`kimi login\``).
     pub fix: Option<String>,
+    /// The state is not a guess from local files: a real start of this build, as this account,
+    /// was refused for it (see [`note_start`]).
+    pub confirmed_failure: bool,
 }
 
 impl Launch {
@@ -567,6 +658,7 @@ impl Launch {
             "account": self.identity.as_ref().map(Identity::to_json),
             "source": self.source, "note": self.note,
             "state": self.state, "state_reason": self.state_reason, "fix": self.fix,
+            "confirmed_failure": self.confirmed_failure,
         })
     }
 }
@@ -627,6 +719,7 @@ fn resolve_identity(
         state: "unknown",
         state_reason: String::new(),
         fix: None,
+        confirmed_failure: false,
     };
     let from_login = |l: Login, source: &str, signed_note: &str, none_note: &str| match l {
         Login::Account(i) => mk("account", Some(i), source, ""),
@@ -847,10 +940,77 @@ fn now_s() -> u64 {
         .unwrap_or(0)
 }
 
+/// The files an agent's login is read from. Only their path, size and mtime are used to tell one
+/// credential generation from the next; their content is never read for that.
+fn login_files(agent: &str, home: &Path, env: &Env) -> Vec<PathBuf> {
+    let rel = |p: &str| home.join(p);
+    match agent {
+        "claude" => vec![match &env.claude_config_dir {
+            Some(d) => d.join(".claude.json"),
+            None => rel(".claude.json"),
+        }],
+        "codex" => vec![env
+            .codex_home
+            .clone()
+            .unwrap_or_else(|| rel(".codex"))
+            .join("auth.json")],
+        "gemini" => vec![
+            rel(".gemini/settings.json"),
+            rel(".gemini/google_accounts.json"),
+        ],
+        "agy" => vec![
+            rel(".gemini/jetski-standalone-oauth-token"),
+            rel(".gemini/google_accounts.json"),
+        ],
+        "copilot" => vec![env
+            .gh_config_dir
+            .clone()
+            .unwrap_or_else(|| rel(".config/gh"))
+            .join("hosts.yml")],
+        "grok" => vec![rel(".grok/auth.json")],
+        "kimi" => vec![rel(".kimi-code/credentials/kimi-code.json")],
+        "qwen" => vec![rel(".qwen/settings.json")],
+        "muse" => vec![rel(".config/muse/auth.json")],
+        _ => vec![],
+    }
+}
+
+/// What a recorded start failure is about: the build, the account identity that was in use, and a
+/// fingerprint of the login files (path, size, mtime; never content). Signing in as someone else,
+/// or signing in again, changes it and the old failure stops counting.
+pub fn failure_scope(l: &Launch, home: &Path, env: &Env) -> String {
+    let files: Vec<String> = login_files(&l.agent, home, env)
+        .iter()
+        .map(|p| match std::fs::metadata(p) {
+            Ok(md) => {
+                let t = md
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                format!("{}:{}:{t}", p.display(), md.len())
+            }
+            Err(_) => format!("{}:absent", p.display()),
+        })
+        .collect();
+    // the hub's account is not known where a start is recorded, so `dsh` is scoped by its build
+    let who = if l.agent == "dsh" {
+        String::new()
+    } else {
+        l.key().unwrap_or_else(|| l.kind.to_string())
+    };
+    format!("{}|{}|{}", l.build, who, files.join(","))
+}
+
+/// The scope of the failure of `build` of `m` as things are now.
+pub fn current_scope(m: &Manifest, build: Option<&str>, home: &Path, env: &Env) -> String {
+    failure_scope(&resolve_named(m, build, home, env, None), home, env)
+}
+
 /// Record the outcome of a real start: an auth or licence error is stored (state, plain reason,
-/// time) for that agent; a successful start clears it; any other error leaves it alone. Only the
-/// masked, cut reason is stored, never the raw error.
-pub fn note_start(aura_home: &Path, agent: &str, result: Result<(), &str>) {
+/// time, scope) for that agent; a successful start clears it; any other error leaves it alone.
+/// Only the masked, cut reason is stored, never the raw error.
+pub fn note_start(aura_home: &Path, agent: &str, scope: &str, result: Result<(), &str>) {
     let p = state_path(aura_home);
     let mut m: BTreeMap<String, Value> = read_json(&p).unwrap_or_default();
     match result {
@@ -863,41 +1023,65 @@ pub fn note_start(aura_home: &Path, agent: &str, result: Result<(), &str>) {
             Some((state, reason)) => {
                 m.insert(
                     agent.to_string(),
-                    json!({"state": state, "reason": reason, "at": now_s()}),
+                    json!({"state": state, "reason": reason, "at": now_s(), "scope": scope}),
                 );
             }
             None => return,
         },
     }
-    if let Ok(b) = serde_json::to_vec_pretty(&m) {
+    write_state(&p, &m);
+}
+
+fn write_state(p: &Path, m: &BTreeMap<String, Value>) {
+    if let Ok(b) = serde_json::to_vec_pretty(m) {
         if let Some(d) = p.parent() {
             let _ = crate::fsx::create_private_dir_all(d);
         }
-        let _ = std::fs::write(&p, b);
-        let _ = crate::fsx::set_private_file(&p);
+        let _ = std::fs::write(p, b);
+        let _ = crate::fsx::set_private_file(p);
     }
 }
 
-/// Apply the agent's last recorded start error, when it is recent, over the local state.
-pub fn overlay_start_error(l: &mut Launch, m: &Manifest, aura_home: &Path) {
+/// Forget the recorded start failure of an agent (a catalogue refresh just reached its session).
+pub fn clear_start_error(aura_home: &Path, agent: &str) {
+    let p = state_path(aura_home);
+    let mut m: BTreeMap<String, Value> = read_json(&p).unwrap_or_default();
+    if m.remove(agent).is_some() {
+        write_state(&p, &m);
+    }
+}
+
+/// The agent's recorded start failure for THIS account and credential generation, when it is
+/// recent. `None` once the build, account or login files have changed since.
+fn current_failure(
+    l: &Launch,
+    aura_home: &Path,
+    home: &Path,
+    env: &Env,
+) -> Option<(&'static str, String)> {
     let rec: Option<BTreeMap<String, Value>> = read_json(&state_path(aura_home));
-    let Some(r) = rec.and_then(|mut x| x.remove(&l.agent)) else {
-        return;
-    };
+    let r = rec.and_then(|mut x| x.remove(&l.agent))?;
     let fresh = r["at"]
         .as_u64()
         .is_some_and(|t| now_s().saturating_sub(t) <= START_ERROR_TTL_S);
     let state = match r["state"].as_str() {
         Some("no_licence") => "no_licence",
         Some("not_signed_in") => "not_signed_in",
-        _ => return,
+        _ => return None,
     };
-    if !fresh {
-        return;
+    let same = r["scope"].as_str() == Some(failure_scope(l, home, env).as_str());
+    (fresh && same).then(|| (state, r["reason"].as_str().unwrap_or("").to_string()))
+}
+
+/// Apply the agent's last recorded start error over the local state, when it is recent and was
+/// recorded for this same build, account and login files.
+pub fn overlay_start_error(l: &mut Launch, m: &Manifest, aura_home: &Path, home: &Path, env: &Env) {
+    if let Some((state, reason)) = current_failure(l, aura_home, home, env) {
+        l.state = state;
+        l.state_reason = reason;
+        l.fix = fix_line(m, state);
+        l.confirmed_failure = true;
     }
-    l.state = state;
-    l.state_reason = r["reason"].as_str().unwrap_or("").to_string();
-    l.fix = fix_line(m, state);
 }
 
 /// [`resolve_named`] with the last recorded start error applied.
@@ -910,7 +1094,7 @@ pub fn resolve_state(
     hub: Option<&Identity>,
 ) -> Launch {
     let mut l = resolve_named(m, build, home, env, hub);
-    overlay_start_error(&mut l, m, aura_home);
+    overlay_start_error(&mut l, m, aura_home, home, env);
     l
 }
 
@@ -950,7 +1134,7 @@ pub fn document(
                     .collect()
             };
             for b in &mut builds {
-                overlay_start_error(b, m, aura_home);
+                overlay_start_error(b, m, aura_home, home, env);
             }
             json!({
                 "agent": m.name, "display": m.display,
@@ -1275,15 +1459,17 @@ mod tests {
             resolve_state(&kimi, None, h.path(), a.path(), &Env::default(), None).state,
             "signed_in"
         );
+        let sc = current_scope(&kimi, None, h.path(), &Env::default());
         note_start(
             a.path(),
             "kimi",
+            &sc,
             Err("session/new failed: Authentication required"),
         );
         let l = resolve_state(&kimi, None, h.path(), a.path(), &Env::default(), None);
         assert_eq!(l.state, "not_signed_in");
         assert!(l.state_reason.contains("Authentication required"));
-        note_start(a.path(), "kimi", Ok(()));
+        note_start(a.path(), "kimi", &sc, Ok(()));
         assert_eq!(
             resolve_state(&kimi, None, h.path(), a.path(), &Env::default(), None).state,
             "signed_in"
@@ -1300,9 +1486,11 @@ mod tests {
             r#"{"active":"g@example.test"}"#,
         );
         let g = manifest("gemini", &[]);
+        let sc = current_scope(&g, None, h.path(), &Env::default());
         note_start(
             a.path(),
             "gemini",
+            &sc,
             Err("session/new failed: Permission 'cloudaicompanion.licenses.selfAssign' denied"),
         );
         let l = resolve_state(&g, None, h.path(), a.path(), &Env::default(), None);
@@ -1311,8 +1499,8 @@ mod tests {
             l.fix.as_deref(),
             Some("X's Google account has no Code Assist licence")
         );
-        note_start(a.path(), "gemini", Ok(()));
-        note_start(a.path(), "gemini", Err("connection reset"));
+        note_start(a.path(), "gemini", &sc, Ok(()));
+        note_start(a.path(), "gemini", &sc, Err("connection reset"));
         assert_eq!(
             resolve_state(&g, None, h.path(), a.path(), &Env::default(), None).state,
             "signed_in"
@@ -1321,10 +1509,75 @@ mod tests {
         note_start(
             a.path(),
             "gemini",
+            &sc,
             Err("Authentication required sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"),
         );
         let raw = std::fs::read_to_string(a.path().join("account-state.json")).unwrap();
         assert!(!raw.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+    }
+
+    #[test]
+    fn a_saved_failure_stops_counting_when_the_account_or_login_changes() {
+        let a = tempfile::tempdir().unwrap();
+        let h = tempfile::tempdir().unwrap();
+        let claude = manifest("claude", &[]);
+        let who = |e: &str| format!(r#"{{"oauthAccount":{{"emailAddress":"{e}"}}}}"#);
+        put(h.path(), ".claude.json", &who("a@example.test"));
+        let env = Env::default();
+        let sc = current_scope(&claude, None, h.path(), &env);
+        note_start(a.path(), "claude", &sc, Err("Authentication required"));
+        let l = resolve_state(&claude, None, h.path(), a.path(), &env, None);
+        assert_eq!(l.state, "not_signed_in", "same account: the failure holds");
+        // signing in as someone else clears it
+        put(h.path(), ".claude.json", &who("b@example.test"));
+        let l = resolve_state(&claude, None, h.path(), a.path(), &env, None);
+        assert_eq!(l.state, "signed_in", "a different account is not blamed");
+        // a catalogue refresh forgets it explicitly
+        let sc = current_scope(&claude, None, h.path(), &env);
+        note_start(a.path(), "claude", &sc, Err("Authentication required"));
+        assert_eq!(
+            resolve_state(&claude, None, h.path(), a.path(), &env, None).state,
+            "not_signed_in"
+        );
+        clear_start_error(a.path(), "claude");
+        assert_eq!(
+            resolve_state(&claude, None, h.path(), a.path(), &env, None).state,
+            "signed_in"
+        );
+    }
+
+    #[test]
+    fn login_readers_keep_no_secret_value() {
+        const FAKE: &str = "fake-secret-value-0000";
+        // codex: the API key is reduced to "set or not"
+        let a: CodexAuth = serde_json::from_str(&format!(
+            r#"{{"auth_mode":"apikey","OPENAI_API_KEY":"{FAKE}","tokens":{{"id_token":"{FAKE}","refresh_token":"{FAKE}"}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(a.has_api_key, Some(Present(true)));
+        assert!(!format!("{a:?}").contains(FAKE), "{a:?}");
+        // qwen / gemini settings: the auth type only, whatever else the file holds
+        let q: AuthSettings = serde_json::from_str(&format!(
+            r#"{{"env":{{"OPENAI_API_KEY":"{FAKE}"}},"security":{{"auth":{{"selectedType":"openai","apiKey":"{FAKE}"}}}}}}"#
+        ))
+        .unwrap();
+        assert!(!format!("{q:?}").contains(FAKE), "{q:?}");
+        assert_eq!(q.selected_type().as_deref(), Some("openai"));
+        // muse: provider presence, no provider content
+        let m: MuseAuth = serde_json::from_str(&format!(
+            r#"{{"providers":{{"x":{{"api_key":"{FAKE}"}}}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(m.providers, Some(Present(true)));
+        assert!(!format!("{m:?}").contains(FAKE));
+        let e: MuseAuth = serde_json::from_str(r#"{"providers":[]}"#).unwrap();
+        assert_eq!(e.providers, Some(Present(false)));
+        // hub state: flags and an error kind, nothing else
+        let s: HubState = serde_json::from_str(&format!(
+            r#"{{"providers":{{"p":{{"terminal":true,"errorKind":"expired","refreshToken":"{FAKE}"}}}}}}"#
+        ))
+        .unwrap();
+        assert!(!format!("{s:?}").contains(FAKE), "{s:?}");
     }
 
     #[test]

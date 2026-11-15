@@ -262,10 +262,18 @@ impl Session {
     /// the `Error` of a failed start) arrives on `out_tx`'s receiver, which the caller keeps.
     pub async fn open(p: Planned, o: SessionOpts, out_tx: mpsc::Sender<Event>) -> Result<Session> {
         let (agent, home) = (p.manifest.name.clone(), o.home.clone());
+        // the account and login files the start runs with, captured before it begins
+        let scope = aura_core::accounts::current_scope(
+            &p.manifest,
+            Some(&p.spec.build),
+            &aura_core::paths::home(),
+            &aura_core::accounts::Env::from_process(),
+        );
         let r = Self::open_inner(p, o, out_tx).await;
-        // an auth or licence failure of a real start is remembered per agent (plain reason only)
+        // an auth or licence failure of a real start is remembered for that agent, build and
+        // account (plain reason only)
         let msg = r.as_ref().err().map(|e| e.to_string());
-        aura_core::accounts::note_start(&home, &agent, msg.as_deref().map_or(Ok(()), Err));
+        aura_core::accounts::note_start(&home, &agent, &scope, msg.as_deref().map_or(Ok(()), Err));
         r
     }
 

@@ -114,7 +114,7 @@ export const api = {
   routes: (agent: string, build?: string | null) => req<RawRoutesDoc>("GET", `/routes?agent=${enc(agent)}${build ? `&build=${enc(build)}` : ""}`).then(normalizeRoutes),
   accounts: () => req<AccountsDoc>("GET", "/accounts"),
   // `refresh`: read each agent's model list again first ("Run the check again")
-  doctor: (refresh = false) => req<DoctorDoc>("GET", refresh ? "/doctor?refresh=1" : "/doctor"),
+  doctor: (refresh = false) => req<DoctorDoc>("GET", refresh ? "/doctor?refresh=true" : "/doctor"),
   fleet: () => req<FleetRow[]>("GET", "/fleet"),
   money: (since: "today" | "7d") => req<MoneyDoc>("GET", `/money?since=${since}`),
   sessions: () => req<SessionSummary[]>("GET", "/sessions"),
