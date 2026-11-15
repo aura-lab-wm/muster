@@ -824,8 +824,13 @@ pub async fn close(State(st): St, Path(id): Path<String>) -> ApiResult {
     let lv = get_live(&st, &id)?;
     let taken = lv.session.lock().await.take();
     let Some(s) = taken else {
-        let closed = lock(&lv.state).closed;
-        return if closed {
+        // Nothing to close once the session has ended: closed already, the agent exited, or it
+        // never opened (a failed start). A quiet 200, so a client that closes twice never errors.
+        let ended = {
+            let g = lock(&lv.state);
+            g.closed || g.exited || g.opened == crate::live::FAILED
+        };
+        return if ended {
             Ok(Json(json!({"ok": true})))
         } else {
             Err(conflict("the session is not open"))
