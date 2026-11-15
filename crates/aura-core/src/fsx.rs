@@ -84,3 +84,104 @@ pub fn mode_bits(p: &Path) -> Option<u32> {
         None
     }
 }
+
+/// Create a NEW private file: `O_CREAT|O_EXCL|O_NOFOLLOW`, mode 0600 on Unix. An existing file
+/// (or a symlink in its place) is an error, never overwritten and never followed.
+pub fn create_new_private_file(p: &Path) -> io::Result<File> {
+    let mut o = private_open_options();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW);
+    o.open(p)
+}
+
+/// Write `bytes` to a new private file (see [`create_new_private_file`]), flush it, then make it
+/// read-only (0400 on Unix) so nothing writes it again.
+pub fn write_new_private_readonly(p: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut f = create_new_private_file(p)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o400))?;
+    }
+    Ok(())
+}
+
+/// The directory must be a real directory (not a symlink) owned by the current user; looser
+/// modes are tightened to 0700. Owned by someone else, a symlink, or not a directory is an error.
+/// (A hostile process running as the same user is out of scope: it can do anything the user can.)
+pub fn require_private_owned_dir(dir: &Path) -> io::Result<()> {
+    let m = std::fs::symlink_metadata(dir)?;
+    if m.file_type().is_symlink() || !m.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "not a plain directory (a symlink or a file)",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if m.uid() != unsafe { libc::geteuid() } {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "owned by another user",
+            ));
+        }
+        if m.permissions().mode() & 0o777 != 0o700 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_private_file_is_exclusive_readonly_and_never_follows_a_symlink() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.yml");
+        write_new_private_readonly(&p, b"one").unwrap();
+        assert_eq!(mode_bits(&p), Some(0o400));
+        // Never rewritten: a second create fails and the content stays.
+        assert!(write_new_private_readonly(&p, b"two").is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"one");
+        // A symlink planted at the path (to a file that exists or not) is refused, not followed.
+        let target = d.path().join("target");
+        let l = d.path().join("l.yml");
+        std::os::unix::fs::symlink(&target, &l).unwrap();
+        assert!(write_new_private_readonly(&l, b"x").is_err());
+        assert!(!target.exists());
+        std::fs::write(&target, b"keep").unwrap();
+        assert!(write_new_private_readonly(&l, b"x").is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_private_dir_must_be_a_real_directory_of_yours_and_is_tightened() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let ok = d.path().join("ok");
+        std::fs::create_dir(&ok).unwrap();
+        std::fs::set_permissions(&ok, std::fs::Permissions::from_mode(0o755)).unwrap();
+        require_private_owned_dir(&ok).unwrap();
+        assert_eq!(mode_bits(&ok), Some(0o700));
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&ok, &link).unwrap();
+        assert!(require_private_owned_dir(&link).is_err());
+        let file = d.path().join("f");
+        std::fs::write(&file, b"").unwrap();
+        assert!(require_private_owned_dir(&file).is_err());
+        assert!(require_private_owned_dir(&d.path().join("missing")).is_err());
+        // Owned by someone else: `/` belongs to root (skipped when the tests run as root).
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(require_private_owned_dir(Path::new("/")).is_err());
+            assert_ne!(mode_bits(Path::new("/")), Some(0o700));
+        }
+    }
+}

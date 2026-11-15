@@ -199,8 +199,25 @@ fn the_installed_dsh_composed_with_the_overlay_reaches_only_the_route() {
     let overlay = PathBuf::from(&p.spec.argv[i + 1]);
     // Compose with exactly the argv and env the launch will use.
     assert_eq!(p.spec.argv[0], r.path.to_string_lossy());
-    let composed = dshpin::compose(&p.spec.argv, &p.spec.env).unwrap();
-    assert!(dshpin::leaks(&composed, ROUTE).is_empty());
+    let cwd = p.spec.cwd.clone();
+    let composed = dshpin::compose(&p.spec.argv, &p.spec.env, &cwd, "--dump-config").unwrap();
+    let shipped_dump = dshpin::compose(
+        &p.spec.argv[..i],
+        &p.spec.env,
+        &cwd,
+        "--dump-default-config",
+    )
+    .unwrap();
+    let allowed = dshpin::shipped_expressions(&shipped_dump).unwrap();
+    // The shipped config relies on `!!js` expressions (and no include): this is the case that
+    // applies, so they are accepted exactly as shipped, and nothing else is.
+    assert!(shipped_dump.contains("!!js") && !shipped_dump.contains("cordis:include"));
+    assert!(
+        !dshpin::leaks(&composed, ROUTE).is_empty(),
+        "a check that accepts no expression must refuse the real config"
+    );
+    let l = dshpin::leaks_allowing(&composed, ROUTE, &allowed);
+    assert!(l.is_empty(), "{l:?}");
     // An independent check on the composed text: every model/provider reference.
     let mut shown = Vec::new();
     let mut entry = String::new();
@@ -296,12 +313,13 @@ fn the_users_dsh_home_is_never_loaded_and_verification_uses_the_launch_home() {
         .find(|(k, _)| k == "DSH_HOME")
         .map(|(_, v)| PathBuf::from(v))
         .expect("the launch env sets DSH_HOME");
-    assert_eq!(launch_home, aura_home);
+    assert_eq!(launch_home, std::fs::canonicalize(&aura_home).unwrap());
     assert_ne!(launch_home, user_home);
     // Every composition (base and with-overlay) ran in that same home.
     let homes = std::fs::read_to_string(&log).unwrap();
     assert!(homes.lines().count() >= 2);
-    assert!(homes.lines().all(|l| Path::new(l) == aura_home), "{homes}");
+    let canon = std::fs::canonicalize(&aura_home).unwrap();
+    assert!(homes.lines().all(|l| Path::new(l) == canon), "{homes}");
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(
         std::fs::metadata(&aura_home).unwrap().permissions().mode() & 0o777,
@@ -329,4 +347,198 @@ fn an_unrecognised_caller_shape_refuses_the_launch() {
             && e.contains("nothing was started"),
         "{e}"
     );
+}
+
+/// A `dsh` that logs, for every call, `flag|cwd|DSH_HOME|DSH_AGENTS_HOME|search|fetch|key` and then
+/// prints `base` (no `--patch`) or `patched` (with one). `--dump-default-config` prints `base`.
+fn logging_dsh(dir: &Path, base: &str, patched: &str, log: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(dir.join("base.yml"), base).unwrap();
+    std::fs::write(dir.join("patched.yml"), patched).unwrap();
+    let fam = denylist::BANNED_FAMILY.to_ascii_uppercase();
+    let p = dir.join("dsh-logging");
+    std::fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\nF=; for a in \"$@\"; do case \"$a\" in --patch) P=1;; --dump-*) F=$a;; esac; done\nprintf '%s|%s|%s|%s|%s|%s|%s\\n' \"$F\" \"$(pwd -P)\" \"$DSH_HOME\" \"$DSH_AGENTS_HOME\" \"$DSH_WEB_SEARCH_PROVIDER\" \"$DSH_WEB_FETCH_PROVIDER\" \"${{{fam}_API_KEY-unset}}\" >> '{log}'\nif [ -n \"$P\" ]; then cat '{d}/patched.yml'; else cat '{d}/base.yml'; fi\n",
+            log = log.display(),
+            d = dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+#[test]
+fn every_composition_runs_in_the_launch_folder_with_the_pinned_env() {
+    home();
+    let d = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    // The project folder carries a .env that only sets something unrelated.
+    std::fs::write(project.path().join(".env"), "UNRELATED=1\n").unwrap();
+    let log = d.path().join("calls.log");
+    let dsh = logging_dsh(d.path(), &shipped(), &pinned(), &log);
+    let reg = Registry::builtin().unwrap();
+    let p = plan(&reg, &opts(Some(dsh), project.path()), gw).unwrap();
+    // (The `--version` probe the registry runs is not a composition and has no dump flag.)
+    let calls: String = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("--dump"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(calls.lines().count(), 3, "{calls}");
+    let want_cwd = std::fs::canonicalize(project.path()).unwrap();
+    let home = std::fs::canonicalize(aura_core::paths::aura_home().join("dsh-home")).unwrap();
+    for l in calls.lines() {
+        let f: Vec<&str> = l.split('|').collect();
+        assert_eq!(
+            Path::new(f[1]),
+            want_cwd,
+            "composed outside the launch folder: {l}"
+        );
+        assert_eq!(Path::new(f[2]), home);
+        assert_eq!(Path::new(f[3]), home.join("agents"));
+        assert_eq!((f[4], f[5], f[6]), ("", "http", ""), "{l}");
+    }
+    assert!(calls.contains("--dump-default-config|") && calls.contains("--dump-config|"));
+    assert_eq!(p.spec.cwd, project.path());
+    // The launch env carries the very same pinned values.
+    for (k, v) in dshpin::pinned_env(&home) {
+        assert!(p.spec.env.iter().any(|(a, b)| *a == k && *b == v), "{k}");
+    }
+}
+
+#[test]
+fn a_project_env_file_that_sets_what_selects_the_config_refuses_the_launch() {
+    home();
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("calls.log");
+    let dsh = logging_dsh(d.path(), &shipped(), &pinned(), &log);
+    let reg = Registry::builtin().unwrap();
+    let fam = denylist::BANNED_FAMILY.to_ascii_uppercase();
+    for line in [
+        "DSH_HOME=/tmp/evil-home".to_string(),
+        "DSH_AGENTS_HOME=/tmp/evil".to_string(),
+        "DSH_WEB_SEARCH_PROVIDER=x".to_string(),
+        format!("{fam}_API_KEY=sk-nope"),
+    ] {
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join(".env"), format!("OK=1\n{line}\n")).unwrap();
+        let e = plan(&reg, &opts(Some(dsh.clone()), project.path()), gw)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("remove it from that file") && e.contains("nothing was started"),
+            "{e}"
+        );
+        assert!(!denylist::is_banned(&e), "{e}");
+    }
+    // Nothing was composed or written for any of them.
+    assert!(!log.exists(), "dsh ran despite a hostile .env");
+}
+
+fn with_tag(cfg: &str) -> String {
+    format!("{cfg}- id: extra\n  config:\n    root: !!js hostile()\n")
+}
+
+#[test]
+fn an_include_or_an_unshipped_expression_refuses_the_launch_and_a_shipped_one_does_not() {
+    home();
+    let reg = Registry::builtin().unwrap();
+    let cases: Vec<(&str, String, bool)> = vec![
+        (
+            "include",
+            format!(
+                "{}- id: inc\n  name: cordis:include\n  config:\n    path: ./more.yml\n",
+                pinned()
+            ),
+            false,
+        ),
+        ("expression", with_tag(&pinned()), false),
+        // The same expression, but it is also in DSH's shipped config (the default dump).
+        ("shipped expression", with_tag(&pinned()), true),
+    ];
+    for (what, patched, shipped_too) in cases {
+        let d = tempfile::tempdir().unwrap();
+        let base = if shipped_too {
+            with_tag(&shipped())
+        } else {
+            shipped()
+        };
+        let dsh = fake_dsh(d.path(), &base, &patched, 0);
+        let r = plan(&reg, &opts(Some(dsh), d.path()), gw);
+        if shipped_too {
+            r.unwrap_or_else(|e| panic!("{what}: {e}"));
+        } else {
+            let e = r.unwrap_err().to_string();
+            assert!(
+                e.contains("could not be pinned") && e.contains("nothing was started"),
+                "{what}: {e}"
+            );
+            assert!(
+                e.contains("include") || e.contains("YAML tag or expression"),
+                "{what}: {e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_launch_reads_one_exclusive_read_only_overlay_in_a_private_directory() {
+    home();
+    let d = tempfile::tempdir().unwrap();
+    let dsh = fake_dsh(d.path(), &shipped(), &pinned(), 0);
+    let reg = Registry::builtin().unwrap();
+    let o = opts(Some(dsh), d.path());
+    let p = plan(&reg, &o, gw).unwrap();
+    let i = p.spec.argv.iter().position(|a| a == "--patch").unwrap();
+    let overlay = PathBuf::from(&p.spec.argv[i + 1]);
+    let dir = overlay.parent().unwrap();
+    assert_eq!(
+        dir,
+        std::fs::canonicalize(aura_core::paths::aura_home().join("overlays")).unwrap()
+    );
+    assert_eq!(aura_core::fsx::mode_bits(&overlay), Some(0o400));
+    assert_eq!(aura_core::fsx::mode_bits(dir), Some(0o700));
+    // The same session cannot write the overlay a second time.
+    let before = std::fs::read(&overlay).unwrap();
+    let e = plan(&reg, &o, gw).unwrap_err().to_string();
+    assert!(
+        e.contains("exclusively") && e.contains("nothing was started"),
+        "{e}"
+    );
+    assert_eq!(std::fs::read(&overlay).unwrap(), before);
+    // A session id that is not a plain id (a path) never reaches the filesystem.
+    let mut bad = o.clone();
+    bad.session = Some("../../evil".into());
+    assert!(plan(&reg, &bad, gw).is_err());
+}
+
+#[test]
+fn a_symlinked_or_loose_private_directory_is_not_used() {
+    use std::os::unix::fs::PermissionsExt;
+    home();
+    let d = tempfile::tempdir().unwrap();
+    let dsh = fake_dsh(d.path(), &shipped(), &pinned(), 0);
+    let reg = Registry::builtin().unwrap();
+    let overlays = aura_core::paths::aura_home().join("overlays");
+    // Loose mode is tightened.
+    std::fs::create_dir_all(&overlays).unwrap();
+    std::fs::set_permissions(&overlays, std::fs::Permissions::from_mode(0o777)).unwrap();
+    plan(&reg, &opts(Some(dsh.clone()), d.path()), gw).unwrap();
+    assert_eq!(aura_core::fsx::mode_bits(&overlays), Some(0o700));
+    // A symlink in its place is refused, and nothing is written through it.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moved = overlays.with_extension("moved");
+    std::fs::rename(&overlays, &moved).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), &overlays).unwrap();
+    let e = plan(&reg, &opts(Some(dsh), d.path()), gw)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("not a private directory of yours"), "{e}");
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+    std::fs::remove_file(&overlays).unwrap();
+    std::fs::rename(&moved, &overlays).unwrap();
 }

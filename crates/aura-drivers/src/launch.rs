@@ -11,7 +11,7 @@ use aura_core::manifest::Manifest;
 use aura_core::registry::{self, Registry};
 use aura_core::routes::{self, Gateway};
 use aura_core::{denylist, dshpin, sanitize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The agents `rocco-agents exec` can launch on a gateway route.
 pub const LAUNCHER_AGENTS: [&str; 5] = ["claude", "codex", "grok", "kimi", "qwen"];
@@ -65,46 +65,63 @@ fn read_gateway_key() -> Result<String> {
 ///
 /// `callers` are further overlay entries that switch off every other model caller of DSH's
 /// composed config ([`dshpin::disable_patches`]), so the route is the only model it can reach.
+///
+/// The file is created exclusively (`O_CREAT|O_EXCL|O_NOFOLLOW`, 0600) in aura's private overlays
+/// directory and made read-only: it is written once, verified, and the launch reads that same
+/// file. (A hostile process running as the same user is out of scope: see `dshpin`.)
 fn write_overlay(session: &str, route: &str, ctx: Option<u64>, callers: &str) -> Result<PathBuf> {
-    let dir = aura_core::paths::aura_home().join("overlays");
-    aura_core::fsx::create_private_dir_all(&dir)?;
+    if session.is_empty()
+        || !session
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        bail!("the session id is not a plain id; nothing was started");
+    }
+    let dir = dshpin::aura_overlays_dir().map_err(|e| anyhow!(e))?;
     let path = dir.join(format!("{session}.patch.yml"));
     let text = format!(
         "- id: llm-pi-ai\n  config:\n    providers:\n      rocco-gateway:\n        displayName: rocco gateway\n        api: openai-completions\n        baseURL: \"{GATEWAY_BASE}\"\n        apiKeyEnv: {GATEWAY_KEY_ENV}\n        models:\n          - id: \"{route}\"\n            name: \"{route}\"\n            contextWindow: {}\n            input:\n              - text\n- id: agent-default-model\n  config:\n    provider: rocco-gateway\n    model: \"{route}\"\n- id: acp\n  config:\n    provider: rocco-gateway\n    model: \"{route}\"\n{callers}",
         ctx.unwrap_or(131072)
     );
-    std::fs::write(&path, text)?;
+    aura_core::fsx::write_new_private_readonly(&path, text.as_bytes()).map_err(|e| {
+        anyhow!("cannot create the session overlay exclusively ({e}); nothing was started")
+    })?;
     Ok(path)
 }
 
 /// Write the session's overlay and prove, before anything starts, that DSH's composed config with
-/// it reaches no model but `route` on the gateway. The composition runs the exact command the
-/// launch will run (`argv` + the overlay, same binary, same env including aura's own DSH home), so
-/// verification and launch see one configuration. Any other model caller found in the base config
-/// is switched off in the overlay; if the composed result still leaks, or cannot be composed or
-/// recognised, the launch is refused (fail closed) and the overlay is removed.
+/// it reaches no model but `route` on the gateway. The compositions run the exact command the
+/// launch will run (`argv` + the overlay, same binary, same env, same working directory `cwd`, with
+/// absolute canonical paths), so verification and launch see one configuration; the launch then
+/// reads the very overlay file that was verified. Any other model caller found in the base config
+/// is switched off in the overlay; an enabled include, a tag or expression that is not in DSH's
+/// shipped config, or a composed result that still leaks, cannot be composed or is not recognised
+/// refuses the launch (fail closed) and removes the overlay.
 fn pinned_overlay(
     argv: &[String],
     env: &[(String, String)],
+    cwd: &Path,
     session: &str,
     route: &str,
     ctx: Option<u64>,
 ) -> Result<PathBuf> {
     let refuse =
         |why: String| anyhow!("DSH could not be pinned to {route}: {why}; nothing was started");
-    let base = dshpin::compose(argv, env).map_err(&refuse)?;
+    let shipped = dshpin::compose(argv, env, cwd, "--dump-default-config").map_err(&refuse)?;
+    let allowed = dshpin::shipped_expressions(&shipped).unwrap_or_default();
+    let base = dshpin::compose(argv, env, cwd, "--dump-config").map_err(&refuse)?;
     let callers = dshpin::disable_patches(&base, route);
     let overlay = write_overlay(session, route, ctx, &callers)?;
     let mut launch = argv.to_vec();
     launch.extend(["--patch".into(), overlay.to_string_lossy().into_owned()]);
-    let composed = match dshpin::compose(&launch, env) {
+    let composed = match dshpin::compose(&launch, env, cwd, "--dump-config") {
         Ok(c) => c,
         Err(e) => {
             let _ = std::fs::remove_file(&overlay);
             return Err(refuse(e));
         }
     };
-    let leaks = dshpin::leaks(&composed, route);
+    let leaks = dshpin::leaks_allowing(&composed, route, &allowed);
     if !leaks.is_empty() {
         let _ = std::fs::remove_file(&overlay);
         return Err(refuse(format!(
@@ -286,10 +303,12 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                     let home = dshpin::aura_dsh_home().map_err(|e| {
                         anyhow!("DSH could not be pinned to {id}: {e}; nothing was started")
                     })?;
-                    let mut denv =
-                        vec![("DSH_HOME".to_string(), home.to_string_lossy().into_owned())];
+                    dshpin::check_env_files(&o.cwd, &home).map_err(|e| {
+                        anyhow!("DSH could not be pinned to {id}: {e}; nothing was started")
+                    })?;
+                    let mut denv = dshpin::pinned_env(&home);
                     denv.push((GATEWAY_KEY_ENV.into(), read_gateway_key()?));
-                    let overlay = pinned_overlay(&argv, &denv, &session, id, r.ctx)?;
+                    let overlay = pinned_overlay(&argv, &denv, &o.cwd, &session, id, r.ctx)?;
                     argv.extend(["--patch".into(), overlay.to_string_lossy().into_owned()]);
                     env.extend(denv);
                 }

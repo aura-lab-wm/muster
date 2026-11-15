@@ -254,9 +254,192 @@ impl<'a> Walk<'a> {
     }
 }
 
-fn walk(composed: &str, route: &str) -> Vec<Finding> {
+/// Every tagged scalar (a YAML tag such as `!!js` plus its text) in a config, as `tag\ntext`.
+/// Tagged values that are not scalars are never collected, so they can never be allowed.
+fn tag_set(root: &Value, out: &mut std::collections::HashSet<String>) {
+    match root {
+        Value::Tagged(t) => {
+            if let Value::String(s) = &t.value {
+                out.insert(format!("{}\n{s}", t.tag));
+            }
+            tag_set(&t.value, out);
+        }
+        Value::Sequence(s) => s.iter().for_each(|v| tag_set(v, out)),
+        Value::Mapping(m) => m.iter().for_each(|(k, v)| {
+            tag_set(k, out);
+            tag_set(v, out);
+        }),
+        _ => {}
+    }
+}
+
+/// Byte offsets of the YAML tag tokens (`!!js`, `!custom`, ...) in a dump: a `!` that starts a
+/// node, i.e. at the start of a line or after `:`, `-`, `?`, `[`, `{` or `,`. Over-matching (a `!`
+/// inside a block scalar that looks like that) only makes the check stricter.
+fn tag_offsets(text: &str) -> Vec<usize> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    for (i, &c) in b.iter().enumerate() {
+        if c != b'!' {
+            continue;
+        }
+        if i > 0 && !matches!(b[i - 1], b' ' | b'\t' | b'[' | b'{' | b',') {
+            continue;
+        }
+        // The last non-space byte before it on this line.
+        let before = text[..i].rsplit('\n').next().unwrap_or("");
+        match before.trim_end().bytes().last() {
+            None | Some(b':' | b'-' | b'?' | b'[' | b'{' | b',') => out.push(i),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// serde_yaml silently drops the `!!` (secondary handle) tags such as `!!js`, which DSH evaluates;
+/// rewriting `!!x` to `!x` makes every tag visible to the structural walk as a tagged value.
+fn normalise_tags(text: &str) -> String {
+    let mut s = text.to_string();
+    for off in tag_offsets(text).into_iter().rev() {
+        if s.as_bytes().get(off + 1) == Some(&b'!') {
+            s.remove(off + 1);
+        }
+    }
+    s
+}
+
+/// Each tag occurrence with its whole line and the deeper-indented lines that belong to it (a block
+/// scalar's body): `key: !!js >-` plus its lines. Location (key) and text are both part of it.
+fn tag_signatures(text: &str) -> std::collections::HashSet<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut starts = std::collections::BTreeSet::new();
+    let mut pos = 0usize;
+    let line_start: Vec<usize> = lines
+        .iter()
+        .map(|l| {
+            let s = pos;
+            pos += l.len() + 1;
+            s
+        })
+        .collect();
+    for off in tag_offsets(text) {
+        let idx = line_start.partition_point(|&s| s <= off) - 1;
+        starts.insert(idx);
+    }
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    starts
+        .into_iter()
+        .map(|i| {
+            let base = indent(lines[i]);
+            let mut sig = lines[i].trim().to_string();
+            for l in &lines[i + 1..] {
+                if l.trim().is_empty() || indent(l) > base {
+                    sig.push('\n');
+                    sig.push_str(l.trim());
+                } else {
+                    break;
+                }
+            }
+            sig
+        })
+        .collect()
+}
+
+/// What DSH's own shipped config contains in tags and expressions (from `--dump-default-config`:
+/// the installed package's bundle layers only, no user layer and no overlay). The launch accepts
+/// only these.
+#[derive(Debug, Clone, Default)]
+pub struct Shipped {
+    sigs: std::collections::HashSet<String>,
+    values: std::collections::HashSet<String>,
+}
+
+/// The shipped tags of a `--dump-default-config` text. `None` when it is not readable as YAML.
+pub fn shipped_expressions(default_dump: &str) -> Option<Shipped> {
+    let v = serde_yaml::from_str::<Value>(&normalise_tags(default_dump)).ok()?;
+    let mut values = std::collections::HashSet::new();
+    tag_set(&v, &mut values);
+    Some(Shipped {
+        sigs: tag_signatures(default_dump),
+        values,
+    })
+}
+
+const INCLUDE_NOTE: &str =
+    "an enabled include of another config file (its content is not part of this check)";
+const TAG_NOTE: &str = "a YAML tag or expression that is not in DSH's shipped config (DSH would evaluate it at runtime)";
+
+fn config_file_ext(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    l.ends_with(".yml") || l.ends_with(".yaml") || l.ends_with(".json")
+}
+
+/// Runtime behaviour the dump cannot show: DSH evaluates `!!js` (and any other tag) when it boots
+/// and expands an include entry by reading another file, neither of which `--dump-config` does.
+/// Fail closed: an enabled include-type entry (by id or plugin name) or an enabled entry whose
+/// config loads a file by `path`, and any tagged value that is not one of the shipped
+/// expressions, is a finding. (`disabled` itself may be an expression: that counts as enabled.)
+fn runtime_shape(v: &Value, allowed: &Shipped, off: bool, out: &mut Vec<Finding>) {
+    match v {
+        Value::Tagged(t) => {
+            let ok = matches!(&t.value, Value::String(s) if allowed.values.contains(&format!("{}\n{s}", t.tag)));
+            if !ok {
+                out.push(Finding {
+                    msg: TAG_NOTE.to_string(),
+                });
+            }
+            if !matches!(t.value, Value::String(_)) {
+                runtime_shape(&t.value, allowed, off, out);
+            }
+        }
+        Value::Sequence(s) => s.iter().for_each(|i| runtime_shape(i, allowed, off, out)),
+        Value::Mapping(m) => {
+            let id = match get(m, "id") {
+                Some(Value::String(s)) => Some(s.as_str()),
+                _ => None,
+            };
+            let disabled = id.is_some() && matches!(get(m, "disabled"), Some(Value::Bool(true)));
+            let off = off || disabled;
+            if let (Some(id), false) = (id, off) {
+                let name = match get(m, "name") {
+                    Some(Value::String(s)) => s.as_str(),
+                    _ => "",
+                };
+                let inc = base_name(name).to_ascii_lowercase().contains("include")
+                    || id.to_ascii_lowercase().contains("include");
+                let loads_file = matches!(
+                    get(m, "config"),
+                    Some(Value::Mapping(c)) if matches!(get(c, "path"), Some(Value::String(p)) if config_file_ext(p))
+                );
+                if inc || loads_file {
+                    out.push(Finding {
+                        msg: format!("{}: {INCLUDE_NOTE}", denylist::redact(id)),
+                    });
+                }
+            }
+            for (k, val) in m {
+                runtime_shape(k, allowed, off, out);
+                runtime_shape(val, allowed, off, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn walk(composed: &str, route: &str, allowed: &Shipped) -> Vec<Finding> {
     let mut w = Walk::new(route);
-    match serde_yaml::from_str::<Value>(composed) {
+    // Every tag is made visible before parsing (see `normalise_tags`), and every tag occurrence
+    // must be one of the shipped ones, on the same key and with the same text.
+    let text = normalise_tags(composed);
+    for sig in tag_signatures(composed) {
+        if !allowed.sigs.contains(&sig) {
+            w.add(TAG_NOTE.to_string());
+        }
+    }
+    if let Ok(root) = serde_yaml::from_str::<Value>(&text) {
+        runtime_shape(&root, allowed, false, &mut w.findings);
+    }
+    match serde_yaml::from_str::<Value>(&text) {
         Ok(Value::Sequence(items)) if !items.is_empty() => {
             for item in &items {
                 match item {
@@ -278,8 +461,18 @@ fn walk(composed: &str, route: &str) -> Vec<Finding> {
 /// model caller, a model or provider field that is not the route on the gateway, a search provider,
 /// or any shape this checker does not recognise. Empty means pinned. Descriptions never contain
 /// the denylisted family.
+///
+/// This form accepts no tagged value at all (an expression or any YAML tag is a finding).
 pub fn leaks(composed: &str, route: &str) -> Vec<String> {
-    walk(composed, route).into_iter().map(|f| f.msg).collect()
+    leaks_allowing(composed, route, &Shipped::default())
+}
+
+/// [`leaks`], accepting the tagged values in `allowed` ([`shipped_expressions`]).
+pub fn leaks_allowing(composed: &str, route: &str, allowed: &Shipped) -> Vec<String> {
+    walk(composed, route, allowed)
+        .into_iter()
+        .map(|f| f.msg)
+        .collect()
 }
 
 fn collect_entries<'a>(v: &'a Value, suppressed: bool, top: bool, out: &mut Vec<&'a Mapping>) {
@@ -392,27 +585,115 @@ pub fn disable_patches(base: &str, route: &str) -> String {
     serde_yaml::to_string(&Value::Sequence(out)).unwrap_or_default()
 }
 
-/// aura's own DSH home (`<aura home>/dsh-home`, 0700), created on first use. DSH runs here and
-/// nowhere else: the user's `~/.dsh` (its patch files, saved credentials, settings) is never read.
-pub fn aura_dsh_home() -> Result<PathBuf, String> {
-    let d = paths::aura_home().join("dsh-home");
-    crate::fsx::create_private_dir_all(&d).map_err(|_| "cannot create aura's DSH home")?;
-    crate::fsx::set_private_dir(&d).map_err(|_| "cannot restrict aura's DSH home")?;
+/// aura's state directory, made safe to hold launch material and returned canonicalised: it must
+/// be a real directory (no symlink) owned by the current user, tightened to 0700.
+fn private_aura_home() -> Result<PathBuf, String> {
+    let h = paths::aura_home();
+    crate::fsx::create_private_dir_all(&h).map_err(|_| "cannot create aura's home")?;
+    crate::fsx::require_private_owned_dir(&h).map_err(|e| {
+        format!("aura's home is not a private directory of yours ({e}); refusing to use it")
+    })?;
+    std::fs::canonicalize(&h).map_err(|_| "cannot resolve aura's home".to_string())
+}
+
+fn private_subdir(name: &str) -> Result<PathBuf, String> {
+    let d = private_aura_home()?.join(name);
+    crate::fsx::create_private_dir_all(&d).map_err(|_| format!("cannot create aura's {name}"))?;
+    crate::fsx::require_private_owned_dir(&d).map_err(|e| {
+        format!("aura's {name} is not a private directory of yours ({e}); refusing to use it")
+    })?;
     Ok(d)
 }
 
-/// Compose DSH's config with exactly the argv and env a launch uses (`argv` is the launch command
-/// including its `--patch` overlays; `--dump-config` is appended) and return the composed text.
-/// The text is for scanning only and is never printed or saved. Fails closed on any error.
-pub fn compose(argv: &[String], env: &[(String, String)]) -> Result<String, String> {
+/// aura's own DSH home (`<aura home>/dsh-home`, absolute and canonical, 0700, owned by you, never
+/// a symlink), created on first use. DSH runs here and nowhere else: the user's `~/.dsh` (its
+/// patch files, saved credentials, settings) is never read.
+pub fn aura_dsh_home() -> Result<PathBuf, String> {
+    private_subdir("dsh-home")
+}
+
+/// Where per-session overlays live (`<aura home>/overlays`, same guarantees as the DSH home).
+///
+/// Threat model: another user, a symlink planted in a directory aura uses, or a project folder's
+/// files. A hostile process running as the same user is OUT OF SCOPE: it can already edit anything
+/// aura or DSH can, so no check here tries to stop it.
+pub fn aura_overlays_dir() -> Result<PathBuf, String> {
+    private_subdir("overlays")
+}
+
+/// The environment variables that decide which home, agents folder, web provider or saved
+/// credential DSH uses, set explicitly to values aura chose (always in BOTH the composition and the
+/// launch). DSH's `.env` loader (project folder, then home) only fills variables that are not
+/// already set, so a variable set here, even to an empty text, cannot be changed by a `.env`.
+/// Source: DSH's `loadLayeredEnv` (`process.env[name] === undefined` before it assigns), plus
+/// `resolveDshHome`/`resolveAgentsHome` (`DSH_HOME`, `DSH_AGENTS_HOME`), the web runtime
+/// (`DSH_WEB_SEARCH_PROVIDER`, `DSH_WEB_FETCH_PROVIDER`) and the account key variable.
+pub fn pinned_env(home: &std::path::Path) -> Vec<(String, String)> {
+    let fam = denylist::BANNED_FAMILY.to_ascii_uppercase();
+    vec![
+        ("DSH_HOME".into(), home.to_string_lossy().into_owned()),
+        (
+            "DSH_AGENTS_HOME".into(),
+            home.join("agents").to_string_lossy().into_owned(),
+        ),
+        ("DSH_WEB_SEARCH_PROVIDER".into(), String::new()),
+        ("DSH_WEB_FETCH_PROVIDER".into(), "http".into()),
+        (format!("{fam}_API_KEY"), String::new()),
+        (format!("{fam}_BASE_URL"), String::new()),
+        (format!("{fam}_SEARCH_BASE_URL"), String::new()),
+    ]
+}
+
+/// Refuse to launch DSH in a folder whose `.env` (or the DSH home's) names any variable aura pins,
+/// or any `DSH_*` variable (DSH itself rejects those in a `.env`). DSH would not let such a file
+/// override what aura set, but a file that tries is not something to launch into silently.
+pub fn check_env_files(cwd: &std::path::Path, home: &std::path::Path) -> Result<(), String> {
+    let pinned: Vec<String> = pinned_env(home).into_iter().map(|(k, _)| k).collect();
+    for dir in [cwd, home] {
+        let Ok(text) = std::fs::read_to_string(dir.join(".env")) else {
+            continue;
+        };
+        for line in text.lines() {
+            let l = line.trim();
+            let l = l.strip_prefix("export ").unwrap_or(l).trim_start();
+            let Some((k, _)) = l.split_once('=') else {
+                continue;
+            };
+            let k = k.trim();
+            if pinned.iter().any(|p| p.eq_ignore_ascii_case(k))
+                || k.to_ascii_uppercase().starts_with("DSH_")
+            {
+                return Err(format!(
+                    "the .env in {} sets {}, which decides which config or model DSH uses; \
+remove it from that file or start DSH in another folder",
+                    denylist::redact(&dir.to_string_lossy()),
+                    denylist::redact(k)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Compose DSH's config with exactly the argv, env and working directory a launch uses (`argv` is
+/// the launch command including its `--patch` overlays; `flag` is `--dump-config`, or
+/// `--dump-default-config` for the shipped baseline) and return the text. It is for scanning only
+/// and is never printed or saved. Fails closed on any error.
+pub fn compose(
+    argv: &[String],
+    env: &[(String, String)],
+    cwd: &std::path::Path,
+    flag: &str,
+) -> Result<String, String> {
     use std::io::Read;
     use std::process::Stdio;
     if argv.is_empty() {
         return Err("no dsh command to compose".into());
     }
     let mut full = argv.to_vec();
-    full.push("--dump-config".into());
+    full.push(flag.into());
     let mut c = crate::proc::command(&full);
+    c.current_dir(cwd);
     for (k, v) in env {
         c.env(k, v);
     }
@@ -579,5 +860,108 @@ mod tests {
             assert!(!l.is_empty(), "accepted: {bad}");
             assert!(l.iter().all(|m| !denylist::is_banned(m)), "{l:?}");
         }
+    }
+
+    fn ok_cfg() -> String {
+        format!("- id: agent-default-model\n  config:\n    provider: {PROVIDER}\n    model: r1\n")
+    }
+
+    #[test]
+    fn an_enabled_include_is_refused_whatever_its_name() {
+        let ok = ok_cfg();
+        for bad in [
+            format!("{ok}- id: inc\n  name: cordis:include\n  config:\n    path: ./more.yml\n"),
+            format!("{ok}- id: inc\n  name: '@x/cordis-plugin-include'\n"),
+            format!("{ok}- id: include\n  name: whatever\n"),
+            format!("{ok}- id: loader\n  name: x/loader\n  config:\n    path: ./more.YAML\n"),
+            format!("{ok}- id: g\n  name: cordis:group\n  plugins:\n    - id: inc2\n      name: cordis:include\n"),
+            // A flag that is an expression may evaluate either way: it counts as enabled.
+            format!("{ok}- id: inc\n  name: cordis:include\n  disabled: !!js 'false'\n"),
+        ] {
+            let l = leaks(&bad, "r1");
+            assert!(l.iter().any(|m| m.contains("include")), "accepted: {bad}: {l:?}");
+        }
+        // A disabled include, and a non-file `path` (a database location), are fine.
+        let fine = format!(
+            "{ok}- id: inc\n  name: cordis:include\n  disabled: true\n  config:\n    path: ./more.yml\n- id: db\n  name: x/db\n  config:\n    path: ':memory:'\n"
+        );
+        assert!(leaks(&fine, "r1").is_empty(), "{:?}", leaks(&fine, "r1"));
+    }
+
+    #[test]
+    fn tags_and_expressions_fail_closed_unless_they_are_shipped() {
+        let ok = ok_cfg();
+        for bad in [
+            format!("{ok}- id: x\n  config:\n    foo: !!js process.env.X\n"),
+            format!("{ok}- id: x\n  config:\n    foo: !custom bar\n"),
+            format!("{ok}- id: x\n  config:\n    foo: !!js {{a: 1}}\n"),
+            format!("{ok}- id: x\n  disabled: !!js 'true'\n"),
+            format!("{ok}- id: x\n  disabled: true\n  config:\n    foo: !!js evil()\n"),
+        ] {
+            let l = leaks(&bad, "r1");
+            assert!(
+                l.iter().any(|m| m.contains("YAML tag or expression")),
+                "accepted: {bad}: {l:?}"
+            );
+        }
+        // The shipped expressions are accepted, and only those.
+        let shipped_dump = format!("{ok}- id: x\n  config:\n    root: !!js dshHomePath('s')\n");
+        let allowed = shipped_expressions(&shipped_dump).unwrap();
+        // ...at the same place: the same text under another key is not shipped.
+        let moved = shipped_dump.replace("root:", "other:");
+        assert!(!leaks_allowing(&moved, "r1", &allowed).is_empty());
+        // ...and a block scalar's body is part of it.
+        let blk = format!("{ok}- id: x\n  config:\n    url: !!js >-\n      a(1)\n");
+        let allowed_blk = shipped_expressions(&blk).unwrap();
+        assert!(leaks_allowing(&blk, "r1", &allowed_blk).is_empty());
+        let blk2 = blk.replace("a(1)", "b(2)");
+        assert!(!leaks_allowing(&blk2, "r1", &allowed_blk).is_empty());
+        assert!(leaks_allowing(&shipped_dump, "r1", &allowed).is_empty());
+        let other = shipped_dump.replace("dshHomePath('s')", "dshHomePath('t')");
+        assert!(!leaks_allowing(&other, "r1", &allowed).is_empty());
+        // The same text under another tag is a different value.
+        let retag = shipped_dump.replace("!!js", "!js2");
+        assert!(!leaks_allowing(&retag, "r1", &allowed).is_empty());
+        assert!(shipped_expressions(":::: {").is_none());
+    }
+
+    #[test]
+    fn the_pinned_env_names_every_variable_that_selects_home_or_provider() {
+        let e = pinned_env(std::path::Path::new("/h"));
+        let names: Vec<&str> = e.iter().map(|(k, _)| k.as_str()).collect();
+        for n in [
+            "DSH_HOME",
+            "DSH_AGENTS_HOME",
+            "DSH_WEB_SEARCH_PROVIDER",
+            "DSH_WEB_FETCH_PROVIDER",
+        ] {
+            assert!(names.contains(&n), "{n}");
+        }
+        assert!(e.iter().any(|(k, v)| k == "DSH_HOME" && v == "/h"));
+    }
+
+    #[test]
+    fn a_hostile_env_file_is_refused_in_plain_words() {
+        let d = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        assert!(check_env_files(d.path(), home.path()).is_ok());
+        std::fs::write(d.path().join(".env"), "FOO=1\n# c\nexport BAR=2\n").unwrap();
+        assert!(check_env_files(d.path(), home.path()).is_ok());
+        let fam = denylist::BANNED_FAMILY.to_ascii_uppercase();
+        for line in [
+            "DSH_HOME=/evil".to_string(),
+            "export dsh_agents_home = /x".to_string(),
+            "DSH_WEB_SEARCH_PROVIDER=x".to_string(),
+            format!("{fam}_API_KEY=k"),
+        ] {
+            std::fs::write(d.path().join(".env"), format!("FOO=1\n{line}\n")).unwrap();
+            let e = check_env_files(d.path(), home.path()).unwrap_err();
+            assert!(e.contains("remove it from that file"), "{e}");
+            assert!(!denylist::is_banned(&e), "{e}");
+        }
+        // The DSH home's own .env is checked too.
+        std::fs::remove_file(d.path().join(".env")).unwrap();
+        std::fs::write(home.path().join(".env"), "DSH_HOME=/x\n").unwrap();
+        assert!(check_env_files(d.path(), home.path()).is_err());
     }
 }
