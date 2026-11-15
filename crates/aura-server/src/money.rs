@@ -16,6 +16,7 @@ use crate::util::{
     bad, local_offset_secs, midnight_at, now_secs, parse_rfc3339, rfc3339, ApiResult,
 };
 use crate::AppState;
+use aura_core::plan_windows::{self, window_json};
 use aura_core::providers;
 use aura_core::{paths, proc, sanitize};
 use axum::extract::{Query, State};
@@ -27,8 +28,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A reading older than this is flagged stale.
-pub const STALE_S: u64 = 15 * 60;
+pub use aura_core::plan_windows::STALE_S;
 /// The key of the agent row for charges that belong to no aura session.
 pub const OUTSIDE: &str = "outside aura";
 
@@ -71,23 +71,9 @@ fn load_tools() -> Tools {
         }
         None => t.meter_error = Some("agent-patcher not found".into()),
     }
-    let hub = paths::which("dsh-hub").or_else(|| {
-        let p = paths::home().join(".local/bin/dsh-hub");
-        paths::is_executable(&p).then_some(p)
-    });
-    match hub {
-        Some(p) => {
-            let argv = vec![
-                p.to_string_lossy().into_owned(),
-                "status".into(),
-                "--json".into(),
-            ];
-            match run_json(argv, 8) {
-                Ok(v) => t.hub = Some(v),
-                Err(e) => t.hub_error = Some(e),
-            }
-        }
-        None => t.hub_error = Some("dsh-hub not found".into()),
+    match plan_windows::load_hub() {
+        Ok(v) => t.hub = Some(v),
+        Err(e) => t.hub_error = Some(e),
     }
     t
 }
@@ -149,71 +135,6 @@ fn rows_of(
         .collect()
 }
 
-/// The display form and a stable id of a plan window, from the label `live::window_label` gives
-/// (`5-hour`, `weekly`, `weekly opus`, `weekly Fable`).
-pub fn window_meta(w: &str) -> (String, String) {
-    use aura_core::routes::ascii_prefix_rest;
-    let l = w.trim();
-    let cap = |s: &str| {
-        let mut c = s.chars();
-        c.next()
-            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
-            .unwrap_or_default()
-    };
-    // the prefix is cut from the original text, never by offsets taken from a lowercased copy
-    let (base, rest) = if let Some(r) = ascii_prefix_rest(l, "5-hour") {
-        ("five_hour", r)
-    } else if let Some(r) = ascii_prefix_rest(l, "weekly") {
-        ("week", r)
-    } else {
-        return (l.to_lowercase().replace(' ', "_"), cap(l));
-    };
-    let words: Vec<&str> = rest.split_whitespace().collect();
-    let head = if base == "five_hour" {
-        "5 hours"
-    } else {
-        "Week"
-    };
-    // a bare `scoped` is a window whose scope the source did not name: its own id, never "all models"
-    if words.len() == 1 && words[0].eq_ignore_ascii_case("scoped") {
-        return (
-            format!("{base}:unknown"),
-            format!("{head} \u{b7} unknown scope"),
-        );
-    }
-    let rest = words
-        .iter()
-        .filter(|x| !x.eq_ignore_ascii_case("scoped"))
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if rest.is_empty() {
-        (base.to_string(), format!("{head} \u{b7} all models"))
-    } else {
-        (
-            format!("{base}:{}", rest.to_lowercase()),
-            format!("{head} \u{b7} {}", cap(&rest)),
-        )
-    }
-}
-
-fn window_json(
-    provider: &str,
-    window: &str,
-    used_pct: f64,
-    resets_at: Value,
-    age: Option<u64>,
-    source: &str,
-) -> Value {
-    let (id, label) = window_meta(window);
-    json!({
-        "provider": provider, "provider_label": providers::display_name(provider),
-        "window": window, "window_id": id, "label": label,
-        "used_pct": used_pct, "resets_at": resets_at, "age_s": age,
-        "stale": age.is_some_and(|a| a > STALE_S), "source": source,
-    })
-}
-
 #[derive(Deserialize)]
 pub struct MoneyQ {
     since: Option<String>,
@@ -225,6 +146,8 @@ pub struct Input<'a> {
     pub tools: &'a Tools,
     pub balances: Option<Value>,
     pub live_windows: Vec<Value>,
+    /// The user's home when the on-disk plan-window sources (Codex's rollout files) are read.
+    pub disk_home: Option<std::path::PathBuf>,
     pub since: &'a str,
     pub now: u64,
     /// Seconds east of UTC.
@@ -388,78 +311,18 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         }
     }
 
-    // plan windows: the latest rate_limit events, then the hub
-    let mut windows: Vec<Value> = i.live_windows.clone();
-    sources.push(json!({
-        "name": "rate_limit events of live sessions", "kind": "plan windows", "gives": "plan window",
-        "used": !windows.is_empty(), "note": "kept in memory while aura runs",
-        "why": if windows.is_empty() { "No live session has reported a window yet. Events are kept in memory while aura runs." } else { "Latest rate_limit event per window from live sessions." },
-    }));
-    match &tools.hub {
-        Some(h) => {
-            let plan = &h["plan"];
-            let age = plan["fetchedAt"]
-                .as_u64()
-                .map(|ms| now.saturating_sub(ms / 1000));
-            let mut n = 0;
-            let mut five_reported = false;
-            for (key, name) in [
-                ("fiveHour", "5-hour"),
-                ("sevenDay", "weekly"),
-                ("sevenDayOpus", "weekly opus"),
-                ("sevenDaySonnet", "weekly sonnet"),
-                ("scopedWeekly", "weekly"),
-            ] {
-                let w = &plan[key];
-                let Some(p) = w["percent"].as_f64() else {
-                    continue;
-                };
-                n += 1;
-                five_reported |= key == "fiveHour";
-                // a scoped window that names no scope stays an unknown scope: it applies to no route
-                let label = w["label"].as_str().map(str::trim).filter(|l| !l.is_empty());
-                let window = match (key, label) {
-                    (_, Some(l)) => format!("{name} {l}"),
-                    ("scopedWeekly", None) => "weekly scoped".to_string(),
-                    _ => name.to_string(),
-                };
-                windows.push(window_json(
-                    "Anthropic",
-                    &window,
-                    p,
-                    json!(w["resetsAt"].as_str().and_then(parse_rfc3339)),
-                    age,
-                    "dsh-hub status --json",
-                ));
-            }
-            sources.push(json!({"name": "dsh-hub status --json", "kind": "plan windows",
-                "gives": "plan window", "used": n > 0, "windows": n, "age_s": age,
-                "why": if five_reported { "Weekly and 5-hour windows of the Anthropic plan." } else if n > 0 { "Weekly windows of the Anthropic plan. It reports no 5-hour window right now." } else { "Reports no plan window." }}));
-        }
-        None => sources.push(
-            json!({"name": "dsh-hub status --json", "kind": "plan windows",
-            "gives": "plan window", "used": false, "error": tools.hub_error,
-            "why": tools.hub_error.clone().unwrap_or_else(|| "not read".into())}),
-        ),
-    }
-    // Live observations and the hub reading are one pool: keep the newest of each
-    // (provider, window), so a stale live reading cannot shadow a fresh hub one.
-    let windows = reconcile_windows(windows);
-    let mut missing = Vec::new();
-    {
-        let p = "Anthropic";
-        let has_any = windows.iter().any(|w| w["provider"] == p);
-        let has_five = windows
-            .iter()
-            .any(|w| w["provider"] == p && w["window_id"] == "five_hour");
-        if has_any && !has_five {
-            missing.push(
-                json!({"provider": p, "provider_label": providers::display_name(p),
-                "label": "5 hours \u{b7} all models",
-                "reason": "no source reports it right now"}),
-            );
-        }
-    }
+    // plan windows: one shared collection (live events, the hub, Codex's rollout files)
+    let pw = plan_windows::collect(&plan_windows::Inputs {
+        live: i.live_windows.clone(),
+        hub: match &tools.hub {
+            Some(h) => Ok(h),
+            None => Err(tools.hub_error.as_deref()),
+        },
+        disk_home: i.disk_home.as_deref(),
+        now,
+    });
+    sources.extend(pw.sources);
+    let (windows, missing) = (pw.windows, pw.missing);
 
     // balances: the meter's own readings, never a provider call from here
     let mut balances = Vec::new();
@@ -561,6 +424,7 @@ pub fn report(home: &Path, since: &str) -> Result<Value, String> {
         tools: &tools,
         balances: load_balances(),
         live_windows: vec![],
+        disk_home: Some(paths::home()),
         since,
         now,
         offset: local_offset_secs(now),
@@ -604,6 +468,7 @@ pub async fn money(State(st): State<Arc<AppState>>, Query(q): Query<MoneyQ>) -> 
                 None
             },
             live_windows,
+            disk_home: st.external_tools.then(paths::home),
             since: &since,
             now,
             offset: local_offset_secs(now),
@@ -628,57 +493,10 @@ fn source_line(s: &Value) -> String {
     format!("{name} ({kind}, {state})")
 }
 
-/// One reading per (provider, window): the newest (smallest `age_s`; no age counts as oldest).
-pub fn reconcile_windows(mut windows: Vec<Value>) -> Vec<Value> {
-    windows.sort_by_key(|w| w["age_s"].as_u64().unwrap_or(u64::MAX));
-    let mut seen = std::collections::BTreeSet::new();
-    windows.retain(|w| {
-        let id = w["window_id"]
-            .as_str()
-            .unwrap_or(w["window"].as_str().unwrap_or(""));
-        seen.insert((
-            providers::canonical_id(w["provider"].as_str().unwrap_or("")),
-            id.to_string(),
-        ))
-    });
-    windows
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn w(provider: &str, window: &str, pct: f64, age: Option<u64>, source: &str) -> Value {
-        json!({"provider": provider, "window": window, "used_pct": pct, "age_s": age, "source": source})
-    }
-
-    #[test]
-    fn the_newest_reading_of_each_window_wins_across_live_events_and_the_hub() {
-        let out = reconcile_windows(vec![
-            w("Anthropic", "5-hour", 80.0, Some(3600), "rate_limit event"),
-            w("Anthropic", "weekly", 10.0, Some(5), "rate_limit event"),
-            w(
-                "Anthropic",
-                "5-hour",
-                12.0,
-                Some(30),
-                "dsh-hub status --json",
-            ),
-            w("Anthropic", "weekly", 11.0, None, "dsh-hub status --json"),
-            w("OpenAI", "5-hour", 1.0, Some(9), "rate_limit event"),
-        ]);
-        assert_eq!(out.len(), 3);
-        let find = |p: &str, win: &str| {
-            out.iter()
-                .find(|x| x["provider"] == p && x["window"] == win)
-                .unwrap()
-        };
-        // a fresh hub reading replaces the stale live one
-        assert_eq!(find("Anthropic", "5-hour")["used_pct"], 12.0);
-        // a fresh live reading beats a hub reading with no age
-        assert_eq!(find("Anthropic", "weekly")["used_pct"], 10.0);
-        assert_eq!(find("OpenAI", "5-hour")["used_pct"], 1.0);
-    }
+    use aura_core::plan_windows::window_meta;
 
     // ---- reconciliation on fixture ledgers ----
     const NOW: u64 = 1_800_000_000 + 12 * 3600; // a fixed clock, UTC zone
@@ -703,6 +521,7 @@ mod tests {
             tools,
             balances: None,
             live_windows: vec![],
+            disk_home: None,
             since,
             now: NOW,
             offset: 0,
@@ -830,6 +649,7 @@ mod tests {
             tools,
             balances: None,
             live_windows: vec![],
+            disk_home: None,
             since,
             now: parse_rfc3339(now).unwrap(),
             offset,
@@ -994,6 +814,8 @@ mod tests {
                 window: w["window"].as_str().unwrap().into(),
                 used_pct: w["used_pct"].as_f64().unwrap(),
                 resets_at: None,
+                stale: false,
+                reset_passed: false,
             })
             .collect()
     }
@@ -1071,6 +893,7 @@ mod tests {
             tools: &Tools::default(),
             balances: Some(b),
             live_windows: vec![],
+            disk_home: None,
             since: "today",
             now: NOW,
             offset: 0,
@@ -1109,6 +932,7 @@ mod tests {
             tools: &Tools::default(),
             balances: Some(b),
             live_windows: vec![],
+            disk_home: None,
             since: "today",
             now: NOW,
             offset: 0,
@@ -1134,5 +958,46 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("agent-patcher balance"));
+    }
+
+    #[test]
+    fn money_carries_the_codex_window_from_the_rollout_files_and_lists_the_unsourced_providers() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join(".codex/sessions/2026/11/15");
+        std::fs::create_dir_all(&d).unwrap();
+        let at = "2026-11-15T16:36:47.353Z";
+        std::fs::write(
+            d.join("rollout-x.jsonl"),
+            format!(r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"limit_id":"codex","primary":{{"used_percent":5.0,"window_minutes":10080,"resets_at":{}}},"secondary":null,"plan_type":"pro"}}}}}}"#, NOW + 90_000) + "\n",
+        )
+        .unwrap();
+        let rec = BTreeMap::new();
+        let d = compute(&Input {
+            rec: &rec,
+            tools: &Tools::default(),
+            balances: None,
+            live_windows: vec![],
+            disk_home: Some(t.path().to_path_buf()),
+            since: "today",
+            now: NOW,
+            offset: 0,
+        })
+        .unwrap();
+        let w = d["plan_windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["provider"] == "OpenAI")
+            .expect("an OpenAI window");
+        assert_eq!(w["used_pct"], 5.0);
+        assert_eq!(w["label"], "Week \u{b7} all models");
+        assert_eq!(w["source"], "codex rollout file");
+        let miss: Vec<&str> = d["plan_windows_missing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["provider"].as_str())
+            .collect();
+        assert!(miss.contains(&"Moonshot") && miss.contains(&"xAI") && !miss.contains(&"OpenAI"));
     }
 }

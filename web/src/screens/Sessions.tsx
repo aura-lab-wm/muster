@@ -3,10 +3,10 @@ import { api, ApiError } from "../api/client";
 import type { PermOption, Route, SessionStatus } from "../api/types";
 import { Chip, Meter, Rich } from "../components/ui";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
-import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, pad2, pct, price, resetDate, seconds, sessionHeadline, startAgainHref, tokens, usd } from "../format";
+import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, startAgainHref, tokens, usd } from "../format";
 import { go, href } from "../route";
 import { contextTape, ganttOf, initSession, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
-import { changesKey, latestChanged } from "../state/changes";
+import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
 import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
 import { useRoutes } from "../state/routes";
@@ -30,12 +30,6 @@ function useNow(ms = 1000): number {
 
 const mmss = (sec: number) => `${Math.floor(sec / 60)}:${pad2(Math.max(0, Math.floor(sec % 60)))}`;
 const lowerFirst = (s: string) => (s ? s[0].toLowerCase() + s.slice(1) : s);
-
-/** "Opus 5.5" from the session label ("Claude Code · Opus 5.5 · Anthropic plan"), else the route id. */
-function modelOf(s: SessionRow): string {
-  const parts = s.label.split("·").map((x) => x.trim());
-  return parts.length >= 2 ? parts[1] : s.route.replace(/^claude-/, "");
-}
 
 /** Output speed over a turn as polyline points in a w x h box, or null with fewer than two samples. */
 function sparkPoints(turn: Turn | undefined, w: number, h: number): string | null {
@@ -106,18 +100,6 @@ function NoSession() {
 }
 
 // ---- channel strip ---------------------------------------------------------------------------
-function folderOf(cwd: string | undefined): string {
-  const parts = (cwd ?? "").split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? "";
-}
-
-/** One line that tells two sessions on the same route apart: the first prompt, else the folder. */
-function rowTitle(s: SessionRow): string {
-  if (s.title) return s.title;
-  const f = folderOf(s.cwd);
-  return f ? `No prompt recorded · in ${f}` : "No prompt recorded";
-}
-
 function Strip({ current }: { current: string | null }) {
   const { sessions, logs, agents } = useStore();
   const live = sessions.filter((s) => !isEnded(s));
@@ -678,11 +660,6 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
 }
 
 // ---- readout ---------------------------------------------------------------------------------
-function lastFiles(log: SessionState): Record<string, { added: number; removed: number }> {
-  for (let i = log.turns.length - 1; i >= 0; i--) if (Object.keys(log.turns[i].files).length) return log.turns[i].files;
-  return {};
-}
-
 function Readout({ summary, log: given, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
   // An ended session may have no stored events: the readout still works from the summary and turn records.
   const empty = useMemo(() => initSession(summary.id), [summary.id]);
@@ -782,7 +759,7 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
   const turnApi = turn?.costUsd ?? (rec?.cost ? (summary.billing === "metered" ? rec.cost.charged_usd : rec.cost.est_usd) : null);
   const sessionEst = summary.cost?.est_usd ?? log.turns.reduce((a, t) => a + (t.costUsd ?? 0), 0);
   const wins = windowsFor(money?.plan_windows ?? [], summary.agent);
-  const has5 = wins.some((w) => /5/.test(w.window));
+  const has5 = wins.some((w) => /^5-hour/i.test(w.window));
   const resets = (iso: string | number | null | undefined) => {
     const d = resetDate(iso);
     if (!d) return "";
@@ -813,13 +790,12 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
 
 function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const { say } = useStore();
-  const logTurn = [...log.turns].reverse().find((t) => Object.keys(t.files).length) ?? null;
   // Refetch when a turn completes or a file diff arrives; the end-of-turn snapshot can land a moment after turn_end,
   // so a completed turn the record does not have yet is asked for again a few times.
   const key = changesKey(log);
   const done = log.turns.filter((t) => t.endT != null).length;
   const [tick, setTick] = useState(0);
-  const { data } = useAsync(() => api.changes(summary.id), [summary.id, key, tick]);
+  const { data, error } = useAsync(() => api.changes(summary.id), [summary.id, key, tick]);
   const behind = log.open === null && done > 0 && (data?.turns.length ?? 0) < done;
   useEffect(() => {
     if (!behind || tick >= 8) return;
@@ -827,16 +803,18 @@ function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }
     return () => clearTimeout(t);
   }, [behind, tick, data]);
   useEffect(() => { setTick(0); }, [key]);
-  // A shell edit leaves no structured diff, so the snapshot record (what changed per turn) is read beside the log.
-  const snapTurn = data ? [...data.turns].reverse().find((t) => t.files.length) ?? null : null;
-  const latest = latestChanged(logTurn, snapTurn);
-  const files: Record<string, { added: number; removed: number }> = latest?.from === "log" ? lastFiles(log) : Object.fromEntries((snapTurn?.files ?? []).map((f) => [f.path, { added: f.added, removed: f.removed }]));
-  const turn: { n: number } | null = latest?.turn ?? null;
+  // A shell edit leaves no structured diff, so the snapshot record is read beside the log; one selector, shared with Cmd-Z.
+  // A failed read picks nothing: the log alone could name an older turn than the shell-only one it missed.
+  const pick = pickUndo(log.turns, error || !data ? null : data.turns);
+  const unreadable = pick.kind === "unreadable" && !!error;
+  const latest = pick.kind === "ok" ? pick.undoable : null;
+  const files = latest?.files ?? {};
+  const turn: { n: number } | null = latest;
   const [open, setOpen] = useState<{ turn: number; path: string } | null>(null);
   const paths = Object.keys(files);
   const undo = async () => {
     if (!turn) return;
-    try { const r = await api.undo(summary.id, turn.n); say(`Undid turn ${pad2(turn.n)}. Redo ref ${r.redo_ref}`); } catch (e) { say(errText(e)); }
+    try { const r = await api.undo(summary.id, turn.n); say(undoToast(latest!, r.redo_ref)); } catch (e) { say(errText(e)); }
   };
   return (
     <div className="sx-sec">
@@ -853,7 +831,7 @@ function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }
           </div>
           <div className="sx-fine">Session · {data?.session.files ?? 0} files <span className="plus">+{data?.session.added ?? 0}</span> <span className="minus">−{data?.session.removed ?? 0}</span></div>
         </>
-      ) : <div className="sx-kv"><span>No file changes yet.</span></div>}
+      ) : <div className="sx-kv"><span>{unreadable ? UNREADABLE_TOAST.replace("; nothing was undone", "") + "." : "No file changes yet."}</span></div>}
       {open && <DiffDialog session={summary.id} turn={open.turn} path={open.path} onClose={() => setOpen(null)} />}
     </div>
   );

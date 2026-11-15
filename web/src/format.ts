@@ -112,6 +112,8 @@ export const STATUS_WORD: Record<SessionStatus, string> = {
 };
 
 export const ENDED: ReadonlySet<SessionStatus> = new Set(["done", "error", "exited"]);
+/** Live sessions: every one not ended (streaming, waiting or idle). */
+export const liveCount = (rows: Pick<SessionSummary, "status">[]): number => rows.filter((s) => !isEnded(s)).length;
 export const isEnded = (s: Pick<SessionSummary, "status">): boolean => ENDED.has(s.status);
 
 export function sessionRight(s: SessionSummary): string {
@@ -233,4 +235,23 @@ export function startAgainHref(s: { agent: string; build: string; route: string;
   if (s.route && s.route !== "default") q.push(`route=${encodeURIComponent(s.route)}`);
   if (s.cwd) q.push(`cwd=${encodeURIComponent(s.cwd)}`);
   return `#/start?${q.join("&")}`;
+}
+
+/** The last folder name of a path. */
+export function folderOf(cwd: string | undefined): string {
+  const parts = (cwd ?? "").split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? "";
+}
+
+/** One line that tells two sessions on the same route apart: the first prompt, else the folder. */
+export function rowTitle(s: { title?: string | null; cwd?: string }): string {
+  if (s.title) return s.title;
+  const f = folderOf(s.cwd);
+  return f ? `No prompt recorded · in ${f}` : "No prompt recorded";
+}
+
+/** "Opus 5.5" from the session label ("Claude Code · Opus 5.5 · Anthropic plan"), else the route id. */
+export function modelOf(s: { label: string; route: string }): string {
+  const parts = s.label.split("·").map((x) => x.trim());
+  return parts.length >= 2 ? parts[1] : s.route.replace(/^claude-/, "");
 }

@@ -245,6 +245,13 @@ fn run() -> Result<ExitCode> {
         }
         Some(Cmd::Routes { json, agent }) => {
             let gw = routes::load_gateway();
+            // the same plan windows `aura money` and the web app show, from the shared code
+            let pw = aura_core::plan_windows::collect_local(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0),
+            );
             let mut out = Vec::new();
             let mut dropped = 0;
             for m in reg
@@ -266,8 +273,17 @@ fn run() -> Result<ExitCode> {
                     "plan_routes": r.routes.iter().filter(|x| x.kind == "plan").count(),
                     "gateway_routes": r.routes.iter().filter(|x| x.kind == "gateway").count(),
                     "banned_routes_dropped": r.banned_dropped,
-                    "routes": r.routes.iter().map(routes::Route::to_json).collect::<Vec<_>>(),
+                    "routes": r.routes.iter().map(|x| {
+                        let mut j = x.to_json();
+                        if let Some((text, limit)) = aura_core::plan_windows::route_plan_use(x, &pw.windows, aura_core::plan_windows::unix_now()) {
+                            j["plan_use"] = json!(text);
+                            j["limit"] = limit.unwrap_or(serde_json::Value::Null);
+                        }
+                        j
+                    }).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
+                "plan_windows": pw.windows,
+                "plan_windows_missing": pw.missing,
                 "banned_routes_dropped": dropped,
                 "banned_ids": 0,
             });
@@ -298,6 +314,22 @@ fn run() -> Result<ExitCode> {
                             x.label,
                             x.where_note
                         );
+                        if let Some((text, limit)) = aura_core::plan_windows::route_plan_use(
+                            x,
+                            &pw.windows,
+                            aura_core::plan_windows::unix_now(),
+                        ) {
+                            let at = limit
+                                .as_ref()
+                                .map(|l| {
+                                    format!(
+                                        "   LIMIT REACHED: {}",
+                                        l["window"].as_str().unwrap_or("?")
+                                    )
+                                })
+                                .unwrap_or_default();
+                            println!("  {:20} plan use: {text}{at}", "");
+                        }
                         if let Some(n) = x.price_note() {
                             println!("  {:20} {n}", "");
                         }

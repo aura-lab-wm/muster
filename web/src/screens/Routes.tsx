@@ -5,7 +5,7 @@ import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { Chip, Meter, StatusGlyph } from "../components/ui";
 import { BILLING_LABEL, HEALTH_LABEL, pct, price, routeNote, tokens, usd, whereName } from "../format";
 import { useRouteDocs } from "../state/routes";
-import { windowsFor } from "../state/weekly";
+import { planFigures } from "../state/weekly";
 import { turnTokensPerSec } from "../state/events";
 import { useStore } from "../state/store";
 import { RouteMap, groupKey, groupRoutes, planPct } from "./Start";
@@ -120,7 +120,7 @@ export function RoutesScreen() {
 
   const providers = new Set(liveSessions.map((s) => { const r = routeOf(s); return r ? whereName(r) : s.label.split("·")[2]?.trim() ?? s.agent; })).size;
   const waiting = sessions.filter((s) => s.needs_you).length;
-  const wins = sel ? windowsFor(money?.plan_windows ?? [], sel.agent) : [];
+  const wins = sel ? planFigures(money?.plan_windows ?? [], sel.agent) : [];
   const sameRoute = sel ? liveSessions.filter((s) => s.route === sel.route) : [];
   const log = sel ? logs[sel.id] : undefined;
   const chosen = alternatives.find((a) => a.id === alt) ?? null;
@@ -214,7 +214,7 @@ export function RoutesScreen() {
                 <span className="lbl">Context</span><span className="v">{sel.context ? `${tokens(sel.context.used)} / ${tokens(sel.context.size)}` : "–"}</span>
                 <span className="lbl">Cache</span><span className="v" style={{ color: log?.cacheRead ? "var(--cache)" : undefined }}>{log?.cacheRead ? "HOT" : "–"}</span>
                 <span className="lbl">API value</span><span className="v">{sel.cost ? usd(sel.cost.est_usd, true) : "–"}</span>
-                {wins.length > 0 && <><span className="lbl">5 hours · week</span><span className="v">{wins.map((w) => `${Math.round(w.used_pct)}%`).join(" · ")}</span></>}
+                {wins.length > 0 && <><span className="lbl">{wins.map((w) => w.label).join(" · ")}</span><span className="v">{wins.map((w) => `${Math.round(w.pct)}%`).join(" · ")}</span></>}
               </div>
               <div className="rtx-sw">
                 <span className="lbl">Switch {who} to…</span>

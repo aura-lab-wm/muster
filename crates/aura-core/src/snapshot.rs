@@ -1106,4 +1106,102 @@ mod tests {
         );
         assert_eq!(read(p, "sp ace\u{e9}.txt").unwrap(), "x");
     }
+    /// Iterations of the restore race below.
+    const RACE_RESTORES: usize = 5000;
+
+    #[test]
+    fn restore_is_atomic_a_reader_never_sees_a_missing_or_partial_file() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let old = vec![b'o'; 256 * 1024];
+        let new = vec![b'n'; 256 * 1024];
+        fs::write(p.join("f.txt"), &old).unwrap();
+        let root = fsops::Dir::root(p).unwrap();
+        let stop = AtomicBool::new(false);
+        let (old2, new2) = (old.clone(), new.clone());
+        let target = p.join("f.txt");
+        let seen = std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                let mut reads = 0usize;
+                while !stop.load(Ordering::Relaxed) {
+                    // ENOENT (the old unlink+create gap) or a short/mixed read is the bug
+                    let b = fs::read(&target).expect("file went missing mid-restore");
+                    assert!(b == old2 || b == new2, "partial content: {} bytes", b.len());
+                    reads += 1;
+                }
+                reads
+            });
+            for i in 0..RACE_RESTORES {
+                let data = if i % 2 == 0 { &new } else { &old };
+                write_below(&root, "f.txt", Kind::File { exec: false }, data).unwrap();
+            }
+            stop.store(true, Ordering::Relaxed);
+            reader.join().unwrap()
+        });
+        assert!(seen > 0, "the reader never ran");
+        let names: Vec<_> = fs::read_dir(p)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "temp files left behind: {names:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_keeps_the_mode_and_replaces_symlinks_and_directories_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        let outside = tempfile::tempdir().unwrap();
+        let root = fsops::Dir::root(p).unwrap();
+        // a symlink at the name is replaced itself, never written through
+        std::os::unix::fs::symlink(outside.path().join("x"), p.join("a")).unwrap();
+        write_below(&root, "a", Kind::File { exec: true }, b"run").unwrap();
+        assert!(!is_link(&p.join("a")));
+        assert_eq!(fs::read(p.join("a")).unwrap(), b"run");
+        assert_eq!(
+            fs::metadata(p.join("a")).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert!(!outside.path().join("x").exists());
+        // an empty directory at the name is swapped for the file
+        fs::create_dir(p.join("b")).unwrap();
+        write_below(&root, "b", Kind::File { exec: false }, b"f").unwrap();
+        assert_eq!(fs::read(p.join("b")).unwrap(), b"f");
+        assert_eq!(
+            fs::metadata(p.join("b")).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        // a symlink restore replaces atomically too
+        write_below(&root, "b", Kind::Symlink, b"a").unwrap();
+        assert_eq!(fs::read_link(p.join("b")).unwrap(), Path::new("a"));
+    }
+
+    #[test]
+    fn a_failed_restore_leaves_the_old_file_and_no_temp_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        fs::write(p.join("f.txt"), "old").unwrap();
+        let root = fsops::Dir::root(p).unwrap();
+        for stage in ["after_write", "before_rename"] {
+            for kind in [Kind::File { exec: false }, Kind::Symlink] {
+                // the symlink kind writes nothing, so only its rename stage can fail
+                if matches!(kind, Kind::Symlink) && stage == "after_write" {
+                    continue;
+                }
+                fsops::FAIL_AT.with(|f| f.set(Some(stage)));
+                let r = write_below(&root, "f.txt", kind, b"new");
+                fsops::FAIL_AT.with(|f| f.set(None));
+                let e = r.unwrap_err().to_string();
+                assert!(e.contains("injected failure"), "{stage}: {e}");
+                assert_eq!(fs::read(p.join("f.txt")).unwrap(), b"old", "{stage}");
+                let names: Vec<_> = fs::read_dir(p)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .collect();
+                assert_eq!(names.len(), 1, "{stage}: temp file survived: {names:?}");
+            }
+        }
+    }
 }

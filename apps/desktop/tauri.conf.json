@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "aura-ai v1",
+  "productName": "aura-ai",
   "mainBinaryName": "aura-ai",
   "version": "0.1.0",
-  "identifier": "edu.wm.auralab.aura-ai.v1",
+  "identifier": "edu.wm.auralab.aura-ai",
   "build": {
     "frontendDist": "./ui",
     "beforeBuildCommand": { "script": "npm ci && npm run build", "cwd": "../../web", "wait": true }

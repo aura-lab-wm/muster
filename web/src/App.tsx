@@ -11,11 +11,12 @@ import { RoutesScreen } from "./screens/Routes";
 import { SessionsScreen } from "./screens/Sessions";
 import { StartScreen } from "./screens/Start";
 import { inboxOf, pickShown, useInboxSel } from "./state/inbox";
-import { weeklyFor } from "./state/weekly";
+import { cashOf } from "./state/weekly";
+import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
 import { StoreProvider, useAsync, useStore } from "./state/store";
 import { useTheme } from "./theme";
-import { tildePath, middleEllipsis, isEnded, usd, userHome } from "./format";
+import { tildePath, middleEllipsis, isEnded, userHome } from "./format";
 import { useStartFolder } from "./state/folder";
 
 function Shell() {
@@ -38,19 +39,16 @@ function Shell() {
   const branch = loc.screen === "start" ? (cwd === boot?.cwd_default ? boot?.branch : null) : sessionCwd ? detail.data?.branch : boot?.branch;
   const folder = middleEllipsis(tildePath(cwd, home), 48);
   // The weekly figure is the current session's provider plan, all models; hidden when none applies.
-  const week = weeklyFor(money?.plan_windows ?? [], current?.agent);
-  const cash = { today: usd(money?.charged.total_usd), week };
+  const cash = cashOf(money, current?.agent);
   const chosen = useInboxSel();
   const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
 
   const undo = useCallback(async () => {
     if (!current) return;
-    const log = logs[current.id];
-    const turn = log && [...log.turns].reverse().find((t) => Object.keys(t.files).length);
-    if (!turn) { say("No turn with file changes to undo"); return; }
     try {
-      const r = await api.undo(current.id, turn.n);
-      say(`Undid turn ${String(turn.n).padStart(2, "0")}. Redo ref ${r.redo_ref}`);
+      // The same data the Changes panel shows: the log's diffs plus the server's snapshot record (a shell edit has no diff).
+      // A failed read undoes nothing; see undoLast.
+      say(await undoLast({ logTurns: logs[current.id]?.turns, readChanges: () => api.changes(current.id), undo: (n) => api.undo(current.id, n) }));
     } catch (e) { say((e as Error).message); }
   }, [current, logs, say]);
 

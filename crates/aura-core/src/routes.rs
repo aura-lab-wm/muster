@@ -295,14 +295,19 @@ fn order_plan_routes(routes: &mut [Route]) {
     });
 }
 
-/// One reading of the plan windows `/money` reports (the same pool: live `rate_limit` events and
-/// `dsh-hub status`).
+/// One reading of the plan windows `/money` reports (the same pool, built in `plan_windows`: live
+/// `rate_limit` events, `dsh-hub status` and Codex's rollout files).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanWindow {
     /// `5-hour`, `weekly`, or a model-scoped one such as `weekly Fable`.
     pub window: String,
     pub used_pct: f64,
     pub resets_at: Option<u64>,
+    /// The reading is old (see `plan_windows::STALE_S`) or its window has since reset.
+    pub stale: bool,
+    /// The window's reset time has passed: the figure belongs to a window that no longer exists.
+    /// Such a reading is shown (labelled stale) but never enforced as a current limit.
+    pub reset_passed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -321,7 +326,7 @@ pub fn plan_use(model: &str, windows: &[PlanWindow]) -> Option<PlanUse> {
     let mut week = None;
     let mut scoped: Vec<(String, &PlanWindow)> = Vec::new();
     for w in windows {
-        if w.window.starts_with('5') {
+        if ascii_prefix_rest(&w.window, "5-hour").is_some_and(|r| r.trim().is_empty()) {
             five = Some(w);
         } else if let Some(rest) = ascii_prefix_rest(&w.window, "weekly") {
             // the prefix is cut from the ORIGINAL text: lowercasing can change byte lengths
@@ -335,12 +340,19 @@ pub fn plan_use(model: &str, windows: &[PlanWindow]) -> Option<PlanUse> {
             }
         }
     }
-    let pct = |w: &PlanWindow| format!("{:.0}%", w.used_pct);
+    let pct = |w: &PlanWindow| {
+        if w.stale || w.reset_passed {
+            format!("{:.0}% (stale)", w.used_pct)
+        } else {
+            format!("{:.0}%", w.used_pct)
+        }
+    };
     let mut parts = Vec::new();
     let mut limited = None;
     let mut note = |label: String, w: &PlanWindow, name: &str| {
         parts.push(format!("{label} {}", pct(w)));
-        if w.used_pct >= 100.0 && limited.is_none() {
+        // a reading whose reset has passed is history, not a current limit
+        if w.used_pct >= 100.0 && !w.reset_passed && limited.is_none() {
             limited = Some((name.to_string(), w.resets_at));
         }
     };
@@ -490,6 +502,8 @@ mod tests {
             window: w.into(),
             used_pct: p,
             resets_at: Some(1_795_000_000),
+            stale: false,
+            reset_passed: false,
         }
     }
 
@@ -519,6 +533,19 @@ mod tests {
         assert_eq!(plan_use("Opus", &[]), None);
         let full = plan_use("Opus", &[win("weekly", 100.0)]).unwrap();
         assert_eq!(full.limited.unwrap().0, "weekly");
+    }
+
+    #[test]
+    fn a_scoped_or_oddly_sized_window_never_passes_for_the_5_hour_one() {
+        // a 5-hour window of one model, and a window that merely starts with a 5
+        let ws = [
+            win("5-hour scoped", 90.0),
+            win("5-hour Spark", 91.0),
+            win("window 45 min", 92.0),
+            win("5-hour", 4.0),
+        ];
+        assert_eq!(plan_use("GPT", &ws).unwrap().text, "5h 4%");
+        assert_eq!(plan_use("GPT", &ws[..3]), None);
     }
 
     #[test]

@@ -102,10 +102,8 @@ try {
   await page.keyboard.press("Escape");
   await pal.waitFor({ state: "detached" });
   await page.getByRole("button", { name: /Undo turn 01/ }).click();
-  // Undo replaces a file by removing it and creating it again, so a poll can land in between:
-  // a missing file means "not restored yet", not a failure.
-  const readOrNull = (p) => { try { return fs.readFileSync(p, "utf8"); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
-  await until(() => readOrNull(path.join(repo, "a.txt")) === "one\n", "a.txt restored");
+  // Undo swaps the file in atomically: the poll must never find it missing or partial.
+  await until(() => fs.readFileSync(path.join(repo, "a.txt"), "utf8") === "one\n", "a.txt restored");
   assert.equal(fs.existsSync(path.join(repo, "new.txt")), false, "new.txt removed");
   await page.waitForTimeout(400);
   await shot(page, "06-undone.png");
@@ -223,7 +221,8 @@ try {
 
   step("a shell-edit turn (no structured diff) shows its file and Undo after turn_end, with no remount");
   await stopCurrent();
-  current = await startAura(second("shelledit"));
+  const shellCfg = second("shelledit");
+  current = await startAura(shellCfg);
   await page.goto(current.url, { waitUntil: "networkidle" });
   const s3 = await startGrok("edit by shell");
   await until(async () => { const d = await api(page, `/sessions/${s3}`); return d.status === "idle" && d.turns.length === 1; }, "the shell-edit turn to end");
@@ -236,6 +235,73 @@ try {
   assert.match(await dlg3.locator(".sx-dpane .fh .p").innerText(), /^(a|new)\.txt$/, "Open diff resolved to an exact recorded path");
   await shot(page, "11-shell-edit-changes.png");
   await page.keyboard.press("Escape");
+  await dlg3.waitFor({ state: "detached" });
+
+  step("Cmd-Z undoes the shell-edit turn: the file on disk is restored");
+  assert.equal(fs.readFileSync(path.join(shellCfg.cwd, "a.txt"), "utf8"), "agent edit\n", "the shell edit is on disk before the undo");
+  await page.locator("body").click({ position: { x: 2, y: 2 } });
+  await page.keyboard.press("Control+z");
+  await page.getByText(/Undid turn 01 \(2 files\)\. Redo ref/).first().waitFor({ timeout: 20000 });
+  await until(() => fs.readFileSync(path.join(shellCfg.cwd, "a.txt"), "utf8") === "one\n", "a.txt restored by Cmd-Z");
+  assert.equal(fs.existsSync(path.join(shellCfg.cwd, "new.txt")), false, "new.txt removed by Cmd-Z");
+
+  step("menu bar popover: the pending request is listed at /menubar and Allow once resolves it");
+  await stopCurrent();
+  current = await startAura(second("permedit"));
+  await page.goto(current.url, { waitUntil: "networkidle" });
+  const s4 = await startGrok("edit for the popover");
+  await until(async () => (await api(page, `/sessions/${s4}`)).status === "waiting", "the session waiting on a permission request");
+  const origin = new URL(current.url).origin;
+  const popErrors = [];
+  const pop = await page.context().newPage();
+  pop.on("pageerror", (e) => popErrors.push(String(e)));
+  pop.on("console", (m) => m.type() === "error" && !/favicon/.test(m.text()) && popErrors.push(m.text()));
+  await pop.setViewportSize({ width: 380, height: 520 });
+  await pop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
+  const need4 = pop.getByRole("region", { name: "Needs you" });
+  await need4.waitFor();
+  assert.match(await need4.innerText(), /rm build/, "the request (tool and target) is listed");
+  assert.match(await need4.innerText(), /edit for the popover/, "with its session's title");
+  const live4 = pop.getByRole("region", { name: "Live" });
+  await live4.waitFor();
+  assert.match(await live4.innerText(), /Needs you/i, "the live session is listed as needing you");
+  assert.equal(await pop.getByRole("button", { name: /^Quit/ }).count(), 0, "a browser tab has nothing to quit");
+  const over = await pop.evaluate(() => ({ w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight, bw: document.body.scrollWidth }));
+  assert.ok(over.w <= 380 && over.bw <= 380 && over.h <= 520, `the popover never scrolls or overflows: ${JSON.stringify(over)}`);
+  await shot(pop, "12-menubar-needs-you.png");
+  await pop.evaluate(() => localStorage.setItem("aura-theme", "dark"));
+  await pop.reload({ waitUntil: "networkidle" });
+  await need4.waitFor();
+  await shot(pop, "12b-menubar-needs-you-dark.png");
+  await pop.evaluate(() => localStorage.setItem("aura-theme", "light"));
+  await pop.reload({ waitUntil: "networkidle" });
+  await need4.waitFor();
+  await need4.getByRole("button", { name: "Allow once" }).click();
+  await until(async () => (await api(page, `/sessions/${s4}`)).status === "idle", "Allow once from the popover resolved the request");
+  await need4.waitFor({ state: "detached" });
+  await live4.getByRole("button", { name: /edit for the popover/ }).waitFor();
+  await shot(pop, "13-menubar-live.png");
+  await pop.close();
+
+  step("menu bar popover in the desktop app: its buttons ask the shell for the exact /desktop/... paths");
+  const dpop = await page.context().newPage();
+  await dpop.addInitScript(() => { window.__auraShell = "desktop"; });
+  await dpop.setViewportSize({ width: 380, height: 520 });
+  await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
+  await dpop.getByRole("button", { name: /^Quit \(stops 1 session\)$/ }).waitFor();
+  const asked = [];
+  dpop.on("request", (r) => r.isNavigationRequest() && asked.push(new URL(r.url()).pathname + new URL(r.url()).search));
+  const nav = (btn) => Promise.all([dpop.waitForEvent("framenavigated"), btn.click()]).catch(() => undefined);
+  await nav(dpop.getByRole("button", { name: /edit for the popover/ }));
+  await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
+  await nav(dpop.getByRole("button", { name: "New session" }).last());
+  await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
+  await nav(dpop.getByRole("button", { name: "Open aura-ai" }));
+  assert.ok(asked.includes(`/desktop/open?session=${s4}`), `Open on a live session asks for it by id: ${asked}`);
+  assert.ok(asked.includes("/desktop/open?view=start"), `New session asks for the Start screen: ${asked}`);
+  assert.ok(asked.includes("/desktop/open"), `Open aura-ai asks to open: ${asked}`);
+  await dpop.close();
+  assert.deepEqual(popErrors, [], "no console errors in the popover");
 
   assert.deepEqual(errors, [], "no console errors");
   console.log("E2E PASS: a.txt restored to 'one', new.txt removed, ended session readable after a restart, no console errors");

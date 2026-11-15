@@ -20,5 +20,15 @@ try {
       await page.screenshot({ path: path.join(out, `${s}-${theme}-full.png`), fullPage: true });
     }
   }
+  // the menu bar popover at its real size (380 x 520), light and dark
+  const pop = await (await browser.newContext({ viewport: { width: 380, height: 520 }, deviceScaleFactor: 2 })).newPage();
+  const popOrigin = new URL(aura.url).origin;
+  await pop.goto(aura.url.replace(/\/\?t=/, "/menubar?t="), { waitUntil: "networkidle" });
+  for (const theme of ["light", "dark"]) {
+    await pop.evaluate((t) => localStorage.setItem("aura-theme", t), theme);
+    await pop.goto(`${popOrigin}/menubar`, { waitUntil: "networkidle" });
+    await pop.waitForTimeout(700);
+    await pop.screenshot({ path: path.join(out, `menubar-${theme}.png`) });
+  }
   console.log("errors:", JSON.stringify(errors));
 } finally { await browser.close(); stopAura(aura.child); }

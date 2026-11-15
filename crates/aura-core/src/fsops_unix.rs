@@ -157,53 +157,125 @@ pub(super) fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Re
         chain.push(d);
     }
     let parent = chain.last().unwrap_or(root);
-    if let Err(e) = parent.unlink(leaf, false) {
-        match e.raw_os_error() {
-            Some(libc::ENOENT) => {}
-            Some(libc::EISDIR) | Some(libc::EPERM) => parent
-                .unlink(leaf, true)
-                .map_err(|e| anyhow!("cannot replace directory {path}: {e}"))?,
-            _ => bail!("cannot replace {path}: {e}"),
-        }
+    replace_leaf(parent, leaf, kind, data).map_err(|e| anyhow!("cannot restore {path}: {e}"))?;
+    Ok(())
+}
+
+// Test hook: make the restore fail at a named stage, to prove the temp file never survives.
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAIL_AT: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn inject(stage: &'static str) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_AT.with(|f| f.get()) == Some(stage) {
+        return Err(std::io::Error::other(format!(
+            "injected failure at {stage}"
+        )));
     }
-    let c = cstr(leaf)?;
-    match kind {
-        Kind::Symlink => {
-            let t = cstr(data)?;
-            // SAFETY: symlinkat relative to a held directory fd.
-            if unsafe { libc::symlinkat(t.as_ptr(), parent.fd(), c.as_ptr()) } != 0 {
-                bail!("cannot create symlink {path}: {}", errno());
+    let _ = stage;
+    Ok(())
+}
+
+/// 128 random bits from the kernel, so a temp name cannot be guessed or pre-planted.
+fn random_hex() -> std::io::Result<String> {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// Put `data` at `leaf` in `parent` so a reader sees either the old entry or the new complete
+/// one, never a missing or partial file: build it under a fresh unpredictable name in the SAME
+/// directory (`O_CREAT|O_EXCL|O_NOFOLLOW`, written, `fsync`ed), then `renameat` it over the
+/// target. The temp entry is removed on every error path. All of it is relative to `parent`.
+fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::Result<()> {
+    let target = CString::new(leaf).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+    let mut attempts = 0;
+    let (tmp_name, tmp) = loop {
+        let name = format!(".aura-restore-{}.tmp", random_hex()?);
+        let c = CString::new(name.as_bytes()).expect("hex has no NUL");
+        let r = match kind {
+            Kind::Symlink => {
+                let t = CString::new(data).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+                // SAFETY: symlinkat relative to a held directory fd; it never follows.
+                if unsafe { libc::symlinkat(t.as_ptr(), parent.fd(), c.as_ptr()) } == 0 {
+                    Ok(None)
+                } else {
+                    Err(errno())
+                }
             }
+            Kind::File { .. } => {
+                // SAFETY: openat with O_EXCL|O_NOFOLLOW relative to a held directory fd.
+                let fd = unsafe {
+                    libc::openat(
+                        parent.fd(),
+                        c.as_ptr(),
+                        libc::O_WRONLY
+                            | libc::O_CREAT
+                            | libc::O_EXCL
+                            | libc::O_NOFOLLOW
+                            | libc::O_CLOEXEC,
+                        0o600 as libc::c_uint,
+                    )
+                };
+                if fd < 0 {
+                    Err(errno())
+                } else {
+                    // SAFETY: fresh descriptor we own.
+                    Ok(Some(unsafe { std::fs::File::from_raw_fd(fd) }))
+                }
+            }
+        };
+        match r {
+            Ok(f) => break (c, f),
+            Err(e) if e.raw_os_error() == Some(libc::EEXIST) && attempts < 8 => attempts += 1,
+            Err(e) => return Err(e),
         }
-        Kind::File { exec } => {
-            // SAFETY: openat with O_EXCL|O_NOFOLLOW relative to a held directory fd.
-            let fd = unsafe {
-                libc::openat(
-                    parent.fd(),
-                    c.as_ptr(),
-                    libc::O_WRONLY
-                        | libc::O_CREAT
-                        | libc::O_EXCL
-                        | libc::O_NOFOLLOW
-                        | libc::O_CLOEXEC,
-                    0o600 as libc::c_uint,
-                )
-            };
-            if fd < 0 {
-                bail!("cannot create {path}: {}", errno());
-            }
-            // SAFETY: fresh descriptor we own.
-            let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    };
+    let built = (|| -> std::io::Result<()> {
+        if let (Kind::File { exec }, Some(mut f)) = (kind, tmp) {
             use std::io::Write;
             f.write_all(data)?;
+            inject("after_write")?;
             f.set_permissions(std::fs::Permissions::from_mode(if exec {
                 0o755
             } else {
                 0o644
             }))?;
+            f.sync_all()?;
         }
+        inject("before_rename")?;
+        let rename = || {
+            // SAFETY: renameat inside one held directory fd; replaces the entry, never follows.
+            if unsafe {
+                libc::renameat(parent.fd(), tmp_name.as_ptr(), parent.fd(), target.as_ptr())
+            } == 0
+            {
+                Ok(())
+            } else {
+                Err(errno())
+            }
+        };
+        match rename() {
+            Err(e) if e.raw_os_error() == Some(libc::EISDIR) => {
+                // a directory sits at the name: remove it (empty only), then swap in
+                parent.unlink(leaf, true)?;
+                rename()
+            }
+            r => r,
+        }
+    })();
+    if built.is_err() {
+        // SAFETY: unlinkat relative to a held directory fd; the temp name is ours.
+        unsafe { libc::unlinkat(parent.fd(), tmp_name.as_ptr(), 0) };
+    } else {
+        // SAFETY: fsync on a descriptor we hold; best effort for rename durability.
+        unsafe { libc::fsync(parent.fd()) };
     }
-    Ok(())
+    built
 }
 
 /// How [`Chain::open_file`] opens a file.

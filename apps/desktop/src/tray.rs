@@ -1,0 +1,327 @@
+//! The macOS menu bar item and its popover. Everything here is `#[cfg(target_os = "macos")]`
+//! (see `main.rs`); the decisions it makes live in `tray_logic.rs` and are tested there.
+//!
+//! No IPC is added. The popover is a second ordinary webview on the same origin; it asks for
+//! things by navigating to exact same-origin paths that its `on_navigation` intercepts
+//! (`/desktop/open`, `/desktop/open?session=<uuid>`, `/desktop/open?view=start`,
+//! `/desktop/quit`), accepted from that window only and only in those shapes.
+
+use crate::tray_logic::{
+    click_shows, place_popover, popover_nav, route_script, view, Action, Counts, Glyph,
+    MonitorGeom, Nav, Rect, TrayView,
+};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::NewWindowResponse;
+use tauri::{
+    ActivationPolicy, AppHandle, LogicalPosition, Manager, PhysicalPosition, Url, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
+};
+
+const IDLE: &[u8] = include_bytes!("../icons/tray/idle-template.png");
+const LIVE: &[u8] = include_bytes!("../icons/tray/live.png");
+const NEEDS: &[u8] = include_bytes!("../icons/tray/needs.png");
+
+/// The popover's size, in logical pixels.
+const POPOVER: (f64, f64) = (380.0, 520.0);
+
+type Blur = Arc<Mutex<Option<Instant>>>;
+
+fn image(g: Glyph) -> tauri::Result<Image<'static>> {
+    Image::from_bytes(match g {
+        Glyph::Idle => IDLE,
+        Glyph::Live => LIVE,
+        Glyph::Needs => NEEDS,
+    })
+}
+
+/// Show one state: the image (a template only when idle), the title and the tooltip.
+fn apply(tray: &TrayIcon, v: &TrayView) -> tauri::Result<()> {
+    tray.set_icon(Some(image(v.glyph)?))?;
+    tray.set_icon_as_template(v.glyph == Glyph::Idle)?;
+    tray.set_title(v.title.as_deref())?;
+    tray.set_tooltip(Some(&v.tooltip))
+}
+
+/// Show, unminimise and focus the main window.
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn hide_popover(app: &AppHandle) {
+    if let Some(p) = app.get_webview_window("menubar") {
+        let _ = p.hide();
+    }
+}
+
+/// Do what the menu or the popover asked for. Runs off the event-loop callback that asked.
+pub fn perform(app: &AppHandle, action: Action) {
+    if action == Action::Quit {
+        // `RunEvent::Exit` (main.rs) stops the server and every live session
+        app.exit(0);
+        return;
+    }
+    hide_popover(app);
+    show_main(app);
+    if let (Some(js), Some(main)) = (route_script(&action), app.get_webview_window("main")) {
+        let _ = main.eval(js);
+    }
+}
+
+fn perform_async(app: &AppHandle, action: Action) {
+    let app = app.clone();
+    std::thread::spawn(move || perform(&app, action));
+}
+
+/// The status item with its right-click menu. `blur` is `None` in the windowless selftest.
+fn build_tray(app: &AppHandle, blur: Option<Blur>) -> tauri::Result<TrayIcon> {
+    let open = MenuItem::with_id(app, "open", "Open aura-ai", true, None::<&str>)?;
+    let new = MenuItem::with_id(app, "new", "New session", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit aura-ai", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &new, &sep, &quit])?;
+    let idle = view(Counts::default());
+    TrayIconBuilder::with_id("main")
+        .icon(image(idle.glyph)?)
+        .icon_as_template(true)
+        .tooltip(&idle.tooltip)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "open" => perform_async(app, Action::Open),
+            "new" => perform_async(app, Action::OpenStart),
+            "quit" => perform_async(app, Action::Quit),
+            _ => {}
+        })
+        .on_tray_icon_event(move |tray, ev| {
+            if let (
+                Some(blur),
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    rect,
+                    position,
+                    ..
+                },
+            ) = (&blur, ev)
+            {
+                toggle_popover(tray.app_handle(), blur, rect, position);
+            }
+        })
+        .build(app)
+}
+
+/// Left click: show the popover under the status item, or close it.
+fn toggle_popover(app: &AppHandle, blur: &Blur, rect: tauri::Rect, click: PhysicalPosition<f64>) {
+    let Some(pop) = app.get_webview_window("menubar") else {
+        return;
+    };
+    let visible = pop.is_visible().unwrap_or(false);
+    if visible {
+        let _ = pop.hide();
+        return;
+    }
+    let since = blur
+        .lock()
+        .ok()
+        .and_then(|b| b.map(|t| t.elapsed().as_millis()));
+    if !click_shows(visible, since) {
+        return;
+    }
+    // tray-icon reports the icon rect and the click as logical points x the icon screen's
+    // scale; the screen is not in the event, so `place_popover` resolves it per monitor.
+    let monitors: Vec<MonitorGeom> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let rect = |p: PhysicalPosition<i32>, s: tauri::PhysicalSize<u32>| Rect {
+                x: f64::from(p.x),
+                y: f64::from(p.y),
+                w: f64::from(s.width),
+                h: f64::from(s.height),
+            };
+            let work = m.work_area();
+            MonitorGeom {
+                scale: m.scale_factor(),
+                bounds: rect(*m.position(), *m.size()),
+                work: rect(work.position, work.size),
+            }
+        })
+        .collect();
+    let pos = rect.position.to_physical::<f64>(1.0);
+    let size = rect.size.to_physical::<f64>(1.0);
+    let Some((x, y)) = place_popover(
+        (click.x, click.y),
+        Rect {
+            x: pos.x,
+            y: pos.y,
+            w: size.width,
+            h: size.height,
+        },
+        POPOVER,
+        &monitors,
+    ) else {
+        return;
+    };
+    // logical: the window's own current screen scale must not reinterpret the number
+    let _ = pop.set_position(LogicalPosition::new(x.round(), y.round()));
+    let _ = pop.show();
+    let _ = pop.set_focus();
+}
+
+/// The popover: a hidden 380x520 undecorated webview on the server's origin.
+fn build_popover(app: &tauri::App, port: u16, url: Url, blur: Blur) -> tauri::Result<()> {
+    let handle = app.handle().clone();
+    let pop = WebviewWindowBuilder::new(app, "menubar", WebviewUrl::External(url))
+        .title("aura-ai")
+        .inner_size(POPOVER.0, POPOVER.1)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .focused(false)
+        .devtools(cfg!(debug_assertions))
+        // a fixed flag for the page: it is inside the desktop shell, so its actions are the
+        // shell paths. Not an IPC channel; there is none.
+        .initialization_script("window.__auraShell = 'desktop';")
+        .on_navigation(move |u| match popover_nav(u, port) {
+            Nav::Allow => true,
+            Nav::Refuse => false,
+            Nav::Act(a) => {
+                perform_async(&handle, a);
+                false
+            }
+        })
+        .on_new_window(|_url, _features| NewWindowResponse::Deny)
+        .build()?;
+    let me = pop.clone();
+    pop.on_window_event(move |ev| {
+        if let WindowEvent::Focused(false) = ev {
+            if me.is_visible().unwrap_or(false) {
+                let _ = me.hide();
+                if let Ok(mut b) = blur.lock() {
+                    *b = Some(Instant::now());
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Install the menu bar item and the popover, and poll `counts` every 2 s; the tray changes only
+/// when the counts do. `counts` returns `None` once the server is gone, which ends the poll.
+pub fn install(
+    app: &mut tauri::App,
+    port: u16,
+    popover_url: Url,
+    counts: impl Fn() -> Option<Counts> + Send + 'static,
+) -> tauri::Result<()> {
+    let blur: Blur = Arc::new(Mutex::new(None));
+    build_popover(app, port, popover_url, blur.clone())?;
+    let tray = build_tray(app.handle(), Some(blur))?;
+    std::thread::spawn(move || {
+        let mut shown = Counts::default();
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            let Some(now) = counts() else { break };
+            if now != shown && apply(&tray, &view(now)).is_ok() {
+                shown = now;
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Closing the main window hides it, so live sessions keep running; the Dock icon, "Open
+/// aura-ai" and the popover bring it back, and Quit really quits.
+pub fn hide_on_close(main: &tauri::WebviewWindow) {
+    let w = main.clone();
+    main.on_window_event(move |ev| {
+        if let WindowEvent::CloseRequested { api, .. } = ev {
+            api.prevent_close();
+            let _ = w.hide();
+        }
+    });
+}
+
+pub fn reopen(app: &AppHandle) {
+    show_main(app);
+}
+
+/// `aura-ai --selftest-tray`: no window at all; create the status item and cycle its three
+/// states. Prints `tray ok: idle live needs` and exits 0 (1 on any error or after 30 s).
+pub fn selftest() -> i32 {
+    let built = tauri::Builder::default()
+        .setup(|app| {
+            // no Dock icon, no window: only the status item
+            app.set_activation_policy(ActivationPolicy::Accessory);
+            let tray = build_tray(app.handle(), None)?;
+            std::thread::spawn(move || {
+                let cycle = || -> Result<(), String> {
+                    for (name, c) in [
+                        (
+                            "idle",
+                            Counts {
+                                live: 0,
+                                needs_you: 0,
+                            },
+                        ),
+                        (
+                            "live",
+                            Counts {
+                                live: 2,
+                                needs_you: 0,
+                            },
+                        ),
+                        (
+                            "needs",
+                            Counts {
+                                live: 2,
+                                needs_you: 1,
+                            },
+                        ),
+                    ] {
+                        apply(&tray, &view(c)).map_err(|e| format!("{name}: {e}"))?;
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    Ok(())
+                };
+                match cycle() {
+                    Ok(()) => {
+                        crate::console::println("tray ok: idle live needs");
+                        std::process::exit(0);
+                    }
+                    Err(e) => {
+                        crate::console::println(&format!("tray selftest: FAILED: {e}"));
+                        std::process::exit(1);
+                    }
+                }
+            });
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_secs(30));
+                crate::console::println("tray selftest: FAILED: timed out");
+                std::process::exit(1);
+            });
+            Ok(())
+        })
+        .build(crate::context());
+    match built {
+        Ok(app) => {
+            app.run(|_, _| {});
+            0
+        }
+        Err(e) => {
+            crate::console::println(&format!("tray selftest: FAILED: {e}"));
+            1
+        }
+    }
+}

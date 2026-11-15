@@ -33,15 +33,35 @@ use anyhow::{anyhow, bail, Result};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::windows::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+use windows_sys::Wdk::Storage::FileSystem::{
+    FileRenameInformation, FileRenameInformationEx, NtSetInformationFile, FILE_INFORMATION_CLASS,
+    FILE_RENAME_INFORMATION,
 };
+use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, HANDLE};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_SHARE_READ,
+};
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+/// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS` and `FILE_RENAME_FLAG_POSIX_SEMANTICS` (winnt.h).
+const RENAME_REPLACE: u32 = 0x1;
+const RENAME_POSIX: u32 = 0x2;
+
+/// Share mode of the temp entry's handle, which stays open across the rename and becomes the new
+/// target's open. Others may READ it (a reader must see the old or the new complete file, never a
+/// sharing violation), but not write to it or delete/rename it (no FILE_SHARE_WRITE/DELETE), so
+/// nothing can change it between the write and the rename. The name is unpredictable
+/// (128 random bits) and the content is written before the rename, so reading earlier gains
+/// nothing.
+const TEMP_SHARE: u32 = FILE_SHARE_READ;
 
 /// A directory held open: while this value lives nobody else can open it for write or delete.
 pub(crate) struct Dir {
     path: PathBuf,
+    /// Held only for its share mode; never read.
     _pin: File,
 }
 
@@ -228,43 +248,255 @@ pub(super) fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Re
     }
     mid_op();
     let parent = chain.last().unwrap_or(root);
-    match parent.unlink(leaf, false) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => {
-            parent
-                .unlink(leaf, true)
-                .map_err(|e| anyhow!("cannot replace directory {path}: {e}"))?;
-        }
-        Err(e) => bail!("cannot replace {path}: {e}"),
-    }
-    let full = parent.path.join(name_str(leaf)?);
-    match kind {
-        Kind::Symlink => {
-            // Creating a symlink needs a privilege most users do not hold; git itself falls back
-            // to a plain file holding the target when `core.symlinks` is false. So do we.
-            let target = String::from_utf8_lossy(data).into_owned();
-            let made = std::os::windows::fs::symlink_file(&target, &full);
-            if made.is_err() {
-                write_new(&full, target.as_bytes())
-                    .map_err(|e| anyhow!("cannot create symlink {path}: {e}"))?;
-            }
-        }
-        Kind::File { .. } => {
-            write_new(&full, data).map_err(|e| anyhow!("cannot create {path}: {e}"))?;
-        }
-    }
+    replace_leaf(parent, leaf, kind, data).map_err(|e| anyhow!("cannot restore {path}: {e}"))?;
     Ok(())
 }
 
-/// Create a new file: fails if the name exists (including as a link), and a link at the name is
-/// opened as itself, never followed.
-fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    f.write_all(data)
+// Test hook: make the restore fail at a named stage (compiled into the test build only).
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAIL_AT: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn inject(stage: &'static str) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_AT.with(|f| f.get()) == Some(stage) {
+        return Err(std::io::Error::other(format!(
+            "injected failure at {stage}"
+        )));
+    }
+    let _ = stage;
+    Ok(())
+}
+
+/// 128 random bits from the OS (`RtlGenRandom`), so a temp name cannot be guessed.
+fn random_hex() -> std::io::Result<String> {
+    use windows_sys::Win32::Security::Authentication::Identity::RtlGenRandom;
+    let mut b = [0u8; 16];
+    // SAFETY: the buffer is valid for 16 bytes.
+    if unsafe { RtlGenRandom(b.as_mut_ptr().cast(), 16) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+// Test hooks (test build only): force the `FileRenameInformation` fallback, and run code right after a
+// successful rename, while the temp handle is still open.
+#[cfg(test)]
+thread_local! {
+    static FORCE_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AFTER_RENAME: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn after_rename() {
+    #[cfg(test)]
+    AFTER_RENAME.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f();
+        }
+    });
+}
+
+/// Rename the file behind `h` to the bare name `leaf` in ITS OWN directory, replacing whatever is
+/// there in one step. Tries `FileRenameInformationEx` with REPLACE_IF_EXISTS | POSIX_SEMANTICS first and
+/// falls back to `FileRenameInformation` with `ReplaceIfExists` where the Ex form is unsupported.
+///
+/// Why `RootDirectory` is NULL and `leaf` has no separator: MS-FSA 2.1.5.14.11
+/// (FileRenameInformation, learn.microsoft.com/openspecs/windows_protocols/ms-fsa/
+/// 87f86c9b-6c2a-4803-84b7-131a74a434fa) says that when `RootDirectory` is non-zero the object
+/// store opens the destination directory with DesiredAccess FILE_ADD_FILE, which is a write
+/// access, and that open must satisfy the share mode of every existing open of that directory.
+/// Our directory pin is deliberately `FILE_SHARE_READ` only, so a rename through `RootDirectory`
+/// conflicts with our own pin (sharing violation). With a NULL `RootDirectory` and a name
+/// without `\`, the same spec says `DestinationDirectory = Open.Link.ParentFile`: nothing is
+/// opened, so there is no share-mode conflict, and the entry can only land in the directory the
+/// temp file already lives in, which is the pinned one. The pin keeps its full strength (no
+/// write or delete sharing) and the rename still cannot be redirected anywhere else.
+///
+/// Why `NtSetInformationFile` and not kernel32's `SetFileInformationByHandle`: the kernel32
+/// wrapper does not hand that bare name to the file system as-is. Observed on windows-latest CI:
+/// with a non-NULL `RootDirectory` it fails with ERROR_INVALID_PARAMETER (os error 87, run
+/// 43739093993), and with a NULL root and a bare name it resolves the name against the PROCESS
+/// CURRENT DIRECTORY, failing with ERROR_NOT_SAME_DEVICE (os error 17, run 43740146714) when that
+/// is on another volume, and silently moving the file into the current directory when it is not.
+/// The native call passes `FILE_RENAME_INFORMATION` straight to the file system, which gives the
+/// MS-FSA same-directory semantics above.
+fn rename_over(h: &File, leaf: &str) -> std::io::Result<()> {
+    if leaf.is_empty() || leaf.contains(['\\', '/', ':']) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "rename target must be a bare file name",
+        ));
+    }
+    let name: Vec<u16> = leaf.encode_utf16().collect();
+    let off = std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
+    let size = off + name.len() * 2 + 2;
+    let call = |class: FILE_INFORMATION_CLASS, flags: u32| -> std::io::Result<()> {
+        // u64 words keep the buffer aligned for the header
+        let mut buf = vec![0u64; size.div_ceil(8)];
+        let base = buf.as_mut_ptr().cast::<u8>();
+        // SAFETY: the buffer holds the header plus the name; every write is inside it, and the
+        // header fields are written at their declared offsets. RootDirectory stays NULL. `h` is a
+        // synchronous handle (no FILE_FLAG_OVERLAPPED), so the call completes before it returns.
+        unsafe {
+            let info = base.cast::<FILE_RENAME_INFORMATION>();
+            (*info).Anonymous.Flags = flags;
+            (*info).RootDirectory = std::ptr::null_mut();
+            (*info).FileNameLength = (name.len() * 2) as u32;
+            std::ptr::copy_nonoverlapping(name.as_ptr(), base.add(off).cast::<u16>(), name.len());
+            let mut iosb: IO_STATUS_BLOCK = std::mem::zeroed();
+            let status = NtSetInformationFile(
+                h.as_raw_handle() as HANDLE,
+                &mut iosb,
+                base.cast(),
+                size as u32,
+                class,
+            );
+            if status < 0 {
+                return Err(std::io::Error::from_raw_os_error(
+                    RtlNtStatusToDosError(status) as i32,
+                ));
+            }
+        }
+        Ok(())
+    };
+    #[cfg(test)]
+    if FORCE_FALLBACK.with(|f| f.get()) {
+        return call(FileRenameInformation, 1);
+    }
+    match call(FileRenameInformationEx, RENAME_REPLACE | RENAME_POSIX) {
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                // INVALID_PARAMETER, INVALID_FUNCTION, NOT_SUPPORTED: no Ex / POSIX semantics
+                Some(87) | Some(1) | Some(50)
+            ) =>
+        {
+            call(FileRenameInformation, 1)
+        }
+        r => r,
+    }
+}
+
+/// The privileged path of a symlink restore: make a real symlink under a temp name, then rename
+/// it over the target like a file. `None` = symlinks cannot be made here (no privilege), and the
+/// caller falls back to a plain file holding the target, as git does with `core.symlinks=false`.
+fn replace_with_symlink(
+    parent: &Dir,
+    leaf_s: &str,
+    leaf: &[u8],
+    data: &[u8],
+) -> Option<std::io::Result<()>> {
+    let target = String::from_utf8_lossy(data).into_owned();
+    let tmp_path = parent
+        .path
+        .join(format!(".aura-restore-{}.tmp", random_hex().ok()?));
+    std::os::windows::fs::symlink_file(&target, &tmp_path).ok()?;
+    let r = (|| -> std::io::Result<()> {
+        let h = OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(TEMP_SHARE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&tmp_path)?;
+        inject("before_rename")?;
+        if let Ok(md) = std::fs::symlink_metadata(parent.path.join(leaf_s)) {
+            clear_readonly(&parent.path.join(leaf_s), &md);
+        }
+        let r = match rename_over(&h, leaf_s) {
+            Err(_)
+                if std::fs::symlink_metadata(parent.path.join(leaf_s))
+                    .is_ok_and(|m| is_dir(m.file_attributes())) =>
+            {
+                parent.unlink(leaf, true)?;
+                rename_over(&h, leaf_s)
+            }
+            r => r,
+        };
+        // The handle is still open here (see TEMP_SHARE): the hook lets a test read the new
+        // target in exactly this window.
+        if r.is_ok() {
+            after_rename();
+        }
+        r
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    Some(r)
+}
+
+/// Put `data` at `leaf` in `parent` so a reader sees the old entry or the new complete one: build
+/// it under a fresh unpredictable name in the SAME pinned directory (`CREATE_NEW`, reparse points
+/// opened as themselves, written, flushed), then rename that open handle over the target. The temp
+/// entry is removed on every error path.
+fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::Result<()> {
+    let leaf_s = std::str::from_utf8(leaf).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+    if let Kind::Symlink = kind {
+        if let Some(r) = replace_with_symlink(parent, leaf_s, leaf, data) {
+            return r;
+        }
+    }
+    let mut attempts = 0;
+    let (tmp_path, mut tmp) = loop {
+        let path = parent
+            .path
+            .join(format!(".aura-restore-{}.tmp", random_hex()?));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .access_mode(DELETE | FILE_GENERIC_WRITE)
+            .share_mode(TEMP_SHARE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+        {
+            Ok(f) => break (path, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 8 => {
+                attempts += 1
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let built = (|| -> std::io::Result<()> {
+        let body: Vec<u8> = match kind {
+            Kind::File { .. } => data.to_vec(),
+            // Creating a symlink needs a privilege most users do not hold; git itself falls back
+            // to a plain file holding the target when `core.symlinks` is false. So do we: the
+            // temp file holds the target text, and nothing is ever written through a link.
+            Kind::Symlink => String::from_utf8_lossy(data).into_owned().into_bytes(),
+        };
+        tmp.write_all(&body)?;
+        inject("after_write")?;
+        tmp.sync_all()?;
+        inject("before_rename")?;
+        // a read-only target blocks the replace
+        if let Ok(md) = std::fs::symlink_metadata(parent.path.join(leaf_s)) {
+            clear_readonly(&parent.path.join(leaf_s), &md);
+        }
+        let renamed = match rename_over(&tmp, leaf_s) {
+            Ok(()) => Ok(()),
+            Err(_)
+                if std::fs::symlink_metadata(parent.path.join(leaf_s))
+                    .is_ok_and(|m| is_dir(m.file_attributes())) =>
+            {
+                // a directory (or directory link) sits at the name: remove that entry itself
+                // (empty directories only; a link is removed, not followed), then swap in
+                parent.unlink(leaf, true)?;
+                rename_over(&tmp, leaf_s)
+            }
+            Err(e) => Err(e),
+        };
+        renamed?;
+        // still holding the handle: the target must already be readable by others (TEMP_SHARE)
+        after_rename();
+        Ok(())
+    })();
+    drop(tmp);
+    if built.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    built
 }
 
 #[cfg(test)]
@@ -378,6 +610,96 @@ mod tests {
         MID_OP.with(|h| *h.borrow_mut() = None);
         r.unwrap();
         assert!(!root.join("sub/gone.txt").exists());
+    }
+
+    #[test]
+    fn restore_succeeds_while_the_directory_pin_is_held_with_the_ex_rename() {
+        let (_t, root, _o) = tree();
+        std::fs::write(root.join("sub/f.txt"), "old").unwrap();
+        let d = Dir::root(&root).unwrap();
+        write_below(&d, "sub/f.txt", Kind::File { exec: false }, b"new").unwrap();
+        assert_eq!(std::fs::read(root.join("sub/f.txt")).unwrap(), b"new");
+        write_below(&d, "top.txt", Kind::File { exec: false }, b"top").unwrap();
+        assert_eq!(std::fs::read(root.join("top.txt")).unwrap(), b"top");
+    }
+
+    /// The bare rename name must be resolved in the temp file's own directory, never against the
+    /// process current directory (kernel32's SetFileInformationByHandle did exactly that on CI:
+    /// os error 17 across volumes, and a silent move into the cwd on the same volume).
+    #[test]
+    fn the_rename_lands_in_the_pinned_directory_not_the_current_directory() {
+        let (_t, root, _o) = tree();
+        let leaf = format!("cwd-probe-{}.txt", random_hex().unwrap());
+        std::fs::write(root.join("sub").join(&leaf), "old").unwrap();
+        let d = Dir::root(&root).unwrap();
+        for fallback in [false, true] {
+            FORCE_FALLBACK.with(|f| f.set(fallback));
+            let r = write_below(
+                &d,
+                &format!("sub/{leaf}"),
+                Kind::File { exec: false },
+                b"new",
+            );
+            FORCE_FALLBACK.with(|f| f.set(false));
+            r.unwrap();
+            assert_eq!(std::fs::read(root.join("sub").join(&leaf)).unwrap(), b"new");
+            let cwd = std::env::current_dir().unwrap().join(&leaf);
+            assert!(
+                !cwd.exists(),
+                "the restore leaked into the current directory: {cwd:?}"
+            );
+            std::fs::write(root.join("sub").join(&leaf), "old").unwrap();
+        }
+    }
+
+    #[test]
+    fn restore_succeeds_while_the_directory_pin_is_held_with_the_fallback_rename() {
+        let (_t, root, _o) = tree();
+        std::fs::write(root.join("sub/f.txt"), "old").unwrap();
+        FORCE_FALLBACK.with(|f| f.set(true));
+        let d = Dir::root(&root).unwrap();
+        let r = write_below(&d, "sub/f.txt", Kind::File { exec: false }, b"new");
+        FORCE_FALLBACK.with(|f| f.set(false));
+        r.unwrap();
+        assert_eq!(std::fs::read(root.join("sub/f.txt")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn the_pin_still_refuses_write_and_delete_sharing_after_the_restore_fix() {
+        let (_t, root, _o) = tree();
+        let d = Dir::root(&root).unwrap();
+        // a write open of the pinned root is a sharing violation
+        let w = OpenOptions::new()
+            .write(true)
+            .share_mode(7)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&root);
+        assert!(w.is_err(), "the pinned directory was opened for write");
+        drop(d);
+    }
+
+    #[test]
+    fn the_new_target_is_readable_before_the_temp_handle_is_released() {
+        for fallback in [false, true] {
+            let (_t, root, _o) = tree();
+            std::fs::write(root.join("sub/f.txt"), "old").unwrap();
+            let target = root.join("sub/f.txt");
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let seen2 = seen.clone();
+            AFTER_RENAME.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    *seen2.borrow_mut() = Some(std::fs::read(&target));
+                }));
+            });
+            FORCE_FALLBACK.with(|f| f.set(fallback));
+            let d = Dir::root(&root).unwrap();
+            let r = write_below(&d, "sub/f.txt", Kind::File { exec: false }, b"new");
+            FORCE_FALLBACK.with(|f| f.set(false));
+            AFTER_RENAME.with(|h| *h.borrow_mut() = None);
+            r.unwrap();
+            let got = seen.borrow_mut().take().expect("the hook did not run");
+            assert_eq!(got.expect("reader got a sharing violation"), b"new");
+        }
     }
 
     #[test]
