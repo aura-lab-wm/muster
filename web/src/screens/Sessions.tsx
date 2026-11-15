@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { PermOption, Route, SessionStatus } from "../api/types";
 import { Chip, Meter, Rich } from "../components/ui";
@@ -8,6 +8,7 @@ import { go, href } from "../route";
 import { contextTape, ganttOf, initSession, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
+import { afterScroll, initialStick, showJump, type Stick } from "../state/stick";
 import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
 import { useRoutes } from "../state/routes";
 import { windowsFor } from "../state/weekly";
@@ -336,34 +337,84 @@ function Tape({ summary, log }: { summary: SessionRow; log: SessionState | undef
 }
 
 // ---- transcript ------------------------------------------------------------------------------
-type Block = { k: "user"; item: Extract<Item, { k: "user" }> } | { k: "agent"; items: Item[] };
+type UserItem = Extract<Item, { k: "user" }>;
+type Block = { k: "user"; item: UserItem } | { k: "agent"; items: Item[] };
+
+const sameItems = (a: Item[], b: Item[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/** One row per block, memoised: a streamed chunk changes the live item only, so only its block renders again. */
+const TurnHead = memo(function TurnHead({ n, ts }: { n: number; ts: string | null }) {
+  return (
+    <div className="sx-thead">
+      <span className="n">{pad2(n)}</span>
+      <span className="lbl" style={{ color: "var(--ink)" }}>Turn</span>
+      {ts && <span className="lbl ts">{ts}</span>}
+    </div>
+  );
+});
+
+const UserMsg = memo(function UserMsg({ item }: { item: UserItem }) {
+  return (
+    <div className="sx-msg">
+      <span className="lbl w">{item.steer ? "Steer" : "You"}</span>
+      <div><p><Rich text={item.text} /></p></div>
+    </div>
+  );
+});
+
+const AgentBlock = memo(
+  function AgentBlock({ items, turn, lastT, session, agentName, cursor }: { items: Item[]; turn: Turn | undefined; lastT: number; session: string; agentName: string; cursor: Item | null }) {
+    return (
+      <div className="sx-msg">
+        <span className="lbl w cl">{agentName}</span>
+        <div className="ag" style={{ minWidth: 0 }}>
+          {items.map((it, ii) => <AgentItem key={ii} it={it} turn={turn} lastT={lastT} session={session} cursor={cursor === it} />)}
+        </div>
+      </div>
+    );
+  },
+  (a, b) => a.turn === b.turn && a.lastT === b.lastT && a.session === b.session && a.agentName === b.agentName && a.cursor === b.cursor && sameItems(a.items, b.items),
+);
 
 function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined; agentName: string }) {
   const [expanded, setExpanded] = useState(false);
   const scroller = useRef<HTMLElement>(null);
-  const pinned = useRef(true);
+  const stick = useRef<Stick>(initialStick());
+  const programmatic = useRef(false);
+  const lastInput = useRef(0);
+  const [away, setAway] = useState(false);
   const L = log;
   const turns = L?.turns ?? [];
   const hidden = expanded ? 0 : Math.max(0, turns.length - 1);
   const startMs = Date.parse(summary.started_at);
+  const items = L?.items;
 
-  useEffect(() => {
+  // Follow the live end while the reader is there; a layout effect so the new line never paints below the fold.
+  useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+    if (!el || !stick.current.pinned) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) {
+      programmatic.current = true;
+      el.scrollTop = el.scrollHeight;
+    }
   });
+
+  const blocks = useMemo(() => {
+    const out: Block[] = [];
+    for (const it of items ?? []) {
+      if (it.turn <= hidden) continue;
+      if (it.k === "user") out.push({ k: "user", item: it });
+      else {
+        const last = out[out.length - 1];
+        if (last && last.k === "agent") last.items.push(it);
+        else out.push({ k: "agent", items: [it] });
+      }
+    }
+    return out;
+  }, [items, hidden]);
 
   if (!L) return <NoLog summary={summary} hist={hist} />;
 
-  const items = L.items.filter((i) => i.turn > hidden);
-  const blocks: Block[] = [];
-  for (const it of items) {
-    if (it.k === "user") blocks.push({ k: "user", item: it });
-    else {
-      const last = blocks[blocks.length - 1];
-      if (last && last.k === "agent") last.items.push(it);
-      else blocks.push({ k: "agent", items: [it] });
-    }
-  }
   const collapsed = turns.slice(0, hidden);
   const lastAgentItem = [...L.items].reverse().find((i) => i.k !== "user");
   const cursor = L.open !== null && lastAgentItem?.k === "agent" && !lastAgentItem.done ? lastAgentItem : null;
@@ -372,40 +423,41 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
   const out: React.ReactNode[] = [];
   blocks.forEach((b, bi) => {
     const turnN = b.k === "user" ? b.item.turn : b.items[0].turn;
+    const turn = turns[turnN - 1];
+    const fin = !!turn && turn.endT != null;
     if (turnN !== lastTurn) {
       lastTurn = turnN;
-      const t = turns[turnN - 1];
-      out.push(
-        <div key={`h${turnN}`} className="sx-thead">
-          <span className="n">{pad2(turnN)}</span>
-          <span className="lbl" style={{ color: "var(--ink)" }}>Turn</span>
-          {t && <span className="lbl ts">{clock(startMs + t.startT)}</span>}
-        </div>,
-      );
+      out.push(<TurnHead key={`h${turnN}`} n={turnN} ts={turn ? clock(startMs + turn.startT) : null} />);
     }
-    if (b.k === "user") {
+    if (b.k === "user") out.push(<UserMsg key={`b${bi}`} item={b.item} />);
+    else {
       out.push(
-        <div key={`b${bi}`} className="sx-msg">
-          <span className="lbl w">{b.item.steer ? "Steer" : "You"}</span>
-          <div><p><Rich text={b.item.text} /></p></div>
-        </div>,
-      );
-    } else {
-      const turn = turns[turnN - 1];
-      out.push(
-        <div key={`b${bi}`} className="sx-msg">
-          <span className="lbl w cl">{agentName}</span>
-          <div className="ag" style={{ minWidth: 0 }}>
-            {b.items.map((it, ii) => <AgentItem key={ii} it={it} turn={turn} lastT={L.lastT} session={summary.id} cursor={cursor === it} />)}
-          </div>
-        </div>,
+        <AgentBlock
+          key={`b${bi}`} items={b.items} turn={turn} lastT={fin ? 0 : L.lastT} session={summary.id} agentName={agentName}
+          cursor={cursor && b.items.includes(cursor) ? cursor : null}
+        />,
       );
     }
   });
 
+  const onScroll = (e: React.UIEvent<HTMLElement>) => {
+    const el = e.currentTarget;
+    const next = afterScroll(stick.current, { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop, clientHeight: el.clientHeight }, { programmatic: programmatic.current, byUser: performance.now() - lastInput.current < 800 });
+    programmatic.current = false;
+    stick.current = next;
+    setAway(showJump(next, out.length > 0));
+  };
+  const touch = () => { lastInput.current = performance.now(); };
+  const jump = () => {
+    const el = scroller.current;
+    stick.current = { pinned: true, top: el?.scrollTop ?? 0 };
+    setAway(false);
+    if (el) { programmatic.current = true; el.scrollTop = el.scrollHeight; }
+  };
+
   return (
     <section ref={scroller} className="sx-scroll" aria-label="Transcript" aria-live="polite" aria-relevant="additions"
-      onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
+      onScroll={onScroll} onWheel={touch} onTouchMove={touch} onPointerDown={touch} onKeyDown={touch}>
       {hidden > 0 && (
         <button type="button" className="sx-collapsed" onClick={() => setExpanded(true)} aria-expanded={false}>
           <span className="ids">{pad2(1)}{hidden > 1 ? `–${pad2(hidden)}` : ""}</span>
@@ -418,6 +470,12 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
       {out.length === 0 && <div style={{ color: "var(--ink-3)", padding: "12px 0" }}>{isEnded(summary) ? "This session has no messages." : "No messages yet. Send a prompt below."}</div>}
       {out}
       {L.truncated && <div role="status" className="sx-note n code">This transcript stops here: the stored copy reached its size limit.</div>}
+      {away && (
+        <button type="button" className="btn sm sx-jump" onClick={jump}>
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M8 3v10M3.5 8.5 8 13l4.5-4.5" /></svg>
+          Jump to latest
+        </button>
+      )}
     </section>
   );
 }
