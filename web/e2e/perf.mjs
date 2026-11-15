@@ -73,7 +73,7 @@ function summarize(deltas, lt, commits, ms) {
   };
 }
 
-async function fresh(browser, url, { throttle = true } = {}) {
+async function fresh(browser, url, { throttle = true, profile = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   await ctx.addInitScript(PROBE);
   const page = await ctx.newPage();
@@ -81,6 +81,7 @@ async function fresh(browser, url, { throttle = true } = {}) {
   if (throttle && CPU > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: CPU });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
+  if (profile) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 400 }); await cdp.send("Profiler.start"); }
   if (url) await page.goto(url, { waitUntil: "commit" });
   return { ctx, page, cdp, errors };
 }
@@ -122,11 +123,12 @@ try {
   // ---- load ------------------------------------------------------------------------------------------------------------------
   const loads = [];
   for (let r = 0; r < RUNS; r++) {
-    const { ctx, page, errors } = await fresh(browser, sessionUrl);
+    const { ctx, page, cdp, errors } = await fresh(browser, sessionUrl, { profile: !!process.env.PERF_PROFILE_LOAD });
     await page.evaluate(([c]) => new Promise((res) => {
       const t = () => { if (document.querySelector(c) && document.querySelector(".sx-msg")) requestAnimationFrame(() => { window.__perf.interactive = performance.now(); res(); }); else requestAnimationFrame(t); };
       t();
     }), [COMPOSER]);
+    if (process.env.PERF_PROFILE_LOAD) result.loadProfile = await topFunctions((await cdp.send("Profiler.stop")).profile);
     const early = await page.evaluate(() => performance.getEntriesByType("resource").filter((e) => /\.js(\?|$)/.test(e.name)).reduce((a, e) => a + (e.transferSize || e.encodedBodySize || 0), 0));
     await page.waitForTimeout(2500); // idle prefetches, late shifts
     const m = await page.evaluate(() => ({
@@ -143,19 +145,46 @@ try {
   log("stream");
   // ---- stream -------------------------------------------------------------------------------------------------------------------
   {
-    const { ctx, page, errors } = await fresh(browser, sessionUrl);
+    const { ctx, page, cdp, errors } = await fresh(browser, sessionUrl);
     await page.waitForSelector(COMPOSER);
     await page.waitForTimeout(800);
+    const trace = process.env.PERF_TRACE ? await startTrace(browser) : null;
+    if (process.env.PERF_PROFILE) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 400 }); await cdp.send("Profiler.start"); }
     await page.evaluate(() => window.__perf.start());
     const t0 = Date.now();
     await post(page, `/sessions/${sid}/prompt`, { text: `STREAM ${CHUNKS} a long reply` });
     await page.waitForFunction(() => document.body.innerText.includes("END-OF-STREAM"), null, { timeout: 180000, polling: 100 });
     const shownMs = Date.now() - t0;
     const w = await page.evaluate(() => { const w = window.__perf.stop(); const P = window.__perf; return { ...w, deltas: P.deltas, lt: P.lt.filter((x) => x[0] >= w.t0), commits: P.commits, dom: document.getElementsByTagName("*").length }; });
+    if (trace) result.streamTrace = await trace.stop();
+    if (process.env.PERF_PROFILE) result.streamProfile = await topFunctions((await cdp.send("Profiler.stop")).profile);
     await page.waitForTimeout(500);
-    w.atBottom = await page.evaluate(() => { const el = document.querySelector(".sx-scroll"); return el ? el.scrollHeight - el.scrollTop - el.clientHeight < 60 : null; });
-    result.stream = { ...summarize(w.deltas, w.lt, w.commits, w.t1 - w.t0), lastChunkShownMs: shownMs, atBottomAtEnd: w.atBottom, domNodes: w.dom, pageErrors: errors.length };
+    w.gap = await page.evaluate(() => { const el = document.querySelector(".sx-scroll"); return el ? Math.round(el.scrollHeight - el.scrollTop - el.clientHeight) : null; });
+    w.atBottom = w.gap !== null && w.gap < 60;
+    w.jump = await page.evaluate(() => !!document.querySelector(".sx-jump"));
+    result.stream = { ...summarize(w.deltas, w.lt, w.commits, w.t1 - w.t0), lastChunkShownMs: shownMs, atBottomAtEnd: w.atBottom, bottomGapPx: w.gap, jumpButtonShown: w.jump, domNodes: w.dom, pageErrors: errors.length };
     await idle(page, sid, TURNS + 1);
+    // ---- follow: a reader who scrolls up during a stream is left alone; "Jump to latest" brings the following back ----
+    await post(page, `/sessions/${sid}/prompt`, { text: "STREAM 1500 follow check" });
+    await page.waitForFunction(() => document.body.innerText.includes("follow check") && document.querySelector(".sx-cur"), null, { timeout: 60000 });
+    await page.waitForTimeout(700);
+    await page.mouse.move(600, 450);
+    await page.mouse.wheel(0, -900);
+    await page.waitForTimeout(300);
+    const top1 = await page.evaluate(() => document.querySelector(".sx-scroll").scrollTop);
+    await page.waitForTimeout(900); // the stream keeps growing the page meanwhile
+    const away = await page.evaluate(() => { const el = document.querySelector(".sx-scroll"); return { top: el.scrollTop, gap: el.scrollHeight - el.scrollTop - el.clientHeight, jump: !!document.querySelector(".sx-jump") }; });
+    if (process.env.PERF_SHOTS) await page.screenshot({ path: path.join(process.env.PERF_SHOTS, "scrolled-up-during-stream.png") });
+    await page.waitForFunction(() => document.body.innerText.includes("END-OF-STREAM"), null, { timeout: 60000 });
+    let resumed = null;
+    const btn = page.getByRole("button", { name: "Jump to latest" });
+    if (await btn.count()) {
+      await btn.click();
+      await page.waitForTimeout(300);
+      resumed = await page.evaluate(() => { const el = document.querySelector(".sx-scroll"); return { gap: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight), jump: !!document.querySelector(".sx-jump") }; });
+    }
+    result.follow = { heldWhileScrolledUp: Math.abs(away.top - top1) <= 2, driftPx: Math.round(away.top - top1), gapWhileAwayPx: Math.round(away.gap), jumpButtonShown: away.jump, afterJump: resumed };
+    await idle(page, sid, TURNS + 2);
     await ctx.close();
   }
 
@@ -178,14 +207,14 @@ try {
       const P = window.__perf;
       el.scrollTop = 0;
       await P.raf2();
+      const h0 = el.scrollHeight;
       P.start();
-      const total = el.scrollHeight - el.clientHeight;
-      const step = Math.max(40, total / 240); // about 4 s at 60 fps
-      await new Promise((r) => { const t = () => { el.scrollTop += step; if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1 || P.deltas.length > 1200) r(); else requestAnimationFrame(t); }; requestAnimationFrame(t); });
+      // a fast wheel: 300 px a frame until the end (the height is read every frame; it may move as rows are laid out)
+      await new Promise((r) => { const t = () => { el.scrollTop += 300; if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1 || P.deltas.length > 1500) r(); else requestAnimationFrame(t); }; requestAnimationFrame(t); });
       const w = P.stop();
-      return { ...w, deltas: P.deltas, lt: P.lt.filter((x) => x[0] >= w.t0), commits: P.commits, scrollHeight: el.scrollHeight };
+      return { ...w, deltas: P.deltas, lt: P.lt.filter((x) => x[0] >= w.t0), commits: P.commits, scrollHeight: el.scrollHeight, h0 };
     });
-    result.scroll = { expandMs: Math.round(exp.ms), turnsRendered: exp.heads, domNodes: exp.dom, scrollHeightPx: sc.scrollHeight, ...summarize(sc.deltas, sc.lt, sc.commits, sc.t1 - sc.t0) };
+    result.scroll = { expandMs: Math.round(exp.ms), turnsRendered: exp.heads, domNodes: exp.dom, scrollHeightPx: sc.h0, scrollHeightEndPx: sc.scrollHeight, ...summarize(sc.deltas, sc.lt, sc.commits, sc.t1 - sc.t0) };
     await ctx.close();
   }
 
@@ -234,6 +263,49 @@ try {
 } finally {
   await browser.close();
   stopAura(aura.child);
+}
+
+/** PERF_PROFILE=1 (build with --sourcemap, SOURCEMAP_DIR=web/dist): self time per source function during the stream. */
+async function topFunctions(profile) {
+  const self = new Map();
+  const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+  profile.samples.forEach((id, i) => self.set(id, (self.get(id) || 0) + (profile.timeDeltas[i] || 0)));
+  const dir = process.env.SOURCEMAP_DIR;
+  const maps = new Map();
+  let SMC = null;
+  if (dir) SMC = (await import("source-map-js")).SourceMapConsumer;
+  const agg = {};
+  for (const [id, us] of self) {
+    const cf = byId.get(id).callFrame;
+    let key = `${cf.functionName || "(anon)"} ${cf.url.split("/").pop()}:${cf.lineNumber}`;
+    if (SMC && cf.url.endsWith(".js") && cf.url.includes("/assets/")) {
+      const f = path.join(dir, "assets", cf.url.split("/").pop() + ".map");
+      if (!maps.has(f)) maps.set(f, fs.existsSync(f) ? new SMC(JSON.parse(fs.readFileSync(f, "utf8"))) : null);
+      const o = maps.get(f)?.originalPositionFor({ line: cf.lineNumber + 1, column: cf.columnNumber });
+      if (o?.source) key = `${cf.functionName || "(anon)"} ${o.source.replace(/^.*\/(src|node_modules)\//, "$1/")}:${o.line}`;
+    }
+    agg[key] = (agg[key] || 0) + us / 1000;
+  }
+  return Object.fromEntries(Object.entries(agg).sort((a, b) => b[1] - a[1]).slice(0, 22).map(([k, v]) => [k, Math.round(v)]));
+}
+
+/** PERF_TRACE=1: where the main thread spent the stream, by trace event (ms), to find what to fix. */
+async function startTrace(browser) {
+  const cdp = await browser.newBrowserCDPSession();
+  const events = [];
+  cdp.on("Tracing.dataCollected", (d) => events.push(...d.value));
+  await cdp.send("Tracing.start", { traceConfig: { includedCategories: ["devtools.timeline", "v8.execute", "disabled-by-default-devtools.timeline"] }, transferMode: "ReportEvents" });
+  return {
+    async stop() {
+      const done = new Promise((r) => cdp.once("Tracing.tracingComplete", r));
+      await cdp.send("Tracing.end");
+      await done;
+      const renderer = events.filter((e) => e.name === "thread_name" && e.args?.name === "CrRendererMain").map((e) => `${e.pid}:${e.tid}`);
+      const by = {};
+      for (const e of events) if (e.ph === "X" && renderer.includes(`${e.pid}:${e.tid}`)) by[e.name] = (by[e.name] || 0) + e.dur / 1000;
+      return Object.fromEntries(Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 14).map(([k, v]) => [k, Math.round(v)]));
+    },
+  };
 }
 
 function round(x) { return x == null ? null : Math.round(x); }
