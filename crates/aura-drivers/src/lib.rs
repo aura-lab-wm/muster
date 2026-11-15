@@ -81,6 +81,9 @@ pub struct LaunchSpec {
     /// the session is ready (not DSH's provider-pinned pair). It fails the start when the agent
     /// cannot switch to it.
     pub select_model: Option<String>,
+    /// No model is asked for (the Default route): the ACP driver reads the agent's live model
+    /// before ready and fails the start when it is missing or not allowed.
+    pub verify_default: bool,
     /// Emit unmapped agent payloads as `Raw` events.
     pub raw: bool,
     pub handshake_timeout: Duration,
@@ -102,6 +105,7 @@ impl std::fmt::Debug for LaunchSpec {
             .field("env (names only)", &env_names)
             .field("model", &self.model)
             .field("select_model", &self.select_model)
+            .field("verify_default", &self.verify_default)
             .field("raw", &self.raw)
             .field("handshake_timeout", &self.handshake_timeout)
             .field("grace", &self.grace)
@@ -122,6 +126,7 @@ impl LaunchSpec {
             env: Vec::new(),
             model: None,
             select_model: None,
+            verify_default: false,
             raw: false,
             handshake_timeout: Duration::from_secs(30),
             grace: Duration::from_secs(3),

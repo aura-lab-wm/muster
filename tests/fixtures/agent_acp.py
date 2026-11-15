@@ -37,6 +37,8 @@
   plaincfgempty  like plaincfg, but set_config_option answers {} (no state)
   withbanned  session/new also offers a model whose id and name carry argv[3] (the test passes the denylisted family)
 Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel tests).
+  bannedcur   the current model has an innocent id but a display name carrying argv[3] (the denylisted family)
+  allbanned   every advertised model (the current one included) carries argv[3] in id and name
   deadhs    dies (exit 3) when session/new arrives, after writing to stderr
   stubborn  like turn, but ignores stdin closing (sleeps), so aura must kill it
 Every prompt is answered, so several turns work. Whatever aura writes is appended to the log.
@@ -116,7 +118,16 @@ while True:
             if mode == "withbanned":
                 bad = sys.argv[3] if len(sys.argv) > 3 else "banned-x"
                 av.append({"modelId": bad + "-x", "name": bad.upper()})
-            res["models"] = {"currentModelId": "fake-model-1", "availableModels": av}
+            cur = "fake-model-1"
+            if mode == "bannedcur":
+                bad = sys.argv[3] if len(sys.argv) > 3 else "banned-x"
+                cur = "alias-1"
+                av = [{"modelId": "alias-1", "name": bad.upper()}] + av
+            if mode == "allbanned":
+                bad = sys.argv[3] if len(sys.argv) > 3 else "banned-x"
+                cur = bad + "-x"
+                av = [{"modelId": bad + "-x", "name": bad.upper()}]
+            res["models"] = {"currentModelId": cur, "availableModels": av}
         out({"jsonrpc": "2.0", "id": msg["id"], "result": res})
     elif m == "session/set_config_option" and mode.startswith("plaincfg"):
         want = msg["params"]["value"]

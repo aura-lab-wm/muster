@@ -223,3 +223,38 @@ async fn a_model_the_agent_stopped_offering_fails_the_start_without_asking_for_a
         !m.contains(&"session/set_model".to_string()) && !m.contains(&"session/prompt".to_string())
     );
 }
+
+fn planned_banned(mode: &str, route: Option<&str>, log: &Path, dir: &Path) -> Planned {
+    let reg = Registry::builtin().unwrap();
+    let o = PlanOpts {
+        agent: "agy".into(),
+        route: route.map(str::to_string),
+        cwd: dir.to_path_buf(),
+        catalogue: Some(offered(&["alias-1", "fake-model-1"])),
+        argv_override: Some(vec![
+            python().into(),
+            fixture("agent_acp.py"),
+            mode.into(),
+            log.to_string_lossy().into_owned(),
+            aura_core::denylist::BANNED_FAMILY.into(),
+        ]),
+        ..PlanOpts::default()
+    };
+    plan(&reg, &o, Gateway::default).unwrap()
+}
+
+#[tokio::test]
+async fn a_current_model_whose_advertised_name_is_banned_never_starts() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let p = planned_banned("bannedcur", Some("alias-1"), &log, d.path());
+    let e = open(p, home.path())
+        .await
+        .err()
+        .expect("the start must fail closed");
+    let e = format!("{e:#}");
+    assert!(e.contains("nothing was sent"), "{e}");
+    assert!(!aura_core::denylist::is_banned(&e), "{e}");
+    assert!(!methods(&log).contains(&"session/prompt".to_string()));
+}
