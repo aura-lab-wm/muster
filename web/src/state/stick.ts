@@ -38,3 +38,12 @@ export function afterScroll(st: Stick, m: Metrics, o: { programmatic: boolean; b
 
 /** The "Jump to latest" button shows while not following. */
 export const showJump = (st: Stick, hasContent: boolean): boolean => hasContent && !st.pinned;
+
+export const INPUT_WINDOW_MS = 800;
+
+/**
+ * Whether a scroll event comes from the reader: a wheel, touch or key within the last moment, or a pointer that
+ * is still held down (a scrollbar drag goes on for as long as the reader keeps the button down, however long
+ * they pause, so a timestamp alone would forget it).
+ */
+export const scrolledByUser = (now: number, lastInput: number, dragging: boolean): boolean => dragging || now - lastInput < INPUT_WINDOW_MS;

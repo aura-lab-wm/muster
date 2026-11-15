@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterScroll, initialStick, nearBottom, showJump, type Metrics, type Stick } from "./stick";
+import { afterScroll, initialStick, nearBottom, scrolledByUser, showJump, type Metrics, type Stick } from "./stick";
 
 const m = (top: number, height = 2000, client = 500): Metrics => ({ scrollHeight: height, scrollTop: top, clientHeight: client });
 const BOTTOM = 1500; // 2000 - 500
@@ -68,5 +68,20 @@ describe("showJump", () => {
     expect(showJump({ pinned: false, top: 10 }, true)).toBe(true);
     expect(showJump({ pinned: true, top: 10 }, true)).toBe(false);
     expect(showJump({ pinned: false, top: 10 }, false)).toBe(false);
+  });
+});
+
+describe("scrolledByUser", () => {
+  it("a wheel or key counts for a moment, then not", () => {
+    expect(scrolledByUser(1000, 500, false)).toBe(true);
+    expect(scrolledByUser(1400, 500, false)).toBe(false);
+  });
+  it("a held scrollbar drag keeps counting after a long pause, so dragging up still unpins", () => {
+    const st: Stick = { pinned: true, top: BOTTOM };
+    const byUser = scrolledByUser(10_000, 500, true); // pointer down 9.5 s ago, still held
+    expect(byUser).toBe(true);
+    expect(afterScroll(st, m(BOTTOM - 400), { programmatic: false, byUser }).pinned).toBe(false);
+    // the old timestamp-only rule would have said "not the user" and left following on
+    expect(afterScroll(st, m(BOTTOM - 400), { programmatic: false, byUser: scrolledByUser(10_000, 500, false) }).pinned).toBe(true);
   });
 });

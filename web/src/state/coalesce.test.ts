@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createCoalescer, planBatch, type Schedule } from "./coalesce";
+import { createCoalescer, evictAfterFlush, planBatch, type Msg, type Schedule } from "./coalesce";
 
 /** A schedule the test steps by hand: `tick()` is the next animation frame. */
 function manual() {
@@ -116,5 +116,41 @@ describe("planBatch", () => {
     const p = planBatch(last({}), [ev("n", 3)]);
     expect(p.apply.size).toBe(0);
     expect(p.gaps).toEqual(["n"]);
+  });
+});
+
+describe("evicting a log with an event still queued", () => {
+  /** A log table, a coalescer wired to planBatch the way the store does it, and what each batch applied or called a gap. */
+  function rig() {
+    const m = manual();
+    const lastSeq = new Map([["s", 10]]);
+    const applied: number[] = [];
+    const gaps: string[] = [];
+    const c = createCoalescer<Msg<string>>((batch) => {
+      const p = planBatch((id) => lastSeq.get(id) ?? 0, batch);
+      p.apply.forEach((evs, id) => { for (const e of evs) { applied.push(e.seq); lastSeq.set(id, e.seq); } });
+      gaps.push(...p.gaps);
+    }, m.schedule);
+    return { c, lastSeq, applied, gaps };
+  }
+  it("the old order (evict, then flush) reads the queued exit as a gap and would refetch the transcript", () => {
+    const r = rig();
+    r.c.push({ session: "s", seq: 11, event: "exit" });
+    r.lastSeq.delete("s"); // the sessions snapshot evicted the log
+    r.c.flush();
+    expect(r.gaps).toEqual(["s"]);
+  });
+  it("evictAfterFlush applies the queued exit first, so there is no gap", () => {
+    const r = rig();
+    r.c.push({ session: "s", seq: 11, event: "exit" });
+    evictAfterFlush(["s"], () => r.c.flush(), (ids) => ids.forEach((id) => r.lastSeq.delete(id)));
+    expect(r.applied).toEqual([11]);
+    expect(r.gaps).toEqual([]);
+    expect(r.lastSeq.has("s")).toBe(false);
+  });
+  it("flushes nothing when nothing is evicted", () => {
+    let flushed = 0;
+    evictAfterFlush([], () => flushed++, () => undefined);
+    expect(flushed).toBe(0);
   });
 });

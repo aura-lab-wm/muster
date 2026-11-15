@@ -90,3 +90,14 @@ export function planBatch<E>(lastSeq: (session: string) => number, batch: Msg<E>
   }
   return { apply, gaps: [...gapped] };
 }
+
+/**
+ * Evict held logs without losing what is queued for them. A queued event (a session's exit, say) must reach its
+ * log before the log is dropped: flushed afterwards it finds no log, reads as a gap, and re-downloads the whole
+ * transcript that was just discarded.
+ */
+export function evictAfterFlush(drop: string[], flush: () => void, evict: (ids: string[]) => void): void {
+  if (drop.length === 0) return;
+  flush();
+  evict(drop);
+}

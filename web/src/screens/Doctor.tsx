@@ -30,7 +30,7 @@ function Head({ children, right }: { children: string; right?: string }) {
 }
 
 export function DoctorScreen() {
-  const { data: d, error, reload } = useAsync(() => api.doctor(), [], "doctor");
+  const { data: d, error, refreshing, reload } = useAsync(() => api.doctor(), [], "doctor");
   const { agents } = useStore();
   // "Run the check again" shows Checking… until a fresh answer (or an error, or 8 s) arrives, and cannot be pressed twice.
   const [checking, setChecking] = useState(false);
@@ -51,7 +51,7 @@ export function DoctorScreen() {
   const svcPass = svc.filter((x) => x.ok).length + (patcherOk ? 1 : 0);
   const svcTotal = svc.length + 1;
   return (
-    <Page>
+    <Page refreshing={refreshing}>
       <PageHead label="Checks" title="Is everything" accent="healthy" stats={d ? [{ v: String(d.summary.agents_total), l: "Agents" }, { v: String(ready), l: "Ready to start" }, { v: String(fails), l: "Needs attention", attn: fails > 0 }] : []} />
       <div className="dr-page">
         {error && <ErrorLine error={error} />}

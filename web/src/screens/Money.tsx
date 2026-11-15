@@ -196,7 +196,7 @@ function Sources({ rows }: { rows: SourceDetail[] }) {
 
 export function MoneyScreen() {
   const [since, setSince] = useState<"today" | "7d">("today");
-  const { data, error } = useAsync(() => api.money(since), [since], `money:${since}`);
+  const { data, error, refreshing } = useAsync(() => api.money(since), [since], `money:${since}`);
   const d = data as unknown as MoneyDocX | null;
   const period = since === "today" ? "today" : "last 7 days";
   const lead = d && (
@@ -206,7 +206,7 @@ export function MoneyScreen() {
     </div>
   );
   return (
-    <Page>
+    <Page refreshing={refreshing}>
       <PageHead
         className="ph-money" title="What it" accent="costs" lead={lead ?? <div className="ph-lead" aria-hidden="true"><div><Skeleton w={150} h={58} /><Skeleton w={70} h={10} style={{ marginTop: 10 }} /></div><div><Skeleton w={110} h={32} style={{ marginTop: 26 }} /><Skeleton w={120} h={10} style={{ marginTop: 10 }} /></div></div>}
         under={
