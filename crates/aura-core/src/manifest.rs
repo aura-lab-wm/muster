@@ -127,6 +127,10 @@ pub struct Manifest {
     /// picked, sets that model before any prompt, and fails closed when it cannot.
     #[serde(default)]
     pub route_required: bool,
+    /// Where this agent's own plan runs ("Google plan"): the `where` of every route made from the
+    /// models the agent offers over ACP.
+    #[serde(default)]
+    pub plan_where: Option<String>,
     #[serde(default)]
     pub builds: Vec<Build>,
     #[serde(default)]

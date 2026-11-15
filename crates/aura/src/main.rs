@@ -39,6 +39,9 @@ enum Cmd {
         json: bool,
         /// Only this agent
         agent: Option<String>,
+        /// Ask each ACP agent for the models it offers first (no prompt) and save them
+        #[arg(long)]
+        refresh: bool,
     },
     /// Check each agent, the hub, the meter front door and agent-patcher drift
     Doctor {
@@ -243,7 +246,23 @@ fn run() -> Result<ExitCode> {
                 }
             }
         }
-        Some(Cmd::Routes { json, agent }) => {
+        Some(Cmd::Routes {
+            json,
+            agent,
+            refresh,
+        }) => {
+            if refresh {
+                // read each ACP agent's model list again (no prompt), then list from the fresh sheets
+                let rows = probe::refresh_catalogues(&reg, agent.as_deref(), &ProbeOpts::default());
+                if !json {
+                    for (n, r) in &rows {
+                        match r {
+                            Ok(k) => eprintln!("{n}: {k} models offered"),
+                            Err(e) => eprintln!("{n}: could not read the model list ({e})"),
+                        }
+                    }
+                }
+            }
             let gw = routes::load_gateway();
             // the same plan windows `aura money` and the web app show, from the shared code
             let pw = aura_core::plan_windows::collect_local(
@@ -259,7 +278,7 @@ fn run() -> Result<ExitCode> {
                 .iter()
                 .filter(|m| agent.as_deref().is_none_or(|a| a == m.name))
             {
-                let r = routes::routes_for(m, &gw.models);
+                let r = routes::routes_live(m, &gw.models, &aura_core::paths::aura_home());
                 dropped += r.banned_dropped;
                 out.push((m.name.clone(), r));
             }

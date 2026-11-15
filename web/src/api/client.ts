@@ -112,7 +112,8 @@ export const api = {
   bootstrap: () => req<Bootstrap>("GET", "/bootstrap"),
   agents: () => req<AgentsDoc | AgentsDoc["agents"]>("GET", "/agents").then((d) => (Array.isArray(d) ? d : d.agents)),
   routes: (agent: string) => req<RawRoutesDoc>("GET", `/routes?agent=${enc(agent)}`).then(normalizeRoutes),
-  doctor: () => req<DoctorDoc>("GET", "/doctor"),
+  // `refresh`: read each agent's model list again first ("Run the check again")
+  doctor: (refresh = false) => req<DoctorDoc>("GET", refresh ? "/doctor?refresh=1" : "/doctor"),
   fleet: () => req<FleetRow[]>("GET", "/fleet"),
   money: (since: "today" | "7d") => req<MoneyDoc>("GET", `/money?since=${since}`),
   sessions: () => req<SessionSummary[]>("GET", "/sessions"),

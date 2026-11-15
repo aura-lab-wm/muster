@@ -32,6 +32,8 @@ pub struct PlanOpts {
     pub argv_override: Option<Vec<String>>,
     /// A `dsh` to compose and launch instead of the installed one (tests; the real overlay path).
     pub dsh_bin: Option<PathBuf>,
+    /// The models the agent offered, instead of the ones in its probe sheet (tests).
+    pub catalogue: Option<Vec<aura_core::catalogue::Offered>>,
 }
 
 #[derive(Debug, Clone)]
@@ -199,6 +201,16 @@ pub fn model_matches(expected: &str, reported: &str) -> bool {
         .any(|v| r.contains(v.as_str()) || (r.len() >= 4 && v.contains(r.as_str())))
 }
 
+/// The model ids the agent offered: the override, or the catalogue its last probe saved.
+fn offered_ids(o: &PlanOpts, m: &Manifest) -> Vec<String> {
+    let list = o
+        .catalogue
+        .clone()
+        .or_else(|| aura_core::catalogue::load(&aura_core::paths::aura_home(), &m.name))
+        .unwrap_or_default();
+    list.into_iter().map(|x| x.id).collect()
+}
+
 pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> Result<Planned> {
     let m = reg.get(&o.agent).ok_or_else(|| {
         anyhow!(
@@ -253,6 +265,7 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     let mut env: Vec<(String, String)> = Vec::new();
     let mut model = None;
     let mut expected = None;
+    let mut select = None;
     if let Some(id) = o.route.as_deref() {
         if !routes::valid_id(id) {
             bail!("route id {:?} is not valid", sanitize::clean_trunc(id, 40));
@@ -264,8 +277,21 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
             billing = p.billing.clone();
             model = Some(p.flag_value().to_string());
             expected = Some(p.id.clone());
+            if routes::lists_offered_models(m) && offered_ids(o, m).contains(&p.id) {
+                select = Some(p.id.clone());
+            }
             if m.driver == aura_core::manifest::Driver::ClaudeStream && o.argv_override.is_none() {
                 argv.extend(["--model".into(), p.flag_value().to_string()]);
+            }
+        } else if routes::lists_offered_models(m)
+            && (id == routes::DEFAULT_ROUTE || offered_ids(o, m).iter().any(|x| x == id))
+        {
+            // A model the agent itself offered (or its own default): a plan route. The driver
+            // selects the model before the session is ready; `default` selects nothing.
+            billing = "plan".into();
+            if id != routes::DEFAULT_ROUTE {
+                select = Some(id.to_string());
+                expected = Some(id.to_string());
             }
         } else {
             if !m.gateway {
@@ -358,6 +384,7 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     } else {
         None
     };
+    spec.select_model = select;
     Ok(Planned {
         spec,
         manifest: m.clone(),

@@ -86,6 +86,8 @@ fn opts(agent: &str, route: Option<&str>, cwd: &Path) -> PlanOpts {
         agent: agent.into(),
         route: route.map(str::to_string),
         cwd: cwd.to_path_buf(),
+        // hermetic: never the catalogue a real probe saved under ~/.aura-ai
+        catalogue: Some(vec![]),
         ..PlanOpts::default()
     }
 }

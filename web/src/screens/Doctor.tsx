@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { DoctorAgent } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
@@ -31,7 +31,9 @@ function Head({ children, right }: { children: string; right?: string }) {
 }
 
 export function DoctorScreen() {
-  const { data: d, error, refreshing, reload } = useAsync(() => api.doctor(), [], "doctor");
+  // "Run the check again" also asks each agent for the models it offers (read on the next load only).
+  const again = useRef(false);
+  const { data: d, error, refreshing, reload } = useAsync(() => { const r = again.current; again.current = false; return api.doctor(r); }, [], "doctor");
   const { agents } = useStore();
   // "Run the check again" shows Checking… until a fresh answer (or an error, or 8 s) arrives, and cannot be pressed twice.
   const [checking, setChecking] = useState(false);
@@ -41,7 +43,7 @@ export function DoctorScreen() {
     const t = setTimeout(() => setChecking(false), 8000);
     return () => clearTimeout(t);
   }, [checking]);
-  const recheck = () => { if (!checking) { setChecking(true); reload(); } };
+  const recheck = () => { if (!checking) { setChecking(true); again.current = true; reload(); } };
   const isReady = (a: DoctorAgent) => a.ready ?? (a.binary_found && a.headless_resolved && a.start_allowed);
   const ready = d ? d.agents.filter(isReady).length : 0;
   const fails = d ? d.agents.length - ready : 0;

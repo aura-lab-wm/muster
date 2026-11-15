@@ -77,6 +77,10 @@ pub struct LaunchSpec {
     pub env: Vec<(String, String)>,
     /// The model the driver itself must select (Codex `thread/start`), when the route names one.
     pub model: Option<String>,
+    /// A model the agent itself offered, which the ACP driver must select by its plain id before
+    /// the session is ready (not DSH's provider-pinned pair). It fails the start when the agent
+    /// cannot switch to it.
+    pub select_model: Option<String>,
     /// Emit unmapped agent payloads as `Raw` events.
     pub raw: bool,
     pub handshake_timeout: Duration,
@@ -97,6 +101,7 @@ impl std::fmt::Debug for LaunchSpec {
             .field("argv", &self.argv)
             .field("env (names only)", &env_names)
             .field("model", &self.model)
+            .field("select_model", &self.select_model)
             .field("raw", &self.raw)
             .field("handshake_timeout", &self.handshake_timeout)
             .field("grace", &self.grace)
@@ -116,6 +121,7 @@ impl LaunchSpec {
             argv,
             env: Vec::new(),
             model: None,
+            select_model: None,
             raw: false,
             handshake_timeout: Duration::from_secs(30),
             grace: Duration::from_secs(3),

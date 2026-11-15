@@ -309,3 +309,90 @@ fn sheets_are_saved_0700_dir_0600_file() {
         0o700
     );
 }
+
+#[test]
+fn capture_models_reads_session_new_and_sends_no_prompt() {
+    let log = log_path("models");
+    // argv[2] is the log, argv[3] the name the fixture offers a model under
+    let mut args = argv("agent_acp.py", "withbanned");
+    args.push(log.to_string_lossy().into_owned());
+    args.push(denylist::BANNED_FAMILY.into());
+    let got = aura_core::probe::capture_models(&manifest("acp"), &args, &opts());
+    let get = |k: &str| got.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+    assert_eq!(
+        get("session_created"),
+        Some(serde_json::json!(true)),
+        "{got:?}"
+    );
+    let models = get("models_offered").unwrap();
+    let ids: Vec<_> = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        ids,
+        ["fake-model-1", "fake-model-2"],
+        "the banned model is dropped"
+    );
+    assert_eq!(models[0]["current"], true);
+    assert!(!denylist::is_banned(&models.to_string()));
+    let sent: Vec<String> = logged(&log)
+        .iter()
+        .filter_map(|m| m["method"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        sent,
+        ["initialize", "session/new"],
+        "no prompt, no model switch"
+    );
+}
+
+#[test]
+fn capture_models_reads_the_config_option_shape_and_reports_a_refusal() {
+    let got = aura_core::probe::capture_models(
+        &manifest("acp"),
+        &argv("agent_acp.py", "plaincfg"),
+        &opts(),
+    );
+    let models = got
+        .iter()
+        .find(|(n, _)| *n == "models_offered")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(models.as_array().unwrap().len(), 2);
+    let got = aura_core::probe::capture_models(
+        &manifest("acp"),
+        &argv("agent_acp.py", "autherr"),
+        &opts(),
+    );
+    assert!(got.iter().all(|(n, _)| *n != "models_offered"));
+    let why = got
+        .iter()
+        .find(|(n, _)| *n == "models_offered_error")
+        .unwrap()
+        .1
+        .clone();
+    assert!(why.as_str().unwrap().contains("auth required"), "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_read_keeps_the_list_an_earlier_probe_saved() {
+    let d = std::env::temp_dir().join(format!("aura-keep-{}", std::process::id()));
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("AURA_HOME", &d);
+    let ok = serde_json::json!({"agent": "k", "models_offered": [{"id": "a", "name": "a", "current": true}]});
+    aura_core::probe::save_sheet("k", &ok).unwrap();
+    let bad =
+        serde_json::json!({"agent": "k", "models_offered_error": "session/new: auth required"});
+    aura_core::probe::save_sheet("k", &bad).unwrap();
+    let text = std::fs::read_to_string(aura_core::probe::sheet_path("k")).unwrap();
+    std::env::remove_var("AURA_HOME");
+    let _ = std::fs::remove_dir_all(&d);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["models_offered"][0]["id"], "a");
+    assert!(v["models_offered_error"].is_string());
+}

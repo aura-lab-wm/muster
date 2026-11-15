@@ -3,6 +3,7 @@ display = "Grok"
 driver = "acp"
 version_args = ["--version"]
 headless_args = ["agent", "stdio"]
+plan_where = "xAI plan"
 gateway = true
 
 [binary]
