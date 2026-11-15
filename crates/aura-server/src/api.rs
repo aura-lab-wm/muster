@@ -3,7 +3,7 @@
 use crate::live::{self, detail, lock, map_billing, Live, Meta, FAILED, MAX_QUEUED, OPEN};
 use crate::util::{bad, conflict, err, not_found, now_rfc3339, now_secs, parse_rfc3339, ApiResult};
 use crate::{recent, AppState};
-use aura_core::event::{Body, Event, PermKind};
+use aura_core::event::{Event, PermKind};
 use aura_core::manifest::Manifest;
 use aura_core::{doctor, routes, sanitize, snapshot, transcript};
 use aura_drivers::launch::{plan, PlanOpts};
@@ -548,9 +548,10 @@ fn route_label(st: &AppState, m: &Manifest, route: Option<&str>) -> (String, Opt
 }
 
 /// Fold one event into the session's log, send it over the WebSocket and push the summaries when
-/// they changed. A turn end that starts a queued prompt is followed by that prompt's `user_prompt`.
+/// they changed. The event arrives numbered by the session's stream (the same number is in
+/// `events.jsonl`), already masked, and includes the "You" lines and notices aura itself adds.
 fn ingest(st: &AppState, lv: &Live, ev: &Event) {
-    let (msg, changed, next) = {
+    let (msg, changed) = {
         let mut s = lock(&lv.state);
         let before = live::summary(&lv.meta, &s);
         let mut row = s.apply(ev);
@@ -565,29 +566,12 @@ fn ingest(st: &AppState, lv: &Live, ev: &Event) {
         }
         s.push_log(row);
         let changed = before != live::summary(&lv.meta, &s);
-        (msg, changed, s.started_next.take())
+        (msg, changed)
     };
     st.broadcast(&msg);
     if changed {
         st.publish_sessions();
     }
-    if let Some((text, steer)) = next {
-        emit_user_prompt(st, lv, &text, steer);
-    }
-}
-
-/// The transcript's "You" line: a synthetic event in the session's log, with a seq.
-fn emit_user_prompt(st: &AppState, lv: &Live, text: &str, steer: bool) {
-    let t = lv.meta.opened.elapsed().as_millis() as u64;
-    let ev = Event::new(
-        &lv.meta.id,
-        t,
-        Body::UserPrompt {
-            text: text.to_string(),
-            steer,
-        },
-    );
-    ingest(st, lv, &ev);
 }
 
 /// Drains one session's events into its log and the WebSocket.
@@ -670,10 +654,8 @@ pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) 
         s.note_prompt(&b.text, started, false);
         started
     };
-    // Before the send, so the "You" line comes ahead of the agent's first event.
-    if started {
-        emit_user_prompt(&st, &lv, &b.text, false);
-    }
+    // The session emits the "You" line itself, when the turn really starts, into the same
+    // ordered stream as the agent's events.
     match sess.prompt(&b.text).await {
         Ok(turn) => {
             drop(g);
@@ -682,23 +664,22 @@ pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) 
         }
         Err(e) => {
             lock(&lv.state).revert_prompt(started);
-            undelivered(&st, &lv, &format!("{e:#}"));
+            undelivered(&lv, sess, &format!("{e:#}")).await;
             Err(conflict(format!("{e:#}")))
         }
     }
 }
 
-/// The engine refused a prompt that was already announced: say so in the log.
-fn undelivered(st: &AppState, lv: &Live, why: &str) {
-    let ev = Event::new(
-        &lv.meta.id,
-        lv.meta.opened.elapsed().as_millis() as u64,
-        Body::Notice {
-            level: "error".into(),
-            message: format!("the last prompt was not delivered: {why}"),
-        },
-    );
-    ingest(st, lv, &ev);
+/// The engine refused a prompt that was already accepted: say so in the log (through the
+/// session's own stream, so the notice has the number the transcript gives it).
+async fn undelivered(lv: &Live, sess: &Session, why: &str) {
+    sess.stream()
+        .notice(
+            &lv.meta.id,
+            "error",
+            format!("the last prompt was not delivered: {why}"),
+        )
+        .await;
 }
 
 pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -> ApiResult {
@@ -722,9 +703,6 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
             None
         }
     };
-    if noted.is_none_or(|started| started) {
-        emit_user_prompt(&st, &lv, &b.text, true);
-    }
     match sess.send(Command::Steer { text: b.text }).await {
         Ok(()) => {
             drop(g);
@@ -735,7 +713,7 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
             if let Some(started) = noted {
                 lock(&lv.state).revert_prompt(started);
             }
-            undelivered(&st, &lv, &format!("{e:#}"));
+            undelivered(&lv, sess, &format!("{e:#}")).await;
             Err(conflict(format!("{e:#}")))
         }
     }
@@ -885,7 +863,9 @@ pub async fn diff(State(st): St, Path(id): Path<String>, Query(q): Query<DiffQ>)
             .ok_or_else(|| not_found("no finished turn with that number"))?;
         let unified =
             snapshot::diff_unified(&cwd, a, b, &q.path).map_err(|e| bad(format!("{e:#}")))?;
-        Ok(Json(json!({"unified": sanitize::clean_text(&unified)})))
+        Ok(Json(
+            json!({"unified": sanitize::mask_secrets(&sanitize::clean_text(&unified))}),
+        ))
     })
     .await?
 }

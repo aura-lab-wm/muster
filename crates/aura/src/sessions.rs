@@ -655,7 +655,12 @@ fn render_transcript(
         let _ = writeln!(o, "in {c}");
     }
     let mut text = String::new();
+    // Turns are counted the way the web UI counts them (`web/src/state/events.ts`): the first
+    // prompt, chunk or tool call after a turn end opens the next turn. A steer is a new turn only
+    // when none is open (an idle steer, or a queued steer on an agent without native steering,
+    // which starts after the previous turn ended); a steer during a turn stays in it.
     let mut turn = 0usize;
+    let mut open = false;
     let mut calls: BTreeMap<String, String> = BTreeMap::new();
     let flush = |o: &mut String, text: &mut String| {
         if !text.trim().is_empty() {
@@ -673,8 +678,9 @@ fn render_transcript(
         }
         match kind {
             "user_prompt" => {
-                if turn == 0 || e["steer"] != json!(true) {
+                if !open {
                     turn += 1;
+                    open = true;
                     let _ = writeln!(o, "\n== turn {turn:02} ==");
                 }
                 let who = if e["steer"] == json!(true) {
@@ -685,9 +691,19 @@ fn render_transcript(
                 let _ = writeln!(o, "{who}: {}", e["text"].as_str().unwrap_or(""));
             }
             "chunk" if e["role"] == json!("agent") => {
+                if !open {
+                    turn += 1;
+                    open = true;
+                    let _ = writeln!(o, "\n== turn {turn:02} ==");
+                }
                 text.push_str(e["text"].as_str().unwrap_or(""));
             }
             "tool_call" => {
+                if !open {
+                    turn += 1;
+                    open = true;
+                    let _ = writeln!(o, "\n== turn {turn:02} ==");
+                }
                 let title = one_line(e["title"].as_str().unwrap_or(""), 110);
                 let _ = writeln!(o, "  [{}] {title}", e["kind"].as_str().unwrap_or("tool"));
                 if let Some(id) = e["id"].as_str() {
@@ -726,6 +742,7 @@ fn render_transcript(
                     }
                 }
                 let _ = writeln!(o);
+                open = false;
             }
             "error" => {
                 let _ = writeln!(o, "error: {}", e["message"].as_str().unwrap_or(""));
@@ -744,4 +761,84 @@ fn render_transcript(
     }
     flush(&mut o, &mut text);
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prompt(text: &str, steer: bool) -> Value {
+        json!({"type": "user_prompt", "text": text, "steer": steer})
+    }
+    fn chunk(text: &str) -> Value {
+        json!({"type": "chunk", "role": "agent", "text": text})
+    }
+    fn end() -> Value {
+        json!({"type": "turn_end", "stop_reason": "end_turn", "duration_ms": 5})
+    }
+    fn rows() -> Vec<Value> {
+        vec![
+            json!({"input": 100, "output": 10, "cost_usd": 0.5}),
+            json!({"input": 999, "output": 99, "cost_usd": 0.7}),
+        ]
+    }
+    fn show(events: &[Value]) -> String {
+        render_transcript("s", &Value::Null, events, &rows(), true)
+    }
+
+    #[test]
+    fn a_steer_on_an_idle_session_is_a_new_turn_with_its_own_usage() {
+        let t = show(&[
+            prompt("one", false),
+            chunk("a"),
+            end(),
+            prompt("then this", true),
+            chunk("b"),
+            end(),
+        ]);
+        assert!(
+            t.contains("== turn 01 ==") && t.contains("== turn 02 =="),
+            "{t}"
+        );
+        let ends: Vec<&str> = t.lines().filter(|l| l.starts_with("-- turn")).collect();
+        assert_eq!(ends.len(), 2, "{t}");
+        assert!(ends[0].contains("in 100 out 10"), "{}", ends[0]);
+        assert!(
+            ends[1].starts_with("-- turn 02") && ends[1].contains("in 999 out 99"),
+            "{}",
+            ends[1]
+        );
+    }
+
+    #[test]
+    fn a_queued_steer_that_starts_after_the_turn_ended_is_a_new_turn() {
+        // an agent without native steering: the steer waits, and its "You" line follows the end
+        let t = show(&[
+            prompt("one", false),
+            chunk("a"),
+            end(),
+            prompt("steer after", true),
+            end(),
+        ]);
+        assert!(t.contains("== turn 02 =="), "{t}");
+        assert!(
+            t.contains("-- turn 02 ended") && t.contains("in 999"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn a_native_steer_during_a_turn_stays_in_that_turn() {
+        let t = show(&[
+            prompt("one", false),
+            prompt("nudge", true),
+            chunk("a"),
+            end(),
+        ]);
+        assert!(!t.contains("== turn 02 =="), "{t}");
+        assert!(
+            t.contains("you (steer): nudge") && t.contains("in 100 out 10"),
+            "{t}"
+        );
+    }
 }

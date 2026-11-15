@@ -19,10 +19,10 @@ fn errno() -> std::io::Error {
 
 /// A directory held open by descriptor. Components below it are opened relative to it with
 /// `O_NOFOLLOW`, so what was checked is what is used.
-pub(super) struct Dir(OwnedFd);
+pub(crate) struct Dir(OwnedFd);
 
 impl Dir {
-    pub(super) fn root(p: &Path) -> Result<Dir> {
+    pub(crate) fn root(p: &Path) -> Result<Dir> {
         let c = cstr(p.as_os_str().as_bytes())?;
         // SAFETY: plain open(2) on a NUL-terminated path.
         let fd = unsafe {
@@ -204,4 +204,88 @@ pub(super) fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Re
         }
     }
     Ok(())
+}
+
+/// How [`Chain::open_file`] opens a file.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Open {
+    /// Read only.
+    Read,
+    /// Read, and append (created 0600 when missing).
+    Append,
+}
+
+/// A directory reached from a root by going down named subdirectories, each opened relative to
+/// the one above with `O_NOFOLLOW` and held by descriptor. A file opened through it is the file
+/// in the directory that was checked, whatever happens to the path afterwards.
+pub(crate) struct Chain {
+    root: Dir,
+    dirs: Vec<Dir>,
+}
+
+/// Go down `names` from `root`. `create`: missing directories are made private (0700), and every
+/// directory on the way is narrowed to 0700. `Ok(None)` = a directory is missing (and `create` is
+/// off). A symlink, a file or anything but a directory in the way is an error, never followed.
+pub(crate) fn open_chain(root: &Path, names: &[&str], create: bool) -> Result<Option<Chain>> {
+    let mut ch = Chain {
+        root: Dir::root(root)?,
+        dirs: Vec::new(),
+    };
+    for n in names {
+        let parent = ch.dirs.last().unwrap_or(&ch.root);
+        let b = n.as_bytes();
+        let d = match parent.open_sub(b)? {
+            Some(d) => d,
+            None if create => {
+                let c = cstr(b)?;
+                // SAFETY: mkdirat relative to a held directory fd.
+                if unsafe { libc::mkdirat(parent.fd(), c.as_ptr(), 0o700) } != 0 {
+                    let e = errno();
+                    if e.raw_os_error() != Some(libc::EEXIST) {
+                        bail!("cannot create {n:?}: {e}");
+                    }
+                }
+                parent
+                    .open_sub(b)?
+                    .ok_or_else(|| anyhow!("directory vanished"))?
+            }
+            None => return Ok(None),
+        };
+        if create {
+            // SAFETY: fchmod on a descriptor we hold.
+            if unsafe { libc::fchmod(d.fd(), 0o700) } != 0 {
+                bail!("cannot make {n:?} private: {}", errno());
+            }
+        }
+        ch.dirs.push(d);
+    }
+    Ok(Some(ch))
+}
+
+impl Chain {
+    /// Open `name` in the last directory without following a link and without ever blocking on
+    /// it (`O_NONBLOCK`: a FIFO opens at once). Anything but a regular file is refused.
+    pub(crate) fn open_file(&self, name: &str, how: Open) -> std::io::Result<std::fs::File> {
+        let leaf = self.dirs.last().unwrap_or(&self.root);
+        let c = CString::new(name).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        let mut flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        flags |= match how {
+            Open::Read => libc::O_RDONLY,
+            Open::Append => libc::O_RDWR | libc::O_APPEND | libc::O_CREAT,
+        };
+        // SAFETY: openat relative to a held directory fd.
+        let fd = unsafe { libc::openat(leaf.fd(), c.as_ptr(), flags, 0o600 as libc::c_uint) };
+        if fd < 0 {
+            return Err(errno());
+        }
+        // SAFETY: fresh descriptor we own.
+        let f = unsafe { std::fs::File::from_raw_fd(fd) };
+        if !f.metadata()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{name} is not a regular file"),
+            ));
+        }
+        Ok(f)
+    }
 }

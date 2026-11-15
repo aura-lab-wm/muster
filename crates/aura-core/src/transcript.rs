@@ -4,19 +4,22 @@
 //!
 //! The events are the ones the engine already emits (every text field has passed
 //! [`Event::sanitized`], secrets masked); nothing is stored that a live viewer would not see.
-//! Unix: the directories are 0700 and the file 0600, nothing is followed through a symlink, the
-//! session id must be a canonical UUID before a path is built from it, and a file stops growing
-//! at [`MAX_BYTES`] (one `{"type":"log_truncated"}` marker is written, then nothing more).
+//! Unix: the directories are 0700 and the file 0600. On every platform nothing is followed through
+//! a symlink, junction or reparse point (directories are opened one by one relative to the one
+//! above, see `open_in_home`), the session id must be a canonical UUID before a path is built from
+//! it, and a file stops growing at [`MAX_BYTES`] (one `{"type":"log_truncated"}` marker is
+//! written, then nothing more).
 //!
-//! Writing never blocks the caller: rows go over a channel to one writer thread per session,
-//! which opens the file on the first row.
+//! Writing never blocks the caller: rows go through a bounded queue to one writer thread per
+//! session, which opens the file on the first row.
 
 use crate::event::Event;
+use crate::snapshot::fsops::{self, Open};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// A file stops growing here (the same bound as the in-memory log of a live session).
 pub const MAX_BYTES: u64 = 64 << 20;
@@ -45,104 +48,127 @@ pub fn path_of(home: &Path, id: &str) -> Option<PathBuf> {
     dir_of(home, id).map(|d| d.join("events.jsonl"))
 }
 
-/// A directory that exists, is a real directory (not a symlink) and is private (Unix 0700).
-fn ensure_private_dir(d: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(d) {
-        Ok(m) if m.is_dir() => {}
-        Ok(_) => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("{} is not a plain directory", d.display()),
-            ))
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            crate::fsx::create_private_dir_all(d)?
-        }
-        Err(e) => return Err(e),
+/// Open `events.jsonl` of `id`. Every directory on the way (`sessions`, `<id>`) is opened
+/// relative to the one above without following a symlink, junction or reparse point and held
+/// while the file is opened (the step-2 snapshot file operations, `fsops`), so the file is the one
+/// in `<home>/sessions/<id>` and nowhere else. The file itself is opened without following a link
+/// and without blocking (a FIFO is refused, not waited for) and must be a regular file.
+fn open_in_home(home: &Path, id: &str, how: Open) -> std::io::Result<Option<std::fs::File>> {
+    let invalid = |m: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, m);
+    if !is_session_id(id) {
+        return Err(invalid("not a session id".into()));
     }
-    // Re-check after the create: a symlink raced in between is refused, not followed.
-    if !std::fs::symlink_metadata(d)?.is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{} is not a plain directory", d.display()),
-        ));
+    let create = how == Open::Append;
+    if create {
+        crate::fsx::create_private_dir_all(home)?;
     }
-    crate::fsx::set_private_dir(d)
-}
-
-/// Open options that refuse a symlink as the final component (Unix `O_NOFOLLOW`).
-fn nofollow(o: &mut std::fs::OpenOptions) {
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(o, libc::O_NOFOLLOW);
-    #[cfg(not(unix))]
-    let _ = o;
+    let chain = fsops::open_chain(home, &["sessions", id], create)
+        .map_err(|e| invalid(format!("{e:#}")))?;
+    let Some(chain) = chain else { return Ok(None) };
+    chain.open_file("events.jsonl", how).map(Some)
 }
 
 fn open_for_append(home: &Path, id: &str) -> std::io::Result<(std::fs::File, u64)> {
-    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a session id");
-    let dir = dir_of(home, id).ok_or_else(invalid)?;
-    ensure_private_dir(&home.join("sessions"))?;
-    ensure_private_dir(&dir)?;
-    let mut o = crate::fsx::private_open_options();
-    o.create(true).append(true);
-    nofollow(&mut o);
-    let f = o.open(dir.join("events.jsonl"))?;
-    let meta = f.metadata()?;
-    if !meta.is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "events.jsonl is not a regular file",
-        ));
-    }
+    let f = open_in_home(home, id, Open::Append)?.ok_or(std::io::ErrorKind::NotFound)?;
     crate::fsx::ensure_private_file(&f)?;
+    let len = f.metadata()?.len();
     // A file that already ends with the marker is full; the cap counts as reached.
-    let len = if ends_with_marker(&dir.join("events.jsonl"), meta.len()) {
+    let len = if ends_with_marker(&f, len) {
         u64::MAX
     } else {
-        meta.len()
+        len
     };
     Ok((f, len))
 }
 
-fn ends_with_marker(p: &Path, len: u64) -> bool {
+fn ends_with_marker(f: &std::fs::File, len: u64) -> bool {
     use std::io::{Seek, SeekFrom};
     let n = TRUNCATED_LINE.len() as u64 + 1;
     if len < n {
         return false;
     }
-    let mut o = std::fs::OpenOptions::new();
-    o.read(true);
-    nofollow(&mut o);
-    let Ok(mut f) = o.open(p) else { return false };
     let mut b = vec![0u8; n as usize];
+    let mut f = f;
     f.seek(SeekFrom::Start(len - n)).is_ok()
         && f.read_exact(&mut b).is_ok()
         && b == format!("{TRUNCATED_LINE}\n").as_bytes()
+}
+
+/// Bytes of serialized rows that may wait for the writer; a row that does not fit is dropped
+/// (counted, and marked in the file by one `log_gap` row) rather than queued.
+pub const MAX_QUEUE_BYTES: usize = 8 << 20;
+/// Bytes the writer takes off the queue per write.
+pub const MAX_BATCH_BYTES: usize = 1 << 20;
+
+#[derive(Default)]
+struct Queue {
+    rows: VecDeque<String>,
+    bytes: usize,
+    seq: u64,
+    /// Rows refused because the queue was full, not yet marked in the file.
+    dropped: u64,
+    closed: bool,
+    /// The file is full or cannot be written: nothing more is accepted.
+    stopped: bool,
+    /// Test hook: the writer waits while this is set.
+    paused: bool,
+}
+
+struct Shared {
+    q: Mutex<Queue>,
+    cv: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.q.lock().unwrap_or_else(|x| x.into_inner())
+    }
+
+    /// The writer stops for good: what is queued is dropped and producers stop enqueueing.
+    fn stop(&self) {
+        let mut q = self.lock();
+        q.stopped = true;
+        q.rows.clear();
+        q.bytes = 0;
+    }
 }
 
 struct Writer {
     home: PathBuf,
     id: String,
     cap: u64,
+    sh: Arc<Shared>,
 }
 
 impl Writer {
-    fn run(self, rx: std::sync::mpsc::Receiver<String>) {
+    fn run(self) {
         let mut out: Option<(std::io::BufWriter<std::fs::File>, u64)> = None;
-        let mut dead = false;
-        while let Ok(first) = rx.recv() {
-            let mut batch = vec![first];
-            while let Ok(more) = rx.try_recv() {
-                batch.push(more);
-            }
-            if dead {
-                continue;
-            }
+        loop {
+            let batch = {
+                let mut q = self.sh.lock();
+                while (q.rows.is_empty() || q.paused) && !q.closed {
+                    q = self.sh.cv.wait(q).unwrap_or_else(|x| x.into_inner());
+                }
+                if q.rows.is_empty() {
+                    break;
+                }
+                let mut batch = Vec::new();
+                let mut size = 0usize;
+                while let Some(r) = q.rows.front() {
+                    if !batch.is_empty() && size + r.len() > MAX_BATCH_BYTES {
+                        break;
+                    }
+                    size += r.len() + 1;
+                    q.bytes = q.bytes.saturating_sub(r.len() + 1);
+                    batch.extend(q.rows.pop_front());
+                }
+                batch
+            };
             if out.is_none() {
                 match open_for_append(&self.home, &self.id) {
                     Ok((f, len)) => out = Some((std::io::BufWriter::new(f), len)),
                     Err(_) => {
-                        dead = true;
+                        self.sh.stop();
                         continue;
                     }
                 }
@@ -150,23 +176,31 @@ impl Writer {
             let Some((w, bytes)) = out.as_mut() else {
                 continue;
             };
+            let mut stop = false;
             for line in batch {
                 let n = line.len() as u64 + 1;
                 if *bytes >= self.cap {
+                    stop = true;
                     break;
                 }
                 if *bytes + n > self.cap {
                     let _ = writeln!(w, "{TRUNCATED_LINE}");
                     *bytes = self.cap;
+                    stop = true;
                     break;
                 }
                 if writeln!(w, "{line}").is_err() {
-                    dead = true;
+                    stop = true;
                     break;
                 }
                 *bytes += n;
             }
-            let _ = w.flush();
+            if w.flush().is_err() {
+                stop = true;
+            }
+            if stop {
+                self.sh.stop();
+            }
         }
         if let Some((w, _)) = out.as_mut() {
             let _ = w.flush();
@@ -175,12 +209,16 @@ impl Writer {
 }
 
 struct Inner {
-    tx: Mutex<Option<(Sender<String>, u64)>>,
+    sh: Arc<Shared>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
-/// The write side. Cloning shares one writer (and one sequence counter); [`Transcript::finish`]
-/// waits until every queued row is on disk.
+/// The write side. Cloning shares one writer; [`Transcript::finish`] waits until every queued
+/// row is on disk.
+///
+/// Memory is bounded: at most [`MAX_QUEUE_BYTES`] of rows wait for the disk, the writer takes at
+/// most [`MAX_BATCH_BYTES`] at a time, and once the file is full or unwritable the queue is
+/// emptied and nothing more is accepted.
 #[derive(Clone)]
 pub struct Transcript(Arc<Inner>);
 
@@ -195,37 +233,88 @@ impl Transcript {
         if !is_session_id(id) {
             return None;
         }
-        let (tx, rx) = channel();
+        let sh = Arc::new(Shared {
+            q: Mutex::new(Queue::default()),
+            cv: Condvar::new(),
+        });
         let w = Writer {
             home: home.to_path_buf(),
             id: id.to_string(),
             cap,
+            sh: sh.clone(),
         };
         let th = std::thread::Builder::new()
             .name("aura-transcript".into())
-            .spawn(move || w.run(rx))
+            .spawn(move || w.run())
             .ok()?;
         Some(Transcript(Arc::new(Inner {
-            tx: Mutex::new(Some((tx, 0))),
+            sh,
             thread: Mutex::new(Some(th)),
         })))
     }
 
-    /// Queue one event; its row carries the next `seq` (1, 2, ...). Never blocks on the disk.
+    /// Queue one event. Its row carries the event's own `seq` (the session stream's number) or,
+    /// for an event that has none, the next number after the previous row. Never blocks on the
+    /// disk; a row that finds the queue full is dropped and counted.
     pub fn append(&self, e: &Event) {
-        let mut g = self.0.tx.lock().unwrap_or_else(|x| x.into_inner());
-        let Some((tx, seq)) = g.as_mut() else { return };
-        *seq += 1;
+        let mut q = self.0.sh.lock();
+        if q.closed || q.stopped {
+            return;
+        }
+        q.seq = if e.seq != 0 { e.seq } else { q.seq + 1 };
         let mut row = serde_json::to_value(e).unwrap_or_else(|_| json!({}));
         if let Some(o) = row.as_object_mut() {
-            o.insert("seq".into(), json!(*seq));
+            o.insert("seq".into(), json!(q.seq));
         }
-        let _ = tx.send(row.to_string());
+        let row = row.to_string();
+        let size = row.len() + 1;
+        if q.bytes + size > MAX_QUEUE_BYTES {
+            q.dropped += 1;
+            return;
+        }
+        if q.dropped > 0 {
+            let gap = json!({"type": "log_gap", "dropped": q.dropped}).to_string();
+            q.bytes += gap.len() + 1;
+            q.rows.push_back(gap);
+            q.dropped = 0;
+        }
+        q.bytes += size;
+        q.rows.push_back(row);
+        drop(q);
+        self.0.sh.cv.notify_one();
+    }
+
+    /// Bytes of rows waiting for the disk.
+    pub fn queued_bytes(&self) -> usize {
+        self.0.sh.lock().bytes
+    }
+
+    /// Whether the file is full or unwritable (nothing more is accepted).
+    pub fn is_stopped(&self) -> bool {
+        self.0.sh.lock().stopped
+    }
+
+    /// Hold the writer back (true) or let it go (false). For tests of a stalled disk.
+    #[doc(hidden)]
+    pub fn pause_writer(&self, on: bool) {
+        self.0.sh.lock().paused = on;
+        self.0.sh.cv.notify_all();
     }
 
     /// Stop accepting rows and wait for the writer to drain what is queued.
     pub fn finish(&self) {
-        self.0.tx.lock().unwrap_or_else(|x| x.into_inner()).take();
+        {
+            let mut q = self.0.sh.lock();
+            if q.dropped > 0 && !q.stopped {
+                let gap = json!({"type": "log_gap", "dropped": q.dropped}).to_string();
+                q.bytes += gap.len() + 1;
+                q.rows.push_back(gap);
+                q.dropped = 0;
+            }
+            q.closed = true;
+            q.paused = false;
+        }
+        self.0.sh.cv.notify_all();
         let th = self
             .0
             .thread
@@ -249,12 +338,13 @@ pub struct Page {
 }
 
 fn open_for_read(home: &Path, id: &str) -> Option<std::fs::File> {
-    let p = path_of(home, id)?;
-    let mut o = std::fs::OpenOptions::new();
-    o.read(true);
-    nofollow(&mut o);
-    let f = o.open(p).ok()?;
-    f.metadata().ok()?.is_file().then_some(f)
+    open_in_home(home, id, Open::Read).ok().flatten()
+}
+
+/// When the transcript of `id` was last written: the time of its last event. `None` = no
+/// transcript.
+pub fn modified(home: &Path, id: &str) -> Option<std::time::SystemTime> {
+    open_for_read(home, id)?.metadata().ok()?.modified().ok()
 }
 
 /// Whether a transcript file exists for `id`.
@@ -478,5 +568,199 @@ mod tests {
             first_prompt(home.path(), ID).as_deref(),
             Some("fix the build")
         );
+    }
+
+    fn prompt(text: &str) -> Event {
+        Event::new(
+            ID,
+            2,
+            Body::UserPrompt {
+                text: text.into(),
+                steer: false,
+            },
+        )
+    }
+
+    #[cfg(any(unix, windows))]
+    const OTHER_ROW: &str = r#"{"session":"x","t":1,"seq":1,"type":"user_prompt","text":"stolen prompt","steer":false}"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_session_dir_holding_a_transcript_is_not_served() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(
+            elsewhere.path().join("events.jsonl"),
+            format!("{OTHER_ROW}\n"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(home.path().join("sessions")).unwrap();
+        symlink(elsewhere.path(), dir_of(home.path(), ID).unwrap()).unwrap();
+        assert!(read(home.path(), ID, 0, 10).is_none());
+        assert!(!exists(home.path(), ID));
+        assert!(first_prompt(home.path(), ID).is_none());
+        // and a write does not touch it either
+        let t = Transcript::open(home.path(), ID).unwrap();
+        t.append(&chunk("more"));
+        t.finish();
+        assert_eq!(
+            std::fs::read_to_string(elsewhere.path().join("events.jsonl")).unwrap(),
+            format!("{OTHER_ROW}\n")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_sessions_dir_is_not_followed_for_reads_or_writes() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let d = elsewhere.path().join(ID);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("events.jsonl"), format!("{OTHER_ROW}\n")).unwrap();
+        symlink(elsewhere.path(), home.path().join("sessions")).unwrap();
+        assert!(read(home.path(), ID, 0, 10).is_none());
+        assert!(first_prompt(home.path(), ID).is_none());
+        let t = Transcript::open(home.path(), ID).unwrap();
+        t.append(&chunk("more"));
+        t.finish();
+        assert_eq!(
+            std::fs::read_to_string(d.join("events.jsonl")).unwrap(),
+            format!("{OTHER_ROW}\n")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let home = tempfile::tempdir().unwrap();
+        let d = dir_of(home.path(), ID).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        let p = std::ffi::CString::new(d.join("events.jsonl").to_str().unwrap()).unwrap();
+        // SAFETY: mkfifo on a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(p.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = home.path().to_path_buf();
+        std::thread::spawn(move || {
+            let r = read(&h, ID, 0, 10).is_none() && !exists(&h, ID);
+            let t = Transcript::open(&h, ID).unwrap();
+            t.append(&chunk("x"));
+            t.finish();
+            tx.send(r).ok();
+        });
+        let r = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a FIFO blocked the transcript");
+        assert!(r);
+    }
+
+    #[test]
+    fn a_stalled_writer_cannot_grow_the_queue_without_bound() {
+        let home = tempfile::tempdir().unwrap();
+        let t = Transcript::open(home.path(), ID).unwrap();
+        t.pause_writer(true);
+        let big = "x".repeat(64 << 10);
+        // 4x the queue bound in rows
+        let rows = 4 * MAX_QUEUE_BYTES / big.len();
+        for _ in 0..rows {
+            t.append(&chunk(&big));
+        }
+        assert!(
+            t.queued_bytes() <= MAX_QUEUE_BYTES + 1024,
+            "queued {}",
+            t.queued_bytes()
+        );
+        t.pause_writer(false);
+        t.finish();
+        let p = read(home.path(), ID, 0, 100_000).unwrap();
+        let kept = p.events.iter().filter(|e| e["type"] == "chunk").count();
+        assert!(kept < rows, "nothing was dropped");
+        assert!(kept > 0);
+        // the dropped rows are marked, and the numbers after the gap still count them
+        let gap = p
+            .events
+            .iter()
+            .position(|e| e["type"] == "log_gap")
+            .unwrap();
+        assert!(p.events[gap]["dropped"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn producers_stop_after_the_file_is_full_and_the_queue_is_emptied() {
+        let home = tempfile::tempdir().unwrap();
+        let one = chunk("x").to_line().len() as u64 + 20;
+        let t = Transcript::open_capped(home.path(), ID, one * 2).unwrap();
+        for _ in 0..20 {
+            t.append(&chunk("x"));
+        }
+        let t0 = std::time::Instant::now();
+        while !t.is_stopped() && t0.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(t.is_stopped());
+        assert_eq!(t.queued_bytes(), 0);
+        t.append(&chunk("late"));
+        assert_eq!(t.queued_bytes(), 0, "a row was queued after truncation");
+        t.finish();
+    }
+
+    #[test]
+    fn a_row_keeps_the_sequence_number_the_stream_gave_it() {
+        let home = tempfile::tempdir().unwrap();
+        let t = Transcript::open(home.path(), ID).unwrap();
+        let mut a = chunk("a");
+        a.seq = 7;
+        let mut b = prompt("b");
+        b.seq = 9;
+        t.append(&a);
+        t.append(&b);
+        t.finish();
+        let p = read(home.path(), ID, 0, 10).unwrap();
+        let seqs: Vec<_> = p
+            .events
+            .iter()
+            .map(|e| e["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seqs, vec![7, 9]);
+        assert_eq!(read(home.path(), ID, 7, 10).unwrap().events.len(), 1);
+    }
+
+    /// A junction needs no privilege (`mklink /J`), so this runs on every Windows machine.
+    #[cfg(windows)]
+    #[test]
+    fn a_junctioned_session_dir_or_sessions_dir_is_not_followed() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let d = elsewhere.path().join(ID);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("events.jsonl"), format!("{OTHER_ROW}\n")).unwrap();
+        let junction = |link: &Path, target: &Path| {
+            let st = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(st.success(), "mklink /J failed");
+        };
+        // `sessions` itself is a junction to a folder that holds `<id>/events.jsonl`
+        junction(&home.path().join("sessions"), elsewhere.path());
+        assert!(read(home.path(), ID, 0, 10).is_none());
+        assert!(!exists(home.path(), ID));
+        let t = Transcript::open(home.path(), ID).unwrap();
+        t.append(&chunk("more"));
+        t.finish();
+        assert_eq!(
+            std::fs::read_to_string(d.join("events.jsonl")).unwrap(),
+            format!("{OTHER_ROW}\n")
+        );
+        // `sessions/<id>` is a junction to a folder that holds events.jsonl
+        let home2 = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home2.path().join("sessions")).unwrap();
+        junction(&dir_of(home2.path(), ID).unwrap(), &d);
+        assert!(read(home2.path(), ID, 0, 10).is_none());
+        assert!(first_prompt(home2.path(), ID).is_none());
     }
 }

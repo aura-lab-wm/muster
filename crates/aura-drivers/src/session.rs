@@ -4,7 +4,7 @@
 use crate::launch::{model_matches, Planned};
 use crate::{AnyDriver, Command, Driver, ExitInfo, SessionInfo};
 use anyhow::Result;
-use aura_core::event::{Body, ErrorKind, Event};
+use aura_core::event::{Body, ErrorKind, Event, EventMasker};
 use aura_core::record::{self, Launch, TurnRecorder};
 use aura_core::snapshot;
 use aura_core::transcript::Transcript;
@@ -21,6 +21,103 @@ pub struct SessionOpts {
     pub home: PathBuf,
     /// Snapshot the work tree at each prompt and turn end (only inside a git work tree).
     pub snapshots: bool,
+}
+
+/// The session's one ordered event stream. Every event of the session passes through here, from
+/// the agent or from aura (a notice, the "You" line of a prompt): it is masked ([`EventMasker`]),
+/// numbered (1, 2, ...) and then, with that number, written to the transcript and delivered on
+/// the output channel. The live log, the WebSocket, the REST replay and `events.jsonl` therefore
+/// all see the same events under the same numbers.
+#[derive(Clone)]
+pub struct Stream(Arc<tokio::sync::Mutex<Hub>>);
+
+struct Hub {
+    seq: u64,
+    masker: EventMasker,
+    transcript: Option<Transcript>,
+    out: mpsc::Sender<Event>,
+    opened: Instant,
+}
+
+impl Hub {
+    async fn deliver(&mut self, evs: Vec<Event>) -> bool {
+        let mut open = true;
+        for mut e in evs {
+            self.seq += 1;
+            e.seq = self.seq;
+            if let Some(t) = &self.transcript {
+                t.append(&e);
+            }
+            open &= self.out.send(e).await.is_ok();
+        }
+        open
+    }
+}
+
+impl Stream {
+    fn new(out: mpsc::Sender<Event>, transcript: Option<Transcript>) -> Stream {
+        Stream(Arc::new(tokio::sync::Mutex::new(Hub {
+            seq: 0,
+            masker: EventMasker::new(),
+            transcript,
+            out,
+            opened: Instant::now(),
+        })))
+    }
+
+    /// Mask, number, record and deliver one event. `false` = nobody receives events any more.
+    pub async fn emit(&self, e: Event) -> bool {
+        let mut h = self.0.lock().await;
+        let evs = h.masker.push(e);
+        h.deliver(evs).await
+    }
+
+    /// Release a fragment still held back (the end of the stream).
+    pub async fn flush(&self) -> bool {
+        let mut h = self.0.lock().await;
+        let evs: Vec<Event> = h.masker.flush().into_iter().collect();
+        h.deliver(evs).await
+    }
+
+    /// Whether a fragment of text is held back.
+    async fn is_holding(&self) -> bool {
+        self.0.lock().await.masker.is_holding()
+    }
+
+    /// The agent went quiet: release a held fragment that is a plain word.
+    async fn release_idle(&self) {
+        let mut h = self.0.lock().await;
+        let evs: Vec<Event> = h.masker.flush_idle().into_iter().collect();
+        h.deliver(evs).await;
+    }
+
+    /// A banner of aura's own (a warning, a refused prompt).
+    pub async fn notice(&self, session: &str, level: &str, message: String) {
+        let t = self.0.lock().await.opened.elapsed().as_millis() as u64;
+        let e = Event::new(
+            session,
+            t,
+            Body::Notice {
+                level: level.into(),
+                message,
+            },
+        );
+        self.emit(e).await;
+    }
+
+    /// The "You" line of a prompt, in order with the agent's events.
+    pub async fn user_prompt(&self, session: &str, text: &str, steer: bool) {
+        let t = self.0.lock().await.opened.elapsed().as_millis() as u64;
+        let e = Event::new(
+            session,
+            t,
+            Body::UserPrompt {
+                text: text.to_string(),
+                steer,
+            },
+        );
+        self.emit(e).await;
+    }
 }
 
 enum SCmd {
@@ -44,6 +141,7 @@ pub struct Session {
     launch: Launch,
     agent_sid: Arc<Mutex<Option<String>>>,
     transcript: Option<Transcript>,
+    stream: Stream,
     fwd: JoinHandle<()>,
     task: JoinHandle<()>,
 }
@@ -55,41 +153,22 @@ struct Runner {
     driver: AnyDriver,
     native_steer: bool,
     rec: Arc<Mutex<TurnRecorder>>,
-    transcript: Option<Transcript>,
     snapshots: bool,
     cwd: PathBuf,
     session: String,
-    out: mpsc::Sender<Event>,
-    opened: Instant,
+    stream: Stream,
     active: bool,
     queue: VecDeque<(String, bool)>,
 }
 
 impl Runner {
     async fn notice(&self, level: &str, message: String) {
-        let e = Event::new(
-            &self.session,
-            self.opened.elapsed().as_millis() as u64,
-            Body::Notice {
-                level: level.into(),
-                message,
-            },
-        );
-        let _ = self.out.send(e).await;
+        self.stream.notice(&self.session, level, message).await;
     }
 
-    /// The transcript's "You" line (the web server shows the same line in its live log).
-    fn note_prompt(&self, text: &str, steer: bool) {
-        if let Some(t) = &self.transcript {
-            t.append(&Event::new(
-                &self.session,
-                self.opened.elapsed().as_millis() as u64,
-                Body::UserPrompt {
-                    text: text.to_string(),
-                    steer,
-                },
-            ));
-        }
+    /// The "You" line (in the one ordered stream, so live viewers and the transcript agree).
+    async fn note_prompt(&self, text: &str, steer: bool) {
+        self.stream.user_prompt(&self.session, text, steer).await;
     }
 
     async fn start_turn(&mut self, text: &str, steer: bool) -> Result<u32> {
@@ -113,7 +192,7 @@ impl Runner {
             }
         }
         self.active = true;
-        self.note_prompt(text, steer);
+        self.note_prompt(text, steer).await;
         if let Err(e) = self
             .driver
             .send(Command::Prompt {
@@ -152,7 +231,7 @@ impl Runner {
                     Some(SCmd::Steer(t, reply)) => {
                         let r = if !self.active { self.start_turn(&t, true).await.map(Some) }
                                 else if self.native_steer {
-                                    self.note_prompt(&t, true);
+                                    self.note_prompt(&t, true).await;
                                     self.driver.send(Command::Steer { text: t }).await.map(|_| None)
                                 } else { self.queue.push_back((t, true)); Ok(None) };
                         let _ = reply.send(r);
@@ -189,10 +268,11 @@ impl Session {
         let agent_sid = Arc::new(Mutex::new(None));
         // Every session's events are kept (see `aura_core::transcript`), whoever started it.
         let transcript = Transcript::open(&o.home, &spec.session);
+        let stream = Stream::new(out_tx, transcript.clone());
 
         let fwd = {
-            let (rec, sid_slot, out) = (rec.clone(), agent_sid.clone(), out_tx.clone());
-            let tr = transcript.clone();
+            let (rec, sid_slot) = (rec.clone(), agent_sid.clone());
+            let stream = stream.clone();
             let (home, cwd, session) = (o.home.clone(), spec.cwd.clone(), spec.session.clone());
             let (expected, snaps) = (p.expected_model.clone(), o.snapshots);
             tokio::spawn(async move {
@@ -204,13 +284,19 @@ impl Session {
                 loop {
                     // A held turn row waits briefly for usage that trails the turn end.
                     let held = rec.lock().unwrap_or_else(|x| x.into_inner()).has_held();
-                    let e = if held {
+                    let text_held = stream.is_holding().await;
+                    let e = if held || text_held {
                         match tokio::time::timeout(Duration::from_millis(250), drv_rx.recv()).await
                         {
                             Ok(e) => e,
                             Err(_) => {
-                                let row = rec.lock().unwrap_or_else(|x| x.into_inner()).flush();
-                                write_rows(row.into_iter().collect());
+                                if held {
+                                    let row = rec.lock().unwrap_or_else(|x| x.into_inner()).flush();
+                                    write_rows(row.into_iter().collect());
+                                }
+                                if text_held {
+                                    stream.release_idle().await;
+                                }
                                 continue;
                             }
                         }
@@ -251,35 +337,35 @@ impl Session {
                     }
                     let rows = rec.lock().unwrap_or_else(|x| x.into_inner()).feed(&e);
                     write_rows(rows);
-                    // Before the turn-end note below, so a queued prompt's "You" line follows it.
-                    if let Some(t) = &tr {
-                        t.append(&e);
-                        for x in &extra {
-                            t.append(x);
-                        }
+                    // The turn-end snapshot comes first, so a viewer that reads the changes when
+                    // it sees the turn end finds them.
+                    if e.is_turn_end() && snaps {
+                        let turn = rec.lock().unwrap_or_else(|x| x.into_inner()).ended();
+                        let (c, s) = (cwd.clone(), session.clone());
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if snapshot::in_work_tree(&c) {
+                                let _ = snapshot::snapshot(&c, &s, &format!("{turn}-end"));
+                            }
+                        })
+                        .await;
                     }
-                    if e.is_turn_end() {
-                        if snaps {
-                            let turn = rec.lock().unwrap_or_else(|x| x.into_inner()).ended();
-                            let (c, s) = (cwd.clone(), session.clone());
-                            let _ = tokio::task::spawn_blocking(move || {
-                                if snapshot::in_work_tree(&c) {
-                                    let _ = snapshot::snapshot(&c, &s, &format!("{turn}-end"));
-                                }
-                            })
-                            .await;
-                        }
+                    let (turn_end, exited) =
+                        (e.is_turn_end(), matches!(e.body, Body::Exited { .. }));
+                    let mut open = stream.emit(e).await;
+                    for x in extra {
+                        open &= stream.emit(x).await;
+                    }
+                    // After the turn end is in the stream, so a queued prompt's "You" line follows it.
+                    if turn_end {
                         let _ = note_tx.send(Note::TurnEnd);
-                    } else if matches!(e.body, Body::Exited { .. }) {
+                    } else if exited {
                         let _ = note_tx.send(Note::Exited);
                     }
-                    if out.send(e).await.is_err() {
+                    if !open {
                         break;
                     }
-                    for x in extra {
-                        let _ = out.send(x).await;
-                    }
                 }
+                stream.flush().await;
                 let row = rec.lock().unwrap_or_else(|x| x.into_inner()).flush();
                 write_rows(row.into_iter().collect());
             })
@@ -293,8 +379,8 @@ impl Session {
                 let msg = aura_core::sanitize::clean_trunc(&format!("{e:#}"), 400);
                 if e.downcast_ref::<crate::proto::SpawnError>().is_some() {
                     // No process ran and no event was produced: give the consumer one.
-                    let _ = out_tx
-                        .send(Event::new(
+                    stream
+                        .emit(Event::new(
                             &spec.session,
                             0,
                             Body::Error {
@@ -355,12 +441,10 @@ impl Session {
             driver,
             native_steer: p.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
             rec,
-            transcript: transcript.clone(),
             snapshots: o.snapshots,
             cwd: spec.cwd.clone(),
             session: spec.session.clone(),
-            out: out_tx,
-            opened: Instant::now(),
+            stream: stream.clone(),
             active: false,
             queue: VecDeque::new(),
         };
@@ -373,9 +457,15 @@ impl Session {
             launch,
             agent_sid,
             transcript,
+            stream,
             fwd,
             task,
         })
+    }
+
+    /// The session's ordered event stream, for events aura itself adds (a refused prompt).
+    pub fn stream(&self) -> Stream {
+        self.stream.clone()
     }
 
     /// Send a prompt. `Some(n)` = turn `n` started now; `None` = a turn is running, so it waits
@@ -447,5 +537,76 @@ impl Session {
         }
         let _ = record::append_jsonl(&record::launches_path(&self.home), &l.row("end"));
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aura_core::event::Role;
+    use aura_core::transcript;
+
+    const ID: &str = "0b5f6a2e-1c4d-4e8f-9a7b-3d2c1e0f9a8b";
+
+    fn chunk(text: &str) -> Event {
+        Event::new(
+            ID,
+            1,
+            Body::Chunk {
+                role: Role::Agent,
+                text: text.into(),
+            },
+        )
+    }
+
+    /// Every event reaches the consumer and the file with the same number and content, whether it
+    /// came from the agent or from aura (a notice, a prompt's "You" line), and a credential split
+    /// across chunks appears in neither.
+    #[tokio::test]
+    async fn the_consumer_and_the_transcript_get_the_same_numbered_events() {
+        let home = tempfile::tempdir().unwrap();
+        let tr = Transcript::open(home.path(), ID).unwrap();
+        let (tx, mut rx) = mpsc::channel(64);
+        let st = Stream::new(tx, Some(tr.clone()));
+        st.user_prompt(ID, "first", false).await;
+        st.emit(chunk("the file has pass")).await;
+        st.notice(ID, "warn", "snapshot failed: no space".into())
+            .await;
+        st.emit(chunk("word=hun")).await;
+        st.emit(chunk("ter2 end")).await;
+        st.emit(Event::new(
+            ID,
+            5,
+            Body::TurnEnd {
+                stop_reason: "end_turn".into(),
+                duration_ms: 1,
+            },
+        ))
+        .await;
+        st.user_prompt(ID, "queued", false).await;
+        st.flush().await;
+        drop(st);
+        let mut live = Vec::new();
+        while let Some(e) = rx.recv().await {
+            live.push(e);
+        }
+        tr.finish();
+        let stored = transcript::read(home.path(), ID, 0, 1000).unwrap().events;
+        assert_eq!(live.len(), stored.len());
+        for (i, (l, d)) in live.iter().zip(&stored).enumerate() {
+            let want = i as u64 + 1;
+            assert_eq!(l.seq, want, "live numbering");
+            assert_eq!(d["seq"], want, "stored numbering");
+            let mut lv = serde_json::to_value(l).unwrap();
+            lv["seq"] = serde_json::json!(want);
+            assert_eq!(&lv, d, "event {want} differs");
+        }
+        let all = serde_json::to_string(&stored).unwrap();
+        assert!(!all.contains("hunter2") && !all.contains("hun\""), "{all}");
+        // the notice sits where it happened: before the rest of the split credential
+        let types: Vec<&str> = stored.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(types[0], "user_prompt");
+        assert!(types.contains(&"notice"));
+        assert_eq!(*types.last().unwrap(), "user_prompt");
     }
 }

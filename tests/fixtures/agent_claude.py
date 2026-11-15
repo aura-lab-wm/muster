@@ -7,6 +7,7 @@
   crash  init, then dies mid-turn (exit 9)
   hang   init and one delta, then waits for SIGINT and ends the turn with an error result
   error  the result is an error (rate limited)
+  secrets like turn, but the text, the tool output and the edit carry credentials, one split across deltas
 Several user frames play several turns.
 """
 import json, os, signal, sys, time
@@ -69,7 +70,8 @@ while True:
     ev({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "abc"}})
     ev({"type": "content_block_stop", "index": 0})
     ev({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}})
-    ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Checking"}})
+    secrets = mode == "secrets"
+    ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Found pass" if secrets else "Checking"}})
     if mode == "hang":
         deadline = time.time() + 20
         while not cancelled and time.time() < deadline:
@@ -77,7 +79,12 @@ while True:
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "interrupted", "session_id": SID,
              "duration_ms": 5, "usage": USAGE})
         continue
-    ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " now\nok"}})
+    if secrets:
+        ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "word=hun"}})
+        ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "ter2 in .env and Bearer abcdefghij"}})
+        ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "klmnopqrstuv\nok"}})
+    else:
+        ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " now\nok"}})
     ev({"type": "content_block_stop", "index": 1})
     ev({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}})
     ev({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"command\":"}})
@@ -95,8 +102,8 @@ while True:
             if nxt.get("type") == "control_response":
                 break
     out({"type": "user", "message": {"role": "user", "content": [
-        {"type": "tool_result", "tool_use_id": "toolu_1", "content": "total 0", "is_error": False}]},
-        "tool_use_result": {"filePath": "/work/a.txt", "oldString": "one", "newString": "two"}})
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": "password=hunter2\nkey sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123" if secrets else "total 0", "is_error": False}]},
+        "tool_use_result": {"filePath": "/work/a.txt", "oldString": "one", "newString": "password=hunter2" if secrets else "two"}})
     ev({"type": "message_start", "message": {"id": "msg_2", "model": "claude-fake-1", "usage": {"input_tokens": 4, "cache_read_input_tokens": 1500, "cache_creation_input_tokens": 0, "output_tokens": 1}}})
     ev({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
     ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "pong"}})

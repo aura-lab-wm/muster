@@ -132,3 +132,47 @@ async fn a_session_that_ran_before_transcripts_says_so_and_a_bad_id_is_refused()
     }
     s.stop().await;
 }
+
+#[tokio::test]
+async fn a_session_whose_process_is_gone_without_an_end_row_reads_as_ended() {
+    let ov = [("claude", fake("agent_claude.py", "turn"))];
+    let s = Srv::new(&ov).await;
+    let mut ws = s.ws().await;
+    let _ = ws.next().await;
+    let id = s.start_session("claude", "bypass").await;
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "Reply with exactly: pong"}),
+    )
+    .await;
+    ws.until(|m| is_event(m, &id, "turn_end")).await;
+    s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
+        .await;
+    // the end row never reached the file (a forced kill on Windows): remove it
+    let p = aura_core::record::launches_path(s.home.path());
+    let all = std::fs::read_to_string(&p).unwrap();
+    let kept: Vec<String> = all
+        .lines()
+        .filter(|l| !l.contains("\"phase\":\"end\""))
+        .map(str::to_string)
+        .collect();
+    assert!(
+        kept.len() < all.lines().count(),
+        "no end row to remove: {all}"
+    );
+    std::fs::write(&p, kept.join("\n") + "\n").unwrap();
+    let s = s.restart(&ov).await;
+    let list = s.get_json("/api/v1/sessions").await;
+    let me = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(me["status"], "exited", "{me}");
+    // the end is the time of its last event, so the header can say how long it ran
+    assert!(me["ended_at"].is_string(), "{me}");
+    let d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
+    assert!(d["ended_at"].is_string(), "{d}");
+    s.stop().await;
+}

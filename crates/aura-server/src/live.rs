@@ -101,8 +101,6 @@ pub struct LState {
     pub pending: Vec<Value>,
     /// Prompts accepted but not started yet: `(text, steer)`.
     waiting: VecDeque<(String, bool)>,
-    /// Set when a turn end started the next waiting prompt; the caller emits its `user_prompt`.
-    pub started_next: Option<(String, bool)>,
     pub context: Option<(Option<u64>, Option<u64>)>,
     pub turns: Vec<TurnInfo>,
     titles: VecDeque<String>,
@@ -133,7 +131,6 @@ impl Default for LState {
             log_bytes: 0,
             pending: Vec::new(),
             waiting: VecDeque::new(),
-            started_next: None,
             context: None,
             turns: Vec::new(),
             titles: VecDeque::new(),
@@ -227,7 +224,9 @@ impl LState {
 
     /// Fold one event into the state; the returned entry is the log row (`seq` first).
     pub fn apply(&mut self, e: &Event) -> Value {
-        self.seq += 1;
+        // The number the session's stream gave the event (the one in `events.jsonl`); an event
+        // that has none (a unit test) is numbered after the last.
+        self.seq = if e.seq != 0 { e.seq } else { self.seq + 1 };
         let mut row = serde_json::to_value(e).unwrap_or_else(|_| json!({}));
         if let Some(o) = row.as_object_mut() {
             o.insert("seq".into(), json!(self.seq));
@@ -324,7 +323,7 @@ impl LState {
                 if self.queued > 0 {
                     self.queued -= 1;
                     self.active = true;
-                    self.started_next = self.waiting.pop_front();
+                    self.waiting.pop_front();
                 } else {
                     self.active = false;
                 }

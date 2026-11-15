@@ -20,11 +20,16 @@ function errText(e: unknown): string {
 // ---------------------------------------------------------------------------------------------
 export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette?: () => void }) {
   void onPalette;
-  const { sessions, logs, hist } = useStore();
+  const { sessions, logs, hist, select } = useStore();
   const current = useMemo(() => {
     if (id) return sessions.find((s) => s.id === id) ?? null;
     return sessions.find((s) => s.needs_you) ?? sessions.find((s) => s.status === "streaming") ?? sessions[0] ?? null;
   }, [sessions, id]);
+  // The open session's transcript is loaded now (an ended one is not fetched before it is opened).
+  const currentId = current?.id ?? null;
+  useEffect(() => {
+    select(currentId);
+  }, [currentId, select]);
 
   return (
     <div className="cols" style={{ display: "grid", gridTemplateColumns: "272px minmax(0, 1fr) 352px", minHeight: 0 }}>

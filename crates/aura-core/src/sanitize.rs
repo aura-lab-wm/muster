@@ -121,6 +121,19 @@ const ASSIGN_LEADS: [&str; 12] = [
     "private_key",
 ];
 
+/// Words after which the next word is read as a possible credential.
+const LEADS: [&str; 9] = [
+    "bearer",
+    "basic",
+    "token",
+    "key",
+    "apikey",
+    "api_key",
+    "password",
+    "secret",
+    "authorization",
+];
+
 fn assigns(lead: &str, sep: char) -> bool {
     ASSIGN_LEADS.contains(&lead) || (lead == "key" && sep == '=')
 }
@@ -137,17 +150,6 @@ fn assigns(lead: &str, sep: char) -> bool {
 /// Applied to every string an agent can hand us that reaches output or records (errors, notices,
 /// raw payloads, stderr) and to the prompt text of a `user_prompt` and its turn title.
 pub fn mask_secrets(s: &str) -> String {
-    const LEADS: [&str; 9] = [
-        "bearer",
-        "basic",
-        "token",
-        "key",
-        "apikey",
-        "api_key",
-        "password",
-        "secret",
-        "authorization",
-    ];
     const HEADER_LEADS: [&str; 2] = ["bearer", "basic"];
     #[derive(Clone, Copy, PartialEq)]
     enum Mode {
@@ -233,6 +235,102 @@ pub fn mask_secrets(s: &str) -> String {
     }
     flush(&mut tok, &mut out, mode, &mut lead, &mut assign);
     out
+}
+
+/// The longest run a [`TextHold`] keeps back; a longer unbroken word is cut here.
+pub const HOLD_MAX: usize = 512;
+
+/// Masks streamed text chunk by chunk without letting a credential split across chunks through.
+///
+/// [`mask_secrets`] decides about a word from the word itself and from the lead word just before
+/// it (`password=`, `Bearer`). A chunk boundary can fall inside either, so the last
+/// whitespace-delimited word of what has arrived (and the lead word before it, when there is one)
+/// is held back until more text or [`TextHold::flush`] arrives. What is released is always
+/// masked. The hold is at most [`HOLD_MAX`] bytes.
+#[derive(Debug, Default, Clone)]
+pub struct TextHold {
+    held: String,
+}
+
+/// Start of the text that must wait: the last word, plus the lead word before it.
+fn hold_from(buf: &str) -> usize {
+    let body = buf.trim_end();
+    let word_start = body
+        .rfind(char::is_whitespace)
+        .map(|i| i + body[i..].chars().next().map_or(1, char::len_utf8))
+        .unwrap_or(0);
+    let is_lead = |w: &str| {
+        let l = w.to_ascii_lowercase();
+        LEADS.contains(&l.as_str()) || ASSIGN_LEADS.contains(&l.as_str())
+    };
+    // the last word may itself be a lead (`token:`); the one before it may be (`Bearer abc`)
+    let mut start = word_start;
+    let before = buf[..word_start]
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '"' | '\''));
+    let w_start = before
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .map(|i| i + before[i..].chars().next().map_or(1, char::len_utf8))
+        .unwrap_or(0);
+    let w = &before[w_start..];
+    if !w.is_empty() && is_lead(w) {
+        start = w_start;
+    }
+    start
+}
+
+impl TextHold {
+    /// Take the next chunk; returns the masked text that is safe to show now (possibly empty).
+    pub fn push(&mut self, text: &str) -> String {
+        self.held.push_str(text);
+        let mut cut = hold_from(&self.held);
+        if self.held.len() - cut > HOLD_MAX {
+            cut = self.held.len() - HOLD_MAX / 4;
+            while !self.held.is_char_boundary(cut) {
+                cut += 1;
+            }
+        }
+        let tail = self.held.split_off(cut);
+        let safe = std::mem::replace(&mut self.held, tail);
+        mask_secrets(&safe)
+    }
+
+    /// Release everything that is held, masked.
+    pub fn flush(&mut self) -> String {
+        mask_secrets(&std::mem::take(&mut self.held))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// Bytes held back right now.
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Whether what is held is one ordinary word that cannot be the start of a credential or of
+    /// a lead word (`pass` of `password`, `sk` of `sk-...`): safe to release when the stream goes
+    /// quiet, instead of waiting for the next piece.
+    pub fn is_plain_word(&self) -> bool {
+        let w = self.held.trim_end();
+        if w.is_empty() || w.len() > 24 || w.contains(char::is_whitespace) {
+            return false;
+        }
+        let punct = |c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | '(' | ')');
+        if !w.chars().all(|c| c.is_alphabetic() || punct(c)) {
+            return false;
+        }
+        let lower = w.trim_matches(punct).to_lowercase();
+        if lower.is_empty() {
+            return true;
+        }
+        const PREFIXES: [&str; 8] = ["sk", "ghp", "gho", "ghu", "ghs", "github", "xox", "akia"];
+        !LEADS
+            .iter()
+            .chain(ASSIGN_LEADS.iter())
+            .chain(PREFIXES.iter())
+            .any(|l| l.starts_with(lower.as_str()))
+    }
 }
 
 /// `mask_secrets` over every string in a JSON value.
@@ -389,5 +487,71 @@ mod tests {
     #[test]
     fn truncates() {
         assert_eq!(clean_trunc("abcdef", 3), "abc…");
+    }
+
+    /// Run `text` through a hold in the given pieces and join what comes out.
+    fn streamed(pieces: &[&str]) -> String {
+        let mut h = TextHold::default();
+        let mut out = String::new();
+        for p in pieces {
+            out.push_str(&h.push(p));
+            assert!(h.len() <= HOLD_MAX);
+        }
+        out.push_str(&h.flush());
+        out
+    }
+
+    #[test]
+    fn a_credential_split_at_any_byte_never_comes_out_whole_or_in_part() {
+        let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+        let texts = [
+            ("the config says password=hunter2 and then ends", "hunter2"),
+            (
+                "export API_KEY=Zm9vYmFyYmF6cXV4MTIzNDU2 now",
+                "Zm9vYmFyYmF6",
+            ),
+            (
+                "Authorization: Bearer abcdefghijklmnopqrstuv end",
+                "abcdefghijkl",
+            ),
+            ("token : s3cretValue99 done", "s3cretValue99"),
+            (&format!("found {key} in the file"), "abcdefghijkl"),
+            ("password = \"Tr0ub4dor3horses\" ok", "Tr0ub4dor3"),
+        ];
+        for (text, secret) in texts {
+            // the whole text in one piece is the reference
+            assert!(!mask_secrets(text).contains(secret), "{text}");
+            for i in 0..=text.len() {
+                if !text.is_char_boundary(i) {
+                    continue;
+                }
+                let got = streamed(&[&text[..i], &text[i..]]);
+                assert!(!got.contains(secret), "split at {i} leaked: {got}");
+                assert!(got.contains("[redacted]"), "split at {i}: {got}");
+            }
+            // and three pieces, one char at a time
+            let chars: Vec<String> = text.chars().map(|c| c.to_string()).collect();
+            let refs: Vec<&str> = chars.iter().map(String::as_str).collect();
+            let got = streamed(&refs);
+            assert!(!got.contains(secret), "char by char leaked: {got}");
+            assert_eq!(got, mask_secrets(text), "char by char differs");
+        }
+    }
+
+    #[test]
+    fn plain_prose_streams_through_unchanged_and_the_hold_is_one_word() {
+        let text = "Reading the file now.\nThe key point is that nothing here is secret.\n";
+        assert_eq!(streamed(&[text]), text);
+        let chars: Vec<String> = text.chars().map(|c| c.to_string()).collect();
+        let refs: Vec<&str> = chars.iter().map(String::as_str).collect();
+        assert_eq!(streamed(&refs), text);
+        let mut h = TextHold::default();
+        let out = h.push("alpha beta gamma");
+        assert_eq!(out, "alpha beta ");
+        assert_eq!(h.len(), "gamma".len());
+        // a very long unbroken run is cut instead of held without bound
+        let mut h = TextHold::default();
+        h.push(&"a".repeat(5 * HOLD_MAX));
+        assert!(h.len() <= HOLD_MAX);
     }
 }

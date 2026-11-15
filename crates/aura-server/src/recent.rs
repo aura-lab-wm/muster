@@ -100,6 +100,19 @@ fn status_label(rec: &Rec) -> String {
     )
 }
 
+/// When a past session ended: its end row, or, when the process is gone and wrote none (the
+/// server was killed, or the machine stopped), the time of the last event in its transcript. A
+/// session that is not running is never shown as live.
+fn ended_at(home: &Path, id: &str, l: &Value) -> Value {
+    if !l["end"].is_null() {
+        return l["end"].clone();
+    }
+    transcript::modified(home, id)
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| json!(crate::util::rfc3339(d.as_secs())))
+        .unwrap_or(Value::Null)
+}
+
 pub fn summary(home: &Path, id: &str, rec: &Rec) -> Value {
     let l = &rec.launch;
     let ctx = rec
@@ -113,7 +126,7 @@ pub fn summary(home: &Path, id: &str, rec: &Rec) -> Value {
         "billing": billing_of(l), "status": status_of(l), "needs_you": false,
         "context": ctx.map(|t| json!({"used": t["context_used"], "size": t["context_size"]})),
         "cost": cost_of(rec), "started_at": l["start"], "turns": rec.turns.len(),
-        "ended_at": l["end"], "cwd": l["cwd"],
+        "ended_at": ended_at(home, id, l), "cwd": l["cwd"],
         "title": transcript::first_prompt(home, id).map(|p| clip_title(&p)),
     })
 }

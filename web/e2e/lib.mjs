@@ -96,6 +96,16 @@ export async function until(fn, what, ms = 60000) {
   }
 }
 
+/**
+ * End a session through the API and wait until it reports ended, so its end is on record before
+ * the server stops. On Windows `stopAura` is a forced kill (no signal reaches the process), which
+ * leaves no closing row for a session that is still open.
+ */
+export async function closeSession(page, sid) {
+  await page.evaluate((sid) => fetch(`/api/v1/sessions/${sid}/close`, { method: "POST", headers: { "X-Aura": "1" } }), sid);
+  await until(async () => ["done", "exited"].includes((await api(page, `/sessions/${sid}`)).status), "the session to end");
+}
+
 export function stopAura(child) {
   // by the exact pid of the child we started
   try { process.kill(child.pid, "SIGTERM"); } catch { /* gone */ }

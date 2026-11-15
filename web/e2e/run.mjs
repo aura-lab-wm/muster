@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { launch, startAura, stopAura, shot, api, until, git, root, PY } from "./lib.mjs";
+import { launch, startAura, stopAura, closeSession, shot, api, until, git, root, PY } from "./lib.mjs";
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-"));
@@ -92,6 +92,7 @@ try {
   await shot(page, "06-undone.png");
 
   step("restart aura web on the same home: the finished session still reads, and looks ended");
+  await closeSession(page, sid); // its end is recorded before the (on Windows forced) stop
   const exited = new Promise((r) => aura.child.once("exit", r));
   stopAura(aura.child);
   await exited;

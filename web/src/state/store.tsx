@@ -3,8 +3,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { api, connectWs } from "../api/client";
 import type { AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
+import { isEnded } from "../format";
 import { catchUpPages } from "./catchup";
 import { initSession, reduceAll, reduceEvent, type SessionState } from "./events";
+import { limiter, MAX_FETCHES, planHistory, touchRecent } from "./history";
 
 /** What the server adds to a session summary beyond the contract's base fields (all additive). */
 export type SessionRow = SessionSummary & {
@@ -27,6 +29,7 @@ interface State {
 type Action =
   | { t: "sessions"; sessions: SessionRow[] }
   | { t: "hist"; session: string; v: History }
+  | { t: "drop"; sessions: string[] }
   | { t: "event"; session: string; ev: SeqEvent }
   | { t: "events"; session: string; evs: SeqEvent[] };
 
@@ -34,6 +37,16 @@ function reducer(st: State, a: Action): State {
   switch (a.t) {
     case "sessions":
       return { ...st, sessions: a.sessions };
+    case "drop": {
+      if (!a.sessions.some((id) => id in st.logs || id in st.hist)) return st;
+      const logs = { ...st.logs };
+      const hist = { ...st.hist };
+      for (const id of a.sessions) {
+        delete logs[id];
+        delete hist[id];
+      }
+      return { ...st, logs, hist };
+    }
     case "hist":
       return st.hist[a.session] === a.v ? st : { ...st, hist: { ...st.hist, [a.session]: a.v } };
     case "event": {
@@ -63,6 +76,8 @@ interface Ctx {
   toast: Toast | null;
   say: (text: string) => void;
   refreshMoney: () => void;
+  /** The session the Sessions screen shows: its transcript is fetched when it is an ended one. */
+  select: (id: string | null) => void;
 }
 
 const C = createContext<Ctx | null>(null);
@@ -82,6 +97,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const ref = useRef(st);
   ref.current = st;
   const inflight = useRef(new Set<string>());
+  const selected = useRef<string | null>(null);
+  const recent = useRef<string[]>([]);
+  const fetchSlot = useRef(limiter(MAX_FETCHES));
 
   const say = useCallback((text: string) => {
     const id = Date.now();
@@ -94,13 +112,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     inflight.current.add(id);
     if (!ref.current.logs[id]) dispatch({ t: "hist", session: id, v: "loading" });
     try {
-      await catchUpPages(
-        (since) => api.events(id, since),
-        () => ref.current.logs[id]?.lastSeq ?? 0,
-        (evs) => {
-          dispatch({ t: "events", session: id, evs });
-          ref.current = reducer(ref.current, { t: "events", session: id, evs });
-        },
+      // At most MAX_FETCHES transcripts are requested at a time.
+      await fetchSlot.current(() =>
+        catchUpPages(
+          (since) => api.events(id, since),
+          () => ref.current.logs[id]?.lastSeq ?? 0,
+          (evs) => {
+            dispatch({ t: "events", session: id, evs });
+            ref.current = reducer(ref.current, { t: "events", session: id, evs });
+          },
+        ),
       );
       // Settled: there is a log now, or the server has no events for this session.
       dispatch({ t: "hist", session: id, v: ref.current.logs[id] ? "loaded" : "none" });
@@ -116,15 +137,48 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     api.money("today").then(setMoney).catch(() => undefined);
   }, []);
 
+  /**
+   * Fetch the logs that are wanted and missing, drop the ones that are held and not wanted (see
+   * `history.ts`): running sessions, the open one and the few opened before it.
+   */
+  const reconcile = useCallback(
+    (list: SessionRow[]) => {
+      const have = [
+        ...Object.keys(ref.current.logs),
+        ...Object.entries(ref.current.hist).filter(([, v]) => v !== "error").map(([id]) => id),
+      ];
+      const p = planHistory(list, selected.current, recent.current, have);
+      if (p.drop.length) {
+        dispatch({ t: "drop", sessions: p.drop });
+        ref.current = reducer(ref.current, { t: "drop", sessions: p.drop });
+      }
+      p.fetch.forEach((id) => void catchUp(id));
+    },
+    [catchUp],
+  );
+
+  const select = useCallback(
+    (id: string | null) => {
+      selected.current = id;
+      recent.current = touchRecent(recent.current, id);
+      reconcile(ref.current.sessions);
+    },
+    [reconcile],
+  );
+
   const resync = useCallback(async () => {
     try {
       const list = await api.sessions();
       dispatch({ t: "sessions", sessions: list });
-      list.forEach((s) => void catchUp(s.id));
+      reconcile(list);
+      // A running or open session may have missed events while the socket was down.
+      list.forEach((s) => {
+        if ((!isEnded(s) || s.id === selected.current) && ref.current.logs[s.id]) void catchUp(s.id);
+      });
     } catch {
       /* offline: the socket retries */
     }
-  }, [catchUp]);
+  }, [catchUp, reconcile]);
 
   useEffect(() => {
     api.bootstrap().then(setBoot).catch(() => undefined);
@@ -137,13 +191,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       onMessage: (m: WsMessage) => {
         if (m.type === "sessions") {
           dispatch({ t: "sessions", sessions: m.sessions });
-          m.sessions.forEach((s) => {
-            const h = ref.current.hist[s.id];
-            if (!ref.current.logs[s.id] && (!h || h === "error")) void catchUp(s.id);
-          });
+          reconcile(m.sessions as SessionRow[]);
         } else if (m.type === "resync") {
           void resync();
         } else {
+          // An ended session nobody has open has no log here; its transcript loads when opened.
+          if (!ref.current.logs[m.session] && ref.current.hist[m.session] === undefined) {
+            const row = ref.current.sessions.find((x) => x.id === m.session);
+            if (row && isEnded(row) && selected.current !== m.session) return;
+          }
           const last = ref.current.logs[m.session]?.lastSeq ?? 0;
           if (m.seq === last + 1) {
             dispatch({ t: "event", session: m.session, ev: { seq: m.seq, event: m.event } });
@@ -156,11 +212,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       clearInterval(iv);
       sock.close();
     };
-  }, [catchUp, resync, refreshMoney]);
+  }, [catchUp, resync, reconcile, refreshMoney]);
 
   const value = useMemo<Ctx>(
-    () => ({ boot, conn, sessions: st.sessions, logs: st.logs, hist: st.hist, agents, money, toast, say, refreshMoney }),
-    [boot, conn, st, agents, money, toast, say, refreshMoney],
+    () => ({ boot, conn, sessions: st.sessions, logs: st.logs, hist: st.hist, agents, money, toast, say, refreshMoney, select }),
+    [boot, conn, st, agents, money, toast, say, refreshMoney, select],
   );
   return <C.Provider value={value}>{children}</C.Provider>;
 }

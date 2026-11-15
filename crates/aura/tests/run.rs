@@ -536,11 +536,20 @@ fn thousands_of_events_after_the_turn_end_do_not_wedge_shutdown() {
     // the reader thread keeps reading; wait for the process, then count what it printed
     let st = l.wait(Duration::from_secs(30));
     assert!(st.success(), "{st:?}");
-    let mut chunks = 0;
+    // Chunks that run together are delivered coalesced (the last word of a piece waits for the
+    // next one, see EventMasker), and the run `f0f1f2...` is one long letters-and-digits word,
+    // so it reads as a credential and arrives masked: check that the flood arrived at all.
+    let mut all = String::new();
     while let Ok(line) = l.lines.recv_timeout(Duration::from_millis(200)) {
-        chunks += usize::from(line.contains("\"type\":\"chunk\""));
+        if line.contains("\"type\":\"chunk\"") {
+            all.push_str(&line);
+        }
     }
-    assert!(chunks >= 5000, "only {chunks} chunk events");
+    assert!(
+        all.contains("[redacted]") && !all.contains("f4999"),
+        "the flood was not delivered: {} bytes",
+        all.len()
+    );
 }
 
 #[cfg(unix)]
