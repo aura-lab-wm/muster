@@ -97,7 +97,7 @@ proof = "PROVEN 2026-11-14 (script read): tor-claude sets CLAUDE_BIN=$HOME/.loca
 
 [[builds]]
 name = "inj-280"
-description = "Claude Code 2.1.280 from a loose tree, run by Bun"
+description = "Loose 2.1.280 tree, run by Bun"
 exec = ["~/.local/bin/claude-inj-280"]
 via = "claude-inj-280 -> bun ~/.tweakcc/injectable/claude-code-2.1.280-multifile/cli --dangerously-skip-permissions (loose JS tree, stock, no prompt patches)"
 proof = "PROVEN 2026-11-14 (script read): exec bun \"$CLAUDE_INJ_280_CLI\" with the bypass flag; the cli file exists on disk."

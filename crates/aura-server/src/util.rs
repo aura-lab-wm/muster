@@ -140,26 +140,93 @@ pub fn local_midnight() -> u64 {
     midnight_at(now, local_offset_secs(now))
 }
 
+/// Open a small regular file for reading without following a link in the final component and
+/// without blocking on a FIFO, then validate the OPENED handle (regular file, not a reparse
+/// point, at most `cap` bytes) and read it. Nothing else touches the path, so a swap between a
+/// check and the open cannot redirect the read.
+pub fn read_plain_file(p: &std::path::Path, cap: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut o, 0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    let mut f = o.open(p).map_err(|e| e.kind().to_string())?;
+    let m = f.metadata().map_err(|e| e.kind().to_string())?;
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0 {
+        return Err("a link".into());
+    }
+    if !m.is_file() {
+        return Err("not a regular file".into());
+    }
+    if m.len() > cap {
+        return Err("too large".into());
+    }
+    let mut b = Vec::new();
+    (&mut f)
+        .take(cap + 1)
+        .read_to_end(&mut b)
+        .map_err(|e| e.kind().to_string())?;
+    if b.len() as u64 > cap {
+        return Err("too large".into());
+    }
+    Ok(b)
+}
+
+/// Resolve a `gitdir:` pointer WITHOUT touching the filesystem: no UNC/device/verbatim-share
+/// strings, no `..` in an absolute target, a relative target normalised against `base`, and the
+/// result must sit directly under a `worktrees` or `modules` folder.
+fn lexical_gitdir(base: &std::path::Path, target: &str) -> Option<std::path::PathBuf> {
+    use std::path::{Component, Path, PathBuf};
+    if target.is_empty() || target.contains('\0') {
+        return None;
+    }
+    if target.starts_with("\\\\") || target.starts_with("//") {
+        return None; // UNC share or device namespace (`\\server`, `\\?\UNC`, `\\.\`)
+    }
+    let t = Path::new(target);
+    let absolute = t.is_absolute() || t.has_root();
+    let mut out = if absolute {
+        PathBuf::new()
+    } else {
+        base.to_path_buf()
+    };
+    for c in t.components() {
+        match c {
+            Component::Prefix(p) => {
+                use std::path::Prefix::*;
+                if !matches!(p.kind(), Disk(_) | VerbatimDisk(_)) {
+                    return None;
+                }
+                out.push(c.as_os_str());
+            }
+            Component::RootDir => out.push(c.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if absolute || !out.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(_) => out.push(c.as_os_str()),
+        }
+    }
+    let kind = out.parent()?.file_name()?.to_str()?;
+    (kind == "worktrees" || kind == "modules").then_some(out)
+}
+
 /// The git branch of the checkout holding `cwd`, read from `.git/HEAD` and nothing else. git is
 /// never spawned (its hooks and filters must not run for a label). A `.git` file points at a
-/// worktree's gitdir only when that directory sits under a `worktrees` or `modules` folder; every
-/// file read is bounded; a symlinked `.git` or `HEAD`, a missing file or anything unexpected is
-/// `None`. A detached HEAD reads `detached 1a2b3c4`.
+/// worktree's gitdir only when that directory sits under a `worktrees` or `modules` folder,
+/// checked on the text before the path is touched; every file is opened once without following
+/// links, validated as a regular file on the open handle and read within a bound; a symlinked
+/// `.git` or `HEAD`, a FIFO, a missing file or anything unexpected is `None`. A detached HEAD
+/// reads `detached 1a2b3c4`.
 pub fn git_branch(cwd: &std::path::Path) -> Option<String> {
-    use std::io::Read;
-    use std::path::{Path, PathBuf};
-    fn small(p: &Path) -> Option<String> {
-        let m = std::fs::symlink_metadata(p).ok()?;
-        if !m.is_file() || m.len() > 4096 {
-            return None;
-        }
-        let mut b = String::new();
-        std::fs::File::open(p)
-            .ok()?
-            .take(4096)
-            .read_to_string(&mut b)
-            .ok()?;
-        Some(b)
+    use std::path::PathBuf;
+    fn small(p: &std::path::Path) -> Option<String> {
+        String::from_utf8(read_plain_file(p, 4096).ok()?).ok()
     }
     let mut dir: PathBuf = cwd.to_path_buf();
     for _ in 0..40 {
@@ -170,18 +237,7 @@ pub fn git_branch(cwd: &std::path::Path) -> Option<String> {
             } else if m.is_file() {
                 let text = small(&dot)?;
                 let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-                let t = Path::new(target);
-                let t = if t.is_absolute() {
-                    t.to_path_buf()
-                } else {
-                    dir.join(t)
-                };
-                let t = std::fs::canonicalize(t).ok()?;
-                let kind = t.parent()?.file_name()?.to_str()?;
-                if kind != "worktrees" && kind != "modules" {
-                    return None;
-                }
-                t
+                lexical_gitdir(&dir, target)?
             } else {
                 return None;
             };
@@ -349,6 +405,80 @@ mod tests {
         let e = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(real.path().join(".git"), e.path().join(".git")).unwrap();
         assert_eq!(git_branch(e.path()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_head_is_refused_without_blocking() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".git")).unwrap();
+        let fifo = std::ffi::CString::new(d.path().join(".git/HEAD").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = d.path().to_path_buf();
+        std::thread::spawn(move || tx.send(git_branch(&p)).unwrap());
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("git_branch blocked on a FIFO");
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn a_gitdir_pointer_is_checked_as_text_before_it_is_touched() {
+        let base = std::path::Path::new("/repo/tree");
+        for bad in [
+            "\\\\server\\share\\worktrees\\w1",
+            "\\\\?\\UNC\\server\\share\\worktrees\\w1",
+            "\\\\.\\pipe\\worktrees\\w1",
+            "//server/share/worktrees/w1",
+            "/main/.git/worktrees/w1/../w1",
+            "/main/.git/objects",
+            "",
+        ] {
+            assert_eq!(lexical_gitdir(base, bad), None, "{bad}");
+        }
+        assert_eq!(
+            lexical_gitdir(base, "/main/.git/worktrees/w1"),
+            Some("/main/.git/worktrees/w1".into())
+        );
+        // a submodule's relative pointer is normalised without touching the disk
+        assert_eq!(
+            lexical_gitdir(base, "../.git/modules/sub"),
+            Some("/repo/.git/modules/sub".into())
+        );
+        assert_eq!(lexical_gitdir(base, "../../../../etc/modules"), None);
+    }
+
+    #[test]
+    fn a_dotdot_gitdir_that_lands_in_a_real_worktree_is_still_refused() {
+        let main = repo("ref: refs/heads/main\n");
+        let wt = main.path().join(".git/worktrees/w1");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+        let tree = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tree.path().join(".git"),
+            format!("gitdir: {}/../w1\n", wt.display()),
+        )
+        .unwrap();
+        assert_eq!(git_branch(tree.path()), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_head_swapped_for_a_symlink_is_not_read_through() {
+        let d = tempfile::tempdir().unwrap();
+        let secret = d.path().join("secret");
+        std::fs::write(&secret, "ref: refs/heads/leaked\n").unwrap();
+        let head = d.path().join("HEAD");
+        std::fs::write(&head, "ref: refs/heads/ok\n").unwrap();
+        assert!(read_plain_file(&head, 4096).is_ok());
+        std::fs::remove_file(&head).unwrap();
+        std::os::unix::fs::symlink(&secret, &head).unwrap();
+        assert!(read_plain_file(&head, 4096).is_err());
+        let big = d.path().join("big");
+        std::fs::write(&big, vec![b'x'; 5000]).unwrap();
+        assert!(read_plain_file(&big, 4096).is_err());
     }
 
     #[test]

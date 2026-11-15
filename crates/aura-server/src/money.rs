@@ -92,14 +92,22 @@ fn load_tools() -> Tools {
     t
 }
 
+const BALANCE_CAP: u64 = 256 * 1024;
+
 fn load_balances() -> Option<Value> {
-    let p = paths::home().join(".config/rocco/meter/balance-live.json");
-    // a small local file the meter writes; refuse anything large rather than read it whole
-    let md = std::fs::metadata(&p).ok()?;
-    if !md.is_file() || md.len() > 256 * 1024 {
-        return None;
-    }
-    serde_json::from_slice(&std::fs::read(&p).ok()?).ok()
+    load_balances_from(&paths::home().join(".config/rocco/meter/balance-live.json"))
+}
+
+/// A small local file the meter writes. It is opened once without following a link, must be a
+/// regular file, and at most the cap plus one byte is read, so a swap or growth after any check
+/// cannot make this read a link target or an unbounded file.
+fn load_balances_from(p: &Path) -> Option<Value> {
+    serde_json::from_slice(&crate::util::read_plain_file(p, BALANCE_CAP).ok()?).ok()
+}
+
+/// A diagnostic string from the balance file, masked for credentials, then cut.
+fn shown(s: &str, n: usize) -> String {
+    sanitize::clean_trunc(&sanitize::mask_secrets(s), n)
 }
 
 fn provider_of(agent: &str, route: Option<&str>) -> String {
@@ -144,34 +152,41 @@ fn rows_of(
 /// The display form and a stable id of a plan window, from the label `live::window_label` gives
 /// (`5-hour`, `weekly`, `weekly opus`, `weekly Fable`).
 pub fn window_meta(w: &str) -> (String, String) {
+    use aura_core::routes::ascii_prefix_rest;
     let l = w.trim();
-    let lower = l.to_lowercase();
     let cap = |s: &str| {
         let mut c = s.chars();
         c.next()
             .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
             .unwrap_or_default()
     };
-    let scope = |rest: &str| {
-        let r: Vec<&str> = rest
-            .split_whitespace()
-            .filter(|x| !x.eq_ignore_ascii_case("scoped"))
-            .collect();
-        r.join(" ")
-    };
-    let (base, rest) = if let Some(r) = lower.strip_prefix("5-hour") {
-        ("five_hour", &l[l.len() - r.len()..])
-    } else if let Some(r) = lower.strip_prefix("weekly") {
-        ("week", &l[l.len() - r.len()..])
+    // the prefix is cut from the original text, never by offsets taken from a lowercased copy
+    let (base, rest) = if let Some(r) = ascii_prefix_rest(l, "5-hour") {
+        ("five_hour", r)
+    } else if let Some(r) = ascii_prefix_rest(l, "weekly") {
+        ("week", r)
     } else {
-        return (lower.replace(' ', "_"), cap(l));
+        return (l.to_lowercase().replace(' ', "_"), cap(l));
     };
-    let rest = scope(rest);
+    let words: Vec<&str> = rest.split_whitespace().collect();
     let head = if base == "five_hour" {
         "5 hours"
     } else {
         "Week"
     };
+    // a bare `scoped` is a window whose scope the source did not name: its own id, never "all models"
+    if words.len() == 1 && words[0].eq_ignore_ascii_case("scoped") {
+        return (
+            format!("{base}:unknown"),
+            format!("{head} \u{b7} unknown scope"),
+        );
+    }
+    let rest = words
+        .iter()
+        .filter(|x| !x.eq_ignore_ascii_case("scoped"))
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
     if rest.is_empty() {
         (base.to_string(), format!("{head} \u{b7} all models"))
     } else {
@@ -287,13 +302,18 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     })];
     let mut outside = Value::Null;
     let mut meter_meta = Value::Null;
-    let meter_today = tools
+    // The meter's report covers ONE day. It stands in for today's aura rows only when that day is
+    // today in aura's own zone (the same offset that places midnight); a report for any other
+    // day, or one that names none, would count that day's spend again beside aura's earlier rows.
+    let today_day = rfc3339((now as i64 + i.offset).max(0) as u64)[..10].to_string();
+    let meter = tools
         .meter
         .as_ref()
-        .and_then(|m| m["global"]["spent_usd"].as_f64());
+        .filter(|m| m["day"].as_str() == Some(today_day.as_str()));
+    let meter_today = meter.and_then(|m| m["global"]["spent_usd"].as_f64());
     // today's block: aura's rows, or the meter (ledger of record) with the rest as "outside aura"
     let mut total_today = aura_today;
-    match &tools.meter {
+    match meter {
         Some(m) => {
             let spent = meter_today.unwrap_or(0.0);
             // adding the meter and aura's rows would count the same spend twice
@@ -335,11 +355,23 @@ pub fn compute(i: &Input) -> Result<Value, String> {
                 "caps_env": m["gateway"]["caps_env"],
             });
         }
-        None => sources.push(json!({
-            "name": "agent-patcher quota report --json", "kind": "ledger", "gives": "ledger", "used": false,
-            "error": tools.meter_error,
-            "why": tools.meter_error.clone().unwrap_or_else(|| "not read".into()),
-        })),
+        None => {
+            let error = match &tools.meter {
+                Some(m) => Some(format!(
+                    "the report is for {}, not today ({today_day})",
+                    m["day"]
+                        .as_str()
+                        .map(|d| sanitize::clean_trunc(d, 20))
+                        .unwrap_or_else(|| "no day".into())
+                )),
+                None => tools.meter_error.clone(),
+            };
+            sources.push(json!({
+                "name": "agent-patcher quota report --json", "kind": "ledger", "gives": "ledger", "used": false,
+                "error": error,
+                "why": error.clone().unwrap_or_else(|| "not read".into()),
+            }));
+        }
     }
     let (mut by_agent, mut by_provider, mut by_billing) = today;
     let mut total = total_today;
@@ -384,9 +416,12 @@ pub fn compute(i: &Input) -> Result<Value, String> {
                 };
                 n += 1;
                 five_reported |= key == "fiveHour";
-                let window = match w["label"].as_str() {
-                    Some(l) => format!("{name} {l}"),
-                    None => name.to_string(),
+                // a scoped window that names no scope stays an unknown scope: it applies to no route
+                let label = w["label"].as_str().map(str::trim).filter(|l| !l.is_empty());
+                let window = match (key, label) {
+                    (_, Some(l)) => format!("{name} {l}"),
+                    ("scopedWeekly", None) => "weekly scoped".to_string(),
+                    _ => name.to_string(),
                 };
                 windows.push(window_json(
                     "Anthropic",
@@ -443,8 +478,8 @@ pub fn compute(i: &Input) -> Result<Value, String> {
                     "provider": k, "label": providers::display_name(k), "usd": left,
                     "cap_usd": v["total"].as_f64(), "age_s": age,
                     "stale": age > STALE_S || failed,
-                    "error": if failed { json!(v["error"].as_str().map(|e| sanitize::clean_trunc(e, 120))) } else { Value::Null },
-                    "source": json!(v["source"].as_str().map(|e| sanitize::clean_trunc(e, 80))),
+                    "error": if failed { json!(v["error"].as_str().map(|e| shown(e, 120))) } else { Value::Null },
+                    "source": json!(v["source"].as_str().map(|e| shown(e, 80))),
                 }));
             }
             sources.push(json!({"name": "meter balance-live.json", "kind": "balance", "gives": "balance",
@@ -704,9 +739,13 @@ mod tests {
     }
 
     fn meter(spent: f64) -> Tools {
+        meter_on(&rfc3339(NOW)[..10], spent)
+    }
+
+    fn meter_on(day: &str, spent: f64) -> Tools {
         Tools {
             meter: Some(
-                json!({"day": "x", "generated_at": rfc3339(NOW - 5), "global": {"spent_usd": spent},
+                json!({"day": day, "generated_at": rfc3339(NOW - 5), "global": {"spent_usd": spent},
                 "providers": [{"id": "nearai", "spent_usd": spent - 0.2}, {"id": "abliteration", "spent_usd": 0.2},
                               {"id": "ollama-cloud", "spent_usd": 0.0}]}),
             ),
@@ -777,6 +816,91 @@ mod tests {
         assert_eq!(d7["charged"]["by_agent"]["grok"], 0.75);
         assert_eq!(d7["charged"]["by_agent"][OUTSIDE], 1.5);
         assert_eq!(d7["charged"]["by_billing"]["metered"], 2.5);
+    }
+
+    fn at(
+        offset: i64,
+        now: &str,
+        tools: &Tools,
+        rec: &BTreeMap<String, Rec>,
+        since: &str,
+    ) -> Value {
+        compute(&Input {
+            rec,
+            tools,
+            balances: None,
+            live_windows: vec![],
+            since,
+            now: parse_rfc3339(now).unwrap(),
+            offset,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_meter_report_for_yesterday_is_not_counted_beside_yesterdays_aura_rows() {
+        let route = "claude-nearai-qwen3.8-27b-abliterated";
+        let t = |s: &str| parse_rfc3339(s).unwrap();
+        // 00:30 UTC on Nov 15; a cached report from before midnight says $5 for Nov 14, which is
+        // the same $5 aura's own row records at 23:50 on Nov 14
+        let rec = rec_of(&[("a", "claude", route, t("2026-11-14T23:50:00Z"), 5.0, false)]);
+        let d = at(
+            0,
+            "2026-11-15T00:30:00Z",
+            &meter_on("2026-11-14", 5.0),
+            &rec,
+            "7d",
+        );
+        assert_eq!(d["charged"]["total_usd"], 5.0, "counted twice: {d}");
+        assert_reconciled(&d);
+        let src = d["source_details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"].as_str().unwrap().contains("quota"))
+            .unwrap();
+        assert_eq!(src["used"], false);
+        assert!(src["error"].as_str().unwrap().contains("not today"));
+        // history: yesterday keeps its aura-row value, today takes nothing from the stale report
+        assert_eq!(d["history"]["days"][6]["charged_usd"], 0.0);
+        assert_eq!(d["history"]["days"][5]["charged_usd"], 5.0);
+        // a report with no day cannot be placed, so it is refused too
+        let mut nodays = meter_on("x", 5.0);
+        nodays
+            .meter
+            .as_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("day");
+        let d = at(0, "2026-11-15T00:30:00Z", &nodays, &rec, "7d");
+        assert_eq!(d["charged"]["total_usd"], 5.0);
+        // today's own report is used
+        let d = at(
+            0,
+            "2026-11-15T00:30:00Z",
+            &meter_on("2026-11-15", 0.5),
+            &rec,
+            "7d",
+        );
+        assert_eq!(d["charged"]["total_usd"], 5.5);
+    }
+
+    #[test]
+    fn the_meter_day_is_compared_in_the_zone_aura_uses_for_midnight() {
+        let route = "claude-nearai-qwen3.8-27b-abliterated";
+        let t = |s: &str| parse_rfc3339(s).unwrap();
+        // New York (UTC-5): 20:00 on Nov 14 local is 01:00 on Nov 15 UTC
+        let ny = -5 * 3600;
+        let now = "2026-11-15T01:00:00Z";
+        let rec = rec_of(&[("a", "claude", route, t("2026-11-14T12:00:00Z"), 1.0, false)]);
+        let local_day = at(ny, now, &meter_on("2026-11-14", 3.0), &rec, "today");
+        assert_eq!(local_day["charged"]["total_usd"], 3.0);
+        let utc_day = at(ny, now, &meter_on("2026-11-15", 3.0), &rec, "today");
+        assert_eq!(
+            utc_day["charged"]["total_usd"], 1.0,
+            "UTC date is not today here"
+        );
     }
 
     #[test]
@@ -850,6 +974,129 @@ mod tests {
         assert_eq!(d["plan_windows"][0]["label"], "5 hours \u{b7} all models");
         assert_eq!(d["plan_windows"][0]["stale"], false);
         assert_eq!(d["plan_windows_missing"], json!([]));
+    }
+
+    fn hub_with(plan: Value) -> Tools {
+        let mut p = plan;
+        p["fetchedAt"] = json!((NOW - 10) * 1000);
+        Tools {
+            hub: Some(json!({ "plan": p })),
+            ..Tools::default()
+        }
+    }
+
+    fn pw(d: &Value) -> Vec<aura_core::routes::PlanWindow> {
+        d["plan_windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| aura_core::routes::PlanWindow {
+                window: w["window"].as_str().unwrap().into(),
+                used_pct: w["used_pct"].as_f64().unwrap(),
+                resets_at: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_scoped_window_without_a_label_is_an_unknown_scope_that_applies_to_no_route() {
+        let reset = "2026-11-20T03:59:59+00:00";
+        for scoped in [
+            json!({"percent": 100, "resetsAt": reset}),
+            json!({"percent": 100, "resetsAt": reset, "label": ""}),
+            json!({"percent": 100, "resetsAt": reset, "label": "  "}),
+        ] {
+            let hub = hub_with(json!({
+                "sevenDay": {"percent": 6, "resetsAt": reset}, "scopedWeekly": scoped}));
+            let d = doc(&BTreeMap::new(), &hub, "today");
+            let ws = d["plan_windows"].as_array().unwrap();
+            // it coexists with the real weekly window instead of replacing or hiding it
+            assert_eq!(ws.len(), 2, "{ws:?}");
+            let all = ws.iter().find(|w| w["window_id"] == "week").unwrap();
+            assert_eq!(all["used_pct"], 6.0);
+            let unk = ws
+                .iter()
+                .find(|w| w["window_id"] == "week:unknown")
+                .unwrap();
+            assert_eq!(unk["label"], "Week \u{b7} unknown scope");
+            // and no model's route is limited by it
+            for model in ["Opus 5.5", "Fable 5.2", "Sonnet 5"] {
+                let u = aura_core::routes::plan_use(model, &pw(&d)).unwrap();
+                assert!(u.limited.is_none(), "{model}: {u:?}");
+                assert_eq!(u.text, "week 6%");
+            }
+        }
+        // alone, it gives no route any use text at all
+        let hub = hub_with(json!({"scopedWeekly": {"percent": 100, "resetsAt": reset}}));
+        let d = doc(&BTreeMap::new(), &hub, "today");
+        assert_eq!(aura_core::routes::plan_use("Opus", &pw(&d)), None);
+    }
+
+    #[test]
+    fn window_labels_with_case_folding_unicode_do_not_panic() {
+        // the Kelvin sign lowercases to `k` (shorter); the dotted capital I grows
+        assert_eq!(
+            window_meta("weekly \u{212A}imi").1,
+            "Week \u{b7} \u{212A}imi"
+        );
+        assert_eq!(window_meta("weekly \u{212A}").0, "week:k");
+        assert_eq!(window_meta("5-HOUR \u{130}x").1, "5 hours \u{b7} \u{130}x");
+        assert_eq!(window_meta("\u{212A}onthly").1, "\u{212A}onthly");
+        for bad in [
+            "wee\u{212A}ly",
+            "5-hou\u{130}",
+            "\u{130}",
+            "weekl\u{130}",
+            "\u{212A}\u{212A}",
+        ] {
+            let _ = window_meta(bad);
+        }
+        let hub = hub_with(json!({"scopedWeekly": {"percent": 50, "label": "\u{212A}imi"}}));
+        let d = doc(&BTreeMap::new(), &hub, "today");
+        assert_eq!(d["plan_windows"][0]["window"], "weekly \u{212A}imi");
+    }
+
+    #[test]
+    fn the_balance_reader_is_bounded_regular_file_only_and_masks_credentials() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("balance-live.json");
+        let secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
+        let doc = json!({"nearai": {"left": 1.0, "fetched_at": rfc3339(NOW - 500),
+            "error": format!("HTTP 401 Authorization: Bearer {secret} password=hunter2hunter2"),
+            "error_at": rfc3339(NOW - 5), "source": format!("api_key={secret}")}});
+        std::fs::write(&f, doc.to_string()).unwrap();
+        let b = load_balances_from(&f).expect("a normal file reads");
+        let out = compute(&Input {
+            rec: &BTreeMap::new(),
+            tools: &Tools::default(),
+            balances: Some(b),
+            live_windows: vec![],
+            since: "today",
+            now: NOW,
+            offset: 0,
+        })
+        .unwrap();
+        let text = out["balances"].to_string();
+        assert!(
+            !text.contains(secret) && !text.contains("hunter2"),
+            "{text}"
+        );
+        // oversized: valid JSON padded past the cap is refused, not read whole
+        let big = format!("{{\"pad\": \"{}\"}}", "x".repeat(BALANCE_CAP as usize));
+        std::fs::write(&f, big).unwrap();
+        assert!(load_balances_from(&f).is_none());
+        assert!(load_balances_from(&d.path().join("missing.json")).is_none());
+        #[cfg(unix)]
+        {
+            std::fs::write(&f, "{}").unwrap();
+            let link = d.path().join("link.json");
+            std::os::unix::fs::symlink(&f, &link).unwrap();
+            assert!(
+                load_balances_from(&link).is_none(),
+                "a symlink is not followed"
+            );
+            assert!(load_balances_from(&f).is_some());
+        }
     }
 
     #[test]

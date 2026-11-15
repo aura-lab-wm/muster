@@ -32,13 +32,15 @@ pub(crate) async fn blocking<T: Send + 'static>(
 }
 
 pub async fn bootstrap(State(st): St) -> ApiResult {
+    let cwd = st.cwd_default.clone();
+    let branch = blocking(move || crate::util::git_branch(&cwd)).await?;
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "platform": std::env::consts::OS,
         "port": st.port,
         "home": st.home.to_string_lossy(),
         "cwd_default": st.cwd_default.to_string_lossy(),
-        "branch": crate::util::git_branch(&st.cwd_default),
+        "branch": branch,
         "theme": "system",
     })))
 }
@@ -175,13 +177,9 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                 } else if matches!(billing, "gpu" | "local") {
                     ("cold", "not probed; a local model may need loading".into())
                 } else {
-                    ("ok", String::new())
+                    ("ok", x.price_note().unwrap_or_default())
                 };
-                let price = x.cost_per_token.and_then(|(i, o, _)| {
-                    (i.is_some() || o.is_some()).then(
-                        || json!({"in_per_m": i.map(|v| v * 1e6), "out_per_m": o.map(|v| v * 1e6)}),
-                    )
-                });
+                let price = route_price(x, billing);
                 // Only Anthropic's windows are read today, so only an Anthropic plan route can be filled.
                 let used = (!gateway && x.where_.starts_with("Anthropic"))
                     .then(|| routes::plan_use(&x.model, &windows))
@@ -212,6 +210,63 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
         })))
     })
     .await?
+}
+
+/// The price a route shows: a rate only for a route that has one. An unpriced route (Ollama
+/// cloud lists a cost of 0.0 for a service that bills per token) has none, so `0.0` never reads
+/// as a price.
+fn route_price(x: &routes::Route, billing: &str) -> Option<Value> {
+    let (i, o, _) = x.cost_per_token.filter(|_| billing != "unpriced")?;
+    (i.is_some() || o.is_some())
+        .then(|| json!({"in_per_m": i.map(|v| v * 1e6), "out_per_m": o.map(|v| v * 1e6)}))
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use aura_core::routes::{CostPerToken, GatewayModel};
+
+    fn model(billing: &str, cost: f64) -> GatewayModel {
+        GatewayModel {
+            id: "glm-5.2:cloud".into(),
+            group: "Ollama cloud".into(),
+            label: "x".into(),
+            ctx: 1,
+            vision: false,
+            reasoning: false,
+            cost_per_token: CostPerToken {
+                input: Some(cost),
+                out: Some(cost),
+                cache_read: None,
+            },
+            billing: billing.into(),
+            api_base: "x".into(),
+            upstream: "ollama/glm".into(),
+        }
+    }
+
+    #[test]
+    fn ollama_cloud_is_unpriced_with_no_price_and_a_note_while_real_free_stays_free() {
+        let reg = aura_core::registry::Registry::builtin().unwrap();
+        let r = routes::routes_for(
+            reg.get("claude").unwrap(),
+            &[
+                model("cloud", 0.0),
+                model("free", 0.0),
+                model("metered", 4e-8),
+            ],
+        );
+        let by = |b: &str| r.routes.iter().find(|x| x.billing == b).unwrap();
+        let cloud = by("cloud");
+        let class = map_billing(&cloud.billing, cloud.group.as_deref());
+        assert_eq!(class, "unpriced");
+        assert_eq!(route_price(cloud, class), None);
+        assert!(cloud.price_note().unwrap().contains("bills per token"));
+        let free = by("free");
+        assert_eq!(map_billing(&free.billing, free.group.as_deref()), "free");
+        let m = by("metered");
+        assert_eq!(route_price(m, "metered").unwrap()["in_per_m"], 0.04);
+    }
 }
 
 pub async fn fleet(State(st): St) -> ApiResult {
