@@ -2,7 +2,7 @@
 // session of 200 short turns, then five measurements in headless Chromium (playwright-core), each in a
 // fresh context (cold cache) with the CPU throttled (PERF_CPU, default 4x) so the numbers have room to move.
 //   load       first contentful paint, the Sessions screen interactive (composer + transcript), JS bytes, layout shift
-//   stream     a 2000-chunk reply with tool cards: long tasks, slow frames, React commits, time until the last chunk shows
+//   stream     a CHUNKS-chunk reply with tool cards: long tasks, slow frames, React commits, time until the last chunk shows
 //   scroll     the expanded 200-turn transcript scrolled top to bottom: slow frames, expand time
 //   switch     click each nav item: time until its main content has painted (first visit and second visit)
 //   palette    Cmd-K to the dialog painted
@@ -15,8 +15,9 @@ import { chromium } from "playwright-core";
 import { startAura, stopAura, chromePath, git, root, here, PY } from "./lib.mjs";
 
 const OUT = process.env.PERF_OUT;
-const CPU = Number(process.env.PERF_CPU || 4);
-const TURNS = Number(process.env.PERF_TURNS || 200);
+const CPU = Number(process.env.PERF_CPU || 6);
+const TURNS = Number(process.env.PERF_TURNS || 300);
+const CHUNKS = Number(process.env.PERF_CHUNKS || 4000);
 const RUNS = Number(process.env.PERF_RUNS || 1);
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-perf-repo-"));
@@ -97,7 +98,7 @@ async function idle(page, sid, turns) {
 
 const log = (m) => console.error(`[perf ${new Date().toISOString().slice(11, 19)}] ${m}`);
 const browser = await chromium.launch({ headless: true, executablePath: chromePath() });
-const result = { cpuThrottle: CPU, turns: TURNS, runs: RUNS, when: new Date().toISOString(), commit: git(root, "rev-parse", "--short", "HEAD").trim() };
+const result = { cpuThrottle: CPU, turns: TURNS, chunks: CHUNKS, runs: RUNS, when: new Date().toISOString(), commit: git(root, "rev-parse", "--short", "HEAD").trim() };
 try {
   // ---- seed (not measured, no throttle): one session, TURNS short turns, then a second small one -------------------------------
   const seed = await fresh(browser, aura.url, { throttle: false });
@@ -147,7 +148,7 @@ try {
     await page.waitForTimeout(800);
     await page.evaluate(() => window.__perf.start());
     const t0 = Date.now();
-    await post(page, `/sessions/${sid}/prompt`, { text: "STREAM a long reply" });
+    await post(page, `/sessions/${sid}/prompt`, { text: `STREAM ${CHUNKS} a long reply` });
     await page.waitForFunction(() => document.body.innerText.includes("END-OF-STREAM"), null, { timeout: 180000, polling: 100 });
     const shownMs = Date.now() - t0;
     const w = await page.evaluate(() => { const w = window.__perf.stop(); const P = window.__perf; return { ...w, deltas: P.deltas, lt: P.lt.filter((x) => x[0] >= w.t0), commits: P.commits, dom: document.getElementsByTagName("*").length }; });

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A fake ACP agent for web/e2e/perf.mjs. argv[1] is ignored. The prompt text picks the turn:
-  STREAM  a long reply: 2000 message chunks about 2 ms apart (a fast model), a tool card every 100 chunks, then END-OF-STREAM
+  STREAM n  a long reply: n (default 2000) message chunks about 1 ms apart (a fast model), a tool card every 100 chunks, then END-OF-STREAM
   anything else (SHORT n)  a small turn: two chunks, one read tool card, a plan-free end
 """
 import json, sys, time
@@ -46,10 +46,11 @@ for line in sys.stdin:
         turn += 1
         text = "".join(p.get("text", "") for p in msg["params"].get("prompt", []))
         if text.startswith("STREAM"):
+            n = int(text.split()[1]) if len(text.split()) > 1 and text.split()[1].isdigit() else 2000
             chunk("planning the change", "agent_thought_chunk")
-            for i in range(2000):
+            for i in range(n):
                 chunk(" ".join(WORDS[(i + j) % len(WORDS)] for j in range(5)) + (".\n" if i % 25 == 24 else " "))
-                time.sleep(0.002)
+                time.sleep(0.001)
                 if i % 100 == 99:
                     tool("s%d" % i, "cat src/mod.rs", "read", "line\n" * 12)
                     if i % 300 == 299:
