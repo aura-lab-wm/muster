@@ -46,10 +46,19 @@ use windows_sys::Win32::Storage::FileSystem::{
 const RENAME_REPLACE: u32 = 0x1;
 const RENAME_POSIX: u32 = 0x2;
 
+/// Share mode of the temp entry's handle, which stays open across the rename and becomes the new
+/// target's open. Others may READ it (a reader must see the old or the new complete file, never a
+/// sharing violation), but not write to it or delete/rename it (no FILE_SHARE_WRITE/DELETE), so
+/// nothing can change it between the write and the rename. The name is unpredictable
+/// (128 random bits) and the content is written before the rename, so reading earlier gains
+/// nothing.
+const TEMP_SHARE: u32 = FILE_SHARE_READ;
+
 /// A directory held open: while this value lives nobody else can open it for write or delete.
 pub(crate) struct Dir {
     path: PathBuf,
-    pin: File,
+    /// Held only for its share mode; never read.
+    _pin: File,
 }
 
 fn open_dir_pinned(path: &Path) -> std::io::Result<File> {
@@ -97,7 +106,7 @@ impl Dir {
         }
         Ok(Dir {
             path: p.to_path_buf(),
-            pin: f,
+            _pin: f,
         })
     }
 
@@ -117,7 +126,7 @@ impl Dir {
                  file, not a directory"
             );
         }
-        Ok(Some(Dir { path, pin: f }))
+        Ok(Some(Dir { path, _pin: f }))
     }
 
     /// Remove the entry `name` itself (a file, a symlink, a junction or an empty directory when
@@ -268,12 +277,46 @@ fn random_hex() -> std::io::Result<String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// Rename the file behind `h` to `leaf` inside the directory behind `dir`, replacing whatever is
-/// there in one step. The target is named relative to the pinned directory HANDLE
-/// (`RootDirectory`), not by a path an attacker could swap. Tries `FileRenameInfoEx` with
-/// REPLACE_IF_EXISTS | POSIX_SEMANTICS first and falls back to `FileRenameInfo` with
-/// `ReplaceIfExists` where the Ex form is unsupported.
-fn rename_over(h: &File, dir: &File, leaf: &str) -> std::io::Result<()> {
+// Test hooks (test build only): force the `FileRenameInfo` fallback, and run code right after a
+// successful rename, while the temp handle is still open.
+#[cfg(test)]
+thread_local! {
+    static FORCE_FALLBACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static AFTER_RENAME: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn after_rename() {
+    #[cfg(test)]
+    AFTER_RENAME.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f();
+        }
+    });
+}
+
+/// Rename the file behind `h` to the bare name `leaf` in ITS OWN directory, replacing whatever is
+/// there in one step. Tries `FileRenameInfoEx` with REPLACE_IF_EXISTS | POSIX_SEMANTICS first and
+/// falls back to `FileRenameInfo` with `ReplaceIfExists` where the Ex form is unsupported.
+///
+/// Why `RootDirectory` is NULL and `leaf` has no separator: MS-FSA 2.1.5.14.11
+/// (FileRenameInformation, learn.microsoft.com/openspecs/windows_protocols/ms-fsa/
+/// 87f86c9b-6c2a-4803-84b7-131a74a434fa) says that when `RootDirectory` is non-zero the object
+/// store opens the destination directory with DesiredAccess FILE_ADD_FILE, which is a write
+/// access, and that open must satisfy the share mode of every existing open of that directory.
+/// Our directory pin is deliberately `FILE_SHARE_READ` only, so a rename through `RootDirectory`
+/// conflicts with our own pin (sharing violation). With a NULL `RootDirectory` and a name
+/// without `\`, the same spec says `DestinationDirectory = Open.Link.ParentFile`: nothing is
+/// opened, so there is no share-mode conflict, and the entry can only land in the directory the
+/// temp file already lives in, which is the pinned one. The pin keeps its full strength (no
+/// write or delete sharing) and the rename still cannot be redirected anywhere else.
+fn rename_over(h: &File, leaf: &str) -> std::io::Result<()> {
+    if leaf.is_empty() || leaf.contains(['\\', '/', ':']) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "rename target must be a bare file name",
+        ));
+    }
     let name: Vec<u16> = leaf.encode_utf16().collect();
     let off = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
     let size = off + name.len() * 2 + 2;
@@ -282,11 +325,11 @@ fn rename_over(h: &File, dir: &File, leaf: &str) -> std::io::Result<()> {
         let mut buf = vec![0u64; size.div_ceil(8)];
         let base = buf.as_mut_ptr().cast::<u8>();
         // SAFETY: the buffer holds the header plus the name; every write is inside it, and the
-        // header fields are written at their declared offsets.
+        // header fields are written at their declared offsets. RootDirectory stays NULL.
         unsafe {
             let info = base.cast::<FILE_RENAME_INFO>();
             (*info).Anonymous.Flags = flags;
-            (*info).RootDirectory = dir.as_raw_handle() as HANDLE;
+            (*info).RootDirectory = std::ptr::null_mut();
             (*info).FileNameLength = (name.len() * 2) as u32;
             std::ptr::copy_nonoverlapping(name.as_ptr(), base.add(off).cast::<u16>(), name.len());
             if SetFileInformationByHandle(
@@ -301,6 +344,10 @@ fn rename_over(h: &File, dir: &File, leaf: &str) -> std::io::Result<()> {
         }
         Ok(())
     };
+    #[cfg(test)]
+    if FORCE_FALLBACK.with(|f| f.get()) {
+        return call(FileRenameInfo, 1);
+    }
     match call(FileRenameInfoEx, RENAME_REPLACE | RENAME_POSIX) {
         Err(e)
             if matches!(
@@ -332,23 +379,29 @@ fn replace_with_symlink(
     let r = (|| -> std::io::Result<()> {
         let h = OpenOptions::new()
             .access_mode(DELETE)
-            .share_mode(0)
+            .share_mode(TEMP_SHARE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&tmp_path)?;
         inject("before_rename")?;
         if let Ok(md) = std::fs::symlink_metadata(parent.path.join(leaf_s)) {
             clear_readonly(&parent.path.join(leaf_s), &md);
         }
-        match rename_over(&h, &parent.pin, leaf_s) {
+        let r = match rename_over(&h, leaf_s) {
             Err(_)
                 if std::fs::symlink_metadata(parent.path.join(leaf_s))
                     .is_ok_and(|m| is_dir(m.file_attributes())) =>
             {
                 parent.unlink(leaf, true)?;
-                rename_over(&h, &parent.pin, leaf_s)
+                rename_over(&h, leaf_s)
             }
             r => r,
+        };
+        // The handle is still open here (see TEMP_SHARE): the hook lets a test read the new
+        // target in exactly this window.
+        if r.is_ok() {
+            after_rename();
         }
+        r
     })();
     if r.is_err() {
         let _ = std::fs::remove_file(&tmp_path);
@@ -376,7 +429,7 @@ fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::
             .write(true)
             .create_new(true)
             .access_mode(DELETE | FILE_GENERIC_WRITE)
-            .share_mode(0)
+            .share_mode(TEMP_SHARE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&path)
         {
@@ -403,7 +456,7 @@ fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::
         if let Ok(md) = std::fs::symlink_metadata(parent.path.join(leaf_s)) {
             clear_readonly(&parent.path.join(leaf_s), &md);
         }
-        match rename_over(&tmp, &parent.pin, leaf_s) {
+        let renamed = match rename_over(&tmp, leaf_s) {
             Ok(()) => Ok(()),
             Err(_)
                 if std::fs::symlink_metadata(parent.path.join(leaf_s))
@@ -412,10 +465,14 @@ fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::
                 // a directory (or directory link) sits at the name: remove that entry itself
                 // (empty directories only; a link is removed, not followed), then swap in
                 parent.unlink(leaf, true)?;
-                rename_over(&tmp, &parent.pin, leaf_s)
+                rename_over(&tmp, leaf_s)
             }
             Err(e) => Err(e),
-        }
+        };
+        renamed?;
+        // still holding the handle: the target must already be readable by others (TEMP_SHARE)
+        after_rename();
+        Ok(())
     })();
     drop(tmp);
     if built.is_err() {
@@ -535,6 +592,67 @@ mod tests {
         MID_OP.with(|h| *h.borrow_mut() = None);
         r.unwrap();
         assert!(!root.join("sub/gone.txt").exists());
+    }
+
+    #[test]
+    fn restore_succeeds_while_the_directory_pin_is_held_with_the_ex_rename() {
+        let (_t, root, _o) = tree();
+        std::fs::write(root.join("sub/f.txt"), "old").unwrap();
+        let d = Dir::root(&root).unwrap();
+        write_below(&d, "sub/f.txt", Kind::File { exec: false }, b"new").unwrap();
+        assert_eq!(std::fs::read(root.join("sub/f.txt")).unwrap(), b"new");
+        write_below(&d, "top.txt", Kind::File { exec: false }, b"top").unwrap();
+        assert_eq!(std::fs::read(root.join("top.txt")).unwrap(), b"top");
+    }
+
+    #[test]
+    fn restore_succeeds_while_the_directory_pin_is_held_with_the_fallback_rename() {
+        let (_t, root, _o) = tree();
+        std::fs::write(root.join("sub/f.txt"), "old").unwrap();
+        FORCE_FALLBACK.with(|f| f.set(true));
+        let d = Dir::root(&root).unwrap();
+        let r = write_below(&d, "sub/f.txt", Kind::File { exec: false }, b"new");
+        FORCE_FALLBACK.with(|f| f.set(false));
+        r.unwrap();
+        assert_eq!(std::fs::read(root.join("sub/f.txt")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn the_pin_still_refuses_write_and_delete_sharing_after_the_restore_fix() {
+        let (_t, root, _o) = tree();
+        let d = Dir::root(&root).unwrap();
+        // a write open of the pinned root is a sharing violation
+        let w = OpenOptions::new()
+            .write(true)
+            .share_mode(7)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&root);
+        assert!(w.is_err(), "the pinned directory was opened for write");
+        drop(d);
+    }
+
+    #[test]
+    fn the_new_target_is_readable_before_the_temp_handle_is_released() {
+        for fallback in [false, true] {
+            let (_t, root, _o) = tree();
+            std::fs::write(root.join("sub/f.txt"), "old").unwrap();
+            let target = root.join("sub/f.txt");
+            let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let seen2 = seen.clone();
+            AFTER_RENAME.with(|h| {
+                *h.borrow_mut() = Some(Box::new(move || {
+                    *seen2.borrow_mut() = Some(std::fs::read(&target));
+                }));
+            });
+            FORCE_FALLBACK.with(|f| f.set(fallback));
+            let d = Dir::root(&root).unwrap();
+            let r = write_below(&d, "sub/f.txt", Kind::File { exec: false }, b"new");
+            FORCE_FALLBACK.with(|f| f.set(false));
+            AFTER_RENAME.with(|h| *h.borrow_mut() = None);
+            r.unwrap();
+            let got = seen.borrow_mut().take().expect("the hook did not run");
+            assert_eq!(got.expect("reader got a sharing violation"), b"new");
+        }
     }
 
     #[test]
