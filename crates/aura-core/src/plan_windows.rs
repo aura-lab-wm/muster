@@ -11,8 +11,9 @@
 //! its protocol, so [`UNSOURCED`] lists each with a plain reason. Nothing here invents a window
 //! or a percentage.
 //!
-//! File reads are bounded: only the newest few rollout files, only the last [`TAIL_CAP`] bytes of
-//! each, and no symlink is followed (a link in the tree is skipped, a link as a file is refused).
+//! File reads are bounded: only the few most recently modified rollout files, only the last
+//! [`TAIL_CAP`] bytes of each, and no symlink below the sessions folder is followed (a link in
+//! the tree is skipped, a link as a file is refused; see `rollout_walk`).
 
 use crate::clock::parse_rfc3339;
 use crate::routes::{ascii_prefix_rest, plan_use, PlanWindow, Route};
@@ -20,7 +21,7 @@ use crate::{paths, proc, providers, sanitize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 /// A reading older than this is flagged stale.
@@ -29,10 +30,8 @@ pub const STALE_S: u64 = 15 * 60;
 pub const TAIL_CAP: u64 = 512 * 1024;
 /// The most rollout files read.
 pub const MAX_FILES_READ: usize = 6;
-/// The most day folders looked into, newest first.
-pub const MAX_DAY_DIRS: usize = 7;
-/// The most directory entries looked at in one folder.
-const MAX_ENTRIES: usize = 400;
+/// The most directory entries examined across all date folders in one scan.
+pub const MAX_SCAN_ENTRIES: usize = crate::rollout_walk::MAX_SCAN_ENTRIES;
 
 /// Providers with an agent in aura that report no plan window anywhere on this Mac, with the
 /// reason. `(provider id, label, reason)`. A provider that does have a reading is never listed.
@@ -242,7 +241,11 @@ fn open_nofollow(p: &Path) -> std::io::Result<std::fs::File> {
 /// The last `cap` bytes of a regular file (opened once, never through a link) and whether the cut
 /// fell inside the file.
 pub fn read_tail(p: &Path, cap: u64) -> std::io::Result<(Vec<u8>, bool)> {
-    let mut f = open_nofollow(p)?;
+    read_tail_file(open_nofollow(p)?, cap)
+}
+
+/// [`read_tail`] on a file that is already open (the walk opens each one component-relative).
+pub fn read_tail_file(mut f: std::fs::File, cap: u64) -> std::io::Result<(Vec<u8>, bool)> {
     let m = f.metadata()?;
     if !m.is_file() {
         return Err(std::io::Error::other("not a regular file"));
@@ -256,64 +259,15 @@ pub fn read_tail(p: &Path, cap: u64) -> std::io::Result<(Vec<u8>, bool)> {
     Ok((b, cut))
 }
 
-/// Numeric sub-folders of `dir`, largest first. A link is never entered.
-fn numeric_dirs_desc(dir: &Path) -> Vec<(u32, PathBuf)> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut v: Vec<(u32, PathBuf)> = rd
-        .take(MAX_ENTRIES)
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let ft = e.file_type().ok()?; // does not follow a link
-            let n: u32 = e.file_name().to_str()?.parse().ok()?;
-            ft.is_dir().then(|| (n, e.path()))
-        })
-        .collect();
-    v.sort_by_key(|x| std::cmp::Reverse(x.0));
-    v
-}
-
-/// The newest rollout files under `root` (`YYYY/MM/DD/rollout-*.jsonl`), newest modification
-/// first, at most [`MAX_FILES_READ`] of the last [`MAX_DAY_DIRS`] day folders. `root` itself must
-/// not be a link.
-pub fn newest_rollouts(root: &Path) -> Vec<PathBuf> {
-    match std::fs::symlink_metadata(root) {
-        Ok(m) if m.file_type().is_dir() => {}
-        _ => return Vec::new(),
-    }
-    let mut days: Vec<PathBuf> = Vec::new();
-    'y: for (_, y) in numeric_dirs_desc(root) {
-        for (_, m) in numeric_dirs_desc(&y) {
-            for (_, d) in numeric_dirs_desc(&m) {
-                days.push(d);
-                if days.len() >= MAX_DAY_DIRS {
-                    break 'y;
-                }
-            }
-        }
-    }
-    let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
-    for d in days {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.take(MAX_ENTRIES).flatten() {
-            let Ok(ft) = e.file_type() else { continue };
-            let name = e.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if !ft.is_file() || !name.starts_with("rollout-") || !name.ends_with(".jsonl") {
-                continue;
-            }
-            if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
-                files.push((t, e.path()));
-            }
-        }
-    }
-    files.sort_by_key(|x| std::cmp::Reverse(x.0));
-    files
+/// The most recently MODIFIED rollout files under `root` (`YYYY/MM/DD/rollout-*.jsonl`), newest
+/// first, at most [`MAX_FILES_READ`], opened. Date folders are scanned newest first up to
+/// [`MAX_SCAN_ENTRIES`] directory entries, and the files are ranked by modification time across
+/// all of them: Codex resumes a session by appending to its old rollout, which sits in the
+/// folder of the day the session began. `root` may be the user's own symlink; nothing below it
+/// is followed (see `rollout_walk`).
+pub fn newest_rollouts(root: &Path) -> Vec<std::fs::File> {
+    crate::rollout_walk::newest_rollout_files(root, MAX_FILES_READ, MAX_SCAN_ENTRIES)
         .into_iter()
-        .take(MAX_FILES_READ)
         .map(|x| x.1)
         .collect()
 }
@@ -332,7 +286,7 @@ pub fn read_codex(root: &Path, now: u64) -> CodexRead {
     let mut best: BTreeMap<String, Reading> = BTreeMap::new();
     let mut files_read = 0;
     for f in newest_rollouts(root) {
-        let Ok((bytes, cut)) = read_tail(&f, TAIL_CAP) else {
+        let Ok((bytes, cut)) = read_tail_file(f, TAIL_CAP) else {
             continue;
         };
         files_read += 1;
@@ -548,7 +502,7 @@ pub fn collect_local(now: u64) -> Collected {
 // ---- plan use per route ----
 
 /// The windows of the provider a plan route runs on (`where` is `Anthropic plan`, `OpenAI plan`).
-pub fn windows_for_where(windows: &[Value], where_: &str) -> Vec<PlanWindow> {
+pub fn windows_for_where(windows: &[Value], where_: &str, now: u64) -> Vec<PlanWindow> {
     let w = where_.trim();
     let name = w.strip_suffix(" plan").unwrap_or(w);
     let id = providers::canonical_id(name);
@@ -556,22 +510,36 @@ pub fn windows_for_where(windows: &[Value], where_: &str) -> Vec<PlanWindow> {
         .iter()
         .filter(|x| providers::canonical_id(x["provider"].as_str().unwrap_or("")) == id)
         .filter_map(|x| {
+            let resets_at = x["resets_at"].as_u64();
+            // freshness travels with the reading: the reader's own flag, or a reset time that
+            // has passed by `now` (a live event or a saved hub reading ages the same way)
+            let reset_passed = x["reset_passed"] == true || resets_at.is_some_and(|t| t <= now);
             Some(PlanWindow {
                 window: x["window"].as_str()?.to_string(),
                 used_pct: x["used_pct"].as_f64()?,
-                resets_at: x["resets_at"].as_u64(),
+                resets_at,
+                stale: x["stale"] == true || reset_passed,
+                reset_passed,
             })
         })
         .collect()
 }
 
+/// Unix seconds now.
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// What a plan route shows: the text (`5h 5% · week 6%`, or `On your plan` when no window applies)
 /// and the window that has hit 100%. `None` for a gateway route, which has no plan.
-pub fn route_plan_use(r: &Route, windows: &[Value]) -> Option<(String, Option<Value>)> {
+pub fn route_plan_use(r: &Route, windows: &[Value], now: u64) -> Option<(String, Option<Value>)> {
     if r.kind == "gateway" {
         return None;
     }
-    let used = plan_use(&r.model, &windows_for_where(windows, &r.where_));
+    let used = plan_use(&r.model, &windows_for_where(windows, &r.where_, now));
     let text = used
         .as_ref()
         .map(|u| u.text.clone())
@@ -585,6 +553,7 @@ pub fn route_plan_use(r: &Route, windows: &[Value]) -> Option<(String, Option<Va
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     const NOW: u64 = 1_795_000_000;
 
@@ -724,11 +693,14 @@ mod tests {
             "rollout-x.jsonl",
             &[line("2026-11-15T02:00:00Z", 77.0, 10080, NOW)],
         );
-        // the sessions folder itself is a link
+        // the sessions folder ITSELF may be the user's own link (dotfile managers do this): it is
+        // resolved once and read; only what is below it is never followed
         symlink(&outside, t.path().join("sessions")).unwrap();
-        assert!(read_codex(&t.path().join("sessions"), NOW)
-            .windows
-            .is_empty());
+        assert_eq!(
+            read_codex(&t.path().join("sessions"), NOW).windows.len(),
+            1,
+            "a symlinked root is the user's choice"
+        );
         // a day folder is a link
         let root = t.path().join("real");
         std::fs::create_dir_all(root.join("2026/11")).unwrap();
@@ -745,6 +717,175 @@ mod tests {
         assert!(read_codex(&root, NOW).windows.is_empty());
         // and a direct read of a link is refused
         assert!(read_tail(&d.join("rollout-l.jsonl"), 100).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_year_month_day_or_file_below_the_root_is_skipped() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().unwrap();
+        let outside = t.path().join("outside");
+        rollout(
+            &outside,
+            "2026/11/15",
+            "rollout-x.jsonl",
+            &[line("2026-11-15T02:00:00Z", 77.0, 10080, NOW)],
+        );
+        let root = t.path().join("real");
+        std::fs::create_dir_all(&root).unwrap();
+        // a symlinked YEAR folder
+        symlink(outside.join("2026"), root.join("2026")).unwrap();
+        assert!(read_codex(&root, NOW).windows.is_empty());
+        std::fs::remove_file(root.join("2026")).unwrap();
+        // a symlinked MONTH folder
+        std::fs::create_dir_all(root.join("2026")).unwrap();
+        symlink(outside.join("2026/11"), root.join("2026/11")).unwrap();
+        assert!(read_codex(&root, NOW).windows.is_empty());
+        std::fs::remove_file(root.join("2026/11")).unwrap();
+        // a symlinked DAY folder
+        std::fs::create_dir_all(root.join("2026/11")).unwrap();
+        symlink(outside.join("2026/11/15"), root.join("2026/11/15")).unwrap();
+        assert!(read_codex(&root, NOW).windows.is_empty());
+        std::fs::remove_file(root.join("2026/11/15")).unwrap();
+        // a symlinked rollout FILE inside a real day folder
+        std::fs::create_dir_all(root.join("2026/11/15")).unwrap();
+        symlink(
+            outside.join("2026/11/15/rollout-x.jsonl"),
+            root.join("2026/11/15/rollout-l.jsonl"),
+        )
+        .unwrap();
+        assert!(read_codex(&root, NOW).windows.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_swapped_for_a_link_after_it_was_opened_does_not_redirect_reads() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().unwrap();
+        let outside = t.path().join("outside");
+        rollout(
+            &outside,
+            "d",
+            "rollout-evil.jsonl",
+            &[line("2026-11-15T02:00:00Z", 99.0, 10080, NOW)],
+        );
+        let root = t.path().join("root");
+        rollout(
+            &root,
+            "2026/11/15",
+            "rollout-ok.jsonl",
+            &[line("2026-11-15T01:00:00Z", 5.0, 10080, NOW)],
+        );
+        // hold the day directory the way the walk does, then swap its path for a link
+        let h = crate::rollout_walk::newest_rollout_files(&root, 6, 4000);
+        assert_eq!(h.len(), 1);
+        let day = root.join("2026/11/15");
+        std::fs::rename(&day, root.join("2026/11/15-moved")).unwrap();
+        symlink(outside.join("d"), &day).unwrap();
+        // the file opened component-relative still reads the REAL rollout
+        let (b, _) = read_tail_file(h.into_iter().next().unwrap().1, TAIL_CAP).unwrap();
+        assert!(String::from_utf8(b).unwrap().contains("\"used_percent\":5"));
+    }
+
+    #[test]
+    fn a_rollout_modified_in_the_eighth_newest_folder_beats_older_readings() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("sessions");
+        // the old session's folder (day 01) comes first alphabetically but is the OLDEST by date;
+        // seven newer day folders hold untouched, older-reading rollouts
+        let resumed = rollout(
+            &root,
+            "2026/11/01",
+            "rollout-resumed.jsonl",
+            &[line("2026-11-01T01:00:00Z", 10.0, 10080, NOW + 5000)],
+        );
+        for d in 2..=9 {
+            rollout(
+                &root,
+                &format!("2026/11/{d:02}"),
+                "rollout-n.jsonl",
+                &[line(
+                    &format!("2026-11-{d:02}T01:00:00Z"),
+                    20.0 + d as f64,
+                    10080,
+                    NOW + 5000,
+                )],
+            );
+        }
+        // make every newer file old, then resume (append to) the eighth-newest one
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400 * 5);
+        for d in 2..=9 {
+            let f = std::fs::File::options()
+                .write(true)
+                .open(root.join(format!("2026/11/{d:02}/rollout-n.jsonl")))
+                .unwrap();
+            f.set_modified(old).unwrap();
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&resumed)
+            .unwrap();
+        use std::io::Write;
+        writeln!(
+            f,
+            "{}",
+            line("2026-11-15T16:00:00Z", 55.0, 10080, NOW + 5000)
+        )
+        .unwrap();
+        drop(f);
+        let c = read_codex(&root, parse_rfc3339("2026-11-15T16:01:00Z").unwrap());
+        assert_eq!(c.windows.len(), 1);
+        assert_eq!(
+            c.windows[0]["used_pct"], 55.0,
+            "the freshly modified old-folder rollout must win"
+        );
+    }
+
+    #[test]
+    fn an_expired_full_reading_is_not_a_limit_and_is_labelled_stale() {
+        let reg = crate::registry::Registry::builtin().unwrap();
+        let codex = crate::routes::routes_for(reg.get("codex").unwrap(), &[]);
+        let r = codex.routes.iter().find(|r| r.kind == "plan").unwrap();
+        // a saved 100% reading whose reset passed 1000 s ago, read back from a rollout file
+        let t = tempfile::tempdir().unwrap();
+        rollout(
+            &t.path().join(".codex/sessions"),
+            "2026/11/15",
+            "rollout-a.jsonl",
+            &[line("2026-11-15T16:00:00Z", 100.0, 10080, NOW - 1000)],
+        );
+        let c = collect(&Inputs {
+            live: vec![],
+            hub: Err(Some("x")),
+            disk_home: Some(t.path()),
+            now: NOW,
+        });
+        let (text, limit) = route_plan_use(r, &c.windows, NOW).unwrap();
+        assert!(
+            limit.is_none(),
+            "an expired reading disabled the route: {limit:?}"
+        );
+        assert!(text.contains("100%") && text.contains("stale"), "{text}");
+        // the same reading before its reset is a real limit, labelled by age only when old
+        let before = collect(&Inputs {
+            live: vec![],
+            hub: Err(Some("x")),
+            disk_home: Some(t.path()),
+            now: NOW - 2000,
+        });
+        let (_, limit) = route_plan_use(r, &before.windows, NOW - 2000).unwrap();
+        assert_eq!(limit.unwrap()["window"], "weekly");
+        // a live reading with no reader flag but a passed resets_at behaves the same
+        let live = vec![window_json(
+            "OpenAI",
+            "weekly",
+            100.0,
+            json!(NOW - 5),
+            Some(1),
+            "rate_limit event",
+        )];
+        let (text, limit) = route_plan_use(r, &live, NOW).unwrap();
+        assert!(limit.is_none() && text.contains("stale"), "{text}");
     }
 
     #[test]
@@ -880,7 +1021,7 @@ mod tests {
                 "OpenAI",
                 "weekly",
                 5.0,
-                json!(9),
+                json!(NOW + 5000),
                 Some(1),
                 "codex rollout file",
             ),
@@ -888,17 +1029,20 @@ mod tests {
                 "Anthropic",
                 "weekly",
                 77.0,
-                json!(9),
+                json!(NOW + 5000),
                 Some(1),
                 "dsh-hub status --json",
             ),
         ];
-        let pw = windows_for_where(&ws, "OpenAI plan");
+        let pw = windows_for_where(&ws, "OpenAI plan", NOW - 100);
         assert_eq!(pw.len(), 1);
         assert_eq!(pw[0].used_pct, 5.0);
         assert_eq!(plan_use("GPT-6", &pw).unwrap().text, "week 5%");
-        assert!(windows_for_where(&ws, "Moonshot plan").is_empty());
-        assert_eq!(windows_for_where(&ws, "Anthropic plan")[0].used_pct, 77.0);
+        assert!(windows_for_where(&ws, "Moonshot plan", NOW - 100).is_empty());
+        assert_eq!(
+            windows_for_where(&ws, "Anthropic plan", NOW - 100)[0].used_pct,
+            77.0
+        );
     }
 
     #[test]
@@ -914,7 +1058,7 @@ mod tests {
         )];
         let codex = crate::routes::routes_for(reg.get("codex").unwrap(), &[]);
         let r = codex.routes.iter().find(|r| r.kind == "plan").unwrap();
-        let (text, limit) = route_plan_use(r, &ws).unwrap();
+        let (text, limit) = route_plan_use(r, &ws, NOW - 100).unwrap();
         assert_eq!(text, "week 5%");
         assert!(limit.is_none());
         let full = vec![window_json(
@@ -925,10 +1069,10 @@ mod tests {
             Some(1),
             "codex rollout file",
         )];
-        let (_, limit) = route_plan_use(r, &full).unwrap();
+        let (_, limit) = route_plan_use(r, &full, NOW - 100).unwrap();
         assert_eq!(limit.unwrap()["window"], "weekly");
         let kimi = crate::routes::routes_for(reg.get("kimi").unwrap(), &[]);
         let k = kimi.routes.iter().find(|r| r.kind == "plan").unwrap();
-        assert_eq!(route_plan_use(k, &ws).unwrap().0, "On your plan");
+        assert_eq!(route_plan_use(k, &ws, NOW - 100).unwrap().0, "On your plan");
     }
 }

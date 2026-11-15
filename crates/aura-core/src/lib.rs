@@ -19,6 +19,7 @@ pub mod proc;
 pub mod providers;
 pub mod record;
 pub mod registry;
+mod rollout_walk;
 pub mod routes;
 pub mod rpc;
 pub mod sanitize;
