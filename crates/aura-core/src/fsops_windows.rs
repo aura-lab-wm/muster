@@ -35,12 +35,16 @@ use std::io::Write;
 use std::os::windows::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::Storage::FileSystem::{
-    FileRenameInfo, FileRenameInfoEx, SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_GENERIC_WRITE, FILE_RENAME_INFO, FILE_SHARE_READ,
+use windows_sys::Wdk::Storage::FileSystem::{
+    FileRenameInformation, FileRenameInformationEx, NtSetInformationFile, FILE_INFORMATION_CLASS,
+    FILE_RENAME_INFORMATION,
 };
+use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, HANDLE};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_SHARE_READ,
+};
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 /// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS` and `FILE_RENAME_FLAG_POSIX_SEMANTICS` (winnt.h).
 const RENAME_REPLACE: u32 = 0x1;
@@ -277,7 +281,7 @@ fn random_hex() -> std::io::Result<String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-// Test hooks (test build only): force the `FileRenameInfo` fallback, and run code right after a
+// Test hooks (test build only): force the `FileRenameInformation` fallback, and run code right after a
 // successful rename, while the temp handle is still open.
 #[cfg(test)]
 thread_local! {
@@ -296,8 +300,8 @@ fn after_rename() {
 }
 
 /// Rename the file behind `h` to the bare name `leaf` in ITS OWN directory, replacing whatever is
-/// there in one step. Tries `FileRenameInfoEx` with REPLACE_IF_EXISTS | POSIX_SEMANTICS first and
-/// falls back to `FileRenameInfo` with `ReplaceIfExists` where the Ex form is unsupported.
+/// there in one step. Tries `FileRenameInformationEx` with REPLACE_IF_EXISTS | POSIX_SEMANTICS first and
+/// falls back to `FileRenameInformation` with `ReplaceIfExists` where the Ex form is unsupported.
 ///
 /// Why `RootDirectory` is NULL and `leaf` has no separator: MS-FSA 2.1.5.14.11
 /// (FileRenameInformation, learn.microsoft.com/openspecs/windows_protocols/ms-fsa/
@@ -310,6 +314,15 @@ fn after_rename() {
 /// opened, so there is no share-mode conflict, and the entry can only land in the directory the
 /// temp file already lives in, which is the pinned one. The pin keeps its full strength (no
 /// write or delete sharing) and the rename still cannot be redirected anywhere else.
+///
+/// Why `NtSetInformationFile` and not kernel32's `SetFileInformationByHandle`: the kernel32
+/// wrapper does not hand that bare name to the file system as-is. Observed on windows-latest CI:
+/// with a non-NULL `RootDirectory` it fails with ERROR_INVALID_PARAMETER (os error 87, run
+/// 43739093993), and with a NULL root and a bare name it resolves the name against the PROCESS
+/// CURRENT DIRECTORY, failing with ERROR_NOT_SAME_DEVICE (os error 17, run 43740146714) when that
+/// is on another volume, and silently moving the file into the current directory when it is not.
+/// The native call passes `FILE_RENAME_INFORMATION` straight to the file system, which gives the
+/// MS-FSA same-directory semantics above.
 fn rename_over(h: &File, leaf: &str) -> std::io::Result<()> {
     if leaf.is_empty() || leaf.contains(['\\', '/', ':']) {
         return Err(std::io::Error::new(
@@ -318,37 +331,42 @@ fn rename_over(h: &File, leaf: &str) -> std::io::Result<()> {
         ));
     }
     let name: Vec<u16> = leaf.encode_utf16().collect();
-    let off = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let off = std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
     let size = off + name.len() * 2 + 2;
-    let call = |class, flags: u32| -> std::io::Result<()> {
+    let call = |class: FILE_INFORMATION_CLASS, flags: u32| -> std::io::Result<()> {
         // u64 words keep the buffer aligned for the header
         let mut buf = vec![0u64; size.div_ceil(8)];
         let base = buf.as_mut_ptr().cast::<u8>();
         // SAFETY: the buffer holds the header plus the name; every write is inside it, and the
-        // header fields are written at their declared offsets. RootDirectory stays NULL.
+        // header fields are written at their declared offsets. RootDirectory stays NULL. `h` is a
+        // synchronous handle (no FILE_FLAG_OVERLAPPED), so the call completes before it returns.
         unsafe {
-            let info = base.cast::<FILE_RENAME_INFO>();
+            let info = base.cast::<FILE_RENAME_INFORMATION>();
             (*info).Anonymous.Flags = flags;
             (*info).RootDirectory = std::ptr::null_mut();
             (*info).FileNameLength = (name.len() * 2) as u32;
             std::ptr::copy_nonoverlapping(name.as_ptr(), base.add(off).cast::<u16>(), name.len());
-            if SetFileInformationByHandle(
+            let mut iosb: IO_STATUS_BLOCK = std::mem::zeroed();
+            let status = NtSetInformationFile(
                 h.as_raw_handle() as HANDLE,
-                class,
+                &mut iosb,
                 base.cast(),
                 size as u32,
-            ) == 0
-            {
-                return Err(std::io::Error::last_os_error());
+                class,
+            );
+            if status < 0 {
+                return Err(std::io::Error::from_raw_os_error(
+                    RtlNtStatusToDosError(status) as i32,
+                ));
             }
         }
         Ok(())
     };
     #[cfg(test)]
     if FORCE_FALLBACK.with(|f| f.get()) {
-        return call(FileRenameInfo, 1);
+        return call(FileRenameInformation, 1);
     }
-    match call(FileRenameInfoEx, RENAME_REPLACE | RENAME_POSIX) {
+    match call(FileRenameInformationEx, RENAME_REPLACE | RENAME_POSIX) {
         Err(e)
             if matches!(
                 e.raw_os_error(),
@@ -356,7 +374,7 @@ fn rename_over(h: &File, leaf: &str) -> std::io::Result<()> {
                 Some(87) | Some(1) | Some(50)
             ) =>
         {
-            call(FileRenameInfo, 1)
+            call(FileRenameInformation, 1)
         }
         r => r,
     }
@@ -603,6 +621,35 @@ mod tests {
         assert_eq!(std::fs::read(root.join("sub/f.txt")).unwrap(), b"new");
         write_below(&d, "top.txt", Kind::File { exec: false }, b"top").unwrap();
         assert_eq!(std::fs::read(root.join("top.txt")).unwrap(), b"top");
+    }
+
+    /// The bare rename name must be resolved in the temp file's own directory, never against the
+    /// process current directory (kernel32's SetFileInformationByHandle did exactly that on CI:
+    /// os error 17 across volumes, and a silent move into the cwd on the same volume).
+    #[test]
+    fn the_rename_lands_in_the_pinned_directory_not_the_current_directory() {
+        let (_t, root, _o) = tree();
+        let leaf = format!("cwd-probe-{}.txt", random_hex().unwrap());
+        std::fs::write(root.join("sub").join(&leaf), "old").unwrap();
+        let d = Dir::root(&root).unwrap();
+        for fallback in [false, true] {
+            FORCE_FALLBACK.with(|f| f.set(fallback));
+            let r = write_below(
+                &d,
+                &format!("sub/{leaf}"),
+                Kind::File { exec: false },
+                b"new",
+            );
+            FORCE_FALLBACK.with(|f| f.set(false));
+            r.unwrap();
+            assert_eq!(std::fs::read(root.join("sub").join(&leaf)).unwrap(), b"new");
+            let cwd = std::env::current_dir().unwrap().join(&leaf);
+            assert!(
+                !cwd.exists(),
+                "the restore leaked into the current directory: {cwd:?}"
+            );
+            std::fs::write(root.join("sub").join(&leaf), "old").unwrap();
+        }
     }
 
     #[test]
