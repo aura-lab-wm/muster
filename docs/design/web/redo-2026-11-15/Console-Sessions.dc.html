@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sessions · Console</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=Martian+Mono:wdth,wght@75..112.5,100..800&display=swap">
+<style>
+
+*{box-sizing:border-box}
+body{margin:0}
+.root{--mono:'Martian Mono',ui-monospace,Menlo,monospace;--sans:'Archivo',system-ui,sans-serif;
+background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.4;width:100%;min-height:100vh;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased}
+.root button,.root input{font-family:inherit;color:inherit}
+.root a{color:inherit;text-decoration:none}
+.root :focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.mono,.lbl{font-family:var(--mono);font-variation-settings:'wdth' 90;font-stretch:90%}
+.lbl{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);font-weight:500}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums;font-variation-settings:'wdth' 90}
+.nm{font-family:var(--sans);font-weight:650;font-variation-settings:'wdth' 112;font-stretch:112%}
+/* chrome */
+.chrome{height:52px;flex:none;background:var(--chrome);color:#f4f6f4;display:flex;align-items:center;gap:20px;padding:0 20px;border-bottom:1px solid #1d231f}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;font-variation-settings:'wdth' 118;font-stretch:118%;letter-spacing:-.01em;white-space:nowrap}
+.brand img{width:28px;height:28px;display:block}
+.brand .dot{color:#16b877}
+.nav{display:flex;height:52px;align-items:stretch;gap:2px}
+.nav a{display:flex;align-items:center;padding:0 12px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#b6bdb8;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.nav a:hover{color:#f4f6f4}
+.nav a.on{color:#f4f6f4;border-bottom-color:#16b877}
+.search{flex:1 1 200px;min-width:0;height:32px;display:flex;align-items:center;gap:8px;padding:0 10px;border:1px solid #2a312d;background:#0d100e;color:#848c86;font-size:12.5px}
+.search span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.search kbd{margin-left:auto;font-family:var(--mono);font-size:10px;color:#848c86;border:1px solid #2a312d;padding:1px 5px}
+.crumb{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;color:#b6bdb8;white-space:nowrap}
+.crumb b{color:#f4f6f4;font-weight:500}
+.cmoney{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;letter-spacing:.08em;color:#b6bdb8;white-space:nowrap;display:flex;gap:12px}
+.cmoney b{color:#f4f6f4;font-weight:600}
+.btn{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 14px;border:1.5px solid var(--rule);background:transparent;color:var(--ink);font-weight:650;font-size:13px;font-variation-settings:'wdth' 108;cursor:pointer;white-space:nowrap;border-radius:0}
+.btn kbd{font-family:var(--mono);font-size:10px;font-weight:500;opacity:.85}
+.btn.fill{background:var(--btn);border-color:var(--btn);color:var(--btn-ink)}
+.btn.live{background:var(--live);border-color:var(--live);color:#0b0e0d}
+.root.t-light .btn.live{color:#fff}
+.chrome .btn{border-color:#2f3a34;color:#f4f6f4}
+.chrome .btn.fill{background:var(--btn);border-color:#16b877}
+/* chips */
+.chip{display:inline-flex;align-items:center;height:18px;padding:0 6px;border:1px solid;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;line-height:1}
+.chip.plan{color:var(--plan-fg);background:var(--plan-bg);border-color:var(--plan-bd)}
+.chip.met{color:var(--met-fg);background:var(--met-bg);border-color:var(--met-bd)}
+.chip.unp{color:var(--unp-fg);background:var(--unp-bg);border-color:var(--unp-bd)}
+.chip.free{color:var(--free-fg);background:var(--free-bg);border-color:var(--free-bd)}
+.chip.gpu{color:var(--gpu-fg);background:var(--gpu-bg);border-color:var(--gpu-bd)}
+.chip.mac{color:var(--mac-fg);background:var(--mac-bg);border-color:var(--mac-bd)}
+/* LED meter */
+.leds{display:flex;gap:2px;flex:1;min-width:0}
+.leds i{flex:1;height:14px;background:var(--led-off);display:block}
+.leds i.z{background:var(--zone)}
+.leds i.on{background:var(--sig);box-shadow:inset 0 1px 0 var(--sheen)}
+.leds i.p{background:linear-gradient(to top,var(--sig) var(--f),var(--led-off) var(--f))}
+.leds i.p.z{background:linear-gradient(to top,var(--live) var(--f),var(--zone) var(--f))}
+.leds.big i{height:22px}
+
+.root.t-dark{--bg:#0b0e0d;--panel:#111614;--raised:#18201d;--chrome:#050505;--hair:#26302c;--hair2:#34413b;--rule:#e8eeea;
+--ink:#e8eeea;--ink2:#b3bdb7;--ink3:#8b958f;--sig:#16b877;--live:#f0703a;--cache:#75ccb1;--teal:#5aa9c0;
+--led-off:#222c28;--zone:#33261f;--btn:#00713f;--btn-ink:#ffffff;--selbd:transparent;--sheen:rgba(255,255,255,.28);
+--add-bg:#12301f;--add-ink:#7fe0ae;--del-bg:#3a1c16;--del-ink:#ff9a78;--code:#0f1513;
+--plan-fg:#9db8ff;--plan-bg:#16213d;--plan-bd:#3a5190;--met-fg:#f2c27a;--met-bg:#2e2210;--met-bd:#7a5a1e;--unp-fg:#b3bdb7;--unp-bg:#1e2421;--unp-bd:#46524c;
+--free-fg:#8fe0b4;--free-bg:#10291d;--free-bd:#2d6b4a;--gpu-fg:#8fd3e6;--gpu-bg:#0f2a33;--gpu-bd:#2e6577;--mac-fg:#b7d8a0;--mac-bg:#1c2615;--mac-bd:#4a6a3a;
+--chbg:#111614;--hatch:#5aa9c0;--sel-line:#e8eeea}
+.root.t-light{--bg:#eef1ef;--panel:#ffffff;--raised:#ffffff;--chrome:#050505;--hair:#d3dad6;--hair2:#bcc6c1;--rule:#0d1210;
+--ink:#0d1210;--ink2:#3b4540;--ink3:#5f6a64;--sig:#009051;--live:#c2410c;--cache:#2f8f7c;--teal:#17485a;
+--led-off:#dfe5e2;--zone:#f3dccf;--btn:#00713f;--btn-ink:#ffffff;--selbd:#0d1210;--sheen:rgba(255,255,255,.35);
+--add-bg:#e2f4ea;--add-ink:#0b6b3b;--del-bg:#fbe7df;--del-ink:#9a3412;--code:#f4f6f5;
+--plan-fg:#1d4ed8;--plan-bg:#e8eefc;--plan-bd:#9db3ec;--met-fg:#92400e;--met-bg:#fdf3e1;--met-bd:#dfb87a;--unp-fg:#3f4a45;--unp-bg:#eceeed;--unp-bd:#b3bdb7;
+--free-fg:#0b6b3b;--free-bg:#e2f4ea;--free-bd:#8cc9a8;--gpu-fg:#17485a;--gpu-bg:#e0eff3;--gpu-bd:#8cb7c4;--mac-fg:#3d5f2a;--mac-bg:#ecf3e4;--mac-bd:#a8c590;
+--chbg:#e3e8e5;--hatch:#17485a;--sel-line:#0d1210}
+
+.root{height:100vh;overflow:hidden}
+/* channel strip */
+.strip{flex:none;display:grid;grid-template-columns:44px repeat(4,minmax(0,1fr)) minmax(0,.8fr);background:var(--bg);border-bottom:1px solid var(--hair2);position:relative;z-index:2}
+.earlier{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;border-right:1px solid var(--hair2);background:var(--chbg);color:var(--ink3);cursor:pointer;border-top:0;border-bottom:0;border-left:0;padding:0}
+.earlier span{writing-mode:vertical-rl;transform:rotate(180deg);font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10px;letter-spacing:.1em;white-space:nowrap}
+.ch{position:relative;min-width:0;padding:11px 14px 12px;border-right:1px solid var(--hair);border-top:2px solid transparent;background:var(--chbg);display:flex;flex-direction:column;gap:6px;text-align:left;border-bottom:0;border-left:0;cursor:pointer;color:var(--ink)}
+.ch:hover{background:var(--raised)}
+.root.t-light .ch.sel:hover{background:#fff}
+.ch.sel{background:var(--raised);border-top-color:var(--sig);margin-bottom:-1px;padding-bottom:13px;box-shadow:inset 1.5px 0 var(--selbd),inset -1.5px 0 var(--selbd);z-index:3}
+.ch.chn{border-top-color:var(--live)}
+.ch .r1{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);white-space:nowrap}
+.ch .r1 .st{display:flex;align-items:center;gap:6px;color:var(--ink);font-weight:600}
+.ch .r1 .tm{margin-left:auto}
+.ch .who{font-size:17px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ch .mod{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2);min-width:0}
+.ch .mod span.t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ch .mt{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;color:var(--ink3)}
+.ch .mt .pc{width:34px;text-align:right;color:var(--ink);font-weight:600;font-size:11px;font-variant-numeric:tabular-nums}
+.ch .mt .k{width:26px;letter-spacing:.08em}
+.ch .r5{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;color:var(--ink2);white-space:nowrap;min-width:0}
+.ch .r5 b{color:var(--ink);font-weight:600}
+.ch .r5 .cmd{color:var(--live);overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ch .r5 svg{margin-left:auto;flex:none}
+.sdot{width:8px;height:8px;background:var(--sig);display:inline-block;border-radius:50%}
+.newch{display:flex;align-items:center;justify-content:center;margin:10px;border:1.5px dashed var(--hair2);color:var(--ink3);font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:11px;letter-spacing:.08em;text-transform:uppercase;background:transparent;cursor:pointer;gap:8px;flex-direction:column;padding:0}
+.newch b{font-size:22px;font-weight:300;line-height:1;color:var(--ink2)}
+.newch:hover{border-color:var(--ink2);color:var(--ink)}
+/* stage */
+.body{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 360px}
+.stage{min-width:0;min-height:0;background:var(--raised);display:flex;flex-direction:column;border-right:1px solid var(--hair2)}
+.routeln{flex:none;display:flex;align-items:center;gap:0;padding:9px 22px 8px;white-space:nowrap}
+.hop{display:flex;align-items:center;gap:8px;font-size:15px;min-width:0}
+.hop .ring{width:10px;height:10px;border:1.5px solid var(--teal);border-radius:50%;flex:none}
+.hop .nm{font-size:16px}
+.hop .mono{font-size:11px;color:var(--ink3)}
+.wire{width:34px;height:1px;background:var(--hair2);margin:0 10px;flex:none;position:relative}
+.wire:after{content:"";position:absolute;right:0;top:-3px;border-left:5px solid var(--hair2);border-top:3.5px solid transparent;border-bottom:3.5px solid transparent}
+.routeln .acts{margin-left:auto;display:flex;gap:6px;padding-left:12px}
+.ib{width:30px;height:30px;border:1px solid var(--hair2);background:transparent;display:grid;place-items:center;color:var(--ink2);cursor:pointer;padding:0}
+.ib:hover{color:var(--ink);border-color:var(--ink2)}
+.tape{flex:none;padding:0 22px 9px;border-bottom:1.5px solid var(--rule)}
+.tbar{position:relative;height:20px;background:var(--led-off);display:flex;overflow:visible}
+.tbar .seg{height:100%;display:flex;align-items:center;padding-left:6px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10px;font-weight:600;letter-spacing:.06em;white-space:nowrap;overflow:hidden}
+.tbar .h{background:repeating-linear-gradient(135deg,var(--hatch) 0 1.5px,transparent 1.5px 5px),var(--led-off);color:var(--ink);border-right:1px solid var(--raised);width:6.65%}
+.tbar .live{width:8.1%;background:var(--sig);color:#04150d}
+.tbar .mk{position:absolute;left:80%;top:-5px;bottom:-5px;width:2px;background:var(--live)}
+.ruler{height:7px;margin-top:3px;background:repeating-linear-gradient(90deg,var(--hair2) 0 1px,transparent 1px 2.5%);position:relative}
+.ruler:after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,var(--ink3) 0 1px,transparent 1px 25%);height:7px}
+.rlbl{position:relative;height:14px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:9.5px;color:var(--ink3);margin-top:1px}
+.rlbl span{position:absolute;top:0;white-space:nowrap}
+.rlbl .cmp{left:80%;transform:translateX(-50%);color:var(--live);font-weight:600;letter-spacing:.08em;top:0}
+.tfig{display:flex;gap:18px;align-items:baseline;font-size:13px;color:var(--ink2);margin-top:6px;white-space:nowrap;flex-wrap:wrap}
+.tfig b{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:13px;color:var(--ink);font-weight:600}
+.tfig .c b{color:var(--cache)}
+.scroll{flex:1;min-height:0;overflow:auto;padding:0 22px}
+.collapsed{display:grid;grid-template-columns:48px minmax(0,1fr) auto 18px;gap:12px;align-items:center;padding:7px 12px;margin:10px 0 8px;border:1px solid var(--hair2);background:var(--panel);font-size:13px;width:100%;text-align:left;cursor:pointer;color:var(--ink)}
+.collapsed .ids{font-family:var(--mono);font-size:11px;color:var(--live);font-weight:600}
+.collapsed .t{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.collapsed .m{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;color:var(--ink3);white-space:nowrap}
+.thead{display:flex;align-items:baseline;gap:10px;border-bottom:1.5px solid var(--rule);padding-bottom:4px;margin-bottom:8px}
+.thead .n{font-family:var(--mono);font-weight:700;color:var(--live);font-size:13px}
+.thead .ts{margin-left:auto}
+.msg{display:grid;grid-template-columns:64px minmax(0,1fr);gap:10px;margin-bottom:9px}
+.msg .who{padding-top:3px}
+.msg .who.cl{color:var(--sig)}
+.msg p{margin:0;font-size:14px;line-height:1.45;color:var(--ink)}
+.msg code{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:12px;background:var(--code);border:1px solid var(--hair);padding:0 4px}
+.tw{overflow-x:auto;margin:8px 0 8px;border:1px solid var(--hair2);background:var(--code)}
+.tt{min-width:640px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:11.5px}
+.tt .row{display:grid;grid-template-columns:30px 70px minmax(0,1fr) 150px 150px;align-items:center;padding:0 12px;height:25px;border-top:1px solid var(--hair);color:var(--ink)}
+.tt .row.h{height:25px;border-top:0;border-bottom:1.5px solid var(--rule);color:var(--ink3);font-size:10px;letter-spacing:.08em;background:var(--panel)}
+.tt .row .a{color:var(--live);font-weight:700}
+.tt .row .tg{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.tt .row .tg.it{font-style:italic;color:var(--ink2);font-family:var(--sans)}
+.tt .row .st{color:var(--ink2);letter-spacing:.06em}
+.tt .row .r{padding-left:14px;text-align:right;white-space:nowrap;color:var(--ink2)}
+.tt .row .r.ok{color:var(--sig)}
+.tt .row .r b{color:var(--add-ink);font-weight:600}
+.tt .row .r s{text-decoration:none;color:var(--del-ink)}
+.tt .tcell{display:grid;grid-template-columns:minmax(0,1fr) 34px;gap:8px;align-items:center}
+.tt .trk{display:block;height:8px;position:relative;background:linear-gradient(var(--hair),var(--hair)) center/100% 1px no-repeat}
+.tt .trk i{position:absolute;top:0;height:8px;background:var(--teal);min-width:2px}
+.tt .tcell>span:last-child{text-align:right;color:var(--ink2);white-space:nowrap}
+.diff{margin:0 0 10px;border:1px solid var(--hair2);background:var(--code);font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:11.5px}
+.diff .dh{display:flex;gap:14px;align-items:center;padding:6px 12px;background:var(--panel);border-bottom:1px solid var(--hair2);white-space:nowrap;overflow:hidden}
+.diff .dh .f{color:var(--ink);font-weight:600}
+.diff .dh .hk{color:var(--ink3);overflow:hidden;text-overflow:ellipsis}
+.diff .dh .cn{margin-left:auto;color:var(--add-ink)}
+.diff .dh .cn s{text-decoration:none;color:var(--del-ink)}
+.dscr{overflow-x:auto}
+.dl{display:grid;grid-template-columns:38px 38px 18px minmax(0,1fr);min-width:640px;height:21px;align-items:center;color:var(--ink2);white-space:pre}
+.dl .g{color:var(--ink3);text-align:right;padding-right:8px;font-size:10.5px}
+.dl .s{text-align:center}
+.dl.a{background:var(--add-bg);color:var(--add-ink)}
+.dl.d{background:var(--del-bg);color:var(--del-ink)}
+.dl .cm{opacity:.75}
+.stream{display:grid;grid-template-columns:64px minmax(0,1fr);gap:10px;margin-bottom:14px}
+.cur{display:inline-block;width:8px;height:15px;background:var(--live);vertical-align:-2px;margin-left:2px}
+/* composer */
+.comp{flex:none;margin:6px 22px 12px;border:1.5px solid var(--rule);background:var(--panel)}
+.comp .top{display:flex;align-items:center;gap:12px;padding:5px 10px;border-bottom:1px solid var(--hair2);font-size:12.5px;color:var(--ink2);min-width:0}
+.rsel{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--hair2);padding:3px 8px;background:var(--raised);font-size:12.5px;color:var(--ink);font-weight:600;white-space:nowrap;cursor:pointer}
+.comp .top .nt{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.comp .top .q{margin-left:auto;color:var(--live);font-weight:600;white-space:nowrap}
+.comp .in{display:flex;align-items:center;gap:12px;padding:6px 10px}
+.comp .in .dr{flex:1;min-width:0;font-size:14px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.comp .in .btns{display:flex;gap:8px}
+.comp .btn{height:30px}
+/* readout */
+.readout{min-width:0;min-height:0;overflow:auto;background:var(--panel);padding:0 22px 18px}
+.sec{padding-top:12px}
+.sh{display:flex;align-items:center;justify-content:space-between;border-bottom:1.5px solid var(--rule);padding-bottom:4px;margin-bottom:8px}
+.sh .lbl{color:var(--ink)}
+.sh .rt{display:flex;align-items:center;gap:8px}
+.big{font-family:var(--mono);font-variation-settings:'wdth' 90;font-variant-numeric:tabular-nums;font-size:56px;font-weight:500;line-height:1;letter-spacing:-.03em;color:var(--ink)}
+.big small{font-size:26px;font-weight:400;color:var(--ink2);letter-spacing:0;margin-left:2px}
+.kv{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;color:var(--ink2);padding:2px 0}
+.kv b{font-family:var(--mono);font-variation-settings:'wdth' 90;font-variant-numeric:tabular-nums;font-size:12px;color:var(--ink);font-weight:600}
+.kv b.g{color:var(--cache)}
+.kv b.o{color:var(--live)}
+.cells{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--hair2);margin-bottom:8px}
+.cells div{padding:0 0 6px 12px;border-left:1px solid var(--hair2)}
+.cells div:first-child{border-left:0;padding-left:0}
+.cells .v{font-family:var(--mono);font-variation-settings:'wdth' 90;font-variant-numeric:tabular-nums;font-size:21px;font-weight:500;line-height:1.1}
+.mrow{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:11px;margin:5px 0}
+.mrow .k{width:48px;color:var(--ink3);letter-spacing:.08em}
+.mrow .v{width:104px;text-align:right;color:var(--ink2);white-space:nowrap}
+.mrow .v b{color:var(--ink);font-weight:600}
+.leds.sm i{height:10px}
+.file{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:12px;padding:4px 0}
+.file .f{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.file .cn{margin-left:auto;color:var(--add-ink);white-space:nowrap}
+.file .cn s{text-decoration:none;color:var(--del-ink)}
+.acts2{display:flex;gap:8px;margin-top:10px}
+.acts2 .btn{flex:1;justify-content:center;padding:0 8px;font-size:12.5px}
+/* needs-you bar */
+.need{flex:none;height:56px;background:var(--panel);border-top:2px solid var(--live);display:flex;align-items:center;gap:14px;padding:0 20px;position:relative}
+.need .tri{color:var(--live);flex:none;display:flex}
+.need .msgx{display:flex;align-items:center;gap:12px;min-width:0;font-size:14px}
+.need .msgx .nm{white-space:nowrap}
+.need code{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:12px;background:var(--code);border:1px solid var(--hair2);padding:3px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.need .wt{color:var(--live);font-weight:600;white-space:nowrap}
+.need .act{margin-left:auto;display:flex;align-items:center;gap:8px}
+.need .of{margin-left:8px;white-space:nowrap}
+@media (max-width:900px){
+ .root{height:auto;overflow:visible}
+ .chrome{flex-wrap:wrap;height:auto;padding:10px 14px;gap:8px 12px}
+ .nav{order:5;width:100%;overflow-x:auto;height:40px}
+ .nav a{height:40px}
+ .search,.crumb{display:none}
+ .brand{margin-right:auto}
+ .cmoney{display:none}
+ .strip{display:flex;overflow-x:auto}
+ .strip>*{flex:none;width:260px}
+ .strip>.earlier{width:44px}
+ .newch{min-height:140px}
+ .body{display:flex;flex-direction:column}
+ .stage{border-right:0}
+ .routeln{flex-wrap:wrap;gap:6px;white-space:normal}
+ .wire{display:none}
+ .routeln .acts{display:none}
+ .scroll{overflow:visible;padding:0 14px}
+ .tape,.routeln{padding-left:14px;padding-right:14px}
+ .comp{margin:0 14px 14px}
+ .comp .in{flex-wrap:wrap}
+ .comp .in .dr{flex-basis:100%;white-space:normal}
+ .comp .top{flex-wrap:wrap}
+ .comp .top .nt{white-space:normal}
+ .readout{overflow:visible;border-top:1.5px solid var(--rule);padding:0 14px 18px}
+ .msg,.stream{grid-template-columns:52px minmax(0,1fr)}
+ .collapsed{grid-template-columns:44px minmax(0,1fr) 18px}
+ .collapsed .m{display:none}
+ .need{height:auto;flex-wrap:wrap;padding:12px 14px;gap:10px}
+ .need .msgx{flex-wrap:wrap;width:100%}
+ .need .act{margin-left:0;flex-wrap:wrap}
+ .need .of{display:none}
+ .tfig{gap:6px 14px}
+ .rlbl span.m1,.rlbl span.mx{display:none}
+}
+</style>
+</helmet>
+<div class="root {{themeClass}}">
+
+<div class="chrome">
+ <div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab mark"><span>aura<span class="dot">·</span>ai</span></div>
+ <nav class="nav" aria-label="Screens"><a class="on" href="#">Sessions</a><a href="#">Routes</a><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
+ <div class="search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Search sessions, switch route, run a command</span><kbd>&#8984;K</kbd></div>
+ <div class="crumb"><b>~/Projects/aura-lab-wm/project/aura-ai</b> &middot; main</div>
+ <div class="cmoney"><span><b>$1.91</b> TODAY</span><span>WEEK <b>6%</b></span></div>
+ <button class="btn fill" type="button">New session <kbd>&#8984;T</kbd></button>
+</div>
+
+<div class="strip" role="tablist" aria-label="Live sessions">
+ <button class="earlier" type="button" aria-label="Earlier sessions, 1"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg><span>EARLIER 1</span></button>
+
+ <button class="ch sel" type="button" role="tab" aria-selected="true">
+  <div class="r1"><span>CH 01</span><span class="st"><i class="sdot"></i>STREAMING</span><span class="tm">41 MIN</span></div>
+  <div class="who nm">Claude Code</div>
+  <div class="mod"><span class="t">Opus 5.5 &middot; 1M</span><span class="chip plan">Plan</span></div>
+  <div class="mt"><span class="k">CTX</span><span class="leds" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="p " style="--f:10%"></i><i></i><i></i><i></i><i></i><i></i><i class="z"></i><i class="z"></i></span><span class="pc">21%</span></div>
+  <div class="r5"><span><b>38</b> tok/s</span><span><b>~$3.10</b></span><svg width="64" height="16" viewBox="0 0 64 16" role="img" aria-label="throughput trend"><polyline points="1.0,14.0 6.6,10.7 12.3,11.8 17.9,7.5 23.5,9.6 29.2,5.3 34.8,8.5 40.5,4.2 46.1,6.4 51.7,3.1 57.4,7.5 63.0,2.0" fill="none" stroke="var(--teal)" stroke-width="1.5" stroke-linejoin="miter"/><rect x="61.5" y="0.5" width="3" height="3" fill="var(--live)"/></svg></div>
+ </button>
+
+ <button class="ch chn" type="button" role="tab" aria-selected="false">
+  <div class="r1"><span>CH 02</span><span class="st" style="color:var(--live)"><svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 15 14H1z" fill="currentColor"/></svg>NEEDS YOU</span><span class="tm">0:42</span></div>
+  <div class="who nm">Codex</div>
+  <div class="mod"><span class="t">gpt-6-astra &middot; high</span><span class="chip plan">Plan</span></div>
+  <div class="mt"><span class="k">CTX</span><span class="leds" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="p " style="--f:10%"></i><i></i><i class="z"></i><i class="z"></i></span><span class="pc">61%</span></div>
+  <div class="r5"><span class="cmd">$ cargo test --workspace</span></div>
+ </button>
+
+ <button class="ch" type="button" role="tab" aria-selected="false">
+  <div class="r1"><span>CH 03</span><span class="st"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="var(--sig)" stroke-width="2" aria-hidden="true"><path d="M1.5 6.5 4.8 9.5 10.5 2.5"/></svg>DONE</span><span class="tm">&nbsp;</span></div>
+  <div class="who nm">Qwen Code</div>
+  <div class="mod"><span class="t">Qwen3.8 27B abliterated</span><span class="chip met">Metered</span></div>
+  <div class="mt"><span class="k">CTX</span><span class="leds" aria-hidden="true"><i class="p " style="--f:90%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="z"></i><i class="z"></i></span><span class="pc">9%</span></div>
+  <div class="r5"><span><b>$0.004</b> charged</span></div>
+ </button>
+
+ <button class="ch" type="button" role="tab" aria-selected="false">
+  <div class="r1"><span>CH 04</span><span class="st"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><circle cx="5" cy="5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>IDLE</span><span class="tm">&nbsp;</span></div>
+  <div class="who nm">Grok</div>
+  <div class="mod"><span class="t">grok-4.7</span><span class="chip plan">Plan</span></div>
+  <div class="mt"><span class="k">CTX</span><span class="leds" aria-hidden="true"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="p " style="--f:40%"></i><i></i><i></i><i></i><i class="z"></i><i class="z"></i></span><span class="pc">44%</span></div>
+  <div class="r5"><span>idle 12 min</span></div>
+ </button>
+
+ <button class="newch" type="button"><b aria-hidden="true">+</b><span>New session &#8984;T</span></button>
+</div>
+
+<div class="body">
+ <section class="stage" aria-label="Session CH 01">
+  <div class="routeln">
+   <div class="hop"><span class="ring"></span><span class="nm">Claude Code</span><span class="mono">2.1.325 &middot; standard</span></div>
+   <span class="wire"></span>
+   <div class="hop"><span class="ring"></span><span class="nm">Opus 5.5</span><span class="mono">1M</span></div>
+   <span class="wire"></span>
+   <div class="hop"><span class="ring" style="border-color:var(--sig)"></span><span class="nm">Anthropic plan</span><span class="chip plan">Plan</span></div>
+   <div class="acts"><button class="ib" type="button" aria-label="Split view"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2" y="3" width="12" height="10"/><path d="M8 3v10"/></svg></button><button class="ib" type="button" aria-label="More"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="3.5" cy="8" r=".8" fill="currentColor"/><circle cx="8" cy="8" r=".8" fill="currentColor"/><circle cx="12.5" cy="8" r=".8" fill="currentColor"/></svg></button></div>
+  </div>
+
+  <div class="tape">
+   <div class="tbar" role="img" aria-label="Context tape: turns 01 and 02 use 133k, turn 03 is live, compaction at 80 percent"><div class="seg h">01</div><div class="seg h">02</div><div class="seg live">03</div><span class="mk"></span></div>
+   <div class="ruler"></div>
+   <div class="rlbl"><span style="left:0">0</span><span class="m1" style="left:25%;transform:translateX(-50%)">250k</span><span style="left:50%;transform:translateX(-50%)">500k</span><span class="cmp">&#9650; COMPACTS AT 80%</span><span class="mx" style="right:0">1M</span></div>
+   <div class="tfig"><span><b>214k</b> of 1M &middot; <b>21%</b></span><span class="c"><b>212k</b> from cache</span><span><b>586k</b> to compaction</span></div>
+  </div>
+
+  <div class="scroll">
+   <button class="collapsed" type="button"><span class="ids">01&ndash;02</span><span class="t">Read the snapshot code &middot; Find where undo replaces files</span><span class="m">133k ctx &middot; 52 s &middot; ~$0.32</span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button>
+
+   <div class="thead"><span class="n">03</span><span class="lbl" style="color:var(--ink)">TURN</span><span class="lbl ts">12:41:04</span></div>
+   <div class="msg"><span class="lbl who">YOU</span><p>Undo deletes the file and creates it again, so for a moment it is missing and a watcher sees it gone. Make the restore atomic: write a temp file next to it, then rename it over the original.</p></div>
+   <div class="msg"><span class="lbl who cl">CLAUDE</span><div>
+    <p>I&rsquo;ll write the snapshot bytes to a random temp name in the pinned parent directory (<code>O_EXCL | O_NOFOLLOW</code>), fsync it, then <code>renameat</code> over the leaf. The rename replaces the file in one step and never follows a symlink at the leaf.</p>
+    <div class="tw"><div class="tt" role="table" aria-label="Turn 03 trace">
+     <div class="row h" role="row"><span>#</span><span>STEP</span><span>TARGET</span><span>TIME &middot; 6.1 S</span><span style="text-align:right">RESULT</span></div>
+     <div class="row" role="row"><span class="a">01</span><span class="st">THOUGHT</span><span class="tg it">Keep every op relative to the pinned parent fd</span><span class="tcell"><span class="trk"><i style="left:0%;width:19.7%"></i></span><span>1.2 s</span></span><span class="r">&mdash;</span></div>
+     <div class="row" role="row"><span class="a">02</span><span class="st">READ</span><span class="tg">crates/aura-core/src/fsops_unix.rs</span><span class="tcell"><span class="trk"><i style="left:19.7%;width:1.6%"></i></span><span>0.1 s</span></span><span class="r">212 ln</span></div>
+     <div class="row" role="row"><span class="a">03</span><span class="st">EDIT</span><span class="tg">crates/aura-core/src/fsops_unix.rs</span><span class="tcell"><span class="trk"><i style="left:21.3%;width:6.6%"></i></span><span>0.4 s</span></span><span class="r"><b>+38</b> <s>&minus;9</s></span></div>
+     <div class="row" role="row"><span class="a">04</span><span class="st">RUN</span><span class="tg">cargo test -p aura-core fsops</span><span class="tcell"><span class="trk"><i style="left:27.9%;width:72.1%"></i></span><span>4.4 s</span></span><span class="r ok">exit 0 &middot; 14 passed</span></div>
+    </div></div>
+    <div class="diff"><div class="dh"><span class="f">crates/aura-core/src/fsops_unix.rs</span><span class="hk">@@ -158,12 +158,20 @@ fn restore_leaf</span><span class="cn">+38 <s>&minus;9</s></span></div>
+    <div class="dscr">
+     <div class="dl d"><span class="g">158</span><span class="g"></span><span class="s">&minus;</span><span>    if let Err(e) = parent.unlink(leaf, false) {</span></div>
+     <div class="dl d"><span class="g">159</span><span class="g"></span><span class="s">&minus;</span><span>        match e.raw_os_error() {</span></div>
+     <div class="dl a"><span class="g"></span><span class="g">158</span><span class="s">+</span><span>    let tmp = parent.create_temp(leaf)?;   // O_EXCL | O_NOFOLLOW, random name</span></div>
+     <div class="dl a"><span class="g"></span><span class="g">159</span><span class="s">+</span><span>    tmp.write_all(data)?;</span></div>
+     <div class="dl a"><span class="g"></span><span class="g">160</span><span class="s">+</span><span>    tmp.sync_all()?;</span></div>
+     <div class="dl a"><span class="g"></span><span class="g">161</span><span class="s">+</span><span>    parent.rename_over(&amp;tmp, leaf)?;      // renameat: one step, never follows the leaf</span></div>
+    </div></div>
+   </div></div>
+   <div class="stream"><span class="lbl who cl" style="padding-top:3px">CLAUDE</span><p style="margin:0;font-size:14.5px;line-height:1.5">Now the Windows side: rename by handle with <code>FILE_RENAME_INFO</code> and ReplaceIfExists, so both platforms replace in one step.<span class="cur"></span></p></div>
+  </div>
+
+  <div class="comp">
+   <div class="top"><span class="rsel"><span class="ring" style="width:9px;height:9px;border:1.5px solid var(--teal);border-radius:50%"></span>Opus 5.5 &middot; Anthropic <span class="chip plan">Plan</span><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></span><span class="nt">Next turn ~$0.40 API value, covered by your plan</span><span class="q mono" style="font-size:10.5px;letter-spacing:.08em">1 QUEUED</span></div>
+   <div class="in"><div class="dr">Add a test where a watcher polls the file during undo and never sees it missing.</div><div class="btns"><button class="btn" type="button">Steer now</button><button class="btn" type="button">Stop <kbd>esc</kbd></button><button class="btn fill" type="button">Queue <kbd>&#9166;</kbd></button></div></div>
+  </div>
+ </section>
+
+ <aside class="readout" aria-label="Readout">
+  <div class="sec"><div class="sh"><span class="lbl">Context</span><span class="rt"><span class="lbl" style="color:var(--cache)">HOT</span></span></div>
+   <div style="display:grid;grid-template-columns:auto minmax(0,1fr);gap:18px;align-items:end"><div class="big">21<small>%</small></div><div style="padding-bottom:2px"><div class="kv"><span>Used</span><b>214k of 1M</b></div><div class="kv"><span>From cache</span><b class="g">212k</b></div></div></div>
+   <div class="kv" style="margin-top:6px"><span>Cache expires</span><b class="g">HOT &middot; ~4:12</b></div>
+   <div class="kv"><span>Compacts at</span><b>80%</b></div>
+  </div>
+  <div class="sec"><div class="sh"><span class="lbl">This turn</span><span class="rt"><i class="sdot" style="background:var(--live)"></i><span class="lbl" style="color:var(--live)">LIVE</span></span></div>
+   <div class="cells"><div><div class="v">4.2k</div><div class="lbl">IN</div></div><div><div class="v">1.5k</div><div class="lbl">OUT</div></div><div><div class="v">212</div><div class="lbl">THINK</div></div></div>
+   <div class="kv"><span>Speed</span><span style="display:flex;gap:10px;align-items:center"><svg width="96" height="20" viewBox="0 0 96 20" role="img" aria-label="throughput trend"><polyline points="1.0,18.0 9.5,13.6 18.1,15.1 26.6,9.3 35.2,12.2 43.7,6.4 52.3,10.7 60.8,4.9 69.4,7.8 77.9,3.5 86.5,9.3 95.0,2.0" fill="none" stroke="var(--teal)" stroke-width="1.5" stroke-linejoin="miter"/><rect x="93.5" y="0.5" width="3" height="3" fill="var(--live)"/></svg><b>38 tok/s</b></span></div>
+   <div class="kv"><span>First token</span><b>0.9 s</b></div>
+  </div>
+  <div class="sec"><div class="sh"><span class="lbl">Money</span><span class="chip plan">Plan</span></div>
+   <div style="display:flex;align-items:baseline;gap:10px"><span class="num" style="font-size:26px;font-weight:500;letter-spacing:-.02em">$0</span><span style="color:var(--ink2);font-size:13px">charged &middot; on your plan</span></div>
+   <div class="kv" style="margin-top:6px"><span>API value, this turn</span><b>~$0.42</b></div>
+   <div class="kv"><span>API value, session</span><b>~$3.10</b></div>
+   <div class="mrow" style="margin-top:10px"><span class="k">WEEK</span><span class="leds sm" aria-hidden="true"><i class="p " style="--f:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="z"></i><i class="z"></i></span><span class="v"><b>6%</b> &middot; Thu 23:00</span></div>
+   <div class="mrow"><span class="k">FABLE</span><span class="leds sm" aria-hidden="true"><i class="on"></i><i class="p " style="--f:10%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="z"></i><i class="z"></i></span><span class="v"><b>11%</b></span></div>
+   <div style="font-size:11.5px;color:var(--ink3);margin-top:4px">5 hours not reported</div>
+  </div>
+  <div class="sec"><div class="sh"><span class="lbl">Changes</span><span class="lbl">1 file</span></div>
+   <div class="file"><span class="f">fsops_unix.rs</span><span class="cn">+38 <s>&minus;9</s></span></div>
+   <div class="acts2"><button class="btn" type="button">Undo turn 03</button><button class="btn" type="button">Open diff</button></div>
+  </div>
+ </aside>
+</div>
+
+<div class="need" role="alert">
+ <span class="tri"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 15 14H1z" fill="currentColor"/><rect x="7.2" y="6" width="1.6" height="4.2" fill="var(--panel)"/><rect x="7.2" y="11" width="1.6" height="1.6" fill="var(--panel)"/></svg></span>
+ <div class="msgx"><span class="lbl" style="color:var(--ink)">CH 02</span><span class="nm">Codex wants to run a command</span><code>cargo test --workspace</code><span class="wt mono" style="font-size:11px">waiting 0:42</span></div>
+ <div class="act"><button class="btn fill" type="button">Allow once <kbd>&#8984;&#9166;</kbd></button><button class="btn" type="button">Always allow</button><button class="btn" type="button">Reject</button><span class="lbl of">1 of 1</span></div>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return { themeClass: (this.props.theme ?? 'dark') === 'light' ? 't-light' : 't-dark' };
+}
+}
+</script>
+</body>
+</html>

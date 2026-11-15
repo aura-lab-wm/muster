@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Start a session · Console</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=Martian+Mono:wdth,wght@75..112.5,100..800&display=swap">
+<style>
+
+*{box-sizing:border-box}
+body{margin:0}
+.root{--mono:'Martian Mono',ui-monospace,Menlo,monospace;--sans:'Archivo',system-ui,sans-serif;
+background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.4;width:100%;min-height:100vh;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased}
+.root button,.root input{font-family:inherit;color:inherit}
+.root a{color:inherit;text-decoration:none}
+.root :focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.mono,.lbl{font-family:var(--mono);font-variation-settings:'wdth' 90;font-stretch:90%}
+.lbl{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);font-weight:500}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums;font-variation-settings:'wdth' 90}
+.nm{font-family:var(--sans);font-weight:650;font-variation-settings:'wdth' 112;font-stretch:112%}
+/* chrome */
+.chrome{height:52px;flex:none;background:var(--chrome);color:#f4f6f4;display:flex;align-items:center;gap:20px;padding:0 20px;border-bottom:1px solid #1d231f}
+.brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;font-variation-settings:'wdth' 118;font-stretch:118%;letter-spacing:-.01em;white-space:nowrap}
+.brand img{width:28px;height:28px;display:block}
+.brand .dot{color:#16b877}
+.nav{display:flex;height:52px;align-items:stretch;gap:2px}
+.nav a{display:flex;align-items:center;padding:0 12px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#b6bdb8;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.nav a:hover{color:#f4f6f4}
+.nav a.on{color:#f4f6f4;border-bottom-color:#16b877}
+.search{flex:1 1 200px;min-width:0;height:32px;display:flex;align-items:center;gap:8px;padding:0 10px;border:1px solid #2a312d;background:#0d100e;color:#848c86;font-size:12.5px}
+.search span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.search kbd{margin-left:auto;font-family:var(--mono);font-size:10px;color:#848c86;border:1px solid #2a312d;padding:1px 5px}
+.crumb{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;color:#b6bdb8;white-space:nowrap}
+.crumb b{color:#f4f6f4;font-weight:500}
+.cmoney{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;letter-spacing:.08em;color:#b6bdb8;white-space:nowrap;display:flex;gap:12px}
+.cmoney b{color:#f4f6f4;font-weight:600}
+.btn{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 14px;border:1.5px solid var(--rule);background:transparent;color:var(--ink);font-weight:650;font-size:13px;font-variation-settings:'wdth' 108;cursor:pointer;white-space:nowrap;border-radius:0}
+.btn kbd{font-family:var(--mono);font-size:10px;font-weight:500;opacity:.85}
+.btn.fill{background:var(--btn);border-color:var(--btn);color:var(--btn-ink)}
+.btn.live{background:var(--live);border-color:var(--live);color:#0b0e0d}
+.root.t-light .btn.live{color:#fff}
+.chrome .btn{border-color:#2f3a34;color:#f4f6f4}
+.chrome .btn.fill{background:var(--btn);border-color:#16b877}
+/* chips */
+.chip{display:inline-flex;align-items:center;height:18px;padding:0 6px;border:1px solid;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;line-height:1}
+.chip.plan{color:var(--plan-fg);background:var(--plan-bg);border-color:var(--plan-bd)}
+.chip.met{color:var(--met-fg);background:var(--met-bg);border-color:var(--met-bd)}
+.chip.unp{color:var(--unp-fg);background:var(--unp-bg);border-color:var(--unp-bd)}
+.chip.free{color:var(--free-fg);background:var(--free-bg);border-color:var(--free-bd)}
+.chip.gpu{color:var(--gpu-fg);background:var(--gpu-bg);border-color:var(--gpu-bd)}
+.chip.mac{color:var(--mac-fg);background:var(--mac-bg);border-color:var(--mac-bd)}
+/* LED meter */
+.leds{display:flex;gap:2px;flex:1;min-width:0}
+.leds i{flex:1;height:14px;background:var(--led-off);display:block}
+.leds i.z{background:var(--zone)}
+.leds i.on{background:var(--sig);box-shadow:inset 0 1px 0 var(--sheen)}
+.leds i.p{background:linear-gradient(to top,var(--sig) var(--f),var(--led-off) var(--f))}
+.leds i.p.z{background:linear-gradient(to top,var(--live) var(--f),var(--zone) var(--f))}
+.leds.big i{height:22px}
+
+.root.t-dark{--bg:#0b0e0d;--panel:#111614;--raised:#18201d;--chrome:#050505;--hair:#26302c;--hair2:#34413b;--rule:#e8eeea;
+--ink:#e8eeea;--ink2:#b3bdb7;--ink3:#8b958f;--sig:#16b877;--live:#f0703a;--cache:#75ccb1;--teal:#5aa9c0;
+--led-off:#222c28;--zone:#33261f;--btn:#00713f;--btn-ink:#ffffff;--selbd:transparent;--sheen:rgba(255,255,255,.28);
+--add-bg:#12301f;--add-ink:#7fe0ae;--del-bg:#3a1c16;--del-ink:#ff9a78;--code:#0f1513;
+--plan-fg:#9db8ff;--plan-bg:#16213d;--plan-bd:#3a5190;--met-fg:#f2c27a;--met-bg:#2e2210;--met-bd:#7a5a1e;--unp-fg:#b3bdb7;--unp-bg:#1e2421;--unp-bd:#46524c;
+--free-fg:#8fe0b4;--free-bg:#10291d;--free-bd:#2d6b4a;--gpu-fg:#8fd3e6;--gpu-bg:#0f2a33;--gpu-bd:#2e6577;--mac-fg:#b7d8a0;--mac-bg:#1c2615;--mac-bd:#4a6a3a;
+--chbg:#111614;--hatch:#5aa9c0;--sel-line:#e8eeea}
+.root.t-light{--bg:#eef1ef;--panel:#ffffff;--raised:#ffffff;--chrome:#050505;--hair:#d3dad6;--hair2:#bcc6c1;--rule:#0d1210;
+--ink:#0d1210;--ink2:#3b4540;--ink3:#5f6a64;--sig:#009051;--live:#c2410c;--cache:#2f8f7c;--teal:#17485a;
+--led-off:#dfe5e2;--zone:#f3dccf;--btn:#00713f;--btn-ink:#ffffff;--selbd:#0d1210;--sheen:rgba(255,255,255,.35);
+--add-bg:#e2f4ea;--add-ink:#0b6b3b;--del-bg:#fbe7df;--del-ink:#9a3412;--code:#f4f6f5;
+--plan-fg:#1d4ed8;--plan-bg:#e8eefc;--plan-bd:#9db3ec;--met-fg:#92400e;--met-bg:#fdf3e1;--met-bd:#dfb87a;--unp-fg:#3f4a45;--unp-bg:#eceeed;--unp-bd:#b3bdb7;
+--free-fg:#0b6b3b;--free-bg:#e2f4ea;--free-bd:#8cc9a8;--gpu-fg:#17485a;--gpu-bg:#e0eff3;--gpu-bd:#8cb7c4;--mac-fg:#3d5f2a;--mac-bg:#ecf3e4;--mac-bd:#a8c590;
+--chbg:#e3e8e5;--hatch:#17485a;--sel-line:#0d1210}
+
+.root{height:100vh;overflow:hidden}
+.band{flex:none;height:120px;background:var(--panel);border-bottom:1.5px solid var(--rule);display:flex;align-items:center;justify-content:space-between;padding:0 28px;gap:24px}
+.eyebrow{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:11px;letter-spacing:.08em;color:var(--live);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.title{margin:8px 0 0;font-size:44px;line-height:1;font-weight:700;font-variation-settings:'wdth' 118;font-stretch:118%;letter-spacing:-.02em;white-space:nowrap}
+.title em{font-style:normal;color:var(--sig)}
+.stats{display:flex;flex:none}
+.stat{padding:2px 22px;border-left:1px solid var(--hair2);display:flex;flex-direction:column;gap:6px}
+.stat:last-child{padding-right:0}
+.stat .v{font-family:var(--mono);font-variation-settings:'wdth' 90;font-variant-numeric:tabular-nums;font-size:30px;font-weight:500;line-height:1;letter-spacing:-.02em}
+.cols{flex:1;min-height:0;display:grid;grid-template-columns:300px 280px minmax(0,1fr)}
+.col{min-width:0;min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--hair2);background:var(--bg)}
+.col:last-child{border-right:0;background:var(--panel)}
+.ch{flex:none;height:36px;display:flex;align-items:center;gap:10px;padding:0 16px;border-bottom:1.5px solid var(--rule);background:var(--panel)}
+.col:last-child .ch{background:var(--panel)}
+.ch .n{font-family:var(--mono);font-weight:700;color:var(--live);font-size:12px}
+.ch .lbl{color:var(--ink)}
+.ch .r{margin-left:auto}
+.list{flex:1;min-height:0;overflow:auto;padding:10px 10px 12px;display:flex;flex-direction:column;gap:4px}
+.row{position:relative;display:grid;grid-template-columns:14px minmax(0,1fr);gap:10px;align-items:start;padding:8px 10px;border:1.5px solid transparent;background:transparent;text-align:left;width:100%;cursor:pointer;color:var(--ink)}
+.row:hover{background:var(--panel)}
+.row.sel{background:var(--raised);border-color:var(--sel-line)}
+.root.t-light .row.sel{box-shadow:0 1px 0 var(--sel-line)}
+.led{width:10px;height:10px;margin-top:5px;background:var(--sig);display:block}
+.led.cold{background:var(--met-fg)}
+.led.off{background:transparent;border:1.5px solid var(--ink3)}
+.led.dim{background:var(--hair2)}
+.row.sel .led{box-shadow:0 0 0 2px var(--raised),0 0 0 3.5px var(--sig)}
+.row .l1{display:flex;align-items:baseline;gap:8px;min-width:0}
+.row .l1 .nm{font-size:15px;white-space:nowrap}
+.row .l1 .id{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;color:var(--ink3)}
+.row .l2{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;color:var(--ink2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .l2 b{color:var(--ink);font-weight:600}
+.row.blk{cursor:not-allowed;opacity:1}
+.row.blk .nm,.row.blk .l2{color:var(--ink3)}
+.blk-tag{display:inline-flex;height:17px;align-items:center;padding:0 6px;border:1px solid var(--live);color:var(--live);font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10px;font-weight:700;letter-spacing:.08em}
+.row.blk .why{font-size:12px;color:var(--ink2);margin-top:3px;line-height:1.3}
+.tag{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10px;font-weight:700;letter-spacing:.08em;color:var(--ink2);border:1px solid var(--hair2);padding:1px 5px;white-space:nowrap}
+.brow{grid-template-columns:14px minmax(0,1fr)}
+.brow .l1 .tag{margin-left:auto}
+.brow .d{font-size:12.5px;color:var(--ink2);margin-top:2px;line-height:1.3}
+.sub{flex:none;border-top:1.5px solid var(--rule);background:var(--panel);padding:12px 16px 14px}
+.seg2{display:grid;grid-template-columns:1fr 1fr;margin-top:8px;border:1.5px solid var(--rule)}
+.seg2 button{height:32px;border:0;background:transparent;font-weight:650;font-size:13px;font-variation-settings:'wdth' 108;cursor:pointer;color:var(--ink2);border-radius:0}
+.seg2 button+button{border-left:1.5px solid var(--rule)}
+.seg2 button.on{background:var(--ink);color:var(--bg)}
+.fold{display:flex;align-items:center;gap:10px;margin-top:8px;border:1px solid var(--hair2);background:var(--bg);padding:6px 10px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:11px;color:var(--ink);min-width:0}
+.fold span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.fold i{font-style:normal;color:var(--sig);margin-left:auto;font-size:10px;letter-spacing:.08em;white-space:nowrap}
+.kv2{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid var(--hair);font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;color:var(--ink3);letter-spacing:.08em}
+.kv2 b{color:var(--ink);font-weight:500;letter-spacing:0}
+/* rack */
+.rack{flex:1;min-height:0;overflow:auto}
+.rin{min-width:620px}
+.rh,.rr,.gh{display:grid;grid-template-columns:30px minmax(0,1fr) 92px 190px 64px;align-items:center;padding:0 18px 0 16px;column-gap:8px}
+.rh{height:30px;position:sticky;top:0;background:var(--panel);z-index:1;border-bottom:1px solid var(--hair2);font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10px;letter-spacing:.08em;color:var(--ink3);text-transform:uppercase}
+.rh span:last-child,.rr .cx{text-align:right}
+.gh{height:31px;margin-top:4px;border-top:1.5px solid var(--rule);background:var(--bg)}
+.gh .t{grid-column:1/4;display:flex;align-items:center;gap:10px;min-width:0}
+.gh .t .lbl{color:var(--ink)}
+.gh .note{grid-column:4/6;font-size:11.5px;color:var(--ink2);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rrw{padding:0 10px}
+.rr{height:27px;border:1.5px solid transparent;font-size:13.5px;margin:0;cursor:pointer;background:transparent;width:100%;text-align:left;color:var(--ink);padding:0 8px 0 6px}
+.rr:hover{background:var(--raised)}
+.rr.sel{background:var(--raised);border-color:var(--sel-line);height:30px}
+.rr .led{margin:0 0 0 2px}
+.rr.sel .led{box-shadow:0 0 0 2px var(--raised),0 0 0 3.5px var(--sig)}
+.rr .nm{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.rr .nm .a{font-weight:400;color:var(--ink2)}
+.rr .pr{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:11px;color:var(--ink2);display:flex;align-items:center;gap:8px;white-space:nowrap}
+.rr .pr b{color:var(--ink);font-weight:600}
+.rr .cx{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:11px;color:var(--ink2);font-variant-numeric:tabular-nums}
+.rr.dm .nm,.rr.dm .cx{color:var(--ink2)}
+.leds.w{flex:none;width:50px;gap:1.5px}
+.leds.w i{height:9px}
+.leds.w i:not(.on):not(.p){background:var(--hair2)}
+.more{padding:8px 16px 14px 56px;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:11px;color:var(--ink3)}
+.legend{display:flex;gap:16px;align-items:center;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10px;letter-spacing:.04em;color:var(--ink2);text-transform:none;white-space:nowrap}
+.legend span{display:flex;align-items:center;gap:6px}
+.legend .led{margin:0;width:9px;height:9px}
+/* path bar */
+.pbar{--plan-fg:#9db8ff;--plan-bg:#16213d;--plan-bd:#3a5190;--ink:#f4f6f4;--ink2:#b6bdb8;--ink3:#8b958f;
+flex:none;height:72px;background:var(--chrome);color:#f4f6f4;display:flex;align-items:center;gap:24px;padding:0 28px;border-top:1px solid #1d231f}
+.pbar .pl{display:flex;flex-direction:column;gap:7px;min-width:0;flex:1}
+.pbar .pth{display:flex;align-items:center;gap:0;font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:12.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap;min-width:0}
+.pbar .pth .hop{display:flex;align-items:center;gap:8px;padding:5px 10px;border:1px solid #2f3a34;background:#0d100e;font-size:12.5px}
+.pbar .pth .hop em{font-style:normal;font-weight:400;color:#b6bdb8}
+.pbar .cab{width:30px;height:1px;background:#16b877;position:relative;flex:none;margin:0 2px}
+.pbar .cab:after{content:"";position:absolute;right:-1px;top:-4px;border-left:6px solid #16b877;border-top:4px solid transparent;border-bottom:4px solid transparent}
+.pbar .pth .wk{margin-left:12px;color:#b6bdb8;font-weight:400;text-transform:none;letter-spacing:.02em}
+.pbar .sub2{font-family:var(--mono);font-variation-settings:'wdth' 90;font-size:10.5px;color:#b6bdb8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pbar .sub2 b{color:#f4f6f4;font-weight:500}
+.pbar .sub2 .k{letter-spacing:.08em;margin-right:6px;color:#8b958f}
+.pbar .btns{display:flex;gap:10px;flex:none}
+.pbar .btn{height:40px;border-color:#2f3a34;color:#f4f6f4;padding:0 18px}
+.pbar .btn.fill{background:var(--btn);border-color:#16b877}
+.pbar .btn.fill:hover{background:#008a4c}
+@media (max-width:900px){
+ .root{height:auto;overflow:visible}
+ .chrome{flex-wrap:wrap;height:auto;padding:10px 14px;gap:8px 12px}
+ .nav{order:5;width:100%;overflow-x:auto;height:40px}
+ .nav a{height:40px}
+ .search,.crumb,.cmoney{display:none}
+ .brand{margin-right:auto}
+ .band{height:auto;flex-direction:column;align-items:flex-start;padding:16px 14px;gap:14px}
+ .title{font-size:30px;white-space:normal}
+ .eyebrow{white-space:normal}
+ .stats{width:100%;overflow-x:auto}
+ .stat{padding:2px 14px}
+ .stat:first-child{padding-left:0}
+ .stat .v{font-size:22px}
+ .cols{display:flex;flex-direction:column}
+ .col{border-right:0;border-bottom:1.5px solid var(--rule)}
+ .list{overflow:visible}
+ .rack{overflow-x:auto}
+ .legend{display:none}
+ .pbar{height:auto;flex-direction:column;align-items:stretch;padding:14px;gap:14px}
+ .pbar .pth{flex-wrap:wrap;gap:6px}
+ .pbar .cab{display:none}
+ .pbar .pth .wk{margin-left:0}
+ .pbar .btns .btn{flex:1;justify-content:center}
+ .pbar .sub2{white-space:normal}
+}
+</style>
+</helmet>
+<div class="root {{themeClass}}">
+
+<div class="chrome">
+ <div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab mark"><span>aura<span class="dot">·</span>ai</span></div>
+ <nav class="nav" aria-label="Screens"><a class="on" href="#">Sessions</a><a href="#">Routes</a><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
+ <div class="search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Search sessions, switch route, run a command</span><kbd>&#8984;K</kbd></div>
+ <div class="crumb"><b>~/Projects/aura-lab-wm/project/aura-ai</b> &middot; main</div>
+ <div class="cmoney"><span><b>$1.91</b> TODAY</span><span>WEEK <b>6%</b></span></div>
+ <button class="btn fill" type="button">New session <kbd>&#8984;T</kbd></button>
+</div>
+
+<div class="band">
+ <div style="min-width:0"><div class="eyebrow">NEW SESSION &middot; ~/Projects/aura-lab-wm/project/aura-ai &middot; main</div><h1 class="title">Start a <em>session</em></h1></div>
+ <div class="stats">
+  <div class="stat"><span class="v">10</span><span class="lbl">AGENTS INSTALLED</span></div>
+  <div class="stat"><span class="v">59</span><span class="lbl">ROUTES FOR CLAUDE CODE</span></div>
+  <div class="stat"><span class="v">$1.91</span><span class="lbl">CHARGED TODAY</span></div>
+ </div>
+</div>
+
+<div class="cols">
+ <section class="col" aria-label="Agent">
+  <div class="ch"><span class="n">1</span><span class="lbl">AGENT</span><span class="lbl r">10 installed</span></div>
+  <div class="list">
+   <button class="row sel" type="button" aria-pressed="true"><i class="led "></i><span style="min-width:0"><span class="l1"><span class="nm">Claude Code</span><span class="id">claude</span><span class="id" style="margin-left:auto;color:var(--ink2)">2.1.325</span></span><span class="l2" style="display:block">Stream driver &middot; <b>59 routes</b></span></span></button>
+   <button class="row" type="button" aria-pressed="false"><i class="led "></i><span style="min-width:0"><span class="l1"><span class="nm">Codex</span><span class="id">codex</span><span class="id" style="margin-left:auto;color:var(--ink2)">0.167.2</span></span><span class="l2" style="display:block">App server &middot; <b>54 routes</b></span></span></button>
+   <button class="row" type="button" aria-pressed="false"><i class="led "></i><span style="min-width:0"><span class="l1"><span class="nm">Grok</span><span class="id">grok</span><span class="id" style="margin-left:auto;color:var(--ink2)">1.0.77</span></span><span class="l2" style="display:block">ACP &middot; <b>54 routes</b></span></span></button>
+   <button class="row" type="button" aria-pressed="false"><i class="led "></i><span style="min-width:0"><span class="l1"><span class="nm">Antigravity</span><span class="id">agy</span><span class="id" style="margin-left:auto;color:var(--ink2)">1.5.9</span></span><span class="l2" style="display:block">ACP</span></span></button>
+   <button class="row" type="button" aria-pressed="false"><i class="led "></i><span style="min-width:0"><span class="l1"><span class="nm">Qwen Code</span><span class="id">qwen</span><span class="id" style="margin-left:auto;color:var(--ink2)">0.27.1</span></span><span class="l2" style="display:block">ACP &middot; <b>53 routes</b></span></span></button>
+   <button class="row" type="button" aria-pressed="false"><i class="led "></i><span style="min-width:0"><span class="l1"><span class="nm">Kimi Code</span><span class="id">kimi</span><span class="id" style="margin-left:auto;color:var(--ink2)">2.5.2</span></span><span class="l2" style="display:block">ACP &middot; <b>54 routes</b></span></span></button>
+   <div class="row blk" aria-disabled="true"><i class="led dim"></i><span style="min-width:0"><span class="l1"><span class="nm">DSH</span><span class="id">dsh</span><span class="id" style="margin-left:auto;color:var(--ink2)">0.2.2-rc.1</span></span><span class="l2" style="display:block"><span class="blk-tag">BLOCKED</span></span><span class="why" style="display:block">Its profile names a banned default</span></span></div>
+   <button class="row" type="button" aria-pressed="false"><i class="led "></i><span style="min-width:0"><span class="l1"><span class="nm">Copilot</span><span class="id">copilot</span><span class="id" style="margin-left:auto;color:var(--ink2)">0.0.400</span></span><span class="l2" style="display:block">ACP</span></span></button>
+   <button class="row" type="button" aria-pressed="false"><i class="led "></i><span style="min-width:0"><span class="l1"><span class="nm">Muse</span><span class="id">muse</span><span class="id" style="margin-left:auto;color:var(--ink2)">1.4.20</span></span><span class="l2" style="display:block">ACP</span></span></button>
+   <button class="row" type="button" aria-pressed="false"><i class="led "></i><span style="min-width:0"><span class="l1"><span class="nm">Gemini CLI</span><span class="id">gemini</span><span class="id" style="margin-left:auto;color:var(--ink2)">0.65.0</span></span><span class="l2" style="display:block">ACP</span></span></button>
+  </div>
+ </section>
+
+ <section class="col" aria-label="Build">
+  <div class="ch"><span class="n">2</span><span class="lbl">BUILD</span><span class="lbl r">5 builds</span></div>
+  <div class="list">
+   <button class="row brow sel" type="button" aria-pressed="true"><i class="led "></i><span style="min-width:0"><span class="l1"><span class="nm">standard</span><span class="tag">STOCK</span></span><span class="d" style="display:block">Claude Code 2.1.325, as shipped</span></span></button>
+   <button class="row brow" type="button" aria-pressed="false"><i class="led dim"></i><span style="min-width:0"><span class="l1"><span class="nm">max</span><span class="tag">LAUNCHER</span></span><span class="d" style="display:block">Lean launcher, full tool set</span></span></button>
+   <button class="row brow" type="button" aria-pressed="false"><i class="led dim"></i><span style="min-width:0"><span class="l1"><span class="nm">lean</span><span class="tag">LAUNCHER</span></span><span class="d" style="display:block">Lean launcher, tools chosen automatically</span></span></button>
+   <button class="row brow" type="button" aria-pressed="false"><i class="led dim"></i><span style="min-width:0"><span class="l1"><span class="nm">tor</span><span class="tag">EGRESS</span></span><span class="d" style="display:block">Traffic leaves through Tor</span></span></button>
+   <button class="row brow" type="button" aria-pressed="false"><i class="led dim"></i><span style="min-width:0"><span class="l1"><span class="nm">inj-280</span><span class="tag">TREE</span></span><span class="d" style="display:block">Loose 2.1.280 tree, run by Bun</span></span></button>
+   <div style="margin-top:10px;border-top:1.5px solid var(--rule);padding:10px 10px 0">
+    <div class="lbl" style="color:var(--ink)">SELECTED BUILD</div>
+    <div class="kv2"><span>BINARY</span><b>~/.local/bin/claude</b></div>
+    <div class="kv2"><span>VERSION</span><b>2.1.325</b></div>
+    <div class="kv2"><span>DRIVER</span><b>Stream driver</b></div>
+    <div class="kv2"><span>ROUTES</span><b>59</b></div>
+   </div>
+  </div>
+  <div class="sub">
+   <div class="lbl" style="color:var(--ink)">PERMISSIONS</div>
+   <div class="seg2" role="group" aria-label="Permissions"><button type="button">Bypass</button><button class="on" type="button" aria-pressed="true">Ask first</button></div>
+   <div class="lbl" style="color:var(--ink);margin-top:14px">WORKING FOLDER</div>
+   <div class="fold"><span>~/Projects/aura-lab-wm/project/aura-ai &middot; main</span></div>
+  </div>
+ </section>
+
+ <section class="col" aria-label="Route rack">
+  <div class="ch"><span class="n">3</span><span class="lbl">ROUTE RACK</span>
+   <div class="legend r" aria-label="Health legend"><span><i class="led"></i>Answering</span><span><i class="led cold"></i>Cold, loads on first message</span><span><i class="led off"></i>Not answering</span></div></div>
+  <div class="rack"><div class="rin">
+   <div class="rh"><span></span><span>ROUTE &middot; WHERE IT RUNS</span><span>BILLING</span><span>PRICE / PLAN</span><span>CTX</span></div>
+   <div class="gh"><span class="t"><span class="lbl">ANTHROPIC &middot; YOUR PLAN</span><span class="chip plan">Plan</span></span></div>
+   <div class="rrw">
+   <button class="rr sel" type="button" aria-pressed="true"><i class="led "></i><span class="nm">Opus 5.5 &middot; 1M</span><span><span class="chip plan">Plan</span></span><span class="pr"><span class="leds w" aria-hidden="true"><i class="p " style="--f:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="z"></i><i class="z"></i></span><b>week 6%</b></span><span class="cx">1M</span></button>
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">Opus 4.8</span><span><span class="chip plan">Plan</span></span><span class="pr"><span class="leds w" aria-hidden="true"><i class="p " style="--f:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="z"></i><i class="z"></i></span><b>week 6%</b></span><span class="cx">&mdash;</span></button>
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">Sonnet 5</span><span><span class="chip plan">Plan</span></span><span class="pr"><span class="leds w" aria-hidden="true"><i class="p " style="--f:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="z"></i><i class="z"></i></span><b>week 6%</b></span><span class="cx">&mdash;</span></button>
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">Sonnet <span class="a">&middot; newest alias</span></span><span><span class="chip plan">Plan</span></span><span class="pr"><span class="leds w" aria-hidden="true"><i class="p " style="--f:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="z"></i><i class="z"></i></span><b>week 6%</b></span><span class="cx">&mdash;</span></button>
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">Haiku 5.5</span><span><span class="chip plan">Plan</span></span><span class="pr"><span class="leds w" aria-hidden="true"><i class="p " style="--f:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="z"></i><i class="z"></i></span><b>week 6%</b></span><span class="cx">&mdash;</span></button>
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">Haiku <span class="a">&middot; newest alias</span></span><span><span class="chip plan">Plan</span></span><span class="pr"><span class="leds w" aria-hidden="true"><i class="p " style="--f:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="z"></i><i class="z"></i></span><b>week 6%</b></span><span class="cx">&mdash;</span></button>
+   </div>
+   <div class="gh"><span class="t"><span class="lbl">NEAR AI &middot; VIA THE ROCCO GATEWAY</span><span class="chip met">Metered</span></span></div>
+   <div class="rrw"><button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">Qwen3.8 27B abliterated</span><span><span class="chip met">Metered</span></span><span class="pr"><b>$0.04</b> / <b>$1.35</b> per 1M</span><span class="cx">262k</span></button></div>
+   <div class="gh"><span class="t"><span class="lbl">ABLITERATION.AI</span><span class="chip met">Metered</span></span></div>
+   <div class="rrw">
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">Base</span><span><span class="chip met">Metered</span></span><span class="pr"><b>$3</b> / <b>$3</b> per 1M</span><span class="cx">256k</span></button>
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">GLM-5.3 large</span><span><span class="chip met">Metered</span></span><span class="pr"><b>$5</b> / <b>$5</b> per 1M</span><span class="cx">1M</span></button>
+   </div>
+   <div class="gh"><span class="t"><span class="lbl">OLLAMA CLOUD</span><span class="chip unp">Unpriced</span></span><span class="note">Bills per token; its rate isn&rsquo;t in the catalogue</span></div>
+   <div class="rrw">
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">GLM-5.2</span><span><span class="chip unp">Unpriced</span></span><span class="pr">rate not listed</span><span class="cx">131k</span></button>
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">Kimi K2.6</span><span><span class="chip unp">Unpriced</span></span><span class="pr">rate not listed</span><span class="cx">131k</span></button>
+   </div>
+   <div class="gh"><span class="t"><span class="lbl">ROCCO &middot; GPU SERVER</span><span class="chip unp">Unpriced</span></span></div>
+   <div class="rrw">
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">Dots OCR</span><span><span class="chip unp">Unpriced</span></span><span class="pr">rate not listed</span><span class="cx">131k</span></button>
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">Gemma 3</span><span><span class="chip unp">Unpriced</span></span><span class="pr">rate not listed</span><span class="cx">131k</span></button>
+   <button class="rr" type="button" aria-pressed="false"><i class="led "></i><span class="nm">GLM</span><span><span class="chip unp">Unpriced</span></span><span class="pr">rate not listed</span><span class="cx">131k</span></button>
+   </div>
+   <div class="more">+ 46 more routes &middot; 59 in all</div>
+  </div></div>
+ </section>
+</div>
+
+<div class="pbar">
+ <div class="pl">
+  <div class="pth"><span class="hop">CLAUDE CODE 2.1.325 <em>&middot; STANDARD</em></span><span class="cab"></span><span class="hop">OPUS 5.5 <em>&middot; 1M</em></span><span class="cab"></span><span class="hop">ANTHROPIC <span class="chip plan">Plan</span></span><span class="wk">on your plan &middot; week 6%</span></div>
+  <div class="sub2"><span class="k">FOLDER</span><b>~/Projects/aura-lab-wm/project/aura-ai</b> &middot; main</div>
+ </div>
+ <div class="btns"><button class="btn" type="button">Cancel <kbd>esc</kbd></button><button class="btn fill" type="button">Start session <kbd>&#9166;</kbd></button></div>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return { themeClass: (this.props.theme ?? 'dark') === 'light' ? 't-light' : 't-dark' };
+}
+}
+</script>
+</body>
+</html>

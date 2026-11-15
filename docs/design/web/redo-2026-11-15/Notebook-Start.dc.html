@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Start · Notebook</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=Martian+Mono:wdth,wght@75..112.5,100..800&display=swap">
+<style>
+body{margin:0}
+.root{--chrome:#050505;--on1:#f4f6f4;--on2:#b6bdb8;--on3:#98a09b;
+  width:100%;min-height:100vh;display:flex;flex-direction:column;background:var(--paper);color:var(--ink);
+  font-family:'Archivo',system-ui,sans-serif;font-variation-settings:"wdth" 100;font-size:16.5px;line-height:1.6;box-sizing:border-box}
+.root *,.root *::before,.root *::after{box-sizing:border-box}
+.root.t-light{--paper:#ffffff;--tint:#f5f7f5;--ink:#0e1311;--ink2:#39433e;--ink3:#5c6661;--hair:#dde2df;--brand:#009051;--brand-ink:#00713f;--live:#c2410c;
+  --delbg:#fbeaea;--deltx:#9b1c1c;--addbg:#e7f5ee;--addtx:#05603a;--hatch:#3f9d8b;--mint:#70c0b0;--btn:#00713f;--btntx:#ffffff;
+  --plan-b:#1d4ed8;--plan-t:#1d4ed8;--plan-f:#e8eefc;--met-b:#92400e;--met-t:#92400e;--met-f:#fdf3e1;--unp-b:#3f4a45;--unp-t:#3f4a45;--unp-f:#eceeed}
+.root.t-dark{--paper:#0f1311;--tint:#151a17;--ink:#ecf0ed;--ink2:#b8c1bc;--ink3:#8f9994;--hair:#28312d;--brand:#16b877;--brand-ink:#16b877;--live:#f0703a;
+  --delbg:#2a1517;--deltx:#f19a9a;--addbg:#10261c;--addtx:#6fd9a6;--hatch:#75ccb1;--mint:#75ccb1;--btn:#00713f;--btntx:#ffffff;
+  --plan-b:#7b9cf5;--plan-t:#a9c0ff;--plan-f:#16203f;--met-b:#c58a3b;--met-t:#f3c27a;--met-f:#2b1f0c;--unp-b:#6e7973;--unp-t:#c0c8c3;--unp-f:#1e2420}
+.root a{color:inherit;text-decoration:none}
+.root button{font:inherit;color:inherit;cursor:pointer;border-radius:0}
+.root :focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.mono{font-family:'Martian Mono',ui-monospace,monospace;font-variation-settings:"wdth" 100}
+
+/* chrome */
+.chrome{height:52px;flex:none;background:var(--chrome);color:var(--on1);display:flex;align-items:center;gap:22px;padding:0 20px;line-height:1}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:19px;font-variation-settings:"wdth" 118;letter-spacing:-.01em;color:var(--on1)}
+.brand img{width:30px;height:30px;display:block}
+.cnav{display:flex;gap:2px;align-self:stretch}
+.cnav a{display:flex;align-items:center;padding:0 12px;font-size:14.5px;font-weight:500;color:var(--on2);border-bottom:2px solid transparent;margin-bottom:0}
+.cnav a.on{color:var(--on1);font-weight:650;border-bottom-color:#16b877}
+.csearch{white-space:nowrap;flex:1;min-width:0;max-width:430px;height:32px;border:1px solid #2c322e;display:flex;align-items:center;gap:10px;padding:0 12px;font-size:12px;color:var(--on3);background:#0b0d0c}
+.csearch svg{flex:none}
+.csearch .k{margin-left:auto;flex:none;font-size:10.5px;border:1px solid #3a413c;padding:2px 5px;color:var(--on2)}
+.cpath{margin-left:auto;font-size:11.5px;color:var(--on2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.cnew{height:34px;flex:none;background:#00713f;border:0;color:#fff;font-weight:650;font-size:14px;padding:0 14px;display:flex;align-items:center;gap:10px;font-family:inherit}
+.cnew .k{font-size:11px;opacity:.85}
+
+
+.chip.unp{color:var(--unp-t);border-color:var(--unp-b);background:var(--unp-f)}
+.btn{height:34px;padding:0 16px;border:1px solid var(--ink);background:var(--paper);color:var(--ink);font-weight:650;font-size:14px;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.btn.pri{background:var(--btn);border-color:var(--btn);color:var(--btntx)}
+.btn .k{font-family:'Martian Mono',monospace;font-size:10.5px;font-weight:500;opacity:.85}
+
+/* sentence band */
+.band{flex:none;border-bottom:1.5px solid var(--ink);padding:18px 48px 20px;background:var(--paper)}
+.bh{display:flex;justify-content:space-between;align-items:baseline;gap:20px;flex-wrap:wrap}
+.eyebrow{font-family:'Martian Mono',monospace;font-size:11.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--live);font-weight:700;line-height:18px}
+.facts{font-family:'Martian Mono',monospace;font-size:11.5px;color:var(--ink2);letter-spacing:.02em;line-height:18px}
+.facts b{color:var(--ink);font-weight:600}
+.sent{margin:14px 0 0;max-width:1400px;font-size:30px;line-height:1.42;font-weight:500;font-variation-settings:"wdth" 112;letter-spacing:-.012em;color:var(--ink)}
+.pick{font:inherit;font-weight:750;font-variation-settings:"wdth" 112;letter-spacing:inherit;color:var(--ink);background:none;border:0;border-bottom:2px solid var(--brand);padding:0 1px;margin:0;line-height:1.15;cursor:pointer;display:inline-flex;align-items:baseline;gap:7px;vertical-align:baseline}
+.nw{white-space:nowrap}
+.pick{white-space:nowrap}
+.pick svg{align-self:center;flex:none;margin-top:3px}
+.pick.mono{font-family:'Martian Mono',monospace;font-size:.74em;font-variation-settings:"wdth" 100;font-weight:700;letter-spacing:-.02em}
+.sent .chip{font-size:11px;height:22px;margin-left:2px;vertical-align:.18em}
+
+/* catalogue */
+.cat{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.2fr)}
+.col{min-width:0;min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--hair)}
+.col:last-child{border-right:0;background:var(--paper)}
+.col.tint{background:var(--tint)}
+.ch{flex:none;display:flex;justify-content:space-between;align-items:baseline;padding:14px 32px 9px;border-bottom:1.5px solid var(--ink);font-family:'Martian Mono',monospace;font-size:11.5px;letter-spacing:.09em;text-transform:uppercase;font-weight:700;color:var(--ink);line-height:18px}
+.ch span{font-weight:500;color:var(--ink3);letter-spacing:.04em}
+.cb{flex:1 1 auto;min-height:0;overflow:auto;padding:6px 32px 18px}
+.it{display:block;width:100%;text-align:left;background:none;border:0;padding:0;margin:0;color:var(--ink2);font:inherit;cursor:pointer}
+.lr{display:flex;align-items:baseline;gap:8px;min-width:0}
+.lr .dots{flex:1 1 20px;min-width:14px;height:0;border-bottom:2px dotted var(--ink3);opacity:.7;position:relative;top:-3px}
+.bul{flex:none;width:10px;height:10px;border:1.5px solid var(--ink3);display:inline-block;align-self:center;position:relative;top:0}
+.sel .bul{background:var(--brand);border-color:var(--brand)}
+.sel{color:var(--ink)}
+.sel .nm{font-weight:750}
+.nm{font-weight:550;font-variation-settings:"wdth" 108;font-size:16px}
+.mn{font-family:'Martian Mono',monospace;font-size:11.5px;color:var(--ink3);letter-spacing:.01em;font-variant-numeric:tabular-nums}
+.sel .mn{color:var(--ink2)}
+.rt{font-family:'Martian Mono',monospace;font-size:11.5px;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap}
+/* agents */
+.ag{padding:5px 0 5px;border-bottom:1px solid var(--hair)}
+.ag:last-child{border-bottom:0}
+.ag .no{flex:none;width:24px;font-family:'Martian Mono',monospace;font-size:11.5px;color:var(--ink3);font-weight:500}
+.ag .sub{display:block;padding-left:44px;margin-top:0;line-height:17px}
+.ag.blocked .nm{color:var(--ink3);font-weight:500}
+.ag.blocked .bul{border-style:dashed}
+.blk{font-family:'Martian Mono',monospace;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--deltx);border:1px solid var(--deltx);padding:0 6px;line-height:16px}
+.ag .why{display:block;padding-left:44px;font-size:13.5px;line-height:18px;color:var(--ink3);margin-top:1px}
+/* builds */
+.bd{padding:10px 0 9px;border-bottom:1px solid var(--hair)}
+.bd .desc{display:block;padding-left:18px;font-size:14px;line-height:19px;color:var(--ink2);margin-top:1px}
+.bd .tag{font-family:'Martian Mono',monospace;font-size:10.5px;letter-spacing:.09em;font-weight:600;color:var(--ink2)}
+.sec{margin-top:22px}
+.sech{font-family:'Martian Mono',monospace;font-size:11.5px;letter-spacing:.09em;text-transform:uppercase;font-weight:700;color:var(--ink);padding:9px 0 8px;border-bottom:1.5px solid var(--ink);line-height:18px;margin-bottom:4px}
+.set{padding:10px 0}
+.seg{display:inline-flex;border:1px solid var(--ink)}
+.seg button{border:0;background:var(--paper);color:var(--ink2);height:28px;padding:0 13px;font-size:13.5px;font-weight:550}
+.seg button+button{border-left:1px solid var(--ink)}
+.seg button.on{background:var(--ink);color:var(--paper);font-weight:700}
+/* routes */
+.grp{margin-top:9px}
+.grp:first-child{margin-top:4px}
+.gh{display:flex;align-items:center;gap:10px;padding:4px 0 4px;font-family:'Martian Mono',monospace;font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-weight:700;color:var(--ink);border-bottom:1px solid var(--ink);flex-wrap:wrap}
+.gh .unit{margin-left:auto;font-weight:500;color:var(--ink3);letter-spacing:.03em;text-transform:none;font-size:10.5px}
+.gnote{display:block;font-size:13px;line-height:17px;color:var(--ink3);padding:4px 0 2px}
+.rr{padding:1px 0;line-height:20px}
+.rr .nm{font-size:15px}
+.hd{flex:none;width:11px;height:11px;border-radius:50%;display:inline-block;align-self:center;margin-left:4px}
+.hd.ok{background:var(--brand)}
+.hd.cold{background:linear-gradient(90deg,#b4690e 50%,transparent 50%);border:1.5px solid #b4690e}
+.hd.off{border:1.5px solid var(--ink3)}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-family:'Martian Mono',monospace;font-size:10px;color:var(--ink2);padding:8px 0 0;line-height:16px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend .hd{margin:0}
+.lg{flex:none;padding:7px 32px 7px;border-bottom:1px solid var(--hair);gap:18px}
+.more{font-family:'Martian Mono',monospace;font-size:11.5px;color:var(--brand-ink);font-weight:600;padding:8px 0 0;display:block}
+
+/* footer */
+.foot{flex:none;min-height:64px;background:var(--chrome);color:var(--on1);display:flex;align-items:center;gap:24px;padding:10px 32px;flex-wrap:wrap}
+.sum{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:15px;min-width:0}
+.sum b{font-weight:700;font-variation-settings:"wdth" 108}
+.sum .v{font-family:'Martian Mono',monospace;font-size:12px;color:var(--on2)}
+.sum .dash{width:24px;height:1.5px;background:var(--on3)}
+.sum .mn2{font-family:'Martian Mono',monospace;font-size:12px;color:var(--on2)}
+.fa{margin-left:auto;display:flex;gap:10px}
+.foot .btn{height:38px;background:transparent;border-color:#5b635e;color:var(--on1)}
+.foot .btn.pri{background:#00713f;border-color:#00713f;color:#fff}
+.foot .btn .k{opacity:.8}
+
+@media (min-width:901px){.root{height:100vh}}
+@media (max-width:900px){
+  .chrome{height:auto;flex-wrap:wrap;gap:8px 14px;padding:10px 16px}
+  .csearch,.cpath{display:none}
+  .cnav{order:3;width:100%;overflow-x:auto;align-self:auto;height:36px}
+  .cnew{margin-left:auto}
+  .band{padding:20px 16px 22px}
+  .pick.mono{white-space:normal;overflow-wrap:anywhere;font-size:.6em}
+  .sum .dash{display:none}.sum{gap:6px 14px}
+  .sent{font-size:23px;line-height:1.5}
+  .cat{display:block}
+  .col{border-right:0;border-bottom:1px solid var(--hair)}
+  .cb{overflow:visible;padding:6px 16px 18px}
+  .ch{padding:14px 16px 9px}
+  .foot{padding:14px 16px}.fa{margin-left:0;width:100%}
+}
+.chip{display:inline-flex;align-items:center;height:20px;padding:0 7px;border:1px solid;font-family:'Martian Mono',monospace;font-size:10.5px;font-weight:600;letter-spacing:.03em;line-height:1;vertical-align:middle;white-space:nowrap}
+.chip.plan{color:var(--plan-t);border-color:var(--plan-b);background:var(--plan-f)}
+.chip.met{color:var(--met-t);border-color:var(--met-b);background:var(--met-f)}
+.dot{width:11px;height:11px;border:1.5px solid var(--ink);border-radius:50%;display:inline-block;flex:none}
+</style>
+</helmet>
+<div class="root {{themeClass}}">
+
+<header class="chrome">
+  <a class="brand" href="#"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab mark">aura·ai</a>
+  <nav class="cnav" aria-label="Screens">
+    <a class="on" href="#" aria-current="page">Sessions</a><a href="#">Routes</a><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a>
+  </nav>
+  <div class="csearch mono"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span style="min-width:0;overflow:hidden;text-overflow:ellipsis">Search sessions or run a command</span><span class="k">⌘K</span></div>
+  <div class="cpath mono">~/Projects/aura-lab-wm/project/aura-ai · main</div>
+  <button class="cnew" type="button">New session <span class="k mono">⌘T</span></button>
+</header>
+
+<section class="band" aria-label="Start a session">
+  <div class="bh"><span class="eyebrow">New session</span><span class="facts"><b>10</b> agents installed · <b>59</b> routes for Claude Code · <b>$1.91</b> charged today</span></div>
+  <p class="sent">Run <button class="pick" type="button">Claude Code<svg width="11" height="7" viewBox="0 0 11 7" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 1l4.5 4.5L10 1"/></svg></button> <span class="nw">(<button class="pick" type="button">standard<svg width="11" height="7" viewBox="0 0 11 7" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 1l4.5 4.5L10 1"/></svg></button>)</span> on <button class="pick" type="button">Opus 5.5 · 1M<svg width="11" height="7" viewBox="0 0 11 7" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 1l4.5 4.5L10 1"/></svg></button>, billed to <button class="pick" type="button">your Anthropic plan<svg width="11" height="7" viewBox="0 0 11 7" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 1l4.5 4.5L10 1"/></svg></button> <span class="chip plan">Plan</span>, in <button class="pick mono" type="button">~/Projects/aura-lab-wm/project/aura-ai<svg width="11" height="7" viewBox="0 0 11 7" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 1l4.5 4.5L10 1"/></svg></button> <span class="nw">(<button class="pick" type="button">main<svg width="11" height="7" viewBox="0 0 11 7" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 1l4.5 4.5L10 1"/></svg></button>)</span>, <button class="pick" type="button">asking first<svg width="11" height="7" viewBox="0 0 11 7" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 1l4.5 4.5L10 1"/></svg></button> before commands.</p>
+</section>
+
+<main class="cat">
+  <section class="col" aria-label="Agents">
+    <div class="ch">Agents <span>10 installed</span></div>
+    <div class="cb">
+<button class="it ag sel" type="button"><span class="lr"><span class="no">01</span><span class="bul"></span><span class="nm">Claude Code</span><span class="dots"></span><span class="mn">claude</span></span><span class="sub mn">2.1.325 · Stream driver · 59 routes</span></button>
+<button class="it ag" type="button"><span class="lr"><span class="no">02</span><span class="bul"></span><span class="nm">Codex</span><span class="dots"></span><span class="mn">codex</span></span><span class="sub mn">0.167.2 · App server driver · 54 routes</span></button>
+<button class="it ag" type="button"><span class="lr"><span class="no">03</span><span class="bul"></span><span class="nm">Grok</span><span class="dots"></span><span class="mn">grok</span></span><span class="sub mn">1.0.77 · ACP driver · 54 routes</span></button>
+<button class="it ag" type="button"><span class="lr"><span class="no">04</span><span class="bul"></span><span class="nm">Antigravity</span><span class="dots"></span><span class="mn">agy</span></span><span class="sub mn">1.5.9 · ACP driver</span></button>
+<button class="it ag" type="button"><span class="lr"><span class="no">05</span><span class="bul"></span><span class="nm">Qwen Code</span><span class="dots"></span><span class="mn">qwen</span></span><span class="sub mn">0.27.1 · ACP driver · 53 routes</span></button>
+<button class="it ag" type="button"><span class="lr"><span class="no">06</span><span class="bul"></span><span class="nm">Kimi Code</span><span class="dots"></span><span class="mn">kimi</span></span><span class="sub mn">2.5.2 · ACP driver · 54 routes</span></button>
+<button class="it ag blocked" type="button"><span class="lr"><span class="no">07</span><span class="bul"></span><span class="nm">DSH</span><span class="dots"></span><span class="blk">Blocked</span></span><span class="sub mn">0.2.2-rc.1</span><span class="why">Its profile names a banned default</span></button>
+<button class="it ag" type="button"><span class="lr"><span class="no">08</span><span class="bul"></span><span class="nm">Copilot</span><span class="dots"></span><span class="mn">copilot</span></span><span class="sub mn">0.0.400 · ACP driver</span></button>
+<button class="it ag" type="button"><span class="lr"><span class="no">09</span><span class="bul"></span><span class="nm">Muse</span><span class="dots"></span><span class="mn">muse</span></span><span class="sub mn">1.4.20 · ACP driver</span></button>
+<button class="it ag" type="button"><span class="lr"><span class="no">10</span><span class="bul"></span><span class="nm">Gemini CLI</span><span class="dots"></span><span class="mn">gemini</span></span><span class="sub mn">0.65.0 · ACP driver</span></button>
+    </div>
+  </section>
+  <section class="col tint" aria-label="Builds and settings">
+    <div class="ch">Builds <span>Claude Code · 5</span></div>
+    <div class="cb">
+<button class="it bd sel" type="button"><span class="lr"><span class="bul"></span><span class="nm">standard</span><span class="dots"></span><span class="tag">STOCK</span></span><span class="desc">Claude Code 2.1.325, as shipped</span><span class="desc mn" style="margin-top:2px">~/.local/bin/claude</span></button>
+<button class="it bd" type="button"><span class="lr"><span class="bul"></span><span class="nm">max</span><span class="dots"></span><span class="tag">LAUNCHER</span></span><span class="desc">Lean launcher, full tool set</span></button>
+<button class="it bd" type="button"><span class="lr"><span class="bul"></span><span class="nm">lean</span><span class="dots"></span><span class="tag">LAUNCHER</span></span><span class="desc">Lean launcher, tools chosen automatically</span></button>
+<button class="it bd" type="button"><span class="lr"><span class="bul"></span><span class="nm">tor</span><span class="dots"></span><span class="tag">EGRESS</span></span><span class="desc">Traffic leaves through Tor</span></button>
+<button class="it bd" type="button"><span class="lr"><span class="bul"></span><span class="nm">inj-280</span><span class="dots"></span><span class="tag">TREE</span></span><span class="desc">Loose 2.1.280 tree, run by Bun</span></button>
+
+      <div class="sec">
+        <div class="sech">Settings</div>
+        <div class="set"><span class="lr"><span class="nm" style="font-weight:550">Permissions</span><span class="dots"></span><span class="seg" role="group" aria-label="Permissions"><button type="button">Bypass</button><button type="button" class="on" aria-pressed="true">Ask first</button></span></span></div>
+        <div class="set"><span class="lr"><span class="nm" style="font-weight:550">Working folder</span><span class="dots"></span><span class="rt" style="color:var(--ink);font-weight:600">main</span></span><span class="mn" style="display:block;margin-top:4px;color:var(--ink);font-size:12px">~/Projects/aura-lab-wm/project/aura-ai</span></div>
+      </div>
+    </div>
+  </section>
+  <section class="col" aria-label="Routes">
+    <div class="ch">Routes <span>59 · $ in / out per 1M · ctx</span></div>
+    <div class="legend lg"><span><i class="hd ok"></i>Answering</span><span><i class="hd cold"></i>Cold, loads on first message</span><span><i class="hd off"></i>Not answering</span></div>
+    <div class="cb">
+<div class="grp"><div class="gh"><span>Anthropic · your plan</span><span class="chip plan">Plan</span><span class="unit">plan usage</span></div><button class="it rr sel" type="button"><span class="lr"><span class="bul"></span><span class="nm">Opus 5.5 · 1M</span><span class="dots"></span><span class="rt">week 6%</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+<button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">Opus 4.8</span><span class="dots"></span><span class="rt">week 6%</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+<button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">Sonnet 5</span><span class="dots"></span><span class="rt">week 6%</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+<button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">Sonnet · newest alias</span><span class="dots"></span><span class="rt">—</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+<button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">Haiku 5.5</span><span class="dots"></span><span class="rt">week 6%</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+<button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">Haiku · newest alias</span><span class="dots"></span><span class="rt">—</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+</div>
+<div class="grp"><div class="gh"><span>NEAR AI · via the rocco gateway</span><span class="chip met">Metered</span></div><button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">Qwen3.8 27B abliterated</span><span class="dots"></span><span class="rt">$0.04 / $1.35 · 262k</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+</div>
+<div class="grp"><div class="gh"><span>abliteration.ai</span><span class="chip met">Metered</span></div><button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">Base</span><span class="dots"></span><span class="rt">$3 / $3 · 256k</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+<button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">GLM-5.3 large</span><span class="dots"></span><span class="rt">$5 / $5 · 1M</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+</div>
+<div class="grp"><div class="gh"><span>Ollama cloud</span><span class="chip unp">Unpriced</span><span class="unit">context</span></div><span class=gnote>Ollama cloud bills per token; its rate isn’t in the catalogue.</span><button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">GLM-5.2</span><span class="dots"></span><span class="rt">131k</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+<button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">Kimi K2.6</span><span class="dots"></span><span class="rt">131k</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+</div>
+<div class="grp"><div class="gh"><span>rocco · GPU server</span><span class="chip unp">Unpriced</span><span class="unit">context</span></div><button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">Dots OCR</span><span class="dots"></span><span class="rt">131k</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+<button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">Gemma 3</span><span class="dots"></span><span class="rt">131k</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+<button class="it rr" type="button"><span class="lr"><span class="bul"></span><span class="nm">GLM</span><span class="dots"></span><span class="rt">131k</span><span class="hd ok" role="img" aria-label="Answering"></span></span></button>
+</div>
+      <span class="more">… +45 more routes · 59 in all</span>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="sum"><b>Claude Code</b> <span class="v">2.1.325 · standard</span><span class="dash"></span><b>Opus 5.5 · 1M</b><span class="dash"></span><b>Anthropic</b> <span class="mn2">· on your plan · week 6%</span></div>
+  <div class="fa"><button class="btn" type="button">Cancel <span class="k">esc</span></button><button class="btn pri" type="button">Start session <span class="k">⏎</span></button></div>
+</footer>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"light"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return { themeClass: (this.props.theme ?? 'light') === 'light' ? 't-light' : 't-dark' };
+}
+}
+</script>
+</body>
+</html>
