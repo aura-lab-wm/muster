@@ -15,6 +15,7 @@
 .chrome .crumb { font-family: var(--code); font-size: 11px; color: var(--on-chrome-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
 .chrome .crumb b { color: var(--on-chrome); font-weight: 400; }
 .chrome .cash { font-size: 11px; letter-spacing: .04em; color: var(--on-chrome-2); white-space: nowrap; }
+.chrome .cash .stale { font-style: normal; border: 1px solid var(--on-chrome-2); padding: 0 4px; margin-left: 2px; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
 .chrome .cash b { color: var(--on-chrome); font-weight: 600; }
 .chrome .bypass { display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px; border: 1px solid var(--chrome-btn-line); font-size: 10.5px; font-weight: 600; letter-spacing: var(--label-track); text-transform: uppercase; color: var(--on-chrome); white-space: nowrap; }
 .chrome .bypass i { width: 8px; height: 8px; background: var(--chrome-attn); }

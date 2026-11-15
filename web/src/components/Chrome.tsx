@@ -22,7 +22,7 @@ export function Chrome(p: {
   /** Shown instead of the folder, e.g. while the connection is down. */
   status?: string;
   /** "$X today · week N%": today's charged amount and the tightest weekly plan window. */
-  cash?: { today: string; weekPct: number | null };
+  cash?: { today: string; week: { pct: number; stale: boolean; provider: string } | null };
   permission?: "bypass" | "ask" | null;
   newSession?: boolean;
   extra?: ReactNode;
@@ -46,7 +46,7 @@ export function Chrome(p: {
       </button>
       {p.status ? <div className="crumb" role="status">{p.status}</div> : p.folder ? <div className="crumb" title={p.folder}><b>{p.folder}</b>{p.branch ? ` · ${p.branch}` : ""}</div> : null}
       {p.cash && (
-        <div className="cash"><b>{p.cash.today}</b> today{p.cash.weekPct != null && <> · week <b>{Math.round(p.cash.weekPct)}%</b></>}</div>
+        <div className="cash"><b>{p.cash.today}</b> today{p.cash.week && <> · <span title={`${p.cash.week.provider} plan, all models, this week`}>week <b>{Math.round(p.cash.week.pct)}%</b>{p.cash.week.stale && <em className="stale"> stale</em>}</span></>}</div>
       )}
       {p.permission && (
         <span className={`bypass ${p.permission}`}><i aria-hidden="true" />{p.permission === "bypass" ? "Bypass" : "Ask"}</span>

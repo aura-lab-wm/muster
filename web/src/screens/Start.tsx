@@ -268,7 +268,7 @@ export function StartScreen() {
                           <span className="rn"><span className="nm">{r.model}</span></span>
                           <span className="hl">{r.limit ? "Limit reached" : r.disabled ? "Unavailable" : HEALTH_WORD[r.health]}</span>
                           <span><Chip billing={r.billing} platform={boot?.platform} /></span>
-                          <span className={`pr${pp != null ? " pm" : ""}`}>{pp != null ? <><Meter pct={pp} limit={pp >= 80} label={`${Math.round(pp)} percent of the plan window`} /><span>{r.plan_use}</span></> : price(r)}</span>
+                          <span className={`pr${pp != null ? " pm" : ""}`}>{pp != null ? <><Meter pct={pp} label={`${Math.round(pp)} percent of the plan window`} /><span>{r.plan_use}</span></> : price(r)}</span>
                           <span className="cx">{tokens(r.context)}</span>
                         </button>
                       );

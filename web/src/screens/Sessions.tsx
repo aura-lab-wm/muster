@@ -5,14 +5,15 @@ import { Chip, Meter, Rich } from "../components/ui";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
 import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, pad2, pct, price, resetDate, seconds, sessionHeadline, startAgainHref, tokens, usd } from "../format";
 import { go, href } from "../route";
-import { contextTape, ganttOf, initSession, needsYou, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { contextTape, ganttOf, initSession, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { changesKey, latestChanged } from "../state/changes";
+import { cacheLeftMs } from "../state/cache";
+import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
 import { useRoutes } from "../state/routes";
+import { windowsFor } from "../state/weekly";
 import { useAsync, useStore, type History, type SessionRow } from "../state/store";
 
-const PROVIDER: Record<string, string> = { claude: "Anthropic", codex: "OpenAI", grok: "xAI" };
 const EARLIER_CAP = 30;
-/** Anthropic's prompt cache lives about five minutes after its last use. */
-const CACHE_TTL_MS = 5 * 60_000;
 
 function errText(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : String(e);
@@ -70,6 +71,8 @@ export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette
   const currentId = current?.id ?? null;
   useEffect(() => {
     select(currentId);
+    // Opening a session brings its own open request up in the needs-you bar.
+    if (currentId) selectRequest({ session: currentId });
   }, [currentId, select]);
 
   return (
@@ -175,7 +178,7 @@ function Channel({ s, n, sel, name, now, log }: { s: SessionRow; n?: number; sel
   const cls = ["sx-ch", sel ? "sel" : "", s.needs_you ? "attn" : "", ended ? "ended" : ""].filter(Boolean).join(" ");
   const idleMin = !ended && s.status === "idle" && log ? Math.max(0, Math.round((now - startMs - log.lastT) / 60_000)) : null;
   return (
-    <a href={href("sessions", s.id)} className={cls} aria-current={sel ? "true" : undefined} aria-label={`${n ? `Channel ${n}, ` : ""}${name}, ${model}, ${ended ? `ended ${ageOf(s.ended_at ?? s.started_at)}` : status.toLowerCase()}`}>
+    <a href={href("sessions", s.id)} className={cls} aria-current={sel ? "true" : undefined} onClick={() => selectRequest({ session: s.id })} aria-label={`${n ? `Channel ${n}, ` : ""}${name}, ${model}, ${rowTitle(s)}, ${ended ? `ended ${ageOf(s.ended_at ?? s.started_at)}` : status.toLowerCase()}`}>
       <div className="sx-r1">
         {ended ? (
           <span className="st"><i className="sx-led off" aria-hidden="true" />Ended {ageOf(s.ended_at ?? s.started_at)}</span>
@@ -211,6 +214,7 @@ function Channel({ s, n, sel, name, now, log }: { s: SessionRow; n?: number; sel
               : s.status === "idle" && idleMin != null ? <span>idle {durationMin(idleMin)}</span>
               : s.cost ? <b>{usd(s.cost.est_usd, true)}</b> : null}
           </div>
+          <div className="sx-title" title={s.title ?? undefined}>{rowTitle(s)}</div>
         </>
       )}
     </a>
@@ -221,12 +225,12 @@ function Channel({ s, n, sel, name, now, log }: { s: SessionRow; n?: number; sel
 function NeedsYouBar() {
   const { sessions, logs, agents, say } = useStore();
   const now = useNow();
+  const chosen = useInboxSel();
   const [busy, setBusy] = useState<string | null>(null);
-  // A permission request left open in an ended session's log is history, not something to answer.
-  const inbox = needsYou(logs).filter((x) => sessions.find((s) => s.id === x.session)?.needs_you);
-  const first = inbox[0];
-  if (!first) return null;
-  const { session, perm } = first;
+  const inbox = inboxOf(sessions, logs);
+  const shown = pickShown(inbox, chosen);
+  if (!shown) return null;
+  const { session, perm } = shown.req;
   const sum = sessions.find((s) => s.id === session);
   const name = sum ? agents.find((a) => a.name === sum.agent)?.display ?? sum.agent : session;
   const live = sessions.filter((s) => !isEnded(s));
@@ -237,8 +241,9 @@ function NeedsYouBar() {
     setBusy(perm.id);
     try { await api.permission(session, perm.id, opt); } catch (e) { say(errText(e)); } finally { setBusy(null); }
   };
+  const go_ = (dir: 1 | -1) => { const r = stepRequest(inbox, shown.index, dir); if (r) selectRequest({ session: r.session, perm: r.perm.id }); };
   return (
-    <section className="sx-need" aria-label="Needs you" data-perm={perm.id}>
+    <section className="sx-need" aria-label="Needs you" data-perm={perm.id} data-session={session}>
       <span className="tri" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1.5 15 14H1z" fill="currentColor" /><rect x="7.2" y="6" width="1.6" height="4.2" fill="var(--panel)" /><rect x="7.2" y="11" width="1.6" height="1.6" fill="var(--panel)" /></svg></span>
       <div className="mx" role="alert">
         <a className="lbl" href={href("sessions", session)}>{idx >= 0 ? `CH ${pad2(idx + 1)}` : "Session"}</a>
@@ -251,7 +256,11 @@ function NeedsYouBar() {
         {opts.includes("allow_always") && <button type="button" className="btn" disabled={busy === perm.id} onClick={() => void decide("allow_always")}>Always allow</button>}
         {opts.includes("reject_once") && <button type="button" className="btn" disabled={busy === perm.id} onClick={() => void decide("reject_once")}>Reject</button>}
         {opts.includes("reject_always") && !opts.includes("reject_once") && <button type="button" className="btn" disabled={busy === perm.id} onClick={() => void decide("reject_always")}>Never allow</button>}
-        <span className="lbl of">1 of {inbox.length}</span>
+        <span className="reqnav">
+          {inbox.length > 1 && <button type="button" className="btn sm" aria-label="Previous request" onClick={() => go_(-1)}>‹</button>}
+          <span className="lbl of" aria-live="polite">{shown.index + 1} of {inbox.length}</span>
+          {inbox.length > 1 && <button type="button" className="btn sm" aria-label="Next request" onClick={() => go_(1)}>›</button>}
+        </span>
       </div>
     </section>
   );
@@ -709,8 +718,8 @@ function ContextSec({ summary, log }: { summary: SessionRow; log: SessionState }
   const ended = isEnded(summary);
   const p = pct(used, size);
   const cache = log.cacheRead;
-  // The Anthropic cache is refreshed by every call, so it runs out about five minutes after the last event.
-  const left = !ended && summary.agent === "claude" && (cache ?? 0) > 0 ? Date.parse(summary.started_at) + log.lastT + CACHE_TTL_MS - now : null;
+  // Only a model call that reported cache use renews the cache, and only for a provider whose cache lifetime is known.
+  const left = ended ? null : cacheLeftMs(summary.agent, Date.parse(summary.started_at), log.cacheT, now);
   const hot = left != null && left > 0;
   return (
     <div className="sx-sec">
@@ -772,8 +781,7 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
   const rec = det?.turns[det.turns.length - 1];
   const turnApi = turn?.costUsd ?? (rec?.cost ? (summary.billing === "metered" ? rec.cost.charged_usd : rec.cost.est_usd) : null);
   const sessionEst = summary.cost?.est_usd ?? log.turns.reduce((a, t) => a + (t.costUsd ?? 0), 0);
-  const provider = PROVIDER[summary.agent];
-  const wins = money?.plan_windows.filter((w) => w.provider === provider) ?? [];
+  const wins = windowsFor(money?.plan_windows ?? [], summary.agent);
   const has5 = wins.some((w) => /5/.test(w.window));
   const resets = (iso: string | number | null | undefined) => {
     const d = resetDate(iso);
@@ -805,13 +813,25 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
 
 function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const { say } = useStore();
-  const logFiles = lastFiles(log);
   const logTurn = [...log.turns].reverse().find((t) => Object.keys(t.files).length) ?? null;
-  const { data } = useAsync(() => api.changes(summary.id), [summary.id, log.turns.length, Object.keys(logFiles).length]);
-  // With no stored events the snapshot record (what changed per turn) stands in for the log.
-  const snapTurn = !logTurn && data ? [...data.turns].reverse().find((t) => t.files.length) ?? null : null;
-  const files: Record<string, { added: number; removed: number }> = logTurn ? logFiles : Object.fromEntries((snapTurn?.files ?? []).map((f) => [f.path, { added: f.added, removed: f.removed }]));
-  const turn: { n: number } | null = logTurn ?? snapTurn;
+  // Refetch when a turn completes or a file diff arrives; the end-of-turn snapshot can land a moment after turn_end,
+  // so a completed turn the record does not have yet is asked for again a few times.
+  const key = changesKey(log);
+  const done = log.turns.filter((t) => t.endT != null).length;
+  const [tick, setTick] = useState(0);
+  const { data } = useAsync(() => api.changes(summary.id), [summary.id, key, tick]);
+  const behind = log.open === null && done > 0 && (data?.turns.length ?? 0) < done;
+  useEffect(() => {
+    if (!behind || tick >= 8) return;
+    const t = setTimeout(() => setTick((x) => x + 1), 1500);
+    return () => clearTimeout(t);
+  }, [behind, tick, data]);
+  useEffect(() => { setTick(0); }, [key]);
+  // A shell edit leaves no structured diff, so the snapshot record (what changed per turn) is read beside the log.
+  const snapTurn = data ? [...data.turns].reverse().find((t) => t.files.length) ?? null : null;
+  const latest = latestChanged(logTurn, snapTurn);
+  const files: Record<string, { added: number; removed: number }> = latest?.from === "log" ? lastFiles(log) : Object.fromEntries((snapTurn?.files ?? []).map((f) => [f.path, { added: f.added, removed: f.removed }]));
+  const turn: { n: number } | null = latest?.turn ?? null;
   const [open, setOpen] = useState<{ turn: number; path: string } | null>(null);
   const paths = Object.keys(files);
   const undo = async () => {

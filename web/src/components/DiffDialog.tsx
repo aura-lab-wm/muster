@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { pad2 } from "../format";
 import { parseUnified, type DiffView } from "../state/diff";
+import { resolveRecorded } from "../state/paths";
 import { useAsync, useStore } from "../state/store";
 
 /** Numbered diff lines: old number, new number, sign, text. Used in the transcript and in the Changes dialog. */
@@ -76,9 +77,10 @@ export function DiffDialog({ session, turn, path, onClose }: { session: string; 
     return () => window.removeEventListener("keydown", k, true);
   }, [onClose]);
   const turns = [...(changes.data?.turns ?? [])].reverse();
-  // The agent may report an absolute path while the changes record keeps it relative to the folder: match by suffix.
+  // The agent may report an absolute path while the changes record keeps it relative to the session folder: normalise
+  // against the folder and take only an exact recorded path (never a suffix match). No match leaves the choice to the list.
   const known = changes.data?.turns.find((t) => t.n === sel.turn)?.files.map((f) => f.path) ?? [];
-  const path_ = known.includes(sel.path) ? sel.path : known.find((k) => sel.path.endsWith(`/${k}`) || sel.path.endsWith(`\\${k}`)) ?? sel.path;
+  const path_ = changes.data ? resolveRecorded(sel.path, sum?.cwd, known) ?? "" : "";
   const nFiles = changes.data?.session.files ?? 0;
   const sub = [name, model, changes.data ? `${changes.data.turns.length} turn${changes.data.turns.length === 1 ? "" : "s"}` : null, changes.data ? `${nFiles} file${nFiles === 1 ? "" : "s"} changed` : null].filter(Boolean).join(" · ");
   const undo = async () => {
@@ -86,7 +88,7 @@ export function DiffDialog({ session, turn, path, onClose }: { session: string; 
   };
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dlg sx-changes" role="dialog" aria-modal="true" aria-label={`Changes, diff of ${path_}`}>
+      <div className="dlg sx-changes" role="dialog" aria-modal="true" aria-label={path_ ? `Changes, diff of ${path_}` : "Changes"}>
         <div className="dh">
           <h2>Changes</h2>
           <span className="sub">{sub}</span>
@@ -114,12 +116,12 @@ export function DiffDialog({ session, turn, path, onClose }: { session: string; 
             })}
           </div>
           {!changes.data && !changes.error ? <div className="sx-dpane"><div className="sx-dnote">Loading…</div></div>
-            : path_ ? <DiffPane key={`${sel.turn}:${path_}`} session={session} turn={sel.turn} path={path_} /> : <div className="sx-dpane"><div className="sx-dnote">No file changes in turn {pad2(sel.turn)}.</div></div>}
+            : path_ ? <DiffPane key={`${sel.turn}:${path_}`} session={session} turn={sel.turn} path={path_} /> : <div className="sx-dpane"><div className="sx-dnote">{known.length ? "Choose a file on the left to see its diff." : `No file changes in turn ${pad2(sel.turn)}.`}</div></div>}
         </div>
         <div className="df">
           <span className="note">Undo restores the files to the snapshot taken before turn {pad2(sel.turn)}; redo stays available.</span>
           <span className="acts">
-            <button type="button" className="btn fill" disabled={!sel.path} onClick={() => void undo()}>Undo turn {pad2(sel.turn)}</button>
+            <button type="button" className="btn fill" disabled={!changes.data || known.length === 0} onClick={() => void undo()}>Undo turn {pad2(sel.turn)}</button>
             <button type="button" className="btn" disabled={!path_} onClick={() => { void navigator.clipboard?.writeText(path_); say(`Copied ${path_}`); }}>Copy path</button>
             <button ref={ref} type="button" className="btn" onClick={onClose}>Close <kbd>esc</kbd></button>
           </span>

@@ -196,7 +196,8 @@
 .sx-need .cmdc { font-family: var(--code); border: 1px solid var(--line-2); background: var(--sunken); padding: 2px 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
 .sx-need .wt { color: var(--attn); font-weight: 600; font-size: 12px; white-space: nowrap; }
 .sx-need .act { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
-.sx-need .of { margin-left: 6px; white-space: nowrap; }
+.sx-need .of { white-space: nowrap; }
+.sx-need .reqnav { display: inline-flex; align-items: center; gap: 6px; margin-left: 6px; }
 .sx-need a.lbl { color: var(--ink); }
 
 .sx-empty { flex: 1; display: grid; place-items: center; color: var(--ink-3); text-align: center; }
@@ -215,7 +216,9 @@
   .sx-readout { width: auto; border-left: 0; border-top: 1px solid var(--line-2); padding-left: 12px; padding-right: 12px; }
   .sx-scroll { overflow: visible; }
   .sx-routeln { height: auto; flex-wrap: wrap; padding: 8px 12px; }
-  .sx-wire, .sx-acts { display: none; }
+  .sx-wire { display: none; }
+  .sx-acts { margin-left: auto; }
+  .sx-acts .sx-ib[aria-label="Split view"] { display: none; }
   .sx-hop { flex: 1 1 100%; }
   .sx-tape, .sx-scroll { padding-left: 12px; padding-right: 12px; }
   .sx-comp { margin: 0 12px 10px; }

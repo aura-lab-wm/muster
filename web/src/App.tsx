@@ -10,11 +10,12 @@ import { MoneyScreen } from "./screens/Money";
 import { RoutesScreen } from "./screens/Routes";
 import { SessionsScreen } from "./screens/Sessions";
 import { StartScreen } from "./screens/Start";
-import { needsYou } from "./state/events";
+import { inboxOf, pickShown, useInboxSel } from "./state/inbox";
+import { weeklyFor } from "./state/weekly";
 import { loadRoutes } from "./state/routes";
 import { StoreProvider, useAsync, useStore } from "./state/store";
 import { useTheme } from "./theme";
-import { tildePath, middleEllipsis, usd, userHome } from "./format";
+import { tildePath, middleEllipsis, isEnded, usd, userHome } from "./format";
 import { useStartFolder } from "./state/folder";
 
 function Shell() {
@@ -36,8 +37,10 @@ function Shell() {
   const cwd = loc.screen === "start" ? startFolder ?? boot?.cwd_default ?? "" : sessionCwd ?? boot?.cwd_default ?? "";
   const branch = loc.screen === "start" ? (cwd === boot?.cwd_default ? boot?.branch : null) : sessionCwd ? detail.data?.branch : boot?.branch;
   const folder = middleEllipsis(tildePath(cwd, home), 48);
-  const weekPcts = (money?.plan_windows ?? []).filter((w) => /week|7\s*d/i.test(w.window)).map((w) => w.used_pct);
-  const cash = { today: usd(money?.charged.total_usd), weekPct: weekPcts.length ? Math.max(...weekPcts) : null };
+  // The weekly figure is the current session's provider plan, all models; hidden when none applies.
+  const week = weeklyFor(money?.plan_windows ?? [], current?.agent);
+  const cash = { today: usd(money?.charged.total_usd), week };
+  const chosen = useInboxSel();
   const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
 
   const undo = useCallback(async () => {
@@ -61,7 +64,8 @@ function Shell() {
       if (palette || dialogOpen) return;
       if (mod && e.key.toLowerCase() === "t") { e.preventDefault(); go("start"); return; }
       if (mod && e.key === "Enter" && !(t && t.hasAttribute("data-composer"))) {
-        const first = needsYou(logs)[0];
+        // The request the bar shows, which is the one this shortcut answers.
+        const first = pickShown(inboxOf(sessions, logs), chosen)?.req;
         if (first && first.perm.options.includes("allow_once")) { e.preventDefault(); void api.permission(first.session, first.perm.id, "allow_once").catch((er: Error) => say(er.message)); }
         return;
       }
@@ -75,7 +79,7 @@ function Shell() {
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
-  }, [palette, logs, loc.screen, current, undo, say]);
+  }, [palette, logs, sessions, chosen, loc.screen, current, undo, say]);
 
   const [routeCmds, setRouteCmds] = useState<Cmd[]>([]);
   useEffect(() => {
@@ -96,6 +100,7 @@ function Shell() {
     { id: "new", group: "Start", label: "Start a new session", hint: "⌘T", run: () => go("start") },
     ...(["sessions", "routes", "fleet", "money", "doctor"] as const).map((s): Cmd => ({ id: `go:${s}`, group: "Go to", label: s[0].toUpperCase() + s.slice(1), run: () => go(s) })),
     { id: "theme", group: "Theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: toggleTheme },
+    ...(current && !isEnded(current) ? [{ id: "close", group: "Session", label: "Close session", run: () => void api.close(current.id).then(() => say("Session closed")).catch((e: Error) => say(e.message)) } as Cmd] : []),
     ...(current ? [{ id: "undo", group: "Undo", label: "Undo the last turn with file changes", hint: "⌘Z", run: () => void undo() } as Cmd] : []),
     ...routeCmds,
   ];

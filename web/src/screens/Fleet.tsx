@@ -18,9 +18,10 @@ export function FleetScreen() {
       <PageHead label="Fleet · agents installed on this Mac" title="The" accent="fleet" stats={[{ v: String(rows.length), l: "Agents" }, { v: String(ok), l: "Ready" }, { v: String(live), l: "Live sessions" }]} />
       <div className="rackwrap">
         {error && <ErrorLine error={error} />}
-        <div className="rack" role="list" aria-label="Agents">
-          <div className="rk-row rk-hdr" aria-hidden="true">
-            <span /><span /><span className="lbl">Agent</span><span className="lbl">Version</span><span className="lbl">Driver</span><span className="lbl">Builds</span><span className="lbl">Patch</span><span className="lbl">7 days</span><span className="lbl">Last route</span><span className="lbl">Last started</span><span className="lbl">Health</span>
+        <div className="rack" role="table" aria-label="Agents">
+          <div className="rk-row rk-hdr" role="row">
+            <span aria-hidden="true" /><span role="columnheader" className="lbl"><span className="sr-only">Status</span></span>
+            {["Agent", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"].map((h) => <span key={h} role="columnheader" className="lbl">{h}</span>)}
           </div>
           {rows.map((r, i) => {
             const isOk = r.health === "ok";
@@ -33,28 +34,30 @@ export function FleetScreen() {
             const name = agentDisplay(r.agent, r.display);
             const patch = r.patch_state ?? "none";
             return (
-              <div key={r.agent} role="listitem" className={`mod${isOk ? "" : " down"}`}>
-                <div className="rk-row">
+              <div key={r.agent} role="rowgroup" className={`mod${isOk ? "" : " down"}`}>
+                <div className="rk-row" role="row">
                   <div className="ear" aria-hidden="true"><i /><span>{String(i + 1).padStart(2, "0")}</span><i /></div>
-                  <span className={`led${isOk ? " on" : ""}`} role="img" aria-label={isOk ? "answering" : "not answering"} />
-                  <div className="rk-nm"><b>{name}</b>{name.toLowerCase() !== r.agent.toLowerCase() && <span className="code">{r.agent}</span>}</div>
-                  <span className="rk-ver" data-l="Version">{r.version ?? "–"}</span>
-                  <span className="rk-drv" data-l="Driver">{driverLabel(r.driver)}</span>
-                  <div className="rk-builds" data-l="Builds">{r.builds.map((b) => <span key={b} className="bt">{b}</span>)}</div>
-                  <span className="pt" data-l="Patch"><span className={`tag${patch === "none" || patch === "unpatched" ? " none" : ""}`}>{patch}</span></span>
-                  <span className="rk-sess"><b>{r.sessions_7d}</b><span className="bar" role="img" aria-label={`${r.sessions_7d} sessions in the last 7 days`}><i style={{ width: `${(r.sessions_7d / maxSess) * 100}%` }} /></span></span>
-                  <span data-l="Last route" className={`rk-rt${route ? "" : " no"}`} title={route ?? undefined}>{route ?? "No sessions in 7 days"}</span>
-                  <span data-l="Last started" className={`rk-st${started ? "" : " no"}`}>{started || "Never"}</span>
-                  <span className="rk-hw">
+                  <span className={`led${isOk ? " on" : ""}`} role="cell" aria-label={isOk ? "Status: answering" : "Status: not answering"} />
+                  <div className="rk-nm" role="cell"><b>{name}</b>{name.toLowerCase() !== r.agent.toLowerCase() && <span className="code">{r.agent}</span>}</div>
+                  <span className="rk-ver" role="cell" data-l="Version">{r.version ?? "–"}</span>
+                  <span className="rk-drv" role="cell" data-l="Driver">{driverLabel(r.driver)}</span>
+                  <div className="rk-builds" role="cell" data-l="Builds">{r.builds.map((b) => <span key={b} className="bt">{b}</span>)}</div>
+                  <span className="pt" role="cell" data-l="Patch"><span className={`tag${patch === "none" || patch === "unpatched" ? " none" : ""}`}>{patch}</span></span>
+                  <span className="rk-sess" role="cell"><b>{r.sessions_7d}</b><span className="bar" aria-hidden="true"><i style={{ width: `${(r.sessions_7d / maxSess) * 100}%` }} /></span></span>
+                  <span role="cell" data-l="Last route" className={`rk-rt${route ? "" : " no"}`} title={route ?? undefined}>{route ?? "No sessions in 7 days"}</span>
+                  <span role="cell" data-l="Last started" className={`rk-st${started ? "" : " no"}`}>{started || "Never"}</span>
+                  <span className="rk-hw" role="cell">
                     <span>{label}</span>
                     {hasDetail && <button type="button" aria-expanded={isOpen} aria-controls={`fl-${r.agent}`} onClick={() => setOpen({ ...open, [r.agent]: !isOpen })}>Detail</button>}
                   </span>
                 </div>
-                {short && <div className="rk-short">{short}</div>}
+                {short && <div className="rk-short" role="row"><span role="cell">{short}</span></div>}
                 {hasDetail && isOpen && (
-                  <div className="rk-detail" id={`fl-${r.agent}`}>
-                    <h3>{short ?? label}</h3>
-                    <p className="code">{r.health_reason}</p>
+                  <div className="rk-detail" id={`fl-${r.agent}`} role="row">
+                    <div role="cell">
+                      <h3>{short ?? label}</h3>
+                      <p className="code">{r.health_reason}</p>
+                    </div>
                   </div>
                 )}
               </div>

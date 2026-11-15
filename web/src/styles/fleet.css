@@ -48,7 +48,7 @@
 .rk-detail p { margin: 0; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rk-detail .code { font-size: 12px; }
 @media (max-width: 900px) {
-  .rk-hdr { display: none; }
+  .rk-hdr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); border: 0; }
   .rk-row { grid-template-columns: 34px 20px minmax(0, 1fr) auto; grid-template-areas: "ear led nm hw" "ear . ver drv" "ear . builds builds" "ear . patch sess" "ear . rt st"; row-gap: 8px; padding: 8px 12px 8px 0; }
   .mod .rk-row { min-height: 0; }
   .rk-row > .ear { grid-area: ear; } .rk-row > .led { grid-area: led; } .rk-row > .rk-nm { grid-area: nm; } .rk-row > .rk-hw { grid-area: hw; }

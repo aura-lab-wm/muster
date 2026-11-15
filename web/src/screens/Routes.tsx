@@ -5,13 +5,13 @@ import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { Chip, Meter, StatusGlyph } from "../components/ui";
 import { BILLING_LABEL, HEALTH_LABEL, pct, price, routeNote, tokens, usd, whereName } from "../format";
 import { useRouteDocs } from "../state/routes";
+import { windowsFor } from "../state/weekly";
 import { turnTokensPerSec } from "../state/events";
 import { useStore } from "../state/store";
 import { RouteMap, groupKey, groupRoutes, planPct } from "./Start";
 
 const BILLINGS: Billing[] = ["plan", "metered", "gpu", "free", "local", "unpriced"];
 const ROW = 78;
-const PROVIDER: Record<string, string> = { claude: "Anthropic", codex: "OpenAI", grok: "xAI" };
 
 /** Health LED: filled = answering, half = cold, hollow = not answering. */
 function Led({ health }: { health: Health }) {
@@ -120,7 +120,7 @@ export function RoutesScreen() {
 
   const providers = new Set(liveSessions.map((s) => { const r = routeOf(s); return r ? whereName(r) : s.label.split("·")[2]?.trim() ?? s.agent; })).size;
   const waiting = sessions.filter((s) => s.needs_you).length;
-  const wins = sel ? money?.plan_windows.filter((w) => w.provider === PROVIDER[sel.agent]) ?? [] : [];
+  const wins = sel ? windowsFor(money?.plan_windows ?? [], sel.agent) : [];
   const sameRoute = sel ? liveSessions.filter((s) => s.route === sel.route) : [];
   const log = sel ? logs[sel.id] : undefined;
   const chosen = alternatives.find((a) => a.id === alt) ?? null;
@@ -206,8 +206,8 @@ export function RoutesScreen() {
                 <span className="lbl">Route id</span><span className="v"><span className="code">{sel.route}</span></span>
                 <span className="lbl">{sel.billing === "plan" ? "Plan use" : "Price"}</span>
                 <span className="v">
-                  {sel.billing === "plan" && selPlan != null && <Meter pct={selPlan} limit={selPlan >= 80} label={`${selPlan} percent of the plan window`} />}
-                  <span>{sel.billing === "plan" ? (selRoute?.plan_use ?? "On your plan") : selRoute ? price(selRoute) : ""}</span>
+                  {sel.billing === "plan" && selPlan != null && <Meter pct={selPlan} label={`${selPlan} percent of the plan window`} />}
+                  <span>{sel.billing === "plan" ? (selRoute?.limit ? routeNote(selRoute) : selRoute?.plan_use ?? "On your plan") : selRoute ? price(selRoute) : ""}</span>
                 </span>
                 <span className="lbl">Health</span><span className="v">{selRoute ? <><Led health={selRoute.health} />{HEALTH_LABEL[selRoute.health]}</> : "–"}</span>
                 <span className="lbl">Used by</span><span className="v">{sameRoute.map((s) => dn(s.agent)).join(", ")}</span>
