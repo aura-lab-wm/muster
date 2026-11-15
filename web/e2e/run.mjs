@@ -37,7 +37,8 @@ try {
   await page.getByRole("radiogroup", { name: "Build" }).getByRole("radio", { name: /default/ }).click();
   await page.getByRole("radio", { name: "Ask first" }).click();
   await page.getByRole("button", { name: /grok-4\.7/ }).first().click();
-  assert.equal(await page.locator("#cwd").inputValue(), fs.realpathSync(repo));
+  // Windows: the server shows the canonical `\\?\C:\...` long path; compare without the prefix
+  assert.equal((await page.locator("#cwd").inputValue()).replace(/^\\\\\?\\/, ""), fs.realpathSync.native(repo));
   await shot(page, "01-start.png");
   await page.getByRole("button", { name: /Start session/ }).click();
 
