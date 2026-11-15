@@ -119,6 +119,8 @@ try {
   await seed.ctx.close();
   console.log("seeded session", sid, "with", TURNS, "turns");
   const sessionUrl = `${aura.url}#/sessions/${sid}`;
+  // Fleet's content is painted when a DATA row exists. ".rk-row" alone also matches the always-present header and the loading skeleton.
+  const FLEET_DATA = '.rk-row[role="row"]:not(.rk-hdr) .rk-nm';
   const COMPOSER = '[aria-label="Message to the agent"]';
 
   log("load");
@@ -226,7 +228,7 @@ try {
     const { ctx, page } = await fresh(browser, sessionUrl);
     await page.waitForSelector(COMPOSER);
     await page.waitForTimeout(1500);
-    const screens = [["Routes", ".rtx-pane"], ["Fleet", ".rk-row"], ["Money", ".mn-sec"], ["Doctor", ".dr-rw"], ["Sessions", ".sx-scroll"]];
+    const screens = [["Routes", ".rtx-pane"], ["Fleet", FLEET_DATA], ["Money", ".mn-sec"], ["Doctor", ".dr-rw"], ["Sessions", ".sx-scroll"]];
     const go = (name, sel) => page.evaluate(async ([name, sel]) => {
       const a = [...document.querySelectorAll('nav[aria-label="Screens"] a')].find((x) => x.textContent === name);
       const t0 = performance.now();
@@ -244,6 +246,21 @@ try {
     for (const [n, s] of screens) { first[n] = await go(n, s); await page.waitForTimeout(400); }
     for (const [n, s] of screens) { second[n] = await go(n, s); await page.waitForTimeout(400); }
     result.switch = { firstVisit: first, secondVisit: second };
+    // Proof that a held /fleet response cannot satisfy the Fleet timing: with the response never delivered, the loading
+    // skeleton and header are on screen (the old ".rk-row" selector matches them) but no data row ever is.
+    {
+      const held = await fresh(browser, null);
+      await held.page.route("**/api/v1/fleet", () => new Promise(() => undefined));
+      await held.page.goto(sessionUrl, { waitUntil: "commit" });
+      await held.page.waitForSelector(COMPOSER);
+      await held.page.evaluate(() => [...document.querySelectorAll('nav[aria-label="Screens"] a')].find((x) => x.textContent === "Fleet").click());
+      await held.page.waitForSelector(".rk-row", { timeout: 20000 });
+      await held.page.waitForTimeout(3000);
+      const m = await held.page.evaluate((sel) => ({ oldSelector: document.querySelectorAll(".rk-row").length, dataSelector: document.querySelectorAll(sel).length }), FLEET_DATA);
+      result.switch.heldFleet = m;
+      if (m.oldSelector === 0 || m.dataSelector !== 0) throw new Error(`a held /fleet must show rk-row markup but no data row: ${JSON.stringify(m)}`);
+      await held.ctx.close();
+    }
     // ---- palette ---------------------------------------------------------------------------------------------------------------
     const pal = [];
     for (let i = 0; i < 5; i++) {
