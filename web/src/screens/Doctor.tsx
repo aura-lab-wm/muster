@@ -1,60 +1,93 @@
+import type { ReactNode } from "react";
 import { api } from "../api/client";
 import type { DoctorAgent } from "../api/types";
 import { PageHead, Page } from "../components/PageHead";
-import { AgentName, ErrorLine } from "../components/ui";
+import { Button, ErrorLine } from "../components/ui";
 import { agentDisplay, driverLabel } from "../format";
 import { useAsync, useStore } from "../state/store";
 
-function Check({ ok, label, detail, fix }: { ok: boolean; label: React.ReactNode; detail?: string; fix?: string | null }) {
+function Check({ ok, label, detail, headline, fix, recheck }: { ok: boolean; label: ReactNode; detail?: string; headline?: string; fix?: string | null; recheck?: () => void }) {
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "76px 240px minmax(0, 1fr)", gap: 12, alignItems: "baseline", padding: "9px 0", borderBottom: "1px solid var(--line)", fontSize: 13.5 }}>
-      <span className="lbl" style={{ color: ok ? "var(--accent)" : "var(--del-ink)" }}>{ok ? "✓ Pass" : "✕ Fail"}</span>
-      <span>{label}</span>
-      <span style={{ fontSize: 13, color: "var(--ink-2)", overflowWrap: "anywhere" }}>
+    <div className={`dr-rw${ok ? "" : " bad"}`}>
+      <span className={`dr-verdict ${ok ? "pass" : "fail"}`}><span className="dr-led" aria-hidden="true" />{ok ? "Pass" : "Fail"}</span>
+      <span className="dr-nm">{label}</span>
+      <span className="dr-det">
+        {headline && <span className="b">{headline}</span>}
         {detail}
-        {fix && <span style={{ display: "block", color: "var(--ink)", marginTop: 2 }}>To fix: {fix}</span>}
+        {fix && <span className="dr-fix">To fix: {fix.replace(/^([A-Z])([a-z])/, (_, a, b) => a.toLowerCase() + b)}</span>}
       </span>
+      {!ok && recheck ? <Button size="sm" onClick={recheck}>Run the check again</Button> : <span />}
     </div>
   );
 }
 
 const SERVICE: Record<string, string> = { hub: "Hub", meter_front_door: "Meter front door" };
+const val = (v: unknown): string => (v == null ? "–" : typeof v === "string" ? v : typeof v === "object" ? JSON.stringify(v, null, 1) : String(v));
+
+function Head({ children, right }: { children: string; right?: string }) {
+  return <div className="lbl dr-head"><span>{children}</span>{right && <span className="r">{right}</span>}</div>;
+}
 
 export function DoctorScreen() {
-  const { data: d, error } = useAsync(() => api.doctor(), []);
+  const { data: d, error, reload } = useAsync(() => api.doctor(), []);
   const { agents } = useStore();
   const isReady = (a: DoctorAgent) => a.ready ?? (a.binary_found && a.headless_resolved && a.start_allowed);
   const ready = d ? d.agents.filter(isReady).length : 0;
   const fails = d ? d.agents.length - ready : 0;
+  const svc = d ? [
+    ...Object.entries(d.services).map(([k, s]) => ({ key: k, ok: s.reachable && s.healthy !== false, s })),
+  ] : [];
+  const patcherOk = d ? !d.agent_patcher.error && d.agent_patcher.drift.length === 0 : true;
+  const svcPass = svc.filter((x) => x.ok).length + (patcherOk ? 1 : 0);
+  const svcTotal = svc.length + 1;
   return (
     <Page>
-      <PageHead label="Checks" title="Is everything" accent="healthy" stats={d ? [{ v: String(d.summary.agents_total), l: "Agents" }, { v: String(ready), l: "Ready to start" }, { v: String(fails), l: "Need attention" }] : []} />
-      <div style={{ overflow: "auto", flex: 1, padding: "0 26px 26px" }}>
+      <PageHead label="Checks" title="Is everything" accent="healthy" stats={d ? [{ v: String(d.summary.agents_total), l: "Agents" }, { v: String(ready), l: "Ready to start" }, { v: String(fails), l: "Needs attention", attn: fails > 0 }] : []} />
+      <div className="dr-page">
         {error && <ErrorLine error={error} />}
         {d && (
           <>
-            <div className="lbl" style={{ color: "var(--ink)", margin: "16px 0 0", paddingBottom: 8, borderBottom: "1.5px solid var(--rule)" }}>Services</div>
-            {Object.entries(d.services).map(([k, s]) => <Check key={k} ok={s.reachable && s.healthy !== false} label={<b style={{ }}>{SERVICE[k] ?? k.replace(/_/g, " ")}</b>} detail={`${s.reachable ? (s.healthy === false ? "Reachable, but not healthy" : "Answering") : "Not answering"} on ${s.addr}${s.http_status ? ` · HTTP ${s.http_status}` : ""}${s.error ? ` · ${s.error}` : ""}`} fix={s.reachable ? null : k === "hub" ? "start the hub, then run the check again." : null} />)}
-            <Check ok={!d.agent_patcher.error && d.agent_patcher.drift.length === 0} label={<b style={{ }}>agent-patcher</b>} detail={d.agent_patcher.error ?? (d.agent_patcher.drift.length === 0 ? "Found, no drift" : `Drift in ${d.agent_patcher.drift.length} agents`)} />
-            <div className="lbl" style={{ color: "var(--ink)", margin: "22px 0 0", paddingBottom: 8, borderBottom: "1.5px solid var(--rule)" }}>Agents</div>
-            {d.agents.map((a) => {
-              const ok = isReady(a);
-              const note = [a.patch?.state && a.patch.state !== "unpatched" ? `${a.patch.state}${a.patch.detail && a.patch.detail.length <= 32 && !/\d/.test(a.patch.detail) ? `, ${a.patch.detail}` : ""}` : null].filter(Boolean).join("");
-              const detail = ok ? [driverLabel(a.driver), a.version, note].filter(Boolean).join(" · ") : a.headline ?? "Needs attention";
-              return <Check key={a.name} ok={ok} label={<><AgentName name={a.name} display={a.display} />{a.version && <span className="code" style={{ fontSize: 11, color: "var(--ink-3)", marginLeft: 8 }}>{a.version}</span>}</>} detail={detail} fix={ok ? null : a.fix} />;
-            })}
+            <section className="dr-sec" aria-label="Services">
+              <Head right={`${svcPass} of ${svcTotal} pass`}>Services</Head>
+              {svc.map(({ key, ok, s }) => (
+                <Check key={key} ok={ok} recheck={reload} label={SERVICE[key] ?? key.replace(/_/g, " ")}
+                  detail={`${s.reachable ? (s.healthy === false ? "Reachable, but not healthy" : "Answering") : "Not answering"} on ${s.addr}${s.http_status ? ` · HTTP ${s.http_status}` : ""}${s.error ? ` · ${s.error}` : ""}`}
+                  fix={s.reachable ? null : key === "hub" ? "start the hub, then run the check again." : null} />
+              ))}
+              <Check ok={patcherOk} recheck={reload} label="agent-patcher" detail={d.agent_patcher.error ?? (d.agent_patcher.drift.length === 0 ? "Found, no drift" : `Drift in ${d.agent_patcher.drift.length} agents`)} />
+            </section>
+            <section className="dr-sec" aria-label="Agents">
+              <Head right={`${ready} pass · ${fails} fail`}>Agents</Head>
+              {d.agents.map((a) => {
+                const ok = isReady(a);
+                const note = a.patch?.state === "unpatched" || !a.patch?.state ? "no patch" : a.patch?.state ? `${a.patch.state}${a.patch.detail && a.patch.detail.length <= 32 && !/\d/.test(a.patch.detail) ? `, ${a.patch.detail}` : ""}` : null;
+                const detail = ok ? [driverLabel(a.driver), a.version, note].filter(Boolean).join(" · ") : undefined;
+                const name = agentDisplay(a.name, a.display);
+                return (
+                  <Check key={a.name} ok={ok} recheck={reload}
+                    label={<>{name}{name.toLowerCase() !== a.name.toLowerCase() || a.version ? <span className="dr-id">{[name.toLowerCase() !== a.name.toLowerCase() ? a.name : null, a.version].filter(Boolean).join(" ")}</span> : null}</>}
+                    headline={ok ? undefined : a.headline ?? "Needs attention"} detail={detail} fix={ok ? null : a.fix} />
+                );
+              })}
+            </section>
             {d.probes && d.probes.length > 0 && (
-              <>
-                <div className="lbl" style={{ color: "var(--ink)", margin: "22px 0 10px", paddingBottom: 8, borderBottom: "1.5px solid var(--rule)" }}>Probe sheets · handshake only, no prompt</div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 16 }}>
-                  {d.probes.map((p) => (
-                    <details key={p.agent} style={{ border: "1px solid var(--line)", borderTop: "1.5px solid var(--rule)", padding: "10px 14px" }}>
-                      <summary style={{ cursor: "pointer", fontWeight: 700 }}>{agentDisplay(p.agent, agents.find((x) => x.name === p.agent)?.display)} <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)", fontWeight: 400 }}>{String(p.sheet.driver ?? "")}</span></summary>
-                      <pre className="code" style={{ margin: "10px 0 0", fontSize: 10.5, lineHeight: 1.5, whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: "var(--ink-2)", maxHeight: 240, overflow: "auto" }}>{JSON.stringify(p.sheet.facts ?? p.sheet, null, 1)}</pre>
-                    </details>
-                  ))}
+              <section className="dr-sec" aria-label="Probe sheets">
+                <Head right="One per agent">Probe sheets · handshake only, no prompt</Head>
+                <div className="dr-sheets">
+                  {d.probes.map((p) => {
+                    const facts = (p.sheet.facts && typeof p.sheet.facts === "object" ? p.sheet.facts : p.sheet) as Record<string, unknown>;
+                    return (
+                      <details key={p.agent} className="dr-sh">
+                        <summary>{agentDisplay(p.agent, agents.find((x) => x.name === p.agent)?.display)} <span className="dr-id">{String(p.sheet.driver ?? "")}</span></summary>
+                        <dl className="dr-sheet">
+                          {Object.entries(facts).map(([k, v]) => (<div key={k}><dt>{k}</dt><dd>{val(v)}</dd></div>))}
+                        </dl>
+                        {p.at && <div className="dr-sheetnote">Probed {p.at}</div>}
+                      </details>
+                    );
+                  })}
                 </div>
-              </>
+              </section>
             )}
           </>
         )}

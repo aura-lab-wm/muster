@@ -1,21 +1,30 @@
 import type { ReactNode } from "react";
 
-export function PageHead({ label, title, accent, stats }: { label: string; title: string; accent: string; stats?: { v: string; l: string }[] }) {
+export interface Stat { v: string; l: string; attn?: boolean }
+
+/** The Console page header: eyebrow, title with the key word in the accent, and the stat block on the right.
+ *  `lead` puts a custom block (the Money readout) before the title; `aside` replaces the stat block. */
+export function PageHead({ label, title, accent, stats, lead, aside, under, className }: { label?: string; title: string; accent: string; stats?: Stat[]; lead?: ReactNode; aside?: ReactNode; under?: ReactNode; className?: string }) {
   return (
-    <section style={{ display: "flex", alignItems: "flex-end", gap: 22, padding: "16px 26px 14px", borderBottom: "1.5px solid var(--rule)", flex: "none" }}>
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div className="lbl" style={{ color: "var(--accent)", marginBottom: 6 }}>{label}</div>
-        <h1 style={{ margin: 0, fontWeight: 700, fontSize: 30, letterSpacing: "-.03em" }}>{title} <span style={{ color: "var(--accent)" }}>{accent}</span></h1>
+    <section className={`ph${className ? ` ${className}` : ""}`}>
+      {lead}
+      <div className="ph-title">
+        {label && <div className="lbl ph-eyebrow">{label}</div>}
+        <h1>{title} <em>{accent}</em></h1>
+        {under}
       </div>
-      <div style={{ display: "flex", gap: 26 }}>
-        {stats?.map((s) => (
-          <div key={s.l}><div style={{ fontWeight: 700, fontSize: 24, letterSpacing: "-.03em" }}>{s.v}</div><div className="lbl" style={{ fontSize: 9 }}>{s.l}</div></div>
-        ))}
-      </div>
+      {aside}
+      {stats && stats.length > 0 && (
+        <div className="ph-stats">
+          {stats.map((s) => (
+            <div key={s.l} className={`ph-stat${s.attn ? " attn" : ""}`}><b>{s.v}</b><span className="lbl">{s.l}</span></div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
 
 export function Page({ children }: { children: ReactNode }) {
-  return <main style={{ display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>{children}</main>;
+  return <main className="page-main">{children}</main>;
 }
