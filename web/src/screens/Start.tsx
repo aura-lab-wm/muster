@@ -62,7 +62,7 @@ export function agentUnavailable(a: { installed: boolean }, d?: { start_allowed:
 /** The folder the field starts with: the linked one when it is an absolute path, else the default. */
 /** The folder the Start screen offers when the link names none: the last session's folder, else home, else the server's. */
 export function defaultFolder(boot: { default_folder?: string; home?: string; cwd_default: string }): string {
-  return boot.default_folder || boot.home || boot.cwd_default;
+  return boot.default_folder || userHome(boot.home) || boot.cwd_default;
 }
 
 export function startFolder(linked: string | undefined, fallback: string): string {

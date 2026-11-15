@@ -33,11 +33,11 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 pub async fn bootstrap(State(st): St) -> ApiResult {
     let cwd = st.cwd_default.clone();
-    let home = st.home.clone();
+    let aura_home = st.home.clone();
     let (branch, folder) = blocking(move || {
         (
             crate::util::git_branch(&cwd),
-            recent::default_folder(&recent::load(&home), &home),
+            recent::default_folder(&recent::load(&aura_home), &aura_core::paths::home()),
         )
     })
     .await?;
