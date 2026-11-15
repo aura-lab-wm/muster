@@ -81,10 +81,26 @@ try {
   await t2.getByText("chose:ok-once").waitFor();
   await shot(page, "04b-after-reload.png");
 
-  step("Changes tab, Undo turn");
-  await page.getByRole("tab", { name: /Changes/ }).click();
+  step("Changes in the readout, Undo turn");
   await until(async () => (await api(page, `/sessions/${sid}/changes`)).turns.length === 1, "the end-of-turn snapshot");
   await shot(page, "05-changes.png");
+  step("Changes dialog and the palette");
+  await page.getByRole("button", { name: "Open diff" }).click();
+  const dlg = page.getByRole("dialog", { name: /Changes/ });
+  await dlg.getByText("Turns · snapshots").waitFor();
+  await dlg.getByText("a.txt").first().waitFor();
+  await dlg.getByRole("button", { name: /Copy path/ }).waitFor();
+  await shot(page, "05b-diff-dialog.png");
+  await page.keyboard.press("Escape");
+  await dlg.waitFor({ state: "detached" });
+  await page.keyboard.press("Control+k");
+  const pal = page.getByRole("dialog", { name: "Command palette" });
+  await pal.waitFor();
+  await pal.getByRole("combobox").fill("new");
+  await pal.getByRole("option", { name: /Start a new session/ }).waitFor();
+  await shot(page, "05c-palette.png");
+  await page.keyboard.press("Escape");
+  await pal.waitFor({ state: "detached" });
   await page.getByRole("button", { name: /Undo turn 01/ }).click();
   // Undo replaces a file by removing it and creating it again, so a poll can land in between:
   // a missing file means "not restored yet", not a failure.
@@ -108,16 +124,15 @@ try {
   await page.getByText("This session has ended.").waitFor();
   assert.equal(await page.getByLabel("Message to the agent").count(), 0, "no composer on an ended session");
   await page.getByRole("button", { name: /^Start again on/ }).waitFor();
-  const header = await page.locator("main section").first().innerText();
+  const header = await page.getByTestId("ended-head").innerText();
   assert.match(header, /^ENDED (JUST NOW|\d+ MIN AGO) · 1 TURN · RAN /i, `an ended header, got: ${header.slice(0, 80)}`);
   assert.ok(!(await t3.innerText()).includes("Loading…"), "no endless Loading…");
   const stored = await api(page, `/sessions/${sid}/events`);
   assert.equal(stored.live, false, "served from the stored transcript");
   assert.ok(stored.events.some((e) => e.type === "permission_decided"), "the stored events include the permission decision");
-  await page.getByRole("complementary", { name: "Sessions" }).getByText("edit the file").first().waitFor();
-  await page.getByRole("tab", { name: /Events/ }).click();
+  await page.getByRole("navigation", { name: "Sessions" }).getByText("edit the file").first().waitFor();
+  await page.locator("summary", { hasText: "Events" }).click();
   await page.getByText(/aura sessions show/).waitFor();
-  await page.getByRole("tab", { name: /Overview/ }).click();
   await page.getByText("Last turn", { exact: true }).waitFor();
   await shot(page, "07-after-restart.png");
   await page.getByRole("button", { name: /^Start again on/ }).click();

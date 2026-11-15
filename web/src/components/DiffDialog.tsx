@@ -1,47 +1,129 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import { buildDiffView, type DiffView } from "../state/diff";
-import { useAsync } from "../state/store";
+import { pad2 } from "../format";
+import { parseUnified, type DiffView } from "../state/diff";
+import { useAsync, useStore } from "../state/store";
 
+/** Numbered diff lines: old number, new number, sign, text. Used in the transcript and in the Changes dialog. */
 export function DiffLines({ lines, limit }: { lines: DiffView["lines"]; limit?: number }) {
   const shown = limit ? lines.slice(0, limit) : lines;
   return (
-    <div style={{ padding: "4px 0", overflow: "auto" }}>
+    <div className="sx-dlines">
       {shown.map((l, i) => (
-        <div key={i} className={`dl ${l.kind === "add" ? "add" : l.kind === "del" ? "del" : ""}`}>
-          <span className="n">{l.a ?? ""}</span>
-          <span className="n">{l.b ?? ""}</span>
-          <span aria-label={l.kind === "add" ? "added" : l.kind === "del" ? "removed" : undefined}>{l.kind === "add" ? "+" : l.kind === "del" ? "−" : ""}</span>
-          <span>{l.text}</span>
+        <div key={i} className={`dl ${l.kind === "add" ? "a" : l.kind === "del" ? "d" : "c"}`}>
+          <span className="g">{l.a ?? ""}</span>
+          <span className="g">{l.b ?? ""}</span>
+          <span className="s" aria-label={l.kind === "add" ? "added" : l.kind === "del" ? "removed" : undefined}>{l.kind === "add" ? "+" : l.kind === "del" ? "−" : ""}</span>
+          <span className="tx">{l.text}</span>
         </div>
       ))}
-      {limit && lines.length > limit && <div className="code" style={{ padding: "4px 14px", fontSize: 11, color: "var(--ink-3)" }}>… {lines.length - limit} more lines</div>}
+      {limit && lines.length > limit && <div className="sx-more">… {lines.length - limit} more lines</div>}
     </div>
   );
 }
 
-export function DiffDialog({ session, turn, path, onClose }: { session: string; turn: number; path: string; onClose: () => void }) {
+/** A unified diff split at its `@@` lines, each hunk numbered on its own. */
+function hunksOf(unified: string): { header: string; lines: DiffView["lines"] }[] {
+  const out: { head: string; body: string[] }[] = [];
+  for (const raw of unified.split("\n")) {
+    if (raw.startsWith("@@")) out.push({ head: raw, body: [raw] });
+    else if (out.length) out[out.length - 1].body.push(raw);
+  }
+  return out.map((h) => ({ header: h.head, lines: parseUnified(h.body.join("\n")).lines }));
+}
+
+function DiffPane({ session, turn, path }: { session: string; turn: number; path: string }) {
   const { data, error } = useAsync(() => api.diff(session, turn, path), [session, turn, path]);
+  const hunks = useMemo(() => (data ? hunksOf(data.unified) : []), [data]);
+  const added = hunks.reduce((a, h) => a + h.lines.filter((l) => l.kind === "add").length, 0);
+  const removed = hunks.reduce((a, h) => a + h.lines.filter((l) => l.kind === "del").length, 0);
+  return (
+    <div className="sx-dpane">
+      <div className="fh">
+        <span className="p">{path}</span>
+        {data && <span className="tot"><b className="plus">+{added}</b><b className="minus">−{removed}</b><span className="lbl">{hunks.length} hunk{hunks.length === 1 ? "" : "s"}</span></span>}
+      </div>
+      {error && <div role="alert" className="sx-derr">{error}</div>}
+      {!data && !error && <div className="sx-dnote">Loading…</div>}
+      {data && (
+        <div className="dscroll">
+          {hunks.map((h, i) => (
+            <div key={i}>
+              <div className="hh"><b>{h.header.replace(/^(@@[^@]*@@).*$/, "$1")}</b><span className="fn">{h.header.replace(/^@@[^@]*@@/, "").trim()}</span></div>
+              <DiffLines lines={h.lines} />
+            </div>
+          ))}
+          {hunks.length === 0 && <div className="sx-dnote">No textual changes to show for this file.</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The Changes dialog: every turn with its snapshot on the left, the chosen file's diff on the right. */
+export function DiffDialog({ session, turn, path, onClose }: { session: string; turn: number; path: string; onClose: () => void }) {
+  const { sessions, agents, say } = useStore();
+  const [sel, setSel] = useState({ turn, path });
   const ref = useRef<HTMLButtonElement>(null);
+  const changes = useAsync(() => api.changes(session), [session]);
+  const sum = sessions.find((s) => s.id === session);
+  const name = sum ? agents.find((a) => a.name === sum.agent)?.display ?? sum.agent : "";
+  const model = sum?.label.split("·")[1]?.trim() ?? "";
   useEffect(() => {
     ref.current?.focus();
     const k = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
     window.addEventListener("keydown", k, true);
     return () => window.removeEventListener("keydown", k, true);
   }, [onClose]);
-  const view = data ? buildDiffView(path, { old: null, new: "", unified: data.unified }) : null;
+  const turns = [...(changes.data?.turns ?? [])].reverse();
+  // The agent may report an absolute path while the changes record keeps it relative to the folder: match by suffix.
+  const known = changes.data?.turns.find((t) => t.n === sel.turn)?.files.map((f) => f.path) ?? [];
+  const path_ = known.includes(sel.path) ? sel.path : known.find((k) => sel.path.endsWith(`/${k}`) || sel.path.endsWith(`\\${k}`)) ?? sel.path;
+  const nFiles = changes.data?.session.files ?? 0;
+  const sub = [name, model, changes.data ? `${changes.data.turns.length} turn${changes.data.turns.length === 1 ? "" : "s"}` : null, changes.data ? `${nFiles} file${nFiles === 1 ? "" : "s"} changed` : null].filter(Boolean).join(" · ");
+  const undo = async () => {
+    try { const r = await api.undo(session, sel.turn); say(`Undid turn ${pad2(sel.turn)}. Redo ref ${r.redo_ref}`); onClose(); } catch (e) { say((e as Error).message); }
+  };
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dlg" role="dialog" aria-modal="true" aria-label={`Diff of ${path}`} style={{ width: "min(960px, calc(100vw - 32px))" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 16px", borderBottom: "1.5px solid var(--rule)" }}>
-          <span className="code" style={{ fontSize: 12, fontWeight: 600 }}>{path}</span>
-          <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>turn {String(turn).padStart(2, "0")}</span>
-          <span style={{ flex: 1 }} />
-          <button ref={ref} className="btn sm" onClick={onClose}>Close <kbd>esc</kbd></button>
+      <div className="dlg sx-changes" role="dialog" aria-modal="true" aria-label={`Changes, diff of ${path_}`}>
+        <div className="dh">
+          <h2>Changes</h2>
+          <span className="sub">{sub}</span>
         </div>
-        {error && <div role="alert" style={{ padding: 16, color: "var(--del-ink)" }}>{error}</div>}
-        {view && <DiffLines lines={view.lines} />}
-        {!view && !error && <div style={{ padding: 16, color: "var(--ink-3)" }}>Loading…</div>}
+        <div className="dbody">
+          <div className="turns">
+            <span className="lbl">Turns · snapshots</span>
+            {changes.error && <div role="alert" className="sx-derr">{changes.error}</div>}
+            {!changes.data && !changes.error && <div className="sx-dnote">Loading…</div>}
+            {turns.map((t) => {
+              const on = t.n === sel.turn;
+              const add = t.files.reduce((a, f) => a + f.added, 0);
+              const del = t.files.reduce((a, f) => a + f.removed, 0);
+              return (
+                <div key={t.n} className={`tn${on ? " sel" : ""}`}>
+                  <div className="h"><span className="no">{pad2(t.n)}</span><span className="lbl">Turn</span>{t.snapshot && <span className="snap" title="Snapshot taken before this turn">{t.snapshot.split("/").pop()?.slice(0, 7)}</span>}</div>
+                  {t.files.length === 0 && <span className="none">no file changes</span>}
+                  {t.files.map((f) => (
+                    <button key={f.path} type="button" className={`f${on && f.path === path_ ? " cur" : ""}`} aria-current={on && f.path === path_ ? "true" : undefined} onClick={() => setSel({ turn: t.n, path: f.path })}>{f.path}</button>
+                  ))}
+                  {t.files.length > 0 && <div className="d"><b className="plus">+{add}</b><b className="minus">−{del}</b><span>{t.files.length} file{t.files.length === 1 ? "" : "s"}</span></div>}
+                  {on && t.files.length > 0 && <button type="button" className="btn sm" onClick={() => void undo()}>Undo turn {pad2(t.n)}</button>}
+                </div>
+              );
+            })}
+          </div>
+          {!changes.data && !changes.error ? <div className="sx-dpane"><div className="sx-dnote">Loading…</div></div>
+            : path_ ? <DiffPane key={`${sel.turn}:${path_}`} session={session} turn={sel.turn} path={path_} /> : <div className="sx-dpane"><div className="sx-dnote">No file changes in turn {pad2(sel.turn)}.</div></div>}
+        </div>
+        <div className="df">
+          <span className="note">Undo restores the files to the snapshot taken before turn {pad2(sel.turn)}; redo stays available.</span>
+          <span className="acts">
+            <button type="button" className="btn fill" disabled={!sel.path} onClick={() => void undo()}>Undo turn {pad2(sel.turn)}</button>
+            <button type="button" className="btn" disabled={!path_} onClick={() => { void navigator.clipboard?.writeText(path_); say(`Copied ${path_}`); }}>Copy path</button>
+            <button ref={ref} type="button" className="btn" onClick={onClose}>Close <kbd>esc</kbd></button>
+          </span>
+        </div>
       </div>
     </div>
   );
