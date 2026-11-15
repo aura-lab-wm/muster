@@ -107,8 +107,13 @@ pub trait Proto: Send + 'static {
 /// The text of a JSON-RPC error. Some agents (qwen) answer every upstream failure with the generic
 /// "Internal error" and put the real reason in `error.data.details` (or `data` as a string, or
 /// `data.message`); show that reason, never the generic word alone. Masking happens when the event
-/// is emitted, so the secrets a gateway echoes back never reach output or records.
+/// is emitted, and the text is masked here too (before any truncation downstream), so the
+/// secrets a gateway echoes back never reach output or records.
 pub fn rpc_error_text(e: &Value, fallback: &str) -> String {
+    aura_core::sanitize::mask_secrets(&rpc_error_raw(e, fallback))
+}
+
+fn rpc_error_raw(e: &Value, fallback: &str) -> String {
     let msg = e
         .get("message")
         .and_then(Value::as_str)

@@ -46,6 +46,12 @@ pub fn clean_trunc(s: &str, max: usize) -> String {
     }
 }
 
+/// `mask_secrets` first, then `clean_trunc`: a credential is never cut in half by the truncation
+/// and left half-visible.
+pub fn mask_trunc(s: &str, max: usize) -> String {
+    clean_trunc(&mask_secrets(&clean(s)), max)
+}
+
 /// `clean_text`, cut to at most `max` characters (layout kept).
 pub fn clean_trunc_keep(s: &str, max: usize) -> String {
     let c = clean_text(s);
@@ -106,7 +112,19 @@ fn credential_shaped(t: &str) -> bool {
 /// Words that name a credential when they are explicitly assigned: `password=...`,
 /// `api_key: ...`. The value is masked whatever its shape. (`key` only counts with `=`; with `:`
 /// it is as likely prose, and falls back to the shape rule.)
-const ASSIGN_LEADS: [&str; 12] = [
+const ASSIGN_LEADS: [&str; 24] = [
+    "refresh_token",
+    "refresh-token",
+    "access-token",
+    "id_token",
+    "id-token",
+    "auth-token",
+    "client-secret",
+    "private-key",
+    "session_id",
+    "session-id",
+    "sessionid",
+    "x-api-key",
     "password",
     "passwd",
     "pwd",
@@ -150,6 +168,99 @@ fn assigns(lead: &str, sep: char) -> bool {
 /// Applied to every string an agent can hand us that reaches output or records (errors, notices,
 /// raw payloads, stderr) and to the prompt text of a `user_prompt` and its turn title.
 pub fn mask_secrets(s: &str) -> String {
+    mask_words(&mask_headers(s))
+}
+
+/// Header names whose whole value is a credential. A cookie header carries several `name=value`
+/// pairs, so its value runs to the end of the line (or the closing quote in JSON).
+const COOKIE_HEADERS: [&str; 2] = ["set-cookie", "cookie"];
+/// Authorization-style headers: the scheme word (when there is one) and the credential after it.
+const AUTH_HEADERS: [&str; 3] = ["proxy-authorization", "authorization", "x-api-key"];
+const AUTH_SCHEMES: [&str; 8] = [
+    "bearer",
+    "basic",
+    "digest",
+    "token",
+    "negotiate",
+    "ntlm",
+    "hoba",
+    "mutual",
+];
+
+/// Where the credential of a header that starts at `i` begins and ends, if one does.
+fn header_value(s: &str, lower: &str, i: usize) -> Option<(usize, usize)> {
+    let b = s.as_bytes();
+    if i > 0 && (b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'_' | b'-')) {
+        return None;
+    }
+    let (name, cookie) = COOKIE_HEADERS
+        .iter()
+        .map(|n| (*n, true))
+        .chain(AUTH_HEADERS.iter().map(|n| (*n, false)))
+        .find(|(n, _)| lower[i..].starts_with(n))?;
+    let mut j = i + name.len();
+    let blank = |b: &[u8], j: usize| j < b.len() && matches!(b[j], b' ' | b'\t');
+    if j < b.len() && matches!(b[j], b'"' | b'\'') {
+        j += 1;
+    }
+    while blank(b, j) {
+        j += 1;
+    }
+    if j >= b.len() || !matches!(b[j], b':' | b'=') {
+        return None;
+    }
+    j += 1;
+    while blank(b, j) {
+        j += 1;
+    }
+    let quote = (j < b.len() && matches!(b[j], b'"' | b'\'')).then(|| b[j]);
+    if quote.is_some() {
+        j += 1;
+    }
+    let start = j;
+    let end = if let Some(q) = quote {
+        s[start..].find(q as char).map_or(s.len(), |k| start + k)
+    } else if cookie {
+        s[start..].find(['\n', '\r']).map_or(s.len(), |k| start + k)
+    } else {
+        let word = |from: usize| {
+            let from = from + s[from..].len() - s[from..].trim_start_matches([' ', '\t']).len();
+            let len = s[from..]
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ','))
+                .unwrap_or(s.len() - from);
+            (from, from + len)
+        };
+        let (a, e) = word(start);
+        if AUTH_SCHEMES.contains(&&lower[a..e]) && name != "x-api-key" {
+            // the scheme word stays; the credential after it goes
+            let (a2, e2) = word(e);
+            return (e2 > a2).then_some((a2, e2));
+        }
+        e
+    };
+    (end > start).then_some((start, end))
+}
+
+/// Redact whole credential headers (`Cookie`, `Set-Cookie`, `Authorization`...) whatever the value.
+fn mask_headers(s: &str) -> String {
+    let lower = s.to_ascii_lowercase();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        if let Some((start, end)) = header_value(s, &lower, i) {
+            out.push_str(&s[i..start]);
+            out.push_str("[redacted]");
+            i = end;
+            continue;
+        }
+        let c = s[i..].chars().next().unwrap_or(' ');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+fn mask_words(s: &str) -> String {
     const HEADER_LEADS: [&str; 2] = ["bearer", "basic"];
     #[derive(Clone, Copy, PartialEq)]
     enum Mode {
@@ -333,14 +444,40 @@ impl TextHold {
     }
 }
 
-/// `mask_secrets` over every string in a JSON value.
+/// Is this JSON key the name of a credential (`refresh_token`, `Cookie`, `api-key`...)?
+fn credential_key(k: &str) -> bool {
+    let n = k.to_ascii_lowercase().replace('-', "_");
+    let n = n.trim();
+    ASSIGN_LEADS
+        .iter()
+        .chain(COOKIE_HEADERS.iter())
+        .chain(AUTH_HEADERS.iter())
+        .any(|l| l.replace('-', "_") == n)
+        || n.ends_with("_token")
+        || n.ends_with("_secret")
+        || n.ends_with("_password")
+        || n.ends_with("_api_key")
+}
+
+/// `mask_secrets` over every string in a JSON value; a value under a credential-named key is
+/// redacted whatever its shape (a bare UUID refresh token included).
 pub fn mask_value(v: &Value) -> Value {
     match v {
         Value::String(s) => Value::String(mask_secrets(s)),
         Value::Array(a) => Value::Array(a.iter().map(mask_value).collect()),
-        Value::Object(m) => {
-            Value::Object(m.iter().map(|(k, v)| (k.clone(), mask_value(v))).collect())
-        }
+        Value::Object(m) => Value::Object(
+            m.iter()
+                .map(|(k, v)| {
+                    let masked = match v {
+                        Value::String(_) | Value::Number(_) if credential_key(k) => {
+                            Value::String("[redacted]".into())
+                        }
+                        _ => mask_value(v),
+                    };
+                    (k.clone(), masked)
+                })
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -482,6 +619,48 @@ mod tests {
         );
         assert_eq!(mask_secrets("key: point"), "key: point");
         assert_eq!(mask_secrets("a secret plan"), "a secret plan");
+    }
+
+    #[test]
+    fn credential_headers_and_fields_are_masked_whatever_the_value_shape() {
+        let uuid = "3060f0ac-1477-4a18-aac0-e235c57aeb67";
+        for (t, secret) in [
+            ("upstream said Cookie: session=abc123; theme=dark", "abc123"),
+            ("Set-Cookie: sid=zzz999; Path=/; HttpOnly", "zzz999"),
+            ("{\"Cookie\": \"session=fake1; a=b\"}", "fake1"),
+            ("Authorization: Basic ZmFrZTpmYWtl", "ZmFrZTpmYWtl"),
+            ("authorization: fakeopaque", "fakeopaque"),
+            (
+                "Authorization: Bearer fake-bearer-value",
+                "fake-bearer-value",
+            ),
+            (&format!("refresh_token={uuid}"), uuid),
+            (&format!("{{\"refresh_token\": \"{uuid}\"}}"), uuid),
+            ("access_token=abc", "abc"),
+            ("access-token: abc", "abc"),
+            ("api_key=xyz", "xyz"),
+            ("client_secret=hush", "hush"),
+            ("password: hush2", "hush2"),
+            ("X-Api-Key: fakekey1", "fakekey1"),
+            ("sessionid=fakesess", "fakesess"),
+        ] {
+            let m = mask_secrets(t);
+            assert!(
+                m.contains("[redacted]") && !m.contains(secret),
+                "{t} -> {m}"
+            );
+        }
+        // a plain UUID elsewhere stays
+        let m = mask_secrets(&format!("session {uuid} ended"));
+        assert!(m.contains(uuid), "{m}");
+        // JSON keys: the value is masked by its key, not its shape
+        let v = mask_value(&serde_json::json!({
+            "refresh_token": uuid, "Cookie": "a=b", "id": uuid, "n": {"api_key": "k"}
+        }));
+        assert_eq!(v["refresh_token"], "[redacted]");
+        assert_eq!(v["Cookie"], "[redacted]");
+        assert_eq!(v["n"]["api_key"], "[redacted]");
+        assert_eq!(v["id"], uuid);
     }
 
     #[test]
