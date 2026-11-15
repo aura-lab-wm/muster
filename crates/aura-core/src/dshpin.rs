@@ -19,6 +19,11 @@ use serde_yaml::{Mapping, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// The env NAME the gateway key travels under (its value is never written to a file or a line).
+pub const GATEWAY_KEY_ENV: &str = "GATEWAY_MASTER_KEY";
+/// The gateway's front door, as the agents' own configs name it.
+pub const GATEWAY_BASE: &str = "http://127.0.0.1:4110/v1";
+
 /// The one provider the overlay defines.
 pub const PROVIDER: &str = "rocco-gateway";
 
@@ -61,6 +66,32 @@ fn is_caller(id: &str, name: &str, top_level: bool) -> bool {
 
 fn get<'a>(m: &'a Mapping, key: &str) -> Option<&'a Value> {
     m.get(Value::String(key.to_string()))
+}
+
+/// JavaScript truthiness of a `group` value. An expression may be either: treated as truthy.
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::String(s) => !s.is_empty(),
+        Value::Number(n) => n.as_f64().is_none_or(|f| f != 0.0 && !f.is_nan()),
+        _ => true,
+    }
+}
+
+fn has_group(m: &Mapping) -> bool {
+    get(m, "group").is_some_and(truthy)
+}
+
+/// Whether an entry is switched off, mirroring DSH's loader exactly (`Entry.disabled`): an entry
+/// with truthy `group` is ACTIVE whatever `disabled` and its parents say; otherwise it is off when
+/// its own `disabled` is `true` or an owning parent is off (`suppressed`). An expression counts as
+/// enabled.
+fn entry_off(m: &Mapping, suppressed: bool) -> bool {
+    if has_group(m) {
+        return false;
+    }
+    suppressed || matches!(get(m, "disabled"), Some(Value::Bool(true)))
 }
 
 fn scalar_text(v: &Value) -> Option<String> {
@@ -132,7 +163,12 @@ impl<'a> Walk<'a> {
                 false
             }
         };
-        let off = suppressed || (is_entry && disabled);
+        let _ = disabled;
+        let off = if is_entry {
+            entry_off(m, suppressed)
+        } else {
+            suppressed
+        };
         if !off && is_entry {
             let name = match get(m, "name") {
                 None => String::new(),
@@ -245,10 +281,18 @@ impl<'a> Walk<'a> {
                 _ => self.unrecognised(entry, "providers is not a mapping"),
             }
         } else if lk == "apikeyenv" || lk == "baseurl" {
-            if let Some(s) = scalar_text(val) {
-                if denylist::is_banned(&s) {
-                    self.add(format!("{e}.{k} names the banned family"));
-                }
+            let want = if lk == "baseurl" {
+                GATEWAY_BASE
+            } else {
+                GATEWAY_KEY_ENV
+            };
+            match val {
+                Value::Null => {}
+                Value::String(s) if s == want => {}
+                other => self.add(format!(
+                    "{e}.{k} is not the gateway's ({})",
+                    denylist::redact(&scalar_text(other).unwrap_or_default())
+                )),
             }
         }
     }
@@ -352,6 +396,27 @@ fn tag_signatures(text: &str) -> std::collections::HashSet<String> {
 pub struct Shipped {
     sigs: std::collections::HashSet<String>,
     values: std::collections::HashSet<String>,
+    /// The plugin implementations (`name`) of the shipped composition. `None` = not enforced.
+    names: Option<std::collections::HashSet<String>>,
+}
+
+/// Every entry (an `id` at the top or with a `name`), active or not, at any depth.
+fn collect_all_entries<'a>(v: &'a Value, top: bool, out: &mut Vec<&'a Mapping>) {
+    match v {
+        Value::Sequence(s) => s.iter().for_each(|i| collect_all_entries(i, top, out)),
+        Value::Tagged(t) => collect_all_entries(&t.value, false, out),
+        Value::Mapping(m) => {
+            if matches!(get(m, "id"), Some(Value::String(_))) && (top || get(m, "name").is_some()) {
+                out.push(m);
+            }
+            for (k, val) in m {
+                if !matches!(k, Value::String(s) if s.eq_ignore_ascii_case("models")) {
+                    collect_all_entries(val, false, out);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The shipped tags of a `--dump-default-config` text. `None` when it is not readable as YAML.
@@ -359,9 +424,19 @@ pub fn shipped_expressions(default_dump: &str) -> Option<Shipped> {
     let v = serde_yaml::from_str::<Value>(&normalise_tags(default_dump)).ok()?;
     let mut values = std::collections::HashSet::new();
     tag_set(&v, &mut values);
+    let mut entries = Vec::new();
+    collect_all_entries(&v, true, &mut entries);
+    let names = entries
+        .iter()
+        .filter_map(|m| match get(m, "name") {
+            Some(Value::String(n)) => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
     Some(Shipped {
         sigs: tag_signatures(default_dump),
         values,
+        names: Some(names),
     })
 }
 
@@ -379,7 +454,14 @@ fn config_file_ext(s: &str) -> bool {
 /// Fail closed: an enabled include-type entry (by id or plugin name) or an enabled entry whose
 /// config loads a file by `path`, and any tagged value that is not one of the shipped
 /// expressions, is a finding. (`disabled` itself may be an expression: that counts as enabled.)
-fn runtime_shape(v: &Value, allowed: &Shipped, off: bool, out: &mut Vec<Finding>) {
+fn runtime_shape(
+    v: &Value,
+    allowed: &Shipped,
+    off: bool,
+    top: bool,
+    data: bool,
+    out: &mut Vec<Finding>,
+) {
     match v {
         Value::Tagged(t) => {
             let ok = matches!(&t.value, Value::String(s) if allowed.values.contains(&format!("{}\n{s}", t.tag)));
@@ -389,18 +471,21 @@ fn runtime_shape(v: &Value, allowed: &Shipped, off: bool, out: &mut Vec<Finding>
                 });
             }
             if !matches!(t.value, Value::String(_)) {
-                runtime_shape(&t.value, allowed, off, out);
+                runtime_shape(&t.value, allowed, off, false, data, out);
             }
         }
-        Value::Sequence(s) => s.iter().for_each(|i| runtime_shape(i, allowed, off, out)),
+        Value::Sequence(s) => s
+            .iter()
+            .for_each(|i| runtime_shape(i, allowed, off, top, data, out)),
         Value::Mapping(m) => {
             let id = match get(m, "id") {
                 Some(Value::String(s)) => Some(s.as_str()),
                 _ => None,
             };
-            let disabled = id.is_some() && matches!(get(m, "disabled"), Some(Value::Bool(true)));
-            let off = off || disabled;
-            if let (Some(id), false) = (id, off) {
+            let named = get(m, "name").is_some();
+            let is_entry = !data && id.is_some() && (top || named);
+            let off = if id.is_some() { entry_off(m, off) } else { off };
+            if let (Some(id), true, false) = (id, is_entry, off) {
                 let name = match get(m, "name") {
                     Some(Value::String(s)) => s.as_str(),
                     _ => "",
@@ -416,10 +501,30 @@ fn runtime_shape(v: &Value, allowed: &Shipped, off: bool, out: &mut Vec<Finding>
                         msg: format!("{}: {INCLUDE_NOTE}", denylist::redact(id)),
                     });
                 }
+                if inc && matches!(get(m, "group"), Some(g) if !matches!(g, Value::Null)) {
+                    out.push(Finding {
+                        msg: format!(
+                            "{}: an include entry with group metadata",
+                            denylist::redact(id)
+                        ),
+                    });
+                }
+                // The plugin implementation must be one DSH ships.
+                if let Some(names) = &allowed.names {
+                    if !names.contains(name) {
+                        out.push(Finding {
+                            msg: format!(
+                                "{}: a plugin implementation that DSH does not ship",
+                                denylist::redact(id)
+                            ),
+                        });
+                    }
+                }
             }
             for (k, val) in m {
-                runtime_shape(k, allowed, off, out);
-                runtime_shape(val, allowed, off, out);
+                runtime_shape(k, allowed, off, false, data, out);
+                let models = matches!(k, Value::String(s) if s.eq_ignore_ascii_case("models"));
+                runtime_shape(val, allowed, off, false, data || models, out);
             }
         }
         _ => {}
@@ -437,7 +542,7 @@ fn walk(composed: &str, route: &str, allowed: &Shipped) -> Vec<Finding> {
         }
     }
     if let Ok(root) = serde_yaml::from_str::<Value>(&text) {
-        runtime_shape(&root, allowed, false, &mut w.findings);
+        runtime_shape(&root, allowed, false, true, false, &mut w.findings);
     }
     match serde_yaml::from_str::<Value>(&text) {
         Ok(Value::Sequence(items)) if !items.is_empty() => {
@@ -483,8 +588,11 @@ fn collect_entries<'a>(v: &'a Value, suppressed: bool, top: bool, out: &mut Vec<
         Value::Tagged(t) => collect_entries(&t.value, suppressed, false, out),
         Value::Mapping(m) => {
             let has_id = matches!(get(m, "id"), Some(Value::String(_)));
-            let off =
-                suppressed || (has_id && matches!(get(m, "disabled"), Some(Value::Bool(true))));
+            let off = if has_id {
+                entry_off(m, suppressed)
+            } else {
+                suppressed
+            };
             if has_id && !off && (top || get(m, "name").is_some()) {
                 out.push(m);
             }
@@ -863,7 +971,7 @@ mod tests {
     }
 
     fn ok_cfg() -> String {
-        format!("- id: agent-default-model\n  config:\n    provider: {PROVIDER}\n    model: r1\n")
+        format!("- id: agent-default-model\n  name: n/adm\n  config:\n    provider: {PROVIDER}\n    model: r1\n")
     }
 
     #[test]
@@ -905,13 +1013,14 @@ mod tests {
             );
         }
         // The shipped expressions are accepted, and only those.
-        let shipped_dump = format!("{ok}- id: x\n  config:\n    root: !!js dshHomePath('s')\n");
+        let shipped_dump =
+            format!("{ok}- id: x\n  name: n/x\n  config:\n    root: !!js dshHomePath('s')\n");
         let allowed = shipped_expressions(&shipped_dump).unwrap();
         // ...at the same place: the same text under another key is not shipped.
         let moved = shipped_dump.replace("root:", "other:");
         assert!(!leaks_allowing(&moved, "r1", &allowed).is_empty());
         // ...and a block scalar's body is part of it.
-        let blk = format!("{ok}- id: x\n  config:\n    url: !!js >-\n      a(1)\n");
+        let blk = format!("{ok}- id: x\n  name: n/x\n  config:\n    url: !!js >-\n      a(1)\n");
         let allowed_blk = shipped_expressions(&blk).unwrap();
         assert!(leaks_allowing(&blk, "r1", &allowed_blk).is_empty());
         let blk2 = blk.replace("a(1)", "b(2)");
@@ -963,5 +1072,40 @@ mod tests {
         std::fs::remove_file(d.path().join(".env")).unwrap();
         std::fs::write(home.path().join(".env"), "DSH_HOME=/x\n").unwrap();
         assert!(check_env_files(d.path(), home.path()).is_err());
+    }
+
+    #[test]
+    fn dsh_group_semantics_are_mirrored() {
+        let f = denylist::BANNED_FAMILY;
+        let ok = ok_cfg();
+        let caller = format!("- id: llm-{f}\n  name: '@{f}-ai/dsh-llm-{f}'\n");
+        // group beats disabled: still a caller, and patch generation disables it again.
+        for g in ["true", "1", "x"] {
+            let t = format!("{ok}{caller}  group: {g}\n  disabled: true\n");
+            assert!(
+                leaks(&t, "r1").iter().any(|m| m.contains("model caller")),
+                "group {g}"
+            );
+            assert!(
+                disable_patches(&t, "r1").contains(&format!("llm-{f}")),
+                "group {g}"
+            );
+        }
+        for g in ["false", "0", "''", "null"] {
+            let t = format!("{ok}{caller}  group: {g}\n  disabled: true\n");
+            assert!(
+                leaks(&t, "r1").is_empty(),
+                "group {g}: {:?}",
+                leaks(&t, "r1")
+            );
+        }
+        // A grouped child of a disabled parent is active too (DSH does not consult the parent).
+        let t = format!(
+            "{ok}- id: p\n  name: n/p\n  disabled: true\n  plugins:\n    - id: llm-{f}\n      name: '@{f}-ai/dsh-llm-{f}'\n      group: true\n"
+        );
+        assert!(!leaks(&t, "r1").is_empty());
+        // Any include with group metadata is refused outright.
+        let t = format!("{ok}- id: i\n  name: cordis:include\n  group: true\n  disabled: true\n");
+        assert!(leaks(&t, "r1").iter().any(|m| m.contains("group metadata")));
     }
 }

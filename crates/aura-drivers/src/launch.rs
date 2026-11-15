@@ -44,10 +44,7 @@ pub struct Planned {
     pub expected_model: Option<String>,
 }
 
-/// The env NAME the gateway key travels under (its value is never written to a file or a line).
-const GATEWAY_KEY_ENV: &str = "GATEWAY_MASTER_KEY";
-/// The gateway's front door, as the agents' own configs name it.
-const GATEWAY_BASE: &str = "http://127.0.0.1:4110/v1";
+use dshpin::{GATEWAY_BASE, GATEWAY_KEY_ENV};
 
 fn read_gateway_key() -> Result<String> {
     let path = aura_core::paths::home().join(".config/rocco/gateway.env");

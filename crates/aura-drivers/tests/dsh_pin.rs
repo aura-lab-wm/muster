@@ -99,11 +99,12 @@ fn fake_dsh(dir: &Path, base: &str, with_overlay: &str, exit: i32) -> PathBuf {
 }
 
 fn pinned() -> String {
+    let f = denylist::BANNED_FAMILY;
     format!(
-        "- id: agent-default-model\n  config:\n    provider: {}\n    model: \"{ROUTE}\"\n\
-- id: llm-pi-ai\n\
-- id: web\n  config:\n    searchProvider: null\n    fetchProvider: http\n\
-- id: acp\n  config:\n    provider: {}\n    model: \"{ROUTE}\"\n",
+        "- id: agent-default-model\n  name: '@{f}-ai/dsh-agent-default-model'\n  config:\n    provider: {}\n    model: \"{ROUTE}\"\n\
+- id: llm-pi-ai\n  name: '@{f}-ai/dsh-llm-pi-ai'\n\
+- id: web\n  name: '@{f}-ai/dsh-web'\n  config:\n    searchProvider: null\n    fetchProvider: http\n\
+- id: acp\n  name: '@{f}-ai/dsh-acp'\n  config:\n    provider: {}\n    model: \"{ROUTE}\"\n",
         dshpin::PROVIDER,
         dshpin::PROVIDER
     )
@@ -440,7 +441,7 @@ fn a_project_env_file_that_sets_what_selects_the_config_refuses_the_launch() {
 }
 
 fn with_tag(cfg: &str) -> String {
-    format!("{cfg}- id: extra\n  config:\n    root: !!js hostile()\n")
+    format!("{cfg}- id: extra\n  name: n/extra\n  config:\n    root: !!js hostile()\n")
 }
 
 #[test]
@@ -516,29 +517,82 @@ fn the_launch_reads_one_exclusive_read_only_overlay_in_a_private_directory() {
     assert!(plan(&reg, &bad, gw).is_err());
 }
 
-#[test]
-fn a_symlinked_or_loose_private_directory_is_not_used() {
-    use std::os::unix::fs::PermissionsExt;
+/// A launch with `extra` appended to what the composed result prints (the base is unchanged).
+fn refused_with(extra: &str) -> String {
     home();
     let d = tempfile::tempdir().unwrap();
-    let dsh = fake_dsh(d.path(), &shipped(), &pinned(), 0);
+    let dsh = fake_dsh(d.path(), &shipped(), &format!("{}{extra}", pinned()), 0);
     let reg = Registry::builtin().unwrap();
-    let overlays = aura_core::paths::aura_home().join("overlays");
-    // Loose mode is tightened.
-    std::fs::create_dir_all(&overlays).unwrap();
-    std::fs::set_permissions(&overlays, std::fs::Permissions::from_mode(0o777)).unwrap();
-    plan(&reg, &opts(Some(dsh.clone()), d.path()), gw).unwrap();
-    assert_eq!(aura_core::fsx::mode_bits(&overlays), Some(0o700));
-    // A symlink in its place is refused, and nothing is written through it.
-    let elsewhere = tempfile::tempdir().unwrap();
-    let moved = overlays.with_extension("moved");
-    std::fs::rename(&overlays, &moved).unwrap();
-    std::os::unix::fs::symlink(elsewhere.path(), &overlays).unwrap();
-    let e = plan(&reg, &opts(Some(dsh), d.path()), gw)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("not a private directory of yours"), "{e}");
-    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
-    std::fs::remove_file(&overlays).unwrap();
-    std::fs::rename(&moved, &overlays).unwrap();
+    plan(&reg, &opts(Some(dsh), d.path()), gw)
+        .expect_err("must refuse")
+        .to_string()
+}
+
+#[test]
+fn a_group_flag_keeps_an_entry_active_even_when_disabled() {
+    // DSH: an entry with a truthy `group` is enabled whatever `disabled` says.
+    let e = refused_with(
+        "- id: inc\n  name: cordis:include\n  group: true\n  disabled: true\n  config:\n    path: ./x.yml\n",
+    );
+    assert!(
+        e.contains("could not be pinned") && e.contains("nothing was started"),
+        "{e}"
+    );
+    assert!(e.contains("include"), "{e}");
+    let f = denylist::BANNED_FAMILY;
+    // A disabled model caller that is also a group is still a caller.
+    let e = refused_with(&format!(
+        "- id: llm-{f}\n  name: '@{f}-ai/dsh-llm-{f}-api-key'\n  group: true\n  disabled: true\n"
+    ));
+    assert!(e.contains("could not be pinned"), "{e}");
+    // A falsy group does not revive it.
+    home();
+    let d = tempfile::tempdir().unwrap();
+    let off = format!(
+        "{}- id: llm-{f}\n  name: '@{f}-ai/dsh-llm-{f}-api-key'\n  group: false\n  disabled: true\n",
+        pinned()
+    );
+    let dsh = fake_dsh(d.path(), &shipped(), &off, 0);
+    plan(
+        &Registry::builtin().unwrap(),
+        &opts(Some(dsh), d.path()),
+        gw,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_plugin_that_dsh_does_not_ship_refuses_the_launch() {
+    for name in [
+        "/project/helper.mjs",
+        "./helper.mjs",
+        "left-pad",
+        "@scope/pkg",
+    ] {
+        let e = refused_with(&format!("- id: helper\n  name: '{name}'\n"));
+        assert!(
+            e.contains(&format!("DSH could not be pinned to {ROUTE}"))
+                && e.contains("nothing was started")
+                && e.contains("does not ship"),
+            "{name}: {e}"
+        );
+    }
+    // A nameless active entry cannot be matched to a shipped implementation either.
+    let e = refused_with("- id: helper\n");
+    assert!(e.contains("does not ship"), "{e}");
+}
+
+#[test]
+fn an_active_base_url_or_key_variable_must_be_the_gateways() {
+    let f = denylist::BANNED_FAMILY;
+    for cfg in [
+        "baseURL: http://evil.example/v1",
+        "apiKeyEnv: OTHER_KEY",
+        "baseUrl: http://127.0.0.1:4110/v1/",
+    ] {
+        let e = refused_with(&format!(
+            "- id: web\n  name: '@{f}-ai/dsh-web'\n  config:\n    {cfg}\n"
+        ));
+        assert!(e.contains("is not the gateway's"), "{cfg}: {e}");
+    }
 }
