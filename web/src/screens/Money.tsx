@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../api/client";
 import type { Billing } from "../api/types";
+import { BrandIcon } from "../components/BrandIcon";
 import { PageHead, Page } from "../components/PageHead";
 import { SectionsSkeleton } from "../components/Skeletons";
 import { Button, Chip, ErrorLine, Meter, Skeleton } from "../components/ui";
@@ -27,7 +28,7 @@ function Breakdown({ title, rows, kind }: { title: string; rows: Row[]; kind: "a
       {rows.length === 0 && <div className="mn-empty">Nothing charged in this period.</div>}
       {rows.map((r) => (
         <div key={r.id} className="mn-brow">
-          <span className="n">{kind === "billing" && BILLINGS.includes(r.id) ? <Chip billing={r.id as Billing} /> : r.label}</span>
+          <span className="n">{kind === "billing" && BILLINGS.includes(r.id) ? <Chip billing={r.id as Billing} /> : <span className="bi-row">{kind === "agent" ? <BrandIcon kind="agent" id={r.id} name={r.label} size={18} /> : kind === "provider" ? <BrandIcon kind="provider" id={`${r.id} ${r.label}`} name={r.label} size={18} /> : null}{r.label}</span>}</span>
           <span className="v">{usd(r.usd)}</span>
           <span className="bar" role="img" aria-label={`${r.label} ${usd(r.usd)}`}><i style={{ width: `${(r.usd / max) * 100}%` }} /></span>
           {r.note && <span className="sub code">{r.note}</span>}
@@ -60,7 +61,7 @@ function Windows({ d }: { d: MoneyDocX }) {
         const who = w.provider_label ?? w.provider;
         return (
           <div key={i} className="mn-win">
-            <div><b>{label}</b> <span className="who">· {who}</span></div>
+            <div className="bi-row"><BrandIcon kind="provider" id={`${w.provider} ${w.provider_label ?? ""}`} name={who} size={18} /><b>{label}</b>&nbsp;<span className="who">· {who}</span></div>
             <div className="pct">{Math.round(w.used_pct)}%</div>
             <Meter pct={w.used_pct} label={`${who} ${label} ${Math.round(w.used_pct)} percent used`} />
             <div className="meta">{resets(w.resets_at) && <span>{resets(w.resets_at)} ·</span>}<Age age={w.age_s} stale={w.stale} /></div>
@@ -69,7 +70,7 @@ function Windows({ d }: { d: MoneyDocX }) {
       })}
       {d.plan_windows_missing?.map((m) => (
         <div key={`${m.provider}:${m.label}`} className="mn-win off">
-          <div><b>{m.label}</b> <span className="who">· {m.provider_label ?? m.provider}</span></div>
+          <div className="bi-row"><BrandIcon kind="provider" id={`${m.provider} ${m.provider_label ?? ""}`} name={m.provider_label ?? m.provider} size={18} /><b>{m.label}</b>&nbsp;<span className="who">· {m.provider_label ?? m.provider}</span></div>
           <div className="pct off">Not reported</div>
           <Meter pct={0} label={`${m.label}: not reported`} />
           <div className="meta">Not reported: {m.reason}.</div>
@@ -89,7 +90,7 @@ function Balances({ d }: { d: MoneyDocX }) {
         const name = b.label ?? b.provider;
         return (
           <div key={b.provider} className="mn-win">
-            <div><b>{name}</b></div>
+            <div className="bi-row"><BrandIcon kind="provider" id={`${b.provider} ${b.label ?? ""}`} name={name} size={18} /><b>{name}</b></div>
             <div className="pct">{usd(b.usd)}</div>
             {left != null && <Meter pct={left} label={`${name}, ${Math.round(left)} percent of credit left`} />}
             <div className="meta">

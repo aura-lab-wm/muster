@@ -41,7 +41,7 @@
 .mb-empty .h { font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
 .mb-empty .sub { color: var(--ink-3); font-size: 13.5px; }
 
-.mb-foot { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px; background: var(--panel); border-top: 1.5px solid var(--rule); }
+.mb-foot { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px; background: var(--panel); border-top: 1px solid var(--line-2); }
 .mb-quit { margin-left: auto; }
 .mb .toasts { bottom: 64px; max-width: 340px; }
 .mb .toast { font-size: 12.5px; }

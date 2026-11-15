@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { PermOption } from "../api/types";
 import markUrl from "../assets/aura-mark-on-chrome.svg";
+import { BrandIcon } from "../components/BrandIcon";
 import { ToastStack } from "../components/Toasts";
 import { Chip, Meter } from "../components/ui";
 import { answerRequest, answeringSessions, pendingWord, requestKey, useHiddenRequests } from "../state/answered";
@@ -47,7 +48,7 @@ function Request({ r, nav }: { r: MbRequest; nav: Go }) {
   const word = (opt: PermOption, text: string) => (busy ? pendingWord(opt) : text);
   return (
     <li className="mb-req" data-perm={r.request} data-session={r.session}>
-      <div className="mb-r1"><b>{r.agent}</b><span className="mb-ttl" title={r.title}>{r.title}</span></div>
+      <div className="mb-r1"><BrandIcon kind="agent" id={r.agentId} name={r.agent} size={18} /><b>{r.agent}</b><span className="mb-ttl" title={r.title}>{r.title}</span></div>
       <div className="mb-cmd code" title={`${r.tool} ${r.target}`}><span className="mb-tool">{r.tool}</span> {r.target}</div>
       <div className="mb-act">
         {r.allowOnce && <button type="button" className="btn attn sm" disabled={busy} aria-busy={busy || undefined} onClick={() => decide("allow_once")}>{word("allow_once", "Allow once")}</button>}
@@ -63,10 +64,10 @@ function Live({ s, nav, answering }: { s: MbLive; nav: Go; answering: boolean })
   return (
     <li>
       <button type="button" className={`mb-row${attn ? " attn" : ""}`} aria-busy={nav.going === `live:${s.id}` || undefined} disabled={nav.going !== null} onClick={() => nav.go(`live:${s.id}`, openHref(shell, { session: s.id }))} aria-label={`${s.agent}, ${s.title}, ${answering ? "Answering…" : s.state}. Open`}>
-        <span className="mb-r1"><i className={`sx-led${s.state === "Idle" || answering ? " off" : ""}`} aria-hidden="true" /><b>{s.agent}</b><span className="mb-st">{answering ? "Answering…" : s.state}</span></span>
+        <span className="mb-r1"><i className={`sx-led${s.state === "Idle" || answering ? " off" : ""}`} aria-hidden="true" /><BrandIcon kind="agent" id={s.agentId} name={s.agent} size={18} /><b>{s.agent}</b><span className="mb-st">{answering ? "Answering…" : s.state}</span></span>
         <span className="mb-ttl" title={s.title}>{s.title}</span>
         <span className="mb-r3">
-          {s.ctx != null ? <><span className="lbl">CTX</span><Meter pct={s.ctx} limit label={`Context ${Math.round(s.ctx)} percent`} /><span className="mb-pc">{Math.round(s.ctx)}%</span></> : <span className="mb-model code">{s.model}</span>}
+          {s.ctx != null ? <><span className="lbl">CTX</span><Meter pct={s.ctx} limit label={`Context ${Math.round(s.ctx)} percent`} /><span className="mb-pc">{Math.round(s.ctx)}%</span></> : <span className="mb-model code bi-row"><BrandIcon kind="model" id={s.model} size={14} />{s.model}</span>}
           <Chip billing={s.billing} />
         </span>
       </button>

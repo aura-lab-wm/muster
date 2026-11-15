@@ -1,28 +1,31 @@
 /* The shared top bar (components/Chrome.tsx), identical on every screen. Always dark. */
-.chrome { height: 52px; flex: none; background: var(--chrome); color: var(--on-chrome); display: flex; align-items: center; gap: 20px; padding: 0 20px; border-bottom: 1px solid var(--chrome-line); min-width: 0; }
+.chrome { height: 56px; flex: none; background: var(--chrome); color: var(--on-chrome); display: flex; align-items: center; gap: 20px; padding: 0 20px; border-bottom: 1px solid var(--chrome-line); min-width: 0; }
 .chrome .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: -.01em; white-space: nowrap; color: inherit; text-decoration: none; }
 .app .chrome .brand { color: var(--on-chrome); }
 .chrome .brand img { width: 28px; height: 28px; display: block; }
 .chrome .brand .brand-dot { color: var(--chrome-accent); }
-.chrome .nav { display: flex; height: 52px; align-items: stretch; gap: 2px; }
-.app .chrome .nav a { display: flex; align-items: center; padding: 0 12px; font-size: var(--label-size); letter-spacing: var(--label-track); text-transform: uppercase; font-weight: 600; color: var(--on-chrome-2); text-decoration: none; border-bottom: 2px solid transparent; }
+.chrome .nav { display: flex; height: 56px; align-items: stretch; gap: 2px; }
+.app .chrome .nav a { display: flex; align-items: center; padding: 0 14px; font-size: 14px; letter-spacing: 0; font-weight: 600; color: var(--on-chrome-2); text-decoration: none; border-bottom: 2px solid transparent; border-top: 2px solid transparent; }
 .app .chrome .nav a:hover { color: var(--on-chrome); }
 .app .chrome .nav a.on { color: var(--on-chrome); border-bottom-color: var(--chrome-accent); }
-.chrome .search { flex: 1 1 200px; min-width: 0; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid var(--chrome-field-line); border-radius: 0; background: var(--chrome-field); color: var(--on-chrome-3); font-size: 12.5px; cursor: pointer; text-align: left; }
+.chrome .search { flex: 1 1 200px; min-width: 0; max-width: 560px; height: 36px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border: 1px solid var(--chrome-field-line); border-radius: var(--radius); background: var(--chrome-field); color: var(--on-chrome-3); font-size: 13.5px; cursor: pointer; text-align: left; }
 .chrome .search:hover { color: var(--on-chrome-2); }
 .chrome .search span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.chrome .search kbd { margin-left: auto; font-size: 10px; color: var(--on-chrome-3); border: 1px solid var(--chrome-field-line); padding: 1px 5px; }
-.chrome .crumb { font-family: var(--code); font-size: 11px; color: var(--on-chrome-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.chrome .search kbd { margin-left: auto; font-size: 11px; color: var(--on-chrome-3); border: 1px solid var(--chrome-field-line); border-radius: 4px; padding: 1px 6px; }
+.chrome .crumb { margin-left: auto; font-family: var(--code); font-size: 12px; color: var(--on-chrome-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
 .chrome .crumb b { color: var(--on-chrome); font-weight: 400; }
-.chrome .cash { font-size: 11px; letter-spacing: .04em; color: var(--on-chrome-2); white-space: nowrap; }
-.chrome .cash .stale { font-style: normal; border: 1px solid var(--on-chrome-2); padding: 0 4px; margin-left: 2px; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
+.chrome .cash { font-size: 13px; letter-spacing: 0; color: var(--on-chrome-2); white-space: nowrap; }
+.chrome .cash .stale { font-style: normal; border: 1px solid var(--on-chrome-3); border-radius: 4px; padding: 0 5px; color: var(--on-chrome-3); margin-left: 2px; font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
 .chrome .cash b { color: var(--on-chrome); font-weight: 600; }
-.chrome .bypass { display: inline-flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px; border: 1px solid var(--chrome-btn-line); font-size: 10.5px; font-weight: 600; letter-spacing: var(--label-track); text-transform: uppercase; color: var(--on-chrome); white-space: nowrap; }
+.chrome .bypass { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 11px; border: 1px solid var(--chrome-btn-line); border-radius: var(--radius-sm); font-size: 10.5px; font-weight: 600; letter-spacing: var(--label-track); text-transform: uppercase; color: var(--on-chrome); white-space: nowrap; }
 .chrome .bypass i { width: 8px; height: 8px; background: var(--chrome-attn); }
 .chrome .bypass.ask i { background: var(--on-chrome-3); border-radius: 50%; }
-.chrome .theme { height: 32px; width: 32px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--chrome-btn-line); border-radius: 0; background: transparent; color: var(--on-chrome-2); cursor: pointer; flex: none; }
+.chrome .theme { height: 36px; width: 36px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--chrome-btn-line); border-radius: var(--radius-sm); background: transparent; color: var(--on-chrome-2); cursor: pointer; flex: none; }
 .chrome .theme:hover { color: var(--on-chrome); }
-.chrome .btn { border-color: var(--chrome-btn-line); color: var(--on-chrome); }
+.chrome .btn { height: 36px; border-color: var(--chrome-btn-line); background: transparent; color: var(--on-chrome); box-shadow: none; }
 .chrome .btn:hover:not(:disabled) { background: transparent; }
 .chrome .btn.fill { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
 @media (max-width: 900px) { .app { grid-template-rows: auto minmax(0, 1fr); } .chrome { gap: 12px; padding: 0 12px; } .chrome .search, .chrome .crumb, .chrome .cash { display: none; } .chrome .nav { overflow-x: auto; order: 5; flex: 1 0 100%; height: 40px; margin: 0 -12px; padding: 0 6px; border-top: 1px solid var(--chrome-line); } .chrome { height: auto; flex-wrap: wrap; padding-top: 8px; row-gap: 0; } .chrome .brand { margin-right: auto; } .chrome .nav a { white-space: nowrap; } }
+
+/* below 1200px the working folder gives its room to search, which keeps at least its label */
+@media (max-width: 1200px) { .chrome .crumb { display: none; } .chrome .search { min-width: 180px; } }

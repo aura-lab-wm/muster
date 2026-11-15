@@ -1,0 +1,3 @@
+Simple Icons (https://simpleicons.org)
+
+The icons NEAR and Apple in src/assets/brands come from the Simple Icons project, released under CC0 1.0 Universal (public domain dedication, https://creativecommons.org/publicdomain/zero/1.0/). The brand marks themselves remain the trademarks of their respective owners.

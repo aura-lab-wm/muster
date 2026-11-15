@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { usePending } from "../state/pending";
 import { api } from "../api/client";
 import type { Billing, Health, Route, SessionSummary } from "../api/types";
+import { BrandIcon } from "../components/BrandIcon";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
-import { Chip, Meter, StatusGlyph } from "../components/ui";
+import { Chip, Meter, Skeleton, SkeletonGroup, StatusGlyph } from "../components/ui";
 import { BILLING_LABEL, HEALTH_LABEL, pct, price, routeNote, tokens, usd, whereName } from "../format";
 import { useRouteDocs } from "../state/routes";
 import { planFigures } from "../state/weekly";
@@ -22,6 +23,8 @@ function Led({ health }: { health: Health }) {
 export function RoutesScreen() {
   const { sessions, logs, agents, money, boot, say } = useStore();
   const docs = useRouteDocs(agents.map((a) => a.name));
+  // Nothing has arrived yet: show the loading state, never "0 routes".
+  const loadingRoutes = agents.length === 0 || Object.keys(docs).length === 0;
   const [modeChoice, setMode] = useState<"live" | "every">("live");
   const [on, setOn] = useState<Record<Billing, boolean>>({ plan: true, metered: true, gpu: true, free: true, local: false, unpriced: true });
   const [hon, setHon] = useState<Record<Health, boolean>>({ ok: true, cold: true, down: true });
@@ -74,13 +77,13 @@ export function RoutesScreen() {
       const rate = turn && s.status === "streaming" ? turnTokensPerSec(turn, log.lastT) : null;
       nodes.push({
         id: `a:${s.id}`, col: 0, y: 44 + mi * ROW, title: dn(s.agent), sub: `${s.status === "streaming" ? "streaming" : s.status === "waiting" ? "needs you" : s.status} · ${s.id.slice(0, 8)}`, state: st, sel: sel?.id === s.id,
-        marker: <StatusGlyph status={s.status} />,
+        marker: <StatusGlyph status={s.status} />, icon: <BrandIcon kind="agent" id={s.agent} size={18} />,
       });
       const y = 44 + mi * ROW;
       modelY.push(y);
       const model = r?.model ?? s.label.split("·")[1]?.trim() ?? s.route;
       const ctxPct = s.context ? Math.round(pct(s.context.used, s.context.size)) : null;
-      nodes.push({ id: `m:${s.id}`, col: 1, y, title: model, sub: `${ctxPct != null ? `${ctxPct}% used` : "idle"}${log?.cacheRead ? " · hot" : ""}`, state: st, sel: sel?.id === s.id });
+      nodes.push({ id: `m:${s.id}`, col: 1, y, title: model, icon: <BrandIcon kind="model" id={model} size={18} />, sub: `${ctxPct != null ? `${ctxPct}% used` : "idle"}${log?.cacheRead ? " · hot" : ""}`, state: st, sel: sel?.id === s.id });
       edges.push({ from: `a:${s.id}`, to: `m:${s.id}`, kind, label: undefined });
       const where = r ? whereKey(r) : `${s.label.split("·")[2]?.trim() ?? s.agent}|${s.billing}`;
       const w = whereAt.get(where) ?? { title: r ? whereName(r) : s.label.split("·")[2]?.trim() ?? "Provider", billing: s.billing, ys: [], state: "" as CNode["state"], sub: r?.note ?? "", health: [] };
@@ -96,7 +99,7 @@ export function RoutesScreen() {
       for (const a of alts) {
         const ay = 44 + mi * ROW;
         const id = `x:${s.id}:${a.id}`;
-        nodes.push({ id, col: 1, y: ay, title: a.model, sub: a.context ? tokens(a.context) : a.billing, state: "dim" });
+        nodes.push({ id, col: 1, y: ay, title: a.model, icon: <BrandIcon kind="model" id={a.model} size={18} />, sub: a.context ? tokens(a.context) : a.billing, state: "dim" });
         edges.push({ from: `a:${s.id}`, to: id, kind: "avail" });
         const k = whereKey(a);
         const ww = whereAt.get(k) ?? { title: whereName(a), billing: a.billing, ys: [], state: "" as CNode["state"], sub: a.note, health: [] };
@@ -113,7 +116,7 @@ export function RoutesScreen() {
       if (y < lastY + ROW) y = lastY + ROW;
       lastY = y;
       const allDown = w.health.every((h) => h === "down");
-      nodes.push({ id: `w:${k}`, col: 2, y, title: w.title, sub: allDown ? "not answering" : w.sub, chip: w.billing, state: allDown && w.state === "" ? "dim" : w.state });
+      nodes.push({ id: `w:${k}`, col: 2, y, title: w.title, icon: <BrandIcon kind="provider" id={w.title} size={18} />, sub: allDown ? "not answering" : w.sub, chip: w.billing, state: allDown && w.state === "" ? "dim" : w.state });
     }
     return { nodes, edges };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -141,6 +144,8 @@ export function RoutesScreen() {
   });
 
   const everyRoutes = unique.filter((r) => on[r.billing] && hon[r.health]);
+  // A route picked on the catalogue map (no live session to follow): its own detail in the side panel.
+  const picked = !sel && alt ? everyRoutes.find((r) => r.id === alt) ?? null : null;
   const selPlan = selRoute ? planPct(selRoute) : null;
   const who = sel ? `${dn(sel.agent)} · ${sel.id.slice(0, 8)}` : "";
 
@@ -163,7 +168,7 @@ export function RoutesScreen() {
           <div className="rtx-sec" role="radiogroup" aria-label="Show">
             <span className="lbl">Show</span>
             <button type="button" role="radio" aria-checked={mode === "live"} className={`rtx-opt${mode === "live" ? " sel" : ""}`} disabled={noneLive} onClick={() => setMode("live")}><span className="sq" aria-hidden="true" />Live sessions and their options</button>
-            <button type="button" role="radio" aria-checked={mode === "every"} className={`rtx-opt${mode === "every" ? " sel" : ""}`} onClick={() => setMode("every")}><span className="sq" aria-hidden="true" />Every route<span className="n">{unique.length}</span></button>
+            <button type="button" role="radio" aria-checked={mode === "every"} className={`rtx-opt${mode === "every" ? " sel" : ""}`} onClick={() => setMode("every")}><span className="sq" aria-hidden="true" />Every route<span className="n">{loadingRoutes ? "–" : unique.length}</span></button>
           </div>
           <div className="rtx-sec">
             <span className="lbl">Billing</span>
@@ -177,7 +182,7 @@ export function RoutesScreen() {
               <label key={h} className="rtx-chk"><input type="checkbox" checked={hon[h]} onChange={() => setHon((x) => ({ ...x, [h]: !x[h] }))} /><Led health={h} /><span className="tx">{HEALTH_LABEL[h]}</span><span className="n">{hcount(h)}</span></label>
             ))}
           </div>
-          <p className="rtx-hint">{unique.length} routes across {agents.length} agents.{mode === "live" ? " This view draws the live sessions and a few options for each." : ""}{hcount("down") > 0 ? ` ${hcount("down")} not answering, shown dimmed.` : ""}</p>
+          <p className="rtx-hint">{loadingRoutes ? "Reading every agent's routes…" : `${unique.length} routes across ${agents.length} agents.`}{mode === "live" ? " This view draws the live sessions and a few options for each." : ""}{hcount("down") > 0 ? ` ${hcount("down")} not answering, shown dimmed.` : ""}</p>
         </aside>
 
         <main className="rtx-pane rtx-centre" aria-label="Patch bay">
@@ -190,7 +195,11 @@ export function RoutesScreen() {
           ) : (
             <>
               <p className="rtx-note">{noneLive ? "No live sessions, so every route of every agent is shown. Start a session to see its own wires." : `${everyRoutes.length} routes across ${agents.length} agents, grouped by where they run.`}</p>
-              <RouteMap display="Every agent" groups={groupRoutes(everyRoutes)} selectedId={sel?.route ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} />
+              {loadingRoutes ? (
+                <SkeletonGroup label="Loading routes" className="rtx-skel">
+                  {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} h={42} w={`${44 - (i % 3) * 4}%`} />)}
+                </SkeletonGroup>
+              ) : <RouteMap display="Every agent" groups={groupRoutes(everyRoutes)} selectedId={sel?.route ?? picked?.id ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} />}
             </>
           )}
           <div className="rtx-legend" role="group" aria-label="Legend">
@@ -202,11 +211,40 @@ export function RoutesScreen() {
         </main>
 
         <aside className="rtx-pane rtx-side" aria-label="Selected route">
-          {!sel ? <div style={{ color: "var(--ink-3)" }}>No live session. Start one to see its route.</div> : (
+          {!sel && picked ? (
+            <div className="rtx-picked">
+              <h2 className="bi-row"><BrandIcon kind="model" id={picked.model || picked.label} size={22} />{picked.label}</h2>
+              <div className="where"><BrandIcon kind="provider" id={picked.where} size={18} />{picked.where_note ?? picked.where}<Chip billing={picked.billing} platform={boot?.platform} /></div>
+              <div className="rkv"><span className="lbl">Price</span><span className="v">{price(picked)}</span></div>
+              <div className="rkv"><span className="lbl">Context</span><span className="v">{picked.context ? tokens(picked.context) : "Not listed"}</span></div>
+              <div className="rkv"><span className="lbl">Health</span><span className="v">{HEALTH_LABEL[picked.health]}</span></div>
+              {picked.plan_use && <div className="rkv"><span className="lbl">Plan use</span><span className="v">{picked.plan_use}</span></div>}
+              {picked.disabled && <div className="rkv"><span className="lbl">Limit</span><span className="v">{picked.disabled}</span></div>}
+              <div className="rkv"><span className="lbl">Route id</span><span className="v code">{picked.id}</span></div>
+              <div className="rtx-actions"><button type="button" className="btn sm" onClick={() => setAlt(null)}>Back to providers</button></div>
+            </div>
+          ) : !sel ? (
+            <div className="rtx-where">
+              <h2>Where your routes run</h2>
+              <p className="rtx-fine">Pick a route on the map to see its price, plan use and alternatives{noneLive ? ", or start a session to see its own wires" : ""}.</p>
+              <ul className="rtx-provs">
+                {!loadingRoutes && groupRoutes(everyRoutes).map((g) => {
+                  const up = g.routes.filter((r) => r.health === "ok").length;
+                  return (
+                    <li key={g.key}>
+                      <BrandIcon kind="provider" id={g.routes[0]?.where ?? g.title} name={g.title} size={22} />
+                      <span className="pv"><b>{g.title}</b><span>{g.routes.length} route{g.routes.length === 1 ? "" : "s"} · {up} answering</span></span>
+                      <Chip billing={g.billing} platform={boot?.platform} />
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : (
             <>
               <span className="lbl">Selected route</span>
-              <h2>{selRoute?.model ?? sel.route}</h2>
-              <div className="where">{selRoute ? whereName(selRoute) : dn(sel.agent)} <Chip billing={sel.billing} platform={boot?.platform} /></div>
+              <h2 className="bi-row"><BrandIcon kind="model" id={selRoute?.model ?? sel.route} size={26} />{selRoute?.model ?? sel.route}</h2>
+              <div className="where">{selRoute ? <BrandIcon kind="provider" id={whereName(selRoute)} size={18} /> : <BrandIcon kind="agent" id={sel.agent} size={18} />}{selRoute ? whereName(selRoute) : dn(sel.agent)} <Chip billing={sel.billing} platform={boot?.platform} /></div>
               <div className="rkv">
                 <span className="lbl">Route id</span><span className="v"><span className="code">{sel.route}</span></span>
                 <span className="lbl">{sel.billing === "plan" ? "Plan use" : "Price"}</span>
@@ -215,7 +253,7 @@ export function RoutesScreen() {
                   <span>{sel.billing === "plan" ? (selRoute?.limit ? routeNote(selRoute) : selRoute?.plan_use ?? "On your plan") : selRoute ? price(selRoute) : ""}</span>
                 </span>
                 <span className="lbl">Health</span><span className="v">{selRoute ? <><Led health={selRoute.health} />{HEALTH_LABEL[selRoute.health]}</> : "–"}</span>
-                <span className="lbl">Used by</span><span className="v">{sameRoute.map((s) => dn(s.agent)).join(", ")}</span>
+                <span className="lbl">Used by</span><span className="v bi-row bi-wrap">{sameRoute.map((s, i) => <span key={s.id} className="bi-row"><BrandIcon kind="agent" id={s.agent} size={16} />{dn(s.agent)}{i < sameRoute.length - 1 ? "," : ""}</span>)}</span>
                 <span className="lbl">Context</span><span className="v">{sel.context ? `${tokens(sel.context.used)} / ${tokens(sel.context.size)}` : "–"}</span>
                 <span className="lbl">Cache</span><span className="v" style={{ color: log?.cacheRead ? "var(--cache)" : undefined }}>{log?.cacheRead ? "HOT" : "–"}</span>
                 <span className="lbl">API value</span><span className="v">{sel.cost ? usd(sel.cost.est_usd, true) : "–"}</span>
@@ -227,7 +265,8 @@ export function RoutesScreen() {
                   {alternatives.map((a) => (
                     <button key={a.id} type="button" role="radio" aria-checked={alt === a.id} className={`rtx-alt${alt === a.id ? " on" : ""}`} disabled={!!a.disabled} onClick={() => setAlt(a.id)}>
                       <Led health={a.health} />
-                      <span className="tx"><b>{a.model}</b><span>{whereName(a)} · {a.limit ? routeNote(a) : a.disabled ?? (a.health === "cold" ? `${price(a)} · cold, loads on first message` : price(a))}</span></span>
+                      <BrandIcon kind="model" id={a.model} size={20} />
+                      <span className="tx"><b>{a.model}</b><span className="bi-row"><BrandIcon kind="provider" id={whereName(a)} size={14} />{whereName(a)} · {a.limit ? routeNote(a) : a.disabled ?? (a.health === "cold" ? `${price(a)} · cold, loads on first message` : price(a))}</span></span>
                       <Chip billing={a.billing} platform={boot?.platform} />
                       <span className="go" aria-hidden="true">→</span>
                     </button>

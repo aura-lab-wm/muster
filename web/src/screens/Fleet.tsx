@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api/client";
+import { BrandIcon } from "../components/BrandIcon";
 import { PageHead, Page } from "../components/PageHead";
 import { ErrorLine } from "../components/ui";
 import { ageOf, agentDisplay, driverLabel, liveCount } from "../format";
@@ -40,7 +41,7 @@ export function FleetScreen() {
                 <div className="rk-row" role="row">
                   <div className="ear" aria-hidden="true"><i /><span>{String(i + 1).padStart(2, "0")}</span><i /></div>
                   <span className={`led${isOk ? " on" : ""}`} role="cell" aria-label={isOk ? "Status: answering" : "Status: not answering"} />
-                  <div className="rk-nm" role="cell"><b>{name}</b>{name.toLowerCase() !== r.agent.toLowerCase() && <span className="code">{r.agent}</span>}</div>
+                  <div className="rk-nm" role="cell"><b className="bi-row"><BrandIcon kind="agent" id={r.agent} name={name} size={22} />{name}</b>{name.toLowerCase() !== r.agent.toLowerCase() && <span className="code">{r.agent}</span>}</div>
                   <span className="rk-ver" role="cell" data-l="Version">{r.version ?? "–"}</span>
                   <span className="rk-drv" role="cell" data-l="Driver">{driverLabel(r.driver)}</span>
                   <div className="rk-builds" role="cell" data-l="Builds">{r.builds.map((b) => <span key={b} className="bt">{b}</span>)}</div>

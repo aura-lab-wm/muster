@@ -1,0 +1,34 @@
+/* Brand icons (components/BrandIcon.tsx). One fixed box per icon so names line up in every list. */
+.bi { display: inline-block; flex: none; vertical-align: -0.22em; margin-right: 7px; }
+.bi-img { object-fit: contain; }
+.bi-mono { background: currentColor; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: center; mask-position: center; -webkit-mask-size: contain; mask-size: contain; }
+.bi-tile { display: inline-grid; place-items: center; background: var(--sunken); color: var(--ink-2); border-radius: 4px; font-weight: 600; line-height: 1; letter-spacing: 0; }
+.bi-glyph { display: inline-grid; place-items: center; color: var(--ink-2); }
+.bi-glyph > svg { display: block; }
+.bi-lg { margin-right: 10px; }
+/* An icon that starts a flex row: no stray gap above the baseline, same box as its siblings. */
+.bi-row { display: inline-flex; align-items: center; min-width: 0; }
+.bi-row > .bi { vertical-align: 0; }
+/* In flex rows with their own gap, the icon needs no margin of its own. */
+.nd-t .bi, .sx-hop .bi, .st-path .hop .bi, .mb-r1 .bi, .rtx-side .where .bi, .sx-mod .bi, .st-grp .bi, .rtx-alt > .bi, .pal .opt > .bi { margin-right: 0; }
+.rtx-side h2.bi-row { display: flex; }
+.rtx-side h2 .bi { margin-right: 10px; }
+.rtx-alt .tx > .bi-row { display: flex; gap: 6px; }
+.rtx-alt .tx > .bi-row > .bi { margin-right: 0; }
+.rkv .bi-wrap { flex-wrap: wrap; gap: 4px 12px; }
+.rk-nm b.bi-row { display: flex; align-items: center; }
+.rk-nm b .bi { margin-right: 10px; }
+.mn-brow .n .bi-row, .mn-win > .bi-row { display: inline-flex; align-items: center; flex-wrap: wrap; }
+.dr-nm > .bi-row { display: inline-flex; }
+.dr-sh summary .bi-row { display: inline-flex; }
+.st-it .nm.bi-row, .st-grp .gt.bi-row, .st-rt .rn .nm.bi-row { display: inline-flex; vertical-align: middle; }
+.st-it .bi, .st-rt .bi, .st-grp .bi { margin-right: 9px; }
+.st-grp .bi { margin-right: 8px; }
+.sx-msg .lbl.w .bi { margin-right: 6px; }
+.mb-model.bi-row .bi { margin-right: 5px; }
+.pal .opt > .bi { margin-right: 0; }
+
+/* Two colour marks draw part of themselves in black (Kimi's K is currentColor, which an <img> cannot inherit; Qwen's blue
+   is very dark). On the dark theme they are lifted so they stay legible; the hue of the brand colour is kept. */
+.t-dark .bi-img[data-brand="kimi-color"] { filter: invert(1) hue-rotate(180deg); }
+.t-dark .bi-img[data-brand="qwen-color"] { filter: brightness(1.9) saturate(1.1); }

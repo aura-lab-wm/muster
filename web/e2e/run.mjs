@@ -128,7 +128,8 @@ try {
   const stored = await api(page, `/sessions/${sid}/events`);
   assert.equal(stored.live, false, "served from the stored transcript");
   assert.ok(stored.events.some((e) => e.type === "permission_decided"), "the stored events include the permission decision");
-  await page.getByRole("navigation", { name: "Sessions" }).getByText("edit the file").first().waitFor();
+  // an ended session lives in the Earlier rail (the live strip only shows sessions that run)
+  await page.getByRole("complementary", { name: "Earlier sessions" }).getByText("edit the file").first().waitFor();
   await page.locator("summary", { hasText: "Events" }).click();
   await page.getByText(/aura sessions show/).waitFor();
   await page.getByText("Last turn", { exact: true }).waitFor();

@@ -15,6 +15,8 @@ export interface MbRequest {
   /** When the agent raised it: with the id, tells a reused id apart. */
   t: number;
   agent: string;
+  /** The agent id, for its logo. */
+  agentId: string;
   /** The session's first prompt (or its folder). */
   title: string;
   /** What the agent wants: the tool and its target, shown in code type. */
@@ -27,6 +29,7 @@ export interface MbRequest {
 export interface MbLive {
   id: string;
   agent: string;
+  agentId: string;
   model: string;
   title: string;
   state: string;
@@ -60,12 +63,12 @@ export function menubarModel(sessions: SessionRow[], logs: Record<string, Sessio
       : opts.includes("reject_always")
         ? { option: "reject_always" as const, label: "Never allow" }
         : null;
-    return [{ key: `${r.session}:${r.perm.id}`, session: r.session, request: r.perm.id, t: r.perm.t, agent: display(s.agent), title: rowTitle(s), tool: r.perm.tool, target: r.perm.title, allowOnce: opts.includes("allow_once"), reject }];
+    return [{ key: `${r.session}:${r.perm.id}`, session: r.session, request: r.perm.id, t: r.perm.t, agent: display(s.agent), agentId: s.agent, title: rowTitle(s), tool: r.perm.tool, target: r.perm.title, allowOnce: opts.includes("allow_once"), reject }];
   });
   const live = sessions
     .filter((s) => !isEnded(s))
     .map((s): MbLive => ({
-      id: s.id, agent: display(s.agent), model: modelOf(s), title: rowTitle(s), state: STATE_WORD[s.status] ?? s.status, attn: s.status === "waiting" || s.needs_you,
+      id: s.id, agent: display(s.agent), agentId: s.agent, model: modelOf(s), title: rowTitle(s), state: STATE_WORD[s.status] ?? s.status, attn: s.status === "waiting" || s.needs_you,
       ctx: s.context ? pct(s.context.used, s.context.size) : null, billing: s.billing,
     }));
   return { requests, live, quit: quitLabel(live.length) };
