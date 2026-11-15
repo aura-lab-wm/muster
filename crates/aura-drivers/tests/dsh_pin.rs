@@ -1,0 +1,253 @@
+//! DSH's per-session overlay, through the real overlay path (no `argv_override`): the composed
+//! config must reach no model but the picked route on the gateway.
+#![cfg(unix)]
+
+use aura_core::denylist;
+use aura_core::dshpin;
+use aura_core::registry::{self, Registry};
+use aura_core::routes::{CostPerToken, Gateway, GatewayModel};
+use aura_drivers::launch::{plan, PlanOpts};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+const ROUTE: &str = "claude-nearai-qwen3.8-27b-abliterated";
+
+/// One shared fake home for the whole binary: the gateway key file aura reads, aura's own home
+/// and an empty `~/.dsh` (so the shipped acp profile is composed in a scratch directory).
+fn home() -> &'static Path {
+    static H: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let h = H.get_or_init(|| {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".config/rocco")).unwrap();
+        std::fs::write(
+            d.path().join(".config/rocco/gateway.env"),
+            "GATEWAY_MASTER_KEY=not-a-real-key\n",
+        )
+        .unwrap();
+        std::env::set_var("HOME", d.path());
+        std::env::set_var("AURA_HOME", d.path().join(".aura-ai"));
+        std::env::remove_var("DSH_HOME");
+        d
+    });
+    h.path()
+}
+
+fn gw() -> Gateway {
+    Gateway {
+        models: vec![GatewayModel {
+            id: ROUTE.into(),
+            group: "NEAR".into(),
+            label: format!("NEAR · {ROUTE}"),
+            ctx: 262144,
+            vision: false,
+            reasoning: true,
+            cost_per_token: CostPerToken {
+                input: Some(4e-8),
+                out: Some(1.35e-6),
+                cache_read: None,
+            },
+            billing: "metered".into(),
+            api_base: "cloud-api.near.ai".into(),
+            upstream: "custom_openai/Qwen/Q".into(),
+        }],
+        ..Gateway::default()
+    }
+}
+
+fn opts(dsh: Option<PathBuf>, cwd: &Path) -> PlanOpts {
+    PlanOpts {
+        agent: "dsh".into(),
+        route: Some(ROUTE.into()),
+        cwd: cwd.to_path_buf(),
+        dsh_bin: dsh,
+        session: Some(aura_drivers::launch::new_session_id()),
+        ..PlanOpts::default()
+    }
+}
+
+/// DSH's shipped ACP config in the shape that matters here (the denylisted family comes from the
+/// constant, never typed).
+fn shipped() -> String {
+    let f = denylist::BANNED_FAMILY;
+    format!(
+        "- id: agent-default-model\n  name: '@{f}-ai/dsh-agent-default-model'\n  config:\n    provider: {f}-official\n    model: {f}-flash\n\
+- id: llm-pi-ai\n  name: '@{f}-ai/dsh-llm-pi-ai'\n\
+- id: web\n  name: '@{f}-ai/dsh-web'\n  config:\n    searchProvider: {f}-official\n    fetchProvider: http\n\
+- id: web-search-{f}\n  name: '@{f}-ai/dsh-web-search-{f}'\n  config:\n    apiKeyEnv: KEY\n\
+- id: llm-{f}\n  name: '@{f}-ai/dsh-llm-{f}-api-key'\n\
+- id: llm-{f}-account\n  name: '@{f}-ai/dsh-llm-{f}-account'\n\
+- id: acp\n  name: '@{f}-ai/dsh-acp'\n  config:\n    provider: {f}-official\n    model: {f}-v4-flash\n"
+    )
+}
+
+/// A `dsh` that prints `base` for `--dump-config` and `with_overlay` when `--patch` is given.
+fn fake_dsh(dir: &Path, base: &str, with_overlay: &str, exit: i32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(dir.join("base.yml"), base).unwrap();
+    std::fs::write(dir.join("patched.yml"), with_overlay).unwrap();
+    let p = dir.join("dsh");
+    std::fs::write(
+        &p,
+        format!(
+            "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --patch ] && P=1; done\n[ {exit} -ne 0 ] && exit {exit}\nif [ -n \"$P\" ]; then cat '{d}/patched.yml'; else cat '{d}/base.yml'; fi\n",
+            d = dir.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+fn pinned() -> String {
+    format!(
+        "- id: agent-default-model\n  config:\n    provider: {}\n    model: \"{ROUTE}\"\n\
+- id: llm-pi-ai\n\
+- id: web\n  config:\n    searchProvider: null\n    fetchProvider: http\n\
+- id: acp\n  config:\n    provider: {}\n    model: \"{ROUTE}\"\n",
+        dshpin::PROVIDER,
+        dshpin::PROVIDER
+    )
+}
+
+#[test]
+fn the_overlay_switches_off_every_other_model_caller_it_finds() {
+    home();
+    let d = tempfile::tempdir().unwrap();
+    let dsh = fake_dsh(d.path(), &shipped(), &pinned(), 0);
+    let reg = Registry::builtin().unwrap();
+    let p = plan(&reg, &opts(Some(dsh), d.path()), gw).unwrap();
+    let i = p.spec.argv.iter().position(|a| a == "--patch").unwrap();
+    let text = std::fs::read_to_string(&p.spec.argv[i + 1]).unwrap();
+    let f = denylist::BANNED_FAMILY;
+    for id in [
+        format!("web-search-{f}"),
+        format!("llm-{f}"),
+        format!("llm-{f}-account"),
+    ] {
+        assert!(
+            text.contains(&format!("- id: {id}\n  disabled: true\n")),
+            "{id} not disabled in the overlay"
+        );
+    }
+    assert!(
+        text.contains("searchProvider: null"),
+        "search is not nulled"
+    );
+    assert!(text.contains(&format!("model: \"{ROUTE}\"")));
+    // Earlier guarantees: the key travels in the child's env only, never in the overlay or argv.
+    assert!(!text.contains("not-a-real-key"));
+    assert!(p
+        .spec
+        .env
+        .iter()
+        .any(|(k, v)| k == "GATEWAY_MASTER_KEY" && v == "not-a-real-key"));
+    assert!(p.spec.argv.iter().all(|a| !a.contains("not-a-real-key")));
+    assert!(!format!("{:?}", p.spec).contains("not-a-real-key"));
+}
+
+#[test]
+fn a_composition_that_still_leaks_refuses_the_launch_and_removes_the_overlay() {
+    home();
+    let d = tempfile::tempdir().unwrap();
+    // The "composed with overlay" output still has the native adapter enabled.
+    let dsh = fake_dsh(d.path(), &shipped(), &shipped(), 0);
+    let reg = Registry::builtin().unwrap();
+    let sid = aura_drivers::launch::new_session_id();
+    let mut o = opts(Some(dsh), d.path());
+    o.session = Some(sid.clone());
+    let e = plan(&reg, &o, gw).unwrap_err().to_string();
+    assert!(
+        e.contains(&format!("DSH could not be pinned to {ROUTE}"))
+            && e.contains("nothing was started"),
+        "{e}"
+    );
+    assert!(!denylist::is_banned(&e), "{e}");
+    assert!(!aura_core::paths::aura_home()
+        .join("overlays")
+        .join(format!("{sid}.patch.yml"))
+        .exists());
+}
+
+#[test]
+fn a_config_that_cannot_be_composed_refuses_the_launch() {
+    home();
+    let d = tempfile::tempdir().unwrap();
+    let dsh = fake_dsh(d.path(), &shipped(), &pinned(), 3);
+    let reg = Registry::builtin().unwrap();
+    let e = plan(&reg, &opts(Some(dsh), d.path()), gw)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("could not be pinned") && e.contains("nothing was started"),
+        "{e}"
+    );
+}
+
+/// The real thing: the installed `dsh`'s shipped acp config, composed with the overlay the launch
+/// writes. Skipped (loudly) where `dsh` is not installed.
+#[test]
+fn the_installed_dsh_composed_with_the_overlay_reaches_only_the_route() {
+    home();
+    let reg = Registry::builtin().unwrap();
+    let Some(r) = registry::resolve(reg.get("dsh").unwrap()) else {
+        eprintln!("SKIPPED: dsh is not installed here");
+        return;
+    };
+    let d = tempfile::tempdir().unwrap();
+    let p = plan(&reg, &opts(None, d.path()), gw).expect("the real composition must pin");
+    let i = p.spec.argv.iter().position(|a| a == "--patch").unwrap();
+    let overlay = PathBuf::from(&p.spec.argv[i + 1]);
+    let composed = dshpin::compose(&r.path, std::slice::from_ref(&overlay)).unwrap();
+    assert!(dshpin::leaks(&composed, ROUTE).is_empty());
+    // An independent check on the composed text: every model/provider reference.
+    let mut shown = Vec::new();
+    let mut entry = String::new();
+    let mut off = false;
+    for line in composed.lines() {
+        if let Some(id) = line.strip_prefix("- id:") {
+            entry = id.trim().to_string();
+            off = false;
+        }
+        if line.trim() == "disabled: true" {
+            off = true;
+        }
+        let t = line.trim();
+        let Some((k, v)) = t.split_once(':') else {
+            continue;
+        };
+        let (k, v) = (k.to_ascii_lowercase(), v.trim().trim_matches('"'));
+        let mut keys = [
+            "model",
+            "defaultmodel",
+            "provider",
+            "searchprovider",
+            "providername",
+        ];
+        keys.sort();
+        if !keys.contains(&k.as_str()) {
+            continue;
+        }
+        shown.push(format!("{entry}.{k}={v}"));
+        if off {
+            continue;
+        }
+        assert!(
+            !denylist::is_banned(v),
+            "{entry}.{k} names the denylisted family"
+        );
+        match k.as_str() {
+            "model" | "defaultmodel" => assert_eq!(v, ROUTE, "{entry}.{k}"),
+            "provider" if entry == "agent-default-model" || entry == "acp" => {
+                assert_eq!(v, dshpin::PROVIDER, "{entry}.{k}")
+            }
+            "searchprovider" => assert_eq!(v, "null", "{entry}.{k}"),
+            _ => {}
+        }
+    }
+    // Every entry that is still enabled and names a model caller would have been caught by leaks().
+    println!("MODEL FIELDS OF THE COMPOSED CONFIG:");
+    for s in shown {
+        println!("  {}", denylist::redact(&s));
+    }
+    std::fs::remove_file(overlay).ok();
+}
