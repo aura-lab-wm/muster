@@ -3,7 +3,7 @@ import { api } from "../api/client";
 import type { Billing } from "../api/types";
 import { PageHead, Page } from "../components/PageHead";
 import { SectionsSkeleton } from "../components/Skeletons";
-import { Button, Chip, ErrorLine, Meter } from "../components/ui";
+import { Button, Chip, ErrorLine, Meter, Skeleton } from "../components/ui";
 import { ago, resetDate, usd } from "../format";
 import { useAsync } from "../state/store";
 import {
@@ -208,7 +208,7 @@ export function MoneyScreen() {
   return (
     <Page>
       <PageHead
-        className="ph-money" title="What it" accent="costs" lead={lead ?? <div className="ph-lead" />}
+        className="ph-money" title="What it" accent="costs" lead={lead ?? <div className="ph-lead" aria-hidden="true"><div><Skeleton w={150} h={58} /><Skeleton w={70} h={10} style={{ marginTop: 10 }} /></div><div><Skeleton w={110} h={32} style={{ marginTop: 26 }} /><Skeleton w={120} h={10} style={{ marginTop: 10 }} /></div></div>}
         under={
           <>
             <div role="group" aria-label="Period" className="mn-seg">

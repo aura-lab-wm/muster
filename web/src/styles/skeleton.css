@@ -18,3 +18,6 @@
 .sk-block .sk-gh { padding: 0 0 0; }
 .sk-row { display: grid; align-content: center; gap: 8px; border-bottom: 1px solid var(--line); }
 .sk-rows { gap: 0; }
+.sk-rack { gap: 0; }
+.sk-rack .mod { border-bottom: 1px solid var(--line); }
+@media (max-width: 900px) { .sk-rack .rk-row { grid-template-areas: none; grid-template-columns: 34px 20px minmax(0, 1fr); } .sk-rack .rk-row > .skel:nth-child(n+5) { display: none; } }

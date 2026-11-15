@@ -119,3 +119,18 @@ export function RowsSkeleton({ label, rows = 5, rowH = 52 }: { label: string; ro
     </SkeletonGroup>
   );
 }
+
+/** The Fleet rack while it loads: the same columns as a real row (screens/Fleet.tsx), so the header stays over its bars. */
+export function RackSkeleton({ label, rows = 5 }: { label: string; rows?: number }) {
+  const cols = ["70%", "60%", "60%", "70%", "70%", "70%", "80%", "70%", "60%"];
+  return (
+    <SkeletonGroup label={label} className="sk-rack">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="mod"><div className="rk-row" aria-hidden="true">
+          <span /><Skeleton round w={10} h={10} />
+          {cols.map((c, j) => <Skeleton key={j} w={j === 0 ? w(i) : c} h={12} />)}
+        </div></div>
+      ))}
+    </SkeletonGroup>
+  );
+}
