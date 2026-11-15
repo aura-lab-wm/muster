@@ -151,7 +151,7 @@ impl AppState {
             &self.cache.gateway,
             &self.cache.flight,
             Duration::from_secs(60),
-            || aura_core::routes::load_gateway(),
+            aura_core::routes::load_gateway,
         )
     }
 

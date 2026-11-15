@@ -70,7 +70,7 @@ export async function startAura({ cwd, env = {}, args = [], stub = [] }) {
     child.on("exit", (c) => reject(new Error(`aura exited ${c}: ${err}`)));
     setTimeout(() => reject(new Error("no link in 20 s")), 20000);
   });
-  return { url, child, pid: child.pid };
+  return { url, child, pid: child.pid, cwd };
 }
 
 export async function launch(viewport = { width: 1440, height: 900 }) {
