@@ -4,6 +4,9 @@ import { pad2 } from "../format";
 import { parseUnified, type DiffView } from "../state/diff";
 import { resolveRecorded } from "../state/paths";
 import { useAsync, useStore } from "../state/store";
+import { usePending } from "../state/pending";
+import { DiffPaneSkeleton, DiffSkeleton, TurnListSkeleton } from "./Skeletons";
+import { useEscape, useLeave, useReturnFocus } from "./overlay";
 
 /** Numbered diff lines: old number, new number, sign, text. Used in the transcript and in the Changes dialog. */
 export function DiffLines({ lines, limit }: { lines: DiffView["lines"]; limit?: number }) {
@@ -45,7 +48,7 @@ function DiffPane({ session, turn, path }: { session: string; turn: number; path
         {data && <span className="tot"><b className="plus">+{added}</b><b className="minus">−{removed}</b><span className="lbl">{hunks.length} hunk{hunks.length === 1 ? "" : "s"}</span></span>}
       </div>
       {error && <div role="alert" className="sx-derr">{error}</div>}
-      {!data && !error && <div className="sx-dnote">Loading…</div>}
+      {!data && !error && <DiffSkeleton />}
       {data && (
         <div className="dscroll">
           {hunks.map((h, i) => (
@@ -62,20 +65,20 @@ function DiffPane({ session, turn, path }: { session: string; turn: number; path
 }
 
 /** The Changes dialog: every turn with its snapshot on the left, the chosen file's diff on the right. */
-export function DiffDialog({ session, turn, path, onClose }: { session: string; turn: number; path: string; onClose: () => void }) {
+export function DiffDialog({ session, turn, path, onClose: close }: { session: string; turn: number; path: string; onClose: () => void }) {
   const { sessions, agents, say } = useStore();
+  const pending = usePending();
+  // Closing plays a short exit; Esc closes this dialog only when it is the topmost overlay; focus goes back to what opened it.
+  const [leaving, onClose] = useLeave(close);
+  useReturnFocus();
+  useEscape(true, onClose);
   const [sel, setSel] = useState({ turn, path });
   const ref = useRef<HTMLButtonElement>(null);
   const changes = useAsync(() => api.changes(session), [session]);
   const sum = sessions.find((s) => s.id === session);
   const name = sum ? agents.find((a) => a.name === sum.agent)?.display ?? sum.agent : "";
   const model = sum?.label.split("·")[1]?.trim() ?? "";
-  useEffect(() => {
-    ref.current?.focus();
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
-    window.addEventListener("keydown", k, true);
-    return () => window.removeEventListener("keydown", k, true);
-  }, [onClose]);
+  useEffect(() => { ref.current?.focus(); }, []);
   const turns = [...(changes.data?.turns ?? [])].reverse();
   // The agent may report an absolute path while the changes record keeps it relative to the session folder: normalise
   // against the folder and take only an exact recorded path (never a suffix match). No match leaves the choice to the list.
@@ -83,11 +86,12 @@ export function DiffDialog({ session, turn, path, onClose }: { session: string; 
   const path_ = changes.data ? resolveRecorded(sel.path, sum?.cwd, known) ?? "" : "";
   const nFiles = changes.data?.session.files ?? 0;
   const sub = [name, model, changes.data ? `${changes.data.turns.length} turn${changes.data.turns.length === 1 ? "" : "s"}` : null, changes.data ? `${nFiles} file${nFiles === 1 ? "" : "s"} changed` : null].filter(Boolean).join(" · ");
-  const undo = async () => {
+  const undo = () => pending.run("undo", async () => {
     try { const r = await api.undo(session, sel.turn); say(`Undid turn ${pad2(sel.turn)}. Redo ref ${r.redo_ref}`); onClose(); } catch (e) { say((e as Error).message); }
-  };
+  });
+  const undoing = pending.busy("undo");
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className={`scrim${leaving ? " leaving" : ""}`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dlg sx-changes" role="dialog" aria-modal="true" aria-label={path_ ? `Changes, diff of ${path_}` : "Changes"}>
         <div className="dh">
           <h2>Changes</h2>
@@ -97,7 +101,7 @@ export function DiffDialog({ session, turn, path, onClose }: { session: string; 
           <div className="turns">
             <span className="lbl">Turns · snapshots</span>
             {changes.error && <div role="alert" className="sx-derr">{changes.error}</div>}
-            {!changes.data && !changes.error && <div className="sx-dnote">Loading…</div>}
+            {!changes.data && !changes.error && <TurnListSkeleton />}
             {turns.map((t) => {
               const on = t.n === sel.turn;
               const add = t.files.reduce((a, f) => a + f.added, 0);
@@ -110,18 +114,18 @@ export function DiffDialog({ session, turn, path, onClose }: { session: string; 
                     <button key={f.path} type="button" className={`f${on && f.path === path_ ? " cur" : ""}`} aria-current={on && f.path === path_ ? "true" : undefined} onClick={() => setSel({ turn: t.n, path: f.path })}>{f.path}</button>
                   ))}
                   {t.files.length > 0 && <div className="d"><b className="plus">+{add}</b><b className="minus">−{del}</b><span>{t.files.length} file{t.files.length === 1 ? "" : "s"}</span></div>}
-                  {on && t.files.length > 0 && <button type="button" className="btn sm" onClick={() => void undo()}>Undo turn {pad2(t.n)}</button>}
+                  {on && t.files.length > 0 && <button type="button" className="btn sm" disabled={undoing} aria-busy={undoing || undefined} onClick={() => void undo()}>{undoing ? "Undoing…" : `Undo turn ${pad2(t.n)}`}</button>}
                 </div>
               );
             })}
           </div>
-          {!changes.data && !changes.error ? <div className="sx-dpane"><div className="sx-dnote">Loading…</div></div>
+          {!changes.data && !changes.error ? <DiffPaneSkeleton />
             : path_ ? <DiffPane key={`${sel.turn}:${path_}`} session={session} turn={sel.turn} path={path_} /> : <div className="sx-dpane"><div className="sx-dnote">{known.length ? "Choose a file on the left to see its diff." : `No file changes in turn ${pad2(sel.turn)}.`}</div></div>}
         </div>
         <div className="df">
           <span className="note">Undo restores the files to the snapshot taken before turn {pad2(sel.turn)}; redo stays available.</span>
           <span className="acts">
-            <button type="button" className="btn fill" disabled={!changes.data || known.length === 0} onClick={() => void undo()}>Undo turn {pad2(sel.turn)}</button>
+            <button type="button" className="btn fill" disabled={!changes.data || known.length === 0 || undoing} aria-busy={undoing || undefined} onClick={() => void undo()}>{undoing ? "Undoing…" : `Undo turn ${pad2(sel.turn)}`}</button>
             <button type="button" className="btn" disabled={!path_} onClick={() => { void navigator.clipboard?.writeText(path_); say(`Copied ${path_}`); }}>Copy path</button>
             <button ref={ref} type="button" className="btn" onClick={onClose}>Close <kbd>esc</kbd></button>
           </span>

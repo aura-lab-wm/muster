@@ -43,4 +43,5 @@
 
 .mb-foot { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px; background: var(--panel); border-top: 1.5px solid var(--rule); }
 .mb-quit { margin-left: auto; }
-.mb .toast { bottom: 64px; max-width: 340px; font-size: 12.5px; }
+.mb .toasts { bottom: 64px; max-width: 340px; }
+.mb .toast { font-size: 12.5px; }

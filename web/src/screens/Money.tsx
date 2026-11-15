@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api } from "../api/client";
 import type { Billing } from "../api/types";
 import { PageHead, Page } from "../components/PageHead";
+import { SectionsSkeleton } from "../components/Skeletons";
 import { Button, Chip, ErrorLine, Meter } from "../components/ui";
 import { ago, resetDate, usd } from "../format";
 import { useAsync } from "../state/store";
@@ -220,6 +221,7 @@ export function MoneyScreen() {
       />
       <div className="mn-page">
         {error && <ErrorLine error={error} />}
+        {!d && !error && <SectionsSkeleton label="Loading what it costs" sections={2} rows={3} rowH={48} />}
         {d && (
           <>
             <section className="mn-sec">
