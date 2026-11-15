@@ -86,7 +86,10 @@ try {
   await until(async () => (await api(page, `/sessions/${sid}/changes`)).turns.length === 1, "the end-of-turn snapshot");
   await shot(page, "05-changes.png");
   await page.getByRole("button", { name: /Undo turn 01/ }).click();
-  await until(() => fs.readFileSync(path.join(repo, "a.txt"), "utf8") === "one\n", "a.txt restored");
+  // Undo replaces a file by removing it and creating it again, so a poll can land in between:
+  // a missing file means "not restored yet", not a failure.
+  const readOrNull = (p) => { try { return fs.readFileSync(p, "utf8"); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
+  await until(() => readOrNull(path.join(repo, "a.txt")) === "one\n", "a.txt restored");
   assert.equal(fs.existsSync(path.join(repo, "new.txt")), false, "new.txt removed");
   await page.waitForTimeout(400);
   await shot(page, "06-undone.png");
