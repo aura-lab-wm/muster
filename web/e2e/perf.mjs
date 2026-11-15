@@ -18,6 +18,8 @@ const OUT = process.env.PERF_OUT;
 const CPU = Number(process.env.PERF_CPU || 6);
 const TURNS = Number(process.env.PERF_TURNS || 300);
 const CHUNKS = Number(process.env.PERF_CHUNKS || 4000);
+const ONLY = process.env.PERF_ONLY || ""; // load | stream | scroll | switch: run one section (load is the one worth repeating with PERF_RUNS)
+const want = (n) => !ONLY || ONLY === n;
 const RUNS = Number(process.env.PERF_RUNS || 1);
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-perf-repo-"));
@@ -122,7 +124,7 @@ try {
   log("load");
   // ---- load ------------------------------------------------------------------------------------------------------------------
   const loads = [];
-  for (let r = 0; r < RUNS; r++) {
+  for (let r = 0; r < (want("load") ? RUNS : 0); r++) {
     const { ctx, page, cdp, errors } = await fresh(browser, sessionUrl, { profile: !!process.env.PERF_PROFILE_LOAD });
     await page.evaluate(([c]) => new Promise((res) => {
       const t = () => { if (document.querySelector(c) && document.querySelector(".sx-msg")) requestAnimationFrame(() => { window.__perf.interactive = performance.now(); res(); }); else requestAnimationFrame(t); };
@@ -140,11 +142,11 @@ try {
     loads.push({ fcpMs: Math.round(m.fcp), interactiveMs: Math.round(m.interactive), jsBytesAtInteractive: early, jsBytesAfterIdle: m.jsAll, jsFiles: m.jsFiles, cssBytes: m.cssBytes, cls: +m.cls.toFixed(4), pageErrors: errors.length });
     await ctx.close();
   }
-  result.load = med(loads);
+  if (loads.length) result.load = med(loads);
 
   log("stream");
   // ---- stream -------------------------------------------------------------------------------------------------------------------
-  {
+  if (want("stream")) {
     const { ctx, page, cdp, errors } = await fresh(browser, sessionUrl);
     await page.waitForSelector(COMPOSER);
     await page.waitForTimeout(800);
@@ -190,7 +192,7 @@ try {
 
   log("scroll");
   // ---- scroll: the whole transcript expanded, scrolled top to bottom ----------------------------------------------------
-  {
+  if (want("scroll")) {
     const { ctx, page } = await fresh(browser, sessionUrl);
     await page.waitForSelector(".sx-collapsed");
     await page.waitForTimeout(500);
@@ -220,7 +222,7 @@ try {
 
   log("switch");
   // ---- screen switches ---------------------------------------------------------------------------------------------------------
-  {
+  if (want("switch")) {
     const { ctx, page } = await fresh(browser, sessionUrl);
     await page.waitForSelector(COMPOSER);
     await page.waitForTimeout(1500);
