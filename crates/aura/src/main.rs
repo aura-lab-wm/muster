@@ -102,10 +102,12 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// List recorded sessions, their turns and snapshot refs
+    /// List recorded sessions, their turns and snapshot refs; `show <id>` prints one transcript
     Sessions {
-        #[arg(long)]
+        #[arg(long, global = true)]
         json: bool,
+        #[command(subcommand)]
+        action: Option<SessionsCmd>,
     },
     /// Serve the web UI and API on 127.0.0.1 and print the one link that opens it
     Web {
@@ -136,6 +138,15 @@ enum Cmd {
         /// Hard timeout per agent, in seconds
         #[arg(long, default_value_t = 20)]
         timeout: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum SessionsCmd {
+    /// Print a session's transcript: prompts, agent text, tool steps and usage per turn
+    Show {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
     },
 }
 
@@ -377,7 +388,11 @@ fn run() -> Result<ExitCode> {
             cwd,
             json,
         }) => return sessions::undo(&session, &target, force, cwd, json),
-        Some(Cmd::Sessions { json }) => return sessions::sessions(json),
+        Some(Cmd::Sessions {
+            json,
+            action: Some(SessionsCmd::Show { session }),
+        }) => return sessions::show(&session, json),
+        Some(Cmd::Sessions { json, action: None }) => return sessions::sessions(json),
         Some(Cmd::Web {
             port,
             cwd,

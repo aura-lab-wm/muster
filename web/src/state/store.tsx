@@ -6,12 +6,27 @@ import type { AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessag
 import { catchUpPages } from "./catchup";
 import { initSession, reduceAll, reduceEvent, type SessionState } from "./events";
 
+/** What the server adds to a session summary beyond the contract's base fields (all additive). */
+export type SessionRow = SessionSummary & {
+  /** The first prompt, one line, already masked by the server. */
+  title?: string | null;
+  /** When the session ended (closed, or the agent exited); null while it runs. */
+  ended_at?: string | null;
+  /** The folder it ran in (absolute). */
+  cwd?: string;
+};
+
+/** Where a session's transcript is: being fetched, fetched (there is a log), or none exists. */
+export type History = "loading" | "loaded" | "none" | "error";
+
 interface State {
-  sessions: SessionSummary[];
+  sessions: SessionRow[];
   logs: Record<string, SessionState>;
+  hist: Record<string, History>;
 }
 type Action =
-  | { t: "sessions"; sessions: SessionSummary[] }
+  | { t: "sessions"; sessions: SessionRow[] }
+  | { t: "hist"; session: string; v: History }
   | { t: "event"; session: string; ev: SeqEvent }
   | { t: "events"; session: string; evs: SeqEvent[] };
 
@@ -19,6 +34,8 @@ function reducer(st: State, a: Action): State {
   switch (a.t) {
     case "sessions":
       return { ...st, sessions: a.sessions };
+    case "hist":
+      return st.hist[a.session] === a.v ? st : { ...st, hist: { ...st.hist, [a.session]: a.v } };
     case "event": {
       const cur = st.logs[a.session] ?? initSession(a.session);
       if (a.ev.seq !== cur.lastSeq + 1) return st; // duplicate, or a gap that catchUp repairs
@@ -38,8 +55,9 @@ export interface Toast { id: number; text: string }
 interface Ctx {
   boot: Bootstrap | null;
   conn: boolean;
-  sessions: SessionSummary[];
+  sessions: SessionRow[];
   logs: Record<string, SessionState>;
+  hist: Record<string, History>;
   agents: AgentInfo[];
   money: MoneyDoc | null;
   toast: Toast | null;
@@ -55,7 +73,7 @@ export const useStore = (): Ctx => {
 };
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [st, dispatch] = useReducer(reducer, { sessions: [], logs: {} });
+  const [st, dispatch] = useReducer(reducer, { sessions: [], logs: {}, hist: {} });
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [conn, setConn] = useState(false);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
@@ -74,6 +92,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const catchUp = useCallback(async (id: string) => {
     if (inflight.current.has(id)) return;
     inflight.current.add(id);
+    if (!ref.current.logs[id]) dispatch({ t: "hist", session: id, v: "loading" });
     try {
       await catchUpPages(
         (since) => api.events(id, since),
@@ -83,8 +102,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ref.current = reducer(ref.current, { t: "events", session: id, evs });
         },
       );
+      // Settled: there is a log now, or the server has no events for this session.
+      dispatch({ t: "hist", session: id, v: ref.current.logs[id] ? "loaded" : "none" });
     } catch {
       /* the next reconnect or event retries */
+      if (!ref.current.logs[id]) dispatch({ t: "hist", session: id, v: "error" });
     } finally {
       inflight.current.delete(id);
     }
@@ -116,7 +138,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (m.type === "sessions") {
           dispatch({ t: "sessions", sessions: m.sessions });
           m.sessions.forEach((s) => {
-            if (!ref.current.logs[s.id]) void catchUp(s.id);
+            const h = ref.current.hist[s.id];
+            if (!ref.current.logs[s.id] && (!h || h === "error")) void catchUp(s.id);
           });
         } else if (m.type === "resync") {
           void resync();
@@ -136,7 +159,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [catchUp, resync, refreshMoney]);
 
   const value = useMemo<Ctx>(
-    () => ({ boot, conn, sessions: st.sessions, logs: st.logs, agents, money, toast, say, refreshMoney }),
+    () => ({ boot, conn, sessions: st.sessions, logs: st.logs, hist: st.hist, agents, money, toast, say, refreshMoney }),
     [boot, conn, st, agents, money, toast, say, refreshMoney],
   );
   return <C.Provider value={value}>{children}</C.Provider>;

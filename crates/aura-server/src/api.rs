@@ -5,7 +5,7 @@ use crate::util::{bad, conflict, err, not_found, now_rfc3339, now_secs, parse_rf
 use crate::{recent, AppState};
 use aura_core::event::{Body, Event, PermKind};
 use aura_core::manifest::Manifest;
-use aura_core::{doctor, routes, sanitize, snapshot};
+use aura_core::{doctor, routes, sanitize, snapshot, transcript};
 use aura_drivers::launch::{plan, PlanOpts};
 use aura_drivers::session::{Session, SessionOpts};
 use aura_drivers::Command;
@@ -248,7 +248,7 @@ pub async fn session_detail(State(st): St, Path(id): Path<String>) -> ApiResult 
     blocking(move || {
         recent::load(&home)
             .get(&id)
-            .map(|r| Json(recent::detail(&id, r)))
+            .map(|r| Json(recent::detail(&home, &id, r)))
             .ok_or_else(|| not_found("no such session"))
     })
     .await?
@@ -280,15 +280,27 @@ pub async fn session_events(
             .last()
             .and_then(|e| e["seq"].as_u64())
             .unwrap_or(since);
-        return Ok(Json(json!({"events": events, "next": next, "live": true})));
+        return Ok(Json(
+            json!({"events": events, "next": next, "live": true, "recorded": true, "truncated": false}),
+        ));
     }
+    // A session from an earlier process: its events come from the transcript file, with the same
+    // paging and shape as a live one. `recorded: false` = it ran before aura kept transcripts.
     let home = st.home.clone();
-    let known = blocking(move || recent::load(&home).contains_key(&id)).await?;
-    if known {
-        // Events are not recorded; only live sessions can replay.
-        Ok(Json(json!({"events": [], "next": since, "live": false})))
-    } else {
-        Err(not_found("no such session"))
+    let page = blocking(move || {
+        recent::load(&home)
+            .contains_key(&id)
+            .then(|| transcript::read(&home, &id, since, limit))
+    })
+    .await?;
+    match page {
+        Some(Some(p)) => Ok(Json(
+            json!({"events": p.events, "next": p.next, "live": false, "recorded": true, "truncated": p.truncated}),
+        )),
+        Some(None) => Ok(Json(
+            json!({"events": [], "next": since, "live": false, "recorded": false, "truncated": false}),
+        )),
+        None => Err(not_found("no such session")),
     }
 }
 
@@ -713,7 +725,7 @@ pub async fn close(State(st): St, Path(id): Path<String>) -> ApiResult {
             Err(conflict("the session is not open"))
         };
     };
-    lock(&lv.state).closed = true;
+    lock(&lv.state).mark_closed();
     st.publish_sessions();
     let r = tokio::time::timeout(std::time::Duration::from_secs(20), s.close()).await;
     let st2 = st.clone();

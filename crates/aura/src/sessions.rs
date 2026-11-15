@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Result};
 use aura_core::event::{Body, ErrorKind, Event, Role};
 use aura_core::record::{self, launches_path, read_jsonl, turns_path};
 use aura_core::registry::Registry;
-use aura_core::{paths, routes, sanitize, snapshot};
+use aura_core::{paths, routes, sanitize, snapshot, transcript};
 use aura_drivers::launch::{plan, PlanOpts};
 use aura_drivers::session::{Session, SessionOpts};
 use aura_drivers::{Command, ExitInfo};
@@ -524,4 +524,224 @@ pub fn undo(
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The one session whose id is `q` or starts with `q` (launch rows and transcript folders).
+fn resolve_session(home: &std::path::Path, q: &str) -> Result<String> {
+    let q = q.trim().to_lowercase();
+    if q.is_empty() || !q.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
+        bail!("`{q}` is not a session id or a prefix of one (see `aura sessions`)");
+    }
+    let mut ids: Vec<String> = read_jsonl(&launches_path(home))
+        .iter()
+        .filter_map(|r| r["session"].as_str().map(str::to_string))
+        .collect();
+    if let Ok(rd) = std::fs::read_dir(home.join("sessions")) {
+        ids.extend(
+            rd.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .filter(|n| transcript::is_session_id(n)),
+        );
+    }
+    ids.sort();
+    ids.dedup();
+    let hits: Vec<&String> = ids.iter().filter(|i| i.starts_with(&q)).collect();
+    match hits.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => bail!("no session matches `{q}` (see `aura sessions`)"),
+        many => bail!(
+            "`{q}` matches {} sessions ({}, ...); give more of the id",
+            many.len(),
+            many.iter()
+                .take(3)
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+fn stored_events(home: &std::path::Path, id: &str) -> Option<Vec<Value>> {
+    let mut all = Vec::new();
+    let mut since = 0;
+    loop {
+        let p = transcript::read(home, id, since, 5000)?;
+        if p.events.is_empty() {
+            return Some(all);
+        }
+        since = p.next;
+        all.extend(p.events);
+    }
+}
+
+fn short_tokens(n: Option<u64>) -> String {
+    match n {
+        None => "-".into(),
+        Some(n) if n >= 10_000 => format!("{}k", n / 1000),
+        Some(n) if n >= 1000 => format!("{:.1}k", n as f64 / 1000.0),
+        Some(n) => n.to_string(),
+    }
+}
+
+fn usd(c: f64, exact: bool) -> String {
+    let s = if c < 0.01 {
+        format!("${c:.3}")
+    } else {
+        format!("${c:.2}")
+    };
+    if exact {
+        s
+    } else {
+        format!("~{s}")
+    }
+}
+
+/// `aura sessions show <id-or-prefix> [--json]`: the stored transcript of one session.
+pub fn show(query: &str, json_out: bool) -> Result<ExitCode> {
+    let home = paths::aura_home();
+    let id = resolve_session(&home, query)?;
+    let Some(events) = stored_events(&home, &id) else {
+        eprintln!(
+            "aura: no transcript was recorded for session {id} (it ran before aura kept transcripts)"
+        );
+        return Ok(ExitCode::from(1));
+    };
+    if json_out {
+        for e in &events {
+            println!("{e}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let launch = launch_rows().remove(&id).unwrap_or(Value::Null);
+    let turns: Vec<Value> = read_jsonl(&turns_path(&home))
+        .into_iter()
+        .filter(|t| t["session"] == json!(id))
+        .collect();
+    let metered = launch["billing"] == json!("metered");
+    print!(
+        "{}",
+        render_transcript(&id, &launch, &events, &turns, metered)
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn one_line(s: &str, n: usize) -> String {
+    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    sanitize::clean_trunc(&one, n)
+}
+
+fn render_transcript(
+    id: &str,
+    launch: &Value,
+    events: &[Value],
+    turns: &[Value],
+    metered: bool,
+) -> String {
+    use std::fmt::Write as _;
+    let mut o = String::new();
+    let agent = launch["agent"].as_str().unwrap_or("agent");
+    let route = launch["route"].as_str().unwrap_or("default");
+    let _ = writeln!(o, "session {id}");
+    let _ = writeln!(
+        o,
+        "{agent} · {route} · {} · started {} · {}",
+        launch["billing"].as_str().unwrap_or("-"),
+        launch["start"].as_str().unwrap_or("-"),
+        match launch["end"].as_str() {
+            Some(e) => format!("ended {e}"),
+            None => "no end recorded".into(),
+        }
+    );
+    if let Some(c) = launch["cwd"].as_str() {
+        let _ = writeln!(o, "in {c}");
+    }
+    let mut text = String::new();
+    let mut turn = 0usize;
+    let mut calls: BTreeMap<String, String> = BTreeMap::new();
+    let flush = |o: &mut String, text: &mut String| {
+        if !text.trim().is_empty() {
+            let _ = writeln!(o, "\n{agent}:");
+            for l in text.trim().lines() {
+                let _ = writeln!(o, "  {l}");
+            }
+        }
+        text.clear();
+    };
+    for e in events {
+        let kind = e["type"].as_str().unwrap_or("");
+        if kind != "chunk" && kind != "usage" && kind != "rate_limit" && kind != "message_end" {
+            flush(&mut o, &mut text);
+        }
+        match kind {
+            "user_prompt" => {
+                if turn == 0 || e["steer"] != json!(true) {
+                    turn += 1;
+                    let _ = writeln!(o, "\n== turn {turn:02} ==");
+                }
+                let who = if e["steer"] == json!(true) {
+                    "you (steer)"
+                } else {
+                    "you"
+                };
+                let _ = writeln!(o, "{who}: {}", e["text"].as_str().unwrap_or(""));
+            }
+            "chunk" if e["role"] == json!("agent") => {
+                text.push_str(e["text"].as_str().unwrap_or(""));
+            }
+            "tool_call" => {
+                let title = one_line(e["title"].as_str().unwrap_or(""), 110);
+                let _ = writeln!(o, "  [{}] {title}", e["kind"].as_str().unwrap_or("tool"));
+                if let Some(id) = e["id"].as_str() {
+                    calls.insert(id.to_string(), title);
+                }
+            }
+            "tool_update" => {
+                let st = e["status"].as_str().unwrap_or("");
+                if st == "ok" || st == "failed" {
+                    let mut line = format!("      -> {st}");
+                    if let Some(d) = e["diff"]["path"].as_str() {
+                        let _ = write!(line, " (edited {d})");
+                    } else if let Some(out) =
+                        e["output_delta"].as_str().filter(|s| !s.trim().is_empty())
+                    {
+                        let _ = write!(line, ": {}", one_line(out, 90));
+                    }
+                    let _ = writeln!(o, "{line}");
+                }
+            }
+            "turn_end" => {
+                let _ = write!(
+                    o,
+                    "-- turn {turn:02} ended ({})",
+                    e["stop_reason"].as_str().unwrap_or("-")
+                );
+                if let Some(t) = turns.get(turn.saturating_sub(1)) {
+                    let _ = write!(
+                        o,
+                        " · in {} out {}",
+                        short_tokens(t["input"].as_u64()),
+                        short_tokens(t["output"].as_u64())
+                    );
+                    if let Some(c) = t["cost_usd"].as_f64() {
+                        let _ = write!(o, " · {}", usd(c, metered && t["est"] != json!(true)));
+                    }
+                }
+                let _ = writeln!(o);
+            }
+            "error" => {
+                let _ = writeln!(o, "error: {}", e["message"].as_str().unwrap_or(""));
+            }
+            "notice" => {
+                let _ = writeln!(o, "notice: {}", e["message"].as_str().unwrap_or(""));
+            }
+            "exited" => {
+                let _ = writeln!(o, "the agent exited");
+            }
+            "log_truncated" => {
+                let _ = writeln!(o, "(the transcript stops here: its size cap was reached)");
+            }
+            _ => {}
+        }
+    }
+    flush(&mut o, &mut text);
+    o
 }

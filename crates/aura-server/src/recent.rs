@@ -1,7 +1,10 @@
-//! Recent sessions, from `launches.jsonl` and `turns.jsonl` (no conversation text lives there).
+//! Recent sessions, from `launches.jsonl` and `turns.jsonl` (no conversation text lives there),
+//! with the first prompt and the turn titles read from the session's transcript when it has one.
 
 use crate::live::{cost_json, group_of_route_id, map_billing};
 use aura_core::record::{launches_path, read_jsonl, turns_path};
+use aura_core::registry::Registry;
+use aura_core::{labels, routes, transcript};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -67,35 +70,92 @@ fn cost_of(rec: &Rec) -> Value {
     cost_json(any.then_some((ch, es)))
 }
 
-pub fn summary(id: &str, rec: &Rec) -> Value {
+/// The display label of a route for a past session: `Claude Code · Haiku 5.5` for a plan route,
+/// `Claude Code · Qwen3.8-27b` for a gateway one. Built from the built-in manifests only (no
+/// network), so it never waits on the gateway catalogue.
+fn label_of(agent: &str, route: Option<&str>) -> String {
+    static REG: std::sync::OnceLock<Option<Registry>> = std::sync::OnceLock::new();
+    let reg = REG.get_or_init(|| Registry::builtin().ok()).as_ref();
+    let m = reg.and_then(|r| r.get(agent));
+    let display = m.map_or_else(|| agent.to_string(), |m| m.display.clone());
+    let Some(route) = route else {
+        return format!("{display} · default");
+    };
+    let plan = m.and_then(|m| {
+        routes::routes_for(m, &[])
+            .routes
+            .into_iter()
+            .find(|r| r.id == route)
+    });
+    match plan {
+        Some(r) => r.label,
+        None => format!("{display} · {}", labels::model_name(route)),
+    }
+}
+
+fn status_label(rec: &Rec) -> String {
+    label_of(
+        rec.launch["agent"].as_str().unwrap_or(""),
+        rec.launch["route"].as_str(),
+    )
+}
+
+pub fn summary(home: &Path, id: &str, rec: &Rec) -> Value {
     let l = &rec.launch;
     let ctx = rec
         .turns
         .iter()
         .rev()
         .find(|t| !t["context_used"].is_null() || !t["context_size"].is_null());
-    let agent = l["agent"].as_str().unwrap_or("");
-    let label = match l["route"].as_str() {
-        Some(r) => format!("{agent} · {r}"),
-        None => agent.to_string(),
-    };
+    let label = status_label(rec);
     json!({
         "id": id, "agent": l["agent"], "build": l["build"], "route": l["route"].as_str().unwrap_or("default"), "label": label,
         "billing": billing_of(l), "status": status_of(l), "needs_you": false,
         "context": ctx.map(|t| json!({"used": t["context_used"], "size": t["context_size"]})),
         "cost": cost_of(rec), "started_at": l["start"], "turns": rec.turns.len(),
+        "ended_at": l["end"], "cwd": l["cwd"],
+        "title": transcript::first_prompt(home, id).map(|p| clip_title(&p)),
     })
 }
 
-pub fn detail(id: &str, rec: &Rec) -> Value {
-    let mut v = summary(id, rec);
+/// The prompts of a session in order, from its transcript: one per turn that a prompt started
+/// (a steer sent while a turn runs is part of that turn, not a new one).
+fn prompts(home: &Path, id: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut active = false;
+    while let Some(page) = transcript::read(home, id, from, 5000) {
+        if page.events.is_empty() {
+            break;
+        }
+        for e in &page.events {
+            match e["type"].as_str() {
+                Some("user_prompt") if !(active && e["steer"] == json!(true)) => {
+                    active = true;
+                    out.push(e["text"].as_str().unwrap_or("").to_string());
+                }
+                Some("turn_end") => active = false,
+                _ => {}
+            }
+        }
+        from = page.next;
+    }
+    out
+}
+
+pub fn detail(home: &Path, id: &str, rec: &Rec) -> Value {
+    let titles = prompts(home, id);
+    let mut v = summary(home, id, rec);
     let billing = billing_of(&rec.launch);
     v["cwd"] = rec.launch["cwd"].clone();
     v["permission"] = Value::Null;
+    v["recorded"] = json!(transcript::exists(home, id));
     v["turns"] = json!(rec
         .turns
         .iter()
-        .map(|t| {
+        .enumerate()
+        .map(|(i, t)| {
+            let title = titles.get(i).map(|p| clip_title(p)).unwrap_or_default();
             let c = t["cost_usd"].as_f64().map(|c| {
                 if billing == "metered" && t["est"] != json!(true) {
                     (c, 0.0)
@@ -103,7 +163,7 @@ pub fn detail(id: &str, rec: &Rec) -> Value {
                     (0.0, c)
                 }
             });
-            json!({"n": t["turn"], "title": "", "started_at": null, "ended_at": t["ts"],
+            json!({"n": t["turn"], "title": title, "started_at": null, "ended_at": t["ts"],
                    "usage": {"input": t["input"], "output": t["output"], "thought": t["thought"],
                              "cache_read": t["cache_read"], "cache_write": t["cache_write"],
                              "context_used": t["context_used"], "context_size": t["context_size"]},
@@ -113,9 +173,23 @@ pub fn detail(id: &str, rec: &Rec) -> Value {
     v
 }
 
+/// One line, at most 120 characters (the text is already masked in the transcript).
+pub fn clip_title(s: &str) -> String {
+    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    aura_core::sanitize::clean_trunc(&one, 120)
+}
+
 pub fn summaries(home: &Path, limit: usize) -> Vec<Value> {
-    let mut v: Vec<Value> = load(home).iter().map(|(id, r)| summary(id, r)).collect();
-    v.sort_by(|a, b| b["started_at"].as_str().cmp(&a["started_at"].as_str()));
-    v.truncate(limit);
-    v
+    let all = load(home);
+    let mut order: Vec<(&String, &Rec)> = all.iter().collect();
+    order.sort_by(|a, b| {
+        b.1.launch["start"]
+            .as_str()
+            .cmp(&a.1.launch["start"].as_str())
+    });
+    order.truncate(limit);
+    order
+        .into_iter()
+        .map(|(id, r)| summary(home, id, r))
+        .collect()
 }

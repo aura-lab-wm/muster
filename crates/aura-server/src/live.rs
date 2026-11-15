@@ -112,6 +112,10 @@ pub struct LState {
     cur_est: bool,
     pub rate: BTreeMap<String, RateInfo>,
     pub model_reported: Option<String>,
+    /// The first prompt, one line (masked); the session's title in lists.
+    pub first_title: Option<String>,
+    /// When the session ended (closed, or the agent exited).
+    pub ended_at: Option<String>,
 }
 
 impl Default for LState {
@@ -139,6 +143,8 @@ impl Default for LState {
             cur_est: false,
             rate: BTreeMap::new(),
             model_reported: None,
+            first_title: None,
+            ended_at: None,
         }
     }
 }
@@ -178,7 +184,11 @@ impl LState {
 
     /// A prompt (or a steer on an idle session) was accepted. `started` = a turn began now.
     pub fn note_prompt(&mut self, text: &str, started: bool, steer: bool) {
-        self.titles.push_back(clip(text, 120));
+        let title = clip(text, 120);
+        if self.first_title.is_none() {
+            self.first_title = Some(title.clone());
+        }
+        self.titles.push_back(title);
         if started {
             self.active = true;
             self.cur_start = now_rfc3339();
@@ -186,6 +196,12 @@ impl LState {
             self.queued += 1;
             self.waiting.push_back((text.to_string(), steer));
         }
+    }
+
+    /// The session was closed from the UI or the API.
+    pub fn mark_closed(&mut self) {
+        self.closed = true;
+        self.ended_at.get_or_insert_with(now_rfc3339);
     }
 
     pub fn has_pending(&self, id: &str) -> bool {
@@ -318,6 +334,7 @@ impl LState {
             } => self.fatal = true,
             Body::Exited { .. } => {
                 self.exited = true;
+                self.ended_at.get_or_insert_with(now_rfc3339);
                 self.active = false;
                 self.queued = 0;
                 self.waiting.clear();
@@ -387,6 +404,7 @@ pub fn summary(m: &Meta, s: &LState) -> Value {
         "cost": cost_json(s.cost(m.billing)),
         "started_at": m.started_at,
         "turns": s.turns.len() + usize::from(s.active),
+        "ended_at": s.ended_at, "cwd": m.cwd, "title": s.first_title,
     })
 }
 
@@ -408,6 +426,7 @@ pub fn detail(m: &Meta, s: &LState) -> Value {
     v["permission"] = json!(m.permission);
     v["model_reported"] = json!(s.model_reported);
     v["queued"] = json!(s.queued);
+    v["recorded"] = json!(true);
     v["pending_permissions"] = json!(s.pending);
     v["turns"] = json!(s
         .turns

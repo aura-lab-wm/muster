@@ -20,3 +20,4 @@ pub mod routes;
 pub mod rpc;
 pub mod sanitize;
 pub mod snapshot;
+pub mod transcript;

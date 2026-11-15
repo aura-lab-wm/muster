@@ -34,6 +34,41 @@ export function minutesSince(iso: string, now = Date.now()): number {
   return Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
 }
 
+/** A span of minutes in words: 3 -> "3 min", 445 -> "7 h 25 min", 120 -> "2 h", 3000 -> "2 d 2 h". */
+export function durationMin(min: number): string {
+  const m = Math.max(0, Math.round(min));
+  if (m < 1) return "<1 min";
+  if (m < 60) return `${m} min`;
+  if (m < 2880) {
+    const h = Math.floor(m / 60), r = m % 60;
+    return r ? `${h} h ${r} min` : `${h} h`;
+  }
+  const d = Math.floor(m / 1440), h = Math.round((m % 1440) / 60);
+  return h ? `${d} d ${h} h` : `${d} d`;
+}
+
+/** Whole minutes from `a` to `b` (ISO strings); null when either is missing or unreadable. */
+export function minutesBetween(a: string | null | undefined, b: string | null | undefined): number | null {
+  if (!a || !b) return null;
+  const x = Date.parse(a), y = Date.parse(b);
+  return Number.isFinite(x) && Number.isFinite(y) ? Math.max(0, Math.round((y - x) / 60_000)) : null;
+}
+
+/** How long ago, from minutes: "just now", "12 min ago", "7 h ago", "3 d ago". */
+export function agoMin(min: number): string {
+  const m = Math.max(0, min);
+  if (m < 1) return "just now";
+  if (m < 90) return `${Math.round(m)} min ago`;
+  if (m < 2880) return `${Math.round(m / 60)} h ago`;
+  return `${Math.round(m / 1440)} d ago`;
+}
+
+/** The age of an ISO time ("7 h ago"); "" when the time is missing or unreadable. */
+export function ageOf(iso: string | null | undefined, now = Date.now()): string {
+  const t = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(t) ? agoMin((now - t) / 60_000) : "";
+}
+
 export function ago(s: number): string {
   if (s < 90) return `${Math.round(s)} s ago`;
   if (s < 5400) return `${Math.round(s / 60)} min ago`;
@@ -76,6 +111,9 @@ export const STATUS_WORD: Record<SessionStatus, string> = {
   starting: "starting", streaming: "streaming", waiting: "waiting", idle: "idle", done: "done", error: "error", exited: "exited",
 };
 
+export const ENDED: ReadonlySet<SessionStatus> = new Set(["done", "error", "exited"]);
+export const isEnded = (s: Pick<SessionSummary, "status">): boolean => ENDED.has(s.status);
+
 export function sessionRight(s: SessionSummary): string {
   if (s.status === "waiting") return "waiting";
   if (s.status === "done" || s.status === "error" || s.status === "exited") return s.status;
@@ -106,4 +144,31 @@ export function resetDate(r: string | number | null | undefined): Date | null {
   if (r == null) return null;
   const d = new Date(typeof r === "number" && r < 1e12 ? r * 1000 : r);
   return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** The header line of a session: `ENDED 7 H AGO · 1 TURN · RAN 3 MIN` for an ended one, else its state. */
+export function sessionHeadline(
+  s: Pick<SessionSummary, "status" | "started_at"> & { ended_at?: string | null },
+  turns: number,
+  now = Date.now(),
+): string {
+  const n = `${turns} turn${turns === 1 ? "" : "s"}`;
+  const ran = minutesBetween(s.started_at, s.ended_at);
+  if (isEnded(s)) {
+    const age = ageOf(s.ended_at, now);
+    const head = s.status === "error" ? "Ended with an error" : "Ended";
+    return [age ? `${head} ${age}` : head, n, ran != null ? `Ran ${durationMin(ran)}` : null].filter(Boolean).join(" · ");
+  }
+  const up = minutesBetween(s.started_at, new Date(now).toISOString());
+  const state = s.status === "streaming" ? "Streaming" : s.status === "waiting" ? "Needs you" : s.status === "idle" ? "Idle" : "Starting";
+  if (s.status === "waiting") return `${state} · turn ${pad2(turns)}`;
+  return [state, `turn ${pad2(turns)}`, up != null ? durationMin(up) : null].filter(Boolean).join(" · ");
+}
+
+/** The Start screen link that opens a new session like this one (the contract with improve/names). */
+export function startAgainHref(s: { agent: string; build: string; route: string; cwd?: string | null }): string {
+  const q = [`agent=${encodeURIComponent(s.agent)}`, `build=${encodeURIComponent(s.build)}`];
+  if (s.route && s.route !== "default") q.push(`route=${encodeURIComponent(s.route)}`);
+  if (s.cwd) q.push(`cwd=${encodeURIComponent(s.cwd)}`);
+  return `#/start?${q.join("&")}`;
 }

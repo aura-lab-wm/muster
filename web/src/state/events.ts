@@ -78,6 +78,8 @@ export interface SessionState {
   compactions: { before: number | null; after: number | null; turn: number }[];
   counts: Record<string, number>;
   exitCode: number | null | undefined;
+  /** The stored transcript hit its size cap: what follows the last event was not kept. */
+  truncated: boolean;
   lastT: number;
   lastSeq: number;
 }
@@ -87,7 +89,7 @@ export function initSession(id: string): SessionState {
     id, agent: null, build: null, route: null, modelReported: null,
     items: [], turns: [], open: null, plan: [], pending: [], decided: [],
     context: null, baseTokens: null, cacheRead: null, rateLimits: {}, compactions: [],
-    counts: {}, exitCode: undefined, lastT: 0, lastSeq: 0,
+    counts: {}, exitCode: undefined, truncated: false, lastT: 0, lastSeq: 0,
   };
 }
 
@@ -175,7 +177,12 @@ export function reduceEvent(prev: SessionState, ev: AuraEvent, seq?: number): Se
 /** Mutating core, used directly when replaying a whole log. */
 function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState {
   if (seq !== undefined) s.lastSeq = Math.max(s.lastSeq, seq);
-  s.lastT = Math.max(s.lastT, ev.t);
+  // The marker a full transcript file ends with: it has no clock and is not an agent event.
+  if ((ev.type as string) === "log_truncated") {
+    s.truncated = true;
+    return s;
+  }
+  if (typeof ev.t === "number") s.lastT = Math.max(s.lastT, ev.t);
   inc(s.counts, ev.type === "user_prompt" ? "user_prompt" : ev.type);
 
   switch (ev.type) {

@@ -16,11 +16,9 @@ git(repo, "add", "-A");
 git(repo, "commit", "-q", "-m", "init");
 
 const fixture = path.join(root, "tests/fixtures/agent_acp.py");
-const aura = await startAura({
-  cwd: repo,
-  env: { AURA_HOME: home },
-  args: ["--test-argv", `grok=${JSON.stringify(["python3", fixture, "permedit"])}`],
-});
+const startArgs = { cwd: repo, env: { AURA_HOME: home }, args: ["--test-argv", `grok=${JSON.stringify(["python3", fixture, "permedit"])}`] };
+const aura = await startAura(startArgs);
+let current = aura;
 console.log("aura web pid", aura.pid, "->", aura.url.replace(/t=.*/, "t=<token>"));
 const { browser, page, errors } = await launch();
 const step = (s) => console.log("step:", s);
@@ -87,13 +85,41 @@ try {
   await page.waitForTimeout(400);
   await shot(page, "06-undone.png");
 
+  step("restart aura web on the same home: the finished session still reads, and looks ended");
+  const exited = new Promise((r) => aura.child.once("exit", r));
+  stopAura(aura.child);
+  await exited;
+  current = await startAura(startArgs);
+  await page.goto(`${current.url}#/sessions/${sid}`, { waitUntil: "networkidle" });
+  const t3 = page.getByRole("region", { name: "Transcript" });
+  await t3.getByText("edit the file").waitFor();
+  await t3.getByText("You", { exact: true }).waitFor();
+  await t3.getByText("chose:ok-once").waitFor();
+  await page.getByText("This session has ended.").waitFor();
+  assert.equal(await page.getByLabel("Message to the agent").count(), 0, "no composer on an ended session");
+  await page.getByRole("button", { name: /^Start again on/ }).waitFor();
+  const header = await page.locator("main section").first().innerText();
+  assert.match(header, /^ENDED (JUST NOW|\d+ MIN AGO) · 1 TURN · RAN /i, `an ended header, got: ${header.slice(0, 80)}`);
+  assert.ok(!(await t3.innerText()).includes("Loading…"), "no endless Loading…");
+  const stored = await api(page, `/sessions/${sid}/events`);
+  assert.equal(stored.live, false, "served from the stored transcript");
+  assert.ok(stored.events.some((e) => e.type === "permission_decided"), "the stored events include the permission decision");
+  await page.getByRole("complementary", { name: "Sessions" }).getByText("edit the file").first().waitFor();
+  await page.getByRole("tab", { name: /Events/ }).click();
+  await page.getByText(/aura sessions show/).waitFor();
+  await page.getByRole("tab", { name: /Overview/ }).click();
+  await page.getByText("Last turn", { exact: true }).waitFor();
+  await shot(page, "07-after-restart.png");
+  await page.getByRole("button", { name: /^Start again on/ }).click();
+  assert.match(page.url(), /#\/start\?agent=grok&build=default&route=grok-4\.7&cwd=/, "Start again links to the Start screen");
+
   assert.deepEqual(errors, [], "no console errors");
-  console.log("E2E PASS: a.txt restored to 'one', new.txt removed, no console errors");
+  console.log("E2E PASS: a.txt restored to 'one', new.txt removed, ended session readable after a restart, no console errors");
 } catch (e) {
   await shot(page, "failure.png").catch(() => undefined);
   console.error("E2E FAIL:", e);
   process.exitCode = 1;
 } finally {
   await browser.close();
-  stopAura(aura.child);
+  stopAura(current.child);
 }

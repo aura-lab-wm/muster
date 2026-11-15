@@ -7,6 +7,7 @@ use anyhow::Result;
 use aura_core::event::{Body, ErrorKind, Event};
 use aura_core::record::{self, Launch, TurnRecorder};
 use aura_core::snapshot;
+use aura_core::transcript::Transcript;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -42,6 +43,7 @@ pub struct Session {
     home: PathBuf,
     launch: Launch,
     agent_sid: Arc<Mutex<Option<String>>>,
+    transcript: Option<Transcript>,
     fwd: JoinHandle<()>,
     task: JoinHandle<()>,
 }
@@ -53,13 +55,14 @@ struct Runner {
     driver: AnyDriver,
     native_steer: bool,
     rec: Arc<Mutex<TurnRecorder>>,
+    transcript: Option<Transcript>,
     snapshots: bool,
     cwd: PathBuf,
     session: String,
     out: mpsc::Sender<Event>,
     opened: Instant,
     active: bool,
-    queue: VecDeque<String>,
+    queue: VecDeque<(String, bool)>,
 }
 
 impl Runner {
@@ -75,7 +78,21 @@ impl Runner {
         let _ = self.out.send(e).await;
     }
 
-    async fn start_turn(&mut self, text: &str) -> Result<u32> {
+    /// The transcript's "You" line (the web server shows the same line in its live log).
+    fn note_prompt(&self, text: &str, steer: bool) {
+        if let Some(t) = &self.transcript {
+            t.append(&Event::new(
+                &self.session,
+                self.opened.elapsed().as_millis() as u64,
+                Body::UserPrompt {
+                    text: text.to_string(),
+                    steer,
+                },
+            ));
+        }
+    }
+
+    async fn start_turn(&mut self, text: &str, steer: bool) -> Result<u32> {
         let turn = self
             .rec
             .lock()
@@ -96,6 +113,7 @@ impl Runner {
             }
         }
         self.active = true;
+        self.note_prompt(text, steer);
         if let Err(e) = self
             .driver
             .send(Command::Prompt {
@@ -110,8 +128,8 @@ impl Runner {
     }
 
     async fn next_queued(&mut self) {
-        if let Some(t) = self.queue.pop_front() {
-            if let Err(e) = self.start_turn(&t).await {
+        if let Some((t, steer)) = self.queue.pop_front() {
+            if let Err(e) = self.start_turn(&t, steer).await {
                 self.notice("error", format!("could not start the queued prompt: {e:#}"))
                     .await;
             }
@@ -127,15 +145,16 @@ impl Runner {
             tokio::select! {
                 cmd = cmd_rx.recv() => match cmd {
                     Some(SCmd::Prompt(t, reply)) => {
-                        let r = if self.active { self.queue.push_back(t); Ok(None) }
-                                else { self.start_turn(&t).await.map(Some) };
+                        let r = if self.active { self.queue.push_back((t, false)); Ok(None) }
+                                else { self.start_turn(&t, false).await.map(Some) };
                         let _ = reply.send(r);
                     }
                     Some(SCmd::Steer(t, reply)) => {
-                        let r = if !self.active { self.start_turn(&t).await.map(Some) }
+                        let r = if !self.active { self.start_turn(&t, true).await.map(Some) }
                                 else if self.native_steer {
+                                    self.note_prompt(&t, true);
                                     self.driver.send(Command::Steer { text: t }).await.map(|_| None)
-                                } else { self.queue.push_back(t); Ok(None) };
+                                } else { self.queue.push_back((t, true)); Ok(None) };
                         let _ = reply.send(r);
                     }
                     Some(SCmd::Other(c, reply)) => {
@@ -168,9 +187,12 @@ impl Session {
         let (note_tx, note_rx) = mpsc::unbounded_channel::<Note>();
         let rec = Arc::new(Mutex::new(TurnRecorder::default()));
         let agent_sid = Arc::new(Mutex::new(None));
+        // Every session's events are kept (see `aura_core::transcript`), whoever started it.
+        let transcript = Transcript::open(&o.home, &spec.session);
 
         let fwd = {
             let (rec, sid_slot, out) = (rec.clone(), agent_sid.clone(), out_tx.clone());
+            let tr = transcript.clone();
             let (home, cwd, session) = (o.home.clone(), spec.cwd.clone(), spec.session.clone());
             let (expected, snaps) = (p.expected_model.clone(), o.snapshots);
             tokio::spawn(async move {
@@ -229,6 +251,13 @@ impl Session {
                     }
                     let rows = rec.lock().unwrap_or_else(|x| x.into_inner()).feed(&e);
                     write_rows(rows);
+                    // Before the turn-end note below, so a queued prompt's "You" line follows it.
+                    if let Some(t) = &tr {
+                        t.append(&e);
+                        for x in &extra {
+                            t.append(x);
+                        }
+                    }
                     if e.is_turn_end() {
                         if snaps {
                             let turn = rec.lock().unwrap_or_else(|x| x.into_inner()).ended();
@@ -298,6 +327,9 @@ impl Session {
                 }
                 drop(driver);
                 let _ = fwd.await;
+                if let Some(t) = transcript {
+                    let _ = tokio::task::spawn_blocking(move || t.finish()).await;
+                }
                 return Err(e);
             }
         };
@@ -323,6 +355,7 @@ impl Session {
             driver,
             native_steer: p.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
             rec,
+            transcript: transcript.clone(),
             snapshots: o.snapshots,
             cwd: spec.cwd.clone(),
             session: spec.session.clone(),
@@ -339,6 +372,7 @@ impl Session {
             home: o.home,
             launch,
             agent_sid,
+            transcript,
             fwd,
             task,
         })
@@ -395,6 +429,10 @@ impl Session {
         };
         let _ = self.task.await;
         let _ = self.fwd.await;
+        if let Some(t) = self.transcript {
+            // Waits for the writer thread: the file is complete when `close` returns.
+            let _ = tokio::task::spawn_blocking(move || t.finish()).await;
+        }
         let mut l = self.launch;
         l.end = Some(record::now());
         l.agent_session_id = self
