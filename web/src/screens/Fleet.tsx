@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import { PageHead, Page } from "../components/PageHead";
 import { ErrorLine } from "../components/ui";
 import { ageOf, agentDisplay, driverLabel, liveCount } from "../format";
+import { RackSkeleton } from "../components/Skeletons";
 import { useAsync, useStore } from "../state/store";
 
 export function FleetScreen() {
@@ -23,6 +24,7 @@ export function FleetScreen() {
             <span aria-hidden="true" /><span role="columnheader" className="lbl"><span className="sr-only">Status</span></span>
             {["Agent", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"].map((h) => <span key={h} role="columnheader" className="lbl">{h}</span>)}
           </div>
+          {!data && !error && <RackSkeleton label="Loading the agents" />}
           {rows.map((r, i) => {
             const isOk = r.health === "ok";
             const label = r.health_label ?? (isOk ? "Ready" : "Blocked");

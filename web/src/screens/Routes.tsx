@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { usePending } from "../state/pending";
 import { api } from "../api/client";
 import type { Billing, Health, Route, SessionSummary } from "../api/types";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
@@ -125,10 +126,14 @@ export function RoutesScreen() {
   const log = sel ? logs[sel.id] : undefined;
   const chosen = alternatives.find((a) => a.id === alt) ?? null;
 
+  const pending = usePending();
   const doSwitch = async () => {
     if (!sel || !chosen) return;
-    try { await api.setModel(sel.id, chosen.id); say(`Switched ${dn(sel.agent)} to ${chosen.model}`); } catch (e) { say((e as Error).message); }
+    await pending.run("switch", async () => {
+      try { await api.setModel(sel.id, chosen.id); say(`Switched ${dn(sel.agent)} to ${chosen.model}`); } catch (e) { say((e as Error).message); }
+    });
   };
+  const switching = pending.busy("switch");
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "r" && chosen) { e.preventDefault(); void doSwitch(); } };
     window.addEventListener("keydown", k);
@@ -231,7 +236,7 @@ export function RoutesScreen() {
                 {alternatives.length === 0 && <div style={{ fontSize: 13, color: "var(--ink-3)", padding: "8px 0" }}>No other routes match the filters.</div>}
               </div>
               <div className="rtx-actions">
-                <button type="button" className="btn fill" disabled={!chosen || !!chosen.disabled} onClick={() => void doSwitch()}>Switch route <kbd>⌘R</kbd></button>
+                <button type="button" className="btn fill" disabled={!chosen || !!chosen.disabled || switching} aria-busy={switching || undefined} onClick={() => void doSwitch()}>{switching ? "Switching…" : "Switch route"} <kbd>⌘R</kbd></button>
                 <button type="button" className={`btn${compare ? " on" : ""}`} disabled={!chosen} aria-pressed={compare} onClick={() => setCompare((c) => !c)}>Compare</button>
               </div>
               {compare && chosen && selRoute && (

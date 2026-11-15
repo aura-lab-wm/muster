@@ -2,7 +2,8 @@ import { useState } from "react";
 import { api } from "../api/client";
 import type { Billing } from "../api/types";
 import { PageHead, Page } from "../components/PageHead";
-import { Button, Chip, ErrorLine, Meter } from "../components/ui";
+import { SectionsSkeleton } from "../components/Skeletons";
+import { Button, Chip, ErrorLine, Meter, Skeleton } from "../components/ui";
 import { ago, resetDate, usd } from "../format";
 import { useAsync } from "../state/store";
 import {
@@ -195,7 +196,7 @@ function Sources({ rows }: { rows: SourceDetail[] }) {
 
 export function MoneyScreen() {
   const [since, setSince] = useState<"today" | "7d">("today");
-  const { data, error } = useAsync(() => api.money(since), [since]);
+  const { data, error, refreshing } = useAsync(() => api.money(since), [since], `money:${since}`);
   const d = data as unknown as MoneyDocX | null;
   const period = since === "today" ? "today" : "last 7 days";
   const lead = d && (
@@ -205,9 +206,9 @@ export function MoneyScreen() {
     </div>
   );
   return (
-    <Page>
+    <Page refreshing={refreshing}>
       <PageHead
-        className="ph-money" title="What it" accent="costs" lead={lead ?? <div className="ph-lead" />}
+        className="ph-money" title="What it" accent="costs" lead={lead ?? <div className="ph-lead" aria-hidden="true"><div><Skeleton w={150} h={58} /><Skeleton w={70} h={10} style={{ marginTop: 10 }} /></div><div><Skeleton w={110} h={32} style={{ marginTop: 26 }} /><Skeleton w={120} h={10} style={{ marginTop: 10 }} /></div></div>}
         under={
           <>
             <div role="group" aria-label="Period" className="mn-seg">
@@ -220,6 +221,7 @@ export function MoneyScreen() {
       />
       <div className="mn-page">
         {error && <ErrorLine error={error} />}
+        {!d && !error && <SectionsSkeleton label="Loading what it costs" sections={2} rows={3} rowH={48} />}
         {d && (
           <>
             <section className="mn-sec">

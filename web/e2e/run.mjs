@@ -219,6 +219,53 @@ try {
   assert.ok((await tbl.getByRole("cell").count()) >= 8, "cells, each under its column header");
   await shot(page, "10-fleet-table.png");
 
+  step("the palette runs one command per opening: two Enters in its exit do not toggle the theme twice");
+  {
+    const theme0 = await page.evaluate(() => document.querySelector(".app").className);
+    await page.keyboard.press("Control+k");
+    const palD = page.getByRole("dialog", { name: "Command palette" });
+    await palD.getByRole("combobox").fill("switch to");
+    await palD.getByRole("option", { name: /Switch to (dark|light) theme/ }).first().waitFor();
+    // two Enters dispatched in the same task, before the exit has finished and before React re-renders
+    await palD.getByRole("combobox").evaluate((el) => { for (let i = 0; i < 2; i++) el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await palD.waitFor({ state: "detached" });
+    await page.waitForTimeout(300);
+    const theme1 = await page.evaluate(() => document.querySelector(".app").className);
+    assert.notEqual(theme1, theme0, "the command ran once, so the theme changed (twice would be back where it began)");
+    await page.keyboard.press("Control+k");
+    await palD.getByRole("combobox").fill("switch to");
+    await palD.getByRole("option", { name: /Switch to (dark|light) theme/ }).first().click();
+    await palD.waitFor({ state: "detached" });
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => document.querySelector(".app").className), theme0, "back to the first theme");
+  }
+
+  step("a lazy screen whose chunk fails to download keeps the top bar and offers Retry");
+  {
+    const bad = await page.context().newPage();
+    let blocked = true;
+    await bad.route(/\/assets\/Money-[^/]*\.js/, (r) => (blocked ? r.abort() : r.continue()));
+    await bad.goto(`${new URL(current.url).origin}/`, { waitUntil: "networkidle" });
+    await bad.evaluate(() => { location.hash = "#/money"; });
+    const alert = bad.getByRole("alert").filter({ hasText: "This screen could not load" });
+    await alert.waitFor();
+    const nav = bad.getByRole("navigation", { name: "Screens" });
+    assert.ok(await nav.isVisible(), "the top bar is still there");
+    await nav.getByRole("link", { name: "Doctor", exact: true }).click(); // navigation still works
+    await bad.getByRole("heading", { level: 1 }).first().waitFor();
+    assert.equal(await alert.count(), 0, "another screen replaces the failed one");
+    await bad.evaluate(() => { location.hash = "#/money"; });
+    await alert.waitFor();
+    await bad.getByRole("button", { name: "Retry" }).click();
+    await alert.waitFor(); // still blocked: the failure shows again instead of a blank app
+    blocked = false;
+    await bad.getByRole("button", { name: "Retry" }).click();
+    await bad.locator(".mn-sec, .ph-money").first().waitFor();
+    assert.equal(await alert.count(), 0, "after the chunk is reachable, Retry loads the screen");
+    await shot(bad, "10b-chunk-retry.png");
+    await bad.close();
+  }
+
   step("a shell-edit turn (no structured diff) shows its file and Undo after turn_end, with no remount");
   await stopCurrent();
   const shellCfg = second("shelledit");
@@ -281,6 +328,13 @@ try {
   await need4.waitFor({ state: "detached" });
   await live4.getByRole("button", { name: /edit for the popover/ }).waitFor();
   await shot(pop, "13-menubar-live.png");
+  step("a request that reuses an answered id (perm-1 again on the next turn) is shown, not hidden for good");
+  await page.evaluate((id) => fetch(`/api/v1/sessions/${id}/prompt`, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify({ text: "edit again" }) }), s4);
+  await until(async () => (await api(page, `/sessions/${s4}`)).status === "waiting", "the second turn waiting on perm-1 again");
+  await need4.waitFor(); // the popover answered perm-1 a moment ago: the new perm-1 must show
+  await need4.getByRole("button", { name: "Allow once" }).click();
+  await until(async () => (await api(page, `/sessions/${s4}`)).status === "idle", "the second Allow once resolved it");
+  await need4.waitFor({ state: "detached" });
   await pop.close();
 
   step("menu bar popover in the desktop app: its buttons ask the shell for the exact /desktop/... paths");

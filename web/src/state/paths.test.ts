@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveRecorded } from "./paths";
+import { initialFile, resolveRecorded } from "./paths";
 
 describe("resolveRecorded", () => {
   const rec = ["a.txt", "src/a.txt"];
@@ -26,4 +26,16 @@ describe("resolveRecorded", () => {
   it("handles Windows folders and the long-path prefix", () => {
     expect(resolveRecorded("C:\\repo\\src\\a.txt", "\\\\?\\C:\\repo", rec)).toBe("src/a.txt");
   });
+});
+
+describe("initialFile", () => {
+  const rec = ["a.txt", "src/b.txt"];
+  it("keeps the requested file when it is an exact recorded path", () => {
+    expect(initialFile("/repo/src/b.txt", "/repo", rec)).toBe("src/b.txt");
+  });
+  it("opens on the first changed file when the request names nothing recorded (it used to show 'Choose a file')", () => {
+    expect(initialFile("", "/repo", rec)).toBe("a.txt");
+    expect(initialFile("/elsewhere/x.txt", "/repo", rec)).toBe("a.txt");
+  });
+  it("is empty for a turn with no files", () => { expect(initialFile("a.txt", "/repo", [])).toBe(""); });
 });

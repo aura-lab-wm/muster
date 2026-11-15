@@ -17,5 +17,6 @@ import "./styles/fleet.css";
 import "./styles/money.css";
 import "./styles/doctor.css";
 import "./styles/menubar.css";
+import "./styles/skeleton.css";
 
 createRoot(document.getElementById("root") as HTMLElement).render(<StrictMode>{window.location.pathname === "/menubar" ? <MenubarApp /> : <App />}</StrictMode>);
