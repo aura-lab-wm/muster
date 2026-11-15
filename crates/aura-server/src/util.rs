@@ -187,7 +187,7 @@ fn lexical_gitdir(base: &std::path::Path, target: &str) -> Option<std::path::Pat
         return None; // UNC share or device namespace (`\\server`, `\\?\UNC`, `\\.\`)
     }
     let t = Path::new(target);
-    let absolute = t.is_absolute();
+    let absolute = t.is_absolute() || t.has_root();
     let mut out = if absolute {
         PathBuf::new()
     } else {
