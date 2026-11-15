@@ -809,3 +809,86 @@ async fn a_model_the_agent_does_not_offer_fails_closed_with_no_prompt_sent() {
         "{m:?}"
     );
 }
+
+#[tokio::test]
+async fn a_switch_reply_without_model_state_is_not_readiness() {
+    for mode in ["cfgempty", "cfgemptylist"] {
+        let (e, m) = open_fails(mode, "fake-model-2").await;
+        assert!(
+            e.contains("could not switch to fake-model-2; nothing was sent"),
+            "{mode}: {e}"
+        );
+        assert!(!m.contains(&"session/prompt".to_string()), "{mode}: {m:?}");
+    }
+}
+
+#[tokio::test]
+async fn another_providers_alias_or_a_long_identity_is_not_the_route() {
+    // The agent confirms the right id under another provider, or with a 3-element identity.
+    for mode in ["cfgwrongprov", "cfglong"] {
+        let (e, m) = open_fails(mode, "fake-model-2").await;
+        assert!(
+            e.contains("could not switch to fake-model-2; nothing was sent"),
+            "{mode}: {e}"
+        );
+        assert!(!m.contains(&"session/prompt".to_string()), "{mode}: {m:?}");
+    }
+    // The model is offered only under another provider: no switch is even attempted.
+    let (e, m) = open_fails("cfgonlyother", "fake-model-2").await;
+    assert!(e.contains("could not switch to fake-model-2"), "{e}");
+    assert!(
+        !m.contains(&"session/set_config_option".to_string()),
+        "{m:?}"
+    );
+    assert!(!m.contains(&"session/prompt".to_string()), "{m:?}");
+}
+
+#[tokio::test]
+async fn a_later_set_model_is_refused_unless_it_is_the_pinned_route() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("agent.log");
+    let p = dsh_planned("cfgmodel", "fake-model-2", &log, d.path()).unwrap();
+    let (tx, mut rx) = mpsc::channel(1024);
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    let before = methods(&log)
+        .iter()
+        .filter(|x| *x == "session/set_config_option")
+        .count();
+    // Another model the agent offers, in the bare and the provider-qualified form.
+    for model in [
+        "fake-model-3".to_string(),
+        r#"["rocco-gateway","fake-model-3"]"#.to_string(),
+        r#"["other-provider","fake-model-2"]"#.to_string(),
+    ] {
+        s.send(aura_drivers::Command::SetModel { model }).await.ok();
+    }
+    s.prompt("reply with the word ok").await.unwrap();
+    let evs = drain_turn(&mut rx).await;
+    let refused = evs
+        .iter()
+        .filter(|e| matches!(&e.body, Body::Error { message, .. } if message.contains("pinned to its route")))
+        .count();
+    assert_eq!(refused, 3, "all three refused");
+    let after = methods(&log)
+        .iter()
+        .filter(|x| *x == "session/set_config_option")
+        .count();
+    assert_eq!(before, after, "no model change reached the agent");
+    // Re-asserting the pinned route itself is allowed.
+    s.send(aura_drivers::Command::SetModel {
+        model: "fake-model-2".into(),
+    })
+    .await
+    .unwrap();
+    s.close().await.unwrap();
+}

@@ -10,8 +10,8 @@ use anyhow::{anyhow, bail, Result};
 use aura_core::manifest::Manifest;
 use aura_core::registry::{self, Registry};
 use aura_core::routes::{self, Gateway};
-use aura_core::{denylist, sanitize};
-use std::path::PathBuf;
+use aura_core::{denylist, dshpin, sanitize};
+use std::path::{Path, PathBuf};
 
 /// The agents `rocco-agents exec` can launch on a gateway route.
 pub const LAUNCHER_AGENTS: [&str; 5] = ["claude", "codex", "grok", "kimi", "qwen"];
@@ -30,6 +30,8 @@ pub struct PlanOpts {
     /// Test hook: spawn exactly this command instead of the agent's. Everything else about the
     /// plan (driver kind, route checks, records) stays as it would be.
     pub argv_override: Option<Vec<String>>,
+    /// A `dsh` to compose and launch instead of the installed one (tests; the real overlay path).
+    pub dsh_bin: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -42,10 +44,7 @@ pub struct Planned {
     pub expected_model: Option<String>,
 }
 
-/// The env NAME the gateway key travels under (its value is never written to a file or a line).
-const GATEWAY_KEY_ENV: &str = "GATEWAY_MASTER_KEY";
-/// The gateway's front door, as the agents' own configs name it.
-const GATEWAY_BASE: &str = "http://127.0.0.1:4110/v1";
+use dshpin::{GATEWAY_BASE, GATEWAY_KEY_ENV};
 
 fn read_gateway_key() -> Result<String> {
     let path = aura_core::paths::home().join(".config/rocco/gateway.env");
@@ -60,16 +59,75 @@ fn read_gateway_key() -> Result<String> {
 
 /// The patch overlay that makes `route` the one model the agent knows and its default. It holds
 /// the key's env NAME only, never the key. `route` was validated by `routes::valid_id`.
-fn write_overlay(session: &str, route: &str, ctx: Option<u64>) -> Result<PathBuf> {
-    let dir = aura_core::paths::aura_home().join("overlays");
-    aura_core::fsx::create_private_dir_all(&dir)?;
+///
+/// `callers` are further overlay entries that switch off every other model caller of DSH's
+/// composed config ([`dshpin::disable_patches`]), so the route is the only model it can reach.
+///
+/// The file is created exclusively (`O_CREAT|O_EXCL|O_NOFOLLOW`, 0600) in aura's private overlays
+/// directory and made read-only: it is written once, verified, and the launch reads that same
+/// file. (A hostile process running as the same user is out of scope: see `dshpin`.)
+fn write_overlay(session: &str, route: &str, ctx: Option<u64>, callers: &str) -> Result<PathBuf> {
+    if session.is_empty()
+        || !session
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        bail!("the session id is not a plain id; nothing was started");
+    }
+    let dir = dshpin::aura_overlays_dir().map_err(|e| anyhow!(e))?;
     let path = dir.join(format!("{session}.patch.yml"));
     let text = format!(
-        "- id: llm-pi-ai\n  config:\n    providers:\n      rocco-gateway:\n        displayName: rocco gateway\n        api: openai-completions\n        baseURL: \"{GATEWAY_BASE}\"\n        apiKeyEnv: {GATEWAY_KEY_ENV}\n        models:\n          - id: \"{route}\"\n            name: \"{route}\"\n            contextWindow: {}\n            input:\n              - text\n- id: agent-default-model\n  config:\n    provider: rocco-gateway\n    model: \"{route}\"\n- id: acp\n  config:\n    provider: rocco-gateway\n    model: \"{route}\"\n",
+        "- id: llm-pi-ai\n  config:\n    providers:\n      rocco-gateway:\n        displayName: rocco gateway\n        api: openai-completions\n        baseURL: \"{GATEWAY_BASE}\"\n        apiKeyEnv: {GATEWAY_KEY_ENV}\n        models:\n          - id: \"{route}\"\n            name: \"{route}\"\n            contextWindow: {}\n            input:\n              - text\n- id: agent-default-model\n  config:\n    provider: rocco-gateway\n    model: \"{route}\"\n- id: acp\n  config:\n    provider: rocco-gateway\n    model: \"{route}\"\n{callers}",
         ctx.unwrap_or(131072)
     );
-    std::fs::write(&path, text)?;
+    aura_core::fsx::write_new_private_readonly(&path, text.as_bytes()).map_err(|e| {
+        anyhow!("cannot create the session overlay exclusively ({e}); nothing was started")
+    })?;
     Ok(path)
+}
+
+/// Write the session's overlay and prove, before anything starts, that DSH's composed config with
+/// it reaches no model but `route` on the gateway. The compositions run the exact command the
+/// launch will run (`argv` + the overlay, same binary, same env, same working directory `cwd`, with
+/// absolute canonical paths), so verification and launch see one configuration; the launch then
+/// reads the very overlay file that was verified. Any other model caller found in the base config
+/// is switched off in the overlay; an enabled include, a tag or expression that is not in DSH's
+/// shipped config, or a composed result that still leaks, cannot be composed or is not recognised
+/// refuses the launch (fail closed) and removes the overlay.
+fn pinned_overlay(
+    argv: &[String],
+    env: &[(String, String)],
+    cwd: &Path,
+    session: &str,
+    route: &str,
+    ctx: Option<u64>,
+) -> Result<PathBuf> {
+    let refuse =
+        |why: String| anyhow!("DSH could not be pinned to {route}: {why}; nothing was started");
+    let shipped = dshpin::compose(argv, env, cwd, "--dump-default-config").map_err(&refuse)?;
+    let allowed = dshpin::shipped_expressions(&shipped).unwrap_or_default();
+    let base = dshpin::compose(argv, env, cwd, "--dump-config").map_err(&refuse)?;
+    let callers = dshpin::disable_patches(&base, route);
+    let overlay = write_overlay(session, route, ctx, &callers)?;
+    let mut launch = argv.to_vec();
+    launch.extend(["--patch".into(), overlay.to_string_lossy().into_owned()]);
+    let composed = match dshpin::compose(&launch, env, cwd, "--dump-config") {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&overlay);
+            return Err(refuse(e));
+        }
+    };
+    let leaks = dshpin::leaks_allowing(&composed, route, &allowed);
+    if !leaks.is_empty() {
+        let _ = std::fs::remove_file(&overlay);
+        return Err(refuse(format!(
+            "{} model reference(s) outside the route remain ({})",
+            leaks.len(),
+            leaks.join("; ")
+        )));
+    }
+    Ok(overlay)
 }
 
 /// A fresh aura session id: a lowercase UUID (the shape the meter and ref names accept).
@@ -160,9 +218,15 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
             m.name
         );
     }
-    let resolved = match o.argv_override {
-        Some(_) => None,
-        None => Some(registry::resolve(m).ok_or_else(|| anyhow!("{} is not installed", m.name))?),
+    let resolved = match (&o.argv_override, &o.dsh_bin) {
+        (Some(_), _) => None,
+        (None, Some(p)) if m.route_required => Some(registry::Resolved {
+            path: p.clone(),
+            via: "candidate",
+        }),
+        (None, _) => {
+            Some(registry::resolve(m).ok_or_else(|| anyhow!("{} is not installed", m.name))?)
+        }
     };
     let build = match o.build.as_deref() {
         Some(b) => Some(m.builds.iter().find(|x| x.name == b).ok_or_else(|| {
@@ -231,9 +295,19 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 model = Some(id.to_string());
                 expected = Some(id.to_string());
                 if o.argv_override.is_none() {
-                    let overlay = write_overlay(&session, id, r.ctx)?;
+                    // aura's own DSH home and the gateway key are the whole env the agent gets
+                    // beyond aura's; the composition below uses the identical env and argv.
+                    let home = dshpin::aura_dsh_home().map_err(|e| {
+                        anyhow!("DSH could not be pinned to {id}: {e}; nothing was started")
+                    })?;
+                    dshpin::check_env_files(&o.cwd, &home).map_err(|e| {
+                        anyhow!("DSH could not be pinned to {id}: {e}; nothing was started")
+                    })?;
+                    let mut denv = dshpin::pinned_env(&home);
+                    denv.push((GATEWAY_KEY_ENV.into(), read_gateway_key()?));
+                    let overlay = pinned_overlay(&argv, &denv, &o.cwd, &session, id, r.ctx)?;
                     argv.extend(["--patch".into(), overlay.to_string_lossy().into_owned()]);
-                    env.push((GATEWAY_KEY_ENV.into(), read_gateway_key()?));
+                    env.extend(denv);
                 }
             } else if !LAUNCHER_AGENTS.contains(&m.name.as_str()) {
                 bail!(
