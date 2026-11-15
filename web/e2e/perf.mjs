@@ -106,11 +106,9 @@ try {
   const origin = new URL(aura.url).origin;
   const mk = async () => (await post(seed.page, "/sessions", { agent: "grok", build: "default", route: "grok-4.7", cwd: repo, permission: "bypass" })).id;
   const sid = await mk();
-  for (let n = 1; n <= TURNS; n++) {
-    await post(seed.page, `/sessions/${sid}/prompt`, { text: `SHORT ${n}: read the file and report` });
-    await idle(seed.page, sid, n);
-    if (n % 50 === 0) log(`seeded ${n} turns`);
-  }
+  // every prompt at once: the server queues them and the fake agent answers them one after the other
+  for (let n = 1; n <= TURNS; n++) await post(seed.page, `/sessions/${sid}/prompt`, { text: `SHORT ${n}: read the file and report` });
+  await idle(seed.page, sid, TURNS);
   const extra = [];
   for (let i = 0; i < 4; i++) extra.push(await mk());
   await seed.ctx.close();
