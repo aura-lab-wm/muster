@@ -47,6 +47,12 @@ pub struct Acp {
     model_option: Option<String>,
     /// Every value the model option offers (flattened across groups).
     model_values: Vec<String>,
+    /// The display names the agent advertised, by model id or option value. A model whose id
+    /// looks innocent but whose name is the denylisted family's is as banned as its id.
+    model_names: HashMap<String, String>,
+    /// No model was asked for (the Default route, or none): the agent's own live model is read
+    /// before ready and the start fails closed when it is absent or not allowed.
+    verify_default: bool,
     /// The model the route asked for. When set, the session is not ready until the agent has
     /// confirmed it; a failed or mismatched switch fails the start and no prompt is sent.
     want_model: Option<String>,
@@ -212,6 +218,25 @@ impl Acp {
         });
     }
 
+    /// Is this model value banned by its id or by the display name the agent advertised for it?
+    fn banned_model(&self, v: &str) -> bool {
+        let label = model_label(v);
+        aura_core::denylist::is_banned(v)
+            || aura_core::denylist::is_banned(&label)
+            || [v, label.as_str()].iter().any(|k| {
+                self.model_names
+                    .get(*k)
+                    .is_some_and(|n| aura_core::denylist::is_banned(n))
+            })
+    }
+
+    /// Fail the start closed with a plain reason about the agent's own model.
+    fn fail_model(&mut self, cx: &mut Ctx, what: &str) {
+        let msg = format!("{} {what}; nothing was sent", self.agent.to_uppercase());
+        cx.error(ErrorKind::Agent, &msg, false);
+        self.failed = Some(aura_core::sanitize::clean_trunc(&msg, 300));
+    }
+
     /// Before ready: make the agent run the route's model, or fail closed. The agent's own
     /// default is never trusted; a banned model is never accepted, whatever was asked.
     fn settle_model(&mut self, cx: &mut Ctx) {
@@ -261,13 +286,24 @@ impl Acp {
     /// Fails the start closed when the agent does not offer it or will not switch to it.
     fn settle_plain(&mut self, cx: &mut Ctx) {
         let Some(want) = self.select_model.clone() else {
+            if !self.verify_default {
+                return self.become_ready(cx);
+            }
+            // The agent's own default: never trusted, read from the live session.
+            let live = self.info.model_reported.clone().unwrap_or_default();
+            if live.trim().is_empty() {
+                return self.fail_model(cx, "did not say which model it runs");
+            }
+            if self.banned_model(&live) {
+                return self.fail_model(cx, "runs a model that is not allowed");
+            }
             return self.become_ready(cx);
         };
-        if aura_core::denylist::is_banned(&want) {
+        if self.banned_model(&want) {
             return self.fail_start(cx, "that model is not allowed");
         }
         let current = self.info.model_reported.clone().unwrap_or_default();
-        if !aura_core::denylist::is_banned(&current) && plain_is(&current, &want) {
+        if !self.banned_model(&current) && plain_is(&current, &want) {
             self.info.model_reported = Some(want);
             return self.become_ready(cx);
         }
@@ -275,7 +311,7 @@ impl Acp {
         let by_option = self.model_option.clone().zip(
             self.model_values
                 .iter()
-                .find(|v| !aura_core::denylist::is_banned(v) && plain_is(v, &want))
+                .find(|v| !self.banned_model(v) && plain_is(v, &want))
                 .cloned(),
         );
         if let Some((opt, value)) = by_option {
@@ -414,6 +450,7 @@ impl Acp {
                     );
                     c.insert("model_ids".into(), json!(self.model_ids));
                 }
+                self.model_names = advertised_names(&r);
                 self.settle_model(cx);
             }
             Pending::Select(want) => {
@@ -462,9 +499,7 @@ impl Acp {
                     .map(str::to_string);
                 let confirmed = match (by_option, state) {
                     // a config option answers with its new state, which must be the model asked for
-                    (true, Some(got)) => {
-                        !aura_core::denylist::is_banned(&got) && plain_is(&got, &want)
-                    }
+                    (true, Some(got)) => !self.banned_model(&got) && plain_is(&got, &want),
                     (true, None) => false,
                     // `session/set_model` has an empty result; an explicit success is the answer,
                     // unless the reply does name a model, which must then be the one asked for
@@ -881,6 +916,60 @@ fn plain_is(value: &str, want: &str) -> bool {
     !want.is_empty() && (value == want || model_label(value) == want)
 }
 
+/// The display name of every model the agent advertised, by model id (`models.availableModels`)
+/// and by option value (a `model` config option, flat or grouped).
+fn advertised_names(r: &Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut put = |id: Option<&str>, name: Option<&str>| {
+        if let (Some(id), Some(name)) = (id, name) {
+            out.insert(id.to_string(), name.to_string());
+            out.insert(model_label(id), name.to_string());
+        }
+    };
+    for m in r
+        .pointer("/models/availableModels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        put(
+            m.get("modelId").and_then(Value::as_str),
+            m.get("name").and_then(Value::as_str),
+        );
+    }
+    for o in r
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|o| o.get("category").and_then(Value::as_str) == Some("model"))
+    {
+        for x in o
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            put(
+                x.get("value").and_then(Value::as_str),
+                x.get("name").and_then(Value::as_str),
+            );
+            for y in x
+                .get("options")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                put(
+                    y.get("value").and_then(Value::as_str),
+                    y.get("name").and_then(Value::as_str),
+                );
+            }
+        }
+    }
+    out
+}
+
 fn has_output(v: &Value) -> bool {
     v.get("content")
         .and_then(Value::as_array)
@@ -903,6 +992,8 @@ impl Proto for Acp {
             model_ids: Vec::new(),
             model_option: None,
             model_values: Vec::new(),
+            model_names: HashMap::new(),
+            verify_default: spec.verify_default,
             want_model: spec.model.clone(),
             select_model: spec.select_model.clone(),
             turn: None,
@@ -994,7 +1085,7 @@ impl Proto for Acp {
                 self.answer_pending(cx, &id, option, Decider::User)
             }
             Command::SetModel { model } => {
-                if aura_core::denylist::is_banned(&model) {
+                if self.banned_model(&model) {
                     return cx.error(ErrorKind::Agent, "that model is not allowed", false);
                 }
                 let Some(sid) = self.session_id.clone() else {

@@ -223,3 +223,167 @@ async fn a_model_the_agent_stopped_offering_fails_the_start_without_asking_for_a
         !m.contains(&"session/set_model".to_string()) && !m.contains(&"session/prompt".to_string())
     );
 }
+
+fn planned_banned(mode: &str, route: Option<&str>, log: &Path, dir: &Path) -> Planned {
+    let reg = Registry::builtin().unwrap();
+    let o = PlanOpts {
+        agent: "agy".into(),
+        route: route.map(str::to_string),
+        cwd: dir.to_path_buf(),
+        catalogue: Some(offered(&["alias-1", "fake-model-1"])),
+        argv_override: Some(vec![
+            python().into(),
+            fixture("agent_acp.py"),
+            mode.into(),
+            log.to_string_lossy().into_owned(),
+            aura_core::denylist::BANNED_FAMILY.into(),
+        ]),
+        ..PlanOpts::default()
+    };
+    plan(&reg, &o, Gateway::default).unwrap()
+}
+
+#[tokio::test]
+async fn a_current_model_whose_advertised_name_is_banned_never_starts() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let p = planned_banned("bannedcur", Some("alias-1"), &log, d.path());
+    let e = open(p, home.path())
+        .await
+        .err()
+        .expect("the start must fail closed");
+    let e = format!("{e:#}");
+    assert!(e.contains("nothing was sent"), "{e}");
+    assert!(!aura_core::denylist::is_banned(&e), "{e}");
+    assert!(!methods(&log).contains(&"session/prompt".to_string()));
+}
+
+#[test]
+fn a_manifest_route_is_selected_whether_or_not_the_cached_catalogue_lists_it() {
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let reg = Registry::builtin().unwrap();
+    for cat in [vec![], offered(&["fake-model-1"])] {
+        let o = PlanOpts {
+            agent: "grok".into(),
+            route: Some("grok-4.7".into()),
+            cwd: d.path().to_path_buf(),
+            catalogue: Some(cat),
+            argv_override: Some(vec![
+                python().into(),
+                fixture("agent_acp.py"),
+                "turn".into(),
+                log.to_string_lossy().into_owned(),
+            ]),
+            ..PlanOpts::default()
+        };
+        let p = plan(&reg, &o, Gateway::default).unwrap();
+        assert_eq!(p.spec.select_model.as_deref(), Some("grok-4.7"));
+        assert!(!p.spec.verify_default);
+    }
+}
+
+async fn default_fails(mode: &str) -> (String, Vec<String>) {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let reg = Registry::builtin().unwrap();
+    let o = PlanOpts {
+        agent: "agy".into(),
+        route: Some("default".into()),
+        cwd: d.path().to_path_buf(),
+        catalogue: Some(vec![]),
+        argv_override: Some(vec![
+            python().into(),
+            fixture("agent_acp.py"),
+            mode.into(),
+            log.to_string_lossy().into_owned(),
+            aura_core::denylist::BANNED_FAMILY.into(),
+        ]),
+        ..PlanOpts::default()
+    };
+    let p = plan(&reg, &o, Gateway::default).unwrap();
+    assert!(p.spec.verify_default && p.spec.select_model.is_none());
+    let e = open(p, home.path())
+        .await
+        .err()
+        .expect("the start must fail closed");
+    (format!("{e:#}"), methods(&log))
+}
+
+#[tokio::test]
+async fn the_default_route_reads_the_live_model_and_fails_closed_when_it_is_missing_or_banned() {
+    let (e, m) = default_fails("nomodel").await;
+    assert!(
+        e.contains("did not say which model it runs; nothing was sent"),
+        "{e}"
+    );
+    assert!(!m.contains(&"session/prompt".to_string()));
+    for mode in ["bannedcur", "allbanned"] {
+        let (e, m) = default_fails(mode).await;
+        assert!(
+            e.contains("runs a model that is not allowed; nothing was sent"),
+            "{mode}: {e}"
+        );
+        assert!(!aura_core::denylist::is_banned(&e), "{e}");
+        assert!(!m.contains(&"session/prompt".to_string()));
+    }
+}
+
+#[tokio::test]
+async fn the_default_route_of_an_allowed_live_model_starts() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let p = planned("turn", "default", &log, d.path()).unwrap();
+    let (s, mut rx) = open(p, home.path()).await.unwrap();
+    assert_eq!(
+        started_model(&mut rx).await.as_deref(),
+        Some("fake-model-1")
+    );
+    s.close().await.unwrap();
+}
+
+#[test]
+fn an_agent_whose_every_advertised_model_was_filtered_has_no_default_route() {
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let reg = Registry::builtin().unwrap();
+    let r = serde_json::json!({"models": {"currentModelId": format!("{}-x", aura_core::denylist::BANNED_FAMILY),
+        "availableModels": [{"modelId": format!("{}-x", aura_core::denylist::BANNED_FAMILY)}]}});
+    let cat = aura_core::catalogue::parse_session_new(&r);
+    for route in [Some("default"), None] {
+        let o = PlanOpts {
+            agent: "agy".into(),
+            route: route.map(str::to_string),
+            cwd: d.path().to_path_buf(),
+            catalogue: Some(cat.clone()),
+            argv_override: Some(vec![
+                python().into(),
+                fixture("agent_acp.py"),
+                "turn".into(),
+                log.to_string_lossy().into_owned(),
+            ]),
+            ..PlanOpts::default()
+        };
+        let e = plan(&reg, &o, Gateway::default).expect_err("no default");
+        assert!(e.to_string().contains("no allowed model"), "{e}");
+    }
+}
+
+#[tokio::test]
+async fn a_model_mismatch_stops_an_acp_session_instead_of_warning() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let mut p = planned("turn", "default", &log, d.path()).unwrap();
+    // the route says one model while the agent reports another
+    p.expected_model = Some("grok-4.7".into());
+    let e = open(p, home.path())
+        .await
+        .err()
+        .expect("the session must stop");
+    assert!(format!("{e:#}").contains("model mismatch"), "{e:#}");
+    assert!(!methods(&log).contains(&"session/prompt".to_string()));
+}
