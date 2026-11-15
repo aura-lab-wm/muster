@@ -2,19 +2,28 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { AgentInfo, Route } from "../api/types";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
-import { AgentName, Chip, ErrorLine, HealthDot } from "../components/ui";
+import { Chip, ErrorLine, Meter } from "../components/ui";
 import { billingLabel, buildText, driverLabel, expandTilde, price, routeNote, tildePath, tokens, usd, userHome, whereName } from "../format";
 import { go } from "../route";
 import { setStartFolder } from "../state/folder";
 import { useRouteDocs } from "../state/routes";
 import { useAsync, useStore } from "../state/store";
 
-const buildKind = (n: string): { tag: string; color: string } => {
-  if (n === "standard" || n === "default") return { tag: "STOCK", color: "var(--green)" };
-  if (/tor/i.test(n)) return { tag: "EGRESS", color: "var(--ink3)" };
-  if (/^inj|patch/i.test(n)) return { tag: "TREE", color: "var(--live)" };
-  return { tag: "LAUNCHER", color: "var(--ink3)" };
+const buildKind = (n: string): { tag: string } => {
+  if (n === "standard" || n === "default") return { tag: "Stock" };
+  if (/tor/i.test(n)) return { tag: "Egress" };
+  if (/^inj|patch/i.test(n)) return { tag: "Tree" };
+  return { tag: "Launcher" };
 };
+
+/** The percentage a plan route reports ("5h 12% · week 6%"): the highest window, for the LED meter. Null when none is quoted. */
+export function planPct(r: Pick<Route, "plan_use" | "billing">): number | null {
+  if (r.billing !== "plan" || !r.plan_use) return null;
+  const v = [...r.plan_use.matchAll(/(\d+(?:\.\d+)?)%/g)].map((m) => Number(m[1]));
+  return v.length ? Math.max(...v) : null;
+}
+
+const HEALTH_WORD: Record<Route["health"], string> = { ok: "Answering", cold: "Cold", down: "Not answering" };
 
 interface Group { key: string; title: string; billing: Route["billing"]; routes: Route[] }
 
@@ -62,7 +71,7 @@ export function StartScreen() {
   const [agent, setAgent] = useState<string | null>(null);
   const [build, setBuild] = useState<string | null>(null);
   const [routeId, setRouteId] = useState<string | null>(null);
-  const [view, setView] = useState<"map" | "list">("map");
+  const [view, setView] = useState<"map" | "list">("list");
   const [showHidden, setShowHidden] = useState(false);
   const [permission, setPermission] = useState<"bypass" | "ask">("bypass");
   const [cwd, setCwd] = useState("");
@@ -150,122 +159,152 @@ export function StartScreen() {
 
   const installed = agents.filter((a) => a.installed).length;
   const display = selected?.display ?? selected?.name ?? "";
+  const selBuild = selected?.builds.find((b) => b.name === buildName);
+  const binary = selBuild?.via ? tildePath(selBuild.via.split(" -> ")[0], home) : selected?.path ? tildePath(selected.path, home) : null;
+  const folderText = cwd ? tildePath(cwd, home) : "…";
+  const branchText = boot?.branch && cwd === boot.cwd_default ? boot.branch : null;
 
   return (
-    <div style={{ display: "grid", gridTemplateRows: "auto minmax(0, 1fr) auto", minHeight: 0, minWidth: 0 }}>
-      <section style={{ position: "relative", overflow: "hidden", display: "flex", alignItems: "flex-end", gap: 40, padding: "22px 32px 18px", borderBottom: "1.5px solid var(--rule)", backgroundColor: "var(--rail)", backgroundImage: "radial-gradient(var(--line) 1px, transparent 1px)", backgroundSize: "26px 26px" }}>
-        <div aria-hidden="true" style={{ position: "absolute", left: -80, top: -140, width: 520, height: 300, background: "radial-gradient(closest-side, rgba(0,144,81,.16), rgba(23,72,90,.06), transparent)", filter: "blur(18px)" }} />
-        <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
-          <div className="lb" style={{ color: "var(--live)", marginBottom: 8, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>New session · <span style={{ textTransform: "none", letterSpacing: ".02em" }}>{cwd ? tildePath(cwd, home) : "…"}{boot?.branch && cwd === boot.cwd_default ? ` · ${boot.branch}` : ""}</span></div>
-          <h1 style={{ margin: 0, fontWeight: 800, fontSize: 46, lineHeight: 1.04, letterSpacing: "-.03em", fontVariationSettings: '"wdth" 118' }}>Start a <span style={{ color: "var(--green)" }}>session</span></h1>
-          <p style={{ margin: "8px 0 0", maxWidth: "66ch", fontSize: 16, lineHeight: 1.5, color: "var(--ink3)" }}>Pick an agent, a build and a route. Every route says where it runs and what it costs before you start.</p>
+    <div className="st">
+      <section className="st-hdr" aria-label="Start a session">
+        <div className="st-title">
+          <div className="lbl st-ey">New session · <span className="code" title={cwd}>{folderText}{branchText ? ` · ${branchText}` : ""}</span></div>
+          <h1>Start a <em>session</em></h1>
         </div>
-        <div style={{ position: "relative", display: "flex", gap: 30 }}>
-          <Big v={String(installed)} l="Agents installed" />
-          <Big v={String(all.length)} l={`Routes for ${display}`} />
-          <Big v={money ? usd(money.charged.total_usd) : "–"} l="Charged today" />
+        <div className="st-stats">
+          <div><div className="v">{installed}</div><div className="lbl">Agents installed</div></div>
+          <div><div className="v">{all.length}</div><div className="lbl">Routes for {display}</div></div>
+          <div><div className="v">{money ? usd(money.charged.total_usd) : "–"}</div><div className="lbl">Charged today</div></div>
         </div>
       </section>
 
-      <div className="cols" style={{ display: "grid", gridTemplateColumns: "290px 290px minmax(0, 1fr)", minHeight: 0 }}>
-        <div style={{ borderRight: "1px solid var(--line)", overflow: "auto" }} role="radiogroup" aria-label="Agent">
-          <div className="lb" style={{ padding: "16px 20px 10px", color: "var(--ink)", borderBottom: "1.5px solid var(--rule)" }}>Agent</div>
-          {agents.map((a) => {
-            const why = guard(a);
-            const n = docs[a.name]?.routes.length;
-            const on = selected?.name === a.name;
-            return (
-              <button key={a.name} role="radio" aria-checked={on} className={`op${on ? " on" : ""}`} disabled={!!why} onClick={() => pickAgent(a.name)}>
-                <span style={why ? { color: "var(--ink3)" } : undefined}><AgentName name={a.name} display={a.display} size={15.5} /></span>
-                {why ? <span className="mo" style={{ fontSize: 10.5, color: "var(--red)" }}>BLOCKED</span> : <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{a.version}</span>}
-                <small>{why ?? `${driverLabel(a.driver)}${n ? ` · ${n} routes` : ""}`}</small>
-              </button>
-            );
-          })}
-        </div>
-
-        <div style={{ borderRight: "1px solid var(--line)", overflow: "auto" }} role="radiogroup" aria-label="Build">
-          <div className="lb" style={{ padding: "16px 20px 10px", color: "var(--ink)", borderBottom: "1.5px solid var(--rule)" }}>Build</div>
-          {selected?.builds.map((b) => {
-            const k = buildKind(b.name);
-            const on = buildName === b.name;
-            return (
-              <button key={b.name} role="radio" aria-checked={on} className={`op${on ? " on" : ""}`} onClick={() => setBuild(b.name)}>
-                <b>{b.name}</b><span className="mo" style={{ fontSize: 10.5, color: k.color }}>{k.tag}</span>
-                <small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{buildText(b.description, selected.version) || `${display} ${selected.version ?? ""}`}</small>
-                {on && b.via && <small className="mo" style={{ fontSize: 10.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={b.via.split(" -> ")[0]}>{tildePath(b.via.split(" -> ")[0], home)}</small>}
-              </button>
-            );
-          })}
-          <div style={{ margin: "18px 20px", padding: "14px 16px", border: "1px solid var(--line)", borderTop: "1.5px solid var(--rule)", fontSize: 13, lineHeight: 1.5, color: "var(--ink2)" }}>
-            <div className="lb" style={{ color: "var(--ink)", marginBottom: 6 }}>In aura</div>
-            Footer patches are not used here: aura draws its own stats. Prompt patches, hooks and egress still apply.
+      <div className="st-cols">
+        <section className="st-col" aria-label="Agent rack">
+          <div className="st-ch"><span className="n">1</span><span className="lbl st-ink">Agent</span><span className="lbl r">{installed} installed</span></div>
+          <div className="st-list" role="radiogroup" aria-label="Agent">
+            {agents.map((a) => {
+              const why = guard(a);
+              const n = docs[a.name]?.routes.length;
+              const on = selected?.name === a.name;
+              const name = a.display && a.display.length ? a.display : a.name;
+              return (
+                <button key={a.name} type="button" role="radio" aria-checked={on} className={`st-it${on ? " sel" : ""}${why ? " dis" : ""}`} disabled={!!why} onClick={() => pickAgent(a.name)}>
+                  <i className={`st-led${on ? " on" : why ? " off" : ""}`} aria-hidden="true" />
+                  <span className="nmx"><span className="nm">{name}</span>{name.toLowerCase() !== a.name.toLowerCase() && <> <span className="code id">{a.name}</span></>}{why && <> <span className="code id">{a.name}</span></>}</span>
+                  <span className="ver code">{a.version}</span>
+                  {why
+                    ? <span className="sub"><span className="chip blk">Blocked</span> {why}</span>
+                    : <span className="sub">{driverLabel(a.driver)}{n ? <> · <b>{n} routes</b></> : null}</span>}
+                </button>
+              );
+            })}
           </div>
-          <div style={{ margin: "0 20px 18px" }}>
-            <div className="lb" style={{ color: "var(--ink)", marginBottom: 8 }}>Permissions</div>
-            <div style={{ display: "flex" }} role="radiogroup" aria-label="Permissions">
+        </section>
+
+        <section className="st-col" aria-label="Build rack">
+          <div className="st-ch"><span className="n">2</span><span className="lbl st-ink">Build</span><span className="lbl r">{selected?.builds.length ?? 0} builds</span></div>
+          <div className="st-list" role="radiogroup" aria-label="Build">
+            {selected?.builds.map((b) => {
+              const k = buildKind(b.name);
+              const on = buildName === b.name;
+              return (
+                <button key={b.name} type="button" role="radio" aria-checked={on} className={`st-it${on ? " sel" : ""}`} onClick={() => setBuild(b.name)}>
+                  <i className={`st-led${on ? " on" : ""}`} aria-hidden="true" />
+                  <span className="nmx"><span className="nm">{b.name}</span></span>
+                  <span className="ver lbl">{k.tag}</span>
+                  <span className="sub">{buildText(b.description, selected.version) || `${display} ${selected.version ?? ""}`}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="st-side">
+            <div className="sh"><span className="lbl st-ink">Selected build</span></div>
+            <div className="kv"><span>Binary</span><b className="code" title={selBuild?.via ?? selected?.path ?? ""}>{binary ?? "–"}</b></div>
+            <div className="kv"><span>Version</span><b>{selected?.version ?? "–"}</b></div>
+            <div className="kv"><span>Driver</span><b>{selected ? driverLabel(selected.driver) : "–"}</b></div>
+            <div className="kv"><span>Routes</span><b>{all.length}</b></div>
+            <div className="fine">Footer patches are not used here: aura draws its own stats. Prompt patches, hooks and egress still apply.</div>
+          </div>
+          <div className="st-side">
+            <div className="sh"><span className="lbl st-ink">Permissions</span></div>
+            <div className="st-seg" role="radiogroup" aria-label="Permissions">
               {(["bypass", "ask"] as const).map((m) => (
-                <button key={m} role="radio" aria-checked={permission === m} className={`bt sm${permission === m ? " on" : ""}`} style={{ flex: 1, justifyContent: "center" }} onClick={() => setPermission(m)}>{m === "bypass" ? "Bypass" : "Ask first"}</button>
+                <button key={m} type="button" role="radio" aria-checked={permission === m} className={permission === m ? "on" : undefined} onClick={() => setPermission(m)}>{m === "bypass" ? "Bypass" : "Ask first"}</button>
               ))}
             </div>
-            <label className="lb" style={{ display: "block", margin: "14px 0 6px", color: "var(--ink)" }} htmlFor="cwd">Working folder</label>
-            <input id="cwd" className="mo" value={tildePath(cwd, home)} title={cwd} onChange={(e) => setCwd(expandTilde(e.target.value, home))} style={{ width: "100%", height: 32, padding: "0 8px", border: "1px solid var(--line2)", background: "var(--bg)", fontSize: 11.5, borderRadius: 0 }} />
+            <div className="sh"><label className="lbl st-ink" htmlFor="cwd">Working folder</label></div>
+            <input id="cwd" className="code st-fld" value={tildePath(cwd, home)} title={cwd} onChange={(e) => setCwd(expandTilde(e.target.value, home))} spellCheck={false} />
           </div>
-        </div>
+        </section>
 
-        <div style={{ overflow: "auto", minWidth: 0 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "10px 24px 8px", borderBottom: "1.5px solid var(--rule)", position: "sticky", top: 0, background: "var(--bg)", zIndex: 5 }}>
-            <span className="lb" style={{ color: "var(--ink)", flex: 1 }}>Route · where it runs</span>
-            <div role="group" aria-label="View" style={{ display: "flex" }}>
-              <button className={`bt sm${view === "map" ? " on" : ""}`} aria-pressed={view === "map"} onClick={() => setView("map")}>Map</button>
-              <button className={`bt sm${view === "list" ? " on" : ""}`} aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
+        <section className="st-col" aria-label="Route rack">
+          <div className="st-ch">
+            <span className="n">3</span><span className="lbl st-ink">Route rack</span>
+            <span className="st-legend"><span><i className="st-led on" aria-hidden="true" />Answering</span><span><i className="st-led cold" aria-hidden="true" />Cold, loads on first message</span><span><i className="st-led" aria-hidden="true" />Not answering</span></span>
+            <div role="group" aria-label="View" className="st-view">
+              <button type="button" className={`btn sm${view === "map" ? " on" : ""}`} aria-pressed={view === "map"} onClick={() => setView("map")}>Map</button>
+              <button type="button" className={`btn sm${view === "list" ? " on" : ""}`} aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
             </div>
           </div>
-          {!doc && <div style={{ padding: 24, color: "var(--ink3)" }}>Loading routes…</div>}
-          {doc && all.length === 0 && <div style={{ padding: 24, color: "var(--ink3)" }}>{display} has no routes in the catalogue; it runs with its own default.</div>}
-          {doc && view === "map" && all.length > 0 && <RouteMap display={display} groups={groups} selectedId={route?.id ?? null} onPick={setRouteId} platform={boot?.platform} />}
-          {doc && view === "list" && (
-            <>
-              <div style={{ display: "grid", gridTemplateColumns: "12px minmax(0, 1.5fr) 100px minmax(0, 1.1fr) 70px", gap: 14, padding: "12px 24px 10px", borderBottom: "1.5px solid var(--rule)" }}>
-                <span /><span className="lb" style={{ color: "var(--ink)" }}>Route · where it runs</span><span className="lb" style={{ color: "var(--ink)" }}>Billing</span>
-                <span className="lb" style={{ color: "var(--ink)" }}>Price or plan use</span><span className="lb" style={{ color: "var(--ink)", textAlign: "right" }}>Context</span>
+          <div className="st-rack">
+            {!doc && <div className="st-empty">Loading routes…</div>}
+            {doc && all.length === 0 && <div className="st-empty">{display} has no routes in the catalogue; it runs with its own default.</div>}
+            {doc && view === "map" && all.length > 0 && <div className="st-map"><RouteMap display={display} groups={groups} selectedId={route?.id ?? null} onPick={setRouteId} platform={boot?.platform} /></div>}
+            {doc && view === "list" && all.length > 0 && (
+              <>
+                <div className="st-rh"><span /><span>Route · where it runs</span><span>Health</span><span>Billing</span><span>Price / plan</span><span>Ctx</span></div>
+                {groups.map((g) => (
+                  <div key={g.key} role="group" aria-label={g.title}>
+                    <div className="st-grp">
+                      <span className="gt">{g.routes[0]?.where_note ?? g.title}</span><Chip billing={g.billing} platform={boot?.platform} />
+                      {g.billing === "unpriced" && <span className="gn">Bills per token; its rate isn’t in the catalogue</span>}
+                    </div>
+                    {g.routes.map((r) => {
+                      const pp = planPct(r);
+                      const off = !!r.disabled || r.health === "down" || !!r.limit;
+                      return (
+                        <button key={r.id} type="button" className={`st-rt${route?.id === r.id ? " sel" : ""}${off ? " off" : ""}`} disabled={!!r.disabled} onClick={() => setRouteId(r.id)} aria-pressed={route?.id === r.id} title={routeNote(r)}>
+                          <i className={`st-led${r.health === "ok" ? " on" : r.health === "cold" ? " cold" : ""}`} aria-hidden="true" />
+                          <span className="rn"><span className="nm">{r.model}</span></span>
+                          <span className="hl">{r.limit ? "Limit reached" : r.disabled ? "Unavailable" : HEALTH_WORD[r.health]}</span>
+                          <span><Chip billing={r.billing} platform={boot?.platform} /></span>
+                          <span className={`pr${pp != null ? " pm" : ""}`}>{pp != null ? <><Meter pct={pp} label={`${Math.round(pp)} percent of the plan window`} /><span>{r.plan_use}</span></> : price(r)}</span>
+                          <span className="cx">{tokens(r.context)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </>
+            )}
+            {doc && (hiddenCount > 0 || (showHidden && hiddenGroups.size > 0)) && (
+              <div className="st-more">
+                {hiddenCount > 0
+                  ? <>+ {hiddenCount} more routes · {all.length} in all · nothing answers on the hidden ones. <a href="#show" onClick={(e) => { e.preventDefault(); setShowHidden(true); }}>Show them →</a></>
+                  : <>All {all.length} routes shown. <a href="#hide" onClick={(e) => { e.preventDefault(); setShowHidden(false); }}>Hide them again</a></>}
               </div>
-              {groups.map((g) => (
-                <div key={g.key}>
-                  <div className="gp"><span className="lb">{g.title}</span><span /></div>
-                  {g.routes.map((r) => (
-                    <button key={r.id} className={`rt${route?.id === r.id ? " on" : ""}${r.disabled || r.health === "down" || r.limit ? " off" : ""}`} disabled={!!r.disabled} onClick={() => setRouteId(r.id)} aria-pressed={route?.id === r.id}>
-                      <HealthDot health={r.health} />
-                      <span className="nm">{r.model}<small>{routeNote(r)}</small></span>
-                      <Chip billing={r.billing} platform={boot?.platform} />
-                      <span className="pr">{price(r)}</span>
-                      <span className="cx">{tokens(r.context)}</span>
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </>
-          )}
-          {hiddenCount > 0 && <div style={{ padding: "12px 24px", fontSize: 13, color: "var(--ink3)" }}>{hiddenCount} routes are hidden: nothing answers on them. <a href="#show" onClick={(e) => { e.preventDefault(); setShowHidden(true); }}>Show them →</a></div>}
-          {showHidden && hiddenGroups.size > 0 && <div style={{ padding: "12px 24px", fontSize: 13, color: "var(--ink3)" }}><a href="#hide" onClick={(e) => { e.preventDefault(); setShowHidden(false); }}>Hide them again</a></div>}
-        </div>
+            )}
+          </div>
+        </section>
       </div>
 
-      <footer style={{ display: "flex", alignItems: "center", gap: 20, padding: "14px 32px", background: "var(--chrome)", color: "#f4f6f4" }}>
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div className="lb" style={{ color: "#848c86", marginBottom: 5 }}>This session will run</div>
-          {route && selected ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 10, whiteSpace: "nowrap", overflow: "hidden", fontSize: 16, fontWeight: 700, fontVariationSettings: '"wdth" 106' }}>
-              <Ring />{display} {selected.version} · {buildName}
-              <Wire /><Ring />{route.model}
-              <Wire /><Ring warm={route.billing === "metered"} />{whereName(route)}
-              <span style={{ fontWeight: 400, color: route.limit ? "#e8806a" : "#b6bdb8", overflow: "hidden", textOverflow: "ellipsis" }}>· {summaryText(route, boot?.platform)}</span>
-            </div>
-          ) : <div style={{ fontSize: 15, color: "#b6bdb8" }}>Pick an agent with an answering route.</div>}
+      <footer className="st-path" aria-label="Signal path">
+        {route && selected ? (
+          <div className="hops">
+            <span className="hop">{display} {selected.version} <span className="d">· {buildName}</span></span>
+            <Arrow />
+            <span className="hop">{route.model}{route.context ? <span className="d"> · {tokens(route.context)}</span> : null}</span>
+            <Arrow />
+            <span className="hop">{whereName(route)} <Chip billing={route.billing} platform={boot?.platform} /></span>
+            <span className={`pnote${route.limit ? " lim" : ""}`}>{summaryText(route, boot?.platform)}</span>
+          </div>
+        ) : <div className="pnote">Pick an agent with an answering route.</div>}
+        <div className="pfold"><span className="lbl">Folder</span><span className="code" title={cwd}>{folderText}{branchText ? ` · ${branchText}` : ""}</span></div>
+        {error && <span role="alert" className="perr">{error}</span>}
+        <div className="acts">
+          <button type="button" className="btn" onClick={() => go("sessions")}>Cancel <kbd>esc</kbd></button>
+          <button type="button" className="btn fill" disabled={!route || !buildName || busy} onClick={() => void start()}>Start session <kbd>⏎</kbd></button>
         </div>
-        {error && <span role="alert" style={{ color: "#e8806a", fontSize: 13, maxWidth: 360 }}>{error}</span>}
-        <button className="bt lg" style={{ background: "transparent", color: "#f4f6f4", borderColor: "#3a403c" }} onClick={() => go("sessions")}>Cancel <kbd style={{ color: "#848c86" }}>esc</kbd></button>
-        <button className="bt lg" disabled={!route || !buildName || busy} style={{ background: "#00713f", borderColor: "#00713f", color: "#fff" }} onClick={() => void start()}>Start session <kbd style={{ color: "#d6e9df" }}>⏎</kbd></button>
       </footer>
       {doctor.error && <ErrorLine error={doctor.error} />}
     </div>
@@ -281,16 +320,13 @@ export function summaryText(r: Route, platform?: string): string {
   return billingLabel(r.billing, platform);
 }
 
-const Ring = ({ warm }: { warm?: boolean }) => <span style={{ width: 8, height: 8, borderRadius: "50%", border: `2px solid ${warm ? "#e3a43a" : "#4f9fb0"}`, flex: "none", display: "inline-block" }} />;
-const Wire = () => <span style={{ width: 20, height: 2, background: "#4f9fb0", flex: "none" }} />;
-
-function Big({ v, l }: { v: string; l: string }) {
-  return <div><div style={{ fontWeight: 800, fontSize: 30, letterSpacing: "-.03em", fontVariationSettings: '"wdth" 114' }}>{v}</div><div className="lb" style={{ fontSize: 9 }}>{l}</div></div>;
-}
+const Arrow = () => (
+  <span className="arrow" aria-hidden="true"><svg width="26" height="10" viewBox="0 0 26 10" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M0 5h24M20 1l4 4-4 4" /></svg></span>
+);
 
 export function RouteMap({ display, groups, selectedId, onPick, platform }: { display: string; groups: Group[]; selectedId: string | null; onPick: (id: string) => void; platform?: string }) {
-  const ROW = 56;
-  const TOP = 50;
+  const ROW = 60;
+  const TOP = 44;
   const { nodes, edges } = useMemo(() => {
     const nodes: CNode[] = [];
     const edges: CEdge[] = [];
@@ -302,21 +338,22 @@ export function RouteMap({ display, groups, selectedId, onPick, platform }: { di
         nodes.push({
           id: r.id, col: 0, y: TOP + i * ROW, title: r.model, sub: price(r) + (r.context ? ` · ${tokens(r.context)}` : ""),
           state: sel ? "live" : r.disabled || r.health === "down" || r.limit ? "dim" : r.health === "cold" ? "wait" : "",
-          marker: <HealthDot health={r.health} />, label: `${r.model}, ${g.title}, ${billingLabel(r.billing, platform)}, ${r.health === "ok" ? "answering" : r.health === "cold" ? "cold" : "not answering"}${r.disabled ? `, ${r.disabled}` : ""}`,
+          marker: <i className={`st-led${r.health === "ok" ? " on" : r.health === "cold" ? " cold" : ""}`} aria-hidden="true" />,
+          label: `${r.model}, ${g.title}, ${billingLabel(r.billing, platform)}, ${r.health === "ok" ? "answering" : r.health === "cold" ? "cold" : "not answering"}${r.disabled ? `, ${r.disabled}` : ""}`,
         });
         edges.push({ from: r.id, to: g.key, kind: sel ? "sel" : "avail", label: sel && r.price ? price(r).replace(" per 1M", "") : undefined });
         i++;
       }
       const y = TOP + ((first + i - 1) / 2) * ROW;
       const healthy = g.routes.filter((r) => r.health === "ok").length;
-      nodes.push({ id: g.key, col: 1, y, title: g.title, sub: `${g.routes.length} routes · ${healthy} answering`, chip: g.billing, state: g.routes.some((r) => r.id === selectedId) ? "live" : healthy === 0 ? "dim" : "" });
+      nodes.push({ id: g.key, col: 1, y, title: g.title, sub: `${g.routes.length} ${g.routes.length === 1 ? "route" : "routes"} · ${healthy} answering`, chip: g.billing, state: g.routes.some((r) => r.id === selectedId) ? "live" : healthy === 0 ? "dim" : "" });
     }
     return { nodes, edges };
   }, [groups, selectedId, platform]);
   return (
     <Circuit
-      cols={[{ title: `${display} · model`, x: 4, w: 42, ports: "r" }, { title: "Where it runs", x: 60, w: 36, ports: "l" }]}
-      nodes={nodes} edges={edges} rowH={ROW} platform={platform}
+      cols={[{ title: `${display} · model`, x: 0, w: 42, ports: "r" }, { title: "Where it runs", x: 62, w: 38, ports: "l" }]}
+      nodes={nodes} edges={edges} rowH={ROW} nodeH={52} platform={platform}
       onSelect={(id) => { if (!id.includes("|")) onPick(id); }}
     />
   );

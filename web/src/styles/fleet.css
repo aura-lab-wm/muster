@@ -1,0 +1,59 @@
+/* Shared Console page header (components/PageHead.tsx) and the Fleet rack. Colours only from tokens.css. */
+.page-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+.ph { flex: none; display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap; padding: 16px 20px 14px; background: var(--panel); border-bottom: 1.5px solid var(--rule); }
+.ph-title { flex: 1 1 auto; min-width: 0; }
+.ph-eyebrow { margin-bottom: 4px; }
+.ph h1 { margin: 0; font-size: 30px; line-height: 1.1; font-weight: var(--display-weight); letter-spacing: -.01em; }
+.ph h1 em { font-style: normal; color: var(--accent); }
+.ph-stats { display: flex; flex-wrap: wrap; }
+.ph-stat { padding: 0 20px; border-left: 1px solid var(--line-2); display: flex; flex-direction: column; gap: 2px; }
+.ph-stat:first-child { border-left: 0; padding-left: 0; }
+.ph-stat:last-child { padding-right: 0; }
+.ph-stat b { font-size: 24px; font-weight: 600; line-height: 1.1; }
+.ph-stat.attn b { color: var(--attn); }
+@media (max-width: 900px) { .ph { padding: 14px 12px; } .ph h1 { font-size: 24px; } .ph-stat { padding: 0 12px; } .ph-stat b { font-size: 20px; } }
+
+.rackwrap { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 24px; }
+.rack { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.rk-row { display: grid; grid-template-columns: 34px 20px 190px 96px 92px minmax(0, 1fr) 84px 124px 168px 100px 112px; column-gap: 14px; align-items: center; min-width: 0; }
+.rk-hdr { padding: 0 14px 6px 0; border-bottom: 1.5px solid var(--rule); margin-bottom: 2px; }
+.rk-hdr .lbl { white-space: nowrap; }
+.mod { background: var(--panel); border: 1px solid var(--line-2); }
+.mod .rk-row { min-height: 52px; padding: 6px 14px 6px 0; }
+.mod.down { border-color: var(--rule); }
+.ear { align-self: stretch; background: var(--sunken); border-right: 1px solid var(--line-2); display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 6px 0; color: var(--ink-3); font-size: 10.5px; }
+.ear i { display: block; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--line-2); }
+.led { display: block; width: 12px; height: 12px; border: 1.5px solid var(--ink-3); }
+.led.on { background: var(--accent); border-color: var(--accent); }
+.rk-nm { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rk-nm b { font-size: 15px; font-weight: var(--display-weight); line-height: 1.2; white-space: nowrap; }
+.rk-nm .code { font-size: 11.5px; color: var(--ink-2); }
+.rk-ver { font-family: var(--code); font-size: 12px; white-space: nowrap; }
+.rk-drv { color: var(--ink-2); white-space: nowrap; }
+.rk-builds { display: flex; flex-wrap: wrap; gap: 4px 5px; min-width: 0; }
+.bt { display: inline-block; white-space: nowrap; padding: 2px 6px; background: var(--sunken); border: 1px solid var(--line); font-family: var(--code); font-size: 11px; color: var(--ink-2); }
+.tag { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border: 1px solid var(--line-2); color: var(--ink-2); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
+.tag.none { color: var(--ink-3); border-style: dashed; }
+.rk-sess { display: flex; align-items: center; gap: 10px; }
+.rk-sess b { font-size: 18px; font-weight: 600; min-width: 14px; }
+.rk-sess .bar { width: 44px; height: 6px; background: var(--seg-off); flex: none; }
+.rk-sess .bar > i { display: block; height: 100%; background: var(--bar-live); }
+.rk-rt { color: var(--ink); min-width: 0; }
+.rk-rt.no, .rk-st.no { color: var(--ink-3); }
+.rk-hw { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.rk-hw button { font: inherit; font-size: 11px; font-weight: 600; color: var(--ink-2); background: transparent; border: 1px solid var(--line-2); height: 24px; padding: 0 6px; cursor: pointer; }
+.rk-hw button:hover { background: var(--sunken); }
+.rk-detail { margin: 0 14px 12px 48px; padding: 14px 16px; background: var(--sunken); border: 1px solid var(--line-2); }
+.rk-detail h3 { margin: 0 0 6px; font-size: 15px; font-weight: var(--display-weight); }
+.rk-detail p { margin: 0; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rk-detail .code { font-size: 12px; }
+@media (max-width: 900px) {
+  .rk-hdr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); border: 0; }
+  .rk-row { grid-template-columns: 34px 20px minmax(0, 1fr) auto; grid-template-areas: "ear led nm hw" "ear . ver drv" "ear . builds builds" "ear . patch sess" "ear . rt st"; row-gap: 8px; padding: 8px 12px 8px 0; }
+  .mod .rk-row { min-height: 0; }
+  .rk-row > .ear { grid-area: ear; } .rk-row > .led { grid-area: led; } .rk-row > .rk-nm { grid-area: nm; } .rk-row > .rk-hw { grid-area: hw; }
+  .rk-row > .rk-ver { grid-area: ver; } .rk-row > .rk-drv { grid-area: drv; text-align: right; } .rk-row > .rk-builds { grid-area: builds; }
+  .rk-row > .pt { grid-area: patch; } .rk-row > .rk-sess { grid-area: sess; justify-self: end; } .rk-row > .rk-rt { grid-area: rt; } .rk-row > .rk-st { grid-area: st; text-align: right; }
+  .rk-detail { margin: 0 12px 12px 12px; }
+}
+.rk-short { margin: 0 14px 10px 48px; font-size: 12.5px; color: var(--ink-2); }

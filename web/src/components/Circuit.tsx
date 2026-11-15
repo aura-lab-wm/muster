@@ -23,21 +23,24 @@ export interface CEdge {
 }
 export interface CCol { title: string; x: number; w: number; ports: "r" | "l" | "both" | "none" }
 
-const NODE_H = 46;
-
-/** The route circuit: ringed nodes joined by wires. Positions are percentages across, pixels down. */
+/** The patch bay: AGENT -> MODEL -> WHERE IT RUNS nodes joined by cables.
+ *  Live cables are --accent, a session waiting on you is dashed --attn, available options are --line-2.
+ *  Positions are percentages across, pixels down. */
 export function Circuit(p: {
   cols: CCol[];
   nodes: CNode[];
   edges: CEdge[];
   rowH: number;
+  /** Node height in px. */
+  nodeH?: number;
   top?: number;
   minHeight?: number;
   onSelect?: (id: string) => void;
   footer?: ReactNode;
   platform?: string;
 }) {
-  const top = p.top ?? 56;
+  const nodeH = p.nodeH ?? 64;
+  const top = p.top ?? 44;
   const counters = new Map<number, number>();
   const pos = new Map<string, { x: number; w: number; y: number; col: number }>();
   for (const n of p.nodes) {
@@ -46,15 +49,15 @@ export function Circuit(p: {
     const c = p.cols[n.col];
     pos.set(n.id, { x: c.x, w: c.w, y: n.y ?? top + i * p.rowH, col: n.col });
   }
-  const height = Math.max(p.minHeight ?? 0, ...[...pos.values()].map((v) => v.y + NODE_H + 60));
+  const height = Math.max(p.minHeight ?? 0, ...[...pos.values()].map((v) => v.y + nodeH + 24));
   const wires = p.edges.flatMap((e) => {
     const a = pos.get(e.from);
     const b = pos.get(e.to);
     if (!a || !b) return [];
     const x1 = (a.x + a.w) * 10;
     const x2 = b.x * 10;
-    const y1 = a.y + NODE_H / 2;
-    const y2 = b.y + NODE_H / 2;
+    const y1 = a.y + nodeH / 2;
+    const y2 = b.y + nodeH / 2;
     const mx = (x2 - x1) / 2;
     return [{ e, d: `M${x1} ${y1} C ${x1 + mx} ${y1}, ${x2 - mx} ${y2}, ${x2} ${y2}`, lx: (x1 + x2) / 20, ly: (y1 + y2) / 2 }];
   });
@@ -62,42 +65,35 @@ export function Circuit(p: {
   wires.sort((u, v) => order[u.e.kind] - order[v.e.kind]);
 
   return (
-    <div style={{ position: "relative", minHeight: height, backgroundColor: "var(--bg)", backgroundImage: "radial-gradient(var(--line) 1px, transparent 1px)", backgroundSize: "26px 26px" }}>
-      {p.cols.map((c, i) => (
-        <span key={i} className="lb" style={{ position: "absolute", left: `${c.x}%`, top: 16, color: "var(--ink)" }}>{c.title}</span>
-      ))}
-      <svg viewBox={`0 0 1000 ${height}`} preserveAspectRatio="none" width="100%" height={height} aria-hidden="true" style={{ position: "absolute", left: 0, top: 0 }}>
-        {wires.map(({ e, d }, i) => {
-          const common = { d, fill: "none", vectorEffect: "non-scaling-stroke" as const };
-          switch (e.kind) {
-            case "live":
-              return <g key={i}><path {...common} style={{ stroke: "var(--green)" }} strokeWidth="3" /><path {...common} style={{ stroke: "#ffffff", animation: "flow 1s linear infinite" }} strokeWidth="3" strokeDasharray="3 17" /></g>;
-            case "sel": return <path key={i} {...common} style={{ stroke: "var(--green)" }} strokeWidth="3" />;
-            case "wait": return <path key={i} {...common} style={{ stroke: "var(--amber)" }} strokeWidth="2.4" strokeDasharray="7 5" />;
-            case "use": return <path key={i} {...common} style={{ stroke: "var(--teal)" }} strokeWidth="2" />;
-            case "dotted": return <path key={i} {...common} style={{ stroke: "var(--teal)" }} strokeWidth="2" strokeDasharray="2 4" />;
-            default: return <path key={i} {...common} style={{ stroke: "var(--dim)" }} strokeWidth="1.5" />;
-          }
+    <div className="bay">
+      <div className="bay-in" style={{ minHeight: height }}>
+        {p.cols.map((c, i) => (
+          <span key={i} className="lbl bay-col" style={{ left: `${c.x}%`, width: `${c.w}%` }}>{c.title}</span>
+        ))}
+        <svg viewBox={`0 0 1000 ${height}`} preserveAspectRatio="none" width="100%" height={height} aria-hidden="true" className="bay-wires">
+          {wires.map(({ e, d }, i) => {
+            const cls = e.kind === "live" || e.kind === "sel" ? "w-live" : e.kind === "wait" ? "w-wait" : e.kind === "use" || e.kind === "dotted" ? "w-use" : "w-alt";
+            return <path key={i} d={d} className={cls} />;
+          })}
+        </svg>
+        {p.nodes.map((n) => {
+          const v = pos.get(n.id)!;
+          const c = p.cols[n.col];
+          return (
+            <button key={n.id} type="button" className={`nd ${n.state ?? ""}${n.sel ? " sel" : ""}`} aria-pressed={n.sel} aria-label={n.label ?? `${n.title}${n.sub ? `, ${n.sub}` : ""}`}
+              onClick={() => p.onSelect?.(n.id)} style={{ left: `${v.x}%`, top: v.y, width: `${v.w}%`, height: nodeH }}>
+              {(c.ports === "l" || c.ports === "both") && <span className="pl" aria-hidden="true" />}
+              {(c.ports === "r" || c.ports === "both") && <span className="pr" aria-hidden="true" />}
+              <span className="nd-t">{n.marker}<span className="nd-tt">{n.title}</span></span>
+              {(n.sub || n.chip) && <span className="nd-s">{n.sub && <span className="nd-st">{n.sub}</span>}{n.chip && <Chip billing={n.chip} platform={p.platform} />}</span>}
+            </button>
+          );
         })}
-      </svg>
-      {p.nodes.map((n) => {
-        const v = pos.get(n.id)!;
-        const c = p.cols[n.col];
-        return (
-          <button key={n.id} type="button" className={`nd ${n.state ?? ""}${n.sel ? " sel" : ""}`} aria-pressed={n.sel} aria-label={n.label ?? `${n.title}${n.sub ? `, ${n.sub}` : ""}`}
-            onClick={() => p.onSelect?.(n.id)} style={{ left: `${v.x}%`, top: v.y, width: `${v.w}%` }}>
-            {(c.ports === "l" || c.ports === "both") && <span className="pl" />}
-            {(c.ports === "r" || c.ports === "both") && <span className="pr" />}
-            {n.marker}
-            <span style={{ minWidth: 0, flex: 1 }}><b>{n.title}</b>{n.sub && <small>{n.sub}</small>}</span>
-            {n.chip && <Chip billing={n.chip} platform={p.platform} />}
-          </button>
-        );
-      })}
-      {wires.filter((w) => w.e.label).map(({ e, lx, ly }, i) => (
-        <span key={i} className="el" style={{ left: `${lx}%`, top: ly - 8, color: e.kind === "wait" ? "var(--amber)" : e.kind === "live" || e.kind === "sel" ? "var(--green)" : undefined, borderColor: e.kind === "wait" ? "var(--amber)" : e.kind === "live" || e.kind === "sel" ? "var(--green)" : undefined }}>{e.label}</span>
-      ))}
-      {p.footer}
+        {wires.filter((w) => w.e.label).map(({ e, lx, ly }, i) => (
+          <span key={i} className={`bay-el${e.kind === "wait" ? " wait" : e.kind === "live" || e.kind === "sel" ? " live" : ""}`} style={{ left: `${lx}%`, top: ly - 8 }}>{e.label}</span>
+        ))}
+        {p.footer}
+      </div>
     </div>
   );
 }

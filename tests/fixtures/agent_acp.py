@@ -10,6 +10,7 @@
   autherr   session/new answers an auth error
   nomodel   session/new reports no model
   permedit  like perm, and like edit: it edits a.txt and new.txt, then asks permission
+  shelledit like edit, but the tool call carries no structured diff (a shell edit), so only the snapshot sees the change
   edit      like turn, but rewrites a.txt and creates new.txt in its cwd first
   late      like turn, but sends the usage_update just after the prompt result (kimi does)
   promptfail  session/prompt answers a JSON-RPC error: 429 rate limited
@@ -102,7 +103,7 @@ while True:
                     out({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "cancelled"}})
                     break
             continue
-        if mode in ("edit", "permedit"):
+        if mode in ("edit", "permedit", "shelledit"):
             with open("a.txt", "w", newline="\n") as f:
                 f.write("agent edit\n")
             with open("new.txt", "w", newline="\n") as f:
@@ -135,8 +136,8 @@ while True:
                      "status": "pending", "locations": [{"path": "/work/a.txt", "line": 3}]})
         update(SID, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress"})
         update(SID, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "content": [
-            {"type": "content", "content": {"type": "text", "text": "total 0"}},
-            {"type": "diff", "path": "/work/a.txt", "oldText": "one", "newText": "two"}]})
+            {"type": "content", "content": {"type": "text", "text": "total 0"}}]
+            + ([] if mode == "shelledit" else [{"type": "diff", "path": "/work/a.txt", "oldText": "one", "newText": "two"}])})
         update(SID, {"sessionUpdate": "plan", "entries": [
             {"content": "read", "priority": "high", "status": "completed"},
             {"content": "write", "priority": "high", "status": "in_progress"},

@@ -81,6 +81,8 @@ export interface SessionState {
   /** The stored transcript hit its size cap: what follows the last event was not kept. */
   truncated: boolean;
   lastT: number;
+  /** When the last model call that reported cache read or write usage happened (ms into the session); null if none did. */
+  cacheT: number | null;
   lastSeq: number;
 }
 
@@ -89,7 +91,7 @@ export function initSession(id: string): SessionState {
     id, agent: null, build: null, route: null, modelReported: null,
     items: [], turns: [], open: null, plan: [], pending: [], decided: [],
     context: null, baseTokens: null, cacheRead: null, rateLimits: {}, compactions: [],
-    counts: {}, exitCode: undefined, truncated: false, lastT: 0, lastSeq: 0,
+    counts: {}, exitCode: undefined, truncated: false, lastT: 0, cacheT: null, lastSeq: 0,
   };
 }
 
@@ -282,6 +284,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
         s.context = { ...s.context, size: ev.context_size };
       }
       if (ev.cache_read != null) s.cacheRead = ev.cache_read;
+      if ((ev.cache_read ?? 0) > 0 || (ev.cache_write ?? 0) > 0) s.cacheT = Math.max(s.cacheT ?? 0, ev.t);
       break;
     }
 

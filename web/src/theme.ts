@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 export type Theme = "light" | "dark";
 const KEY = "aura-theme";
 
+/** Light is the default; the OS preference is ignored. Only an explicit, saved choice switches to dark. */
 function initial(): Theme {
   try {
     const v = localStorage.getItem(KEY);
@@ -10,7 +11,7 @@ function initial(): Theme {
   } catch {
     /* storage may be blocked; fall through */
   }
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  return "light";
 }
 
 export function useTheme(): [Theme, () => void] {
@@ -21,7 +22,8 @@ export function useTheme(): [Theme, () => void] {
     } catch {
       /* per-viewer convenience only */
     }
-    document.body.style.background = theme === "dark" ? "#0d1210" : "#ffffff";
+    // The page background follows the tokens (body { background: var(--bg) }) through this class on <html>.
+    document.documentElement.classList.toggle("t-dark", theme === "dark");
     document.documentElement.style.colorScheme = theme;
   }, [theme]);
   const toggle = useCallback(() => setTheme((t) => (t === "dark" ? "light" : "dark")), []);

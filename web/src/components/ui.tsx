@@ -1,9 +1,50 @@
-import type { ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode } from "react";
 import type { Billing, Health, SessionStatus } from "../api/types";
 import { billingLabel } from "../format";
 
+/** The chip class for each billing class (the six Console chip colours). */
+export const CHIP_CLASS: Record<Billing, "plan" | "met" | "unp" | "free" | "gpu" | "mac"> = {
+  plan: "plan", metered: "met", unpriced: "unp", free: "free", gpu: "gpu", local: "mac",
+};
+
+/** Billing chip: same words as before ("On your plan", "Metered", ...), the Console colour family. */
 export function Chip({ billing, platform }: { billing: Billing; platform?: string }) {
-  return <span className={`chip ${billing}`}>{billingLabel(billing, platform)}</span>;
+  return <span className={`chip ${CHIP_CLASS[billing]}`}>{billingLabel(billing, platform)}</span>;
+}
+
+/** Small uppercase label (`.lbl`). */
+export function Label({ children, className, style }: { children: ReactNode; className?: string; style?: React.CSSProperties }) {
+  return <span className={`lbl${className ? ` ${className}` : ""}`} style={style}>{children}</span>;
+}
+
+/** What each of the 10 LED segments shows for a percentage: off, on, or partly filled (`part` = 0..100). */
+export function meterSegments(pct: number): { state: "off" | "on" | "part"; part?: number }[] {
+  const p = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
+  return Array.from({ length: 10 }, (_, i) => {
+    const lo = i * 10;
+    if (p >= lo + 10) return { state: "on" as const };
+    if (p > lo) return { state: "part" as const, part: Math.round(((p - lo) / 10) * 100) };
+    return { state: "off" as const };
+  });
+}
+
+/** LED meter: 10 segments, true partial fill, optional orange limit tick at 80% (the compaction limit). */
+export function Meter({ pct, limit = false, label }: { pct: number; limit?: boolean; label?: string }) {
+  const segs = meterSegments(pct);
+  return (
+    <span className="meter" role="img" aria-label={label ?? `${Math.round(pct)} percent`}>
+      {segs.map((s, i) => (
+        <i key={i} className={s.state === "on" ? "on" : s.state === "part" ? "part" : undefined} style={s.state === "part" ? ({ "--p": `${s.part}%` } as React.CSSProperties) : undefined} />
+      ))}
+      {limit && <span className="limit" />}
+    </span>
+  );
+}
+
+/** Button variants: plain (outlined), fill (accent), attn (needs you), quiet (hairline); sizes sm | lg. */
+export function Button({ variant, size, on, className, ...rest }: { variant?: "fill" | "attn" | "quiet"; size?: "sm" | "lg"; on?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  const cls = ["btn", variant, size, on ? "on" : null, className].filter(Boolean).join(" ");
+  return <button type="button" {...rest} className={cls} />;
 }
 
 export function HealthDot({ health }: { health: Health }) {
@@ -19,7 +60,7 @@ export function StatusGlyph({ status }: { status: SessionStatus }) {
 export function MiniRing({ pct, color }: { pct: number; color: string }) {
   return (
     <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
-      <circle cx="10" cy="10" r="7" fill="none" style={{ stroke: "var(--line2)" }} strokeWidth="3" strokeDasharray="2.2 1.4" />
+      <circle cx="10" cy="10" r="7" fill="none" style={{ stroke: "var(--line-2)" }} strokeWidth="3" strokeDasharray="2.2 1.4" />
       <circle cx="10" cy="10" r="7" fill="none" style={{ stroke: color }} strokeWidth="3" pathLength="100" strokeDasharray={`${pct} ${100 - pct}`} transform="rotate(-90 10 10)" />
     </svg>
   );
@@ -29,21 +70,21 @@ export function MiniRing({ pct, color }: { pct: number; color: string }) {
 export function ContextRing({ pct, label, compactAt = 80 }: { pct: number; label: string; compactAt?: number }) {
   return (
     <svg width="116" height="116" viewBox="0 0 120 120" role="img" aria-label={`Context ${Math.round(pct)} percent of ${label} used; compacts at ${compactAt} percent`}>
-      <circle cx="60" cy="60" r="50" fill="none" style={{ stroke: "var(--line2)" }} strokeWidth="10" strokeDasharray="5 3.2" />
-      <circle cx="60" cy="60" r="50" fill="none" style={{ stroke: "var(--mint)" }} strokeWidth="10" pathLength="100" strokeDasharray={`${pct} ${100 - pct}`} transform="rotate(-90 60 60)" />
+      <circle cx="60" cy="60" r="50" fill="none" style={{ stroke: "var(--line-2)" }} strokeWidth="10" strokeDasharray="5 3.2" />
+      <circle cx="60" cy="60" r="50" fill="none" style={{ stroke: "var(--cache)" }} strokeWidth="10" pathLength="100" strokeDasharray={`${pct} ${100 - pct}`} transform="rotate(-90 60 60)" />
       <circle cx="60" cy="60" r="50" fill="none" style={{ stroke: "var(--ink)" }} strokeWidth="14" pathLength="100" strokeDasharray="0.7 99.3" strokeDashoffset={-(compactAt - 0.4)} transform="rotate(-90 60 60)" />
-      <text x="60" y="60" textAnchor="middle" style={{ fontFamily: "var(--sans)", fontWeight: 800, fontSize: 26, fill: "var(--ink)" }}>{Math.round(pct)}%</text>
-      <text x="60" y="78" textAnchor="middle" style={{ fontFamily: "var(--mono)", fontSize: 8.5, letterSpacing: ".08em", fill: "var(--ink3)" }}>OF {label}</text>
+      <text x="60" y="60" textAnchor="middle" style={{ fontFamily: "var(--ui)", fontWeight: 700, fontSize: 26, fill: "var(--ink)" }}>{Math.round(pct)}%</text>
+      <text x="60" y="78" textAnchor="middle" style={{ fontFamily: "var(--code)", fontSize: 8.5, letterSpacing: ".08em", fill: "var(--ink-3)" }}>OF {label}</text>
     </svg>
   );
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <div style={{ padding: "28px 24px", color: "var(--ink3)", fontSize: 14, lineHeight: 1.5 }}>{children}</div>;
+  return <div style={{ padding: "28px 24px", color: "var(--ink-3)", fontSize: 14, lineHeight: 1.5 }}>{children}</div>;
 }
 
 export function ErrorLine({ error }: { error: string }) {
-  return <div role="alert" style={{ padding: "14px 24px", color: "var(--red)", background: "var(--red-bg)", fontSize: 13.5 }}>{error}</div>;
+  return <div role="alert" style={{ padding: "14px 24px", color: "var(--del-ink)", background: "var(--del-bg)", fontSize: 13.5 }}>{error}</div>;
 }
 
 /** Inline text with `code` spans. */
@@ -62,8 +103,8 @@ export function AgentName({ name, display, size }: { name: string; display?: str
   const showId = d.toLowerCase() !== name.toLowerCase();
   return (
     <span style={{ whiteSpace: "nowrap" }}>
-      <b style={{ fontVariationSettings: '"wdth" 106', fontSize: size }}>{d}</b>
-      {showId && <span className="mo" style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink3)", marginLeft: 8 }}>{name}</span>}
+      <b style={{ fontSize: size }}>{d}</b>
+      {showId && <span className="code" style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink-3)", marginLeft: 8 }}>{name}</span>}
     </span>
   );
 }

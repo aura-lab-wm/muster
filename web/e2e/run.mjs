@@ -81,10 +81,26 @@ try {
   await t2.getByText("chose:ok-once").waitFor();
   await shot(page, "04b-after-reload.png");
 
-  step("Changes tab, Undo turn");
-  await page.getByRole("tab", { name: /Changes/ }).click();
+  step("Changes in the readout, Undo turn");
   await until(async () => (await api(page, `/sessions/${sid}/changes`)).turns.length === 1, "the end-of-turn snapshot");
   await shot(page, "05-changes.png");
+  step("Changes dialog and the palette");
+  await page.getByRole("button", { name: "Open diff" }).click();
+  const dlg = page.getByRole("dialog", { name: /Changes/ });
+  await dlg.getByText("Turns · snapshots").waitFor();
+  await dlg.getByText("a.txt").first().waitFor();
+  await dlg.getByRole("button", { name: /Copy path/ }).waitFor();
+  await shot(page, "05b-diff-dialog.png");
+  await page.keyboard.press("Escape");
+  await dlg.waitFor({ state: "detached" });
+  await page.keyboard.press("Control+k");
+  const pal = page.getByRole("dialog", { name: "Command palette" });
+  await pal.waitFor();
+  await pal.getByRole("combobox").fill("new");
+  await pal.getByRole("option", { name: /Start a new session/ }).waitFor();
+  await shot(page, "05c-palette.png");
+  await page.keyboard.press("Escape");
+  await pal.waitFor({ state: "detached" });
   await page.getByRole("button", { name: /Undo turn 01/ }).click();
   // Undo replaces a file by removing it and creating it again, so a poll can land in between:
   // a missing file means "not restored yet", not a failure.
@@ -108,20 +124,118 @@ try {
   await page.getByText("This session has ended.").waitFor();
   assert.equal(await page.getByLabel("Message to the agent").count(), 0, "no composer on an ended session");
   await page.getByRole("button", { name: /^Start again on/ }).waitFor();
-  const header = await page.locator("main section").first().innerText();
+  const header = await page.getByTestId("ended-head").innerText();
   assert.match(header, /^ENDED (JUST NOW|\d+ MIN AGO) · 1 TURN · RAN /i, `an ended header, got: ${header.slice(0, 80)}`);
   assert.ok(!(await t3.innerText()).includes("Loading…"), "no endless Loading…");
   const stored = await api(page, `/sessions/${sid}/events`);
   assert.equal(stored.live, false, "served from the stored transcript");
   assert.ok(stored.events.some((e) => e.type === "permission_decided"), "the stored events include the permission decision");
-  await page.getByRole("complementary", { name: "Sessions" }).getByText("edit the file").first().waitFor();
-  await page.getByRole("tab", { name: /Events/ }).click();
+  await page.getByRole("navigation", { name: "Sessions" }).getByText("edit the file").first().waitFor();
+  await page.locator("summary", { hasText: "Events" }).click();
   await page.getByText(/aura sessions show/).waitFor();
-  await page.getByRole("tab", { name: /Overview/ }).click();
   await page.getByText("Last turn", { exact: true }).waitFor();
   await shot(page, "07-after-restart.png");
   await page.getByRole("button", { name: /^Start again on/ }).click();
   assert.match(page.url(), /#\/start\?agent=grok&build=default&route=grok-4\.7&cwd=/, "Start again links to the Start screen");
+
+  // ---- review fixes: several pending requests, Changes after a shell edit, narrow Close, palette Close, Fleet table ----
+  const second = (mode) => {
+    const r = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
+    const h = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-"));
+    git(r, "init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(r, "a.txt"), "one\n");
+    git(r, "add", "-A");
+    git(r, "commit", "-q", "-m", "init");
+    return { cwd: r, stub: ["grok"], env: { AURA_HOME: h }, args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, mode])}`] };
+  };
+  const startGrok = async (prompt) => {
+    await page.getByRole("button", { name: /New session/ }).first().click();
+    await page.getByRole("radiogroup", { name: "Agent" }).waitFor();
+    await page.getByRole("radio", { name: /^Grok/ }).click();
+    await page.getByRole("radiogroup", { name: "Build" }).getByRole("radio", { name: /default/ }).click();
+    await page.getByRole("radio", { name: "Ask first" }).click();
+    await page.getByRole("button", { name: /grok-4\.7/ }).first().click();
+    await page.getByRole("button", { name: /Start session/ }).click();
+    await page.waitForURL(/#\/sessions\/[0-9a-f-]{36}/);
+    const id = page.url().split("/").pop();
+    await page.getByLabel("Message to the agent").fill(prompt);
+    await page.getByRole("button", { name: /^Send/ }).click();
+    return id;
+  };
+  const stopCurrent = async () => { await page.goto("about:blank"); const ex = new Promise((r) => current.child.once("exit", r)); stopAura(current.child); await ex; };
+
+  step("two pending permission requests: both reachable, the shortcut answers the one shown");
+  await stopCurrent();
+  const bArgs = second("permedit");
+  current = await startAura(bArgs);
+  await page.goto(current.url, { waitUntil: "networkidle" });
+  const s1 = await startGrok("edit the first file");
+  await page.locator("[data-perm]").first().waitFor();
+  const s2 = await startGrok("edit the second file");
+  await until(async () => (await api(page, `/sessions/${s1}`)).status === "waiting" && (await api(page, `/sessions/${s2}`)).status === "waiting", "both sessions waiting");
+  const need = page.getByRole("region", { name: "Needs you" });
+  await need.getByText(/^[12] of 2$/).waitFor();
+  const firstShown = await need.getAttribute("data-session");
+  const firstPos = (await need.locator(".of").innerText()).trim().toLowerCase();
+  await need.getByRole("button", { name: "Next request" }).click();
+  await until(async () => (await need.locator(".of").innerText()).trim().toLowerCase() === (firstPos === "1 of 2" ? "2 of 2" : "1 of 2"), "the bar moves to the other request");
+  const secondShown = await need.getAttribute("data-session");
+  assert.notEqual(secondShown, firstShown, "next shows the other session's request");
+  assert.ok([s1, s2].includes(secondShown), "it is one of the two sessions");
+  await shot(page, "08-two-requests.png");
+  await page.keyboard.press("Control+Enter"); // answers the request shown, the second one
+  await until(async () => (await api(page, `/sessions/${secondShown}`)).status === "idle", "the shown (second) request was answered");
+  assert.equal((await api(page, `/sessions/${firstShown}`)).status, "waiting", "the first request is still open");
+  await need.getByText(/^1 of 1$/).waitFor();
+  assert.equal(await need.getAttribute("data-session"), firstShown, "the bar now shows the remaining request");
+  // choosing a channel shows its own request: nothing else is pending here, so answer it from the bar
+  await need.getByRole("button", { name: /Allow once/ }).click();
+  await until(async () => (await api(page, `/sessions/${firstShown}`)).status === "idle", "the remaining request answered");
+
+  step("live channels carry the task title in the strip and in their accessible name");
+  const strip = page.getByRole("navigation", { name: "Sessions" });
+  assert.equal(await strip.getByRole("link", { name: /edit the first file/ }).count(), 1);
+  assert.equal(await strip.getByRole("link", { name: /edit the second file/ }).count(), 1);
+  await strip.getByText("edit the second file").first().waitFor();
+
+  step("below 900px the More menu with Close session stays reachable; the palette closes a session too");
+  await page.setViewportSize({ width: 800, height: 900 });
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Close session" }).waitFor();
+  await shot(page, "09-narrow-more.png");
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.keyboard.press("Control+k");
+  const pal2 = page.getByRole("dialog", { name: "Command palette" });
+  await pal2.getByRole("combobox").fill("close session");
+  await pal2.getByRole("option", { name: /Close session/ }).first().click();
+  const open = page.url().split("/").pop();
+  await until(async () => ["done", "exited"].includes((await api(page, `/sessions/${open}`)).status), "the session closed from the palette");
+
+  step("Fleet is a real table with column headers");
+  await page.evaluate(() => { location.hash = "#/fleet"; });
+  const tbl = page.getByRole("table", { name: "Agents" });
+  await tbl.waitFor();
+  for (const h of ["Agent", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"]) await tbl.getByRole("columnheader", { name: h, exact: true }).waitFor();
+  await until(async () => (await tbl.getByRole("row").count()) >= 2, "a header row and an agent row");
+  assert.ok((await tbl.getByRole("cell").count()) >= 8, "cells, each under its column header");
+  await shot(page, "10-fleet-table.png");
+
+  step("a shell-edit turn (no structured diff) shows its file and Undo after turn_end, with no remount");
+  await stopCurrent();
+  current = await startAura(second("shelledit"));
+  await page.goto(current.url, { waitUntil: "networkidle" });
+  const s3 = await startGrok("edit by shell");
+  await until(async () => { const d = await api(page, `/sessions/${s3}`); return d.status === "idle" && d.turns.length === 1; }, "the shell-edit turn to end");
+  const types3 = new Set((await api(page, `/sessions/${s3}/events`)).events.filter((e) => e.type === "tool_update").map((e) => (e.diff ? "diff" : "nodiff")));
+  assert.deepEqual([...types3], ["nodiff"], "this turn emitted no structured diff");
+  await page.getByRole("button", { name: /Undo turn 01/ }).waitFor({ timeout: 20000 });
+  await page.getByRole("button", { name: "Open diff" }).click();
+  const dlg3 = page.getByRole("dialog", { name: /Changes/ });
+  await dlg3.locator(".sx-dpane .fh .p").waitFor();
+  assert.match(await dlg3.locator(".sx-dpane .fh .p").innerText(), /^(a|new)\.txt$/, "Open diff resolved to an exact recorded path");
+  await shot(page, "11-shell-edit-changes.png");
+  await page.keyboard.press("Escape");
 
   assert.deepEqual(errors, [], "no console errors");
   console.log("E2E PASS: a.txt restored to 'one', new.txt removed, ended session readable after a restart, no console errors");

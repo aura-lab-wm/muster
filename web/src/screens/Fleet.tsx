@@ -1,61 +1,69 @@
+import { useState } from "react";
 import { api } from "../api/client";
 import { PageHead, Page } from "../components/PageHead";
-import { AgentName, ErrorLine, HealthDot } from "../components/ui";
-import { agentDisplay, driverLabel } from "../format";
+import { ErrorLine } from "../components/ui";
+import { ageOf, agentDisplay, driverLabel } from "../format";
 import { useAsync, useStore } from "../state/store";
-
-const ago = (iso: string | null | undefined): string => {
-  if (!iso) return "never";
-  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
-  return m < 1 ? "just now" : m < 90 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
-};
 
 export function FleetScreen() {
   const { data, error } = useAsync(() => api.fleet(), []);
   const { sessions } = useStore();
+  const [open, setOpen] = useState<Record<string, boolean>>({});
   const rows = data ?? [];
   const ok = rows.filter((r) => r.health === "ok").length;
+  const live = sessions.filter((s) => s.status === "streaming" || s.status === "waiting").length;
+  const maxSess = Math.max(1, ...rows.map((r) => r.sessions_7d));
   return (
     <Page>
-      <PageHead label="Agents on this machine" title="The" accent="fleet" stats={[{ v: String(rows.length), l: "Agents" }, { v: String(ok), l: "Ready" }, { v: String(sessions.filter((s) => s.status === "streaming" || s.status === "waiting").length), l: "Live sessions" }]} />
-      <div style={{ overflow: "auto", flex: 1 }}>
+      <PageHead label="Fleet · agents installed on this Mac" title="The" accent="fleet" stats={[{ v: String(rows.length), l: "Agents" }, { v: String(ok), l: "Ready" }, { v: String(live), l: "Live sessions" }]} />
+      <div className="rackwrap">
         {error && <ErrorLine error={error} />}
-        <table className="tbl fleet">
-          <colgroup><col style={{ width: "13%" }} /><col style={{ width: "9%" }} /><col style={{ width: "9%" }} /><col style={{ width: "13%" }} /><col style={{ width: "9%" }} /><col style={{ width: "11%" }} /><col style={{ width: "12%" }} /><col style={{ width: "10%" }} /><col style={{ width: "14%" }} /></colgroup>
-          <thead>
-            <tr><th>Agent</th><th>Version</th><th>Driver</th><th>Builds</th><th>Patch state</th><th className="r">Sessions · 7 d</th><th>Last route</th><th>Last started</th><th>Health</th></tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => {
-              const label = r.health_label ?? (r.health === "ok" ? "Ready" : "Blocked");
-              const short = r.health_short ?? (r.health === "ok" ? null : r.health_reason);
-              return (
-                <tr key={r.agent}>
-                  <td><AgentName name={r.agent} display={agentDisplay(r.agent, r.display)} size={15} /></td>
-                  <td className="mo" style={{ fontSize: 12 }}>{r.version ?? "–"}</td>
-                  <td>{driverLabel(r.driver)}</td>
-                  <td className="wrapok"><span className="mo bl">{r.builds.map((b) => <span key={b}>{b}</span>)}</span></td>
-                  <td><span className="mo" style={{ fontSize: 11, color: r.patch_state === "patched" ? "var(--live)" : "var(--ink2)" }}>{(r.patch_state ?? "none").toUpperCase()}</span></td>
-                  <td className="r mo">{r.sessions_7d}</td>
-                  <td style={{ fontSize: 13, maxWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }} title={r.last_route_label ?? r.last_route ?? undefined}>{r.last_route_label ?? r.last_route ?? "–"}</td>
-                  <td className="mo" style={{ fontSize: 11.5, color: "var(--ink3)" }}>{ago(r.last_started_at)}</td>
-                  <td className="wrapok">
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 8, verticalAlign: "top" }}>
-                      <HealthDot health={r.health} /><b style={{ fontWeight: 600, color: r.health === "ok" ? undefined : "var(--red)" }}>{label}</b>
-                    </span>
-                    {short && <div style={{ fontSize: 12.5, color: "var(--ink3)", marginTop: 2 }}>{short}</div>}
-                    {r.health_reason && r.health_reason !== short && (
-                      <details style={{ fontSize: 12, marginTop: 2 }}>
-                        <summary style={{ cursor: "pointer", color: "var(--ink3)" }}>Full detail</summary>
-                        <div className="mo" style={{ fontSize: 11, lineHeight: 1.5, color: "var(--ink2)", overflowWrap: "anywhere", whiteSpace: "normal", marginTop: 4 }}>{r.health_reason}</div>
-                      </details>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="rack" role="table" aria-label="Agents">
+          <div className="rk-row rk-hdr" role="row">
+            <span aria-hidden="true" /><span role="columnheader" className="lbl"><span className="sr-only">Status</span></span>
+            {["Agent", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"].map((h) => <span key={h} role="columnheader" className="lbl">{h}</span>)}
+          </div>
+          {rows.map((r, i) => {
+            const isOk = r.health === "ok";
+            const label = r.health_label ?? (isOk ? "Ready" : "Blocked");
+            const short = r.health_short ?? (isOk ? null : r.health_reason);
+            const hasDetail = !!r.health_reason && !isOk;
+            const isOpen = !!open[r.agent];
+            const started = ageOf(r.last_started_at);
+            const route = r.last_route_label ?? r.last_route;
+            const name = agentDisplay(r.agent, r.display);
+            const patch = r.patch_state ?? "none";
+            return (
+              <div key={r.agent} role="rowgroup" className={`mod${isOk ? "" : " down"}`}>
+                <div className="rk-row" role="row">
+                  <div className="ear" aria-hidden="true"><i /><span>{String(i + 1).padStart(2, "0")}</span><i /></div>
+                  <span className={`led${isOk ? " on" : ""}`} role="cell" aria-label={isOk ? "Status: answering" : "Status: not answering"} />
+                  <div className="rk-nm" role="cell"><b>{name}</b>{name.toLowerCase() !== r.agent.toLowerCase() && <span className="code">{r.agent}</span>}</div>
+                  <span className="rk-ver" role="cell" data-l="Version">{r.version ?? "–"}</span>
+                  <span className="rk-drv" role="cell" data-l="Driver">{driverLabel(r.driver)}</span>
+                  <div className="rk-builds" role="cell" data-l="Builds">{r.builds.map((b) => <span key={b} className="bt">{b}</span>)}</div>
+                  <span className="pt" role="cell" data-l="Patch"><span className={`tag${patch === "none" || patch === "unpatched" ? " none" : ""}`}>{patch}</span></span>
+                  <span className="rk-sess" role="cell"><b>{r.sessions_7d}</b><span className="bar" aria-hidden="true"><i style={{ width: `${(r.sessions_7d / maxSess) * 100}%` }} /></span></span>
+                  <span role="cell" data-l="Last route" className={`rk-rt${route ? "" : " no"}`} title={route ?? undefined}>{route ?? "No sessions in 7 days"}</span>
+                  <span role="cell" data-l="Last started" className={`rk-st${started ? "" : " no"}`}>{started || "Never"}</span>
+                  <span className="rk-hw" role="cell">
+                    <span>{label}</span>
+                    {hasDetail && <button type="button" aria-expanded={isOpen} aria-controls={`fl-${r.agent}`} onClick={() => setOpen({ ...open, [r.agent]: !isOpen })}>Detail</button>}
+                  </span>
+                </div>
+                {short && <div className="rk-short" role="row"><span role="cell">{short}</span></div>}
+                {hasDetail && isOpen && (
+                  <div className="rk-detail" id={`fl-${r.agent}`} role="row">
+                    <div role="cell">
+                      <h3>{short ?? label}</h3>
+                      <p className="code">{r.health_reason}</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       </div>
     </Page>
   );
