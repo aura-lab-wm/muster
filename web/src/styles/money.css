@@ -1,5 +1,5 @@
 /* Money screen. Colours only from tokens.css. */
-.ph.ph-money { padding: 18px 24px 16px; align-items: flex-end; }
+.ph.ph-money { padding: 28px 32px 20px; align-items: flex-end; }
 .ph-money .ph-lead { flex: 1 1 auto; display: flex; gap: 40px; align-items: flex-end; flex-wrap: wrap; }
 .ph-money .big { font-size: 64px; font-weight: var(--display-weight); line-height: 1; letter-spacing: -.02em; }
 .ph-money .big.sm { font-size: 36px; color: var(--ink-2); }
@@ -7,30 +7,29 @@
 .ph-money .ph-title { flex: none; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
 .ph-money h1 { font-size: 28px; }
 .mn-sum { font-size: 12px; color: var(--ink-2); }
-.mn-seg { display: inline-flex; border: 1.5px solid var(--rule); }
-.mn-seg button { height: 30px; padding: 0 14px; background: transparent; border: 0; font-weight: 600; font-size: 12px; cursor: pointer; color: var(--ink-2); letter-spacing: .04em; }
-.mn-seg button + button { border-left: 1.5px solid var(--rule); }
-.mn-seg button.on { background: var(--raised); color: var(--ink); box-shadow: inset 0 -3px 0 var(--accent); }
-.mn-seg button:hover:not(.on) { background: var(--sunken); }
+.mn-seg { display: inline-flex; padding: 3px; gap: 2px; background: var(--sunken); border: 1px solid var(--card-line); border-radius: var(--radius); }
+.mn-seg button { height: 30px; padding: 0 16px; background: transparent; border: 0; border-radius: var(--radius-sm); font-weight: 600; font-size: 13px; cursor: pointer; color: var(--ink-2); }
+.mn-seg button.on { background: var(--panel); color: var(--ink); box-shadow: var(--shadow-xs); }
+.mn-seg button:hover:not(.on) { color: var(--ink); }
 
-.mn-page { overflow: auto; flex: 1; min-height: 0; padding: 20px 24px 32px; display: flex; flex-direction: column; gap: 24px; }
-.mn-sec { min-width: 0; }
-.mn-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding-bottom: 8px; border-bottom: 1.5px solid var(--rule); color: var(--ink-2); }
+.mn-page { overflow: auto; flex: 1; min-height: 0; padding: 4px 32px 32px; display: flex; flex-direction: column; gap: 20px; }
+.mn-sec { min-width: 0; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); padding: 0 24px 18px; }
+.mn-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 16px 0 12px; border-bottom: 1px solid var(--line); color: var(--ink-2); }
 .mn-head .r { color: var(--ink-3); text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 12px; }
 .mn-three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.mn-col { padding: 12px 20px 8px 0; min-width: 0; }
-.mn-col + .mn-col { padding-left: 20px; border-left: 1px solid var(--line); }
+.mn-col { padding: 16px 24px 4px 0; min-width: 0; }
+.mn-col + .mn-col { padding-left: 24px; border-left: 1px solid var(--line); }
 .mn-col h3 { margin: 0 0 10px; }
 .mn-empty { padding: 8px 0; color: var(--ink-3); font-size: 13px; line-height: 1.5; }
 .mn-brow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; padding: 6px 0; }
 .mn-brow .n { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .mn-brow .v { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
-.mn-brow .bar { grid-column: 1 / -1; height: 10px; background: var(--seg-off); }
+.mn-brow .bar { grid-column: 1 / -1; height: 8px; border-radius: 4px; overflow: hidden; background: var(--seg-off); }
 .mn-brow .bar > i { display: block; height: 100%; background: var(--bar-live); }
 .mn-brow .sub { grid-column: 1 / -1; font-size: 12px; color: var(--ink-3); }
 
 .mn-chartwrap { padding-top: 12px; }
-.mn-chart { display: block; width: 100%; height: auto; max-height: 300px; color: var(--ink-2); }
+.mn-chart { display: block; width: 100%; height: auto; max-height: 260px; color: var(--ink-2); }
 .mn-scroll { overflow-x: auto; }
 .mn-tick { font-family: var(--ui); font-size: 11px; fill: currentColor; }
 .mn-day { font-family: var(--ui); font-size: 12px; font-weight: 500; fill: currentColor; }
@@ -49,8 +48,9 @@
 .mn-tbl .mn-why { color: var(--ink-2); }
 .mn-tbl .code { font-size: 12px; white-space: nowrap; }
 
-.mn-two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 32px; }
-.mn-win { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; padding: 12px 0; border-bottom: 1px solid var(--line); align-items: center; }
+.mn-two { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; align-items: start; }
+.mn-win { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 14px; padding: 14px 0; border-bottom: 1px solid var(--line); align-items: center; }
+.mn-win:last-child { border-bottom: 0; padding-bottom: 4px; }
 .mn-win .meter { grid-column: 1 / -1; width: 100%; }
 .mn-win .meter > i { height: 14px; }
 .mn-win .pct { font-size: 22px; font-weight: var(--display-weight); font-variant-numeric: tabular-nums; }
@@ -59,17 +59,17 @@
 .mn-win .who { color: var(--ink-2); }
 .mn-win.off .meter > i { background: transparent; border: 1px dashed var(--line-2); }
 /* stale is a neutral outlined label: orange is only for needs-you and the limit */
-.mn-stale { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border: 1px solid var(--ink-3); color: var(--ink-2); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.mn-stale { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border: 1px solid var(--ink-3); border-radius: 4px; color: var(--ink-2); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 .mn-used { font-weight: 600; display: inline-flex; gap: 6px; align-items: center; }
 .mn-led { display: inline-block; width: 10px; height: 10px; flex: none; }
 .mn-led.on { background: var(--accent); }
 .mn-led.off { border: 1.5px solid var(--line-2); }
 .mn-note { font-size: 12px; line-height: 1.6; color: var(--ink-3); }
 @media (max-width: 900px) {
-  .ph.ph-money { padding: 14px 12px; }
+  .ph.ph-money { padding: 16px 12px; }
   .ph-money .big { font-size: 48px; }
   .ph-money .ph-title { align-items: flex-start; }
-  .mn-page { padding: 16px 12px 28px; }
+  .mn-page { padding: 4px 12px 28px; }
   .mn-three { grid-template-columns: 1fr; }
   .mn-col, .mn-col + .mn-col { padding: 12px 0; border-left: 0; border-bottom: 1px solid var(--line); }
   .mn-two { grid-template-columns: 1fr; }

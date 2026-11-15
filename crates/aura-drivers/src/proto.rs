@@ -419,8 +419,8 @@ async fn actor<P: Proto>(
     if let Some(ready) = ready_tx.take() {
         let why = handshake_failed.unwrap_or_else(|| {
             format!(
-                "the agent exited during the handshake (code {:?}, signal {:?})",
-                st.code, st.signal
+                "the agent exited during the handshake ({})",
+                exit_how(st.code, st.signal)
             )
         });
         let tail = host.stderr_tail();
@@ -434,10 +434,9 @@ async fn actor<P: Proto>(
     } else if handshake_failed.is_none() && (p.in_turn() || (!was_closing && st.code != Some(0))) {
         let tail = host.stderr_tail();
         let mut msg = format!(
-            "the agent exited{} (code {:?}, signal {:?})",
+            "the agent exited{} ({})",
             if p.in_turn() { " during a turn" } else { "" },
-            st.code,
-            st.signal
+            exit_how(st.code, st.signal)
         );
         if !tail.is_empty() {
             msg.push_str(&format!("; stderr: {tail}"));
@@ -457,6 +456,26 @@ async fn actor<P: Proto>(
     }
 }
 
+/// How a process ended, for people: "exit code 1", "stopped by signal 9", never Rust's `Some(0)`.
+fn exit_how(code: Option<i32>, signal: Option<i32>) -> String {
+    match (code, signal) {
+        (Some(c), _) => format!("exit code {c}"),
+        (None, Some(s)) => format!("stopped by signal {s}"),
+        (None, None) => "no exit status".into(),
+    }
+}
+
 fn error_kind_for_handshake(msg: &str) -> ErrorKind {
     classify_error(None, msg).0
+}
+
+#[cfg(test)]
+mod exit_text_tests {
+    #[test]
+    fn an_exit_reads_as_words_not_debug_output() {
+        assert_eq!(super::exit_how(Some(0), None), "exit code 0");
+        assert_eq!(super::exit_how(Some(2), None), "exit code 2");
+        assert_eq!(super::exit_how(None, Some(9)), "stopped by signal 9");
+        assert_eq!(super::exit_how(None, None), "no exit status");
+    }
 }
