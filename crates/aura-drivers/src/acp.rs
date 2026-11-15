@@ -855,6 +855,15 @@ impl Proto for Acp {
             Frame::Notification { method, params } => {
                 if method == "session/update" {
                     self.on_update(&params, cx);
+                } else if method == "_x.ai/session_notification"
+                    && params
+                        .pointer("/update/sessionUpdate")
+                        .and_then(Value::as_str)
+                        == Some("response_completed")
+                {
+                    // grok: the model's reply is complete. The prompt result can follow much later
+                    // (its stop hook and MCP server restarts run first), so the reply reads as done now.
+                    self.close_run(cx);
                 } else {
                     cx.unmapped(&format!("notification:{method}"), &params);
                 }

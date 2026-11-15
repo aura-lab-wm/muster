@@ -15,6 +15,7 @@
   late      like turn, but sends the usage_update just after the prompt result (kimi does)
   promptfail  session/prompt answers a JSON-RPC error: 429 rate limited
   refused   session/prompt answers qwen's generic "Internal error" with the real reason in error.data.details (a 402 spend guard, plus a key)
+  holdend   like grok: the reply is done and `response_completed` arrives, then the prompt result is held 1.5 s (a stop hook / MCP restart)
   leak      session/prompt answers an error that carries a credential-shaped token
   latecost  cumulative usage_update cost: 1.0 trails turn 1's result, 3.0 arrives inside turn 2
   flood     like turn, then 5000 more chunks after the result (a consumer must keep reading)
@@ -186,6 +187,9 @@ while True:
         out({"jsonrpc": "2.0", "method": "_vendor/status", "params": {"x": 1}})
         out({"jsonrpc": "2.0", "id": "fs-1", "method": "fs/read_text_file", "params": {"path": "/etc/hosts"}})
         chunk(SID, "agent_message_chunk", "done")
+        if mode == "holdend":
+            out({"jsonrpc": "2.0", "method": "_x.ai/session_notification", "params": {"sessionId": SID, "update": {"sessionUpdate": "response_completed", "signature": "x"}}})
+            time.sleep(1.5)
         if mode == "latecost" and turn == 2:
             update(SID, {"sessionUpdate": "usage_update", "used": 10, "size": 100, "cost": {"amount": 3.0, "currency": "USD"}})
         if mode not in ("nousage", "late", "latecost"):
