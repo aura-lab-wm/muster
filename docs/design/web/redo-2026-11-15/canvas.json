@@ -5,18 +5,25 @@
   "launch": {"view": "canvas"},
   "pages": [],
   "boards": {
-    "Console-Sessions.dc.html": {"x": 0, "y": 260, "w": 1440, "h": 900, "title": "A · Console — Sessions", "expand": "fill"},
-    "Console-Start.dc.html": {"x": 1520, "y": 260, "w": 1440, "h": 900, "title": "A · Console — Start a session", "expand": "fill"},
-    "Notebook-Sessions.dc.html": {"x": 0, "y": 1540, "w": 1440, "h": 900, "title": "B · Notebook — Sessions", "expand": "fill"},
-    "Notebook-Start.dc.html": {"x": 1520, "y": 1540, "w": 1440, "h": 900, "title": "B · Notebook — Start a session", "expand": "fill"},
-    "Wall-Sessions.dc.html": {"x": 0, "y": 2820, "w": 1440, "h": 900, "title": "C · Wall — Sessions", "expand": "fill"},
-    "Wall-Start.dc.html": {"x": 1520, "y": 2820, "w": 1440, "h": 900, "title": "C · Wall — Start a session", "expand": "fill"}
+    "Console-Sessions.dc.html": {"x": 0, "y": 260, "w": 1440, "h": 900, "title": "Console — Sessions", "expand": "fill"},
+    "Console-Start.dc.html": {"x": 1520, "y": 260, "w": 1440, "h": 900, "title": "Console — Start a session", "expand": "fill"},
+    "Console-Routes.dc.html": {"x": 3040, "y": 260, "w": 1440, "h": 900, "title": "Console — Routes", "expand": "fill"},
+    "Console-Fleet.dc.html": {"x": 4560, "y": 260, "w": 1440, "h": 900, "title": "Console — Fleet", "expand": "fill"},
+    "Console-Money.dc.html": {"x": 6080, "y": 260, "w": 1440, "h": 900, "title": "Console — Money", "expand": "fill"},
+    "Console-Doctor.dc.html": {"x": 0, "y": 1280, "w": 1440, "h": 900, "title": "Console — Doctor", "expand": "fill"},
+    "Console-Palette.dc.html": {"x": 1520, "y": 1280, "w": 1440, "h": 900, "title": "Console — ⌘K palette", "expand": "fill"},
+    "Console-Diff.dc.html": {"x": 3040, "y": 1280, "w": 1440, "h": 900, "title": "Console — Changes and undo", "expand": "fill"},
+    "Console-Ended.dc.html": {"x": 4560, "y": 1280, "w": 1440, "h": 900, "title": "Console — An ended session", "expand": "fill"},
+    "Notebook-Sessions.dc.html": {"x": 0, "y": 2560, "w": 1440, "h": 900, "title": "B · Notebook — Sessions", "expand": "fill"},
+    "Notebook-Start.dc.html": {"x": 1520, "y": 2560, "w": 1440, "h": 900, "title": "B · Notebook — Start a session", "expand": "fill"},
+    "Wall-Sessions.dc.html": {"x": 0, "y": 3840, "w": 1440, "h": 900, "title": "C · Wall — Sessions", "expand": "fill"},
+    "Wall-Start.dc.html": {"x": 1520, "y": 3840, "w": 1440, "h": 900, "title": "C · Wall — Start a session", "expand": "fill"}
   },
-  "order": ["Console-Sessions.dc.html", "Console-Start.dc.html", "Notebook-Sessions.dc.html", "Notebook-Start.dc.html", "Wall-Sessions.dc.html", "Wall-Start.dc.html"],
+  "order": ["Console-Sessions.dc.html", "Console-Start.dc.html", "Console-Routes.dc.html", "Console-Fleet.dc.html", "Console-Money.dc.html", "Console-Doctor.dc.html", "Console-Palette.dc.html", "Console-Diff.dc.html", "Console-Ended.dc.html", "Notebook-Sessions.dc.html", "Notebook-Start.dc.html", "Wall-Sessions.dc.html", "Wall-Start.dc.html"],
   "notes": {
-    "rowA": {"x": 0, "y": 0, "text": "A · Console — dark instrument panel: every session is a channel with live meters", "kind": "title1", "maxW": 2960},
-    "rowB": {"x": 0, "y": 1280, "text": "B · Notebook — the run as an annotated document: numbers in the margin, beside the turn", "kind": "title1", "maxW": 2960},
-    "rowC": {"x": 0, "y": 2560, "text": "C · Wall — every agent side by side; the focused tile lifts, money stays in view", "kind": "title1", "maxW": 2960}
+    "rowA": {"x": 0, "y": 0, "text": "Console v2 — the whole app. Menlo for code; JetBrains Mono or Fira Sans for the rest (Tweaks › font); rebuilt palette", "kind": "title1", "maxW": 7520},
+    "rowB": {"x": 0, "y": 2300, "text": "B · Notebook — earlier direction, not picked", "kind": "title1", "maxW": 2960},
+    "rowC": {"x": 0, "y": 3580, "text": "C · Wall — earlier direction, not picked", "kind": "title1", "maxW": 2960}
   },
   "designSystems": []
 }

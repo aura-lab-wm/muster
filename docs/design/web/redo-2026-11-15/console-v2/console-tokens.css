@@ -1,0 +1,130 @@
+/* aura-ai · Console — the ONE source of truth for colour and type on every Console artboard.
+   Rules: neutrals carry structure; AURA green = live / healthy / selected / positive; orange = needs you
+   and the compaction limit, nothing else; billing chips are one muted family; data series are neutral
+   ink bars with green for the live item; code is always Menlo. */
+
+.root{
+  --code: Menlo, 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --chrome: #050505; --on-chrome: #f2f5f3; --on-chrome-2: #bcc4bf; --on-chrome-3: #939c97;
+  --chrome-line: #1f2523; --chrome-accent: #22c98a;
+  font-family: var(--ui); font-size: var(--ui-size); color: var(--ink); background: var(--bg);
+  font-variant-numeric: tabular-nums;
+}
+/* type: the UI face is a tweak; code never changes */
+.root.f-jb   { --ui: 'JetBrains Mono', ui-monospace, monospace; --ui-size: 13px; --label-size: 10.5px; --label-track: .07em; --display-weight: 700; }
+.root.f-fira { --ui: 'Fira Sans', system-ui, sans-serif;        --ui-size: 14px; --label-size: 11px;   --label-track: .09em; --display-weight: 600; }
+
+/* ── DARK (default) ───────────────────────────────────────────── */
+.root.t-dark{
+  --bg: #0c0f0e;        /* ground */
+  --panel: #121615;     /* columns, strip */
+  --raised: #191e1c;    /* selected channel, stage, lifted rows */
+  --sunken: #080a09;    /* inputs, code, diff body */
+  --line: #232a27;      /* hairline */
+  --line-2: #343c39;    /* stronger hairline, meter off-segments */
+  --rule: #e6ebe8;      /* heavy 1.5px section rule */
+  --ink: #e6ebe8; --ink-2: #aab4ae; --ink-3: #87918c;
+
+  --accent: #22c98a;          /* green text, meters, LEDs, live */
+  --accent-fill: #0b7a4b;     /* filled buttons */
+  --on-accent: #ffffff;
+  --accent-bg: #10241b;       /* selected/positive tint */
+  --cache: #7fcdb4;           /* cache series (AURA arc mint) */
+  --attn: #f08a4b;            /* needs you, compaction limit */
+  --attn-fill: #b8460f; --on-attn: #ffffff;
+  --attn-bg: #26170e;
+  --bar: #59645f;             /* neutral data bars (timings, sparks) */
+  --bar-live: #22c98a;
+  --seg-off: #2a312e; --seg-on: #22c98a;
+  --focus: #f08a4b;
+
+  --del-bg: #1f1314; --del-ink: #f1aaa6; --del-mark: #e5675f;
+  --add-bg: #0f1f17; --add-ink: #9fdfbd; --add-mark: #22c98a;
+
+  --plan-ink: #b3c6ff; --plan-line: #3d5594; --plan-bg: #121a2e;
+  --met-ink:  #f0c98a; --met-line:  #7d5a22; --met-bg:  #221a0d;
+  --unp-ink:  #c4ccc8; --unp-line:  #4a5350; --unp-bg:  #191e1c;
+  --free-ink: #9fdfbd; --free-line: #2d6e4e; --free-bg: #0f1f17;
+  --gpu-ink:  #9fd6e4; --gpu-line:  #2f6676; --gpu-bg:  #0f1d22;
+  --mac-ink:  #c4dd9c; --mac-line:  #556f34; --mac-bg:  #171f10;
+}
+
+/* ── LIGHT ────────────────────────────────────────────────────── */
+.root.t-light{
+  --bg: #eef1ef;
+  --panel: #ffffff;
+  --raised: #ffffff;
+  --sunken: #f6f7f6;
+  --line: #dde2df;
+  --line-2: #c5ccc8;
+  --rule: #0e1311;
+  --ink: #0e1311; --ink-2: #3a4440; --ink-3: #5a6560;
+
+  --accent: #00703f;
+  --accent-fill: #00713f;
+  --on-accent: #ffffff;
+  --accent-bg: #e7f4ec;
+  --cache: #1d7a63;
+  --attn: #b93d0b;
+  --attn-fill: #c2410c; --on-attn: #ffffff;
+  --attn-bg: #fdf1ea;
+  --bar: #8a948f;
+  --bar-live: #009051;
+  --seg-off: #dfe4e1; --seg-on: #009051;
+  --focus: #c2410c;
+
+  --del-bg: #fcf0ef; --del-ink: #9b1c1c; --del-mark: #c0392b;
+  --add-bg: #edf7f1; --add-ink: #05603a; --add-mark: #009051;
+
+  --plan-ink: #1e3f9e; --plan-line: #a9bdf0; --plan-bg: #eef3fe;
+  --met-ink:  #87470a; --met-line:  #e5c48f; --met-bg:  #fdf6ea;
+  --unp-ink:  #3f4a45; --unp-line:  #c5ccc8; --unp-bg:  #f2f4f3;
+  --free-ink: #05603a; --free-line: #a3d8bb; --free-bg: #ecf8f1;
+  --gpu-ink:  #155e75; --gpu-line:  #a4d3e0; --gpu-bg:  #ecf6f9;
+  --mac-ink:  #4b6a24; --mac-line:  #bfd59d; --mac-bg:  #f3f8ec;
+}
+
+/* shared primitives every Console board uses */
+.root .code, .root code, .root kbd, .root pre { font-family: var(--code); }
+.root :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.chip{ display:inline-flex; align-items:center; height:20px; padding:0 7px; border:1px solid; font-family:var(--ui); font-size:10.5px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; line-height:1; white-space:nowrap; }
+.chip.plan{ color:var(--plan-ink); border-color:var(--plan-line); background:var(--plan-bg); }
+.chip.met { color:var(--met-ink);  border-color:var(--met-line);  background:var(--met-bg); }
+.chip.unp { color:var(--unp-ink);  border-color:var(--unp-line);  background:var(--unp-bg); }
+.chip.free{ color:var(--free-ink); border-color:var(--free-line); background:var(--free-bg); }
+.chip.gpu { color:var(--gpu-ink);  border-color:var(--gpu-line);  background:var(--gpu-bg); }
+.chip.mac { color:var(--mac-ink);  border-color:var(--mac-line);  background:var(--mac-bg); }
+.lbl{ font-size:var(--label-size); letter-spacing:var(--label-track); text-transform:uppercase; color:var(--ink-3); font-weight:600; }
+/* LED meter: 10 segments; the compaction limit is a thin orange tick under segment 8, never tinted segments */
+.meter{ display:inline-grid; grid-template-columns:repeat(10,1fr); gap:2px; position:relative; }
+.meter > i{ display:block; height:10px; background:var(--seg-off); }
+.meter > i.on{ background:var(--seg-on); }
+.meter > i.part{ background:linear-gradient(90deg,var(--seg-on) 0 var(--p,50%),var(--seg-off) var(--p,50%)); }
+.meter .limit{ position:absolute; left:80%; bottom:-4px; width:1.5px; height:4px; background:var(--attn); }
+
+/* ── shared chrome (identical on every screen; mark the current screen with .on) ── */
+.chrome{ height:52px; flex:none; background:var(--chrome); color:var(--on-chrome); display:flex; align-items:center; gap:20px; padding:0 20px; border-bottom:1px solid var(--chrome-line); min-width:0; }
+.chrome .brand{ display:flex; align-items:center; gap:10px; font-weight:700; font-size:18px; letter-spacing:-.01em; white-space:nowrap; }
+.chrome .brand img{ width:28px; height:28px; display:block; }
+.chrome .brand .dot{ color:var(--chrome-accent); }
+.chrome .nav{ display:flex; height:52px; align-items:stretch; gap:2px; }
+.chrome .nav a{ display:flex; align-items:center; padding:0 12px; font-size:var(--label-size); letter-spacing:var(--label-track); text-transform:uppercase; font-weight:600; color:var(--on-chrome-2); text-decoration:none; border-bottom:2px solid transparent; }
+.chrome .nav a:hover{ color:var(--on-chrome); }
+.chrome .nav a.on{ color:var(--on-chrome); border-bottom-color:var(--chrome-accent); }
+.chrome .search{ flex:1 1 200px; min-width:0; height:32px; display:flex; align-items:center; gap:8px; padding:0 10px; border:1px solid #2a312d; background:#0d100e; color:var(--on-chrome-3); font-size:12.5px; }
+.chrome .search span{ white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.chrome .search kbd{ margin-left:auto; font-size:10px; color:var(--on-chrome-3); border:1px solid #2a312d; padding:1px 5px; }
+.chrome .crumb{ font-family:var(--code); font-size:11px; color:var(--on-chrome-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.chrome .crumb b{ color:var(--on-chrome); font-weight:500; }
+.chrome .cash{ font-size:11px; letter-spacing:.04em; color:var(--on-chrome-2); white-space:nowrap; }
+.chrome .cash b{ color:var(--on-chrome); font-weight:600; }
+
+/* ── buttons ── */
+.btn{ display:inline-flex; align-items:center; gap:8px; height:32px; padding:0 14px; border:1.5px solid var(--rule); background:transparent; color:var(--ink); font-family:var(--ui); font-weight:600; font-size:13px; cursor:pointer; white-space:nowrap; }
+.btn kbd{ font-size:10px; font-weight:500; opacity:.85; }
+.btn.fill{ background:var(--accent-fill); border-color:var(--accent-fill); color:var(--on-accent); }
+.btn.attn{ background:var(--attn-fill); border-color:var(--attn-fill); color:var(--on-attn); }
+.btn.quiet{ border-color:var(--line-2); }
+.chrome .btn{ border-color:#2f3a34; color:var(--on-chrome); }
+.chrome .btn.fill{ background:var(--accent-fill); border-color:var(--accent-fill); color:var(--on-accent); }
+@media (max-width: 900px){ .chrome{ gap:12px; padding:0 12px; } .chrome .search, .chrome .crumb, .chrome .cash{ display:none; } .chrome .nav{ overflow-x:auto; } }

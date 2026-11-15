@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sessions · Console</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./console-tokens.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:ital,wght@0,400..800;1,400&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0}
+.root{width:100%;min-height:100vh;display:flex;flex-direction:column;line-height:1.4;-webkit-font-smoothing:antialiased}
+.root button{font-family:var(--ui);color:inherit;text-align:left}
+.root b{font-weight:600}
+.nm{font-weight:var(--display-weight)}
+.hdr{flex:none;display:flex;align-items:flex-end;gap:24px;padding:16px 24px 14px;background:var(--panel);border-bottom:1.5px solid var(--rule)}
+.hdr .ey{font-size:var(--label-size);letter-spacing:var(--label-track);text-transform:uppercase;font-weight:600;color:var(--ink-3)}
+.hdr .ey .code{text-transform:none;letter-spacing:0;color:var(--ink-2);font-size:11.5px}
+.hdr h1{margin:4px 0 0;font-size:38px;line-height:1.1;font-weight:var(--display-weight);letter-spacing:-.02em}
+.hdr h1 em{font-style:normal;color:var(--accent)}
+.stats{margin-left:auto;display:flex}
+.stats > div{padding:0 22px;border-left:1px solid var(--line-2)}
+.stats .v{font-size:28px;font-weight:500;line-height:1.1}
+.cols{flex:1;min-height:0;display:grid;grid-template-columns:300px 280px minmax(0,1fr)}
+.col{min-height:0;min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--line-2);background:var(--panel)}
+.col:last-child{border-right:0}
+.ch{flex:none;display:flex;align-items:center;gap:10px;height:38px;padding:0 16px;border-bottom:1.5px solid var(--rule)}
+.ch .n{font-weight:700;color:var(--ink)}
+.ch .r{margin-left:auto}
+.list{flex:1;min-height:0;overflow:auto;padding:8px}
+.it{display:grid;grid-template-columns:14px minmax(0,1fr) auto;column-gap:10px;row-gap:1px;align-items:center;width:100%;padding:7px 8px;border:1.5px solid transparent;background:transparent;cursor:pointer;color:var(--ink)}
+.it.sel{background:var(--raised);border-color:var(--rule)}
+.it.dis{cursor:default;opacity:1}
+.it .nm{font-size:14px}
+.it .id{font-size:11px;color:var(--ink-3)}
+.it .ver{font-size:11.5px;color:var(--ink-2)}
+.it .sub{grid-column:2 / 4;font-size:12px;color:var(--ink-2)}
+.it .sub b{color:var(--ink)}
+.led{width:10px;height:10px;border:1.5px solid var(--ink-3);display:inline-block;background:transparent}
+.led.on{background:var(--accent);border-color:var(--accent)}
+.led.off{border-color:var(--line-2);background:var(--line)}
+.led.cold{background:linear-gradient(90deg,var(--accent) 50%,transparent 50%);border-color:var(--accent)}
+.chip.blk{color:var(--ink);border-color:var(--ink-3);background:var(--sunken);height:18px;font-size:10px}
+.dis .nm{color:var(--ink-2)}
+.side{flex:none;padding:10px 16px 12px;border-top:1px solid var(--line-2);background:var(--panel)}
+.side .sh{display:flex;justify-content:space-between;padding-bottom:3px;border-bottom:1.5px solid var(--rule);margin-bottom:6px}
+.kv{display:flex;justify-content:space-between;font-size:12.5px;color:var(--ink-2);line-height:1.8;border-bottom:1px solid var(--line)}
+.kv b{color:var(--ink);font-weight:500}
+.seg2{display:grid;grid-template-columns:1fr 1fr;border:1.5px solid var(--rule);margin-bottom:12px}
+.seg2 button{height:32px;border:0;background:transparent;text-align:center;font-weight:600;font-size:13px;cursor:pointer;color:var(--ink-2)}
+.seg2 button.on{background:var(--accent-fill);color:var(--on-accent)}
+.fld{display:block;height:32px;line-height:30px;padding:0 10px;border:1px solid var(--line-2);background:var(--sunken);font-family:var(--code);font-size:11.5px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.legend{display:flex;gap:16px;margin-left:auto;font-size:12px;color:var(--ink-2);font-weight:400;letter-spacing:0;text-transform:none}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.rack{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+.rh,.rt{display:grid;grid-template-columns:14px minmax(0,1fr) 92px 100px 180px 56px;column-gap:12px;align-items:center;padding:0 16px;min-width:640px}
+.rh{height:28px;border-bottom:1px solid var(--line-2);font-size:var(--label-size);letter-spacing:var(--label-track);text-transform:uppercase;font-weight:600;color:var(--ink-3);flex:none}
+.rh span:last-child,.cx{text-align:right}
+.grp{display:flex;align-items:center;gap:10px;height:28px;padding:0 16px;margin-top:2px;border-bottom:1.5px solid var(--rule);min-width:640px;flex:none}
+.grp .gt{font-size:var(--label-size);letter-spacing:var(--label-track);text-transform:uppercase;font-weight:600;color:var(--ink)}
+.grp .gn{margin-left:auto;font-size:12px;color:var(--ink-2)}
+.rt{height:30px;border:1.5px solid transparent;background:transparent;cursor:pointer;width:100%;flex:none;margin:0}
+.rt.sel{background:var(--raised);border-color:var(--rule)}
+.rt .rn{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.rt .al{color:var(--ink-2);font-size:13px}
+.rt .hl{font-size:12px;color:var(--ink-2)}
+.rt .pr{font-size:12.5px;color:var(--ink-2);white-space:nowrap}
+.rt .pm{display:grid;grid-template-columns:70px auto;gap:8px;align-items:center}
+.rt .cx{font-size:12.5px;color:var(--ink-2)}
+.more{padding:8px 16px;font-size:12px;color:var(--ink-3);min-width:640px}
+.path{flex:none;display:flex;align-items:center;gap:20px;padding:10px 24px;background:var(--chrome);color:var(--on-chrome);border-top:1px solid var(--chrome-line)}
+.hops{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:nowrap}
+.hop{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border:1px solid var(--chrome-line);background:var(--chrome);font-size:12px;text-transform:uppercase;letter-spacing:var(--label-track);font-weight:600;white-space:nowrap}
+.hop .d{font-weight:400;color:var(--on-chrome-2)}
+.arrow{color:var(--chrome-accent);display:flex}
+.pnote{font-size:12.5px;color:var(--on-chrome-2);white-space:nowrap}
+.pfold{display:flex;align-items:center;gap:10px;margin-left:auto;min-width:0}
+.pfold .lbl{color:var(--on-chrome-3)}
+.pfold .code{font-size:11.5px;color:var(--on-chrome-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.path .btn{border-color:var(--on-chrome-3);color:var(--on-chrome)}
+.path .btn.fill{border-color:var(--accent-fill)}
+@media (min-width:901px){.root{height:100vh;overflow:hidden}}
+@media (max-width:1600px){.pfold{display:none}.path .acts{margin-left:auto}}
+@media (max-width:900px){
+ .hdr{flex-direction:column;align-items:flex-start;gap:12px;padding:14px 12px}
+ .hdr h1{font-size:30px}
+ .stats{margin-left:0;flex-wrap:wrap;row-gap:8px}.stats > div{padding:0 14px 0 0;border-left:0;margin-right:14px}.stats .v{font-size:22px}
+ .cols{display:flex;flex-direction:column}
+ .col{border-right:0;border-bottom:1px solid var(--line-2)}
+ .list{overflow:visible}
+ .rack{overflow-x:auto}
+ .legend{display:none}
+ .path{flex-wrap:wrap;padding:10px 12px}.hops{flex-wrap:wrap}.pnote{white-space:normal}
+ .path .acts{margin-left:0;width:100%;display:flex;gap:8px}
+}
+</style>
+</helmet>
+<div class="root {{themeClass}} {{fontClass}}">
+<header class="chrome">
+ <div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab"><span>aura<span class="dot">·</span>ai</span></div>
+ <nav class="nav" aria-label="Screens"><a class="on" href="#">Sessions</a><a href="#">Routes</a><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
+ <div class="search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Search sessions, switch route, run a command</span><kbd>⌘K</kbd></div>
+ <div class="crumb"><b>~/Projects/aura-lab-wm/project/aura-ai</b> · main</div>
+ <div class="cash"><b>$1.91</b> today · week <b>6%</b></div>
+ <button class="btn fill" type="button">New session <kbd>⌘T</kbd></button>
+</header>
+<section class="hdr" aria-label="Start a session">
+ <div><div class="ey">New session · <span class="code">~/Projects/aura-lab-wm/project/aura-ai · main</span></div><h1>Start a <em>session</em></h1></div>
+ <div class="stats"><div><div class="v">10</div><div class="lbl">Agents installed</div></div><div><div class="v">59</div><div class="lbl">Routes for Claude Code</div></div><div><div class="v">$1.91</div><div class="lbl">Charged today</div></div></div>
+</section>
+<div class="cols">
+ <section class="col" aria-label="Agent"><div class="ch"><span class="n">1</span><span class="lbl" style="color:var(--ink)">Agent</span><span class="lbl r">10 installed</span></div><div class="list">
+<button class="it sel" type="button"><i class="led on"></i><span class="nmx"><span class="nm">Claude Code</span> <span class="code id">claude</span></span><span class="ver">2.1.325</span><span class="sub">Stream driver · <b>59 routes</b></span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">Codex</span> <span class="code id">codex</span></span><span class="ver">0.167.2</span><span class="sub">App server · <b>54 routes</b></span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">Grok</span> <span class="code id">grok</span></span><span class="ver">1.0.77</span><span class="sub">ACP · <b>54 routes</b></span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">Antigravity</span> <span class="code id">agy</span></span><span class="ver">1.5.9</span><span class="sub">ACP</span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">Qwen Code</span> <span class="code id">qwen</span></span><span class="ver">0.27.1</span><span class="sub">ACP · <b>53 routes</b></span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">Kimi Code</span> <span class="code id">kimi</span></span><span class="ver">2.5.2</span><span class="sub">ACP · <b>54 routes</b></span></button>
+<button class="it dis" type="button" disabled><i class="led off"></i><span class="nmx"><span class="nm">DSH</span> <span class="code id">dsh</span></span><span class="ver">0.2.2-rc.1</span><span class="sub"><span class="chip blk">Blocked</span> Its profile names a banned default</span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">Copilot</span> <span class="code id">copilot</span></span><span class="ver">0.0.400</span><span class="sub">ACP</span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">Muse</span> <span class="code id">muse</span></span><span class="ver">1.4.20</span><span class="sub">ACP</span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">Gemini CLI</span> <span class="code id">gemini</span></span><span class="ver">0.65.0</span><span class="sub">ACP</span></button>
+</div></section>
+ <section class="col" aria-label="Build"><div class="ch"><span class="n">2</span><span class="lbl" style="color:var(--ink)">Build</span><span class="lbl r">5 builds</span></div><div class="list">
+<button class="it sel" type="button"><i class="led on"></i><span class="nmx"><span class="nm">standard</span></span><span class="ver lbl">Stock</span><span class="sub">Claude Code 2.1.325, as shipped</span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">max</span></span><span class="ver lbl">Launcher</span><span class="sub">Lean launcher, full tool set</span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">lean</span></span><span class="ver lbl">Launcher</span><span class="sub">Lean launcher, tools chosen automatically</span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">tor</span></span><span class="ver lbl">Egress</span><span class="sub">Traffic leaves through Tor</span></button>
+<button class="it" type="button"><i class="led"></i><span class="nmx"><span class="nm">inj-280</span></span><span class="ver lbl">Tree</span><span class="sub">Loose 2.1.280 tree, run by Bun</span></button>
+</div>
+  <div class="side"><div class="sh"><span class="lbl" style="color:var(--ink)">Selected build</span></div><div class="kv"><span>Binary</span><b class="code" style="font-size:11.5px">~/.local/bin/claude</b></div><div class="kv"><span>Version</span><b>2.1.325</b></div><div class="kv"><span>Driver</span><b>Stream driver</b></div><div class="kv"><span>Routes</span><b>59</b></div></div>
+  <div class="side"><div class="sh"><span class="lbl" style="color:var(--ink)">Permissions</span></div><div class="seg2" role="group" aria-label="Permissions"><button class="on" type="button" aria-pressed="true">Bypass</button><button type="button" aria-pressed="false">Ask first</button></div><div class="sh"><span class="lbl" style="color:var(--ink)">Working folder</span></div><span class="fld">~/Projects/aura-lab-wm/project/aura-ai · main</span></div>
+ </section>
+ <section class="col" aria-label="Route rack"><div class="ch"><span class="n">3</span><span class="lbl" style="color:var(--ink)">Route rack</span><span class="legend"><span><i class="led on"></i>Answering</span><span><i class="led cold"></i>Cold, loads on first message</span><span><i class="led"></i>Not answering</span></span></div>
+  <div class="rack"><div class="rh"><span></span><span>Route · where it runs</span><span>Health</span><span>Billing</span><span>Price / plan</span><span>Ctx</span></div>
+<div class="grp"><span class="gt">Anthropic · your plan</span><span class="chip plan">Plan</span></div>
+<button class="rt sel" type="button"><i class="led on"></i><span class="rn"><span class="nm">Opus 5.5 · 1M</span></span><span class="hl">Answering</span><span><span class="chip plan">Plan</span></span><span class="pr pm"><span class="meter sm" aria-hidden="true"><i class="part" style="--p:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span>week 6%</span></span><span class="cx">1M</span></button>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">Opus 4.8</span></span><span class="hl">Answering</span><span><span class="chip plan">Plan</span></span><span class="pr pm"><span class="meter sm" aria-hidden="true"><i class="part" style="--p:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span>week 6%</span></span><span class="cx">—</span></button>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">Sonnet 5</span></span><span class="hl">Answering</span><span><span class="chip plan">Plan</span></span><span class="pr pm"><span class="meter sm" aria-hidden="true"><i class="part" style="--p:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span>week 6%</span></span><span class="cx">—</span></button>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">Sonnet</span> <span class="al">newest alias</span></span><span class="hl">Answering</span><span><span class="chip plan">Plan</span></span><span class="pr pm"><span class="meter sm" aria-hidden="true"><i class="part" style="--p:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span>week 6%</span></span><span class="cx">—</span></button>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">Haiku 5.5</span></span><span class="hl">Answering</span><span><span class="chip plan">Plan</span></span><span class="pr pm"><span class="meter sm" aria-hidden="true"><i class="part" style="--p:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span>week 6%</span></span><span class="cx">—</span></button>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">Haiku</span> <span class="al">newest alias</span></span><span class="hl">Answering</span><span><span class="chip plan">Plan</span></span><span class="pr pm"><span class="meter sm" aria-hidden="true"><i class="part" style="--p:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span>week 6%</span></span><span class="cx">—</span></button>
+<div class="grp"><span class="gt">NEAR AI · via the rocco gateway</span><span class="chip met">Metered</span></div>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">Qwen3.8 27B abliterated</span></span><span class="hl">Answering</span><span><span class="chip met">Metered</span></span><span class="pr">$0.04 / $1.35 per 1M</span><span class="cx">262k</span></button>
+<div class="grp"><span class="gt">abliteration.ai</span><span class="chip met">Metered</span></div>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">Base</span></span><span class="hl">Answering</span><span><span class="chip met">Metered</span></span><span class="pr">$3 / $3 per 1M</span><span class="cx">256k</span></button>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">GLM-5.3 large</span></span><span class="hl">Answering</span><span><span class="chip met">Metered</span></span><span class="pr">$5 / $5 per 1M</span><span class="cx">1M</span></button>
+<div class="grp"><span class="gt">Ollama cloud</span><span class="chip unp">Unpriced</span><span class="gn">Bills per token; its rate isn’t in the catalogue</span></div>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">GLM-5.2</span></span><span class="hl">Answering</span><span><span class="chip unp">Unpriced</span></span><span class="pr">rate not listed</span><span class="cx">131k</span></button>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">Kimi K2.6</span></span><span class="hl">Answering</span><span><span class="chip unp">Unpriced</span></span><span class="pr">rate not listed</span><span class="cx">131k</span></button>
+<div class="grp"><span class="gt">rocco · GPU server</span><span class="chip gpu">GPU server</span></div>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">Dots OCR</span></span><span class="hl">Answering</span><span><span class="chip gpu">GPU server</span></span><span class="pr">no per-token rate</span><span class="cx">131k</span></button>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">Gemma 3</span></span><span class="hl">Answering</span><span><span class="chip gpu">GPU server</span></span><span class="pr">no per-token rate</span><span class="cx">131k</span></button>
+<button class="rt" type="button"><i class="led on"></i><span class="rn"><span class="nm">GLM</span></span><span class="hl">Answering</span><span><span class="chip gpu">GPU server</span></span><span class="pr">no per-token rate</span><span class="cx">131k</span></button>
+<div class="more">+ 45 more routes · 59 in all · every route listed here answers; the others load on first message</div></div></section>
+</div>
+<footer class="path" aria-label="Signal path">
+ <div class="hops"><span class="hop">Claude Code 2.1.325 <span class="d">· standard</span></span><span class="arrow"><svg width="26" height="10" viewBox="0 0 26 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M0 5h24M20 1l4 4-4 4"/></svg></span><span class="hop">Opus 5.5 <span class="d">· 1M</span></span><span class="arrow"><svg width="26" height="10" viewBox="0 0 26 10" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M0 5h24M20 1l4 4-4 4"/></svg></span><span class="hop">Anthropic <span class="chip plan">Plan</span></span><span class="pnote">on your plan · week 6%</span></div>
+ <div class="pfold"><span class="lbl">Folder</span><span class="code">~/Projects/aura-lab-wm/project/aura-ai · main</span></div>
+ <div class="acts" style="display:flex;gap:8px"><button class="btn" type="button">Cancel <kbd>esc</kbd></button><button class="btn fill" type="button">Start session <kbd>⏎</kbd></button></div>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"font":{"editor":"enum","options":["JetBrains Mono","Fira Sans"],"default":"JetBrains Mono"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {
+themeClass: (this.props.theme ?? 'dark') === 'light' ? 't-light' : 't-dark',
+fontClass: (this.props.font ?? 'JetBrains Mono') === 'Fira Sans' ? 'f-fira' : 'f-jb'
+};
+}
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>What it costs · Console</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./console-tokens.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:ital,wght@0,400..800;1,400&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0}
+.root{min-height:100vh;display:flex;flex-direction:column;line-height:1.4;-webkit-font-smoothing:antialiased}
+.root button{font-family:inherit;color:inherit}
+.root a{color:inherit}
+.band{flex:none;background:var(--panel);border-bottom:1.5px solid var(--rule);padding:18px 24px 16px;display:flex;align-items:flex-end;justify-content:space-between;gap:24px;flex-wrap:wrap}
+.eyebrow{margin-bottom:6px}
+h1{margin:0;font-size:36px;line-height:1.1;font-weight:var(--display-weight);letter-spacing:-.01em}
+h1 em{font-style:normal;color:var(--accent)}
+.stats{display:flex;gap:28px;flex-wrap:wrap}
+.stat b{display:block;font-size:30px;font-weight:var(--display-weight);line-height:1.1}
+.page{flex:1;min-height:0;padding:20px 24px 32px;display:flex;flex-direction:column;gap:24px}
+.sec>.lbl{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding-bottom:8px;border-bottom:1.5px solid var(--rule);color:var(--ink-2)}
+.sec>.lbl .r{color:var(--ink-3);text-transform:none;letter-spacing:0;font-weight:500;font-size:12px}
+.mut{color:var(--ink-2)} .mut3{color:var(--ink-3)}
+.ledchip{display:inline-block;width:10px;height:10px;flex:none}
+.led-ok{background:var(--accent)} .led-bad{background:var(--attn)} .led-off{background:transparent;border:1.5px solid var(--line-2)}
+.cmd{font-family:var(--code);font-size:12px}
+.seg{display:inline-flex;border:1.5px solid var(--rule)}
+.seg button{height:30px;padding:0 14px;background:transparent;border:0;font-weight:600;font-size:12px;cursor:pointer;color:var(--ink-2);letter-spacing:.04em}
+.seg button+button{border-left:1.5px solid var(--rule)}
+.seg button.on{background:var(--raised);color:var(--ink);box-shadow:inset 0 -3px 0 var(--accent)}
+
+.ro{display:flex;gap:40px;align-items:flex-end;flex-wrap:wrap}
+.big{font-size:64px;font-weight:var(--display-weight);line-height:1;letter-spacing:-.02em}
+.big.sm{font-size:36px;color:var(--ink-2)}
+.ro .lbl{display:block;margin-top:6px}
+.ctl{display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin-top:0}
+.col{padding:12px 20px 8px 0}
+.col+.col{padding-left:20px;border-left:1px solid var(--line)}
+.col h3{margin:0 0 10px}
+.brow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:baseline;padding:6px 0}
+.brow .n{font-weight:600}
+.brow .v{font-weight:600;text-align:right}
+.brow .bar{grid-column:1/-1;height:10px;background:var(--seg-off)}
+.brow .bar i{display:block;height:100%;background:var(--bar-live)}
+.brow .sub{grid-column:1/-1;font-size:12px;color:var(--ink-3)}
+.two{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:32px}
+.chartwrap{padding-top:12px}
+.chartwrap svg{display:block;width:100%;height:auto;max-height:300px;color:var(--ink-2)}
+.legend{display:flex;gap:18px;flex-wrap:wrap;font-size:12px;color:var(--ink-2);margin-top:8px;align-items:center}
+.legend span{display:inline-flex;gap:6px;align-items:center}
+.sw{width:10px;height:10px;display:inline-block}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th{text-align:left;font-size:var(--label-size);letter-spacing:var(--label-track);text-transform:uppercase;color:var(--ink-3);font-weight:600;padding:8px 12px 8px 0;border-bottom:1px solid var(--line-2)}
+.tbl td{padding:8px 12px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}
+.tbl td.num,.tbl th.num{text-align:right}
+.scroll{overflow-x:auto}
+.tb summary{list-style:none;width:max-content;height:28px;margin-top:8px}.tb summary::-webkit-details-marker{display:none}.tb[open] summary{margin-bottom:0}.shide{display:none}
+.tgl:checked~.tb summary{list-style:none;width:max-content;height:28px;margin-top:8px}.tb summary::-webkit-details-marker{display:none}.tb[open] summary{margin-bottom:0}.shide{display:block}
+.win{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;padding:12px 0;border-bottom:1px solid var(--line);align-items:center}
+.win .meter{grid-column:1/-1;width:100%}
+.win .meter>i{height:14px}
+.win .pct{font-size:22px;font-weight:var(--display-weight)}
+.win .meta{font-size:12px;color:var(--ink-3)}
+.win.off .meter>i{background:transparent;border:1px dashed var(--line-2);height:14px}
+.stale{display:inline-flex;align-items:center;height:20px;padding:0 7px;border:1px solid var(--attn);color:var(--attn);font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+.used{font-weight:600;display:inline-flex;gap:6px;align-items:center}
+@media (max-width:900px){.chartwrap svg.ch{min-width:640px}.three{grid-template-columns:1fr}.col,.col+.col{padding:12px 0;border-left:0;border-bottom:1px solid var(--line)}.two{grid-template-columns:1fr}.big{font-size:48px}.ctl{align-items:flex-start}}
+
+@media (max-width:900px){.band{padding:14px 12px}.page{padding:16px 12px 28px}h1{font-size:28px}}
+</style>
+</helmet>
+<div class="root {{themeClass}} {{fontClass}}">
+<header class="chrome">
+ <div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab"><span>aura<span class="dot">·</span>ai</span></div>
+ <nav class="nav" aria-label="Screens"><a href="#">Sessions</a><a href="#">Routes</a><a href="#">Fleet</a><a class="on" href="#">Money</a><a href="#">Doctor</a></nav>
+ <div class="search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Search sessions, switch route, run a command</span><kbd>⌘K</kbd></div>
+ <div class="crumb"><b>~/Projects/aura-lab-wm/project/aura-ai</b> · main</div>
+ <div class="cash"><b>$1.91</b> today · week <b>6%</b></div>
+ <button class="btn fill" type="button">New session <kbd>⌘T</kbd></button>
+</header>
+<div class="band"><div class="ro"><div><div class="big">$1.91</div><span class="lbl">Charged</span></div><div><div class="big sm">~$0.04</div><span class="lbl">API value (estimate)</span></div></div>
+<div class="ctl"><div><h1 style="font-size:28px">What it costs</h1></div><div class="seg" role="group" aria-label="Period"><button type="button" class="on" aria-pressed="true">Today</button><button type="button" aria-pressed="false">7 days</button></div><div class="mut" style="font-size:12px">Agent, provider and billing each add up to $1.91</div></div></div>
+<main class="page">
+<section class="sec"><div class="lbl"><span>Breakdown · charged today</span><span class="r">Real money from ledgers</span></div>
+<div class="three">
+<div class="col"><h3 class="lbl">By agent</h3><div class="brow"><span class="n">Outside aura</span><span class="v">$1.91</span><span class="bar" role="img" aria-label="100 percent of $1.91"><i style="width:100%"></i></span><span class="sub code">agent-patcher meter ledger</span></div></div>
+<div class="col"><h3 class="lbl">By provider</h3><div class="brow"><span class="n">NEAR AI</span><span class="v">$1.91</span><span class="bar" role="img" aria-label="100 percent of $1.91"><i style="width:100%"></i></span></div></div>
+<div class="col"><h3 class="lbl">By billing</h3><div class="brow"><span class="n"><span class="chip met">Metered</span></span><span class="v">$1.91</span><span class="bar" role="img" aria-label="100 percent of $1.91"><i style="width:100%"></i></span></div></div>
+</div></section>
+<section class="sec"><div class="lbl"><span>Last 7 days</span><span class="r">Mon Nov 9 to Sun Nov 15, 2026</span></div>
+<div class="chartwrap"><div class="scroll"><svg class="ch" viewBox="0 0 1200 250" role="img" aria-label="Charged per day, Mon Nov 9 to Sun Nov 15 2026. $1.91 on Sun Nov 15, $0 on every other day. API value markers about $0.04 on Sat and Sun.">
+<line x1="84" x2="1170" y1="200.0" y2="200.0" stroke="var(--line-2)" stroke-width="1"/><text x="72" y="204.0" text-anchor="end" font-size="11" fill="currentColor" style="font-family:var(--ui)">$0</text>
+<line x1="84" x2="1170" y1="110.0" y2="110.0" stroke="var(--line-2)" stroke-width="1"/><text x="72" y="114.0" text-anchor="end" font-size="11" fill="currentColor" style="font-family:var(--ui)">$1</text>
+<line x1="84" x2="1170" y1="20.0" y2="20.0" stroke="var(--line-2)" stroke-width="1"/><text x="72" y="24.0" text-anchor="end" font-size="11" fill="currentColor" style="font-family:var(--ui)">$2</text>
+<rect x="128.571" y="198" width="66" height="2" fill="var(--bar)"/>
+<text x="161.571" y="218" text-anchor="middle" font-size="12" font-weight="500" fill="currentColor" style="font-family:var(--ui)">Mon 9</text>
+<text x="161.571" y="234" text-anchor="middle" font-size="11" fill="var(--ink-3)" style="font-family:var(--ui)">$0</text>
+<rect x="283.714" y="198" width="66" height="2" fill="var(--bar)"/>
+<text x="316.714" y="218" text-anchor="middle" font-size="12" font-weight="500" fill="currentColor" style="font-family:var(--ui)">Tue 10</text>
+<text x="316.714" y="234" text-anchor="middle" font-size="11" fill="var(--ink-3)" style="font-family:var(--ui)">$0</text>
+<rect x="438.857" y="198" width="66" height="2" fill="var(--bar)"/>
+<text x="471.857" y="218" text-anchor="middle" font-size="12" font-weight="500" fill="currentColor" style="font-family:var(--ui)">Wed 11</text>
+<text x="471.857" y="234" text-anchor="middle" font-size="11" fill="var(--ink-3)" style="font-family:var(--ui)">$0</text>
+<rect x="594" y="198" width="66" height="2" fill="var(--bar)"/>
+<text x="627" y="218" text-anchor="middle" font-size="12" font-weight="500" fill="currentColor" style="font-family:var(--ui)">Thu 12</text>
+<text x="627" y="234" text-anchor="middle" font-size="11" fill="var(--ink-3)" style="font-family:var(--ui)">$0</text>
+<rect x="749.143" y="198" width="66" height="2" fill="var(--bar)"/>
+<text x="782.143" y="218" text-anchor="middle" font-size="12" font-weight="500" fill="currentColor" style="font-family:var(--ui)">Fri 13</text>
+<text x="782.143" y="234" text-anchor="middle" font-size="11" fill="var(--ink-3)" style="font-family:var(--ui)">$0</text>
+<rect x="904.286" y="198" width="66" height="2" fill="var(--bar)"/>
+<path d="M895.286 196.49 H979.286" stroke="var(--cache)" stroke-width="2.5" stroke-dasharray="5 3"/>
+<text x="937.286" y="218" text-anchor="middle" font-size="12" font-weight="500" fill="currentColor" style="font-family:var(--ui)">Sat 14</text>
+<text x="937.286" y="234" text-anchor="middle" font-size="11" fill="var(--ink-3)" style="font-family:var(--ui)">$0</text>
+<rect x="1059.43" y="28.099999999999994" width="66" height="171.9" fill="var(--bar-live)"/><text x="1092.43" y="20.099999999999994" text-anchor="middle" font-size="13" font-weight="700" fill="var(--ink)" style="font-family:var(--ui)">$1.91</text>
+<path d="M1050.43 196.4 H1134.43" stroke="var(--cache)" stroke-width="2.5" stroke-dasharray="5 3"/>
+<text x="1092.43" y="218" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ink)" style="font-family:var(--ui)">Sun 15</text>
+<text x="1092.43" y="234" text-anchor="middle" font-size="11" fill="var(--ink-3)" style="font-family:var(--ui)">$1.91</text>
+</svg></div>
+<div class="legend"><span><i class="sw" style="background:var(--bar-live)"></i>Charged</span><span><i class="sw" style="background:var(--cache)"></i>~API value (estimate, not billed)</span>
+</div>
+<details class="tb"><summary class="btn quiet">Show table</summary><div class="scroll" style="margin-top:12px"><table class="tbl"><caption class="lbl" style="text-align:left;padding-bottom:6px">Charged and API value per day</caption><thead><tr><th scope="col">Day</th><th scope="col" class="num">Charged</th><th scope="col" class="num">~API value</th></tr></thead><tbody><tr><td>Mon Nov 9</td><td class="num">$0.00</td><td class="num">$0</td></tr><tr><td>Tue Nov 10</td><td class="num">$0.00</td><td class="num">$0</td></tr><tr><td>Wed Nov 11</td><td class="num">$0.00</td><td class="num">$0</td></tr><tr><td>Thu Nov 12</td><td class="num">$0.00</td><td class="num">$0</td></tr><tr><td>Fri Nov 13</td><td class="num">$0.00</td><td class="num">$0</td></tr><tr><td>Sat Nov 14</td><td class="num">$0.00</td><td class="num">~$0.04</td></tr><tr><td>Sun Nov 15</td><td class="num">$1.91</td><td class="num">~$0.04</td></tr></tbody></table></div></details></div></section>
+<div class="two">
+<section class="sec"><div class="lbl"><span>Plan windows</span><span class="r">Anthropic</span></div>
+<div class="win"><div><b>Week · all models</b> <span class="mut">· Anthropic</span></div><div class="pct">6%</div><div class="meter" role="img" aria-label="Week · all models, 6 percent used"><i class="part" style="--p:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="meta" style="grid-column:1/-1"><span class="chip plan">Plan</span> &nbsp;resets Thu 23:00 · read 17 s ago</div></div>
+<div class="win"><div><b>Week · Fable</b> <span class="mut">· Anthropic</span></div><div class="pct">11%</div><div class="meter" role="img" aria-label="Week · Fable, 11 percent used"><i class="on"></i><i class="part" style="--p:10%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="meta" style="grid-column:1/-1"><span class="chip plan">Plan</span> &nbsp;resets Thu 23:00 · read 17 s ago</div></div>
+<div class="win off"><div><b>5 hours · all models</b> <span class="mut">· Anthropic</span></div><div class="pct mut3">Not reported</div><div class="meter" role="img" aria-label="5 hours, all models: not reported"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="meta" style="grid-column:1/-1">No source reports it right now.</div></div></section>
+<section class="sec"><div class="lbl"><span>Balances</span><span class="r">Credited vs left</span></div>
+<div class="win"><div><b>NEAR AI</b></div><div class="pct">$26.78</div><div class="meter" role="img" aria-label="NEAR AI, 54 percent of credit left"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="part" style="--p:36.000000000000014%"></i><i></i><i></i><i></i><i></i></div><div class="meta" style="grid-column:1/-1">of $50.00 credited · read 43 s ago</div></div>
+<div class="win"><div><b>abliteration.ai</b> <span class="stale">Stale</span></div><div class="pct">$0</div><div class="meter" role="img" aria-label="abliteration.ai, 0 percent of credit left"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="meta" style="grid-column:1/-1">of $217.58 credited · read 63 min ago</div></div></section>
+</div>
+<section class="sec"><div class="lbl"><span>Sources</span><span class="r">Where every number comes from</span></div>
+<div class="scroll"><table class="tbl" style="min-width:720px"><thead><tr><th scope="col">Source</th><th scope="col">What it gives</th><th scope="col">Used</th><th scope="col">Why</th></tr></thead><tbody><tr><td><span class="code">aura turns.jsonl</span></td><td>ledger</td><td><span class="used"><span class="ledchip led-ok"></span>Used</span></td><td class="mut">Charged = metered routes with a non-estimate cost. Every other cost is an estimate.</td></tr><tr><td><span class="code">agent-patcher quota report --json</span></td><td>ledger</td><td><span class="used"><span class="ledchip led-ok"></span>Used</span></td><td class="mut">Ledger of record for metered spend today. Spend with no aura session is shown as Outside aura.</td></tr><tr><td><span class="code">rate_limit events of live sessions</span></td><td>plan window</td><td><span class="used"><span class="ledchip led-off"></span>Not used</span></td><td class="mut">No live session has reported a window yet. Events are kept in memory while aura runs.</td></tr><tr><td><span class="code">dsh-hub status --json</span></td><td>plan window</td><td><span class="used"><span class="ledchip led-ok"></span>Used</span></td><td class="mut">Weekly windows of the Anthropic plan. It reports no 5-hour window right now.</td></tr><tr><td><span class="code">meter balance-live.json</span></td><td>balance</td><td><span class="used"><span class="ledchip led-ok"></span>Used</span></td><td class="mut">The meter's last real balance read per provider (a local file).</td></tr></tbody></table></div></section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"font":{"editor":"enum","options":["JetBrains Mono","Fira Sans"],"default":"JetBrains Mono"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {
+themeClass: (this.props.theme ?? 'dark') === 'light' ? 't-light' : 't-dark',
+fontClass: (this.props.font ?? 'JetBrains Mono') === 'Fira Sans' ? 'f-fira' : 'f-jb'
+};
+}
+}
+</script>
+</body>
+</html>

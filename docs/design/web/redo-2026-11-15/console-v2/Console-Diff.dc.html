@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Changes · Console</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./console-tokens.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:ital,wght@0,400..800;1,400&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0}
+.root{width:100%;min-height:100vh;display:flex;flex-direction:column;line-height:1.4;-webkit-font-smoothing:antialiased}
+@media (min-width:901px){.root{height:100vh}}
+.root button{font-family:inherit;color:inherit}
+.root a{color:inherit;text-decoration:none}
+.root .btn{text-decoration:none}
+.screen{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
+.hd{font-weight:var(--display-weight)}
+.num{font-variant-numeric:tabular-nums}
+.led{display:inline-block;width:8px;height:8px;background:var(--accent);flex:none}
+.led.off{background:transparent;border:1.5px solid var(--ink-3)}
+.led.att{background:var(--attn)}
+.pos{color:var(--add-ink)}.neg{color:var(--del-ink)}
+.strip{display:flex;flex:none;background:var(--panel);border-bottom:1px solid var(--line);min-width:0}
+.ch{flex:1 1 0;min-width:0;padding:12px 16px 12px;border-right:1px solid var(--line);border-top:2px solid transparent;display:flex;flex-direction:column;gap:6px}
+.ch.sel{background:var(--raised);border-top-color:var(--accent);margin-bottom:-1px;padding-bottom:13px}
+.ch.need{border-top-color:var(--attn)}
+.ch .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ch .st{display:inline-flex;align-items:center;gap:6px}
+.ch .nm{font-size:16px;font-weight:700;color:var(--ink)}
+.ch .rt{display:flex;align-items:center;gap:8px;color:var(--ink-2);font-size:12px;min-width:0;white-space:nowrap}
+.ch .rt span{overflow:hidden;text-overflow:ellipsis}
+.ch .mt{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-2)}
+.ch .mt .meter{width:120px;flex:none}
+.ch .mt b{margin-left:auto;color:var(--ink);font-weight:600}
+.ch .ft{font-size:12px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ch .ft b{color:var(--ink);font-weight:600}
+.ch.new{flex:0 1 150px;align-items:center;justify-content:center;color:var(--ink-3);border:1.5px dashed var(--line-2);margin:10px;gap:6px;font-size:12px}
+.meter .part{--p:50%}
+kbd{font-family:var(--code)}
+.kb{font-family:var(--code);font-size:11px;border:1px solid var(--line-2);padding:1px 6px;color:var(--ink-2)}
+.needbar{flex:none;display:flex;align-items:center;gap:16px;padding:0 20px;min-height:56px;background:var(--panel);border-top:2px solid var(--attn);flex-wrap:wrap}
+.needbar .who{display:flex;align-items:center;gap:10px;font-weight:600;min-width:0}
+.needbar .who svg{color:var(--attn);flex:none}
+.needbar .cmd{font-family:var(--code);font-size:12px;border:1px solid var(--line-2);background:var(--sunken);padding:4px 8px}
+.needbar .wait{color:var(--attn);font-weight:600;font-size:12px}
+.needbar .acts{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0}
+.needbar .of{color:var(--ink-3);font-size:11px;letter-spacing:.07em;text-transform:uppercase;margin-left:8px}
+
+.under{flex:1;min-height:0;display:flex;flex-direction:column}
+.under .strip{pointer-events:none}
+.under .pad{flex:1;padding:20px 24px;color:var(--ink-2)}
+.scrim{position:absolute;inset:0;background:color-mix(in srgb,var(--bg) 80%,transparent);padding:20px 28px;display:flex}
+.dlg{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;background:var(--panel);border:1.5px solid var(--rule)}
+.dh{display:flex;align-items:center;gap:16px;padding:0 20px;min-height:56px;border-bottom:1.5px solid var(--rule);flex-wrap:wrap}
+.dh h2{margin:0;font-size:16px;font-weight:700}
+.dh .sub{color:var(--ink-2);font-size:12px}
+.dh .x{margin-left:auto}
+.dbody{flex:1;min-height:0;display:grid;grid-template-columns:300px minmax(0,1fr)}
+.turns{border-right:1px solid var(--line-2);overflow:auto;display:flex;flex-direction:column}
+.turns .lbl{padding:12px 16px 8px;border-bottom:1.5px solid var(--rule);display:block}
+.tn{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.tn.sel{background:var(--raised);border:1.5px solid var(--rule);margin:8px;padding:12px 12px}
+.tn .h{display:flex;align-items:baseline;gap:10px}
+.tn .no{font-size:20px;font-weight:700;color:var(--ink)}
+.tn .snap{margin-left:auto;font-family:var(--code);font-size:11px;color:var(--ink-2);border:1px solid var(--line-2);padding:1px 6px;background:var(--sunken)}
+.tn .f{font-family:var(--code);font-size:12px;color:var(--ink);word-break:break-all}
+.tn .d{font-size:12px;color:var(--ink-2);display:flex;gap:10px;align-items:center}
+.tn .none{color:var(--ink-3);font-size:12px}
+.tn .btn{height:28px;font-size:12px;align-self:flex-start}
+.dpane{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--sunken)}
+.fh{display:flex;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid var(--line-2);background:var(--panel);flex-wrap:wrap}
+.fh .p{font-family:var(--code);font-size:13px;color:var(--ink);font-weight:700}
+.fh .tot{margin-left:auto;font-size:12px;display:flex;gap:10px}
+.dscroll{flex:1;min-height:0;overflow:auto;font-family:var(--code);font-size:12.5px;line-height:20px}
+.hh{display:flex;gap:12px;padding:4px 16px;min-width:max-content;color:var(--ink-2);background:var(--panel);border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-top:0}
+.hh b{color:var(--ink);font-weight:500}
+.hh .fn{color:var(--ink-3)}
+.dl{display:grid;grid-template-columns:52px 52px 24px max-content;min-width:100%;white-space:pre}
+.dl .n{text-align:right;padding-right:10px;color:var(--ink-3);user-select:none}
+.dl .mk{text-align:center;font-weight:700}
+.dl .tx{padding-right:24px}
+.dl.c .tx{color:var(--ink-2)}
+.dl.a{background:var(--add-bg)}.dl.a .tx{color:var(--add-ink)}.dl.a .mk{color:var(--add-mark)}
+.dl.d{background:var(--del-bg)}.dl.d .tx{color:var(--del-ink)}.dl.d .mk{color:var(--del-mark)}
+.dl .cm{opacity:.75}
+.df{display:flex;align-items:center;gap:12px;padding:12px 20px;border-top:1.5px solid var(--rule);flex-wrap:wrap}
+.df .note{color:var(--ink-2);font-size:12.5px;flex:1 1 280px}
+.df .acts{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+@media (max-width:900px){.scrim{position:static;padding:12px;min-height:700px}.dbody{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 520px}.turns{border-right:0;border-bottom:1.5px solid var(--rule)}.dh .x{margin-left:0}}
+@media (max-width:900px){
+.screen .under{display:none}
+.strip{overflow-x:auto}
+.ch{flex:0 0 240px}
+}
+</style>
+</helmet>
+<div class="root {{themeClass}} {{fontClass}}">
+<header class="chrome">
+ <div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab"><span>aura<span class="dot">·</span>ai</span></div>
+ <nav class="nav" aria-label="Screens"><a href="#">Sessions</a><a href="#">Routes</a><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
+ <div class="search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Search sessions, switch route, run a command</span><kbd>⌘K</kbd></div>
+ <div class="crumb"><b>~/Projects/aura-lab-wm/project/aura-ai</b> · main</div>
+ <div class="cash"><b>$1.91</b> today · week <b>6%</b></div>
+ <button class="btn fill" type="button">New session <kbd>⌘T</kbd></button>
+</header>
+<div class="screen"><div class="under" aria-hidden="true"><div class="strip"><div class="ch sel"><div class="top"><span class="lbl st"><i class="led"></i>CH 01 · Streaming</span><span class="lbl">41 min</span></div><div class="nm">Claude Code</div><div class="rt"><span>Opus 5.5 · 1M</span><span class="chip plan">Plan</span></div><div class="mt"><span class="lbl">CTX</span><span class="meter" role="img" aria-label="context meter"><i class="on"></i><i class="on"></i><i class="part" style="--p:10%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><span class="limit"></span></span><b>21%</b></div><div class="ft"><b>38</b> tok/s · <b>~$3.10</b> <svg width="64" height="18" viewBox="0 0 64 18" fill="none" stroke="var(--bar-live)" stroke-width="1.5" aria-hidden="true"><polyline points="0,14 8,11 16,12 24,7 32,9 40,5 48,8 56,3 64,4"/></svg></div></div><div class="ch need"><div class="top"><span class="lbl st" style="color:var(--attn)"><svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6 1 11.5 10.5h-11z"/></svg>CH 02 · Needs you</span><span class="lbl">0:42</span></div><div class="nm">Codex</div><div class="rt"><span>gpt-6-astra · high</span><span class="chip plan">Plan</span></div><div class="mt"><span class="lbl">CTX</span><span class="meter" role="img" aria-label="context meter"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="part" style="--p:10%"></i><i></i><i></i><i></i><span class="limit"></span></span><b>61%</b></div><div class="ft code">cargo test --workspace</div></div><div class="ch"><div class="top"><span class="lbl st"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m2 6.5 2.5 2.5L10 3"/></svg>CH 03 · Done</span></div><div class="nm">Qwen Code</div><div class="rt"><span>Qwen3.8 27B abliterated</span><span class="chip met">Metered</span></div><div class="mt"><span class="lbl">CTX</span><span class="meter" role="img" aria-label="context meter"><i class="part" style="--p:90%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><span class="limit"></span></span><b>9%</b></div><div class="ft"><b>$0.004</b> charged</div></div><div class="ch"><div class="top"><span class="lbl st"><i class="led off"></i>CH 04 · Idle</span></div><div class="nm">Grok</div><div class="rt"><span>grok-4.7</span><span class="chip plan">Plan</span></div><div class="mt"><span class="lbl">CTX</span><span class="meter" role="img" aria-label="context meter"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="part" style="--p:40%"></i><i></i><i></i><i></i><i></i><i></i><span class="limit"></span></span><b>44%</b></div><div class="ft">idle 12 min</div></div><div class="ch new"><span style="font-size:18px">+</span><span class="lbl">New session ⌘T</span></div></div><div class="pad">Claude Code 2.1.325 · standard — Opus 5.5 · 1M — Anthropic plan</div></div>
+<div class="scrim"><div class="dlg" role="dialog" aria-label="Changes">
+<div class="dh"><h2>Changes</h2><span class="sub">Claude Code · Opus 5.5 · 3 turns · 1 file changed</span></div>
+<div class="dbody"><div class="turns"><span class="lbl">Turns · snapshots</span>
+<div class="tn sel"><div class="h"><span class="no num">03</span><span class="lbl" style="padding:0;border:0;display:inline">turn</span><span class="snap">a3f9c21</span></div><div class="f">crates/aura-core/src/fsops_unix.rs</div><div class="d"><b class="pos">+38</b><b class="neg">−9</b><span>1 file</span></div><button class="btn quiet" type="button">Undo turn 03</button></div>
+<div class="tn"><div class="h"><span class="no num">02</span><span class="lbl" style="padding:0;border:0;display:inline">turn</span><span class="snap">5be07d4</span></div><div class="none">no file changes</div></div>
+<div class="tn"><div class="h"><span class="no num">01</span><span class="lbl" style="padding:0;border:0;display:inline">turn</span><span class="snap">91d2c88</span></div><div class="none">no file changes</div></div>
+</div><div class="dpane"><div class="fh"><span class="p">crates/aura-core/src/fsops_unix.rs</span><span class="tot"><b class="pos">+38</b><b class="neg">−9</b><span class="lbl">2 hunks</span></span></div>
+<div class="dscroll">
+<div class="hh"><b>@@ -158,12 +158,20 @@</b><span class="fn">fn restore_leaf</span></div>
+<div class="dl c"><span class="n">158</span><span class="n">158</span><span class="mk"></span><span class="tx">    <span class="cm">// The parent is pinned by fd; every step below is relative to it.</span></span></div>
+<div class="dl c"><span class="n">159</span><span class="n">159</span><span class="mk"></span><span class="tx">    let leaf = validate_leaf(leaf)?;</span></div>
+<div class="dl d"><span class="n">160</span><span class="n"></span><span class="mk">−</span><span class="tx">    if let Err(e) = parent.unlink(leaf, false) {</span></div>
+<div class="dl d"><span class="n">161</span><span class="n"></span><span class="mk">−</span><span class="tx">        match e.raw_os_error() {</span></div>
+<div class="dl d"><span class="n">162</span><span class="n"></span><span class="mk">−</span><span class="tx">            Some(libc::ENOENT) =&gt; {}</span></div>
+<div class="dl d"><span class="n">163</span><span class="n"></span><span class="mk">−</span><span class="tx">            _ =&gt; return Err(e),</span></div>
+<div class="dl d"><span class="n">164</span><span class="n"></span><span class="mk">−</span><span class="tx">        }</span></div>
+<div class="dl d"><span class="n">165</span><span class="n"></span><span class="mk">−</span><span class="tx">    }</span></div>
+<div class="dl d"><span class="n">166</span><span class="n"></span><span class="mk">−</span><span class="tx">    let f = parent.create(leaf, mode)?;</span></div>
+<div class="dl d"><span class="n">167</span><span class="n"></span><span class="mk">−</span><span class="tx">    f.write_all(data)?;</span></div>
+<div class="dl a"><span class="n"></span><span class="n">160</span><span class="mk">+</span><span class="tx"></span></div>
+<div class="dl a"><span class="n"></span><span class="n">161</span><span class="mk">+</span><span class="tx">    <span class="cm">// Temp name in the same directory, so the rename never crosses a filesystem.</span></span></div>
+<div class="dl a"><span class="n"></span><span class="n">162</span><span class="mk">+</span><span class="tx">    let tmp = parent.create_temp(leaf)?;   <span class="cm">// O_EXCL | O_NOFOLLOW, random name</span></span></div>
+<div class="dl a"><span class="n"></span><span class="n">163</span><span class="mk">+</span><span class="tx">    tmp.set_permissions(mode)?;</span></div>
+<div class="dl a"><span class="n"></span><span class="n">164</span><span class="mk">+</span><span class="tx">    if let Err(e) = tmp.write_all(data) {</span></div>
+<div class="dl a"><span class="n"></span><span class="n">165</span><span class="mk">+</span><span class="tx">        let _ = parent.unlink_temp(&amp;tmp);</span></div>
+<div class="dl a"><span class="n"></span><span class="n">166</span><span class="mk">+</span><span class="tx">        return Err(e);</span></div>
+<div class="dl a"><span class="n"></span><span class="n">167</span><span class="mk">+</span><span class="tx">    }</span></div>
+<div class="dl a"><span class="n"></span><span class="n">168</span><span class="mk">+</span><span class="tx">    tmp.sync_all()?;</span></div>
+<div class="dl a"><span class="n"></span><span class="n">169</span><span class="mk">+</span><span class="tx">    <span class="cm">// renameat: one step, never follows the leaf; a watcher never sees it missing.</span></span></div>
+<div class="dl a"><span class="n"></span><span class="n">170</span><span class="mk">+</span><span class="tx">    if let Err(e) = parent.rename_over(&amp;tmp, leaf) {</span></div>
+<div class="dl a"><span class="n"></span><span class="n">171</span><span class="mk">+</span><span class="tx">        let _ = parent.unlink_temp(&amp;tmp);</span></div>
+<div class="dl a"><span class="n"></span><span class="n">172</span><span class="mk">+</span><span class="tx">        return Err(e);</span></div>
+<div class="dl a"><span class="n"></span><span class="n">173</span><span class="mk">+</span><span class="tx">    }</span></div>
+<div class="dl a"><span class="n"></span><span class="n">174</span><span class="mk">+</span><span class="tx">    parent.sync_dir()?;   <span class="cm">// make the rename durable</span></span></div>
+<div class="dl a"><span class="n"></span><span class="n">175</span><span class="mk">+</span><span class="tx">    log::debug!(&quot;restore_leaf: replaced {:?}&quot;, leaf);</span></div>
+<div class="dl c"><span class="n">168</span><span class="n">176</span><span class="mk"></span><span class="tx">    Ok(())</span></div>
+<div class="dl c"><span class="n">169</span><span class="n">177</span><span class="mk"></span><span class="tx">}</span></div>
+<div class="hh"><b>@@ -214,4 +222,25 @@</b><span class="fn">impl DirFd</span></div>
+<div class="dl c"><span class="n">214</span><span class="n">222</span><span class="mk"></span><span class="tx">impl DirFd {</span></div>
+<div class="dl c"><span class="n">215</span><span class="n">223</span><span class="mk"></span><span class="tx">    <span class="cm">// Names are random so two undos never collide.</span></span></div>
+<div class="dl d"><span class="n">216</span><span class="n"></span><span class="mk">−</span><span class="tx">    <span class="cm">// TODO: temp-file helpers</span></span></div>
+<div class="dl a"><span class="n"></span><span class="n">224</span><span class="mk">+</span><span class="tx">    pub fn create_temp(&amp;self, leaf: &amp;OsStr) -&gt; io::Result&lt;TempFile&gt; {</span></div>
+<div class="dl a"><span class="n"></span><span class="n">225</span><span class="mk">+</span><span class="tx">        for _ in 0..8 {</span></div>
+<div class="dl a"><span class="n"></span><span class="n">226</span><span class="mk">+</span><span class="tx">            let name = random_name(leaf);</span></div>
+<div class="dl a"><span class="n"></span><span class="n">227</span><span class="mk">+</span><span class="tx">            let flags = O_CREAT | O_EXCL | O_NOFOLLOW | O_WRONLY | O_CLOEXEC;</span></div>
+<div class="dl a"><span class="n"></span><span class="n">228</span><span class="mk">+</span><span class="tx">            match self.openat(&amp;name, flags, 0o600) {</span></div>
+<div class="dl a"><span class="n"></span><span class="n">229</span><span class="mk">+</span><span class="tx">                Ok(fd) =&gt; return Ok(TempFile::new(fd, name)),</span></div>
+<div class="dl a"><span class="n"></span><span class="n">230</span><span class="mk">+</span><span class="tx">                Err(e) if e.raw_os_error() == Some(libc::EEXIST) =&gt; continue,</span></div>
+<div class="dl a"><span class="n"></span><span class="n">231</span><span class="mk">+</span><span class="tx">                Err(e) =&gt; return Err(e),</span></div>
+<div class="dl a"><span class="n"></span><span class="n">232</span><span class="mk">+</span><span class="tx">            }</span></div>
+<div class="dl a"><span class="n"></span><span class="n">233</span><span class="mk">+</span><span class="tx">        }</span></div>
+<div class="dl a"><span class="n"></span><span class="n">234</span><span class="mk">+</span><span class="tx">        Err(io::Error::from_raw_os_error(libc::EEXIST))</span></div>
+<div class="dl a"><span class="n"></span><span class="n">235</span><span class="mk">+</span><span class="tx">    }</span></div>
+<div class="dl a"><span class="n"></span><span class="n">236</span><span class="mk">+</span><span class="tx"></span></div>
+<div class="dl a"><span class="n"></span><span class="n">237</span><span class="mk">+</span><span class="tx">    pub fn rename_over(&amp;self, tmp: &amp;TempFile, leaf: &amp;OsStr) -&gt; io::Result&lt;()&gt; {</span></div>
+<div class="dl a"><span class="n"></span><span class="n">238</span><span class="mk">+</span><span class="tx">        <span class="cm">// renameat replaces the leaf atomically; it never follows a symlink there.</span></span></div>
+<div class="dl a"><span class="n"></span><span class="n">239</span><span class="mk">+</span><span class="tx">        let rc = unsafe { libc::renameat(self.raw(), tmp.name_c(), self.raw(), cstr(leaf)?) };</span></div>
+<div class="dl a"><span class="n"></span><span class="n">240</span><span class="mk">+</span><span class="tx">        if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }</span></div>
+<div class="dl a"><span class="n"></span><span class="n">241</span><span class="mk">+</span><span class="tx">    }</span></div>
+<div class="dl a"><span class="n"></span><span class="n">242</span><span class="mk">+</span><span class="tx"></span></div>
+<div class="dl a"><span class="n"></span><span class="n">243</span><span class="mk">+</span><span class="tx">    pub fn sync_dir(&amp;self) -&gt; io::Result&lt;()&gt; {</span></div>
+<div class="dl a"><span class="n"></span><span class="n">244</span><span class="mk">+</span><span class="tx">        if unsafe { libc::fsync(self.raw()) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }</span></div>
+<div class="dl a"><span class="n"></span><span class="n">245</span><span class="mk">+</span><span class="tx">    }</span></div>
+<div class="dl c"><span class="n">217</span><span class="n">246</span><span class="mk"></span><span class="tx">}</span></div>
+</div></div></div>
+<div class="df"><span class="note">Undo restores the files to the snapshot taken before turn 03; redo stays available.</span><div class="acts"><button class="btn fill" type="button">Undo turn 03</button><button class="btn quiet" type="button">Copy path</button><button class="btn quiet" type="button">Close <kbd>esc</kbd></button></div></div>
+</div></div></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"font":{"editor":"enum","options":["JetBrains Mono","Fira Sans"],"default":"JetBrains Mono"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {
+themeClass: (this.props.theme ?? 'dark') === 'light' ? 't-light' : 't-dark',
+fontClass: (this.props.font ?? 'JetBrains Mono') === 'Fira Sans' ? 'f-fira' : 'f-jb'
+};
+}
+}
+</script>
+</body>
+</html>

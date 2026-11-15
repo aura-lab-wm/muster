@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Is everything healthy · Console</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./console-tokens.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:ital,wght@0,400..800;1,400&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0}
+.root{min-height:100vh;display:flex;flex-direction:column;line-height:1.4;-webkit-font-smoothing:antialiased}
+.root button{font-family:inherit;color:inherit}
+.root a{color:inherit}
+.band{flex:none;background:var(--panel);border-bottom:1.5px solid var(--rule);padding:18px 24px 16px;display:flex;align-items:flex-end;justify-content:space-between;gap:24px;flex-wrap:wrap}
+.eyebrow{margin-bottom:6px}
+h1{margin:0;font-size:36px;line-height:1.1;font-weight:var(--display-weight);letter-spacing:-.01em}
+h1 em{font-style:normal;color:var(--accent)}
+.stats{display:flex;gap:28px;flex-wrap:wrap}
+.stat b{display:block;font-size:30px;font-weight:var(--display-weight);line-height:1.1}
+.page{flex:1;min-height:0;padding:20px 24px 32px;display:flex;flex-direction:column;gap:24px}
+.sec>.lbl{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding-bottom:8px;border-bottom:1.5px solid var(--rule);color:var(--ink-2)}
+.sec>.lbl .r{color:var(--ink-3);text-transform:none;letter-spacing:0;font-weight:500;font-size:12px}
+.mut{color:var(--ink-2)} .mut3{color:var(--ink-3)}
+.ledchip{display:inline-block;width:10px;height:10px;flex:none}
+.led-ok{background:var(--accent)} .led-bad{background:var(--attn)} .led-off{background:transparent;border:1.5px solid var(--line-2)}
+.cmd{font-family:var(--code);font-size:12px}
+.seg{display:inline-flex;border:1.5px solid var(--rule)}
+.seg button{height:30px;padding:0 14px;background:transparent;border:0;font-weight:600;font-size:12px;cursor:pointer;color:var(--ink-2);letter-spacing:.04em}
+.seg button+button{border-left:1.5px solid var(--rule)}
+.seg button.on{background:var(--raised);color:var(--ink);box-shadow:inset 0 -3px 0 var(--accent)}
+
+.rows{margin-top:0}
+.rw{display:grid;grid-template-columns:88px minmax(0,1.1fr) minmax(0,2fr) auto;gap:4px 16px;align-items:start;padding:11px 0;border-bottom:1px solid var(--line)}
+.verdict{display:inline-flex;gap:8px;align-items:center;font-weight:700;font-size:12px;letter-spacing:.08em}
+.verdict.pass{color:var(--accent)} .verdict.fail{color:var(--attn)}
+.verdict .ledchip{background:currentColor}
+.nm{font-weight:700}
+.id{font-family:var(--code);font-size:12px;color:var(--ink-2);margin-left:8px}
+.det{color:var(--ink-2)}
+.det .b{color:var(--ink);font-weight:600}
+.fixl{margin-top:2px}
+.rw.bad{background:var(--attn-bg);padding-left:12px;padding-right:12px;margin:2px -12px;box-shadow:inset 0 0 0 1.5px var(--attn)}
+.rw.bad .btn{border-color:var(--attn);color:var(--attn)}
+.sheets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:14px;align-items:start}
+details.sh{border:1px solid var(--line-2);background:var(--panel)}
+details.sh[open]{grid-column:1/-1;border:1.5px solid var(--rule);background:var(--raised)}
+details.sh summary{cursor:pointer;padding:12px 14px;font-weight:700;list-style:none;display:flex;gap:10px;align-items:baseline}
+details.sh summary::-webkit-details-marker{display:none}
+details.sh summary::before{content:"";width:0;height:0;border-left:7px solid currentColor;border-top:5px solid transparent;border-bottom:5px solid transparent;flex:none;align-self:center;transition:none}
+details.sh[open] summary::before{border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid currentColor;border-bottom:0}
+details.sh summary .id{margin-left:0}
+.sheet{margin:0;padding:12px 14px 14px;border-top:1px solid var(--line);background:var(--sunken);display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 24px;font-family:var(--code);font-size:12px}
+.sheet dt{color:var(--ink-3);margin:0}
+.sheet dd{margin:0;color:var(--ink);overflow-wrap:anywhere}
+.sheetnote{padding:8px 14px 12px;font-size:12px;color:var(--ink-3)}
+@media (max-width:900px){.rw{grid-template-columns:72px minmax(0,1fr);}.rw>:nth-child(3),.rw>:nth-child(4){grid-column:2}.sheets{grid-template-columns:1fr}.rw.bad{margin:0 -12px}}
+
+@media (max-width:900px){.band{padding:14px 12px}.page{padding:16px 12px 28px}h1{font-size:28px}}
+</style>
+</helmet>
+<div class="root {{themeClass}} {{fontClass}}">
+<header class="chrome">
+ <div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab"><span>aura<span class="dot">·</span>ai</span></div>
+ <nav class="nav" aria-label="Screens"><a href="#">Sessions</a><a href="#">Routes</a><a href="#">Fleet</a><a href="#">Money</a><a class="on" href="#">Doctor</a></nav>
+ <div class="search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Search sessions, switch route, run a command</span><kbd>⌘K</kbd></div>
+ <div class="crumb"><b>~/Projects/aura-lab-wm/project/aura-ai</b> · main</div>
+ <div class="cash"><b>$1.91</b> today · week <b>6%</b></div>
+ <button class="btn fill" type="button">New session <kbd>⌘T</kbd></button>
+</header>
+<div class="band"><div><div class="lbl eyebrow">Checks</div><h1>Is everything <em>healthy</em></h1></div>
+<div class="stats"><div class="stat"><b>10</b><span class="lbl">Agents</span></div><div class="stat"><b>9</b><span class="lbl">Ready to start</span></div><div class="stat"><b style="color:var(--attn)">1</b><span class="lbl">Needs attention</span></div></div></div>
+<main class="page">
+<section class="sec"><div class="lbl"><span>Services</span><span class="r">3 of 3 pass</span></div><div class="rows"><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">Hub</span></div><div class="det">Answering on <span class="code">127.0.0.1:8185</span></div></div><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">Meter front door</span></div><div class="det">Answering on <span class="code">127.0.0.1:4110</span> · HTTP 200</div></div><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">agent-patcher</span></div><div class="det">Found, no drift</div></div></div></section>
+<section class="sec"><div class="lbl"><span>Agents</span><span class="r">9 pass · 1 fail</span></div><div class="rows"><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">Claude Code</span><span class="id">claude 2.1.325</span></div><div class="det">Stream driver · 2.1.325 · stock</div></div><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">Codex</span><span class="id">codex 0.167.2</span></div><div class="det">App server · 0.167.2 · patched</div></div><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">Grok</span><span class="id">grok 1.0.77</span></div><div class="det">ACP · 1.0.77 · patched, footer wired</div></div><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">Antigravity</span><span class="id">agy 1.5.9</span></div><div class="det">ACP · 1.5.9 · patched, footer wired</div></div><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">Qwen Code</span><span class="id">qwen 0.27.1</span></div><div class="det">ACP · 0.27.1 · patched, footer wired</div></div><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">Kimi Code</span><span class="id">kimi 2.5.2</span></div><div class="det">ACP · 2.5.2 · patched, footer wired</div></div><div class="rw bad"><span class="verdict fail"><span class="ledchip"></span>FAIL</span><div><span class="nm">DSH</span><span class="id">dsh 0.2.2-rc.1</span></div><div class="det"><div class="b">Blocked: its profile names a banned default</div><div class="fixl">To fix: set another default model in its acp profile, then run the check again.</div></div><button class="btn" type="button">Run the check again</button></div><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">Copilot</span><span class="id">copilot 0.0.400</span></div><div class="det">ACP · 0.0.400 · no patch</div></div><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">Muse</span><span class="id">muse 1.4.20</span></div><div class="det">ACP · 1.4.20 · no patch</div></div><div class="rw"><span class="verdict pass"><span class="ledchip"></span>PASS</span><div><span class="nm">Gemini CLI</span><span class="id">gemini 0.65.0</span></div><div class="det">ACP · 0.65.0 · no patch</div></div></div></section>
+<section class="sec"><div class="lbl"><span>Probe sheets · handshake only, no prompt</span><span class="r">One per agent</span></div><div class="sheets"><details class="sh" open><summary>Claude Code<span class="id">claude-stream</span></summary><dl class="sheet"><dt>agent</dt><dd>claude</dd><dt>display</dt><dd>Claude Code</dd><dt>build</dt><dd>standard</dd><dt>driver</dt><dd>claude-stream</dd><dt>argv</dt><dd>claude -p --verbose --input-format stream-json --output-format stream-json</dd><dt>prompt_sent</dt><dd>false</dd><dt>session_created</dt><dd>false</dd><dt>status</dt><dd>no_init_before_first_message</dd><dt>latency_ms.first_stdout_byte</dt><dd>597</dd><dt>stdout.frames</dt><dd>24 · clean: true · junk lines: 0</dd><dt>exit.behaviour</dt><dd>exited_on_stdin_close · code 0 · 692 ms</dd><dt>probed_at</dt><dd>2026-11-14T17:11:53Z</dd></dl><div class="sheetnote">Handshake only: no prompt was sent and no session was created. Token-like and key-like values are masked; none appeared in this sheet.</div></details><details class="sh"><summary>Codex<span class="id">codex-app-server</span></summary></details><details class="sh"><summary>Grok<span class="id">acp</span></summary></details><details class="sh"><summary>Antigravity<span class="id">acp</span></summary></details><details class="sh"><summary>Qwen Code<span class="id">acp</span></summary></details><details class="sh"><summary>Kimi Code<span class="id">acp</span></summary></details><details class="sh"><summary>DSH<span class="id">acp</span></summary></details><details class="sh"><summary>Copilot<span class="id">acp</span></summary></details><details class="sh"><summary>Muse<span class="id">acp</span></summary></details><details class="sh"><summary>Gemini CLI<span class="id">acp</span></summary></details></div></section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"font":{"editor":"enum","options":["JetBrains Mono","Fira Sans"],"default":"JetBrains Mono"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {
+themeClass: (this.props.theme ?? 'dark') === 'light' ? 't-light' : 't-dark',
+fontClass: (this.props.font ?? 'JetBrains Mono') === 'Fira Sans' ? 'f-fira' : 'f-jb'
+};
+}
+}
+</script>
+</body>
+</html>

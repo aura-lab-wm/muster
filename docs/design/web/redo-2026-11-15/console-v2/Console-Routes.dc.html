@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Routes · Console</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./console-tokens.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:ital,wght@0,400..800;1,400&display=swap">
+<style>
+body{margin:0}
+.root{min-height:100vh;display:flex;flex-direction:column}
+.screen{flex:1;min-height:0;display:flex;flex-direction:column}
+.band{flex:none;display:flex;align-items:flex-end;justify-content:space-between;gap:24px;flex-wrap:wrap;padding:16px 20px 14px;background:var(--panel);border-bottom:1.5px solid var(--rule)}
+.band .eyebrow{margin-bottom:4px}
+.band h1{margin:0;font-size:30px;line-height:1.1;font-weight:var(--display-weight);letter-spacing:-.01em}
+.band h1 em{font-style:normal;color:var(--accent)}
+.stats{display:flex;gap:0;flex-wrap:wrap}
+.stat{padding:0 20px;border-left:1px solid var(--line-2);display:flex;flex-direction:column;gap:2px}
+.stat:first-child{border-left:0;padding-left:0}
+.stat:last-child{padding-right:0}
+.stat b{font-size:24px;font-weight:600;line-height:1.1}
+.stat.attn b,.stat.attn .lbl{color:var(--attn)}
+.stat.attn .lbl{font-weight:700}
+.cols{flex:1;min-height:0;display:grid;grid-template-columns:280px minmax(0,1fr) 340px}
+.pane{min-height:0;overflow:auto;min-width:0}
+.rail{background:var(--panel);border-right:1px solid var(--line);padding:16px 20px}
+.side{background:var(--panel);border-left:1px solid var(--line);padding:16px 20px}
+.sec{margin-bottom:22px}
+.sec>.lbl{display:block;padding-bottom:6px;border-bottom:1.5px solid var(--rule);margin-bottom:8px}
+.opt{display:flex;align-items:center;gap:10px;width:100%;box-sizing:border-box;min-height:36px;padding:6px 10px;border:1.5px solid transparent;background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.opt.sel{background:var(--raised);border-color:var(--rule)}
+.opt .sq{width:8px;height:8px;flex:none;border:1.5px solid var(--ink-3)}
+.opt.sel .sq{background:var(--accent);border-color:var(--accent)}
+.opt .n{margin-left:auto;color:var(--ink-2)}
+.chk{display:flex;align-items:center;gap:10px;min-height:34px;padding:0 10px;cursor:pointer}
+.chk input{margin:0;width:15px;height:15px;accent-color:var(--accent);flex:none}
+.chk .n{margin-left:auto;color:var(--ink-2)}
+.chk .tx{min-width:0}
+.led{display:inline-block;width:9px;height:9px;flex:none;border:1.5px solid var(--ink-3);box-sizing:border-box}
+.led.on{background:var(--accent);border-color:var(--accent)}
+.led.half{background:linear-gradient(90deg,var(--ink-3) 50%,transparent 50%)}
+.hint{color:var(--ink-3);font-size:12px;line-height:1.45;margin:6px 10px 0}
+.centre{background:var(--bg);padding:16px 20px 20px}
+.bay{overflow-x:auto}
+.bayin{min-width:640px}
+.colh{display:grid;grid-template-columns:22% 12% 32% 12% 22%;margin-bottom:10px}
+.colh .lbl{padding-bottom:6px;border-bottom:1.5px solid var(--rule)}
+.colh .a{grid-column:1}.colh .m{grid-column:3}.colh .w{grid-column:5}
+.plane{position:relative;height:624px}
+.plane svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.plane path{fill:none;vector-effect:non-scaling-stroke}
+.plane .alt{stroke:var(--line-2);stroke-width:1.5}
+.plane .live{stroke:var(--accent);stroke-width:2.5}
+.plane .wait{stroke:var(--attn);stroke-width:2.5;stroke-dasharray:7 5}
+.nd{position:absolute;top:calc(var(--r)*78px);height:64px;box-sizing:border-box;padding:8px 12px;background:var(--panel);border:1px solid var(--line-2);display:flex;flex-direction:column;justify-content:center;gap:4px;min-width:0}
+.nd.ag{left:0;width:22%}.nd.md{left:34%;width:32%}.nd.wh{left:78%;width:22%}
+.nd .t{font-weight:600;font-size:13px;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nd .s{color:var(--ink-2);font-size:11.5px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:6px}
+.nd .s .code{font-size:11px}
+.nd.live{border-color:var(--accent);background:var(--raised)}
+.nd.wait{border-color:var(--attn);border-style:dashed;background:var(--raised)}
+.nd.sel{outline:1.5px solid var(--rule);outline-offset:2px}
+.nd.ag::after,.nd.wh::before,.nd.md::before,.nd.md::after{content:"";position:absolute;top:50%;width:7px;height:7px;margin-top:-4px;background:var(--bg);border:1.5px solid var(--line-2);box-sizing:border-box}
+.nd.ag::after{right:-5px}.nd.wh::before{left:-5px}.nd.md::before{left:-5px}.nd.md::after{right:-5px}
+.nd.live::after,.nd.live::before{border-color:var(--accent);background:var(--accent)}
+.nd.wait::after,.nd.wait::before{border-color:var(--attn);background:var(--attn)}
+.nd.ag.live::before{display:none}
+.legend{position:absolute;left:0;top:calc(6*78px);width:22%;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;gap:8px;height:132px;justify-content:center}
+.lg{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-2)}
+.lg i{display:block;width:30px;height:0;border-top:2.5px solid var(--accent);flex:none}
+.lg i.w{border-top:2.5px dashed var(--attn)}
+.lg i.a{border-top:1.5px solid var(--line-2)}
+.side h2{margin:0 0 4px;font-size:20px;line-height:1.2;font-weight:var(--display-weight)}
+.side .where{display:flex;align-items:center;gap:8px;color:var(--ink-2);margin-bottom:6px}
+.kv{display:grid;grid-template-columns:96px minmax(0,1fr);gap:10px 12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}
+.kv .v{display:flex;align-items:center;gap:10px;min-width:0}
+.kv .v .meter{width:120px;flex:none}
+.sw{display:flex;flex-direction:column;margin-top:14px}
+.sw>.lbl{padding-bottom:6px;border-bottom:1.5px solid var(--rule)}
+.alt-row{display:flex;align-items:center;gap:10px;width:100%;box-sizing:border-box;min-height:56px;padding:8px 0;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.alt-row .tx{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.alt-row .tx b{font-weight:600}
+.alt-row .tx span{color:var(--ink-2);font-size:12px}
+.alt-row .go{color:var(--ink-3);flex:none}
+@media (max-width:900px){
+ .cols{grid-template-columns:1fr;flex:none}
+ .rail,.side{border:0;border-bottom:1px solid var(--line)}
+ .stats{display:grid;grid-template-columns:1fr 1fr;gap:12px 0;width:100%}.stat{padding:0 12px}.stat:nth-child(odd){border-left:0;padding-left:0}.stat b{font-size:20px}
+ .band h1{font-size:24px}
+}
+</style>
+</helmet>
+<div class="root {{themeClass}} {{fontClass}}">
+<header class="chrome">
+ <div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab"><span>aura<span class="dot">·</span>ai</span></div>
+ <nav class="nav" aria-label="Screens"><a href="#">Sessions</a><a class="on" href="#">Routes</a><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
+ <div class="search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Search sessions, switch route, run a command</span><kbd>⌘K</kbd></div>
+ <div class="crumb"><b>~/Projects/aura-lab-wm/project/aura-ai</b> · main</div>
+ <div class="cash"><b>$1.91</b> today · week <b>6%</b></div>
+ <button class="btn fill" type="button">New session <kbd>⌘T</kbd></button>
+</header>
+<div class="screen">
+ <div class="band">
+  <div><div class="lbl eyebrow">Routes · agent → model → where it runs</div><h1>Every agent, <em>every route</em></h1></div>
+  <div class="stats">
+   <div class="stat"><b>4</b><span class="lbl">Live sessions</span></div>
+   <div class="stat"><b>4</b><span class="lbl">Providers in use</span></div>
+   <div class="stat"><b>$1.91</b><span class="lbl">Charged today</span></div>
+   <div class="stat attn"><b>1</b><span class="lbl">Waiting on you</span></div>
+  </div>
+ </div>
+ <div class="cols">
+  <aside class="pane rail" aria-label="Filters">
+   <div class="sec"><span class="lbl">Show</span>
+    <button class="opt sel" type="button" aria-pressed="true"><span class="sq"></span>Live sessions and their options</button>
+    <button class="opt" type="button" aria-pressed="false"><span class="sq"></span>Every route<span class="n">62</span></button>
+   </div>
+   <div class="sec"><span class="lbl">Billing</span>
+    <label class="chk"><input type="checkbox" checked><span class="chip plan">Plan</span><span class="n">9</span></label>
+    <label class="chk"><input type="checkbox" checked><span class="chip met">Metered</span><span class="n">3</span></label>
+    <label class="chk"><input type="checkbox" checked><span class="chip unp">Unpriced</span><span class="n">27</span></label>
+    <label class="chk"><input type="checkbox"><span class="chip mac">This Mac</span><span class="n">23</span></label>
+   </div>
+   <div class="sec"><span class="lbl">Health</span>
+    <label class="chk"><input type="checkbox" checked><span class="led on"></span><span class="tx">Answering</span><span class="n">39</span></label>
+    <label class="chk"><input type="checkbox" checked><span class="led half"></span><span class="tx">Cold, loads on first message</span><span class="n">23</span></label>
+    <label class="chk"><input type="checkbox" checked><span class="led"></span><span class="tx">Not answering</span><span class="n">0</span></label>
+   </div>
+   <p class="hint">62 routes across 10 agents. This view draws the four live sessions and a few options for each.</p>
+  </aside>
+  <main class="pane centre" aria-label="Patch bay">
+   <div class="bay"><div class="bayin">
+    <div class="colh"><span class="lbl a">Agent</span><span class="lbl m">Model</span><span class="lbl w">Where it runs</span></div>
+    <div class="plane">
+     <svg viewBox="0 0 100 624" preserveAspectRatio="none" aria-hidden="true">
+  <path class="alt" d="M22 110 C28.0 110 28.0 110 34 110"/>
+  <path class="alt" d="M22 110 C28.0 110 28.0 188 34 188"/>
+  <path class="alt" d="M22 110 C28.0 110 28.0 266 34 266"/>
+  <path class="alt" d="M22 110 C28.0 110 28.0 500 34 500"/>
+  <path class="alt" d="M22 110 C28.0 110 28.0 578 34 578"/>
+  <path class="alt" d="M22 266 C28.0 266 28.0 500 34 500"/>
+  <path class="alt" d="M22 344 C28.0 344 28.0 266 34 266"/>
+  <path class="alt" d="M22 344 C28.0 344 28.0 500 34 500"/>
+  <path class="alt" d="M66 110 C72.0 110 72.0 110 78 110"/>
+  <path class="alt" d="M66 188 C72.0 188 72.0 110 78 110"/>
+  <path class="alt" d="M66 500 C72.0 500 72.0 344 78 344"/>
+  <path class="alt" d="M66 578 C72.0 578 72.0 422 78 422"/>
+  <path class="live" d="M22 110 C28.0 110 28.0 32 34 32"/>
+  <path class="live" d="M22 266 C28.0 266 28.0 266 34 266"/>
+  <path class="wait" d="M22 344 C28.0 344 28.0 344 34 344"/>
+  <path class="live" d="M22 422 C28.0 422 28.0 422 34 422"/>
+  <path class="live" d="M66 32 C72.0 32 72.0 110 78 110"/>
+  <path class="live" d="M66 266 C72.0 266 72.0 266 78 266"/>
+  <path class="wait" d="M66 344 C72.0 344 72.0 344 78 344"/>
+  <path class="live" d="M66 422 C72.0 422 72.0 422 78 422"/>
+     </svg>
+   <div class="nd ag live sel" style="--r:1"><div class="t">Claude Code</div><div class="s">CH 01 · streaming</div></div>
+   <div class="nd ag live" style="--r:3"><div class="t">Qwen Code</div><div class="s">CH 03 · done</div></div>
+   <div class="nd ag wait" style="--r:4"><div class="t">Codex</div><div class="s">CH 02 · waiting 0:42</div></div>
+   <div class="nd ag live" style="--r:5"><div class="t">Grok</div><div class="s">CH 04 · idle</div></div>
+   <div class="nd md live sel" style="--r:0"><div class="t">Opus 5.5 · 1M</div><div class="s">CH 01 · streaming · week 6%</div></div>
+   <div class="nd md " style="--r:1"><div class="t">Opus 4.8</div><div class="s">week 6%</div></div>
+   <div class="nd md " style="--r:2"><div class="t">Sonnet 5</div><div class="s">week 6%</div></div>
+   <div class="nd md live" style="--r:3"><div class="t">Qwen3.8 27B abliterated</div><div class="s">CH 03 · $0.04 / $1.35 per 1M</div></div>
+   <div class="nd md wait" style="--r:4"><div class="t">gpt-6-astra · effort high</div><div class="s">CH 02 · waiting on you</div></div>
+   <div class="nd md live" style="--r:5"><div class="t">grok-4.7</div><div class="s">CH 04 · idle</div></div>
+   <div class="nd md " style="--r:6"><div class="t">GLM-5.3 large</div><div class="s">$5 / $5 per 1M · 1M ctx</div></div>
+   <div class="nd md " style="--r:7"><div class="t">GLM-5.2</div><div class="s">rate not in the catalogue</div></div>
+   <div class="nd wh live sel" style="--r:1"><div class="t">Anthropic</div><div class="s"><span class="chip plan">Plan</span></div></div>
+   <div class="nd wh live" style="--r:3"><div class="t">NEAR AI</div><div class="s"><span class="chip met">Metered</span></div></div>
+   <div class="nd wh wait" style="--r:4"><div class="t">OpenAI plan</div><div class="s"><span class="chip plan">Plan</span></div></div>
+   <div class="nd wh live" style="--r:5"><div class="t">xAI plan</div><div class="s"><span class="chip plan">Plan</span></div></div>
+   <div class="nd wh " style="--r:6"><div class="t">abliteration.ai</div><div class="s"><span class="chip met">Metered</span></div></div>
+   <div class="nd wh " style="--r:7"><div class="t">Ollama cloud</div><div class="s"><span class="chip unp">Unpriced</span></div></div>
+     <div class="legend" role="group" aria-label="Legend">
+      <span class="lbl">Legend</span>
+      <div class="lg"><i></i>Live, tokens flowing</div>
+      <div class="lg"><i class="w"></i>Waiting on you</div>
+      <div class="lg"><i class="a"></i>Available</div>
+     </div>
+    </div>
+   </div></div>
+  </main>
+  <aside class="pane side" aria-label="Selected route">
+   <span class="lbl">Selected route</span>
+   <h2 style="margin-top:8px">Opus 5.5 · 1M</h2>
+   <div class="where">Anthropic <span class="chip plan">Plan</span></div>
+   <div class="kv">
+    <span class="lbl">Route id</span><span class="v"><span class="code">opus-5.5-1m</span></span>
+    <span class="lbl">Plan use</span><span class="v"><span class="meter" role="img" aria-label="Week 6 percent"><i class="part" style="--p:60%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span>week 6%</span></span>
+    <span class="lbl">Health</span><span class="v"><span class="led on"></span>Answering</span>
+    <span class="lbl">Used by</span><span class="v">CH 01 · Claude Code</span>
+   </div>
+   <div class="sw">
+    <span class="lbl">Switch CH 01 to…</span>
+    <button class="alt-row" type="button"><span class="tx"><b>Opus 4.8</b><span>Anthropic · week 6%</span></span><span class="chip plan">Plan</span><span class="go">→</span></button>
+    <button class="alt-row" type="button"><span class="tx"><b>Sonnet 5</b><span>Anthropic · week 6%</span></span><span class="chip plan">Plan</span><span class="go">→</span></button>
+    <button class="alt-row" type="button"><span class="tx"><b>Qwen3.8 27B abliterated</b><span>NEAR AI · $0.04 / $1.35 per 1M</span></span><span class="chip met">Metered</span><span class="go">→</span></button>
+    <button class="alt-row" type="button"><span class="tx"><b>GLM-5.3 large</b><span>abliteration.ai · $5 / $5 per 1M</span></span><span class="chip met">Metered</span><span class="go">→</span></button>
+    <button class="alt-row" type="button"><span class="tx"><b>GLM-5.2</b><span>Ollama cloud · rate not in the catalogue</span></span><span class="chip unp">Unpriced</span><span class="go">→</span></button>
+   </div>
+  </aside>
+ </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"font":{"editor":"enum","options":["JetBrains Mono","Fira Sans"],"default":"JetBrains Mono"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {
+themeClass: (this.props.theme ?? 'dark') === 'light' ? 't-light' : 't-dark',
+fontClass: (this.props.font ?? 'JetBrains Mono') === 'Fira Sans' ? 'f-fira' : 'f-jb'
+};
+}
+}
+</script>
+</body>
+</html>

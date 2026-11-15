@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ended · Console</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./console-tokens.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:ital,wght@0,400..800;1,400&display=swap">
+<style>
+*{box-sizing:border-box}
+body{margin:0}
+.root{width:100%;min-height:100vh;display:flex;flex-direction:column;line-height:1.4;-webkit-font-smoothing:antialiased}
+@media (min-width:901px){.root{height:100vh}}
+.root button{font-family:inherit;color:inherit}
+.root a{color:inherit;text-decoration:none}
+.root .btn{text-decoration:none}
+.screen{flex:1;min-height:0;position:relative;display:flex;flex-direction:column}
+.hd{font-weight:var(--display-weight)}
+.num{font-variant-numeric:tabular-nums}
+.led{display:inline-block;width:8px;height:8px;background:var(--accent);flex:none}
+.led.off{background:transparent;border:1.5px solid var(--ink-3)}
+.led.att{background:var(--attn)}
+.pos{color:var(--add-ink)}.neg{color:var(--del-ink)}
+.strip{display:flex;flex:none;background:var(--panel);border-bottom:1px solid var(--line);min-width:0}
+.ch{flex:1 1 0;min-width:0;padding:12px 16px 12px;border-right:1px solid var(--line);border-top:2px solid transparent;display:flex;flex-direction:column;gap:6px}
+.ch.sel{background:var(--raised);border-top-color:var(--accent);margin-bottom:-1px;padding-bottom:13px}
+.ch.need{border-top-color:var(--attn)}
+.ch .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ch .st{display:inline-flex;align-items:center;gap:6px}
+.ch .nm{font-size:16px;font-weight:700;color:var(--ink)}
+.ch .rt{display:flex;align-items:center;gap:8px;color:var(--ink-2);font-size:12px;min-width:0;white-space:nowrap}
+.ch .rt span{overflow:hidden;text-overflow:ellipsis}
+.ch .mt{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--ink-2)}
+.ch .mt .meter{width:120px;flex:none}
+.ch .mt b{margin-left:auto;color:var(--ink);font-weight:600}
+.ch .ft{font-size:12px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ch .ft b{color:var(--ink);font-weight:600}
+.ch.new{flex:0 1 150px;align-items:center;justify-content:center;color:var(--ink-3);border:1.5px dashed var(--line-2);margin:10px;gap:6px;font-size:12px}
+.meter .part{--p:50%}
+kbd{font-family:var(--code)}
+.kb{font-family:var(--code);font-size:11px;border:1px solid var(--line-2);padding:1px 6px;color:var(--ink-2)}
+.needbar{flex:none;display:flex;align-items:center;gap:16px;padding:0 20px;min-height:56px;background:var(--panel);border-top:2px solid var(--attn);flex-wrap:wrap}
+.needbar .who{display:flex;align-items:center;gap:10px;font-weight:600;min-width:0}
+.needbar .who svg{color:var(--attn);flex:none}
+.needbar .cmd{font-family:var(--code);font-size:12px;border:1px solid var(--line-2);background:var(--sunken);padding:4px 8px}
+.needbar .wait{color:var(--attn);font-weight:600;font-size:12px}
+.needbar .acts{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0}
+.needbar .of{color:var(--ink-3);font-size:11px;letter-spacing:.07em;text-transform:uppercase;margin-left:8px}
+
+.strip2{display:flex;flex:none;background:var(--panel);border-bottom:1px solid var(--line);min-width:0}
+.earl{flex:0 0 250px;border-right:1px solid var(--line);display:flex;flex-direction:column;min-width:0}
+.earl .eh{display:flex;justify-content:space-between;align-items:center;padding:9px 16px 8px;border-bottom:1.5px solid var(--rule)}
+.earl .eh .lbl{color:var(--ink-2)}
+.earl .ch{flex:1;border-right:0}
+.earl .ch.sel .ended{color:var(--ink-2)}
+.chs{display:flex;flex:1;min-width:0}
+.main{flex:1;min-height:0;display:flex}
+.stage{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--raised)}
+.sbody{flex:1;min-height:0;overflow:auto;padding:16px 24px 20px}
+.sbody .eyebrow{display:flex;gap:10px;align-items:center;margin-bottom:10px;color:var(--ink-2)}
+.route{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:15px;margin-bottom:16px}
+.route b{font-weight:700}
+.route .dim{color:var(--ink-2);font-weight:400}
+.route .ar{color:var(--ink-3)}
+.tape{position:relative;height:26px;background:var(--sunken);border:1px solid var(--line-2);margin-bottom:6px}
+.tape .fill{position:absolute;left:0;top:0;bottom:0;width:7.6%;background:var(--bar);display:flex;align-items:center;padding-left:6px;font-size:11px;color:var(--bg);font-weight:700}
+.tape .tick{position:absolute;left:80%;top:-4px;bottom:-4px;width:1.5px;background:var(--attn)}
+.tscale{position:relative;height:16px;color:var(--ink-3);font-size:11px;margin-bottom:6px}
+.tscale span{position:absolute}
+.sum{display:flex;gap:18px;flex-wrap:wrap;color:var(--ink-2);font-size:13px;margin-bottom:18px;padding-bottom:16px;border-bottom:1.5px solid var(--rule)}
+.sum b{color:var(--ink);font-weight:700}
+.sum b.c{color:var(--cache)}
+.turnh{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid var(--line-2);padding-bottom:6px;margin-bottom:12px}
+.turnh b{color:var(--ink);font-size:15px;margin-right:8px}
+.msg{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px;margin-bottom:14px}
+.msg .who{padding-top:2px}
+.msg .who.cl{color:var(--accent)}
+.msg p{margin:0}
+.ro{flex:0 0 360px;border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:16px 20px;display:flex;flex-direction:column;gap:6px}
+.ro .sh{display:flex;justify-content:space-between;align-items:center;border-bottom:1.5px solid var(--rule);padding-bottom:6px;margin-top:14px}
+.ro .sh:first-child{margin-top:0}
+.big{font-size:56px;line-height:1;font-weight:var(--display-weight);color:var(--ink);display:flex;align-items:baseline;gap:2px}
+.big small{font-size:24px;color:var(--ink-2)}
+.kv{display:flex;justify-content:space-between;gap:12px;font-size:13px;color:var(--ink-2)}
+.kv b{color:var(--ink);font-weight:600}
+.kv b.c{color:var(--cache)}
+.trip{display:grid;grid-template-columns:repeat(3,1fr);margin-top:4px}
+.trip div{padding:6px 10px;border-left:1px solid var(--line-2)}
+.trip div:first-child{border-left:0;padding-left:0}
+.trip b{display:block;font-size:22px;color:var(--ink);font-weight:700}
+.endbar{flex:none;display:flex;align-items:center;gap:16px;padding:14px 24px;background:var(--panel);border-top:1.5px solid var(--rule);flex-wrap:wrap}
+.endbar .msgt{color:var(--ink);font-size:13.5px;flex:1 1 360px}
+.endbar .msgt b{font-weight:700}
+.endbar .msgt span{color:var(--ink-2)}
+@media (max-width:900px){.strip2{flex-direction:column;overflow:visible}.earl{flex:none;border-right:0;border-bottom:1px solid var(--line)}.chs{overflow-x:auto}.main{flex-direction:column}.ro{flex:none;border-left:0;border-top:1.5px solid var(--rule)}.sbody{overflow:visible}.msg{grid-template-columns:minmax(0,1fr)}.ch{flex:0 0 240px}.screen{min-height:0}}
+
+</style>
+</helmet>
+<div class="root {{themeClass}} {{fontClass}}">
+<header class="chrome">
+ <div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab"><span>aura<span class="dot">·</span>ai</span></div>
+ <nav class="nav" aria-label="Screens"><a class="on" href="#">Sessions</a><a href="#">Routes</a><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
+ <div class="search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Search sessions, switch route, run a command</span><kbd>⌘K</kbd></div>
+ <div class="crumb"><b>~/Projects/aura-lab-wm/project/aura-ai</b> · main</div>
+ <div class="cash"><b>$1.91</b> today · week <b>6%</b></div>
+ <button class="btn fill" type="button">New session <kbd>⌘T</kbd></button>
+</header>
+<div class="screen"><div class="strip2"><div class="earl"><div class="eh"><span class="lbl">Earlier · 1</span><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" aria-label="expanded" role="img" style="color:var(--ink-2)"><path d="m2.5 7.5 3.5-3.5 3.5 3.5"/></svg></div>
+<div class="ch sel"><div class="top"><span class="lbl st ended"><i class="led off"></i>Ended 50 min ago</span></div><div class="nm">Claude Code</div><div class="rt"><span>Haiku 5.5</span><span class="chip plan">Plan</span></div><div class="ft">1 turn · ran &lt;1 min</div></div></div><div class="chs strip" style="border-bottom:0"><div class="ch"><div class="top"><span class="lbl st"><i class="led"></i>CH 01 · Streaming</span><span class="lbl">41 min</span></div><div class="nm">Claude Code</div><div class="rt"><span>Opus 5.5 · 1M</span><span class="chip plan">Plan</span></div><div class="mt"><span class="lbl">CTX</span><span class="meter" role="img" aria-label="context meter"><i class="on"></i><i class="on"></i><i class="part" style="--p:10%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><span class="limit"></span></span><b>21%</b></div><div class="ft"><b>38</b> tok/s · <b>~$3.10</b> <svg width="64" height="18" viewBox="0 0 64 18" fill="none" stroke="var(--bar-live)" stroke-width="1.5" aria-hidden="true"><polyline points="0,14 8,11 16,12 24,7 32,9 40,5 48,8 56,3 64,4"/></svg></div></div><div class="ch need"><div class="top"><span class="lbl st" style="color:var(--attn)"><svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6 1 11.5 10.5h-11z"/></svg>CH 02 · Needs you</span><span class="lbl">0:42</span></div><div class="nm">Codex</div><div class="rt"><span>gpt-6-astra · high</span><span class="chip plan">Plan</span></div><div class="mt"><span class="lbl">CTX</span><span class="meter" role="img" aria-label="context meter"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="part" style="--p:10%"></i><i></i><i></i><i></i><span class="limit"></span></span><b>61%</b></div><div class="ft code">cargo test --workspace</div></div><div class="ch"><div class="top"><span class="lbl st"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m2 6.5 2.5 2.5L10 3"/></svg>CH 03 · Done</span></div><div class="nm">Qwen Code</div><div class="rt"><span>Qwen3.8 27B abliterated</span><span class="chip met">Metered</span></div><div class="mt"><span class="lbl">CTX</span><span class="meter" role="img" aria-label="context meter"><i class="part" style="--p:90%"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><span class="limit"></span></span><b>9%</b></div><div class="ft"><b>$0.004</b> charged</div></div><div class="ch"><div class="top"><span class="lbl st"><i class="led off"></i>CH 04 · Idle</span></div><div class="nm">Grok</div><div class="rt"><span>grok-4.7</span><span class="chip plan">Plan</span></div><div class="mt"><span class="lbl">CTX</span><span class="meter" role="img" aria-label="context meter"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="part" style="--p:40%"></i><i></i><i></i><i></i><i></i><i></i><span class="limit"></span></span><b>44%</b></div><div class="ft">idle 12 min</div></div><div class="ch new"><span style="font-size:18px">+</span><span class="lbl">New session ⌘T</span></div></div></div><div class="main"><div class="stage"><div class="sbody">
+<div class="eyebrow lbl"><i class="led off"></i><span>Ended 50 min ago · 1 turn · ran &lt;1 min</span></div>
+<div class="route"><span class="rt1"><b>Claude Code</b> <span class="dim">2.1.325 · standard</span></span><span class="ar">—</span><span><b>Haiku 5.5</b> <span class="dim">· 1M</span></span><span class="ar">—</span><span><b>Anthropic plan</b></span><span class="chip plan">Plan</span></div>
+<div class="tape" role="img" aria-label="Context 8 percent of 1M"><div class="fill">01</div><div class="tick"></div></div>
+<div class="tscale"><span style="left:0">0</span><span style="left:25%">250k</span><span style="left:50%">500k</span><span style="left:80%;transform:translateX(-50%);color:var(--attn)">▲ Compacts at 80%</span><span style="right:0">1M</span></div>
+<div class="sum"><span><b>76k</b> of 1M · <b>8%</b></span><span><b class="c">11k</b> from cache</span><span><b>924k</b> to compaction</span></div>
+<div class="turnh"><span><b class="num">01</b><span class="lbl">Turn</span></span><span class="lbl num">ended 50 min ago</span></div>
+<div class="msg"><span class="lbl who">You</span><p>Reply with exactly: pong</p></div>
+<div class="msg"><span class="lbl who cl">Claude</span><p>pong</p></div>
+</div>
+<div class="endbar"><span class="msgt"><b>This session has ended. Read-only.</b> <span>Starting again keeps the agent, route and folder.</span></span><button class="btn fill" type="button">Start again on Haiku 5.5</button></div>
+</div><div class="ro">
+<div class="sh"><span class="lbl">Context</span><span class="lbl">Ended</span></div>
+<div class="big num">8<small>%</small></div>
+<div class="kv"><span>Used</span><b>76k of 1M</b></div>
+<div class="kv"><span>From cache</span><b class="c">11k</b></div>
+<div class="sh"><span class="lbl">Last turn</span></div>
+<div class="trip"><div><b class="num">2</b><span class="lbl">In</span></div><div><b class="num">92</b><span class="lbl">Out</span></div><div><b class="num">88</b><span class="lbl">Think</span></div></div>
+<div class="kv" style="margin-top:8px"><span>Speed</span><b>9 tok/s</b></div>
+<div class="kv"><span>First token</span><b>3.3 s</b></div>
+<div class="sh"><span class="lbl">Money</span><span class="chip plan">Plan</span></div>
+<div class="big num" style="font-size:40px">$0</div>
+<div class="kv"><span>Charged, on your plan</span><b>$0</b></div>
+<div class="kv"><span>API value, session</span><b>~$0.01</b></div>
+<div class="sh"><span class="lbl">Changes</span><span class="lbl">0 files</span></div>
+<div class="kv"><span>No file changes</span></div>
+</div></div><div class="needbar"><span class="who"><svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M6 1 11.5 10.5h-11z"/></svg><span class="lbl" style="color:var(--ink-2)">CH 02</span><span>Codex wants to run a command</span><span class="cmd">cargo test --workspace</span><span class="wait num">waiting 0:42</span></span><span class="acts"><button class="btn fill" type="button">Allow once <kbd>⌘⏎</kbd></button><button class="btn" type="button">Always allow</button><button class="btn" type="button">Reject</button><span class="of">1 of 1</span></span></div></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"font":{"editor":"enum","options":["JetBrains Mono","Fira Sans"],"default":"JetBrains Mono"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {
+themeClass: (this.props.theme ?? 'dark') === 'light' ? 't-light' : 't-dark',
+fontClass: (this.props.font ?? 'JetBrains Mono') === 'Fira Sans' ? 'f-fira' : 'f-jb'
+};
+}
+}
+</script>
+</body>
+</html>

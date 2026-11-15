@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fleet · Console</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./console-tokens.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fira+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:ital,wght@0,400..800;1,400&display=swap">
+<style>
+body{margin:0}
+.root{min-height:100vh;display:flex;flex-direction:column}
+.screen{flex:1;min-height:0;display:flex;flex-direction:column}
+.band{flex:none;display:flex;align-items:flex-end;justify-content:space-between;gap:24px;flex-wrap:wrap;padding:16px 20px 14px;background:var(--panel);border-bottom:1.5px solid var(--rule)}
+.band .eyebrow{margin-bottom:4px}
+.band h1{margin:0;font-size:30px;line-height:1.1;font-weight:var(--display-weight);letter-spacing:-.01em}
+.band h1 em{font-style:normal;color:var(--accent)}
+.stats{display:flex;flex-wrap:wrap}
+.stat{padding:0 20px;border-left:1px solid var(--line-2);display:flex;flex-direction:column;gap:2px}
+.stat:first-child{border-left:0;padding-left:0}.stat:last-child{padding-right:0}
+.stat b{font-size:24px;font-weight:600;line-height:1.1}
+.rackwrap{flex:1;min-height:0;overflow:auto;padding:16px 20px 24px}
+.rack{display:flex;flex-direction:column;gap:6px;min-width:0}
+.row{display:grid;grid-template-columns:34px 20px 190px 96px 92px minmax(0,1fr) 84px 124px 168px 100px 112px;column-gap:14px;align-items:center;min-width:0}
+.hdr{padding:0 14px 6px 0;border-bottom:1.5px solid var(--rule);margin-bottom:2px}
+.hdr .lbl{white-space:nowrap}
+.mod{background:var(--panel);border:1px solid var(--line-2)}
+.mod .row{min-height:52px;padding:6px 14px 6px 0}
+.mod.down{border-color:var(--rule)}
+.ear{align-self:stretch;background:var(--sunken);border-right:1px solid var(--line-2);display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:6px 0;color:var(--ink-3);font-size:10.5px}
+.ear i{display:block;width:7px;height:7px;border-radius:50%;border:1.5px solid var(--line-2);box-sizing:border-box}
+.led{display:block;width:12px;height:12px;border:1.5px solid var(--ink-3);box-sizing:border-box}
+.led.on{background:var(--accent);border-color:var(--accent)}
+.nm{min-width:0;display:flex;flex-direction:column;gap:2px}
+.nm b{font-size:15px;font-weight:var(--display-weight);line-height:1.2;white-space:nowrap}
+.nm .code{font-size:11.5px;color:var(--ink-2)}
+.ver{font-family:var(--code);font-size:12px;white-space:nowrap}
+.drv{color:var(--ink-2);white-space:nowrap}
+.builds{display:flex;flex-wrap:wrap;gap:4px 5px;min-width:0}
+.bt{display:inline-block;white-space:nowrap;padding:2px 6px;background:var(--sunken);border:1px solid var(--line);font-family:var(--code);font-size:11px;color:var(--ink-2)}
+.tag{display:inline-flex;align-items:center;height:20px;padding:0 7px;border:1px solid var(--line-2);color:var(--ink-2);font-size:10.5px;font-weight:600;letter-spacing:.06em;white-space:nowrap}
+.tag.none{color:var(--ink-3);border-style:dashed}
+.sess{display:flex;align-items:center;gap:10px}
+.sess b{font-size:18px;font-weight:600;min-width:14px}
+.bars{display:flex;align-items:flex-end;gap:2px;height:22px}
+.bars i{display:block;width:7px;background:var(--bar);min-height:2px}
+.bars i.z{background:var(--line-2);height:2px}
+.bars i.lv{background:var(--bar-live)}
+.rt{color:var(--ink);min-width:0}
+.rt.no,.st.no{color:var(--ink-3)}
+.hw{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600}
+.hw button{font:inherit;font-size:11px;font-weight:600;color:var(--ink-2);background:transparent;border:1px solid var(--line-2);height:24px;padding:0 6px;cursor:pointer}
+.detail{margin:0 14px 12px 48px;padding:14px 16px;background:var(--sunken);border:1px solid var(--line-2);display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px 32px}
+.detail h3{margin:0 0 6px;font-size:15px;font-weight:var(--display-weight)}
+.detail ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+.detail li{display:flex;gap:10px;line-height:1.4}
+.detail li::before{content:"";flex:none;width:7px;height:7px;margin-top:6px;border:1.5px solid var(--ink-2)}
+.detail dl{margin:0;display:grid;grid-template-columns:110px minmax(0,1fr);gap:6px 12px;align-items:baseline}
+.detail dt{margin:0}.detail dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.detail p{margin:0;line-height:1.45}
+@media (max-width:900px){
+ .band h1{font-size:24px}.stat{padding:0 12px}.stat b{font-size:20px}
+ .hdr{display:none}
+ .row{grid-template-columns:34px 20px minmax(0,1fr) auto;grid-template-areas:"ear led nm hw" "ear . ver drv" "ear . builds builds" "ear . patch sess" "ear . rt st";row-gap:8px;padding:8px 12px 8px 0}
+ .mod .row{min-height:0}
+ .row>.ear{grid-area:ear}.row>.led{grid-area:led}.row>.nm{grid-area:nm}.row>.hw{grid-area:hw}
+ .row>.ver{grid-area:ver}.row>.drv{grid-area:drv;text-align:right}.row>.builds{grid-area:builds}
+ .row>.pt{grid-area:patch}.row>.sess{grid-area:sess;justify-self:end}.row>.rt{grid-area:rt}.row>.st{grid-area:st;text-align:right}
+ .row>[data-l]::before{content:attr(data-l);display:block;font-size:var(--label-size);letter-spacing:var(--label-track);text-transform:uppercase;color:var(--ink-3);font-weight:600;margin-bottom:2px}
+ .row>.sess[data-l]::before,.row>.led[data-l]::before{display:none}
+ .detail{grid-template-columns:1fr;margin:0 12px 12px 12px}
+}
+</style>
+</helmet>
+<div class="root {{themeClass}} {{fontClass}}">
+<header class="chrome">
+ <div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab"><span>aura<span class="dot">·</span>ai</span></div>
+ <nav class="nav" aria-label="Screens"><a href="#">Sessions</a><a href="#">Routes</a><a class="on" href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
+ <div class="search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Search sessions, switch route, run a command</span><kbd>⌘K</kbd></div>
+ <div class="crumb"><b>~/Projects/aura-lab-wm/project/aura-ai</b> · main</div>
+ <div class="cash"><b>$1.91</b> today · week <b>6%</b></div>
+ <button class="btn fill" type="button">New session <kbd>⌘T</kbd></button>
+</header>
+<div class="screen">
+ <div class="band">
+  <div><div class="lbl eyebrow">Fleet · agents installed on this Mac</div><h1>The <em>fleet</em></h1></div>
+  <div class="stats"><div class="stat"><b>10</b><span class="lbl">Agents</span></div><div class="stat"><b>9</b><span class="lbl">Ready</span></div><div class="stat"><b>4</b><span class="lbl">Live sessions</span></div></div>
+ </div>
+ <main class="rackwrap"><div class="rack">
+ <div class="row hdr" aria-hidden="true"><span></span><span></span><span class="lbl">Agent</span><span class="lbl">Version</span><span class="lbl">Driver</span><span class="lbl">Builds</span><span class="lbl">Patch</span><span class="lbl">7 days</span><span class="lbl">Last route</span><span class="lbl">Last started</span><span class="lbl">Health</span></div>
+<div class="mod"><div class="row"><div class="ear" aria-hidden="true"><i></i><span>01</span><i></i></div><span class="led on" aria-hidden="true"></span><div class="nm"><b>Claude Code</b><span class="code">claude</span></div><span class="ver" data-l="Version">2.1.325</span><span class="drv" data-l="Driver">Stream</span><div class="builds" data-l="Builds"><span class="bt">standard</span><span class="bt">max</span><span class="bt">lean</span><span class="bt">tor</span><span class="bt">inj-280</span></div><span class="pt" data-l="Patch"><span class="tag">STOCK</span></span><span class="sess"><b>3</b><span class="bars" role="img" aria-label="3 sessions in the last 7 days"><i class="z"></i><i class="" style="height:14px"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="lv" style="height:22px"></i></span></span><span data-l="Last route" class="rt">Opus 5.5 · Anthropic</span><span data-l="Last started" class="st">41 min ago</span><span class="hw"><span>Ready</span></span></div></div>
+<div class="mod"><div class="row"><div class="ear" aria-hidden="true"><i></i><span>02</span><i></i></div><span class="led on" aria-hidden="true"></span><div class="nm"><b>Codex</b><span class="code">codex</span></div><span class="ver" data-l="Version">0.167.2</span><span class="drv" data-l="Driver">App server</span><div class="builds" data-l="Builds"><span class="bt">default</span><span class="bt">kira</span></div><span class="pt" data-l="Patch"><span class="tag">PATCHED</span></span><span class="sess"><b>1</b><span class="bars" role="img" aria-label="1 sessions in the last 7 days"><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="lv" style="height:22px"></i></span></span><span data-l="Last route" class="rt">gpt-6-astra · OpenAI</span><span data-l="Last started" class="st">33 min ago</span><span class="hw"><span>Ready</span></span></div></div>
+<div class="mod"><div class="row"><div class="ear" aria-hidden="true"><i></i><span>03</span><i></i></div><span class="led on" aria-hidden="true"></span><div class="nm"><b>Grok</b><span class="code">grok</span></div><span class="ver" data-l="Version">1.0.77</span><span class="drv" data-l="Driver">ACP</span><div class="builds" data-l="Builds"><span class="bt">default</span></div><span class="pt" data-l="Patch"><span class="tag">PATCHED</span></span><span class="sess"><b>1</b><span class="bars" role="img" aria-label="1 sessions in the last 7 days"><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="lv" style="height:22px"></i></span></span><span data-l="Last route" class="rt">grok-4.7 · xAI</span><span data-l="Last started" class="st">19 min ago</span><span class="hw"><span>Ready</span></span></div></div>
+<div class="mod"><div class="row"><div class="ear" aria-hidden="true"><i></i><span>04</span><i></i></div><span class="led on" aria-hidden="true"></span><div class="nm"><b>Antigravity</b><span class="code">agy</span></div><span class="ver" data-l="Version">1.5.9</span><span class="drv" data-l="Driver">ACP</span><div class="builds" data-l="Builds"><span class="bt">default</span></div><span class="pt" data-l="Patch"><span class="tag">PATCHED</span></span><span class="sess"><b>0</b><span class="bars" role="img" aria-label="0 sessions in the last 7 days"><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i></span></span><span data-l="Last route" class="rt no">No sessions in 7 days</span><span data-l="Last started" class="st no">Never</span><span class="hw"><span>Ready</span></span></div></div>
+<div class="mod"><div class="row"><div class="ear" aria-hidden="true"><i></i><span>05</span><i></i></div><span class="led on" aria-hidden="true"></span><div class="nm"><b>Qwen Code</b><span class="code">qwen</span></div><span class="ver" data-l="Version">0.27.1</span><span class="drv" data-l="Driver">ACP</span><div class="builds" data-l="Builds"><span class="bt">default</span></div><span class="pt" data-l="Patch"><span class="tag">PATCHED</span></span><span class="sess"><b>1</b><span class="bars" role="img" aria-label="1 sessions in the last 7 days"><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="lv" style="height:22px"></i></span></span><span data-l="Last route" class="rt">Qwen3.8 27B abliterated · NEAR AI</span><span data-l="Last started" class="st">24 min ago</span><span class="hw"><span>Ready</span></span></div></div>
+<div class="mod"><div class="row"><div class="ear" aria-hidden="true"><i></i><span>06</span><i></i></div><span class="led on" aria-hidden="true"></span><div class="nm"><b>Kimi Code</b><span class="code">kimi</span></div><span class="ver" data-l="Version">2.5.2</span><span class="drv" data-l="Driver">ACP</span><div class="builds" data-l="Builds"><span class="bt">default</span></div><span class="pt" data-l="Patch"><span class="tag">PATCHED</span></span><span class="sess"><b>0</b><span class="bars" role="img" aria-label="0 sessions in the last 7 days"><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i></span></span><span data-l="Last route" class="rt no">No sessions in 7 days</span><span data-l="Last started" class="st no">Never</span><span class="hw"><span>Ready</span></span></div></div>
+<div class="mod down"><div class="row"><div class="ear" aria-hidden="true"><i></i><span>07</span><i></i></div><span class="led" aria-hidden="true"></span><div class="nm"><b>DSH</b><span class="code">dsh</span></div><span class="ver" data-l="Version">0.2.2-rc.1</span><span class="drv" data-l="Driver">ACP</span><div class="builds" data-l="Builds"><span class="bt">default</span></div><span class="pt" data-l="Patch"><span class="tag none">NONE</span></span><span class="sess"><b>0</b><span class="bars" role="img" aria-label="0 sessions in the last 7 days"><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i></span></span><span data-l="Last route" class="rt no">No sessions in 7 days</span><span data-l="Last started" class="st no">Never</span><span class="hw"><span>Blocked</span><button type="button" aria-expanded="true" aria-controls="dsh-detail">Detail</button></span></div><div class="detail" id="dsh-detail"><div><h3>Blocked: its profile names a banned default</h3><ul><li>the acp profile is missing (dsh would create it from its shipped template)</li><li>the composed acp config names a banned route as a default model (2 line(s))</li></ul></div><dl><dt class="lbl">Guard</dt><dd class="code">dsh-acp-profile</dd><dt class="lbl">Banned default</dt><dd class="code">lines 60, 383 of the composed acp config</dd><dt class="lbl">Command</dt><dd class="code">/opt/homebrew/bin/dsh --profile acp</dd><dt class="lbl">Fix</dt><dd>Set another default model in its acp profile, then run the check again.</dd></dl></div></div>
+<div class="mod"><div class="row"><div class="ear" aria-hidden="true"><i></i><span>08</span><i></i></div><span class="led on" aria-hidden="true"></span><div class="nm"><b>Copilot</b><span class="code">copilot</span></div><span class="ver" data-l="Version">0.0.400</span><span class="drv" data-l="Driver">ACP</span><div class="builds" data-l="Builds"><span class="bt">default</span></div><span class="pt" data-l="Patch"><span class="tag none">NONE</span></span><span class="sess"><b>0</b><span class="bars" role="img" aria-label="0 sessions in the last 7 days"><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i></span></span><span data-l="Last route" class="rt no">No sessions in 7 days</span><span data-l="Last started" class="st no">Never</span><span class="hw"><span>Ready</span></span></div></div>
+<div class="mod"><div class="row"><div class="ear" aria-hidden="true"><i></i><span>09</span><i></i></div><span class="led on" aria-hidden="true"></span><div class="nm"><b>Muse</b><span class="code">muse</span></div><span class="ver" data-l="Version">1.4.20</span><span class="drv" data-l="Driver">ACP</span><div class="builds" data-l="Builds"><span class="bt">default</span></div><span class="pt" data-l="Patch"><span class="tag none">NONE</span></span><span class="sess"><b>0</b><span class="bars" role="img" aria-label="0 sessions in the last 7 days"><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i></span></span><span data-l="Last route" class="rt no">No sessions in 7 days</span><span data-l="Last started" class="st no">Never</span><span class="hw"><span>Ready</span></span></div></div>
+<div class="mod"><div class="row"><div class="ear" aria-hidden="true"><i></i><span>10</span><i></i></div><span class="led on" aria-hidden="true"></span><div class="nm"><b>Gemini CLI</b><span class="code">gemini</span></div><span class="ver" data-l="Version">0.65.0</span><span class="drv" data-l="Driver">ACP</span><div class="builds" data-l="Builds"><span class="bt">default</span></div><span class="pt" data-l="Patch"><span class="tag none">NONE</span></span><span class="sess"><b>0</b><span class="bars" role="img" aria-label="0 sessions in the last 7 days"><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i><i class="z"></i></span></span><span data-l="Last route" class="rt no">No sessions in 7 days</span><span data-l="Last started" class="st no">Never</span><span class="hw"><span>Ready</span></span></div></div>
+ </div></main>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"font":{"editor":"enum","options":["JetBrains Mono","Fira Sans"],"default":"JetBrains Mono"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+return {
+themeClass: (this.props.theme ?? 'dark') === 'light' ? 't-light' : 't-dark',
+fontClass: (this.props.font ?? 'JetBrains Mono') === 'Fira Sans' ? 'f-fira' : 'f-jb'
+};
+}
+}
+</script>
+</body>
+</html>
