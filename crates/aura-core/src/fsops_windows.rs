@@ -33,16 +33,23 @@ use anyhow::{anyhow, bail, Result};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::windows::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    FileRenameInfo, FileRenameInfoEx, SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_WRITE, FILE_RENAME_INFO, FILE_SHARE_READ,
 };
+
+/// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS` and `FILE_RENAME_FLAG_POSIX_SEMANTICS` (winnt.h).
+const RENAME_REPLACE: u32 = 0x1;
+const RENAME_POSIX: u32 = 0x2;
 
 /// A directory held open: while this value lives nobody else can open it for write or delete.
 pub(crate) struct Dir {
     path: PathBuf,
-    _pin: File,
+    pin: File,
 }
 
 fn open_dir_pinned(path: &Path) -> std::io::Result<File> {
@@ -90,7 +97,7 @@ impl Dir {
         }
         Ok(Dir {
             path: p.to_path_buf(),
-            _pin: f,
+            pin: f,
         })
     }
 
@@ -110,7 +117,7 @@ impl Dir {
                  file, not a directory"
             );
         }
-        Ok(Some(Dir { path, _pin: f }))
+        Ok(Some(Dir { path, pin: f }))
     }
 
     /// Remove the entry `name` itself (a file, a symlink, a junction or an empty directory when
@@ -228,43 +235,193 @@ pub(super) fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Re
     }
     mid_op();
     let parent = chain.last().unwrap_or(root);
-    match parent.unlink(leaf, false) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::IsADirectory => {
-            parent
-                .unlink(leaf, true)
-                .map_err(|e| anyhow!("cannot replace directory {path}: {e}"))?;
-        }
-        Err(e) => bail!("cannot replace {path}: {e}"),
-    }
-    let full = parent.path.join(name_str(leaf)?);
-    match kind {
-        Kind::Symlink => {
-            // Creating a symlink needs a privilege most users do not hold; git itself falls back
-            // to a plain file holding the target when `core.symlinks` is false. So do we.
-            let target = String::from_utf8_lossy(data).into_owned();
-            let made = std::os::windows::fs::symlink_file(&target, &full);
-            if made.is_err() {
-                write_new(&full, target.as_bytes())
-                    .map_err(|e| anyhow!("cannot create symlink {path}: {e}"))?;
-            }
-        }
-        Kind::File { .. } => {
-            write_new(&full, data).map_err(|e| anyhow!("cannot create {path}: {e}"))?;
-        }
-    }
+    replace_leaf(parent, leaf, kind, data).map_err(|e| anyhow!("cannot restore {path}: {e}"))?;
     Ok(())
 }
 
-/// Create a new file: fails if the name exists (including as a link), and a link at the name is
-/// opened as itself, never followed.
-fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    f.write_all(data)
+// Test hook: make the restore fail at a named stage (compiled into the test build only).
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAIL_AT: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn inject(stage: &'static str) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_AT.with(|f| f.get()) == Some(stage) {
+        return Err(std::io::Error::other(format!(
+            "injected failure at {stage}"
+        )));
+    }
+    let _ = stage;
+    Ok(())
+}
+
+/// 128 random bits from the OS (`RtlGenRandom`), so a temp name cannot be guessed.
+fn random_hex() -> std::io::Result<String> {
+    use windows_sys::Win32::Security::Authentication::Identity::RtlGenRandom;
+    let mut b = [0u8; 16];
+    // SAFETY: the buffer is valid for 16 bytes.
+    if unsafe { RtlGenRandom(b.as_mut_ptr().cast(), 16) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// Rename the file behind `h` to `leaf` inside the directory behind `dir`, replacing whatever is
+/// there in one step. The target is named relative to the pinned directory HANDLE
+/// (`RootDirectory`), not by a path an attacker could swap. Tries `FileRenameInfoEx` with
+/// REPLACE_IF_EXISTS | POSIX_SEMANTICS first and falls back to `FileRenameInfo` with
+/// `ReplaceIfExists` where the Ex form is unsupported.
+fn rename_over(h: &File, dir: &File, leaf: &str) -> std::io::Result<()> {
+    let name: Vec<u16> = leaf.encode_utf16().collect();
+    let off = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let size = off + name.len() * 2 + 2;
+    let call = |class, flags: u32| -> std::io::Result<()> {
+        // u64 words keep the buffer aligned for the header
+        let mut buf = vec![0u64; size.div_ceil(8)];
+        let base = buf.as_mut_ptr().cast::<u8>();
+        // SAFETY: the buffer holds the header plus the name; every write is inside it, and the
+        // header fields are written at their declared offsets.
+        unsafe {
+            let info = base.cast::<FILE_RENAME_INFO>();
+            (*info).Anonymous.Flags = flags;
+            (*info).RootDirectory = dir.as_raw_handle() as HANDLE;
+            (*info).FileNameLength = (name.len() * 2) as u32;
+            std::ptr::copy_nonoverlapping(name.as_ptr(), base.add(off).cast::<u16>(), name.len());
+            if SetFileInformationByHandle(
+                h.as_raw_handle() as HANDLE,
+                class,
+                base.cast(),
+                size as u32,
+            ) == 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    };
+    match call(FileRenameInfoEx, RENAME_REPLACE | RENAME_POSIX) {
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                // INVALID_PARAMETER, INVALID_FUNCTION, NOT_SUPPORTED: no Ex / POSIX semantics
+                Some(87) | Some(1) | Some(50)
+            ) =>
+        {
+            call(FileRenameInfo, 1)
+        }
+        r => r,
+    }
+}
+
+/// The privileged path of a symlink restore: make a real symlink under a temp name, then rename
+/// it over the target like a file. `None` = symlinks cannot be made here (no privilege), and the
+/// caller falls back to a plain file holding the target, as git does with `core.symlinks=false`.
+fn replace_with_symlink(
+    parent: &Dir,
+    leaf_s: &str,
+    leaf: &[u8],
+    data: &[u8],
+) -> Option<std::io::Result<()>> {
+    let target = String::from_utf8_lossy(data).into_owned();
+    let tmp_path = parent
+        .path
+        .join(format!(".aura-restore-{}.tmp", random_hex().ok()?));
+    std::os::windows::fs::symlink_file(&target, &tmp_path).ok()?;
+    let r = (|| -> std::io::Result<()> {
+        let h = OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&tmp_path)?;
+        inject("before_rename")?;
+        if let Ok(md) = std::fs::symlink_metadata(parent.path.join(leaf_s)) {
+            clear_readonly(&parent.path.join(leaf_s), &md);
+        }
+        match rename_over(&h, &parent.pin, leaf_s) {
+            Err(_)
+                if std::fs::symlink_metadata(parent.path.join(leaf_s))
+                    .is_ok_and(|m| is_dir(m.file_attributes())) =>
+            {
+                parent.unlink(leaf, true)?;
+                rename_over(&h, &parent.pin, leaf_s)
+            }
+            r => r,
+        }
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    Some(r)
+}
+
+/// Put `data` at `leaf` in `parent` so a reader sees the old entry or the new complete one: build
+/// it under a fresh unpredictable name in the SAME pinned directory (`CREATE_NEW`, reparse points
+/// opened as themselves, written, flushed), then rename that open handle over the target. The temp
+/// entry is removed on every error path.
+fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::Result<()> {
+    let leaf_s = std::str::from_utf8(leaf).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+    if let Kind::Symlink = kind {
+        if let Some(r) = replace_with_symlink(parent, leaf_s, leaf, data) {
+            return r;
+        }
+    }
+    let mut attempts = 0;
+    let (tmp_path, mut tmp) = loop {
+        let path = parent
+            .path
+            .join(format!(".aura-restore-{}.tmp", random_hex()?));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .access_mode(DELETE | FILE_GENERIC_WRITE)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&path)
+        {
+            Ok(f) => break (path, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempts < 8 => {
+                attempts += 1
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let built = (|| -> std::io::Result<()> {
+        let body: Vec<u8> = match kind {
+            Kind::File { .. } => data.to_vec(),
+            // Creating a symlink needs a privilege most users do not hold; git itself falls back
+            // to a plain file holding the target when `core.symlinks` is false. So do we: the
+            // temp file holds the target text, and nothing is ever written through a link.
+            Kind::Symlink => String::from_utf8_lossy(data).into_owned().into_bytes(),
+        };
+        tmp.write_all(&body)?;
+        inject("after_write")?;
+        tmp.sync_all()?;
+        inject("before_rename")?;
+        // a read-only target blocks the replace
+        if let Ok(md) = std::fs::symlink_metadata(parent.path.join(leaf_s)) {
+            clear_readonly(&parent.path.join(leaf_s), &md);
+        }
+        match rename_over(&tmp, &parent.pin, leaf_s) {
+            Ok(()) => Ok(()),
+            Err(_)
+                if std::fs::symlink_metadata(parent.path.join(leaf_s))
+                    .is_ok_and(|m| is_dir(m.file_attributes())) =>
+            {
+                // a directory (or directory link) sits at the name: remove that entry itself
+                // (empty directories only; a link is removed, not followed), then swap in
+                parent.unlink(leaf, true)?;
+                rename_over(&tmp, &parent.pin, leaf_s)
+            }
+            Err(e) => Err(e),
+        }
+    })();
+    drop(tmp);
+    if built.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    built
 }
 
 #[cfg(test)]
