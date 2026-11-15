@@ -10,10 +10,10 @@ import { useRouteDocs } from "../state/routes";
 import { useAsync, useStore } from "../state/store";
 
 const buildKind = (n: string): { tag: string; color: string } => {
-  if (n === "standard" || n === "default") return { tag: "STOCK", color: "var(--green)" };
-  if (/tor/i.test(n)) return { tag: "EGRESS", color: "var(--ink3)" };
-  if (/^inj|patch/i.test(n)) return { tag: "TREE", color: "var(--live)" };
-  return { tag: "LAUNCHER", color: "var(--ink3)" };
+  if (n === "standard" || n === "default") return { tag: "STOCK", color: "var(--accent)" };
+  if (/tor/i.test(n)) return { tag: "EGRESS", color: "var(--ink-3)" };
+  if (/^inj|patch/i.test(n)) return { tag: "TREE", color: "var(--accent)" };
+  return { tag: "LAUNCHER", color: "var(--ink-3)" };
 };
 
 interface Group { key: string; title: string; billing: Route["billing"]; routes: Route[] }
@@ -153,12 +153,12 @@ export function StartScreen() {
 
   return (
     <div style={{ display: "grid", gridTemplateRows: "auto minmax(0, 1fr) auto", minHeight: 0, minWidth: 0 }}>
-      <section style={{ position: "relative", overflow: "hidden", display: "flex", alignItems: "flex-end", gap: 40, padding: "22px 32px 18px", borderBottom: "1.5px solid var(--rule)", backgroundColor: "var(--rail)", backgroundImage: "radial-gradient(var(--line) 1px, transparent 1px)", backgroundSize: "26px 26px" }}>
-        <div aria-hidden="true" style={{ position: "absolute", left: -80, top: -140, width: 520, height: 300, background: "radial-gradient(closest-side, rgba(0,144,81,.16), rgba(23,72,90,.06), transparent)", filter: "blur(18px)" }} />
+      <section style={{ position: "relative", overflow: "hidden", display: "flex", alignItems: "flex-end", gap: 40, padding: "22px 32px 18px", borderBottom: "1.5px solid var(--rule)", backgroundColor: "var(--panel)", backgroundImage: "radial-gradient(var(--line) 1px, transparent 1px)", backgroundSize: "26px 26px" }}>
+        <div aria-hidden="true" style={{ position: "absolute", left: -80, top: -140, width: 520, height: 300, background: "radial-gradient(closest-side, var(--accent-bg), transparent)", filter: "blur(18px)" }} />
         <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
-          <div className="lb" style={{ color: "var(--live)", marginBottom: 8, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>New session · <span style={{ textTransform: "none", letterSpacing: ".02em" }}>{cwd ? tildePath(cwd, home) : "…"}{boot?.branch && cwd === boot.cwd_default ? ` · ${boot.branch}` : ""}</span></div>
-          <h1 style={{ margin: 0, fontWeight: 800, fontSize: 46, lineHeight: 1.04, letterSpacing: "-.03em", fontVariationSettings: '"wdth" 118' }}>Start a <span style={{ color: "var(--green)" }}>session</span></h1>
-          <p style={{ margin: "8px 0 0", maxWidth: "66ch", fontSize: 16, lineHeight: 1.5, color: "var(--ink3)" }}>Pick an agent, a build and a route. Every route says where it runs and what it costs before you start.</p>
+          <div className="lbl" style={{ color: "var(--accent)", marginBottom: 8, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>New session · <span style={{ textTransform: "none", letterSpacing: ".02em" }}>{cwd ? tildePath(cwd, home) : "…"}{boot?.branch && cwd === boot.cwd_default ? ` · ${boot.branch}` : ""}</span></div>
+          <h1 style={{ margin: 0, fontWeight: 700, fontSize: 46, lineHeight: 1.04, letterSpacing: "-.03em" }}>Start a <span style={{ color: "var(--accent)" }}>session</span></h1>
+          <p style={{ margin: "8px 0 0", maxWidth: "66ch", fontSize: 16, lineHeight: 1.5, color: "var(--ink-3)" }}>Pick an agent, a build and a route. Every route says where it runs and what it costs before you start.</p>
         </div>
         <div style={{ position: "relative", display: "flex", gap: 30 }}>
           <Big v={String(installed)} l="Agents installed" />
@@ -169,15 +169,15 @@ export function StartScreen() {
 
       <div className="cols" style={{ display: "grid", gridTemplateColumns: "290px 290px minmax(0, 1fr)", minHeight: 0 }}>
         <div style={{ borderRight: "1px solid var(--line)", overflow: "auto" }} role="radiogroup" aria-label="Agent">
-          <div className="lb" style={{ padding: "16px 20px 10px", color: "var(--ink)", borderBottom: "1.5px solid var(--rule)" }}>Agent</div>
+          <div className="lbl" style={{ padding: "16px 20px 10px", color: "var(--ink)", borderBottom: "1.5px solid var(--rule)" }}>Agent</div>
           {agents.map((a) => {
             const why = guard(a);
             const n = docs[a.name]?.routes.length;
             const on = selected?.name === a.name;
             return (
               <button key={a.name} role="radio" aria-checked={on} className={`op${on ? " on" : ""}`} disabled={!!why} onClick={() => pickAgent(a.name)}>
-                <span style={why ? { color: "var(--ink3)" } : undefined}><AgentName name={a.name} display={a.display} size={15.5} /></span>
-                {why ? <span className="mo" style={{ fontSize: 10.5, color: "var(--red)" }}>BLOCKED</span> : <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{a.version}</span>}
+                <span style={why ? { color: "var(--ink-3)" } : undefined}><AgentName name={a.name} display={a.display} size={15.5} /></span>
+                {why ? <span className="code" style={{ fontSize: 10.5, color: "var(--del-ink)" }}>BLOCKED</span> : <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{a.version}</span>}
                 <small>{why ?? `${driverLabel(a.driver)}${n ? ` · ${n} routes` : ""}`}</small>
               </button>
             );
@@ -185,54 +185,54 @@ export function StartScreen() {
         </div>
 
         <div style={{ borderRight: "1px solid var(--line)", overflow: "auto" }} role="radiogroup" aria-label="Build">
-          <div className="lb" style={{ padding: "16px 20px 10px", color: "var(--ink)", borderBottom: "1.5px solid var(--rule)" }}>Build</div>
+          <div className="lbl" style={{ padding: "16px 20px 10px", color: "var(--ink)", borderBottom: "1.5px solid var(--rule)" }}>Build</div>
           {selected?.builds.map((b) => {
             const k = buildKind(b.name);
             const on = buildName === b.name;
             return (
               <button key={b.name} role="radio" aria-checked={on} className={`op${on ? " on" : ""}`} onClick={() => setBuild(b.name)}>
-                <b>{b.name}</b><span className="mo" style={{ fontSize: 10.5, color: k.color }}>{k.tag}</span>
+                <b>{b.name}</b><span className="code" style={{ fontSize: 10.5, color: k.color }}>{k.tag}</span>
                 <small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{buildText(b.description, selected.version) || `${display} ${selected.version ?? ""}`}</small>
-                {on && b.via && <small className="mo" style={{ fontSize: 10.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={b.via.split(" -> ")[0]}>{tildePath(b.via.split(" -> ")[0], home)}</small>}
+                {on && b.via && <small className="code" style={{ fontSize: 10.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={b.via.split(" -> ")[0]}>{tildePath(b.via.split(" -> ")[0], home)}</small>}
               </button>
             );
           })}
-          <div style={{ margin: "18px 20px", padding: "14px 16px", border: "1px solid var(--line)", borderTop: "1.5px solid var(--rule)", fontSize: 13, lineHeight: 1.5, color: "var(--ink2)" }}>
-            <div className="lb" style={{ color: "var(--ink)", marginBottom: 6 }}>In aura</div>
+          <div style={{ margin: "18px 20px", padding: "14px 16px", border: "1px solid var(--line)", borderTop: "1.5px solid var(--rule)", fontSize: 13, lineHeight: 1.5, color: "var(--ink-2)" }}>
+            <div className="lbl" style={{ color: "var(--ink)", marginBottom: 6 }}>In aura</div>
             Footer patches are not used here: aura draws its own stats. Prompt patches, hooks and egress still apply.
           </div>
           <div style={{ margin: "0 20px 18px" }}>
-            <div className="lb" style={{ color: "var(--ink)", marginBottom: 8 }}>Permissions</div>
+            <div className="lbl" style={{ color: "var(--ink)", marginBottom: 8 }}>Permissions</div>
             <div style={{ display: "flex" }} role="radiogroup" aria-label="Permissions">
               {(["bypass", "ask"] as const).map((m) => (
-                <button key={m} role="radio" aria-checked={permission === m} className={`bt sm${permission === m ? " on" : ""}`} style={{ flex: 1, justifyContent: "center" }} onClick={() => setPermission(m)}>{m === "bypass" ? "Bypass" : "Ask first"}</button>
+                <button key={m} role="radio" aria-checked={permission === m} className={`btn sm${permission === m ? " on" : ""}`} style={{ flex: 1, justifyContent: "center" }} onClick={() => setPermission(m)}>{m === "bypass" ? "Bypass" : "Ask first"}</button>
               ))}
             </div>
-            <label className="lb" style={{ display: "block", margin: "14px 0 6px", color: "var(--ink)" }} htmlFor="cwd">Working folder</label>
-            <input id="cwd" className="mo" value={tildePath(cwd, home)} title={cwd} onChange={(e) => setCwd(expandTilde(e.target.value, home))} style={{ width: "100%", height: 32, padding: "0 8px", border: "1px solid var(--line2)", background: "var(--bg)", fontSize: 11.5, borderRadius: 0 }} />
+            <label className="lbl" style={{ display: "block", margin: "14px 0 6px", color: "var(--ink)" }} htmlFor="cwd">Working folder</label>
+            <input id="cwd" className="code" value={tildePath(cwd, home)} title={cwd} onChange={(e) => setCwd(expandTilde(e.target.value, home))} style={{ width: "100%", height: 32, padding: "0 8px", border: "1px solid var(--line-2)", background: "var(--bg)", fontSize: 11.5, borderRadius: 0 }} />
           </div>
         </div>
 
         <div style={{ overflow: "auto", minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 14, padding: "10px 24px 8px", borderBottom: "1.5px solid var(--rule)", position: "sticky", top: 0, background: "var(--bg)", zIndex: 5 }}>
-            <span className="lb" style={{ color: "var(--ink)", flex: 1 }}>Route · where it runs</span>
+            <span className="lbl" style={{ color: "var(--ink)", flex: 1 }}>Route · where it runs</span>
             <div role="group" aria-label="View" style={{ display: "flex" }}>
-              <button className={`bt sm${view === "map" ? " on" : ""}`} aria-pressed={view === "map"} onClick={() => setView("map")}>Map</button>
-              <button className={`bt sm${view === "list" ? " on" : ""}`} aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
+              <button className={`btn sm${view === "map" ? " on" : ""}`} aria-pressed={view === "map"} onClick={() => setView("map")}>Map</button>
+              <button className={`btn sm${view === "list" ? " on" : ""}`} aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
             </div>
           </div>
-          {!doc && <div style={{ padding: 24, color: "var(--ink3)" }}>Loading routes…</div>}
-          {doc && all.length === 0 && <div style={{ padding: 24, color: "var(--ink3)" }}>{display} has no routes in the catalogue; it runs with its own default.</div>}
+          {!doc && <div style={{ padding: 24, color: "var(--ink-3)" }}>Loading routes…</div>}
+          {doc && all.length === 0 && <div style={{ padding: 24, color: "var(--ink-3)" }}>{display} has no routes in the catalogue; it runs with its own default.</div>}
           {doc && view === "map" && all.length > 0 && <RouteMap display={display} groups={groups} selectedId={route?.id ?? null} onPick={setRouteId} platform={boot?.platform} />}
           {doc && view === "list" && (
             <>
               <div style={{ display: "grid", gridTemplateColumns: "12px minmax(0, 1.5fr) 100px minmax(0, 1.1fr) 70px", gap: 14, padding: "12px 24px 10px", borderBottom: "1.5px solid var(--rule)" }}>
-                <span /><span className="lb" style={{ color: "var(--ink)" }}>Route · where it runs</span><span className="lb" style={{ color: "var(--ink)" }}>Billing</span>
-                <span className="lb" style={{ color: "var(--ink)" }}>Price or plan use</span><span className="lb" style={{ color: "var(--ink)", textAlign: "right" }}>Context</span>
+                <span /><span className="lbl" style={{ color: "var(--ink)" }}>Route · where it runs</span><span className="lbl" style={{ color: "var(--ink)" }}>Billing</span>
+                <span className="lbl" style={{ color: "var(--ink)" }}>Price or plan use</span><span className="lbl" style={{ color: "var(--ink)", textAlign: "right" }}>Context</span>
               </div>
               {groups.map((g) => (
                 <div key={g.key}>
-                  <div className="gp"><span className="lb">{g.title}</span><span /></div>
+                  <div className="gp"><span className="lbl">{g.title}</span><span /></div>
                   {g.routes.map((r) => (
                     <button key={r.id} className={`rt${route?.id === r.id ? " on" : ""}${r.disabled || r.health === "down" || r.limit ? " off" : ""}`} disabled={!!r.disabled} onClick={() => setRouteId(r.id)} aria-pressed={route?.id === r.id}>
                       <HealthDot health={r.health} />
@@ -246,26 +246,26 @@ export function StartScreen() {
               ))}
             </>
           )}
-          {hiddenCount > 0 && <div style={{ padding: "12px 24px", fontSize: 13, color: "var(--ink3)" }}>{hiddenCount} routes are hidden: nothing answers on them. <a href="#show" onClick={(e) => { e.preventDefault(); setShowHidden(true); }}>Show them →</a></div>}
-          {showHidden && hiddenGroups.size > 0 && <div style={{ padding: "12px 24px", fontSize: 13, color: "var(--ink3)" }}><a href="#hide" onClick={(e) => { e.preventDefault(); setShowHidden(false); }}>Hide them again</a></div>}
+          {hiddenCount > 0 && <div style={{ padding: "12px 24px", fontSize: 13, color: "var(--ink-3)" }}>{hiddenCount} routes are hidden: nothing answers on them. <a href="#show" onClick={(e) => { e.preventDefault(); setShowHidden(true); }}>Show them →</a></div>}
+          {showHidden && hiddenGroups.size > 0 && <div style={{ padding: "12px 24px", fontSize: 13, color: "var(--ink-3)" }}><a href="#hide" onClick={(e) => { e.preventDefault(); setShowHidden(false); }}>Hide them again</a></div>}
         </div>
       </div>
 
-      <footer style={{ display: "flex", alignItems: "center", gap: 20, padding: "14px 32px", background: "var(--chrome)", color: "#f4f6f4" }}>
+      <footer style={{ display: "flex", alignItems: "center", gap: 20, padding: "14px 32px", background: "var(--chrome)", color: "var(--on-chrome)" }}>
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div className="lb" style={{ color: "#848c86", marginBottom: 5 }}>This session will run</div>
+          <div className="lbl" style={{ color: "var(--on-chrome-3)", marginBottom: 5 }}>This session will run</div>
           {route && selected ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 10, whiteSpace: "nowrap", overflow: "hidden", fontSize: 16, fontWeight: 700, fontVariationSettings: '"wdth" 106' }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, whiteSpace: "nowrap", overflow: "hidden", fontSize: 16, fontWeight: 700 }}>
               <Ring />{display} {selected.version} · {buildName}
               <Wire /><Ring />{route.model}
               <Wire /><Ring warm={route.billing === "metered"} />{whereName(route)}
-              <span style={{ fontWeight: 400, color: route.limit ? "#e8806a" : "#b6bdb8", overflow: "hidden", textOverflow: "ellipsis" }}>· {summaryText(route, boot?.platform)}</span>
+              <span style={{ fontWeight: 400, color: route.limit ? "var(--chrome-attn)" : "var(--on-chrome-2)", overflow: "hidden", textOverflow: "ellipsis" }}>· {summaryText(route, boot?.platform)}</span>
             </div>
-          ) : <div style={{ fontSize: 15, color: "#b6bdb8" }}>Pick an agent with an answering route.</div>}
+          ) : <div style={{ fontSize: 15, color: "var(--on-chrome-2)" }}>Pick an agent with an answering route.</div>}
         </div>
-        {error && <span role="alert" style={{ color: "#e8806a", fontSize: 13, maxWidth: 360 }}>{error}</span>}
-        <button className="bt lg" style={{ background: "transparent", color: "#f4f6f4", borderColor: "#3a403c" }} onClick={() => go("sessions")}>Cancel <kbd style={{ color: "#848c86" }}>esc</kbd></button>
-        <button className="bt lg" disabled={!route || !buildName || busy} style={{ background: "#00713f", borderColor: "#00713f", color: "#fff" }} onClick={() => void start()}>Start session <kbd style={{ color: "#d6e9df" }}>⏎</kbd></button>
+        {error && <span role="alert" style={{ color: "var(--chrome-attn)", fontSize: 13, maxWidth: 360 }}>{error}</span>}
+        <button className="btn lg" style={{ background: "transparent", color: "var(--on-chrome)", borderColor: "var(--chrome-btn-line)" }} onClick={() => go("sessions")}>Cancel <kbd style={{ color: "var(--on-chrome-3)" }}>esc</kbd></button>
+        <button className="btn lg" disabled={!route || !buildName || busy} style={{ background: "var(--accent-fill)", borderColor: "var(--accent-fill)", color: "var(--on-accent)" }} onClick={() => void start()}>Start session <kbd style={{ color: "var(--on-chrome-2)" }}>⏎</kbd></button>
       </footer>
       {doctor.error && <ErrorLine error={doctor.error} />}
     </div>
@@ -281,11 +281,11 @@ export function summaryText(r: Route, platform?: string): string {
   return billingLabel(r.billing, platform);
 }
 
-const Ring = ({ warm }: { warm?: boolean }) => <span style={{ width: 8, height: 8, borderRadius: "50%", border: `2px solid ${warm ? "#e3a43a" : "#4f9fb0"}`, flex: "none", display: "inline-block" }} />;
-const Wire = () => <span style={{ width: 20, height: 2, background: "#4f9fb0", flex: "none" }} />;
+const Ring = ({ warm }: { warm?: boolean }) => <span style={{ width: 8, height: 8, borderRadius: "50%", border: `2px solid ${warm ? "var(--attn)" : "var(--bar)"}`, flex: "none", display: "inline-block" }} />;
+const Wire = () => <span style={{ width: 20, height: 2, background: "var(--bar)", flex: "none" }} />;
 
 function Big({ v, l }: { v: string; l: string }) {
-  return <div><div style={{ fontWeight: 800, fontSize: 30, letterSpacing: "-.03em", fontVariationSettings: '"wdth" 114' }}>{v}</div><div className="lb" style={{ fontSize: 9 }}>{l}</div></div>;
+  return <div><div style={{ fontWeight: 700, fontSize: 30, letterSpacing: "-.03em" }}>{v}</div><div className="lbl" style={{ fontSize: 9 }}>{l}</div></div>;
 }
 
 export function RouteMap({ display, groups, selectedId, onPick, platform }: { display: string; groups: Group[]; selectedId: string | null; onPick: (id: string) => void; platform?: string }) {

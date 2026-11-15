@@ -14,14 +14,14 @@ import { needsYou } from "./state/events";
 import { loadRoutes } from "./state/routes";
 import { StoreProvider, useAsync, useStore } from "./state/store";
 import { useTheme } from "./theme";
-import { folderLine, userHome } from "./format";
+import { tildePath, middleEllipsis, usd, userHome } from "./format";
 import { useStartFolder } from "./state/folder";
 
 function Shell() {
   const loc = useLoc();
   const [theme, toggleTheme] = useTheme();
   const [palette, setPalette] = useState(false);
-  const { sessions, logs, boot, toast, say, conn, agents } = useStore();
+  const { sessions, logs, boot, toast, say, conn, agents, money } = useStore();
 
   const current = useMemo(() => {
     if (loc.id) return sessions.find((s) => s.id === loc.id) ?? null;
@@ -35,7 +35,9 @@ function Shell() {
   const sessionCwd = detail.data?.cwd;
   const cwd = loc.screen === "start" ? startFolder ?? boot?.cwd_default ?? "" : sessionCwd ?? boot?.cwd_default ?? "";
   const branch = loc.screen === "start" ? (cwd === boot?.cwd_default ? boot?.branch : null) : sessionCwd ? detail.data?.branch : boot?.branch;
-  const meta = folderLine(cwd, home, branch);
+  const folder = middleEllipsis(tildePath(cwd, home), 48);
+  const weekPcts = (money?.plan_windows ?? []).filter((w) => /week|7\s*d/i.test(w.window)).map((w) => w.used_pct);
+  const cash = { today: usd(money?.charged.total_usd), weekPct: weekPcts.length ? Math.max(...weekPcts) : null };
   const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
 
   const undo = useCallback(async () => {
@@ -100,11 +102,10 @@ function Shell() {
 
   const screen = loc.screen;
   return (
-    <div className={`g t-${theme}`}>
+    <div className={`app t-${theme}`}>
       <Chrome
         screen={screen} theme={theme} onTheme={toggleTheme} onPalette={() => setPalette(true)}
-        search={screen === "sessions"}
-        meta={screen === "sessions" || screen === "start" ? meta : screen === "routes" ? `gateway catalogue · ${agents.length} agents` : conn ? "connected to the local aura server" : "reconnecting…"}
+        folder={cwd ? folder : undefined} branch={branch} status={conn ? undefined : "reconnecting…"} cash={cash}
         permission={permission}
         newSession={screen !== "start"}
       />

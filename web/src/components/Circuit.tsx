@@ -64,19 +64,19 @@ export function Circuit(p: {
   return (
     <div style={{ position: "relative", minHeight: height, backgroundColor: "var(--bg)", backgroundImage: "radial-gradient(var(--line) 1px, transparent 1px)", backgroundSize: "26px 26px" }}>
       {p.cols.map((c, i) => (
-        <span key={i} className="lb" style={{ position: "absolute", left: `${c.x}%`, top: 16, color: "var(--ink)" }}>{c.title}</span>
+        <span key={i} className="lbl" style={{ position: "absolute", left: `${c.x}%`, top: 16, color: "var(--ink)" }}>{c.title}</span>
       ))}
       <svg viewBox={`0 0 1000 ${height}`} preserveAspectRatio="none" width="100%" height={height} aria-hidden="true" style={{ position: "absolute", left: 0, top: 0 }}>
         {wires.map(({ e, d }, i) => {
           const common = { d, fill: "none", vectorEffect: "non-scaling-stroke" as const };
           switch (e.kind) {
             case "live":
-              return <g key={i}><path {...common} style={{ stroke: "var(--green)" }} strokeWidth="3" /><path {...common} style={{ stroke: "#ffffff", animation: "flow 1s linear infinite" }} strokeWidth="3" strokeDasharray="3 17" /></g>;
-            case "sel": return <path key={i} {...common} style={{ stroke: "var(--green)" }} strokeWidth="3" />;
-            case "wait": return <path key={i} {...common} style={{ stroke: "var(--amber)" }} strokeWidth="2.4" strokeDasharray="7 5" />;
-            case "use": return <path key={i} {...common} style={{ stroke: "var(--teal)" }} strokeWidth="2" />;
-            case "dotted": return <path key={i} {...common} style={{ stroke: "var(--teal)" }} strokeWidth="2" strokeDasharray="2 4" />;
-            default: return <path key={i} {...common} style={{ stroke: "var(--dim)" }} strokeWidth="1.5" />;
+              return <g key={i}><path {...common} style={{ stroke: "var(--accent)" }} strokeWidth="3" /><path {...common} style={{ stroke: "var(--bg)", animation: "flow 1s linear infinite" }} strokeWidth="3" strokeDasharray="3 17" /></g>;
+            case "sel": return <path key={i} {...common} style={{ stroke: "var(--accent)" }} strokeWidth="3" />;
+            case "wait": return <path key={i} {...common} style={{ stroke: "var(--attn)" }} strokeWidth="2.4" strokeDasharray="7 5" />;
+            case "use": return <path key={i} {...common} style={{ stroke: "var(--bar)" }} strokeWidth="2" />;
+            case "dotted": return <path key={i} {...common} style={{ stroke: "var(--bar)" }} strokeWidth="2" strokeDasharray="2 4" />;
+            default: return <path key={i} {...common} style={{ stroke: "var(--line-2)" }} strokeWidth="1.5" />;
           }
         })}
       </svg>
@@ -95,7 +95,7 @@ export function Circuit(p: {
         );
       })}
       {wires.filter((w) => w.e.label).map(({ e, lx, ly }, i) => (
-        <span key={i} className="el" style={{ left: `${lx}%`, top: ly - 8, color: e.kind === "wait" ? "var(--amber)" : e.kind === "live" || e.kind === "sel" ? "var(--green)" : undefined, borderColor: e.kind === "wait" ? "var(--amber)" : e.kind === "live" || e.kind === "sel" ? "var(--green)" : undefined }}>{e.label}</span>
+        <span key={i} className="el" style={{ left: `${lx}%`, top: ly - 8, color: e.kind === "wait" ? "var(--attn)" : e.kind === "live" || e.kind === "sel" ? "var(--accent)" : undefined, borderColor: e.kind === "wait" ? "var(--attn)" : e.kind === "live" || e.kind === "sel" ? "var(--accent)" : undefined }}>{e.label}</span>
       ))}
       {p.footer}
     </div>

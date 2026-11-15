@@ -16,8 +16,13 @@ export function Chrome(p: {
   theme: Theme;
   onTheme: () => void;
   onPalette: () => void;
-  search?: boolean;
-  meta?: string;
+  /** The working folder (already shortened) and its branch, shown in code type. */
+  folder?: string;
+  branch?: string | null;
+  /** Shown instead of the folder, e.g. while the connection is down. */
+  status?: string;
+  /** "$X today · week N%": today's charged amount and the tightest weekly plan window. */
+  cash?: { today: string; weekPct: number | null };
   permission?: "bypass" | "ask" | null;
   newSession?: boolean;
   extra?: ReactNode;
@@ -27,28 +32,27 @@ export function Chrome(p: {
     <header className="chrome">
       <a className="brand" href={href("sessions")} aria-label="aura-ai, sessions">
         <img src={markUrl} alt="" />
-        <b>aura<i>·</i>ai</b>
+        <span>aura<span className="brand-dot">·</span>ai</span>
       </a>
-      <nav style={{ display: "flex" }} aria-label="Screens">
+      <nav className="nav" aria-label="Screens">
         {NAV.map((n) => (
-          <a key={n.id} className={`nv${active === n.id ? " on" : ""}`} href={href(n.id)} aria-current={active === n.id ? "page" : undefined}>{n.label}</a>
+          <a key={n.id} className={active === n.id ? "on" : undefined} href={href(n.id)} aria-current={active === n.id ? "page" : undefined}>{n.label}</a>
         ))}
       </nav>
-      {p.search ? (
-        <button className="search" onClick={p.onPalette} aria-label="Search sessions, switch route, run a command">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
-          <span>Search sessions, switch route, run a command</span>
-          <kbd>⌘K</kbd>
-        </button>
-      ) : (
-        <div style={{ flex: 1 }} />
+      <button type="button" className="search" onClick={p.onPalette} aria-label="Search sessions, switch route, run a command">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
+        <span>Search sessions, switch route, run a command</span>
+        <kbd>⌘K</kbd>
+      </button>
+      {p.status ? <div className="crumb" role="status">{p.status}</div> : p.folder ? <div className="crumb" title={p.folder}><b>{p.folder}</b>{p.branch ? ` · ${p.branch}` : ""}</div> : null}
+      {p.cash && (
+        <div className="cash"><b>{p.cash.today}</b> today{p.cash.weekPct != null && <> · week <b>{Math.round(p.cash.weekPct)}%</b></>}</div>
       )}
-      {p.meta && <span className="meta">{p.meta}</span>}
       {p.permission && (
         <span className={`bypass ${p.permission}`}><i aria-hidden="true" />{p.permission === "bypass" ? "Bypass" : "Ask"}</span>
       )}
       {p.extra}
-      <button className="theme" onClick={p.onTheme} aria-label={p.theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} title="Light / dark">
+      <button type="button" className="theme" onClick={p.onTheme} aria-label={p.theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} title="Light / dark">
         {p.theme === "dark" ? (
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>
         ) : (
@@ -56,7 +60,7 @@ export function Chrome(p: {
         )}
       </button>
       {p.newSession !== false && (
-        <button className="bt go" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
+        <button type="button" className="btn fill" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
       )}
     </header>
   );

@@ -1,0 +1,23 @@
+/* Routes screen and the circuit map (components/Circuit.tsx). Owned by the routes worker. Colours only from tokens.css. */
+.nd { position: absolute; height: 46px; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 18px; background: var(--bg); border: 1px solid var(--line-2); font-family: var(--ui); text-align: left; cursor: pointer; border-radius: 0; color: var(--ink); }
+.nd b { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.nd small { display: block; font-family: var(--code); font-size: 9.5px; letter-spacing: .04em; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: uppercase; }
+.nd .pl, .nd .pr { position: absolute; top: 50%; width: 9px; height: 9px; margin-top: -6.5px; border-radius: 50%; border: 2px solid var(--bar); background: var(--bg); }
+.nd .pl { left: -7px; }
+.nd .pr { right: -7px; }
+.nd.live { border-color: var(--accent); box-shadow: 0 0 0 1px var(--line-2); }
+.nd.live .pl, .nd.live .pr { border-color: var(--accent); }
+.nd.wait { border-color: var(--attn); }
+.nd.wait .pl, .nd.wait .pr { border-color: var(--attn); }
+.nd.sel { outline: 2px solid var(--ink); outline-offset: 2px; }
+.nd.dim { opacity: .42; }
+.nd.dim:hover, .nd.dim:focus-visible { opacity: .85; }
+.el { position: absolute; transform: translate(-50%, -100%); padding: 1px 6px; font-size: 9.5px; background: var(--bg); border: 1px solid var(--line-2); font-family: var(--code); color: var(--ink-2); white-space: nowrap; }
+.flt { display: flex; align-items: center; gap: 9px; padding: 6px 0; font-size: 13px; color: var(--ink-2); cursor: pointer; }
+.flt input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
+.flt > span:last-child { margin-left: auto; font-family: var(--code); font-size: 10.5px; color: var(--ink-3); }
+.alt { display: grid; grid-template-columns: 10px minmax(0, 1fr) 100px; gap: 4px 10px; align-items: center; padding: 10px 0; border: 0; border-top: 1px solid var(--line); font-size: 13px; width: 100%; background: none; text-align: left; cursor: pointer; color: var(--ink); border-radius: 0; }
+.alt b { font-weight: 700; }
+.alt b span { font-weight: 400; color: var(--ink-3); }
+.alt small { grid-column: 2 / 4; font-family: var(--code); font-size: 10.5px; color: var(--ink-3); }
+.alt.on { box-shadow: inset 3px 0 0 var(--accent); padding-left: 8px; background: var(--sunken); }

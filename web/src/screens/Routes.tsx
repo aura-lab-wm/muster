@@ -3,7 +3,7 @@ import { api } from "../api/client";
 import type { Billing, Health, Route, SessionSummary } from "../api/types";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { Chip, StatusGlyph } from "../components/ui";
-import { BILLING_LABEL, HEALTH_LABEL, billingLabel, pct, price, routeNote, tokens, usd, whereName } from "../format";
+import { BILLING_LABEL, HEALTH_LABEL, pct, price, routeNote, tokens, usd, whereName } from "../format";
 import { useRouteDocs } from "../state/routes";
 import { turnTokensPerSec } from "../state/events";
 import { useStore } from "../state/store";
@@ -134,26 +134,26 @@ export function RoutesScreen() {
 
   return (
     <div className="cols" style={{ display: "grid", gridTemplateColumns: "248px minmax(0, 1fr) 340px", minHeight: 0 }}>
-      <aside className="side" aria-label="Filters" style={{ background: "var(--rail)", borderRight: "1px solid var(--line)", overflow: "auto", padding: "16px 18px" }}>
-        <div className="lb" style={{ color: "var(--ink)", paddingBottom: 8, borderBottom: "1.5px solid var(--rule)", marginBottom: 8 }}>Show</div>
+      <aside className="side" aria-label="Filters" style={{ background: "var(--panel)", borderRight: "1px solid var(--line)", overflow: "auto", padding: "16px 18px" }}>
+        <div className="lbl" style={{ color: "var(--ink)", paddingBottom: 8, borderBottom: "1.5px solid var(--rule)", marginBottom: 8 }}>Show</div>
         <label className="flt"><input type="radio" name="show" checked={mode === "live"} disabled={noneLive} onChange={() => setMode("live")} /><span>Live sessions and their options</span><span /></label>
         <label className="flt"><input type="radio" name="show" checked={mode === "every"} onChange={() => setMode("every")} /><span>Every route</span><span>{unique.length}</span></label>
-        <div className="lb" style={{ color: "var(--ink)", padding: "16px 0 8px", borderBottom: "1.5px solid var(--rule)", marginBottom: 8 }}>Billing</div>
+        <div className="lbl" style={{ color: "var(--ink)", padding: "16px 0 8px", borderBottom: "1.5px solid var(--rule)", marginBottom: 8 }}>Billing</div>
         {BILLINGS.filter((b) => bcount(b) > 0 || b === "plan").map((b) => (
-          <label key={b} className="flt"><input type="checkbox" checked={on[b]} onChange={() => setOn((x) => ({ ...x, [b]: !x[b] }))} /><span className={`chip ${b}`}>{billingLabel(b, boot?.platform)}</span><span>{bcount(b)}</span></label>
+          <label key={b} className="flt"><input type="checkbox" checked={on[b]} onChange={() => setOn((x) => ({ ...x, [b]: !x[b] }))} /><Chip billing={b} platform={boot?.platform} /><span>{bcount(b)}</span></label>
         ))}
-        <div className="lb" style={{ color: "var(--ink)", padding: "16px 0 8px", borderBottom: "1.5px solid var(--rule)", marginBottom: 8 }}>Health</div>
+        <div className="lbl" style={{ color: "var(--ink)", padding: "16px 0 8px", borderBottom: "1.5px solid var(--rule)", marginBottom: 8 }}>Health</div>
         {(["ok", "cold", "down"] as Health[]).map((h) => (
           <div key={h} className="flt" style={{ cursor: "default" }}><Dot health={h} /><span>{HEALTH_LABEL[h]}</span><span>{hcount(h)}</span></div>
         ))}
-        {hcount("down") > 0 && <div style={{ marginTop: 16, fontSize: 12, lineHeight: 1.5, color: "var(--ink3)" }}>{hcount("down")} routes are not answering and show dimmed.</div>}
+        {hcount("down") > 0 && <div style={{ marginTop: 16, fontSize: 12, lineHeight: 1.5, color: "var(--ink-3)" }}>{hcount("down")} routes are not answering and show dimmed.</div>}
       </aside>
 
       <main style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gridTemplateRows: "auto minmax(0, 1fr)", minWidth: 0, minHeight: 0, overflow: "hidden" }}>
         <section style={{ display: "flex", alignItems: "flex-end", gap: 22, padding: "16px 26px 14px", borderBottom: "1.5px solid var(--rule)" }}>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="lb" style={{ color: "var(--live)", marginBottom: 6 }}>● Live · {liveSessions.length} sessions</div>
-            <h1 style={{ margin: 0, fontWeight: 800, fontSize: 30, letterSpacing: "-.03em", fontVariationSettings: '"wdth" 116', whiteSpace: "nowrap" }}>Every agent, every <span style={{ color: "var(--green)" }}>route</span></h1>
+            <div className="lbl" style={{ color: "var(--accent)", marginBottom: 6 }}>● Live · {liveSessions.length} sessions</div>
+            <h1 style={{ margin: 0, fontWeight: 700, fontSize: 30, letterSpacing: "-.03em", whiteSpace: "nowrap" }}>Every agent, every <span style={{ color: "var(--accent)" }}>route</span></h1>
           </div>
           <div style={{ display: "flex", gap: 26 }}>
             <Big v={String(providers)} l="Providers in use" />
@@ -168,14 +168,14 @@ export function RoutesScreen() {
               nodes={circuit.nodes} edges={circuit.edges} rowH={80} platform={boot?.platform} minHeight={420}
               onSelect={(id) => { const m = /^[am]:(.+)$/.exec(id); if (m) { setSelId(m[1]); setAlt(null); } }}
               footer={
-                <div style={{ position: "absolute", left: "4%", bottom: 14, display: "flex", gap: 20, fontSize: 12, color: "var(--ink3)", flexWrap: "wrap" }}>
-                  <Key c="var(--green)" h={3} t="live, tokens flowing" /><Key c="var(--amber)" h={2.4} dash t="waiting on you" /><Key c="var(--teal)" h={2} t="in use" /><Key c="var(--dim)" h={2} t="available" />
+                <div style={{ position: "absolute", left: "4%", bottom: 14, display: "flex", gap: 20, fontSize: 12, color: "var(--ink-3)", flexWrap: "wrap" }}>
+                  <Key c="var(--accent)" h={3} t="live, tokens flowing" /><Key c="var(--attn)" h={2.4} dash t="waiting on you" /><Key c="var(--bar)" h={2} t="in use" /><Key c="var(--line-2)" h={2} t="available" />
                 </div>
               }
             />
           ) : (
             <>
-              <div style={{ padding: "12px 26px 0", fontSize: 13, color: "var(--ink3)", position: "relative", zIndex: 2 }}>
+              <div style={{ padding: "12px 26px 0", fontSize: 13, color: "var(--ink-3)", position: "relative", zIndex: 2 }}>
                 {noneLive ? "No live sessions, so every route of every agent is shown. Start a session to see its own wires." : `${unique.filter((r) => on[r.billing]).length} routes across ${agents.length} agents, grouped by where they run.`}
               </div>
               <RouteMap display="Every agent" groups={groupRoutes(unique.filter((r) => on[r.billing]))} selectedId={sel?.route ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} />
@@ -185,27 +185,27 @@ export function RoutesScreen() {
       </main>
 
       <aside className="side" aria-label="Selected route" style={{ background: "var(--bg)", borderLeft: "1px solid var(--line)", overflow: "auto" }}>
-        {!sel ? <div style={{ padding: 20, color: "var(--ink3)" }}>No live session. Start one to see its route.</div> : (
+        {!sel ? <div style={{ padding: 20, color: "var(--ink-3)" }}>No live session. Start one to see its route.</div> : (
           <>
             <div style={{ padding: "16px 20px", borderBottom: "1.5px solid var(--rule)" }}>
-              <div className="lb" style={{ color: "var(--green)", marginBottom: 8 }}>Selected route</div>
-              <div style={{ fontWeight: 700, fontSize: 16, lineHeight: 1.35, fontVariationSettings: '"wdth" 106' }}>
-                {dn(sel.agent)} <span style={{ color: "var(--teal)" }}>→</span> {selRoute?.model ?? sel.route} <span style={{ color: "var(--teal)" }}>→</span> {selRoute ? whereName(selRoute) : ""}
+              <div className="lbl" style={{ color: "var(--accent)", marginBottom: 8 }}>Selected route</div>
+              <div style={{ fontWeight: 700, fontSize: 16, lineHeight: 1.35 }}>
+                {dn(sel.agent)} <span style={{ color: "var(--bar)" }}>→</span> {selRoute?.model ?? sel.route} <span style={{ color: "var(--bar)" }}>→</span> {selRoute ? whereName(selRoute) : ""}
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8 }}>
                 <Chip billing={sel.billing} platform={boot?.platform} />
-                <span style={{ fontSize: 12.5, color: "var(--ink3)" }}>{sel.billing === "plan" ? "$0 per call · uses plan windows" : selRoute ? price(selRoute) : ""}</span>
+                <span style={{ fontSize: 12.5, color: "var(--ink-3)" }}>{sel.billing === "plan" ? "$0 per call · uses plan windows" : selRoute ? price(selRoute) : ""}</span>
               </div>
             </div>
             <div style={{ padding: "14px 20px", borderBottom: "1px solid var(--line)" }}>
               <div className="kv"><span>Sessions on it</span><b>{sameRoute.length} · {sameRoute.map((s) => dn(s.agent)).join(", ")}</b></div>
               <div className="kv"><span>Context</span><b>{sel.context ? `${tokens(sel.context.used)} / ${tokens(sel.context.size)}` : "–"}</b></div>
-              <div className="kv"><span>Cache</span><b style={{ color: "var(--mint)" }}>{log?.cacheRead ? "HOT" : "–"}</b></div>
+              <div className="kv"><span>Cache</span><b style={{ color: "var(--cache)" }}>{log?.cacheRead ? "HOT" : "–"}</b></div>
               <div className="kv"><span>API value today</span><b>{sel.cost ? usd(sel.cost.est_usd, true) : "–"}</b></div>
               {wins.length > 0 && <div className="kv"><span>5 hours · week</span><b>{wins.map((w) => `${Math.round(w.used_pct)}%`).join(" · ")}</b></div>}
             </div>
             <div style={{ padding: "14px 20px" }}>
-              <div className="lb" style={{ color: "var(--ink)", marginBottom: 4 }}>Switch this session to</div>
+              <div className="lbl" style={{ color: "var(--ink)", marginBottom: 4 }}>Switch this session to</div>
               <div role="radiogroup" aria-label="Switch this session to">
                 {alternatives.map((a) => (
                   <button key={a.id} role="radio" aria-checked={alt === a.id} className={`alt${alt === a.id ? " on" : ""}`} disabled={!!a.disabled} style={a.disabled ? { opacity: 0.5, cursor: "not-allowed" } : undefined} onClick={() => setAlt(a.id)}>
@@ -215,11 +215,11 @@ export function RoutesScreen() {
                     <small>{a.limit ? routeNote(a) : a.disabled ?? (a.health === "cold" ? `${price(a)} · cold, loads on first message` : price(a))}</small>
                   </button>
                 ))}
-                {alternatives.length === 0 && <div style={{ fontSize: 13, color: "var(--ink3)", padding: "8px 0" }}>No other routes match the filters.</div>}
+                {alternatives.length === 0 && <div style={{ fontSize: 13, color: "var(--ink-3)", padding: "8px 0" }}>No other routes match the filters.</div>}
               </div>
               <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
-                <button className="bt go" disabled={!chosen || !!chosen.disabled} onClick={() => void doSwitch()}>Switch route <kbd>⌘R</kbd></button>
-                <button className={`bt${compare ? " on" : ""}`} disabled={!chosen} aria-pressed={compare} onClick={() => setCompare((c) => !c)}>Compare</button>
+                <button className="btn fill" disabled={!chosen || !!chosen.disabled} onClick={() => void doSwitch()}>Switch route <kbd>⌘R</kbd></button>
+                <button className={`btn${compare ? " on" : ""}`} disabled={!chosen} aria-pressed={compare} onClick={() => setCompare((c) => !c)}>Compare</button>
               </div>
               {compare && chosen && selRoute && (
                 <table className="tbl" style={{ marginTop: 12, fontSize: 12 }}>
@@ -232,7 +232,7 @@ export function RoutesScreen() {
                   </tbody>
                 </table>
               )}
-              <div style={{ marginTop: 10, fontSize: 12, lineHeight: 1.5, color: "var(--ink3)" }}>Switching across providers starts a new process and resumes the session; aura carries the turns over.</div>
+              <div style={{ marginTop: 10, fontSize: 12, lineHeight: 1.5, color: "var(--ink-3)" }}>Switching across providers starts a new process and resumes the session; aura carries the turns over.</div>
             </div>
           </>
         )}
@@ -242,7 +242,7 @@ export function RoutesScreen() {
 }
 
 function Big({ v, l }: { v: string; l: string }) {
-  return <div><div style={{ fontWeight: 800, fontSize: 24, letterSpacing: "-.03em", fontVariationSettings: '"wdth" 112' }}>{v}</div><div className="lb" style={{ fontSize: 9 }}>{l}</div></div>;
+  return <div><div style={{ fontWeight: 700, fontSize: 24, letterSpacing: "-.03em" }}>{v}</div><div className="lbl" style={{ fontSize: 9 }}>{l}</div></div>;
 }
 
 function Key({ c, h, t, dash }: { c: string; h: number; t: string; dash?: boolean }) {

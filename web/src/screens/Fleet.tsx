@@ -32,22 +32,22 @@ export function FleetScreen() {
               return (
                 <tr key={r.agent}>
                   <td><AgentName name={r.agent} display={agentDisplay(r.agent, r.display)} size={15} /></td>
-                  <td className="mo" style={{ fontSize: 12 }}>{r.version ?? "–"}</td>
+                  <td className="code" style={{ fontSize: 12 }}>{r.version ?? "–"}</td>
                   <td>{driverLabel(r.driver)}</td>
-                  <td className="wrapok"><span className="mo bl">{r.builds.map((b) => <span key={b}>{b}</span>)}</span></td>
-                  <td><span className="mo" style={{ fontSize: 11, color: r.patch_state === "patched" ? "var(--live)" : "var(--ink2)" }}>{(r.patch_state ?? "none").toUpperCase()}</span></td>
-                  <td className="r mo">{r.sessions_7d}</td>
+                  <td className="wrapok"><span className="code bl">{r.builds.map((b) => <span key={b}>{b}</span>)}</span></td>
+                  <td><span className="code" style={{ fontSize: 11, color: r.patch_state === "patched" ? "var(--accent)" : "var(--ink-2)" }}>{(r.patch_state ?? "none").toUpperCase()}</span></td>
+                  <td className="r code">{r.sessions_7d}</td>
                   <td style={{ fontSize: 13, maxWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }} title={r.last_route_label ?? r.last_route ?? undefined}>{r.last_route_label ?? r.last_route ?? "–"}</td>
-                  <td className="mo" style={{ fontSize: 11.5, color: "var(--ink3)" }}>{ago(r.last_started_at)}</td>
+                  <td className="code" style={{ fontSize: 11.5, color: "var(--ink-3)" }}>{ago(r.last_started_at)}</td>
                   <td className="wrapok">
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 8, verticalAlign: "top" }}>
-                      <HealthDot health={r.health} /><b style={{ fontWeight: 600, color: r.health === "ok" ? undefined : "var(--red)" }}>{label}</b>
+                      <HealthDot health={r.health} /><b style={{ fontWeight: 600, color: r.health === "ok" ? undefined : "var(--del-ink)" }}>{label}</b>
                     </span>
-                    {short && <div style={{ fontSize: 12.5, color: "var(--ink3)", marginTop: 2 }}>{short}</div>}
+                    {short && <div style={{ fontSize: 12.5, color: "var(--ink-3)", marginTop: 2 }}>{short}</div>}
                     {r.health_reason && r.health_reason !== short && (
                       <details style={{ fontSize: 12, marginTop: 2 }}>
-                        <summary style={{ cursor: "pointer", color: "var(--ink3)" }}>Full detail</summary>
-                        <div className="mo" style={{ fontSize: 11, lineHeight: 1.5, color: "var(--ink2)", overflowWrap: "anywhere", whiteSpace: "normal", marginTop: 4 }}>{r.health_reason}</div>
+                        <summary style={{ cursor: "pointer", color: "var(--ink-3)" }}>Full detail</summary>
+                        <div className="code" style={{ fontSize: 11, lineHeight: 1.5, color: "var(--ink-2)", overflowWrap: "anywhere", whiteSpace: "normal", marginTop: 4 }}>{r.health_reason}</div>
                       </details>
                     )}
                   </td>

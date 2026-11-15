@@ -1,0 +1,10 @@
+/* Fleet screen. Owned by the fleet worker. Colours only from tokens.css. */
+.tbl.fleet { table-layout: fixed; }
+.tbl.fleet td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tbl.fleet td.wrapok { white-space: normal; overflow: visible; }
+.tbl.fleet .bl { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 11.5px; }
+.tbl.fleet .bl span { white-space: nowrap; }
+.tbl.fleet td.wrapok .code { overflow-wrap: anywhere; }
+.agn { white-space: nowrap; }
+.tbl.fleet th { padding-left: 12px; padding-right: 12px; letter-spacing: .06em; }
+.tbl.fleet td { padding-left: 12px; padding-right: 12px; }

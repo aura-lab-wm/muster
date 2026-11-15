@@ -33,12 +33,12 @@ export function Palette({ cmds, onClose }: { cmds: Cmd[]; onClose: () => void })
             else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
           }} />
         <div id="pal-list" role="listbox" style={{ overflow: "auto" }}>
-          {shown.length === 0 && <div style={{ padding: 16, color: "var(--ink3)" }}>No match.</div>}
+          {shown.length === 0 && <div style={{ padding: 16, color: "var(--ink-3)" }}>No match.</div>}
           {shown.map((c, k) => (
             <button key={c.id} id={`pal-${k}`} role="option" aria-selected={k === i} className="opt" tabIndex={-1} onMouseMove={() => setI(k)} onClick={() => run(c)}>
-              <span className="lb" style={{ width: 72, flex: "none" }}>{c.group}</span>
+              <span className="lbl" style={{ width: 72, flex: "none" }}>{c.group}</span>
               <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.label}</span>
-              {c.hint && <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{c.hint}</span>}
+              {c.hint && <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{c.hint}</span>}
             </button>
           ))}
         </div>

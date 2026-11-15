@@ -11,7 +11,7 @@ import { useAsync, useStore, type History, type SessionRow } from "../state/stor
 
 const PROVIDER: Record<string, string> = { claude: "Anthropic", codex: "OpenAI", grok: "xAI" };
 const ringColor = (s: SessionRow) =>
-  s.status === "streaming" ? "var(--mint)" : s.status === "waiting" ? "var(--amber)" : s.status === "done" ? "var(--teal)" : "var(--ink3)";
+  s.status === "streaming" ? "var(--cache)" : s.status === "waiting" ? "var(--attn)" : s.status === "done" ? "var(--bar)" : "var(--ink-3)";
 
 function errText(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : String(e);
@@ -51,11 +51,11 @@ export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette
 
 function NoSession() {
   return (
-    <main style={{ display: "grid", placeItems: "center", color: "var(--ink3)" }}>
+    <main style={{ display: "grid", placeItems: "center", color: "var(--ink-3)" }}>
       <div style={{ textAlign: "center" }}>
         <div className="num" style={{ fontSize: 30, marginBottom: 10 }}>No sessions yet</div>
         <div style={{ marginBottom: 16 }}>Start one with an agent, a build and a route.</div>
-        <button className="bt go lg" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
+        <button className="btn fill lg" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
       </div>
     </main>
   );
@@ -82,33 +82,33 @@ function Rail({ current }: { current: string | null }) {
   };
 
   return (
-    <aside className="side" aria-label="Sessions" style={{ display: "flex", flexDirection: "column", minHeight: 0, background: "var(--rail)", borderRight: "1px solid var(--line)" }}>
+    <aside className="side" aria-label="Sessions" style={{ display: "flex", flexDirection: "column", minHeight: 0, background: "var(--panel)", borderRight: "1px solid var(--line)" }}>
       <div style={{ padding: "16px 16px 10px", display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-        <span className="lb" style={{ color: "var(--amber)" }}>Needs you</span>
-        <span className="mo" style={{ fontSize: 11, fontWeight: 600, color: "var(--amber)" }}>{inbox.length}</span>
+        <span className="lbl" style={{ color: "var(--attn)" }}>Needs you</span>
+        <span className="code" style={{ fontSize: 11, fontWeight: 600, color: "var(--attn)" }}>{inbox.length}</span>
       </div>
       <div style={{ maxHeight: "38%", overflow: "auto", flex: "none" }}>
-        {inbox.length === 0 && <div style={{ margin: "0 16px 8px", fontSize: 12.5, color: "var(--ink3)" }}>Nothing is waiting on you.</div>}
+        {inbox.length === 0 && <div style={{ margin: "0 16px 8px", fontSize: 12.5, color: "var(--ink-3)" }}>Nothing is waiting on you.</div>}
         {inbox.map(({ session, perm }) => {
           const sum = sessions.find((s) => s.id === session);
           const waited = sum ? Math.max(0, Math.round((Date.now() - Date.parse(sum.started_at) - perm.t) / 1000)) : 0;
           const opts = perm.options;
           return (
-            <div key={perm.id} data-perm={perm.id} style={{ margin: "0 12px 8px", padding: "13px 14px", background: "var(--bg)", border: "1px solid var(--amber)", boxShadow: "var(--lift)" }}>
+            <div key={perm.id} data-perm={perm.id} style={{ margin: "0 12px 8px", padding: "13px 14px", background: "var(--bg)", border: "1px solid var(--attn)", boxShadow: "0 0 0 1px var(--line-2)" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13.5 }}>
                 <span className="glyph wait" aria-hidden="true" style={{ width: 8, height: 8 }} />
-                <b style={{ fontVariationSettings: '"wdth" 108' }}>{sum ? sum.agent : session}</b>
-                <span style={{ color: "var(--ink3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{sum?.route.replace(/^claude-/, "")}</span>
+                <b style={{ }}>{sum ? sum.agent : session}</b>
+                <span style={{ color: "var(--ink-3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{sum?.route.replace(/^claude-/, "")}</span>
                 <span style={{ flex: 1 }} />
-                <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{Math.floor(waited / 60)}:{pad2(waited % 60)}</span>
+                <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{Math.floor(waited / 60)}:{pad2(waited % 60)}</span>
               </div>
-              <div style={{ margin: "8px 0 4px", fontSize: 13, color: "var(--ink2)" }}>{permissionVerb(perm.tool)}</div>
-              <div className="mo" style={{ padding: "7px 9px", background: "var(--tint)", fontSize: 12, color: "var(--ink)", marginBottom: 11, overflowWrap: "anywhere" }}>{perm.title}</div>
+              <div style={{ margin: "8px 0 4px", fontSize: 13, color: "var(--ink-2)" }}>{permissionVerb(perm.tool)}</div>
+              <div className="code" style={{ padding: "7px 9px", background: "var(--sunken)", fontSize: 12, color: "var(--ink)", marginBottom: 11, overflowWrap: "anywhere" }}>{perm.title}</div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 6 }}>
-                {opts.includes("allow_once") && <button className="bt sm go" style={{ gridColumn: "1 / 3", justifyContent: "center" }} disabled={busy === perm.id} onClick={() => decide(session, perm.id, "allow_once")}>Allow once <kbd>⌘⏎</kbd></button>}
-                {opts.includes("allow_always") && <button className="bt sm" style={{ justifyContent: "center" }} disabled={busy === perm.id} onClick={() => decide(session, perm.id, "allow_always")}>Always allow</button>}
-                {opts.includes("reject_once") && <button className="bt sm" style={{ justifyContent: "center" }} disabled={busy === perm.id} onClick={() => decide(session, perm.id, "reject_once")}>Reject</button>}
-                {opts.includes("reject_always") && !opts.includes("reject_once") && <button className="bt sm" style={{ justifyContent: "center" }} disabled={busy === perm.id} onClick={() => decide(session, perm.id, "reject_always")}>Never allow</button>}
+                {opts.includes("allow_once") && <button className="btn sm fill" style={{ gridColumn: "1 / 3", justifyContent: "center" }} disabled={busy === perm.id} onClick={() => decide(session, perm.id, "allow_once")}>Allow once <kbd>⌘⏎</kbd></button>}
+                {opts.includes("allow_always") && <button className="btn sm" style={{ justifyContent: "center" }} disabled={busy === perm.id} onClick={() => decide(session, perm.id, "allow_always")}>Always allow</button>}
+                {opts.includes("reject_once") && <button className="btn sm" style={{ justifyContent: "center" }} disabled={busy === perm.id} onClick={() => decide(session, perm.id, "reject_once")}>Reject</button>}
+                {opts.includes("reject_always") && !opts.includes("reject_once") && <button className="btn sm" style={{ justifyContent: "center" }} disabled={busy === perm.id} onClick={() => decide(session, perm.id, "reject_always")}>Never allow</button>}
               </div>
             </div>
           );
@@ -116,18 +116,18 @@ function Rail({ current }: { current: string | null }) {
       </div>
 
       <div style={{ padding: "16px 16px 10px", display: "flex", justifyContent: "space-between", alignItems: "baseline", borderBottom: "1.5px solid var(--rule)" }}>
-        <span className="lb" style={{ color: "var(--ink)" }}>Sessions</span>
-        <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{sessions.length} · {live} live</span>
+        <span className="lbl" style={{ color: "var(--ink)" }}>Sessions</span>
+        <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{sessions.length} · {live} live</span>
       </div>
       <div style={{ flex: 1, overflow: "auto" }}>
         <RailHead label="Live" n={liveRows.length} />
-        {liveRows.length === 0 && <div style={{ margin: "0 16px 10px", fontSize: 12.5, color: "var(--ink3)" }}>Nothing is running.</div>}
+        {liveRows.length === 0 && <div style={{ margin: "0 16px 10px", fontSize: 12.5, color: "var(--ink-3)" }}>Nothing is running.</div>}
         {liveRows.map((s) => <RailRow key={s.id} s={s} current={current} />)}
         <RailHead label="Earlier" n={earlier.length} />
-        {earlier.length === 0 && <div style={{ margin: "0 16px 10px", fontSize: 12.5, color: "var(--ink3)" }}>No finished sessions yet.</div>}
+        {earlier.length === 0 && <div style={{ margin: "0 16px 10px", fontSize: 12.5, color: "var(--ink-3)" }}>No finished sessions yet.</div>}
         {shown.map((s) => <RailRow key={s.id} s={s} current={current} />)}
         {earlier.length > EARLIER_CAP && (
-          <button className="bt sm" aria-expanded={showAll} style={{ margin: "10px 16px 14px" }} onClick={() => setShowAll((v) => !v)}>
+          <button className="btn sm" aria-expanded={showAll} style={{ margin: "10px 16px 14px" }} onClick={() => setShowAll((v) => !v)}>
             {showAll ? "Show fewer" : `Show all ${earlier.length}`}
           </button>
         )}
@@ -145,9 +145,9 @@ const EARLIER_CAP = 8;
 
 function RailHead({ label, n }: { label: string; n: number }) {
   return (
-    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "12px 16px 6px", borderBottom: "1px solid var(--line)", background: "var(--rail)" }}>
-      <span className="lb" style={{ color: "var(--ink2)" }}>{label}</span>
-      <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{n}</span>
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "12px 16px 6px", borderBottom: "1px solid var(--line)", background: "var(--panel)" }}>
+      <span className="lbl" style={{ color: "var(--ink-2)" }}>{label}</span>
+      <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{n}</span>
     </div>
   );
 }
@@ -173,15 +173,15 @@ function RailRow({ s, current }: { s: SessionRow; current: string | null }) {
     <a href={href("sessions", s.id)} className={`ss${s.id === current ? " on" : ""}`} style={{ textDecoration: "none" }} aria-current={s.id === current ? "true" : undefined}>
       <StatusGlyph status={s.status} />
       <span className="nm">{s.agent} <span>{modelOf(s, s.route.replace(/^claude-/, ""))}</span></span>
-      <span className="mo" style={{ fontSize: 10.5, color: s.status === "waiting" ? "var(--amber)" : "var(--ink3)", whiteSpace: "nowrap" }}>{ended ? age : sessionRight(s)}</span>
+      <span className="code" style={{ fontSize: 10.5, color: s.status === "waiting" ? "var(--attn)" : "var(--ink-3)", whiteSpace: "nowrap" }}>{ended ? age : sessionRight(s)}</span>
       <span />
-      <span title={s.title ?? undefined} style={{ gridColumn: "2 / 4", minWidth: 0, fontSize: 12.5, lineHeight: 1.35, color: "var(--ink2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{rowTitle(s)}</span>
+      <span title={s.title ?? undefined} style={{ gridColumn: "2 / 4", minWidth: 0, fontSize: 12.5, lineHeight: 1.35, color: "var(--ink-2)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{rowTitle(s)}</span>
       <span />
       <span style={{ display: "flex", alignItems: "center", gap: 8, gridColumn: "2 / 4", marginTop: 4 }}>
         <Chip billing={s.billing} />
-        {ended && <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)", whiteSpace: "nowrap" }}>{s.turns} turn{s.turns === 1 ? "" : "s"}</span>}
+        {ended && <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)", whiteSpace: "nowrap" }}>{s.turns} turn{s.turns === 1 ? "" : "s"}</span>}
         <span style={{ flex: 1 }} />
-        {s.context && <><MiniRing pct={p} color={ringColor(s)} /><span className="mo" style={{ fontSize: 10.5, color: "var(--ink2)" }}>{Math.round(p)}%</span></>}
+        {s.context && <><MiniRing pct={p} color={ringColor(s)} /><span className="code" style={{ fontSize: 10.5, color: "var(--ink-2)" }}>{Math.round(p)}%</span></>}
       </span>
     </a>
   );
@@ -197,7 +197,7 @@ function Stat({ v, l, border }: { v: string; l: string; border?: boolean }) {
   return (
     <div style={{ padding: border ? "12px 14px" : "12px 16px", borderLeft: border ? "1px solid var(--line)" : undefined }}>
       <div className="num" style={{ fontSize: 18 }}>{v}</div>
-      <div className="lb" style={{ fontSize: 9 }}>{l}</div>
+      <div className="lbl" style={{ fontSize: 9 }}>{l}</div>
     </div>
   );
 }
@@ -226,9 +226,9 @@ function Header({ summary, log, route, agentName, version }: { summary: SessionR
   const { say } = useStore();
   const head = sessionHeadline(summary, turnN);
   const label =
-    summary.status === "streaming" ? { t: `● ${head}`, c: "var(--live)" }
-    : summary.status === "waiting" ? { t: `■ ${head}`, c: "var(--amber)" }
-    : { t: head, c: summary.status === "error" ? "var(--red)" : "var(--ink3)" };
+    summary.status === "streaming" ? { t: `● ${head}`, c: "var(--accent)" }
+    : summary.status === "waiting" ? { t: `■ ${head}`, c: "var(--attn)" }
+    : { t: head, c: summary.status === "error" ? "var(--del-ink)" : "var(--ink-3)" };
   const tape = log ? contextTape(log) : [];
   const size = log?.context?.size ?? summary.context?.size ?? null;
   const used = log?.context?.used ?? summary.context?.used ?? 0;
@@ -240,12 +240,12 @@ function Header({ summary, log, route, agentName, version }: { summary: SessionR
   return (
     <section style={{ padding: "14px 26px", borderBottom: "1.5px solid var(--rule)", minWidth: 0 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8, position: "relative" }}>
-        <span className="lb" style={{ color: label.c }}>{label.t}</span>
+        <span className="lbl" style={{ color: label.c }}>{label.t}</span>
         <span style={{ flex: 1 }} />
-        <button className="bt sm" aria-label="Split view" title="Split view ⌘\" style={{ width: 30, padding: 0, justifyContent: "center" }} onClick={() => window.dispatchEvent(new CustomEvent("aura:toggle-inspector"))}>
+        <button className="btn sm" aria-label="Split view" title="Split view ⌘\" style={{ width: 30, padding: 0, justifyContent: "center" }} onClick={() => window.dispatchEvent(new CustomEvent("aura:toggle-inspector"))}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" /><path d="M12 4v16" /></svg>
         </button>
-        <button className="bt sm" aria-label="More" aria-haspopup="menu" aria-expanded={menu} style={{ width: 30, padding: 0, justifyContent: "center" }} onClick={() => setMenu((m) => !m)}>
+        <button className="btn sm" aria-label="More" aria-haspopup="menu" aria-expanded={menu} style={{ width: 30, padding: 0, justifyContent: "center" }} onClick={() => setMenu((m) => !m)}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
         </button>
         {menu && (
@@ -258,32 +258,32 @@ function Header({ summary, log, route, agentName, version }: { summary: SessionR
       <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", rowGap: 6, gap: 10, minWidth: 0 }} role="img" aria-label={`Route: ${agentName} ${version ?? ""} ${build}, to ${model}, running on ${where}, billed ${summary.billing === "plan" ? "to your plan" : summary.billing}`}>
         <span className="ring" /><span className="node">{agentName} <small>{version ? `${version} · ` : ""}{build}</small></span>
         <span className="wire" /><span className="ring" /><span className="node">{model} {size ? <small>{tokens(size)}</small> : null}</span>
-        <span className="wire" /><span className="ring" style={{ borderColor: "var(--green)" }} /><span className="node">{where}</span>
+        <span className="wire" /><span className="ring" style={{ borderColor: "var(--accent)" }} /><span className="node">{where}</span>
         <span style={{ marginLeft: 6 }}><Chip billing={summary.billing} /></span>
       </div>
       {size ? (
         <div style={{ marginTop: 14 }}>
-          <div style={{ position: "relative", display: "flex", height: 22, background: "var(--tint)", boxShadow: "inset 0 0 0 1px var(--line)" }} role="img"
+          <div style={{ position: "relative", display: "flex", height: 22, background: "var(--sunken)", boxShadow: "inset 0 0 0 1px var(--line)" }} role="img"
             aria-label={`Context ${tokens(used)} of ${tokens(size)}. ${cache ? `${tokens(cache)} served from cache. ` : ""}Compacts at 80 percent.`}>
             {tape.map((seg, i) => {
               const w = (seg.tokens / size) * 100;
-              if (seg.kind === "base") return <div key={i} style={{ width: `${w}%`, background: "color-mix(in srgb, var(--ink3) 45%, transparent)" }} />;
-              const col = seg.live ? "var(--live)" : seg.turn! % 2 ? "var(--teal)" : "var(--teal2)";
+              if (seg.kind === "base") return <div key={i} style={{ width: `${w}%`, background: "color-mix(in srgb, var(--ink-3) 45%, transparent)" }} />;
+              const col = seg.live ? "var(--accent)" : seg.turn! % 2 ? "var(--bar)" : "var(--bar)";
               return (
                 <div key={i} style={{ width: `${w}%`, display: "flex", alignItems: "center", paddingLeft: 6, borderLeft: "1px solid var(--bg)", backgroundColor: col,
-                  backgroundImage: seg.live ? undefined : "repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 6px)", fontFamily: "var(--mono)", fontSize: 9.5, color: "#fff", overflow: "hidden", animation: seg.live ? "pulse 2.4s infinite" : undefined }}>
+                  backgroundImage: seg.live ? undefined : "repeating-linear-gradient(135deg, var(--bg) 0 2px, transparent 2px 6px)", fontFamily: "var(--code)", fontSize: 9.5, color: "var(--on-accent)", overflow: "hidden", animation: seg.live ? "pulse 2.4s infinite" : undefined }}>
                   {pad2(seg.turn!)}
                 </div>
               );
             })}
             <div style={{ position: "absolute", left: "80%", top: -4, bottom: -4, width: 2, background: "var(--ink)" }} />
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", columnGap: 20, marginTop: 7, fontSize: 12.5, color: "var(--ink3)", whiteSpace: "nowrap" }}>
-            <span><b className="mo" style={{ color: "var(--ink)", fontWeight: 600 }}>{tokens(used)}</b> of {tokens(size)} · {Math.round(pct(used, size))}%</span>
-            {cache != null && <span><b className="mo" style={{ color: "var(--mint)", fontWeight: 600 }}>{tokens(cache)}</b> from cache</span>}
-            <span><b className="mo" style={{ color: "var(--ink)", fontWeight: 600 }}>{tokens(Math.max(0, size * 0.8 - used))}</b> to compaction</span>
+          <div style={{ display: "flex", flexWrap: "wrap", columnGap: 20, marginTop: 7, fontSize: 12.5, color: "var(--ink-3)", whiteSpace: "nowrap" }}>
+            <span><b className="code" style={{ color: "var(--ink)", fontWeight: 600 }}>{tokens(used)}</b> of {tokens(size)} · {Math.round(pct(used, size))}%</span>
+            {cache != null && <span><b className="code" style={{ color: "var(--cache)", fontWeight: 600 }}>{tokens(cache)}</b> from cache</span>}
+            <span><b className="code" style={{ color: "var(--ink)", fontWeight: 600 }}>{tokens(Math.max(0, size * 0.8 - used))}</b> to compaction</span>
             <span style={{ flex: 1 }} />
-            <span className="lb" style={{ color: "var(--ink)" }}>▲ compacts at 80%</span>
+            <span className="lbl" style={{ color: "var(--ink)" }}>▲ compacts at 80%</span>
           </div>
         </div>
       ) : null}
@@ -333,17 +333,17 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
       const t = turns[turnN - 1];
       out.push(
         <div key={`h${turnN}`} style={{ display: "flex", alignItems: "baseline", gap: 10, margin: "2px 0 12px", paddingBottom: 6, borderBottom: "1.5px solid var(--rule)" }}>
-          <span className="mo" style={{ fontSize: 12, fontWeight: 600, color: "var(--live)" }}>{pad2(turnN)}</span>
-          <span className="lb" style={{ color: "var(--ink)" }}>Turn</span>
+          <span className="code" style={{ fontSize: 12, fontWeight: 600, color: "var(--accent)" }}>{pad2(turnN)}</span>
+          <span className="lbl" style={{ color: "var(--ink)" }}>Turn</span>
           <span style={{ flex: 1 }} />
-          {t && <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{clock(startMs + t.startT)}</span>}
+          {t && <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{clock(startMs + t.startT)}</span>}
         </div>,
       );
     }
     if (b.k === "user") {
       out.push(
         <div key={`b${bi}`} style={{ display: "grid", gridTemplateColumns: "64px minmax(0, 1fr)", gap: 14, marginBottom: 16 }}>
-          <span className="lb" style={{ paddingTop: 4 }}>{b.item.steer ? "Steer" : "You"}</span>
+          <span className="lbl" style={{ paddingTop: 4 }}>{b.item.steer ? "Steer" : "You"}</span>
           <div style={{ fontSize: 16, lineHeight: 1.55 }}><Rich text={b.item.text} /></div>
         </div>,
       );
@@ -351,7 +351,7 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
       const turn = turns[turnN - 1];
       out.push(
         <div key={`b${bi}`} style={{ display: "grid", gridTemplateColumns: "64px minmax(0, 1fr)", gap: 14, marginBottom: 16 }}>
-          <span className="lb" style={{ paddingTop: 4, color: "var(--green)" }}>{agentName}</span>
+          <span className="lbl" style={{ paddingTop: 4, color: "var(--accent)" }}>{agentName}</span>
           <div style={{ minWidth: 0 }}>
             {b.items.map((it, ii) => <AgentItem key={ii} it={it} turn={turn} lastT={L.lastT} session={summary.id} cursor={cursor === it} />)}
           </div>
@@ -364,18 +364,18 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
     <section ref={scroller} aria-label="Transcript" aria-live="polite" aria-relevant="additions" style={{ overflow: "auto", padding: "16px 26px 18px" }}
       onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
       {hidden > 0 && (
-        <button onClick={() => setExpanded(true)} aria-expanded={false} style={{ display: "flex", alignItems: "center", gap: 14, width: "100%", padding: "9px 14px", marginBottom: 12, border: "1px solid var(--line)", background: "var(--rail)", color: "var(--ink3)", fontFamily: "inherit", fontSize: 13, textAlign: "left", cursor: "pointer", borderRadius: 0 }}>
-          <span className="mo" style={{ fontSize: 11, color: "var(--live)" }}>{pad2(1)}{hidden > 1 ? `–${pad2(hidden)}` : ""}</span>
-          <span style={{ color: "var(--ink2)", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{collapsed.map((t) => t.prompt || `Turn ${t.n}`).join(" · ")}</span>
+        <button onClick={() => setExpanded(true)} aria-expanded={false} style={{ display: "flex", alignItems: "center", gap: 14, width: "100%", padding: "9px 14px", marginBottom: 12, border: "1px solid var(--line)", background: "var(--panel)", color: "var(--ink-3)", fontFamily: "inherit", fontSize: 13, textAlign: "left", cursor: "pointer", borderRadius: 0 }}>
+          <span className="code" style={{ fontSize: 11, color: "var(--accent)" }}>{pad2(1)}{hidden > 1 ? `–${pad2(hidden)}` : ""}</span>
+          <span style={{ color: "var(--ink-2)", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{collapsed.map((t) => t.prompt || `Turn ${t.n}`).join(" · ")}</span>
           <span style={{ flex: 1 }} />
-          <span className="mo" style={{ fontSize: 11, whiteSpace: "nowrap" }}>{summaryOf(collapsed)}</span>
+          <span className="code" style={{ fontSize: 11, whiteSpace: "nowrap" }}>{summaryOf(collapsed)}</span>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
         </button>
       )}
-      {expanded && turns.length > 1 && <button className="bt sm" style={{ marginBottom: 12 }} onClick={() => setExpanded(false)}>Collapse earlier turns</button>}
-      {out.length === 0 && <div style={{ color: "var(--ink3)" }}>{isEnded(summary) ? "This session has no messages." : "No messages yet. Send a prompt below."}</div>}
+      {expanded && turns.length > 1 && <button className="btn sm" style={{ marginBottom: 12 }} onClick={() => setExpanded(false)}>Collapse earlier turns</button>}
+      {out.length === 0 && <div style={{ color: "var(--ink-3)" }}>{isEnded(summary) ? "This session has no messages." : "No messages yet. Send a prompt below."}</div>}
       {out}
-      {L.truncated && <div role="status" className="mo" style={{ margin: "8px 0 0", padding: "8px 12px", fontSize: 12, background: "var(--amber-bg)", color: "var(--amber)" }}>This transcript stops here: the stored copy reached its size limit.</div>}
+      {L.truncated && <div role="status" className="code" style={{ margin: "8px 0 0", padding: "8px 12px", fontSize: 12, background: "var(--attn-bg)", color: "var(--attn)" }}>This transcript stops here: the stored copy reached its size limit.</div>}
     </section>
   );
 }
@@ -383,7 +383,7 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
 /** What the transcript pane shows while there is no log: loading, no transcript, or the turn records. */
 function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefined }) {
   const ended = isEnded(summary);
-  const pane = { padding: "22px 26px", color: "var(--ink3)", overflow: "auto" } as const;
+  const pane = { padding: "22px 26px", color: "var(--ink-3)", overflow: "auto" } as const;
   if (hist === "error") return <section aria-label="Transcript" style={pane}>The transcript could not be loaded. It loads again when the connection is back.</section>;
   if (!ended) {
     return <section aria-label="Transcript" style={pane}>{hist === "none" ? "No messages yet. Send a prompt below." : "Loading…"}</section>;
@@ -399,27 +399,27 @@ function LegacyTurns({ summary }: { summary: SessionRow }) {
   const metered = summary.billing === "metered";
   return (
     <section aria-label="Transcript" style={{ padding: "22px 26px", overflow: "auto" }}>
-      <div data-testid="no-transcript" style={{ padding: "12px 14px", background: "var(--tint)", boxShadow: "inset 3px 0 0 var(--line2)", color: "var(--ink2)", fontSize: 14.5, lineHeight: 1.5 }}>
+      <div data-testid="no-transcript" style={{ padding: "12px 14px", background: "var(--sunken)", boxShadow: "inset 3px 0 0 var(--line-2)", color: "var(--ink-2)", fontSize: 14.5, lineHeight: 1.5 }}>
         No transcript was recorded for this session; it ran before aura kept transcripts.
       </div>
-      <div className="lb" style={{ margin: "22px 0 8px", color: "var(--ink)" }}>Turns that were recorded</div>
-      {error && <div role="alert" style={{ color: "var(--red)", fontSize: 13.5 }}>{error}</div>}
-      {!data && !error && <div style={{ color: "var(--ink3)" }}>Loading…</div>}
-      {data && turns.length === 0 && <div style={{ color: "var(--ink3)", fontSize: 13.5 }}>No turns were recorded either.</div>}
+      <div className="lbl" style={{ margin: "22px 0 8px", color: "var(--ink)" }}>Turns that were recorded</div>
+      {error && <div role="alert" style={{ color: "var(--del-ink)", fontSize: 13.5 }}>{error}</div>}
+      {!data && !error && <div style={{ color: "var(--ink-3)" }}>Loading…</div>}
+      {data && turns.length === 0 && <div style={{ color: "var(--ink-3)", fontSize: 13.5 }}>No turns were recorded either.</div>}
       {turns.length > 0 && (
         <div role="table" aria-label="Recorded turns" style={{ border: "1px solid var(--line)", borderTop: "1.5px solid var(--rule)" }}>
-          <div role="row" className="tr" style={{ borderTop: 0, background: "var(--rail)", gridTemplateColumns: "56px repeat(3, minmax(0, 1fr)) minmax(0, 1fr)" }}>
-            {["Turn", "In", "Out", "Thinking", "API value"].map((h, i) => <span key={h} className="lb" role="columnheader" style={i ? { textAlign: "right" } : undefined}>{h}</span>)}
+          <div role="row" className="tr" style={{ borderTop: 0, background: "var(--panel)", gridTemplateColumns: "56px repeat(3, minmax(0, 1fr)) minmax(0, 1fr)" }}>
+            {["Turn", "In", "Out", "Thinking", "API value"].map((h, i) => <span key={h} className="lbl" role="columnheader" style={i ? { textAlign: "right" } : undefined}>{h}</span>)}
           </div>
           {turns.map((t) => {
             const c = t.cost ? (metered ? t.cost.charged_usd : t.cost.est_usd) : null;
             return (
               <div role="row" className="tr" key={t.n} style={{ gridTemplateColumns: "56px repeat(3, minmax(0, 1fr)) minmax(0, 1fr)" }}>
-                <span className="mo" style={{ fontSize: 11, color: "var(--live)" }}>{pad2(t.n)}</span>
-                <span className="mo" style={{ fontSize: 12, textAlign: "right" }}>{tokens(t.usage?.input)}</span>
-                <span className="mo" style={{ fontSize: 12, textAlign: "right" }}>{tokens(t.usage?.output)}</span>
-                <span className="mo" style={{ fontSize: 12, textAlign: "right" }}>{tokens(t.usage?.thought)}</span>
-                <span className="mo" style={{ fontSize: 12, textAlign: "right" }}>{c != null ? usd(c, !metered) : "–"}</span>
+                <span className="code" style={{ fontSize: 11, color: "var(--accent)" }}>{pad2(t.n)}</span>
+                <span className="code" style={{ fontSize: 12, textAlign: "right" }}>{tokens(t.usage?.input)}</span>
+                <span className="code" style={{ fontSize: 12, textAlign: "right" }}>{tokens(t.usage?.output)}</span>
+                <span className="code" style={{ fontSize: 12, textAlign: "right" }}>{tokens(t.usage?.thought)}</span>
+                <span className="code" style={{ fontSize: 12, textAlign: "right" }}>{c != null ? usd(c, !metered) : "–"}</span>
               </div>
             );
           })}
@@ -441,9 +441,9 @@ function AgentItem({ it, turn, lastT, session, cursor }: { it: Item; turn: Turn 
   switch (it.k) {
     case "agent":
       return (
-        <p style={{ margin: "0 0 12px", fontSize: 16, lineHeight: 1.6, color: "var(--ink2)", whiteSpace: "pre-wrap" }}>
+        <p style={{ margin: "0 0 12px", fontSize: 16, lineHeight: 1.6, color: "var(--ink-2)", whiteSpace: "pre-wrap" }}>
           <Rich text={it.text} />
-          {cursor && <span aria-hidden="true" style={{ display: "inline-block", width: 8, height: 17, marginLeft: 3, verticalAlign: -3, background: "var(--live)", animation: "blink 1s steps(1) infinite" }} />}
+          {cursor && <span aria-hidden="true" style={{ display: "inline-block", width: 8, height: 17, marginLeft: 3, verticalAlign: -3, background: "var(--accent)", animation: "blink 1s steps(1) infinite" }} />}
         </p>
       );
     case "trace":
@@ -451,11 +451,11 @@ function AgentItem({ it, turn, lastT, session, cursor }: { it: Item; turn: Turn 
     case "diff":
       return (
         <div style={{ border: "1px solid var(--line)", marginBottom: 14 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "7px 14px", background: "var(--rail)", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}>
-            <span className="mo" style={{ fontSize: 11.5, fontWeight: 600 }}>{it.diff.path}</span>
-            <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{it.diff.header}</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "7px 14px", background: "var(--panel)", borderBottom: "1px solid var(--line)", flexWrap: "wrap" }}>
+            <span className="code" style={{ fontSize: 11.5, fontWeight: 600 }}>{it.diff.path}</span>
+            <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{it.diff.header}</span>
             <span style={{ flex: 1 }} />
-            <span className="mo" style={{ fontSize: 11 }}><span style={{ color: "var(--green)" }}>+{it.diff.added}</span> <span style={{ color: "var(--red)" }}>−{it.diff.removed}</span></span>
+            <span className="code" style={{ fontSize: 11 }}><span style={{ color: "var(--accent)" }}>+{it.diff.added}</span> <span style={{ color: "var(--del-ink)" }}>−{it.diff.removed}</span></span>
             <a href="#open-diff" style={{ fontSize: 12.5, fontWeight: 700, textDecoration: "none" }} onClick={(e) => { e.preventDefault(); setOpen({ turn: it.turn, path: it.diff.path }); }}>Open diff →</a>
           </div>
           <DiffLines lines={it.diff.lines} limit={40} />
@@ -463,7 +463,7 @@ function AgentItem({ it, turn, lastT, session, cursor }: { it: Item; turn: Turn 
         </div>
       );
     case "note":
-      return <div role={it.level === "error" ? "alert" : "status"} style={{ margin: "0 0 12px", padding: "8px 12px", fontSize: 13.5, background: it.level === "error" ? "var(--red-bg)" : "var(--amber-bg)", color: it.level === "error" ? "var(--red)" : "var(--amber)" }}><b>{it.level === "error" ? "Error: " : "Notice: "}</b>{it.text}</div>;
+      return <div role={it.level === "error" ? "alert" : "status"} style={{ margin: "0 0 12px", padding: "8px 12px", fontSize: 13.5, background: it.level === "error" ? "var(--del-bg)" : "var(--attn-bg)", color: it.level === "error" ? "var(--del-ink)" : "var(--attn)" }}><b>{it.level === "error" ? "Error: " : "Notice: "}</b>{it.text}</div>;
     default:
       return null;
   }
@@ -478,10 +478,10 @@ function stepOf(r: TraceRow): string {
 
 function resultOf(r: TraceRow): React.ReactNode {
   if (r.status === "pending" || r.status === "running") return "running";
-  if (r.status === "failed") return <span style={{ color: "var(--red)" }}>failed</span>;
+  if (r.status === "failed") return <span style={{ color: "var(--del-ink)" }}>failed</span>;
   if (r.diff) {
     const create = r.diff.removed === 0 && r.diff.lines.every((l) => l.kind === "add");
-    return create ? <span style={{ color: "var(--green)" }}>+{r.diff.added}</span> : <><span style={{ color: "var(--green)" }}>+{r.diff.added}</span> <span style={{ color: "var(--red)" }}>−{r.diff.removed}</span></>;
+    return create ? <span style={{ color: "var(--accent)" }}>+{r.diff.added}</span> : <><span style={{ color: "var(--accent)" }}>+{r.diff.added}</span> <span style={{ color: "var(--del-ink)" }}>−{r.diff.removed}</span></>;
   }
   if (r.kind === "thought") return r.endMs != null ? seconds(r.endMs - r.startMs) : "";
   if (r.kind === "read" && r.output) return `${r.output.split("\n").filter(Boolean).length} ln`;
@@ -492,22 +492,22 @@ function TraceTable({ rows, turn, lastT }: { rows: TraceRow[]; turn: Turn; lastT
   const span = (turn.endT ?? lastT) - turn.startT;
   return (
     <div role="table" aria-label="Steps this turn" style={{ border: "1px solid var(--line)", borderTop: "1.5px solid var(--rule)", marginBottom: 12 }}>
-      <div role="row" className="tr" style={{ borderTop: 0, background: "var(--rail)" }}>
-        <span className="lb" role="columnheader">#</span><span className="lb" role="columnheader">Step</span><span className="lb" role="columnheader">Target</span>
-        <span className="lb" role="columnheader">Time · {seconds(span)}</span><span className="lb" role="columnheader" style={{ textAlign: "right" }}>Result</span>
+      <div role="row" className="tr" style={{ borderTop: 0, background: "var(--panel)" }}>
+        <span className="lbl" role="columnheader">#</span><span className="lbl" role="columnheader">Step</span><span className="lbl" role="columnheader">Target</span>
+        <span className="lbl" role="columnheader">Time · {seconds(span)}</span><span className="lbl" role="columnheader" style={{ textAlign: "right" }}>Result</span>
       </div>
       {rows.map((r) => {
         const g = ganttOf(r, turn, lastT);
         const edit = r.kind === "edit";
         return (
-          <div role="row" className="tr" key={r.id} style={edit ? { background: "color-mix(in srgb, var(--mint) 9%, transparent)" } : undefined}>
-            <span className="mo" style={{ fontSize: 11, color: "var(--live)" }}>{pad2(r.n)}</span>
-            <span className="lb" style={{ color: edit ? "var(--ink)" : "var(--ink2)" }}>{stepOf(r)}</span>
+          <div role="row" className="tr" key={r.id} style={edit ? { background: "color-mix(in srgb, var(--cache) 9%, transparent)" } : undefined}>
+            <span className="code" style={{ fontSize: 11, color: "var(--accent)" }}>{pad2(r.n)}</span>
+            <span className="lbl" style={{ color: edit ? "var(--ink)" : "var(--ink-2)" }}>{stepOf(r)}</span>
             {r.kind === "thought"
-              ? <span style={{ color: "var(--ink3)", fontStyle: "italic", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.title}</span>
-              : <span className="mo" style={{ fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.title}>{r.target}</span>}
-            <span aria-hidden="true"><span className="gb" style={{ width: `${g.width * 100}%`, marginLeft: `${g.left * 100 * (1 - g.width)}%`, background: r.kind === "run" ? "var(--teal)" : r.kind === "thought" ? "color-mix(in srgb, var(--mint) 55%, transparent)" : "var(--mint)", animation: r.endMs == null ? "pulse 1.4s infinite" : undefined }} /></span>
-            <span className="mo" style={{ fontSize: 11, color: "var(--ink3)", textAlign: "right" }}>{resultOf(r)}</span>
+              ? <span style={{ color: "var(--ink-3)", fontStyle: "italic", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.title}</span>
+              : <span className="code" style={{ fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={r.title}>{r.target}</span>}
+            <span aria-hidden="true"><span className="gb" style={{ width: `${g.width * 100}%`, marginLeft: `${g.left * 100 * (1 - g.width)}%`, background: r.kind === "run" ? "var(--bar)" : r.kind === "thought" ? "color-mix(in srgb, var(--cache) 55%, transparent)" : "var(--cache)", animation: r.endMs == null ? "pulse 1.4s infinite" : undefined }} /></span>
+            <span className="code" style={{ fontSize: 11, color: "var(--ink-3)", textAlign: "right" }}>{resultOf(r)}</span>
           </div>
         );
       })}
@@ -521,11 +521,11 @@ function EndedBar({ summary, route }: { summary: SessionRow; route: Route | null
   const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
   const again = () => { window.location.hash = startAgainHref(summary); };
   return (
-    <section aria-label="Session ended" style={{ display: "flex", alignItems: "center", gap: 16, padding: "14px 26px", borderTop: "1.5px solid var(--rule)", background: "var(--rail)" }}>
+    <section aria-label="Session ended" style={{ display: "flex", alignItems: "center", gap: 16, padding: "14px 26px", borderTop: "1.5px solid var(--rule)", background: "var(--panel)" }}>
       <span style={{ fontSize: 15, fontWeight: 700, whiteSpace: "nowrap" }}>This session has ended.</span>
-      <span style={{ fontSize: 13, color: "var(--ink3)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Read-only. Starting again keeps the agent, route and folder.</span>
+      <span style={{ fontSize: 13, color: "var(--ink-3)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>Read-only. Starting again keeps the agent, route and folder.</span>
       <span style={{ flex: 1 }} />
-      <button className="bt go" onClick={again} style={{ whiteSpace: "nowrap" }}>Start again on {model}</button>
+      <button className="btn fill" onClick={again} style={{ whiteSpace: "nowrap" }}>Start again on {model}</button>
     </section>
   );
 }
@@ -585,22 +585,22 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
 
   return (
     <section aria-label="Message" style={{ padding: "12px 26px 14px", borderTop: "1.5px solid var(--rule)", background: "var(--bg)" }}>
-      <div style={{ border: "1px solid var(--line2)", background: "var(--bg)", position: "relative" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 12px", borderBottom: "1px solid var(--line)", background: "var(--rail)" }}>
-          <button className="bt sm" style={{ gap: 8 }} aria-haspopup="listbox" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
+      <div style={{ border: "1px solid var(--line-2)", background: "var(--bg)", position: "relative" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 12px", borderBottom: "1px solid var(--line)", background: "var(--panel)" }}>
+          <button className="btn sm" style={{ gap: 8 }} aria-haspopup="listbox" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
             <span className="ring" style={{ width: 6, height: 6 }} />{model}{where ? ` · ${where}` : ""} <Chip billing={summary.billing} />
             <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
           </button>
-          <span style={{ fontSize: 12.5, color: "var(--ink3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{note}</span>
+          <span style={{ fontSize: 12.5, color: "var(--ink-3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>{note}</span>
           <span style={{ flex: 1 }} />
-          {queued > 0 && <span className="lb" style={{ color: "var(--live)" }} role="status">{queued} queued</span>}
+          {queued > 0 && <span className="lbl" style={{ color: "var(--accent)" }} role="status">{queued} queued</span>}
         </div>
         {menu && (
           <div className="menu" role="listbox" aria-label="Switch route" style={{ left: 12, bottom: 50, maxHeight: 280, overflow: "auto", minWidth: 340 }}>
             {choices.map((r) => (
               <button key={r.id} role="option" aria-selected={r.id === summary.route} onClick={() => void pick(r)} style={{ justifyContent: "space-between", gap: 14 }}>
-                <span><b>{r.model}</b> <span style={{ color: "var(--ink3)" }}>· {r.group ?? r.where}</span></span>
-                <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{price(r)}</span>
+                <span><b>{r.model}</b> <span style={{ color: "var(--ink-3)" }}>· {r.group ?? r.where}</span></span>
+                <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{price(r)}</span>
               </button>
             ))}
           </div>
@@ -612,9 +612,9 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(e.metaKey || e.ctrlKey); }
             }}
             style={{ flex: 1, minWidth: 0, resize: "none", border: 0, outline: "none", background: "transparent", fontSize: 15.5, lineHeight: "26px", height: 26, padding: 0, overflow: "hidden" }} />
-          {streaming && <button className="bt" onClick={() => void send(true)} disabled={!text.trim()}>Steer now <kbd>⌘⏎</kbd></button>}
-          {streaming && <button className="bt" onClick={() => void stop()}>Stop <kbd>esc</kbd></button>}
-          <button className="bt go" onClick={() => void send(false)} disabled={!text.trim()}>{streaming ? "Queue" : "Send"} <kbd>⏎</kbd></button>
+          {streaming && <button className="btn" onClick={() => void send(true)} disabled={!text.trim()}>Steer now <kbd>⌘⏎</kbd></button>}
+          {streaming && <button className="btn" onClick={() => void stop()}>Stop <kbd>esc</kbd></button>}
+          <button className="btn fill" onClick={() => void send(false)} disabled={!text.trim()}>{streaming ? "Queue" : "Send"} <kbd>⏎</kbd></button>
         </div>
       </div>
     </section>
@@ -648,7 +648,7 @@ function Inspector({ summary, log: given, hist }: { summary: SessionRow; log: Se
       <div role="tablist" aria-label="Inspector" style={{ display: "flex", gap: 2, padding: "0 10px", borderBottom: "1.5px solid var(--rule)" }}>
         {tabs.map((t) => (
           <button key={t.id} role="tab" aria-selected={tab === t.id} className={`it${tab === t.id ? " on" : ""}`} onClick={() => setTab(t.id)}>
-            {t.label} {t.n ? <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)" }}>{t.n}</span> : null}
+            {t.label} {t.n ? <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{t.n}</span> : null}
           </button>
         ))}
       </div>
@@ -710,25 +710,25 @@ function Overview({ summary, log }: { summary: SessionRow; log: SessionState }) 
       <div className="sc" style={{ display: "grid", gridTemplateColumns: "116px minmax(0, 1fr)", gap: 16, alignItems: "center" }}>
         {size ? <ContextRing pct={p} label={tokens(size)} /> : <div />}
         <div>
-          <div className="lb" style={{ marginBottom: 4 }}>Context · cache</div>
+          <div className="lbl" style={{ marginBottom: 4 }}>Context · cache</div>
           <div className="kv"><span>Used</span><b>{tokens(used)}</b></div>
-          <div className="kv"><span>From cache</span><b style={{ color: "var(--mint)" }}>{log.cacheRead != null ? `${tokens(log.cacheRead)}${cacheHot ? " · HOT" : ""}` : "–"}</b></div>
+          <div className="kv"><span>From cache</span><b style={{ color: "var(--cache)" }}>{log.cacheRead != null ? `${tokens(log.cacheRead)}${cacheHot ? " · HOT" : ""}` : "–"}</b></div>
           <div className="kv"><span>Cache expires</span><b>{cacheHot && !ended ? "~4:12" : "–"}</b></div>
           <div className="kv"><span>Compacts at</span><b>80%</b></div>
         </div>
       </div>
       <div className="sc">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
-          <span className="lb" style={{ color: "var(--ink)" }}>{ended ? "Last turn" : "This turn"}</span>
-          {live ? <span className="lb" style={{ color: "var(--live)" }}>● live</span> : <span className="lb">finished</span>}
+          <span className="lbl" style={{ color: "var(--ink)" }}>{ended ? "Last turn" : "This turn"}</span>
+          {live ? <span className="lbl" style={{ color: "var(--accent)" }}>● live</span> : <span className="lbl">finished</span>}
         </div>
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", borderTop: "1.5px solid var(--rule)" }}>
-          <div style={{ padding: "9px 0 4px" }}><div className="num" style={{ fontSize: 22 }}>{tokens(inTok)}</div><div className="lb" style={{ fontSize: 9 }}>In</div></div>
-          <div style={{ padding: "9px 0 4px 12px", borderLeft: "1px solid var(--line)" }}><div className="num" style={{ fontSize: 22 }}>{tokens(outTok)}</div><div className="lb" style={{ fontSize: 9 }}>Out</div></div>
-          <div style={{ padding: "9px 0 4px 12px", borderLeft: "1px solid var(--line)" }}><div className="num" style={{ fontSize: 22 }}>{tokens(thinkTok)}</div><div className="lb" style={{ fontSize: 9 }}>Thinking</div></div>
+          <div style={{ padding: "9px 0 4px" }}><div className="num" style={{ fontSize: 22 }}>{tokens(inTok)}</div><div className="lbl" style={{ fontSize: 9 }}>In</div></div>
+          <div style={{ padding: "9px 0 4px 12px", borderLeft: "1px solid var(--line)" }}><div className="num" style={{ fontSize: 22 }}>{tokens(outTok)}</div><div className="lbl" style={{ fontSize: 9 }}>Out</div></div>
+          <div style={{ padding: "9px 0 4px 12px", borderLeft: "1px solid var(--line)" }}><div className="num" style={{ fontSize: 22 }}>{tokens(thinkTok)}</div><div className="lbl" style={{ fontSize: 9 }}>Thinking</div></div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 8 }}>
-          <svg width="120" height="26" viewBox="0 0 120 26" role="img" aria-label="Output speed over the turn">{spark ? <path d={spark} fill="none" style={{ stroke: "var(--teal)" }} strokeWidth="2" /> : <path d="M0 22 L120 22" style={{ stroke: "var(--line2)" }} strokeWidth="2" />}</svg>
+          <svg width="120" height="26" viewBox="0 0 120 26" role="img" aria-label="Output speed over the turn">{spark ? <path d={spark} fill="none" style={{ stroke: "var(--bar)" }} strokeWidth="2" /> : <path d="M0 22 L120 22" style={{ stroke: "var(--line-2)" }} strokeWidth="2" />}</svg>
           <div style={{ flex: 1 }}>
             <div className="kv" style={{ padding: "1px 0" }}><span>Speed</span><b>{rate != null ? `${Math.round(rate)} tok/s` : "–"}</b></div>
             <div className="kv" style={{ padding: "1px 0" }}><span>First token</span><b>{first != null ? `${first.toFixed(1)} s` : "–"}</b></div>
@@ -736,27 +736,27 @@ function Overview({ summary, log }: { summary: SessionRow; log: SessionState }) 
         </div>
       </div>
       <div className="sc">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}><span className="lb" style={{ color: "var(--ink)" }}>Money</span><Chip billing={summary.billing} /></div>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}><span className="lbl" style={{ color: "var(--ink)" }}>Money</span><Chip billing={summary.billing} /></div>
         <div style={{ display: "flex", alignItems: "baseline", gap: 10, margin: "6px 0 2px" }}>
           <span className="num" style={{ fontSize: 34 }}>{usd(summary.cost?.charged_usd ?? 0)}</span>
-          <span style={{ fontSize: 13, color: "var(--ink3)" }}>charged · {summary.billing === "plan" ? "on your plan" : summary.billing === "metered" ? "from the ledger" : "no charge"}</span>
+          <span style={{ fontSize: 13, color: "var(--ink-3)" }}>charged · {summary.billing === "plan" ? "on your plan" : summary.billing === "metered" ? "from the ledger" : "no charge"}</span>
         </div>
         <div className="kv"><span>{ended ? "API value, last turn" : "API value, this turn"}</span><b>{turnApi != null ? usd(turnApi, true) : "–"}</b></div>
         <div className="kv"><span>API value, session</span><b>{usd(sessionEst, true)}</b></div>
         {(w5 || wk) && (
-          <div style={{ display: "grid", gridTemplateColumns: "58px minmax(0, 1fr) 30px 92px", alignItems: "center", gap: 8, marginTop: 8, fontSize: 12.5, color: "var(--ink2)" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "58px minmax(0, 1fr) 30px 92px", alignItems: "center", gap: 8, marginTop: 8, fontSize: 12.5, color: "var(--ink-2)" }}>
             {[["5 hours", w5], ["Week", wk]].map(([l, w]) => w ? (
               <Win key={String(l)} label={String(l)} pct={(w as typeof w5)!.used_pct} resets={resets((w as typeof w5)!.resets_at)} />
             ) : null)}
           </div>
         )}
-        <div style={{ marginTop: 8, fontSize: 11.5, color: "var(--ink3)" }}>~ estimate from the price table · charged amounts come from the ledger</div>
+        <div style={{ marginTop: 8, fontSize: 11.5, color: "var(--ink-3)" }}>~ estimate from the price table · charged amounts come from the ledger</div>
       </div>
       <div className="sc" style={{ borderBottom: 0 }}>
-        <span className="lb" style={{ color: "var(--ink)" }}>Model</span>
+        <span className="lbl" style={{ color: "var(--ink)" }}>Model</span>
         <div className="kv" style={{ marginTop: 4 }}><span>Context window</span><b>{tokens(size)}</b></div>
         <div className="kv"><span>Effort</span><b>default</b></div>
-        <div className="kv"><span>Permissions</span><b style={{ color: det?.permission === "bypass" ? "var(--live)" : undefined }}>{det?.permission === "bypass" ? "bypass · undo per turn" : det?.permission === "ask" ? "ask first · undo per turn" : "–"}</b></div>
+        <div className="kv"><span>Permissions</span><b style={{ color: det?.permission === "bypass" ? "var(--accent)" : undefined }}>{det?.permission === "bypass" ? "bypass · undo per turn" : det?.permission === "ask" ? "ask first · undo per turn" : "–"}</b></div>
       </div>
     </>
   );
@@ -767,8 +767,8 @@ function Win({ label, pct: p, resets }: { label: string; pct: number; resets: st
     <>
       <span>{label}</span>
       <span className="bar" role="img" aria-label={`${label} ${Math.round(p)} percent used`}><i style={{ width: `${p}%` }} /></span>
-      <b className="mo" style={{ fontSize: 11.5, fontWeight: 500, color: "var(--ink)", textAlign: "right" }}>{Math.round(p)}%</b>
-      <span className="mo" style={{ fontSize: 10.5, color: "var(--ink3)", whiteSpace: "nowrap" }}>{resets}</span>
+      <b className="code" style={{ fontSize: 11.5, fontWeight: 500, color: "var(--ink)", textAlign: "right" }}>{Math.round(p)}%</b>
+      <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)", whiteSpace: "nowrap" }}>{resets}</span>
     </>
   );
 }
@@ -796,23 +796,23 @@ function Changes({ summary, log }: { summary: SessionRow; log: SessionState }) {
         {turn ? (
           <>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
-              <span className="lb" style={{ color: "var(--ink)" }}>Turn {pad2(turn.n)} · {Object.keys(files).length} file{Object.keys(files).length === 1 ? "" : "s"}</span>
-              <span className="mo" style={{ fontSize: 11 }}><span style={{ color: "var(--green)" }}>+{added}</span> <span style={{ color: "var(--red)" }}>−{removed}</span></span>
+              <span className="lbl" style={{ color: "var(--ink)" }}>Turn {pad2(turn.n)} · {Object.keys(files).length} file{Object.keys(files).length === 1 ? "" : "s"}</span>
+              <span className="code" style={{ fontSize: 11 }}><span style={{ color: "var(--accent)" }}>+{added}</span> <span style={{ color: "var(--del-ink)" }}>−{removed}</span></span>
             </div>
             {Object.entries(files).map(([p, f]) => (
-              <div className="kv" key={p}><span className="mo" style={{ fontSize: 12, color: "var(--ink)", overflowWrap: "anywhere" }}>{p}</span><b><span style={{ color: "var(--green)" }}>+{f.added}</span> {f.removed ? <span style={{ color: "var(--red)" }}>−{f.removed}</span> : null}</b></div>
+              <div className="kv" key={p}><span className="code" style={{ fontSize: 12, color: "var(--ink)", overflowWrap: "anywhere" }}>{p}</span><b><span style={{ color: "var(--accent)" }}>+{f.added}</span> {f.removed ? <span style={{ color: "var(--del-ink)" }}>−{f.removed}</span> : null}</b></div>
             ))}
             <div style={{ display: "flex", gap: 6, marginTop: 12 }}>
-              <button className="bt sm" onClick={() => void undo()}>Undo turn {pad2(turn.n)} <kbd>⌘Z</kbd></button>
-              <button className="bt sm" onClick={() => setOpen({ turn: turn.n, path: Object.keys(files)[0] })}>Open diff</button>
+              <button className="btn sm" onClick={() => void undo()}>Undo turn {pad2(turn.n)} <kbd>⌘Z</kbd></button>
+              <button className="btn sm" onClick={() => setOpen({ turn: turn.n, path: Object.keys(files)[0] })}>Open diff</button>
             </div>
           </>
-        ) : <div style={{ color: "var(--ink3)", fontSize: 13.5 }}>No file changes yet.</div>}
+        ) : <div style={{ color: "var(--ink-3)", fontSize: 13.5 }}>No file changes yet.</div>}
       </div>
       <div className="sc" style={{ borderBottom: 0 }}>
-        <div className="lb" style={{ marginBottom: 6 }}>Session · {data?.session.files ?? 0} files</div>
+        <div className="lbl" style={{ marginBottom: 6 }}>Session · {data?.session.files ?? 0} files</div>
         {snap && turn && <div className="kv"><span>Snapshot before turn {pad2(turn.n)}</span><b>{snap}</b></div>}
-        <div className="kv"><span>Total</span><b><span style={{ color: "var(--green)" }}>+{data?.session.added ?? 0}</span> <span style={{ color: "var(--red)" }}>−{data?.session.removed ?? 0}</span></b></div>
+        <div className="kv"><span>Total</span><b><span style={{ color: "var(--accent)" }}>+{data?.session.added ?? 0}</span> <span style={{ color: "var(--del-ink)" }}>−{data?.session.removed ?? 0}</span></b></div>
       </div>
       {open && <DiffDialog session={summary.id} turn={open.turn} path={open.path} onClose={() => setOpen(null)} />}
     </>
@@ -823,8 +823,8 @@ function PlanTab({ log, recorded }: { log: SessionState; recorded: boolean }) {
   const done = log.plan.filter((p) => p.status === "done").length;
   return (
     <div className="sc" style={{ borderBottom: 0 }}>
-      <div className="lb" style={{ marginBottom: 10, color: "var(--ink)" }}>Agent plan · {done} of {log.plan.length}</div>
-      {log.plan.length === 0 && <div style={{ color: "var(--ink3)", fontSize: 13.5 }}>{recorded ? "The agent has not shared a plan." : "Plan steps were not recorded for this session."}</div>}
+      <div className="lbl" style={{ marginBottom: 10, color: "var(--ink)" }}>Agent plan · {done} of {log.plan.length}</div>
+      {log.plan.length === 0 && <div style={{ color: "var(--ink-3)", fontSize: 13.5 }}>{recorded ? "The agent has not shared a plan." : "Plan steps were not recorded for this session."}</div>}
       <div style={{ display: "grid", gridTemplateColumns: "22px minmax(0, 1fr)", rowGap: 9, fontSize: 14 }}>
         {log.plan.map((p, i) => (
           <PlanRow key={i} status={p.status} text={p.text} />
@@ -837,10 +837,10 @@ function PlanTab({ log, recorded }: { log: SessionState; recorded: boolean }) {
 function PlanRow({ status, text }: { status: "pending" | "running" | "done"; text: string }) {
   return (
     <>
-      {status === "done" ? <span style={{ color: "var(--green)", fontWeight: 800 }} aria-label="done">—</span>
-        : status === "running" ? <span style={{ color: "var(--live)" }} aria-label="running">●</span>
-        : <span style={{ color: "var(--ink3)" }} aria-label="pending">○</span>}
-      <span style={status === "done" ? { color: "var(--ink3)", textDecoration: "line-through" } : status === "running" ? { fontWeight: 700 } : undefined}>{text}</span>
+      {status === "done" ? <span style={{ color: "var(--accent)", fontWeight: 700 }} aria-label="done">—</span>
+        : status === "running" ? <span style={{ color: "var(--accent)" }} aria-label="running">●</span>
+        : <span style={{ color: "var(--ink-3)" }} aria-label="pending">○</span>}
+      <span style={status === "done" ? { color: "var(--ink-3)", textDecoration: "line-through" } : status === "running" ? { fontWeight: 700 } : undefined}>{text}</span>
     </>
   );
 }
@@ -849,11 +849,11 @@ function EventsTab({ log, summary, recorded }: { log: SessionState; summary: Ses
   const rows = Object.entries(log.counts).sort((a, b) => b[1] - a[1]);
   return (
     <div className="sc" style={{ borderBottom: 0 }}>
-      <div className="lb" style={{ marginBottom: 8, color: "var(--ink)" }}>Events this session</div>
-      {!recorded && <div style={{ color: "var(--ink3)", fontSize: 13.5, lineHeight: 1.5 }}>No events were recorded for this session.</div>}
-      {rows.map(([k, n]) => <div className="kv" key={k}><span className="mo" style={{ fontSize: 11.5 }}>{k}</span><b>{n.toLocaleString("en-US")}</b></div>)}
-      <div style={{ marginTop: 8, fontSize: 11.5, color: "var(--ink3)" }}>Nothing an agent sends is dropped; unknown events are counted here.</div>
-      {recorded && isEnded(summary) && <div className="mo" style={{ marginTop: 8, fontSize: 11.5, color: "var(--ink3)", overflowWrap: "anywhere" }}>aura sessions show {summary.id.slice(0, 8)}</div>}
+      <div className="lbl" style={{ marginBottom: 8, color: "var(--ink)" }}>Events this session</div>
+      {!recorded && <div style={{ color: "var(--ink-3)", fontSize: 13.5, lineHeight: 1.5 }}>No events were recorded for this session.</div>}
+      {rows.map(([k, n]) => <div className="kv" key={k}><span className="code" style={{ fontSize: 11.5 }}>{k}</span><b>{n.toLocaleString("en-US")}</b></div>)}
+      <div style={{ marginTop: 8, fontSize: 11.5, color: "var(--ink-3)" }}>Nothing an agent sends is dropped; unknown events are counted here.</div>
+      {recorded && isEnded(summary) && <div className="code" style={{ marginTop: 8, fontSize: 11.5, color: "var(--ink-3)", overflowWrap: "anywhere" }}>aura sessions show {summary.id.slice(0, 8)}</div>}
     </div>
   );
 }

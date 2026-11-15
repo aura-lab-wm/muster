@@ -1,0 +1,74 @@
+/* Reset, root layout and the shared primitives (.chip .btn .lbl .meter .code, focus ring, sr-only).
+   Colours come only from tokens.css. */
+html, body, #root { height: 100%; margin: 0; }
+body { overflow: hidden; background: var(--bg); }
+*, *::before, *::after { box-sizing: border-box; }
+.app {
+  height: 100vh; display: grid; grid-template-rows: 52px minmax(0, 1fr); background: var(--bg); color: var(--ink);
+  font-family: var(--ui); font-size: var(--ui-size); font-variant-numeric: tabular-nums; overflow: hidden;
+}
+.app :where(button, input, textarea, select) { font-family: inherit; color: inherit; }
+.app a { color: var(--accent); }
+.app :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.app .chrome :focus-visible { outline-color: var(--chrome-attn); }
+@media (prefers-reduced-motion: reduce) { .app * { animation: none !important; transition: none !important; } }
+@keyframes pulse { 50% { opacity: .4; } }
+@keyframes blink { 50% { opacity: 0; } }
+@keyframes flow { to { stroke-dashoffset: -40; } }
+
+.sr-only { position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* code: paths, commands, diffs, ids, the working folder, route ids */
+.code, code, kbd, pre { font-family: var(--code); }
+code.c { font-size: 12.5px; padding: 1px 6px; background: var(--sunken); color: var(--ink); }
+
+.lbl { font-size: var(--label-size); letter-spacing: var(--label-track); text-transform: uppercase; color: var(--ink-3); font-weight: 600; }
+
+/* billing chips: one muted family. plan | met | unp | free | gpu | mac */
+.chip { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border: 1px solid; font-family: var(--ui); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; line-height: 1; white-space: nowrap; flex: none; }
+.chip.plan { color: var(--plan-ink); border-color: var(--plan-line); background: var(--plan-bg); }
+.chip.met  { color: var(--met-ink);  border-color: var(--met-line);  background: var(--met-bg); }
+.chip.unp  { color: var(--unp-ink);  border-color: var(--unp-line);  background: var(--unp-bg); }
+.chip.free { color: var(--free-ink); border-color: var(--free-line); background: var(--free-bg); }
+.chip.gpu  { color: var(--gpu-ink);  border-color: var(--gpu-line);  background: var(--gpu-bg); }
+.chip.mac  { color: var(--mac-ink);  border-color: var(--mac-line);  background: var(--mac-bg); }
+
+/* buttons: .btn (outlined), .fill (accent), .attn (needs you), .quiet (hairline), sizes .sm .lg, selected .on */
+.btn { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border: 1.5px solid var(--rule); border-radius: 0; background: transparent; color: var(--ink); font-family: var(--ui); font-weight: 600; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.btn kbd { font-size: 10px; font-weight: 500; opacity: .85; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn:hover:not(:disabled) { background: var(--sunken); }
+.btn.fill { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+.btn.fill:hover:not(:disabled) { background: var(--accent-fill); filter: brightness(1.08); }
+.btn.attn { background: var(--attn-fill); border-color: var(--attn-fill); color: var(--on-attn); }
+.btn.attn:hover:not(:disabled) { background: var(--attn-fill); filter: brightness(1.08); }
+.btn.quiet { border-color: var(--line-2); }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 12.5px; }
+.btn.lg { height: 40px; padding: 0 16px; font-size: 14px; }
+.btn.on { background: var(--sunken); }
+
+/* LED meter: 10 segments with true partial fill; the compaction limit is a thin orange tick under segment 8 */
+.meter { display: inline-grid; grid-template-columns: repeat(10, 1fr); gap: 2px; position: relative; }
+.meter > i { display: block; height: 10px; background: var(--seg-off); }
+.meter > i.on { background: var(--seg-on); }
+.meter > i.part { background: linear-gradient(90deg, var(--seg-on) 0 var(--p, 50%), var(--seg-off) var(--p, 50%)); }
+.meter .limit { position: absolute; left: 80%; bottom: -4px; width: 1.5px; height: 4px; background: var(--attn); }
+
+/* health dot (shared by Routes and Fleet) */
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.ok { background: var(--accent); }
+.dot.cold { background: var(--attn); }
+.dot.down { border: 1.5px solid var(--ink-3); }
+
+/* shared layout helpers still used by several screens */
+.kv { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 4px 0; font-size: 13px; color: var(--ink-2); }
+.kv b { font-family: var(--code); font-size: 12px; font-weight: 500; color: var(--ink); white-space: nowrap; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.tbl th { text-align: left; padding: 12px 16px 10px; border-bottom: 1.5px solid var(--rule); font-size: var(--label-size); font-weight: 600; letter-spacing: var(--label-track); text-transform: uppercase; color: var(--ink); white-space: nowrap; }
+.tbl td { padding: 11px 16px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.tbl tr:hover td { background: var(--sunken); }
+.tbl .r { text-align: right; }
+.bar { height: 5px; background: var(--line); }
+.bar > i { display: block; height: 5px; background: var(--bar); }
+.toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 60; padding: 10px 16px; background: var(--chrome); color: var(--on-chrome); border: 1px solid var(--chrome-btn-line); font-size: 13.5px; font-weight: 600; }
+@media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr) !important; } .side { display: none !important; } }

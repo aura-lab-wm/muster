@@ -14,7 +14,7 @@ const BILLINGS = ["plan", "metered", "gpu", "local", "free", "unpriced"];
 
 function Head({ children, right }: { children: string; right?: string }) {
   return (
-    <div className="mn-head"><span className="lb" style={{ color: "var(--ink)" }}>{children}</span>{right && <span className="lb">{right}</span>}</div>
+    <div className="mn-head"><span className="lbl" style={{ color: "var(--ink)" }}>{children}</span>{right && <span className="lbl">{right}</span>}</div>
   );
 }
 
@@ -30,8 +30,8 @@ function Breakdown({ title, rows, kind }: { title: string; rows: Row[]; kind: "a
             {kind === "billing" && BILLINGS.includes(r.id) ? <Chip billing={r.id as Billing} /> : r.label}
             {r.note && <small>{r.note}</small>}
           </span>
-          <span className="bar" role="img" aria-label={`${r.label} ${usd(r.usd)}`}><i style={{ width: `${(r.usd / max) * 100}%`, background: "var(--amber)" }} /></span>
-          <b className="mo">{usd(r.usd)}</b>
+          <span className="bar" role="img" aria-label={`${r.label} ${usd(r.usd)}`}><i style={{ width: `${(r.usd / max) * 100}%`, background: "var(--attn)" }} /></span>
+          <b className="code">{usd(r.usd)}</b>
         </div>
       ))}
     </section>
@@ -60,8 +60,8 @@ function Windows({ d }: { d: MoneyDocX }) {
           <div key={i} className="mn-win">
             <span className="mn-name">{label}<small>{w.provider_label ?? w.provider}</small></span>
             <span className="bar" role="img" aria-label={`${w.provider_label ?? w.provider} ${label} ${Math.round(w.used_pct)} percent used`}><i style={{ width: `${Math.min(100, w.used_pct)}%` }} /></span>
-            <b className="mo">{Math.round(w.used_pct)}%</b>
-            <span className="mo mn-meta">{resets(w.resets_at)}<br /><Age age={w.age_s} stale={w.stale} /></span>
+            <b className="code">{Math.round(w.used_pct)}%</b>
+            <span className="code mn-meta">{resets(w.resets_at)}<br /><Age age={w.age_s} stale={w.stale} /></span>
           </div>
         );
       })}
@@ -83,8 +83,8 @@ function Balances({ d }: { d: MoneyDocX }) {
       {d.balances.map((b: BalanceX) => (
         <div key={b.provider} className="mn-bal">
           <span className="mn-name">{b.label ?? b.provider}{b.error && <small>last read failed: {b.error}</small>}</span>
-          <b className="mo">{usd(b.usd)}{b.cap_usd != null && <span className="mn-of"> of {usd(b.cap_usd)} credited</span>}</b>
-          <span className="mo mn-meta"><Age age={b.age_s} stale={b.stale} /></span>
+          <b className="code">{usd(b.usd)}{b.cap_usd != null && <span className="mn-of"> of {usd(b.cap_usd)} credited</span>}</b>
+          <span className="code mn-meta"><Age age={b.age_s} stale={b.stale} /></span>
         </div>
       ))}
     </section>
@@ -103,9 +103,9 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
     <section className="mn-hist" aria-label="Last 7 days">
       <Head right={`${money(total)} charged in 7 days`}>Last 7 days</Head>
       <div className="mn-legend">
-        <span><i className="mn-sw" style={{ background: "var(--amber)" }} />Charged, metered</span>
-        <span><svg width="14" height="10" aria-hidden="true"><path d="M7 1 L12 5 L7 9 L2 5 Z" fill="none" stroke="var(--ink2)" strokeWidth="1.5" /></svg>~API value (estimate, not billed)</span>
-        <button type="button" className="bt sm" aria-pressed={asTable} onClick={() => setAsTable(!asTable)}>{asTable ? "Show chart" : "Show table"}</button>
+        <span><i className="mn-sw" style={{ background: "var(--attn)" }} />Charged, metered</span>
+        <span><svg width="14" height="10" aria-hidden="true"><path d="M7 1 L12 5 L7 9 L2 5 Z" fill="none" stroke="var(--ink-2)" strokeWidth="1.5" /></svg>~API value (estimate, not billed)</span>
+        <button type="button" className="btn sm" aria-pressed={asTable} onClick={() => setAsTable(!asTable)}>{asTable ? "Show chart" : "Show table"}</button>
       </div>
       {!asTable && (
         <svg className="mn-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Charged per day for the last 7 days, ${money(total)} in total; the table has the values`}>
@@ -114,7 +114,7 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
               const y = ph - (t / max) * ph;
               return (
                 <g key={t}>
-                  <line x1={0} x2={pw} y1={y} y2={y} stroke="var(--line2)" strokeWidth={1} />
+                  <line x1={0} x2={pw} y1={y} y2={y} stroke="var(--line-2)" strokeWidth={1} />
                   <text x={-8} y={y + 3.5} textAnchor="end" className="mn-tick">{money(t)}</text>
                 </g>
               );
@@ -125,7 +125,7 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
               return (
                 <g key={b.day}>
                   <title>{`${s.weekday} ${s.date}: ${money(b.value)} charged, ~${money(b.est)} API value`}</title>
-                  <rect x={b.x} y={b.y} width={b.w} height={Math.max(b.h, b.value > 0 ? 1 : 0)} fill="var(--amber)" />
+                  <rect x={b.x} y={b.y} width={b.w} height={Math.max(b.h, b.value > 0 ? 1 : 0)} fill="var(--attn)" />
                   {b.est > 0 && <path d={`M${cx} ${b.estY - 6} L${cx + 6} ${b.estY} L${cx} ${b.estY + 6} L${cx - 6} ${b.estY} Z`} fill="var(--bg)" stroke="var(--ink)" strokeWidth={1.5} />}
                   {b.value > 0 && <text x={cx} y={b.y - 5} textAnchor="middle" className="mn-val">{money(b.value)}</text>}
                   <text x={cx} y={ph + 16} textAnchor="middle" className="mn-tick">{s.date}</text>
@@ -142,7 +142,7 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
         <thead><tr><th scope="col">Day</th><th scope="col" className="r">Charged</th><th scope="col" className="r">~API value</th></tr></thead>
         <tbody>
           {days.map((x) => (
-            <tr key={x.day}><th scope="row">{x.day}</th><td className="r mo">{money(x.charged_usd)}</td><td className="r mo">~{money(x.api_value_usd)}</td></tr>
+            <tr key={x.day}><th scope="row">{x.day}</th><td className="r code">{money(x.charged_usd)}</td><td className="r code">~{money(x.api_value_usd)}</td></tr>
           ))}
         </tbody>
       </table>
@@ -160,7 +160,7 @@ function Sources({ rows }: { rows: SourceDetail[] }) {
         <tbody>
           {rows.map((s) => (
             <tr key={s.name}>
-              <td className="mo">{s.name}</td>
+              <td className="code">{s.name}</td>
               <td>{s.gives ?? s.kind ?? ""}</td>
               <td><span className={s.used ? "mn-used" : "mn-unused"}>{s.used ? "Used" : "Not used"}</span></td>
               <td className="mn-why">{s.why ?? s.error ?? ""}</td>
@@ -182,9 +182,9 @@ export function MoneyScreen() {
       <div className="mn-page">
         {error && <ErrorLine error={error} />}
         <div role="group" aria-label="Period" className="mn-period">
-          <button className={`bt sm${since === "today" ? " on" : ""}`} aria-pressed={since === "today"} onClick={() => setSince("today")}>Today</button>
-          <button className={`bt sm${since === "7d" ? " on" : ""}`} aria-pressed={since === "7d"} onClick={() => setSince("7d")}>7 days</button>
-          {d && <span className="lb mn-sum">Agent, provider and billing each add up to {usd(d.charged.total_usd)}</span>}
+          <button className={`btn sm${since === "today" ? " on" : ""}`} aria-pressed={since === "today"} onClick={() => setSince("today")}>Today</button>
+          <button className={`btn sm${since === "7d" ? " on" : ""}`} aria-pressed={since === "7d"} onClick={() => setSince("7d")}>7 days</button>
+          {d && <span className="lbl mn-sum">Agent, provider and billing each add up to {usd(d.charged.total_usd)}</span>}
         </div>
         {d && (
           <>

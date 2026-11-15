@@ -1,0 +1,85 @@
+/* aura-ai Console v2: the ONE place with colour literals. Every other stylesheet and every TSX style uses var(--...).
+   Roles: neutrals carry structure; --accent = live, healthy, selected, positive; --attn (orange) = needs you and the
+   compaction limit ONLY; billing chips are one muted family; data bars are neutral with green for the live item.
+   Light is the default (the app root and :root); .t-dark switches to dark. The face is Fira Sans (bundled) and code is system mono. */
+
+:root, .app {
+  --ui: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --code: Menlo, Consolas, "DejaVu Sans Mono", ui-monospace, monospace;
+  --ui-size: 14px; --label-size: 11px; --label-track: .09em; --display-weight: 600;
+
+  /* the top bar is always dark, in both themes */
+  --chrome: #050505; --on-chrome: #f2f5f3; --on-chrome-2: #bcc4bf; --on-chrome-3: #939c97;
+  --chrome-line: #1f2523; --chrome-accent: #22c98a; --chrome-attn: #f08a4b;
+  --chrome-field: #0d100e; --chrome-field-line: #2a312d; --chrome-btn-line: #2f3a34;
+
+  --bg: #eef1ef;
+  --panel: #ffffff;
+  --raised: #ffffff;
+  --sunken: #f6f7f6;
+  --line: #dde2df;
+  --line-2: #c5ccc8;
+  --rule: #0e1311;
+  --ink: #0e1311; --ink-2: #3a4440; --ink-3: #5a6560;
+
+  --accent: #00703f;
+  --accent-fill: #00713f;
+  --on-accent: #ffffff;
+  --accent-bg: #e7f4ec;
+  --cache: #1d7a63;
+  --attn: #b93d0b;
+  --attn-fill: #c2410c; --on-attn: #ffffff;
+  --attn-bg: #fdf1ea;
+  --bar: #8a948f;
+  --bar-live: #009051;
+  --seg-off: #dfe4e1; --seg-on: #009051;
+  --focus: #c2410c;
+  --scrim: #0508068a;
+  --shadow: #0508064d;
+
+  --del-bg: #fcf0ef; --del-ink: #9b1c1c; --del-mark: #c0392b;
+  --add-bg: #edf7f1; --add-ink: #05603a; --add-mark: #009051;
+
+  --plan-ink: #1e3f9e; --plan-line: #a9bdf0; --plan-bg: #eef3fe;
+  --met-ink:  #87470a; --met-line:  #e5c48f; --met-bg:  #fdf6ea;
+  --unp-ink:  #3f4a45; --unp-line:  #c5ccc8; --unp-bg:  #f2f4f3;
+  --free-ink: #05603a; --free-line: #a3d8bb; --free-bg: #ecf8f1;
+  --gpu-ink:  #155e75; --gpu-line:  #a4d3e0; --gpu-bg:  #ecf6f9;
+  --mac-ink:  #4b6a24; --mac-line:  #bfd59d; --mac-bg:  #f3f8ec;
+}
+
+:root.t-dark, .app.t-dark {
+  --bg: #0c0f0e;
+  --panel: #121615;
+  --raised: #191e1c;
+  --sunken: #080a09;
+  --line: #232a27;
+  --line-2: #343c39;
+  --rule: #e6ebe8;
+  --ink: #e6ebe8; --ink-2: #aab4ae; --ink-3: #87918c;
+
+  --accent: #22c98a;
+  --accent-fill: #0b7a4b;
+  --on-accent: #ffffff;
+  --accent-bg: #10241b;
+  --cache: #7fcdb4;
+  --attn: #f08a4b;
+  --attn-fill: #b8460f; --on-attn: #ffffff;
+  --attn-bg: #26170e;
+  --bar: #59645f;
+  --bar-live: #22c98a;
+  --seg-off: #2a312e; --seg-on: #22c98a;
+  --focus: #f08a4b;
+  --scrim: #000000a6;
+  --shadow: #000000b3;
+
+  --del-bg: #1f1314; --del-ink: #f1aaa6; --del-mark: #e5675f;
+  --add-bg: #0f1f17; --add-ink: #9fdfbd; --add-mark: #22c98a;
+
+  --plan-ink: #b3c6ff; --plan-line: #3d5594; --plan-bg: #121a2e;
+  --met-ink:  #f0c98a; --met-line:  #7d5a22; --met-bg:  #221a0d;
+  --unp-ink:  #c4ccc8; --unp-line:  #4a5350; --unp-bg:  #191e1c;
+  --free-ink: #9fdfbd; --free-line: #2d6e4e; --free-bg: #0f1f17;
+  --gpu-ink:  #9fd6e4; --gpu-line:  #2f6676; --gpu-bg:  #0f1d22;
+  --mac-ink:  #c4dd9c; --mac-line:  #556f34; --mac-bg:  #171f10;
+}
