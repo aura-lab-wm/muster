@@ -134,6 +134,7 @@ pub fn midnight_at(now: u64, offset: i64) -> u64 {
 }
 
 /// Local midnight today, as epoch seconds (the platform's own zone, on every OS).
+#[allow(dead_code)] // the clock-injected `midnight_at` is what /money uses now
 pub fn local_midnight() -> u64 {
     let now = now_secs();
     midnight_at(now, local_offset_secs(now))

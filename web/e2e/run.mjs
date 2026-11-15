@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { launch, startAura, stopAura, shot, api, until, git, root } from "./lib.mjs";
+import { launch, startAura, stopAura, shot, api, until, git, root, PY } from "./lib.mjs";
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-"));
@@ -19,7 +19,7 @@ const fixture = path.join(root, "tests/fixtures/agent_acp.py");
 const aura = await startAura({
   cwd: repo,
   env: { AURA_HOME: home },
-  args: ["--test-argv", `grok=${JSON.stringify(["python3", fixture, "permedit"])}`],
+  args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, "permedit"])}`],
 });
 console.log("aura web pid", aura.pid, "->", aura.url.replace(/t=.*/, "t=<token>"));
 const { browser, page, errors } = await launch();

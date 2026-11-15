@@ -60,6 +60,64 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+  # The headless browser end to end: the REAL `aura web` with a fake ACP agent, driven by
+  # playwright-core on its headless Chromium shell. Nothing visible is ever launched.
+  e2e:
+    name: e2e (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      # The fake agent is a python script: run.mjs picks `python3`, or `python` on Windows.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: e2e-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build the web app
+        run: npm ci && npm run build
+        working-directory: web
+      - name: Build aura (debug, embeds web/dist)
+        run: cargo build -p aura
+      # The browser build that matches the pinned playwright-core version.
+      - name: Install the headless Chromium shell
+        working-directory: web
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            npx playwright-core install --with-deps chromium-headless-shell
+          else
+            npx playwright-core install chromium-headless-shell
+          fi
+      - name: Run the browser E2E
+        run: node web/e2e/run.mjs
+      - name: Keep the screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-screenshots-${{ matrix.os }}
+          path: web/e2e/screenshots/
+          if-no-files-found: warn
+
   web:
     runs-on: ubuntu-latest
     defaults:

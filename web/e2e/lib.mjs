@@ -12,9 +12,17 @@ export const root = path.resolve(here, "../..");
 export const shots = path.join(here, "screenshots");
 fs.mkdirSync(shots, { recursive: true });
 
+/** The Python the fake agents run under: `python3` on macOS/Linux, `python` on Windows runners. */
+export const PY = process.env.AURA_E2E_PYTHON || (process.platform === "win32" ? "python" : "python3");
+
+/**
+ * The headless browser: env CHROME_PATH, else the newest headless shell cached on this Mac. When
+ * neither exists (CI after `npx playwright-core install chromium-headless-shell`, Linux, Windows)
+ * it returns undefined and playwright-core resolves its own installed headless shell.
+ */
 export function chromePath() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
-  const base = path.join(os.homedir(), "Library/Caches/ms-playwright");
+  const base = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(os.homedir(), "Library/Caches/ms-playwright");
   const dirs = fs.existsSync(base) ? fs.readdirSync(base).filter((d) => d.startsWith("chromium_headless_shell-")).sort().reverse() : [];
   for (const d of dirs) {
     for (const sub of ["chrome-headless-shell-mac-arm64/chrome-headless-shell", "chrome-headless-shell-linux64/chrome-headless-shell"]) {
@@ -31,7 +39,7 @@ export function git(dir, ...args) {
 
 /** Start `aura web --port 0`; resolves with the printed link and the child (kill it by its pid). */
 export async function startAura({ cwd, env = {}, args = [] }) {
-  const bin = process.env.AURA_BIN || path.join(root, "target/debug/aura");
+  const bin = process.env.AURA_BIN || path.join(root, process.platform === "win32" ? "target/debug/aura.exe" : "target/debug/aura");
   const child = spawn(bin, ["web", "--port", "0", "--cwd", cwd, ...args], {
     env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
   });
