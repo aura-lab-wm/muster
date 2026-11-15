@@ -60,7 +60,7 @@ impl Collect {
         if denylist::is_banned(&id) || denylist::is_banned(&name) {
             return self.reject(&id, Some(&name));
         }
-        if self.rejected.iter().any(|r| *r == id) {
+        if self.rejected.contains(&id) {
             return;
         }
         if let Some(x) = self.out.iter_mut().find(|x| x.id == id) {
