@@ -235,7 +235,7 @@ export function RoutesScreen() {
               <div className="where"><BrandIcon kind="provider" id={picked.where} size={18} />{picked.where_note ?? picked.where}<Chip billing={picked.billing} platform={boot?.platform} /></div>
               <div className="rkv"><span className="lbl">Price</span><span className="v">{price(picked)}</span></div>
               <div className="rkv"><span className="lbl">Context</span><span className="v">{picked.context ? tokens(picked.context) : "Not listed"}</span></div>
-              <div className="rkv"><span className="lbl">Health</span><span className="v">{HEALTH_LABEL[picked.health]}</span></div>
+              <div className="rkv"><span className="lbl">Health</span><span className="v">{HEALTH_LABEL[picked.health]}{picked.health === "down" && picked.note ? ` · ${picked.note}` : ""}</span></div>
               {picked.plan_use && <div className="rkv"><span className="lbl">Plan use</span><span className="v">{picked.plan_use}</span></div>}
               {picked.disabled && <div className="rkv"><span className="lbl">Limit</span><span className="v">{picked.disabled}</span></div>}
               <div className="rkv"><span className="lbl">Route id</span><span className="v code">{picked.id}</span></div>
@@ -270,7 +270,7 @@ export function RoutesScreen() {
                   {sel.billing === "plan" && selPlan != null && <Meter pct={selPlan} label={`${selPlan} percent of the plan window`} />}
                   <span>{sel.billing === "plan" ? (selRoute?.limit ? routeNote(selRoute) : selRoute?.plan_use ?? "On your plan") : selRoute ? price(selRoute) : ""}</span>
                 </span>
-                <span className="lbl">Health</span><span className="v">{selRoute ? <><Led health={selRoute.health} />{HEALTH_LABEL[selRoute.health]}</> : "–"}</span>
+                <span className="lbl">Health</span><span className="v">{selRoute ? <><Led health={selRoute.health} />{HEALTH_LABEL[selRoute.health]}{selRoute.health === "down" && selRoute.note ? ` · ${selRoute.note}` : ""}</> : "–"}</span>
                 <span className="lbl">Used by</span><span className="v bi-row bi-wrap">{sameRoute.map((s, i) => <span key={s.id} className="bi-row"><BrandIcon kind="agent" id={s.agent} size={16} />{dn(s.agent)}{i < sameRoute.length - 1 ? "," : ""}</span>)}</span>
                 <span className="lbl">Context</span><span className="v">{sel.context ? `${tokens(sel.context.used)} / ${tokens(sel.context.size)}` : "–"}</span>
                 <span className="lbl">Cache</span><span className="v" style={{ color: log?.cacheRead ? "var(--cache)" : undefined }}>{log?.cacheRead ? "HOT" : "–"}</span>
