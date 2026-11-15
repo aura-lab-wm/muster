@@ -6,6 +6,7 @@ use aura_core::doctor;
 use aura_core::probe::{self, ProbeOpts};
 use aura_core::registry::Registry;
 use aura_core::routes;
+mod money;
 mod sessions;
 mod web;
 
@@ -41,6 +42,14 @@ enum Cmd {
     },
     /// Check each agent, the hub, the meter front door, agent-patcher drift and the DSH guard
     Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// What it costs: charged by agent, provider and billing, plan windows, balances, 7-day history
+    Money {
+        /// today or 7d
+        #[arg(long, default_value = "today")]
+        since: String,
         #[arg(long)]
         json: bool,
     },
@@ -432,6 +441,7 @@ fn run() -> Result<ExitCode> {
             action: Some(SessionsCmd::Show { session }),
         }) => return sessions::show(&session, json),
         Some(Cmd::Sessions { json, action: None }) => return sessions::sessions(json),
+        Some(Cmd::Money { since, json }) => return money::money(&since, json),
         Some(Cmd::Web {
             port,
             cwd,

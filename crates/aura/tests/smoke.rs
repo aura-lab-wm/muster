@@ -34,3 +34,31 @@ fn aura_home_is_the_state_dir_and_the_home_resolves() {
     assert!(aura_core::paths::aura_home().ends_with(".aura-ai"));
     assert!(aura_core::paths::home().is_absolute());
 }
+
+#[test]
+fn money_json_is_the_api_document_and_reconciles_on_every_os() {
+    let home = tempfile::tempdir().unwrap();
+    for since in ["today", "7d"] {
+        let o = aura(home.path())
+            .args(["money", "--since", since, "--json"])
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["since"], since);
+        assert_eq!(v["charged"]["reconciled"], true, "{v}");
+        assert_eq!(v["history"]["days"].as_array().map(Vec::len), Some(7));
+        assert!(v["source_details"].is_array());
+    }
+    let o = aura(home.path())
+        .args(["money", "--since", "forever"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    let o = aura(home.path()).arg("money").output().unwrap();
+    assert!(String::from_utf8_lossy(&o.stdout).starts_with("Charged today:"));
+}

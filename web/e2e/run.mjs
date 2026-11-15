@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { launch, startAura, stopAura, shot, api, until, git, root } from "./lib.mjs";
+import { launch, startAura, stopAura, shot, api, until, git, root, PY } from "./lib.mjs";
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-"));
@@ -16,7 +16,12 @@ git(repo, "add", "-A");
 git(repo, "commit", "-q", "-m", "init");
 
 const fixture = path.join(root, "tests/fixtures/agent_acp.py");
-const startArgs = { cwd: repo, env: { AURA_HOME: home }, args: ["--test-argv", `grok=${JSON.stringify(["python3", fixture, "permedit"])}`] };
+const startArgs = {
+  cwd: repo,
+  stub: ["grok"], // a runner with no agent installed still gets an enabled Grok card
+  env: { AURA_HOME: home },
+  args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, "permedit"])}`],
+};
 const aura = await startAura(startArgs);
 let current = aura;
 console.log("aura web pid", aura.pid, "->", aura.url.replace(/t=.*/, "t=<token>"));
@@ -34,7 +39,8 @@ try {
   await page.getByRole("radiogroup", { name: "Build" }).getByRole("radio", { name: /default/ }).click();
   await page.getByRole("radio", { name: "Ask first" }).click();
   await page.getByRole("button", { name: /grok-4\.7/ }).first().click();
-  assert.equal(await page.locator("#cwd").inputValue(), fs.realpathSync(repo));
+  // Windows: the server shows the canonical `\\?\C:\...` long path; compare without the prefix
+  assert.equal((await page.locator("#cwd").inputValue()).replace(/^\\\\\?\\/, ""), fs.realpathSync.native(repo));
   await shot(page, "01-start.png");
   await page.getByRole("button", { name: /Start session/ }).click();
 

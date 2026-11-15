@@ -14,6 +14,7 @@ pub mod patcher;
 pub mod paths;
 pub mod probe;
 pub mod proc;
+pub mod providers;
 pub mod record;
 pub mod registry;
 pub mod routes;

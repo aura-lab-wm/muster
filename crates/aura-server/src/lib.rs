@@ -31,6 +31,11 @@ use tokio::sync::{broadcast, watch};
 
 pub use security::{csp, COOKIE};
 
+/// The `/api/v1/money` document for the CLI (`aura money`): the same code path as the endpoint.
+pub fn money_report(home: &std::path::Path, since: &str) -> Result<Value, String> {
+    money::report(home, since)
+}
+
 /// The default port (reserved in `~/.claude/PORTS.md`).
 pub const DEFAULT_PORT: u16 = 3108;
 
