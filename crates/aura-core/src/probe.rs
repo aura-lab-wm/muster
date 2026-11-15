@@ -702,12 +702,6 @@ pub fn probe_agent(reg: &Registry, name: &str, build: Option<&str>, opts: &Probe
             return s;
         }
     }
-    if let Err(why) = reg.launch_gate(m) {
-        let mut s = base_sheet(m, b, &argv);
-        s["status"] = json!("refused");
-        s["reason"] = json!(sanitize::clean_trunc(&why, 300));
-        return s;
-    }
     probe_one(m, b, &argv, opts)
 }
 

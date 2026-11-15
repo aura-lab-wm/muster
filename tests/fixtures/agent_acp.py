@@ -18,6 +18,10 @@
   latecost  cumulative usage_update cost: 1.0 trails turn 1's result, 3.0 arrives inside turn 2
   flood     like turn, then 5000 more chunks after the result (a consumer must keep reading)
   slowedit  like turn, but a.txt is written half way through each turn ("turn N partial") and finished 0.6 s later ("turn N final")
+  cfgmodel  session/new offers the model as a config option (values ["prov", id]) whose default is argv[3]
+            (default-x); session/set_config_option switches it and answers the new state
+  cfgdeny   like cfgmodel, but session/set_config_option answers an error
+  cfgstick  like cfgmodel, but set_config_option answers ok while the model stays the default
   deadhs    dies (exit 3) when session/new arrives, after writing to stderr
   stubborn  like turn, but ignores stdin closing (sleeps), so aura must kill it
 Every prompt is answered, so several turns work. Whatever aura writes is appended to the log.
@@ -78,9 +82,24 @@ while True:
             out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "auth required: run fake login"}})
             continue
         res = {"sessionId": SID}
-        if mode != "nomodel":
+        if mode.startswith("cfg"):
+            dflt = sys.argv[3] if len(sys.argv) > 3 else "default-x"
+            CFG = lambda cur: [{"id": "model", "name": "Model", "category": "model", "type": "select",
+                                "currentValue": json.dumps(["prov", cur]),
+                                "options": [{"group": "prov", "name": "prov", "options": [
+                                    {"value": json.dumps(["prov", dflt]), "name": dflt},
+                                    {"value": json.dumps(["prov", "fake-model-2"]), "name": "fake-model-2"}]}]}]
+            res["configOptions"] = CFG(dflt)
+        elif mode != "nomodel":
             res["models"] = {"currentModelId": "fake-model-1", "availableModels": [{"modelId": "fake-model-1"}, {"modelId": "fake-model-2"}]}
         out({"jsonrpc": "2.0", "id": msg["id"], "result": res})
+    elif m == "session/set_config_option":
+        if mode == "cfgdeny":
+            out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32602, "message": "unknown model"}})
+        elif mode == "cfgstick":
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": CFG(dflt)}})
+        else:
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": CFG(json.loads(msg["params"]["value"])[1])}})
     elif m == "session/set_model":
         out({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
     elif m == "session/prompt":

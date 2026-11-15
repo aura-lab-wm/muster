@@ -484,6 +484,28 @@ mod tests {
     }
 
     #[test]
+    fn dsh_route_list_never_holds_a_banned_entry_whatever_its_profile_default_is() {
+        let reg = Registry::builtin().unwrap();
+        let banned = format!("claude-{}-flash", crate::denylist::BANNED_FAMILY);
+        let gw = vec![
+            gm(&banned, "Mac", "o/x"),
+            gm("claude-mac-b", "Mac", "o/b"),
+            gm("claude-mac-c", "Mac", &format!("custom/{banned}")),
+        ];
+        let d = routes_for(reg.get("dsh").unwrap(), &gw);
+        assert!(d.banned_dropped >= 1);
+        assert!(d.routes.iter().any(|r| r.id == "claude-mac-b"));
+        for r in &d.routes {
+            assert!(
+                !crate::denylist::is_banned(&r.to_json().to_string()),
+                "{}",
+                r.id
+            );
+        }
+        assert!(reg.get("dsh").unwrap().route_required);
+    }
+
+    #[test]
     fn gateway_labels_never_call_a_routed_model_claude() {
         let reg = Registry::builtin().unwrap();
         let gw = vec![gm("claude-rocco-qwen3.8-27b", "rocco", "openai/qwen")];

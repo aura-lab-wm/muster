@@ -134,11 +134,6 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
             Default::default()
         };
         let launcher = routes::locate_rocco_agents().is_some();
-        let disabled = if m.guard.is_some() && installed {
-            st.reg.launch_gate(m).err()
-        } else {
-            None
-        };
         let r = routes::routes_for(m, &gw.models);
         let list: Vec<Value> = r
             .routes
@@ -148,8 +143,6 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                 let billing = map_billing(&x.billing, x.group.as_deref());
                 let (health, note) = if !installed {
                     ("down", format!("{} is not installed", m.display))
-                } else if let Some(why) = &disabled {
-                    ("down", format!("disabled: {why}"))
                 } else if gateway && !launcher {
                     (
                         "down",
@@ -185,7 +178,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
             .collect();
         Ok(Json(json!({
             "agent": m.name, "display": m.display, "installed": installed,
-            "disabled": disabled, "routes": list,
+            "disabled": null, "routes": list,
             "gateway": {"models": gw.models.len(), "error": gw.error},
             "banned_routes_dropped": r.banned_dropped,
         })))
@@ -277,15 +270,8 @@ pub async fn fleet(State(st): St) -> ApiResult {
                 let last = mine
                     .iter()
                     .max_by(|a, b| a.launch["start"].as_str().cmp(&b.launch["start"].as_str()));
-                let gate = if i.installed {
-                    st.reg.launch_gate(m).err()
-                } else {
-                    None
-                };
                 let (health, why) = if !i.installed {
                     ("down", Some("not installed".to_string()))
-                } else if let Some(g) = gate {
-                    ("down", Some(g))
                 } else {
                     ("ok", None)
                 };
