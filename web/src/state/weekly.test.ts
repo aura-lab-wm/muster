@@ -10,7 +10,7 @@ describe("weekly figure", () => {
     w({ window: "weekly", window_id: "week", used_pct: 90, provider: "openai", provider_label: "OpenAI" }),
   ];
   it("an unscoped 6% window beats a Fable-scoped 11% one and another provider's 90%", () => {
-    expect(weeklyFor(wins, "claude")).toEqual({ pct: 6, stale: false, provider: "Anthropic" });
+    expect(weeklyFor(wins, "claude")).toMatchObject({ pct: 6, stale: false, provider: "Anthropic" });
   });
   it("hides when no unscoped weekly window applies, or there is no session", () => {
     expect(weeklyFor([wins[0]], "claude")).toBeNull();
@@ -34,7 +34,7 @@ describe("weekly figure", () => {
 describe("windows of a non-Anthropic plan", () => {
   const codex = [w({ window: "weekly", window_id: "week", used_pct: 7, provider: "OpenAI", provider_label: "OpenAI" })];
   it("the top bar shows Codex's weekly figure for a Codex session", () => {
-    expect(weeklyFor(codex, "codex")).toEqual({ pct: 7, stale: false, provider: "OpenAI" });
+    expect(weeklyFor(codex, "codex")).toMatchObject({ pct: 7, stale: false, provider: "OpenAI" });
     expect(weeklyFor(codex, "claude")).toBeNull();
   });
   it("route figures name only the windows that exist", () => {
@@ -42,5 +42,27 @@ describe("windows of a non-Anthropic plan", () => {
     const both = [...codex, w({ window: "5-hour", window_id: "five_hour", used_pct: 2, provider: "OpenAI", provider_label: "OpenAI" }), w({ window: "weekly Spark", window_id: "week:spark", used_pct: 50, provider: "OpenAI", provider_label: "OpenAI" })];
     expect(planFigures(both, "codex")).toEqual([{ label: "5 hours", pct: 2 }, { label: "week", pct: 7 }]);
     expect(planFigures(both, "kimi")).toEqual([]);
+  });
+});
+
+describe("week figure per account", () => {
+  const hub = { key: "email:hub@example.test", label: "Lab (Team)" };
+  const launch = (key: string | null, label: string) => ({ agent: "claude", build: "max", provider: "anthropic", provider_label: "Anthropic", kind: "account" as const, label, account: key ? { key, label, email: null, name: null, org: null, plan: null } : null, source: "", note: "" });
+  const wins = [w({ window: "weekly", window_id: "week", used_pct: 6, account: hub })];
+  it("shows the week of the account the launch would use", () => {
+    expect(weeklyFor(wins, "claude", launch(hub.key, hub.label))).toMatchObject({ pct: 6, notReportedFor: null });
+  });
+  it("never shows another account's percentage: it says not reported for that account", () => {
+    const x = weeklyFor(wins, "claude", launch("email:login@example.test", "Me (Ultra)"));
+    expect(x).toMatchObject({ pct: null, notReportedFor: "Me (Ultra)" });
+    expect(windowsFor(wins, "claude", launch("email:login@example.test", "Me (Ultra)"))).toEqual([]);
+  });
+  it("an API-key launch has no account, so no plan window applies", () => {
+    expect(weeklyFor(wins, "claude", launch(null, "API key"))).toMatchObject({ pct: null, notReportedFor: "API key" });
+  });
+  it("an untied reading never matches a known account, and an unknown account (not loaded) filters nothing", () => {
+    const untied = [w({ window: "weekly", window_id: "week", used_pct: 9 })];
+    expect(weeklyFor(untied, "claude", launch(hub.key, hub.label))).toMatchObject({ pct: null });
+    expect(weeklyFor(untied, "claude", undefined)).toMatchObject({ pct: 9 });
   });
 });

@@ -7,6 +7,7 @@ import { SectionsSkeleton } from "../components/Skeletons";
 import { Button, Chip, ErrorLine, Meter, Skeleton } from "../components/ui";
 import { ago, resetDate, usd } from "../format";
 import { useAsync } from "../state/store";
+import { Who } from "../components/Who";
 import {
   barLayout, isStale, money, rowsOf, shortDay,
   type BalanceX, type HistoryDay, type MoneyDocX, type Row, type SourceDetail, type WindowX,
@@ -61,7 +62,7 @@ function Windows({ d }: { d: MoneyDocX }) {
         const who = w.provider_label ?? w.provider;
         return (
           <div key={i} className="mn-win">
-            <div className="bi-row"><BrandIcon kind="provider" id={`${w.provider} ${w.provider_label ?? ""}`} name={who} size={18} /><b>{label}</b>&nbsp;<span className="who">· {who}</span></div>
+            <div className="bi-row"><BrandIcon kind="provider" id={`${w.provider} ${w.provider_label ?? ""}`} name={who} size={18} /><b>{label}</b>&nbsp;<span className="who">· {who}{w.account ? <> · <span data-testid="win-account">for <Who label={w.account.label} accountKey={w.account.key} /></span></> : <> · account not named</>}</span></div>
             <div className="pct">{Math.round(w.used_pct)}%</div>
             <Meter pct={w.used_pct} label={`${who} ${label} ${Math.round(w.used_pct)} percent used`} />
             <div className="meta">{resets(w.resets_at) && <span>{resets(w.resets_at)} ·</span>}<Age age={w.age_s} stale={w.stale} /></div>

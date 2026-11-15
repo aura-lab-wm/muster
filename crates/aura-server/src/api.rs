@@ -89,6 +89,44 @@ pub async fn doctor(State(st): St, Query(q): Query<DoctorQ>) -> ApiResult {
         }
         let mut v = doctor::doctor_json(&st.reg, &st.inventory());
         v["probes"] = probes(&st.home);
+        // each agent's sign-in state: a fix line when it is not signed in or has no licence
+        let tools = crate::money::cached_tools(&st);
+        let hub_who = tools
+            .hub
+            .as_ref()
+            .and_then(aura_core::accounts::hub_identity);
+        let env = aura_core::accounts::Env::from_process();
+        for a in v["agents"].as_array_mut().into_iter().flatten() {
+            let Some(m) = a["name"].as_str().and_then(|n| st.reg.get(n)) else {
+                continue;
+            };
+            let l = aura_core::accounts::resolve_state(
+                m,
+                None,
+                &aura_core::paths::home(),
+                &st.home,
+                &env,
+                hub_who.as_ref(),
+            );
+            a["account"] = l.to_json();
+            if a["ready"] == true && l.fix.is_some() {
+                a["headline"] = json!(if l.state == "no_licence" {
+                    "No licence"
+                } else {
+                    "Not signed in"
+                });
+                a["fix"] = json!(l.fix);
+                a["ready"] = json!(false);
+            }
+        }
+        let ready = v["agents"]
+            .as_array()
+            .map_or(0, |x| x.iter().filter(|a| a["ready"] == true).count());
+        let total = v["agents"].as_array().map_or(0, Vec::len);
+        if v["summary"].is_object() {
+            v["summary"]["ready"] = json!(ready);
+            v["summary"]["need_attention"] = json!(total - ready);
+        }
         v
     })
     .await?;
@@ -137,6 +175,8 @@ fn probes(home: &FsPath) -> Value {
 #[derive(Deserialize)]
 pub struct RoutesQ {
     agent: Option<String>,
+    /// The build whose account the plan use is read for; the agent's first build when absent.
+    build: Option<String>,
 }
 
 pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
@@ -144,10 +184,23 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
         return Err(bad("agent is required"));
     };
     let windows = money_windows(&st).await;
+    let build_q = q.build;
     blocking(move || {
         let m = st.reg.get(&name).ok_or_else(|| {
             not_found(format!("unknown agent {}", sanitize::clean_trunc(&name, 40)))
         })?;
+        // the account a launch of this agent's build (else its first) would use
+        let tools = crate::money::cached_tools(&st);
+        let hub_who = tools.hub.as_ref().and_then(aura_core::accounts::hub_identity);
+        let launch = aura_core::accounts::resolve_state(
+            m,
+            build_q.as_deref(),
+            &aura_core::paths::home(),
+            &st.home,
+            &aura_core::accounts::Env::from_process(),
+            hub_who.as_ref(),
+        );
+        let sel = launch.sel();
         let inv = st.inventory();
         let installed = inv.infos.iter().any(|i| i.name == m.name && i.installed);
         let gw = if m.gateway {
@@ -180,6 +233,9 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                     )
                 } else if let Some(why) = gateway_refusal(&x.id, gateway, &gw.unpriced) {
                     ("down", why)
+                } else if let (false, Some(fix)) = (gateway, launch.fix.as_deref()) {
+                    // a plan route runs on the agent's own login: say why it may not start
+                    ("ok", fix.to_string())
                 } else if matches!(billing, "gpu" | "local") {
                     ("cold", "not probed; a local model may need loading".into())
                 } else {
@@ -187,7 +243,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                 };
                 let price = route_price(x, billing);
                 // plan use comes from the shared plan-window code, the same as `aura routes`
-                let (plan_use, limit) = match plan_windows::route_plan_use(x, &windows, plan_windows::unix_now()) {
+                let (plan_use, limit) = match plan_windows::route_plan_use(x, &windows, plan_windows::unix_now(), Some(&sel)) {
                     Some((t, l)) => (Some(t), l),
                     None => (None, None),
                 };
@@ -203,7 +259,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
             .collect();
         Ok(Json(json!({
             "agent": m.name, "display": m.display, "installed": installed,
-            "disabled": null, "routes": list,
+            "disabled": null, "routes": list, "account": launch.to_json(),
             "gateway": {"models": gw.models.len(), "error": gw.error},
             "banned_routes_dropped": r.banned_dropped,
         })))
@@ -300,8 +356,36 @@ mod route_tests {
     }
 }
 
+/// `GET /api/v1/accounts`: which account a launch of every agent build would use, and the hub's
+/// accounts. Identity fields only; see `aura_core::accounts`.
+pub async fn accounts(State(st): St) -> ApiResult {
+    blocking(move || {
+        let t = crate::money::cached_tools(&st);
+        let status = t
+            .hub
+            .as_ref()
+            .ok_or(t.hub_error.as_deref().unwrap_or("not read"));
+        let list = t
+            .hub_accounts
+            .as_ref()
+            .ok_or(t.hub_accounts_error.as_deref().unwrap_or("not read"));
+        Json(aura_core::accounts::document(
+            &st.reg.agents,
+            &aura_core::paths::home(),
+            &st.home,
+            &aura_core::accounts::Env::from_process(),
+            status,
+            list,
+        ))
+    })
+    .await
+}
+
 pub async fn fleet(State(st): St) -> ApiResult {
     blocking(move || {
+        let tools = crate::money::cached_tools(&st);
+        let hub_who = tools.hub.as_ref().and_then(aura_core::accounts::hub_identity);
+        let acct_env = aura_core::accounts::Env::from_process();
         let inv = st.inventory();
         let rec = recent::load(&st.home);
         let week_ago = now_secs().saturating_sub(7 * 86400);
@@ -344,6 +428,7 @@ pub async fn fleet(State(st): St) -> ApiResult {
                 let (health_label, health_short) = fleet_health(i.installed, why.as_deref());
                 json!({
                     "agent": m.name, "display": m.display, "version": i.version, "driver": i.driver,
+                    "account": aura_core::accounts::resolve_state(m, None, &aura_core::paths::home(), &st.home, &acct_env, hub_who.as_ref()).to_json(),
                     "last_route_label": last_label, "health_label": health_label, "health_short": health_short,
                     "builds": i.builds.iter().filter_map(|b| b["name"].as_str()).collect::<Vec<_>>(), "builds_info": i.builds, "patch_state": patch.map(|p| p.state.clone()),
                     "patch_drift": patch.and_then(|p| p.drift.clone()),

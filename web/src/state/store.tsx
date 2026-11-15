@@ -2,7 +2,7 @@
 // Events arrive over /ws; gaps and reconnects are repaired with GET /sessions/:id/events?since=.
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { api, connectWs } from "../api/client";
-import type { AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
+import type { AccountsDoc, AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
 import { isEnded } from "../format";
 import { pendingKeys, retireResolved } from "./answered";
 import { createAnswers } from "./answers";
@@ -77,6 +77,8 @@ interface Ctx {
   hist: Record<string, History>;
   agents: AgentInfo[];
   money: MoneyDoc | null;
+  /** Which account a launch of each agent build would use; null until it has loaded. */
+  accounts: AccountsDoc | null;
   toast: Toast | null;
   say: (text: string) => void;
   refreshMoney: () => void;
@@ -97,6 +99,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [conn, setConn] = useState(false);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [money, setMoney] = useState<MoneyDoc | null>(null);
+  const [accounts, setAccounts] = useState<AccountsDoc | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const ref = useRef(st);
   ref.current = st;
@@ -140,6 +143,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const refreshMoney = useCallback(() => {
     api.money("today").then(setMoney).catch(() => undefined);
+    api.accounts().then(setAccounts).catch(() => undefined);
   }, []);
 
   /**
@@ -233,8 +237,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => { retireResolved(pendingKeys(st.logs)); }, [st.logs]);
 
   const value = useMemo<Ctx>(
-    () => ({ boot, conn, sessions: st.sessions, logs: st.logs, hist: st.hist, agents, money, toast, say, refreshMoney, select }),
-    [boot, conn, st, agents, money, toast, say, refreshMoney, select],
+    () => ({ boot, conn, sessions: st.sessions, logs: st.logs, hist: st.hist, agents, money, accounts, toast, say, refreshMoney, select }),
+    [boot, conn, st, agents, money, accounts, toast, say, refreshMoney, select],
   );
   return <C.Provider value={value}>{children}</C.Provider>;
 }

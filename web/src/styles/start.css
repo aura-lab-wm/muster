@@ -98,3 +98,6 @@
   .st-path .pnote { white-space: normal; }
   .st-path .acts { width: 100%; margin-left: 0; }
 }
+.st .acct-state { color: var(--attn); font-weight: 600; }
+.st .acct-warn { color: var(--attn); }
+.st .acct-gn { color: var(--ink-2); }

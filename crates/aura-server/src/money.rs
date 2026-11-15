@@ -38,6 +38,9 @@ pub struct Tools {
     pub meter_error: Option<String>,
     pub hub: Option<Value>,
     pub hub_error: Option<String>,
+    /// `dsh-hub accounts --json`.
+    pub hub_accounts: Option<Value>,
+    pub hub_accounts_error: Option<String>,
 }
 
 fn run_json(argv: Vec<String>, t: u64) -> Result<Value, String> {
@@ -75,7 +78,20 @@ fn load_tools() -> Tools {
         Ok(v) => t.hub = Some(v),
         Err(e) => t.hub_error = Some(e),
     }
+    match aura_core::accounts::load_hub_accounts() {
+        Ok(v) => t.hub_accounts = Some(v),
+        Err(e) => t.hub_accounts_error = Some(e),
+    }
     t
+}
+
+/// The tools' hub documents, as `accounts::document` takes them.
+pub fn cached_tools(st: &AppState) -> Tools {
+    if st.external_tools {
+        crate::cached(&st.cache.tools, Duration::from_secs(20), load_tools)
+    } else {
+        Tools::default()
+    }
 }
 
 const BALANCE_CAP: u64 = 256 * 1024;
@@ -438,25 +454,39 @@ pub async fn money(State(st): State<Arc<AppState>>, Query(q): Query<MoneyQ>) -> 
     }
     blocking(move || {
         let now = now_secs();
-        let tools = if st.external_tools {
-            crate::cached(&st.cache.tools, Duration::from_secs(20), load_tools)
-        } else {
-            Tools::default()
-        };
+        let tools = cached_tools(&st);
+        let hub_who = tools
+            .hub
+            .as_ref()
+            .and_then(aura_core::accounts::hub_identity);
+        let env = aura_core::accounts::Env::from_process();
         let live_sessions: Vec<Arc<live::Live>> =
             live::lock(&st.sessions).values().cloned().collect();
         let mut live_windows = Vec::new();
         for l in &live_sessions {
             let provider = providers::display_name(&l.meta.agent);
+            // a live reading belongs to the account that session's build launched with
+            let who = st.reg.get(&l.meta.agent).and_then(|m| {
+                let r = aura_core::accounts::resolve_named(
+                    m,
+                    Some(&l.meta.build),
+                    &paths::home(),
+                    &env,
+                    hub_who.as_ref(),
+                );
+                r.identity
+            });
             for w in live::rate_json(&live::lock(&l.state), &provider, now) {
-                live_windows.push(window_json(
+                let mut j = [window_json(
                     &provider,
                     w["window"].as_str().unwrap_or("?"),
                     w["used_pct"].as_f64().unwrap_or(0.0),
                     w["resets_at"].clone(),
                     w["age_s"].as_u64(),
                     "rate_limit event",
-                ));
+                )];
+                plan_windows::tag_account(&mut j, who.as_ref());
+                live_windows.extend(j);
             }
         }
         compute(&Input {

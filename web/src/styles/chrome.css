@@ -29,3 +29,4 @@
 
 /* below 1200px the working folder gives its room to search, which keeps at least its label */
 @media (max-width: 1200px) { .chrome .crumb { display: none; } .chrome .search { min-width: 180px; } }
+.chrome .cash .nr { font-style: normal; color: var(--on-chrome-3); }

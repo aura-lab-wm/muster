@@ -157,3 +157,64 @@ fn probe_of_an_unknown_agent_is_reported_not_run() {
     let v = run_json(aura().args(["probe", "nope", "--json", "--no-save"]));
     assert_eq!(v["sheets"][0]["status"], "unknown_agent");
 }
+
+#[test]
+fn accounts_json_reads_identity_fields_from_a_fake_home_and_never_a_secret() {
+    let d = tempfile::tempdir().unwrap();
+    let secret = "FAKE-SECRET-VALUE-0000";
+    std::fs::write(
+        d.path().join(".claude.json"),
+        format!(r#"{{"oauthAccount":{{"emailAddress":"zed@example.test","displayName":"Zed","planDisplayName":"Max"}},"primaryApiKey":"{secret}"}}"#),
+    )
+    .unwrap();
+    std::fs::create_dir_all(d.path().join(".gemini")).unwrap();
+    std::fs::write(
+        d.path().join(".gemini/google_accounts.json"),
+        r#"{"active":"g@example.test","old":[]}"#,
+    )
+    .unwrap();
+    let o = aura()
+        .env("HOME", d.path())
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .args(["accounts", "--json"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8(o.stdout).unwrap();
+    assert!(!text.contains(secret));
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let claude = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "claude")
+        .unwrap();
+    let max = claude["builds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["build"] == "max")
+        .unwrap();
+    assert_eq!(max["kind"], "account");
+    assert_eq!(max["account"]["email"], "zed@example.test");
+    assert_eq!(max["account"]["label"], "Zed (Max)");
+    let mut keys: Vec<&str> = max["account"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["email", "key", "label", "name", "org", "plan"]);
+    let gem = v["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "gemini")
+        .unwrap();
+    assert_eq!(gem["builds"][0]["account"]["email"], "g@example.test");
+    // the hub is not installed in this fake home: reported, not invented
+    assert_eq!(v["hub"]["accounts"].as_array().unwrap().len(), 0);
+}
