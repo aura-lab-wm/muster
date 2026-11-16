@@ -1,0 +1,775 @@
+{
+ "session": "00000000-0000-4000-8000-0000000000aa",
+ "agent": "claude",
+ "live": true,
+ "supported": true,
+ "reason": null,
+ "latest": {
+  "turn": 24,
+  "source": "claude get_context_usage",
+  "model": "claude-opus-5-5",
+  "total": 134000,
+  "max": 1000000,
+  "autocompact_threshold": 800000,
+  "autocompact_enabled": true,
+  "categories": [
+   {
+    "id": "system_prompt",
+    "name": "System prompt",
+    "tokens": 5100,
+    "kind": "used"
+   },
+   {
+    "id": "system_tools",
+    "name": "System tools",
+    "tokens": 6300,
+    "kind": "used"
+   },
+   {
+    "id": "mcp_tools",
+    "name": "MCP tools",
+    "tokens": 450,
+    "kind": "used"
+   },
+   {
+    "id": "mcp_instructions",
+    "name": "MCP server instructions",
+    "tokens": 3400,
+    "kind": "used"
+   },
+   {
+    "id": "mcp_tools_deferred",
+    "name": "MCP tools (deferred)",
+    "tokens": 115900,
+    "kind": "deferred"
+   },
+   {
+    "id": "system_tools_deferred",
+    "name": "System tools (deferred)",
+    "tokens": 18000,
+    "kind": "deferred"
+   },
+   {
+    "id": "custom_agents",
+    "name": "Custom agents",
+    "tokens": 11900,
+    "kind": "used"
+   },
+   {
+    "id": "memory_files",
+    "name": "Memory files",
+    "tokens": 9700,
+    "kind": "used"
+   },
+   {
+    "id": "skills",
+    "name": "Skills",
+    "tokens": 6400,
+    "kind": "used"
+   },
+   {
+    "id": "messages",
+    "name": "Messages",
+    "tokens": 90800,
+    "kind": "used"
+   },
+   {
+    "id": "autocompact_buffer",
+    "name": "Autocompact buffer",
+    "tokens": 200000,
+    "kind": "buffer"
+   },
+   {
+    "id": "free_space",
+    "name": "Free space",
+    "tokens": 666000,
+    "kind": "free"
+   }
+  ],
+  "memory_files": [
+   {
+    "path": "~/.claude/CLAUDE.md",
+    "kind": "User",
+    "tokens": 9700
+   }
+  ],
+  "mcp": {
+   "servers": [
+    {
+     "name": "Microsoft 365",
+     "status": "connected",
+     "tools": 50,
+     "tokens": 29500
+    },
+    {
+     "name": "desktop-commander",
+     "status": "connected",
+     "tools": 25,
+     "tokens": 13800
+    },
+    {
+     "name": "openalex",
+     "status": "connected",
+     "tools": 5,
+     "tokens": 10100
+    },
+    {
+     "name": "consensus",
+     "status": "connected",
+     "tools": 6,
+     "tokens": 7400
+    },
+    {
+     "name": "chrome-devtools",
+     "status": "connected",
+     "tools": 34,
+     "tokens": 6500
+    },
+    {
+     "name": "Claude Data",
+     "status": "connected",
+     "tools": 11,
+     "tokens": 6400
+    },
+    {
+     "name": "playwright",
+     "status": "connected",
+     "tools": 25,
+     "tokens": 5500
+    },
+    {
+     "name": "github",
+     "status": "connected",
+     "tools": 26,
+     "tokens": 4700
+    },
+    {
+     "name": "connected-0",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-1",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-2",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-3",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-4",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-5",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-6",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-7",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-8",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-9",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-10",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-11",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-12",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-13",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-14",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-15",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-16",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-17",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-18",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-19",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "connected-20",
+     "status": "connected",
+     "tools": 7,
+     "tokens": 1520
+    },
+    {
+     "name": "needs-login-0",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-1",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-2",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-3",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-4",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-5",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-6",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-7",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-8",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-9",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-10",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-11",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-12",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-13",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-14",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-15",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-16",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-17",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-18",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-19",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-20",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-21",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-22",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-23",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-24",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-25",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-26",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-27",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-28",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-29",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-30",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-31",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-32",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-33",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "needs-login-34",
+     "status": "needs-auth",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "pending-0",
+     "status": "pending",
+     "tools": 0,
+     "tokens": 0
+    }
+   ],
+   "tokens_loaded": 450,
+   "tokens_instructions": 3400,
+   "tokens_deferred": 115900
+  },
+  "agents": {
+   "count": 139,
+   "tokens": 11900
+  },
+  "skills": {
+   "count": 801,
+   "tokens": 6400
+  },
+  "slash_commands": {
+   "count": 820,
+   "tokens": 1000
+  },
+  "messages": {
+   "tool_calls": 8900,
+   "tool_results": 52400,
+   "attachments": 11800,
+   "assistant": 14600,
+   "user": 3100,
+   "other": 0,
+   "tools_by_type": [
+    {
+     "name": "Bash",
+     "tokens": 31000
+    },
+    {
+     "name": "Agent",
+     "tokens": 21400
+    },
+    {
+     "name": "Read",
+     "tokens": 5200
+    },
+    {
+     "name": "Edit",
+     "tokens": 2100
+    },
+    {
+     "name": "ScheduleWakeup",
+     "tokens": 200
+    },
+    {
+     "name": "mcp__openalex__openalex_search_entities",
+     "tokens": 1100
+    },
+    {
+     "name": "ToolSearch",
+     "tokens": 200
+    },
+    {
+     "name": "AskUserQuestion",
+     "tokens": 100
+    }
+   ],
+   "attachments_by_type": [
+    {
+     "name": "hook_success",
+     "tokens": 9600
+    },
+    {
+     "name": "hook_additional_context",
+     "tokens": 2100
+    },
+    {
+     "name": "hook_system_message",
+     "tokens": 100
+    }
+   ]
+  },
+  "tool_calls": [
+   {
+    "name": "Bash",
+    "calls": 112
+   },
+   {
+    "name": "Agent",
+    "calls": 75
+   },
+   {
+    "name": "Read",
+    "calls": 15
+   },
+   {
+    "name": "Edit",
+    "calls": 14
+   },
+   {
+    "name": "ScheduleWakeup",
+    "calls": 6
+   },
+   {
+    "name": "mcp__openalex__openalex_search_entities",
+    "calls": 4
+   },
+   {
+    "name": "ToolSearch",
+    "calls": 2
+   },
+   {
+    "name": "AskUserQuestion",
+    "calls": 1
+   }
+  ]
+ },
+ "series": [
+  {
+   "turn": 0,
+   "t": 1794810000000,
+   "total": 93000,
+   "cache_read": 29000,
+   "trimmed": false
+  },
+  {
+   "turn": 1,
+   "t": 1794810090000,
+   "total": 102000,
+   "cache_read": 99000,
+   "trimmed": false
+  },
+  {
+   "turn": 2,
+   "t": 1794810180000,
+   "total": 102000,
+   "cache_read": 99000,
+   "trimmed": false
+  },
+  {
+   "turn": 3,
+   "t": 1794810270000,
+   "total": 127000,
+   "cache_read": 126000,
+   "trimmed": false
+  },
+  {
+   "turn": 4,
+   "t": 1794810360000,
+   "total": 136000,
+   "cache_read": 135000,
+   "trimmed": false
+  },
+  {
+   "turn": 5,
+   "t": 1794810450000,
+   "total": 146000,
+   "cache_read": 144000,
+   "trimmed": false
+  },
+  {
+   "turn": 6,
+   "t": 1794810540000,
+   "total": 151000,
+   "cache_read": 149000,
+   "trimmed": false
+  },
+  {
+   "turn": 7,
+   "t": 1794810630000,
+   "total": 117000,
+   "cache_read": 116000,
+   "trimmed": true
+  },
+  {
+   "turn": 8,
+   "t": 1794810720000,
+   "total": 125000,
+   "cache_read": 125000,
+   "trimmed": false
+  },
+  {
+   "turn": 9,
+   "t": 1794810810000,
+   "total": 133000,
+   "cache_read": 133000,
+   "trimmed": false
+  },
+  {
+   "turn": 10,
+   "t": 1794810900000,
+   "total": 141000,
+   "cache_read": 140000,
+   "trimmed": false
+  },
+  {
+   "turn": 11,
+   "t": 1794810990000,
+   "total": 147000,
+   "cache_read": 146000,
+   "trimmed": false
+  },
+  {
+   "turn": 12,
+   "t": 1794811080000,
+   "total": 152000,
+   "cache_read": 152000,
+   "trimmed": false
+  },
+  {
+   "turn": 13,
+   "t": 1794811170000,
+   "total": 159000,
+   "cache_read": 158000,
+   "trimmed": false
+  },
+  {
+   "turn": 14,
+   "t": 1794811260000,
+   "total": 164000,
+   "cache_read": 164000,
+   "trimmed": false
+  },
+  {
+   "turn": 15,
+   "t": 1794811350000,
+   "total": 116000,
+   "cache_read": 114000,
+   "trimmed": true
+  },
+  {
+   "turn": 16,
+   "t": 1794811440000,
+   "total": 125000,
+   "cache_read": 119000,
+   "trimmed": false
+  },
+  {
+   "turn": 17,
+   "t": 1794811530000,
+   "total": 133000,
+   "cache_read": 132000,
+   "trimmed": false
+  },
+  {
+   "turn": 18,
+   "t": 1794811620000,
+   "total": 135000,
+   "cache_read": 135000,
+   "trimmed": false
+  },
+  {
+   "turn": 19,
+   "t": 1794811710000,
+   "total": 143000,
+   "cache_read": 142000,
+   "trimmed": false
+  },
+  {
+   "turn": 20,
+   "t": 1794811800000,
+   "total": 144000,
+   "cache_read": 144000,
+   "trimmed": false
+  },
+  {
+   "turn": 21,
+   "t": 1794811890000,
+   "total": 155000,
+   "cache_read": 150000,
+   "trimmed": false
+  },
+  {
+   "turn": 22,
+   "t": 1794811980000,
+   "total": 159000,
+   "cache_read": 157000,
+   "trimmed": false
+  },
+  {
+   "turn": 23,
+   "t": 1794812070000,
+   "total": 129000,
+   "cache_read": 129000,
+   "trimmed": true
+  },
+  {
+   "turn": 24,
+   "t": 1794812160000,
+   "total": 134000,
+   "cache_read": 134000,
+   "trimmed": false
+  }
+ ],
+ "origin": "agent",
+ "not_reported": []
+}

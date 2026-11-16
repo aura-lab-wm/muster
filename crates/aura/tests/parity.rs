@@ -498,6 +498,91 @@ fn sessions_info_changes_and_diff_are_the_endpoint_documents() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("no session matches"));
 }
 
+/// `aura sessions context` prints the endpoint's document, for Claude (its own breakdown) and for
+/// another agent (built by aura), and the plain output shows the stack, MCP and tool calls.
+#[test]
+fn sessions_context_is_the_endpoint_document_for_every_agent() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let py = if cfg!(windows) { "python" } else { "python3" };
+    let mut ids = vec![];
+    for (agent, script, mode) in [
+        ("claude", "agent_claude.py", "ctx"),
+        ("codex", "agent_codex.py", "tools"),
+    ] {
+        let argv = serde_json::json!([py, fixture(script), mode]).to_string();
+        let o = Command::new(env!("CARGO_BIN_EXE_aura"))
+            .env("AURA_HOME", home.path())
+            .env("AURA_CODEX_RATE_LIMITS", "off")
+            .args(["run", agent, "--json", "--prompt", "go", "--cwd"])
+            .arg(repo.path())
+            .args(["--test-argv", &argv])
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{agent}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let first: Value =
+            serde_json::from_str(String::from_utf8_lossy(&o.stdout).lines().next().unwrap())
+                .unwrap();
+        ids.push((agent, first["session"].as_str().unwrap().to_string()));
+    }
+    let h = home.path();
+    let web = Web::start(&[("AURA_HOME", h)], &[], repo.path());
+    for (agent, sid) in &ids {
+        let cli = out_json(&aura(h, &["sessions", "context", &sid[..8], "--json"]));
+        assert_eq!(
+            cli,
+            web.get(&format!("/api/v1/sessions/{sid}/context")),
+            "{agent}"
+        );
+        assert_eq!(cli["agent"], *agent);
+        assert_eq!(cli["live"], false);
+        assert_eq!(cli["supported"], true);
+    }
+    drop(web);
+    // Claude: the agent's own breakdown, with the server's tool calls
+    let c = out_json(&aura(h, &["sessions", "context", &ids[0].1[..8], "--json"]));
+    assert_eq!(
+        (c["origin"].clone(), c["latest"]["turn"].clone()),
+        (serde_json::json!("agent"), serde_json::json!(1))
+    );
+    assert_eq!(c["latest"]["tool_calls"][0]["name"], "Bash");
+    let plain = text(&aura(h, &["sessions", "context", &ids[0].1[..8]]));
+    for want in [
+        "System prompt",
+        "[deferred]",
+        "MCP: 3 servers",
+        "claude.ai Fake Docs",
+        "tool calls: 1",
+        "Bash",
+    ] {
+        assert!(plain.contains(want), "{want}: {plain}");
+    }
+    // Codex: built by aura, with what it does not report
+    let x = text(&aura(h, &["sessions", "context", &ids[1].1[..8]]));
+    for want in [
+        "built by aura",
+        "In context (agent total)",
+        "tool calls: 5",
+        "mcp__fake_docs__read_page",
+        "not reported by codex: system_prompt",
+    ] {
+        assert!(x.contains(want), "{want}: {x}");
+    }
+    // --refresh needs a live session: a plain note, the recorded breakdown still printed
+    let o = aura(h, &["sessions", "context", &ids[0].1[..8], "--refresh"]);
+    assert!(o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("live session"));
+    // a session nobody recorded
+    let o = aura(h, &["sessions", "context", "ffffffff"]);
+    assert!(
+        !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no session matches")
+    );
+}
+
 // ---- chat: `set_model` is the endpoint's validated switch, not a raw model for the agent ------
 
 #[test]

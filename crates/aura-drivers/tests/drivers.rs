@@ -618,6 +618,45 @@ fn stray_then_fixture(script: &str) -> Vec<String> {
 
 // ---------------------------------------------------------------- Claude stream-json
 
+/// Each API call's `usage` event is complete: Claude's `message_delta` usage may carry only the
+/// output tokens, so the call's input and cache numbers come from its `message_start`. The turn's
+/// aggregate (the `result` usage) is the last `usage` event before `turn_end`.
+#[tokio::test]
+async fn claude_per_call_usage_is_assembled_from_message_start_and_output_only_deltas() {
+    let mut r = rig(Kind::Claude);
+    let spec = r.spec(Kind::Claude, "partial");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "hi".into() })
+        .await
+        .unwrap();
+    let mut evs = r.until(is_end).await;
+    r.driver.close().await.unwrap();
+    evs.extend(r.rest().await);
+    let usage: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match &e.body {
+            Body::Usage {
+                input,
+                output,
+                cache_read,
+                cache_write,
+                ..
+            } => Some((*input, *output, *cache_read, *cache_write)),
+            _ => None,
+        })
+        .collect();
+    // call 1, call 2, then the turn's aggregate
+    assert_eq!(
+        usage,
+        vec![
+            (Some(3), Some(40), Some(1000), Some(500)),
+            (Some(4), Some(9), Some(1500), Some(0)),
+            (Some(7), Some(49), Some(2500), Some(500)),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn claude_full_turn_matches_the_golden_stream() {
     let mut r = rig(Kind::Claude);
@@ -639,8 +678,25 @@ async fn claude_full_turn_matches_the_golden_stream() {
     check_golden("claude_turn.jsonl", &evs);
     // closing stdin ended the child by itself
     assert_eq!((exit.code, exit.killed), (Some(0), false));
-    // aura never writes anything but user frames in a plain turn
-    assert!(r.logged().iter().all(|m| m["type"] == "user"));
+    // aura writes the user frame, and after the turn's result its two context requests
+    let logged = r.logged();
+    assert_eq!(logged[0]["type"], "user");
+    let rest: Vec<(&str, &str)> = logged[1..]
+        .iter()
+        .map(|m| {
+            (
+                m["type"].as_str().unwrap_or(""),
+                m["request"]["subtype"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rest,
+        [
+            ("control_request", "get_context_usage"),
+            ("control_request", "mcp_status")
+        ]
+    );
     assert!(exit.unmapped.contains_key("system:hook_started"));
 }
 
@@ -867,6 +923,50 @@ async fn codex_usage_is_per_turn_not_the_thread_total() {
         .collect();
     assert_eq!(inputs, [1000, 1000]);
     r.driver.close().await.unwrap();
+}
+
+/// Codex's tool-like items (`mcpToolCall`, `webSearch`, `dynamicToolCall`, read from the schema
+/// of codex-cli 0.167.2) become tool calls named the way aura counts them; an item that only
+/// arrives complete is announced first; an item nobody maps stays unmapped.
+#[tokio::test]
+async fn codex_tool_like_items_become_tool_calls() {
+    let (_r, evs, exit) = one_turn(Kind::Codex, "tools", Policy::Bypass).await;
+    let calls: Vec<(String, Option<String>, ToolKind)> = evs
+        .iter()
+        .filter_map(|e| match &e.body {
+            Body::ToolCall { id, tool, kind, .. } => Some((id.clone(), tool.clone(), *kind)),
+            _ => None,
+        })
+        .collect();
+    let named = |id: &str| {
+        calls
+            .iter()
+            .find(|c| c.0 == id)
+            .unwrap_or_else(|| panic!("{id}: {calls:?}"))
+    };
+    assert_eq!(named("c2").1.as_deref(), Some("shell"));
+    assert_eq!(named("f1").1.as_deref(), Some("apply_patch"));
+    assert_eq!(
+        named("k1-1").1.as_deref(),
+        Some("mcp__fake_docs__read_page")
+    );
+    assert_eq!(named("k2-1").1.as_deref(), Some("web_search"));
+    assert_eq!(named("k2-1").2, ToolKind::Fetch);
+    assert_eq!(named("k3-1").1.as_deref(), Some("ns__lookup"));
+    // each announced once, and each updated
+    assert_eq!(calls.iter().filter(|c| c.0 == "k1-1").count(), 1);
+    let failed = evs.iter().any(|e| matches!(&e.body, Body::ToolUpdate { id, status: ToolStatus::Failed, .. } if id == "k3-1"));
+    assert!(failed, "the failed dynamic call's status is kept");
+    // `sleep` is not a tool call and is not mapped
+    assert!(
+        exit.unmapped.contains_key("item/completed:sleep"),
+        "{:?}",
+        exit.unmapped
+    );
+    assert!(!exit
+        .unmapped
+        .keys()
+        .any(|k| k.contains("mcpToolCall") || k.contains("webSearch")));
 }
 
 #[tokio::test]

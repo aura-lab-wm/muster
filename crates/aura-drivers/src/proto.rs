@@ -150,6 +150,12 @@ pub trait Proto: Send + 'static {
     }
     /// The child is gone; flush anything half-open (a message run, a pending tool).
     fn on_exit(&mut self, _cx: &mut Ctx) {}
+    /// When the protocol next needs to run [`Proto::on_deadline`] (a wait it gave up on).
+    fn deadline(&self) -> Option<Instant> {
+        None
+    }
+    /// The instant [`Proto::deadline`] named has come.
+    fn on_deadline(&mut self, _cx: &mut Ctx) {}
 }
 
 /// The text of a JSON-RPC error. Some agents (qwen) answer every upstream failure with the generic
@@ -535,7 +541,18 @@ async fn actor<P: Proto>(
                 None => std::future::pending::<()>().await,
             }
         };
+        let tick_at = p.deadline();
+        let tick = async {
+            match tick_at {
+                Some(d) => tokio::time::sleep_until(d.into()).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         tokio::select! {
+            _ = tick => {
+                p.on_deadline(&mut cx);
+                after_step!();
+            },
             m = host.rx.recv(), if stdout_open => match m {
                 Some(In::Frame(f)) => { p.frame(f, &mut cx); after_step!(); }
                 Some(In::Stray(s)) => { cx.unmapped("stray_stdout_line", &Value::String(s)); after_step!(); }

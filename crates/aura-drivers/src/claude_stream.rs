@@ -50,6 +50,26 @@ use aura_core::event::*;
 use aura_core::rpc::Frame;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// How long the `mcp_status` answer is waited for once the context answer is in.
+const MCP_WAIT: Duration = Duration::from_secs(3);
+/// How long a context request may stay unanswered before it is given up on.
+const CONTEXT_WAIT: Duration = Duration::from_secs(15);
+
+/// A context snapshot being put together: the `get_context_usage` request and the `mcp_status`
+/// one, each under its own id (`aura-ctx-N`, `aura-mcp-N`), so neither can be taken for the
+/// `aura-N` `set_model` request a switch waits on.
+struct PendingContext {
+    ctx_id: String,
+    mcp_id: String,
+    ctx: Option<Value>,
+    mcp: Option<Value>,
+    mcp_answered: bool,
+    deadline: Instant,
+    /// The turns ended when it was asked for: the snapshot's `turn`.
+    turn: u32,
+}
 
 /// The model claude names in the messages it writes itself (an API error, an interruption).
 const SYNTHETIC: &str = "<synthetic>";
@@ -71,10 +91,21 @@ pub struct ClaudeStream {
     streamed: HashSet<String>,
     tools: HashSet<String>,
     ctx_used: Option<u64>,
+    /// The usage object of the current API call's `message_start`: its input and cache numbers.
+    call_usage: Option<Value>,
     prev_total_cost: f64,
     perms: HashMap<String, PendingPerm>,
     perm_order: Vec<String>,
     next_ctl: u64,
+    /// Results seen: the `turn` of a context snapshot.
+    turns: u32,
+    next_ctx: u64,
+    /// A turn ended while a request was pending: ask again when it is done.
+    ctx_follow_up: bool,
+    pending_ctx: Option<PendingContext>,
+    /// A context request was refused or never answered: no automatic one after a turn any more.
+    ctx_off: bool,
+    ctx_noted: bool,
     /// The `set_model` control request a switch waits on: its request id and the model asked for.
     /// The switch being waited on: request id, the value sent, and what the route promises.
     switching: Option<(String, String, Option<String>)>,
@@ -162,6 +193,22 @@ fn result_text(content: &Value) -> String {
     }
 }
 
+/// A call's usage: `start` (its `message_start` usage) overlaid with the `message_delta` usage.
+fn merge_call_usage(start: Option<&Value>, delta: &Value) -> Value {
+    let mut m = start
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(d) = delta.as_object() {
+        m.extend(
+            d.iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+    }
+    Value::Object(m)
+}
+
 /// Usage numbers from a message or result `usage` object.
 fn usage_body(u: &Value, ctx_used: Option<u64>, ctx_size: Option<u64>, cost: Option<f64>) -> Body {
     Body::Usage {
@@ -208,6 +255,7 @@ impl ClaudeStream {
             title: describe(name, input),
             status: ToolStatus::Pending,
             locations: tool_locations(input),
+            tool: Some(name.to_string()),
         });
         if name == "TodoWrite" {
             let entries: Vec<PlanEntry> = input
@@ -242,6 +290,7 @@ impl ClaudeStream {
                 }
                 if let Some(u) = ev.pointer("/message/usage") {
                     self.ctx_used = context_used(u);
+                    self.call_usage = Some(u.clone());
                 }
             }
             "content_block_start" => {
@@ -288,8 +337,12 @@ impl ClaudeStream {
             "content_block_stop" => self.close_block(cx, index),
             "message_delta" => {
                 if let Some(u) = ev.get("usage") {
-                    let used = context_used(u).or(self.ctx_used);
-                    cx.emit(usage_body(u, used, None, None));
+                    // One complete record per API call: Claude's `message_delta` usage may hold only
+                    // the output tokens, so the call's input and cache numbers come from its
+                    // `message_start`, and the delta's own numbers win where it has them.
+                    let merged = merge_call_usage(self.call_usage.as_ref(), u);
+                    let used = context_used(&merged).or(self.ctx_used);
+                    cx.emit(usage_body(&merged, used, None, None));
                 }
             }
             "message_stop" => {}
@@ -376,6 +429,7 @@ impl ClaudeStream {
 
     fn result(&mut self, v: &Value, cx: &mut Ctx) {
         self.outstanding = self.outstanding.saturating_sub(1);
+        self.turns += 1;
         let model = self.info.model_reported.clone().unwrap_or_default();
         // Per-result cost: the delta block when present, else the running total minus the last.
         let delta_cost: Option<f64> = v
@@ -437,6 +491,119 @@ impl ClaudeStream {
                     .to_string(),
                 duration_ms: n(v, "duration_ms").unwrap_or(0),
             });
+        }
+        // after every turn, once the turn end is in the stream
+        if !self.ctx_off {
+            self.request_context(cx);
+        }
+    }
+
+    /// Ask claude for `get_context_usage` and `mcp_status` (one request of each in flight).
+    fn request_context(&mut self, cx: &mut Ctx) {
+        if self.drift.is_some() {
+            return;
+        }
+        if let Some(p) = &self.pending_ctx {
+            // one pair in flight; a later turn than the one it was asked for is asked again once
+            // it is done, so no turn goes without a snapshot and none is labelled with another's
+            if p.turn != self.turns {
+                self.ctx_follow_up = true;
+            }
+            return;
+        }
+        self.next_ctx += 1;
+        let (ctx_id, mcp_id) = (
+            format!("aura-ctx-{}", self.next_ctx),
+            format!("aura-mcp-{}", self.next_ctx),
+        );
+        cx.write(
+            json!({"type": "control_request", "request_id": ctx_id,
+                "request": {"subtype": "get_context_usage", "detail": "full"}})
+            .to_string()
+                + "\n",
+        );
+        cx.write(
+            json!({"type": "control_request", "request_id": mcp_id,
+                "request": {"subtype": "mcp_status"}})
+            .to_string()
+                + "\n",
+        );
+        self.pending_ctx = Some(PendingContext {
+            ctx_id,
+            mcp_id,
+            ctx: None,
+            mcp: None,
+            mcp_answered: false,
+            deadline: Instant::now() + CONTEXT_WAIT,
+            turn: self.turns,
+        });
+    }
+
+    /// One notice for the whole session: an older claude that does not know the request, or one
+    /// that does not answer. The session goes on.
+    fn context_unavailable(&mut self, why: &str, cx: &mut Ctx) {
+        self.pending_ctx = None;
+        self.ctx_follow_up = false;
+        self.ctx_off = true;
+        if !std::mem::replace(&mut self.ctx_noted, true) {
+            cx.emit(Body::Notice {
+                level: "info".into(),
+                message: format!(
+                    "this claude gives no context breakdown ({})",
+                    aura_core::sanitize::mask_trunc(why, 120)
+                ),
+            });
+        }
+    }
+
+    /// The answer to one of our context requests (`aura-ctx-N` / `aura-mcp-N`). Never an error
+    /// event: a refusal or a late answer must not end or fail the session.
+    fn context_answer(&mut self, rid: &str, r: &Value, cx: &mut Ctx) {
+        let ok = s(r, "subtype") == Some("success");
+        let Some(p) = self.pending_ctx.as_mut() else {
+            return; // a late answer to a request already given up on
+        };
+        if rid == p.ctx_id {
+            if !ok {
+                let why = s(r, "error").unwrap_or("refused").to_string();
+                return self.context_unavailable(&why, cx);
+            }
+            p.ctx = Some(r.pointer("/response").cloned().unwrap_or(Value::Null));
+            p.deadline = p.deadline.min(Instant::now() + MCP_WAIT);
+        } else if rid == p.mcp_id {
+            p.mcp_answered = true;
+            if ok {
+                p.mcp = r.pointer("/response").cloned();
+            }
+        } else {
+            return;
+        }
+        if p.ctx.is_some() && p.mcp_answered {
+            self.finish_context(cx);
+        }
+    }
+
+    /// Emit the snapshot from what has arrived (the context answer is there; `mcp_status` may
+    /// not be).
+    fn finish_context(&mut self, cx: &mut Ctx) {
+        let Some(p) = self.pending_ctx.take() else {
+            return;
+        };
+        let Some(ctx) = p.ctx else {
+            return;
+        };
+        let home = aura_core::paths::home().to_string_lossy().into_owned();
+        // the tool calls are counted by the server, from the session's `tool_call` events
+        let snapshot = crate::claude_context::snapshot(&ctx, p.mcp.as_ref(), p.turn, &home);
+        cx.emit(Body::ContextUsage {
+            snapshot: Box::new(snapshot),
+        });
+        self.ask_again(cx);
+    }
+
+    fn ask_again(&mut self, cx: &mut Ctx) {
+        if std::mem::take(&mut self.ctx_follow_up) && !self.ctx_off {
+            self.request_context(cx);
         }
     }
 
@@ -722,10 +889,17 @@ impl Proto for ClaudeStream {
             streamed: HashSet::new(),
             tools: HashSet::new(),
             ctx_used: None,
+            call_usage: None,
             prev_total_cost: 0.0,
             perms: HashMap::new(),
             perm_order: Vec::new(),
             next_ctl: 0,
+            turns: 0,
+            next_ctx: 0,
+            ctx_follow_up: false,
+            pending_ctx: None,
+            ctx_off: false,
+            ctx_noted: false,
             switching: None,
             drift: None,
             expect: spec
@@ -794,6 +968,11 @@ impl Proto for ClaudeStream {
             Some("control_response") => {
                 let r = v.get("response").cloned().unwrap_or(Value::Null);
                 let rid = s(&r, "request_id");
+                if let Some(rid) =
+                    rid.filter(|i| i.starts_with("aura-ctx-") || i.starts_with("aura-mcp-"))
+                {
+                    return self.context_answer(rid, &r, cx);
+                }
                 let waited = self
                     .switching
                     .as_ref()
@@ -884,6 +1063,7 @@ impl Proto for ClaudeStream {
                         + "\n",
                 );
             }
+            Command::ContextUsage => self.request_context(cx),
             Command::Close => {}
         }
     }
@@ -922,6 +1102,25 @@ impl Proto for ClaudeStream {
 
     fn info(&self) -> SessionInfo {
         self.info.clone()
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.pending_ctx.as_ref().map(|p| p.deadline)
+    }
+
+    fn on_deadline(&mut self, cx: &mut Ctx) {
+        let Some(p) = &self.pending_ctx else {
+            return;
+        };
+        if p.deadline > Instant::now() {
+            return;
+        }
+        if p.ctx.is_some() {
+            // the MCP answer did not come in time: the snapshot goes out without it
+            self.finish_context(cx);
+        } else {
+            self.context_unavailable("no answer", cx);
+        }
     }
 
     fn on_exit(&mut self, cx: &mut Ctx) {
@@ -1056,5 +1255,160 @@ mod tests {
             let (p, cx) = after_init(&[back]);
             assert!(p.fatal().is_none(), "{sub}: {:?}", cx.events);
         }
+    }
+
+    fn ctx_ok(id: &str, inner: Value) -> Value {
+        json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": inner}})
+    }
+
+    fn writes_of(cx: &Ctx) -> Vec<Value> {
+        cx.writes
+            .iter()
+            .map(|w| serde_json::from_str(w).unwrap())
+            .collect()
+    }
+
+    /// A context request never shares an id with a `set_model` switch being waited on: its
+    /// answers (a refusal included) neither resolve the switch nor fail the session, and the
+    /// switch's own answer still resolves it.
+    #[test]
+    fn context_ids_never_collide_with_a_pending_switch() {
+        let (mut p, mut cx) = after_init(&[]);
+        p.switch_model("sonnet".into(), None, &mut cx);
+        p.command(Command::ContextUsage, &mut cx);
+        let ids: Vec<String> = writes_of(&cx)
+            .iter()
+            .map(|w| w["request_id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ids, ["aura-1", "aura-ctx-1", "aura-mcp-1"]);
+        cx.events.clear();
+        // claude refuses the context request: the switch is still waited on, nothing fails
+        let refusal = json!({"type": "control_response", "response": {"subtype": "error",
+            "request_id": "aura-ctx-1", "error": "Unsupported control request subtype: get_context_usage"}});
+        p.frame(Frame::Other(refusal), &mut cx);
+        assert!(cx.switch.is_none(), "the refusal resolved the switch");
+        assert!(p.fatal().is_none());
+        assert!(
+            !cx.events
+                .iter()
+                .any(|e| matches!(e.body, Body::Error { .. })),
+            "{:?}",
+            cx.events
+        );
+        // a late answer to the other request of the pair is dropped quietly
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-1", json!({"mcpServers": []}))),
+            &mut cx,
+        );
+        assert!(cx.switch.is_none());
+        // the switch's own answer still resolves it
+        p.frame(
+            Frame::Other(ctx_ok("aura-1", json!({"model": "claude-sonnet-5-5"}))),
+            &mut cx,
+        );
+        assert!(matches!(cx.switch, Some(Ok(Some(ref m))) if m == "claude-sonnet-5-5"));
+    }
+
+    /// The `mcp_status` answer is waited for once the context answer is in, and no longer: at the
+    /// deadline the snapshot goes out without it. An answer that never comes drops the request
+    /// (one notice) and the next turn does not ask again.
+    #[test]
+    fn the_snapshot_waits_for_mcp_status_only_until_the_deadline() {
+        let (mut p, mut cx) = after_init(&[]);
+        p.command(Command::ContextUsage, &mut cx);
+        cx.events.clear();
+        let inner = json!({"categories": [{"name": "MCP tools (deferred)", "tokens": 9, "kind": "deferred"}],
+            "totalTokens": 5, "maxTokens": 200000, "mcpTools": [], "messageBreakdown": {}});
+        p.frame(Frame::Other(ctx_ok("aura-ctx-1", inner)), &mut cx);
+        assert!(cx.events.is_empty(), "held for mcp_status");
+        let at = p.deadline().expect("a deadline");
+        assert!(at <= Instant::now() + MCP_WAIT, "the wait is at most 3 s");
+        p.on_deadline(&mut cx); // not yet
+        assert!(cx.events.is_empty());
+        p.pending_ctx.as_mut().unwrap().deadline = Instant::now();
+        p.on_deadline(&mut cx);
+        let snap = cx
+            .events
+            .iter()
+            .find_map(|e| match &e.body {
+                Body::ContextUsage { snapshot } => Some(snapshot),
+                _ => None,
+            })
+            .expect("the snapshot");
+        // the id is derived from the name when claude gives none
+        assert_eq!(snap.categories[0].id, "mcp_tools_deferred");
+        assert_eq!(snap.mcp.tokens_deferred, 9);
+        assert!(p.deadline().is_none());
+
+        // never answered
+        cx.events.clear();
+        p.command(Command::ContextUsage, &mut cx);
+        p.pending_ctx.as_mut().unwrap().deadline = Instant::now();
+        p.on_deadline(&mut cx);
+        assert_eq!(
+            cx.events
+                .iter()
+                .filter(|e| matches!(e.body, Body::Notice { .. }))
+                .count(),
+            1
+        );
+        assert!(p.ctx_off && p.deadline().is_none() && p.fatal().is_none());
+        let before = cx.writes.len();
+        p.frame(
+            Frame::Other(json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn"})),
+            &mut cx,
+        );
+        assert_eq!(
+            cx.writes.len(),
+            before,
+            "no automatic request after a failure"
+        );
+    }
+
+    /// A snapshot keeps the turn it was asked for. When another turn ends while the request of
+    /// the one before still waits (here for `mcp_status`), that snapshot goes out as its own turn
+    /// and a follow-up request is made for the later one: neither is dropped or mislabelled.
+    #[test]
+    fn a_pending_snapshot_keeps_its_turn_and_a_later_turn_is_asked_again() {
+        let result = json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn"});
+        let inner = |total: u64| json!({"categories": [], "totalTokens": total, "maxTokens": 1000, "mcpTools": [], "messageBreakdown": {}});
+        let (mut p, mut cx) = after_init(&[]);
+        p.frame(Frame::Other(result.clone()), &mut cx); // turn 1: asks (aura-ctx-1)
+        p.frame(Frame::Other(ctx_ok("aura-ctx-1", inner(10))), &mut cx); // waits for mcp_status
+        p.frame(Frame::Other(result), &mut cx); // turn 2 ends while turn 1's request waits
+        cx.events.clear();
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-1", json!({"mcpServers": []}))),
+            &mut cx,
+        );
+        let turns = |cx: &Ctx| -> Vec<(u32, u64)> {
+            cx.events
+                .iter()
+                .filter_map(|e| match &e.body {
+                    Body::ContextUsage { snapshot } => Some((snapshot.turn, snapshot.total)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            turns(&cx),
+            [(1, 10)],
+            "turn 1's answer is turn 1's snapshot"
+        );
+        let ids: Vec<String> = writes_of(&cx)
+            .iter()
+            .filter_map(|w| w["request_id"].as_str().map(str::to_string))
+            .collect();
+        assert!(
+            ids.contains(&"aura-ctx-2".to_string()),
+            "a follow-up for turn 2: {ids:?}"
+        );
+        cx.events.clear();
+        p.frame(Frame::Other(ctx_ok("aura-ctx-2", inner(20))), &mut cx);
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-2", json!({"mcpServers": []}))),
+            &mut cx,
+        );
+        assert_eq!(turns(&cx), [(2, 20)]);
     }
 }

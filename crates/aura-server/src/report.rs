@@ -147,6 +147,11 @@ pub fn session_detail(aura_home: &Path, id: &str) -> Option<Value> {
     api::recorded_detail(aura_home, id)
 }
 
+/// `GET /api/v1/sessions/{id}/context` of a recorded session.
+pub fn session_context(reg: &Registry, aura_home: &Path, id: &str) -> Option<Value> {
+    crate::context::stored(reg, aura_home, id)
+}
+
 /// `GET /api/v1/sessions/{id}/changes` of a recorded session.
 pub fn session_changes(aura_home: &Path, id: &str) -> Result<Value, String> {
     let cwd = api::recorded_cwd(aura_home, id).ok_or("no such session")?;

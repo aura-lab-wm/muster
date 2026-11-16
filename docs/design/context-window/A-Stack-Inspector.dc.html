@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Context window: Stack</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="./aura-tokens.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+button,input,textarea{font:inherit}
+.app *{box-sizing:border-box}
+.app{display:flex}
+.col{width:340px;height:860px;flex:none;background:var(--panel);border-right:1px solid var(--card-line)}
+.col svg{display:block}
+.col text{font-family:var(--ui)}
+.t{font-size:12px;fill:var(--ink);font-weight:500}.tv{font-size:11.5px;fill:var(--ink-2);font-variant-numeric:tabular-nums}
+.t2{font-size:11px;fill:var(--ink-2)}.t3{font-size:11px;fill:var(--ink-3)}.tb{font-size:12px;font-weight:600;fill:var(--ink)}
+.tb2{font-size:11px;font-weight:600;fill:var(--ink-2);letter-spacing:.04em}
+.cap{font-size:11px;font-weight:500;letter-spacing:.07em;text-transform:uppercase;fill:var(--ink-3)}
+.e{text-anchor:end}.m{text-anchor:middle}
+.attn{fill:var(--attn);font-size:11px;font-weight:600;letter-spacing:.05em}
+.lim{stroke:var(--attn);stroke-width:2}
+.hb{fill:var(--seg-off)}.hl{stroke:var(--attn);stroke-opacity:.55}
+.gl{stroke:var(--ink-3);stroke-opacity:.35}
+.free{fill:var(--seg-off)}.used{fill:var(--bar)}
+.outline{fill:none;stroke:var(--line-2);stroke-width:1}
+.tickl line{stroke:var(--ink-3);stroke-width:1}
+.funnel{fill:color-mix(in srgb,var(--ink) 6%,transparent)}.fl{stroke:var(--ink-3);stroke-width:1;stroke-dasharray:3 3}
+.ld{fill:none;stroke:var(--ink-3);stroke-width:1}
+.br{fill:none;stroke:var(--ink-3);stroke-width:1.2}
+.gh{fill:color-mix(in srgb,var(--ink) 4%,transparent);stroke:var(--ink-3);stroke-width:1;stroke-dasharray:4 3}
+.s-sp{fill:color-mix(in srgb,var(--ink) 34%,var(--panel))}.s-st{fill:color-mix(in srgb,var(--ink) 22%,var(--panel))}
+.s-ml{fill:color-mix(in srgb,var(--ink) 75%,var(--panel))}.s-mi{fill:color-mix(in srgb,var(--ink) 46%,var(--panel))}
+.s-ag{fill:color-mix(in srgb,var(--ink) 30%,var(--panel))}.s-me{fill:color-mix(in srgb,var(--ink) 40%,var(--panel))}
+.s-sk{fill:color-mix(in srgb,var(--ink) 24%,var(--panel))}
+.m-us{fill:color-mix(in srgb,var(--bar-live) 38%,var(--panel))}.m-as{fill:color-mix(in srgb,var(--bar-live) 62%,var(--panel))}
+.m-tc{fill:color-mix(in srgb,var(--bar-live) 46%,var(--panel))}.m-tr{fill:color-mix(in srgb,var(--bar-live) 84%,var(--panel))}
+.m-at{fill:color-mix(in srgb,var(--bar-live) 30%,var(--panel))}
+.ar{fill:color-mix(in srgb,var(--bar-live) 16%,transparent)}.gr{stroke:var(--line);stroke-width:1}
+.tl2{fill:none;stroke:var(--bar-live);stroke-width:1.8}.cl{fill:none;stroke:var(--cache);stroke-width:1.4;stroke-dasharray:4 3}
+.tl{stroke:var(--ink-3);stroke-width:1}.td{fill:var(--panel);stroke:var(--ink);stroke-width:1.6}.ld2{fill:var(--bar-live);stroke:var(--panel);stroke-width:2}
+.right{flex:1;min-width:0;height:860px;padding:16px 20px 14px;display:flex;flex-direction:column;gap:10px}
+.card{background:var(--panel);border:1px solid var(--card-line);border-radius:var(--radius);box-shadow:var(--card-shadow);padding:10px 14px}
+.lab{font-size:var(--label-size);letter-spacing:var(--label-track);text-transform:uppercase;color:var(--ink-3);font-weight:500}
+.hdr{display:flex;flex-direction:column;gap:6px}
+.h1{display:flex;align-items:center;gap:8px}
+.h1 b{font-size:19px;font-weight:var(--display-weight);letter-spacing:-.005em}
+.chip{font-size:12px;padding:2px 8px;border:1px solid var(--card-line);border-radius:var(--radius-sm);color:var(--ink-2);background:var(--panel);white-space:nowrap}
+.chip.plan{color:var(--plan-ink);border-color:var(--plan-line);background:var(--plan-bg);font-weight:600}
+.sp{flex:1}
+.live{display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--ink-2);white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
+.btn{font:500 12.5px var(--ui);color:var(--ink);background:var(--panel);border:1px solid var(--line-2);border-radius:var(--radius-sm);padding:5px 10px;display:flex;align-items:center;gap:6px;cursor:pointer}
+.btn svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.8}
+.h2{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2)}
+.code{font-family:var(--code);font-size:12px}
+.kpis{display:grid;grid-template-columns:repeat(6,1fr);padding:0}
+.kpi{padding:9px 14px;border-left:1px solid var(--line)}.kpi:first-child{border-left:0}
+.kpi .v{font-size:22px;font-weight:var(--display-weight);line-height:1.15;font-variant-numeric:tabular-nums}
+.kpi .v small{font-size:13px;font-weight:500;color:var(--ink-3)}
+.kpi .lab{margin-top:1px;font-size:10.5px}
+.ct{display:flex;align-items:baseline;gap:10px;margin-bottom:4px}.ct .sum{margin-left:auto;font-size:12px;color:var(--ink-2)}
+.leg{display:flex;gap:14px;font-size:11.5px;color:var(--ink-2);margin-left:14px;text-transform:none;letter-spacing:0}
+.leg i{display:inline-block;width:14px;height:0;border-top:2px solid var(--bar-live);vertical-align:middle;margin-right:5px}
+.leg i.c{border-top:2px dashed var(--cache)}.leg i.t{width:8px;height:8px;border:1.6px solid var(--ink);border-radius:50%;background:var(--panel);margin-right:5px}
+.tr,.sr{display:grid;align-items:center;height:20px;font-size:12.5px}
+.tr{grid-template-columns:150px 1fr 1fr;column-gap:24px}
+.tr.hd,.sr.hd{height:18px;font-size:10.5px;letter-spacing:.07em;color:var(--ink-3);font-weight:500;border-bottom:1px solid var(--line);margin-bottom:2px}
+.tcell{display:flex;align-items:center;gap:10px}
+.num{font-variant-numeric:tabular-nums;font-family:var(--code);font-size:12px;width:46px;text-align:right;flex:none}
+.bt{flex:1;height:7px;background:var(--seg-off);border-radius:2px;overflow:hidden;display:block}
+.bf{display:block;height:100%;background:var(--bar)}
+.sr{grid-template-columns:1fr 40px 1.1fr;column-gap:12px}
+.sr .r{text-align:right}.sr .tn{white-space:nowrap}
+.sr .num{width:auto}
+.two{display:grid;grid-template-columns:1fr 1fr;column-gap:28px}
+.mrow{display:grid;grid-template-columns:1fr 1fr;column-gap:28px;margin-bottom:8px}
+.seg{display:flex;height:12px;border-radius:3px;overflow:hidden;gap:2px;margin:4px 0 5px}
+.seg i{display:block}
+.lg2{display:flex;gap:14px;font-size:12px;color:var(--ink-2);flex-wrap:wrap}
+.lg2 b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.lg2 s{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;text-decoration:none}
+.ghostbar{display:flex;height:34px;gap:3px;margin:6px 0 6px}
+.ghostbar div{border:1px dashed var(--ink-3);border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--ink-2);background:repeating-linear-gradient(-45deg,transparent 0 5px,color-mix(in srgb,var(--ink-3) 30%,transparent) 5px 6px);white-space:nowrap}
+.ghostbar b{color:var(--ink);font-weight:600;margin-left:6px;font-variant-numeric:tabular-nums}
+.note{font-size:12px;color:var(--ink-3)}
+.mem{display:flex;align-items:center;gap:8px;height:22px;font-size:12.5px;border-bottom:1px solid var(--line);margin-bottom:6px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat .v{font-size:17px;font-weight:var(--display-weight);font-variant-numeric:tabular-nums}.stat .lab{font-size:10.5px}
+.stat small{font-size:12px;color:var(--ink-3);font-weight:400}
+</style>
+</helmet>
+<div class="app {{themeClass}}" style="width:1280px;height:860px;box-sizing:border-box;overflow:hidden;background:var(--bg);color:var(--ink);font-family:var(--ui);font-size:var(--ui-size)">
+<div class="col">
+<svg width="340" height="860" viewBox="0 0 340 860" role="img" aria-label="Context window memory map: 134k of 1M used, compaction at 800k, used part zoomed">
+<defs>
+<pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" class="hb"/><line x1="0" y1="0" x2="0" y2="6" class="hl" stroke-width="2"/></pattern>
+<pattern id="ghost" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><line x1="0" y1="0" x2="0" y2="6" class="gl" stroke-width="1"/></pattern>
+</defs>
+<text class="cap" x="20" y="26">Context window</text>
+<text class="t3" x="20" y="42">1M tokens, full scale at top</text>
+<!-- full scale thin bar -->
+<rect class="free" x="134" y="56" width="20" height="240.0"/>
+<rect x="134" y="56" width="20" height="48.0" fill="url(#hatch)"/>
+<rect class="used" x="134" y="263.8" width="20" height="32.2"/>
+<rect class="outline" x="134" y="56" width="20" height="240.0"/>
+<g class="tickl"><line x1="128" x2="134" y1="56" y2="56"/><line x1="128" x2="134" y1="176.0" y2="176.0"/><line x1="128" x2="134" y1="236.0" y2="236.0"/><line x1="128" x2="134" y1="296" y2="296"/></g>
+<g class="t3 e"><text x="124" y="60">1M</text><text x="124" y="180.0">500k</text><text x="124" y="240.0">250k</text><text x="124" y="300">0</text></g>
+<line class="lim" x1="20" x2="330" y1="104.0" y2="104.0"/>
+<text class="attn e" x="330" y="120.0">COMPACTS AT 80% · 800k</text>
+<text class="t3" x="164" y="72">autocompact buffer · 200k</text>
+<text class="t3" x="164" y="85">hatched, above the limit</text>
+<text class="tb" x="164" y="190">666k free</text><text class="t3" x="164" y="203">to compaction</text>
+<text class="tb" x="164" y="273.8">134k used</text><text class="t3" x="164" y="286.8">13% of the window</text>
+<!-- zoom funnel -->
+<polygon class="funnel" points="134,296 154,296 184,360.0 104,360.0"/>
+<line class="fl" x1="134" y1="296" x2="104" y2="360.0"/><line class="fl" x1="154" y1="296" x2="184" y2="360.0"/>
+<text class="t3" x="198" y="330.0">zoomed ×15, used part only</text>
+<!-- zoomed column -->
+<rect class="s-sp" x="104" y="821.7" width="80" height="18.3"/><rect class="s-st" x="104" y="799.2" width="80" height="22.6"/><rect class="s-ml" x="104" y="797.6" width="80" height="1.6"/><rect class="s-mi" x="104" y="785.4" width="80" height="12.2"/><rect class="s-ag" x="104" y="742.8" width="80" height="42.6"/><rect class="s-me" x="104" y="708.0" width="80" height="34.7"/><rect class="s-sk" x="104" y="685.1" width="80" height="22.9"/><rect class="m-us" x="104" y="674.0" width="80" height="11.1"/><rect class="m-as" x="104" y="621.8" width="80" height="52.3"/><rect class="m-tc" x="104" y="589.9" width="80" height="31.9"/><rect class="m-tr" x="104" y="402.3" width="80" height="187.6"/><rect class="m-at" x="104" y="360.0" width="80" height="42.3"/>
+<rect class="outline" x="104" y="360.0" width="80" height="480.0"/>
+<g><polyline class="ld" points="184,830.9 194,830.9 204,828"/><polyline class="ld" points="184,810.5 194,810.5 204,800"/><polyline class="ld" points="184,798.4 194,798.4 204,772"/><polyline class="ld" points="184,791.5 194,791.5 204,744"/><polyline class="ld" points="184,764.1 194,764.1 204,716"/><polyline class="ld" points="184,725.4 194,725.4 204,688"/><polyline class="ld" points="184,696.6 194,696.6 204,660"/><polyline class="ld" points="184,679.6 194,679.6 204,632"/><polyline class="ld" points="184,647.9 194,647.9 204,604"/><polyline class="ld" points="184,605.8 194,605.8 204,576"/><polyline class="ld" points="184,496.1 194,496.1 204,496"/><polyline class="ld" points="184,381.1 194,381.1 204,381"/></g><text class="t" x="210" y="832">System prompt</text><text class="tv" x="210" y="844">5.1k · 0.5%</text><text class="t" x="210" y="804">System tools</text><text class="tv" x="210" y="816">6.3k · 0.6%</text><text class="t" x="210" y="776">MCP tools loaded</text><text class="tv" x="210" y="788">0.45k · <0.1%</text><text class="t" x="210" y="748">MCP instructions</text><text class="tv" x="210" y="760">3.4k · 0.3%</text><text class="t" x="210" y="720">Custom agents</text><text class="tv" x="210" y="732">11.9k · 1.2%</text><text class="t" x="210" y="692">Memory files</text><text class="tv" x="210" y="704">9.7k · 1.0%</text><text class="t" x="210" y="664">Skills</text><text class="tv" x="210" y="676">6.4k · 0.6%</text><text class="t" x="210" y="636">User</text><text class="tv" x="210" y="648">3.1k · 0.3%</text><text class="t" x="210" y="608">Assistant</text><text class="tv" x="210" y="620">14.6k · 1.5%</text><text class="t" x="210" y="580">Tool calls</text><text class="tv" x="210" y="592">8.9k · 0.9%</text><text class="t" x="210" y="500">Tool results</text><text class="tv" x="210" y="512">52.4k · 5.2%</text><text class="t" x="210" y="385">Attachments</text><text class="tv" x="210" y="397">11.8k · 1.2%</text>
+<!-- messages bracket -->
+<path class="br" d="M97,360.0 H99 V685.1 H97"/>
+<text class="tb2" transform="translate(88 522.6) rotate(-90)" text-anchor="middle">MESSAGES · 90.8k · 9.1%</text>
+<!-- ghost deferred -->
+<rect class="gh" x="16" y="360.5" width="56" height="415.0"/>
+<rect class="gh" x="16" y="775.5" width="56" height="64.5"/>
+<rect x="16" y="360.5" width="56" height="479.5" fill="url(#ghost)"/>
+<text class="t3 m" x="44" y="564.0">MCP tools</text><text class="tb m" x="44" y="578.0">115.9k</text>
+<text class="t3 m" x="44" y="799.8">System</text><text class="t3 m" x="44" y="811.8">tools</text><text class="tb m" x="44" y="824.8">18.0k</text>
+<text class="cap" x="16" y="340.0">Deferred</text><text class="cap" x="16" y="352.0">on demand</text>
+</svg></div>
+<div class="right">
+ <div class="hdr">
+  <div class="h1"><b>Claude Code 2.1.325</b><span class="chip">standard build</span><span class="chip">Opus 5.5 · 1M</span><span class="chip">Anthropic</span><span class="chip plan">PLAN</span><span class="sp"></span>
+   <span class="live"><span class="dot"></span>updated after turn 24 · 3 s ago</span>
+   <button class="btn" type="button"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>Refresh</button></div>
+  <div class="h2"><span class="code">~/Projects/aura-lab-wm/project/aura-ai</span><span>·</span><span class="code">main</span><span>·</span><span>turn 24</span></div>
+ </div>
+ <div class="card kpis">
+  <div class="kpi"><div class="v">134k</div><div class="lab">used of 1M</div></div>
+  <div class="kpi"><div class="v">13<small>%</small></div><div class="lab">of the window</div></div>
+  <div class="kpi"><div class="v">134k</div><div class="lab">read from cache</div></div>
+  <div class="kpi"><div class="v">666k</div><div class="lab">to compaction</div></div>
+  <div class="kpi"><div class="v">229</div><div class="lab">tool calls</div></div>
+  <div class="kpi"><div class="v">29<small>/65</small></div><div class="lab">MCP connected</div></div>
+ </div>
+ <div class="card">
+  <div class="ct"><span class="lab">Grew over 24 turns</span><span class="leg"><span><i></i>context total</span><span><i class="c"></i>cache read</span><span><i class="t"></i>trim: tool results cleared</span></span><span class="sum">93k at turn 1 → 134k now</span></div>
+  <svg width="880" height="118" viewBox="0 0 880 118" role="img" aria-label="Context total and cache read over 24 turns with three trims">
+<line class="gr" x1="40" x2="872" y1="100.0" y2="100.0"/><text class="t3 e" x="34" y="104.0">0</text><line class="gr" x1="40" x2="872" y1="76.1" y2="76.1"/><text class="t3 e" x="34" y="80.1">50k</text><line class="gr" x1="40" x2="872" y1="52.2" y2="52.2"/><text class="t3 e" x="34" y="56.2">100k</text><line class="gr" x1="40" x2="872" y1="28.3" y2="28.3"/><text class="t3 e" x="34" y="32.3">150k</text><text class="t3 m" x="40.0" y="116">turn 1</text><text class="t3 m" x="213.3" y="116">6</text><text class="t3 m" x="421.3" y="116">12</text><text class="t3 m" x="664.0" y="116">18</text><text class="t3 m" x="872.0" y="116">24</text>
+<path class="ar" d="M40.0,55.6 L74.7,51.3 L109.3,51.3 L144.0,39.3 L178.7,35.0 L213.3,30.2 L248.0,27.9 L282.7,44.1 L317.3,40.3 L352.0,36.5 L386.7,32.6 L421.3,29.8 L456.0,27.4 L490.7,24.0 L525.3,21.6 L560.0,44.6 L594.7,40.3 L629.3,36.5 L664.0,35.5 L698.7,31.7 L733.3,31.2 L768.0,25.9 L802.7,24.0 L837.3,38.4 L872.0,36.0 L872.0,100 L40.0,100 Z"/>
+<path class="cl" d="M40.0,86.1 L74.7,52.7 L109.3,52.7 L144.0,39.8 L178.7,35.5 L213.3,31.2 L248.0,28.8 L282.7,44.6 L317.3,40.3 L352.0,36.5 L386.7,33.1 L421.3,30.2 L456.0,27.4 L490.7,24.5 L525.3,21.6 L560.0,45.5 L594.7,43.1 L629.3,36.9 L664.0,35.5 L698.7,32.2 L733.3,31.2 L768.0,28.3 L802.7,25.0 L837.3,38.4 L872.0,36.0"/><path class="tl2" d="M40.0,55.6 L74.7,51.3 L109.3,51.3 L144.0,39.3 L178.7,35.0 L213.3,30.2 L248.0,27.9 L282.7,44.1 L317.3,40.3 L352.0,36.5 L386.7,32.6 L421.3,29.8 L456.0,27.4 L490.7,24.0 L525.3,21.6 L560.0,44.6 L594.7,40.3 L629.3,36.5 L664.0,35.5 L698.7,31.7 L733.3,31.2 L768.0,25.9 L802.7,24.0 L837.3,38.4 L872.0,36.0"/>
+<line class="tl" x1="282.7" x2="282.7" y1="27.9" y2="44.1"/><circle class="td" cx="282.7" cy="44.1" r="3.5"/><text class="t2 m" x="284.7" y="21.9">trim −34k</text><line class="tl" x1="560.0" x2="560.0" y1="21.6" y2="44.6"/><circle class="td" cx="560.0" cy="44.6" r="3.5"/><text class="t2 m" x="562.0" y="15.6">trim −48k</text><line class="tl" x1="837.3" x2="837.3" y1="24.0" y2="38.4"/><circle class="td" cx="837.3" cy="38.4" r="3.5"/><text class="t2 m" x="839.3" y="18.0">trim −30k</text>
+<circle class="ld2" cx="872.0" cy="36.0" r="4"/>
+<text class="tb" x="864.0" y="56.0" text-anchor="end">134k</text>
+</svg>
+ </div>
+ <div class="card">
+  <div class="ct"><span class="lab">Tool calls</span><span class="sum">229 calls · 61.3k tokens (call + result)</span></div>
+  <div class="tr hd"><span>TOOL</span><span>CALLS</span><span>TOKENS</span></div>
+  <div class="tr"><span class="tn code">Bash</span><span class="tcell"><span class="num">112</span><span class="bt"><span class="bf " style="width:100.0%"></span></span></span><span class="tcell"><span class="num">31.0k</span><span class="bt"><span class="bf " style="width:100.0%"></span></span></span></div>
+<div class="tr"><span class="tn code">Agent</span><span class="tcell"><span class="num">75</span><span class="bt"><span class="bf " style="width:67.0%"></span></span></span><span class="tcell"><span class="num">21.4k</span><span class="bt"><span class="bf " style="width:69.0%"></span></span></span></div>
+<div class="tr"><span class="tn code">Read</span><span class="tcell"><span class="num">15</span><span class="bt"><span class="bf " style="width:13.4%"></span></span></span><span class="tcell"><span class="num">5.2k</span><span class="bt"><span class="bf " style="width:16.8%"></span></span></span></div>
+<div class="tr"><span class="tn code">Edit</span><span class="tcell"><span class="num">14</span><span class="bt"><span class="bf " style="width:12.5%"></span></span></span><span class="tcell"><span class="num">2.1k</span><span class="bt"><span class="bf " style="width:6.8%"></span></span></span></div>
+<div class="tr"><span class="tn code">ScheduleWakeup</span><span class="tcell"><span class="num">6</span><span class="bt"><span class="bf " style="width:5.4%"></span></span></span><span class="tcell"><span class="num">0.2k</span><span class="bt"><span class="bf " style="width:0.6%"></span></span></span></div>
+<div class="tr"><span class="tn code">MCP · openalex</span><span class="tcell"><span class="num">4</span><span class="bt"><span class="bf " style="width:3.6%"></span></span></span><span class="tcell"><span class="num">1.1k</span><span class="bt"><span class="bf " style="width:3.5%"></span></span></span></div>
+<div class="tr"><span class="tn code">ToolSearch</span><span class="tcell"><span class="num">2</span><span class="bt"><span class="bf " style="width:1.8%"></span></span></span><span class="tcell"><span class="num">0.2k</span><span class="bt"><span class="bf " style="width:0.6%"></span></span></span></div>
+<div class="tr"><span class="tn code">AskUserQuestion</span><span class="tcell"><span class="num">1</span><span class="bt"><span class="bf " style="width:0.9%"></span></span></span><span class="tcell"><span class="num">0.1k</span><span class="bt"><span class="bf " style="width:0.6%"></span></span></span></div>
+ </div>
+ <div class="card">
+  <div class="ct"><span class="lab">MCP</span><span class="sum">337 tools on the connected servers</span></div>
+  <div class="mrow">
+   <div><div class="seg"><i style="width:44.6%;background:var(--bar-live)"></i><i style="width:53.8%;background:color-mix(in srgb,var(--attn) 50%,var(--panel))"></i><i style="width:1.6%;background:var(--bar)"></i></div>
+    <div class="lg2"><span><s style="background:var(--bar-live)"></s><b>29</b> connected</span><span><s style="background:color-mix(in srgb,var(--attn) 50%,var(--panel))"></s><b>35</b> need login</span><span><s style="background:var(--bar)"></s><b>1</b> pending</span></div></div>
+   <div><div class="seg"><i style="width:3.2%;background:var(--bar-live)"></i><i style="flex:1;background:repeating-linear-gradient(-45deg,transparent 0 5px,color-mix(in srgb,var(--ink-3) 35%,transparent) 5px 6px);outline:1px dashed var(--ink-3);outline-offset:-1px"></i></div>
+    <div class="lg2"><span><s style="background:var(--bar-live)"></s>in context <b>3.9k</b> (0.45k tools + 3.4k instructions)</span><span><b>115.9k</b> deferred</span></div></div>
+  </div>
+  <div class="two"><div><div class="sr hd"><span>SERVER</span><span class="r">TOOLS</span><span>TOKENS (DEFERRED)</span></div><div class="sr"><span class="tn">Microsoft 365</span><span class="num">50</span><span class="tcell"><span class="num">29.5k</span><span class="bt"><span class="bf " style="width:100.0%"></span></span></span></div><div class="sr"><span class="tn">desktop-commander</span><span class="num">25</span><span class="tcell"><span class="num">13.8k</span><span class="bt"><span class="bf " style="width:46.8%"></span></span></span></div><div class="sr"><span class="tn">openalex</span><span class="num">5</span><span class="tcell"><span class="num">10.1k</span><span class="bt"><span class="bf " style="width:34.2%"></span></span></span></div><div class="sr"><span class="tn">consensus</span><span class="num">6</span><span class="tcell"><span class="num">7.4k</span><span class="bt"><span class="bf " style="width:25.1%"></span></span></span></div></div><div><div class="sr hd"><span>SERVER</span><span class="r">TOOLS</span><span>TOKENS (DEFERRED)</span></div><div class="sr"><span class="tn">chrome-devtools</span><span class="num">34</span><span class="tcell"><span class="num">6.5k</span><span class="bt"><span class="bf " style="width:22.0%"></span></span></span></div><div class="sr"><span class="tn">Claude Data</span><span class="num">11</span><span class="tcell"><span class="num">6.4k</span><span class="bt"><span class="bf " style="width:21.7%"></span></span></span></div><div class="sr"><span class="tn">playwright</span><span class="num">25</span><span class="tcell"><span class="num">5.5k</span><span class="bt"><span class="bf " style="width:18.6%"></span></span></span></div><div class="sr"><span class="tn">github</span><span class="num">26</span><span class="tcell"><span class="num">4.7k</span><span class="bt"><span class="bf " style="width:15.9%"></span></span></span></div></div></div>
+ </div>
+ <div class="two" style="gap:10px 10px;column-gap:10px">
+  <div class="card">
+   <div class="ct"><span class="lab">Loaded on demand (deferred)</span><span class="sum">not in the 134k</span></div>
+   <div class="ghostbar"><div style="flex:115.9">MCP tools<b>115.9k</b></div><div style="flex:18"><b style="margin:0">18.0k</b></div></div>
+   <div class="note">Left MCP tools, right system tools. ToolSearch pulls a tool in when used.</div>
+  </div>
+  <div class="card">
+   <div class="ct"><span class="lab">Memory, skills and agents</span></div>
+   <div class="mem"><span class="code">CLAUDE.md</span><span class="code" style="color:var(--ink-3)">~/.claude/CLAUDE.md</span><span class="chip">User</span><span class="sp"></span><span class="num" style="width:auto">9.7k</span></div>
+   <div class="stats"><div class="stat"><div class="v">801 <small>6.4k</small></div><div class="lab">skills</div></div><div class="stat"><div class="v">139 <small>11.9k</small></div><div class="lab">agents</div></div><div class="stat"><div class="v">820 <small>1.0k</small></div><div class="lab">commands</div></div></div>
+  </div>
+ </div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+renderVals() {
+return { themeClass: (this.props.theme ?? 'light') === 'dark' ? 't-dark' : 't-light' };
+}
+}
+</script>
+</body>
+</html>

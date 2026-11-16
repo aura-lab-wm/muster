@@ -13,6 +13,7 @@ pub mod event;
 pub mod fsx;
 pub mod labels;
 pub mod manifest;
+pub mod mcpconfig;
 pub mod patcher;
 pub mod paths;
 pub mod plan_windows;

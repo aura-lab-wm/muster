@@ -238,6 +238,80 @@ export interface PlanEntry {
   status: "pending" | "running" | "done";
 }
 
+/** Mirrors aura_core::event::ContextSnapshot (crates/aura-core/src/event.rs). */
+export interface ContextSnapshot {
+  turn: number;
+  source: string;
+  model: string | null;
+  total: number;
+  max: number;
+  autocompact_threshold: number | null;
+  autocompact_enabled: boolean | null;
+  categories: { id: string; name: string; tokens: number; kind: "used" | "deferred" | "buffer" | "free" | string }[];
+  memory_files: { path: string; kind: string; tokens: number }[];
+  mcp: {
+    servers: { name: string; status: "connected" | "needs-auth" | "pending" | "failed" | "disabled" | string; tools: number; tokens: number }[];
+    tokens_loaded: number;
+    tokens_instructions: number;
+    tokens_deferred: number;
+  };
+  agents: { count: number; tokens: number } | null;
+  skills: { count: number; tokens: number } | null;
+  slash_commands: { count: number; tokens: number } | null;
+  messages: {
+    tool_calls: number;
+    tool_results: number;
+    attachments: number;
+    assistant: number;
+    user: number;
+    other: number;
+    tools_by_type: { name: string; tokens: number }[];
+    attachments_by_type: { name: string; tokens: number }[];
+  };
+  tool_calls: { name: string; calls: number }[];
+}
+
+/** One point of the growth line: the context after a turn (from usage events, any agent). */
+export interface ContextPoint {
+  turn: number;
+  t: number;
+  total: number;
+  cache_read: number | null;
+  /** The total fell without a compaction (e.g. old tool results cleared). */
+  trimmed: boolean;
+}
+
+/** GET /api/v1/sessions/{id}/context. The same shape for EVERY agent (the UI never branches on the agent). */
+export interface ContextView {
+  session: string;
+  agent: string;
+  live: boolean;
+  /** Always true now: every agent gets a snapshot. Kept for older servers. */
+  supported: boolean;
+  /** Where `latest` comes from: "agent" (the agent's own breakdown, e.g. Claude's get_context_usage)
+   *  or "aura" (aura built it from the session's own events and the agent's config). */
+  origin: "agent" | "aura";
+  /** Sections the agent does not report (e.g. ["system_prompt","memory_files","skills"]): the UI shows
+   *  the same section with "not reported by <agent>", never a different layout. */
+  not_reported: string[];
+  reason: string | null;
+  latest: ContextSnapshot | null;
+  series: ContextPoint[];
+}
+
+/** GET /api/v1/sessions/{id}/statusline */
+export interface StatusLineView {
+  supported: boolean;
+  reason: string | null;
+  /** The command as configured (display only; never sent back to the server). */
+  command: string | null;
+  refresh_ms: number;
+  /** The command's stdout, ANSI SGR colours kept, everything else stripped by the server. */
+  ansi: string;
+  error: string | null;
+  t: number;
+}
+
 interface Base {
   session: string;
   t: number;
@@ -248,7 +322,7 @@ export type AuraEvent = Base &
     | { type: "session_started"; agent: string; build: string; route: string | null; model_reported: string | null; agent_session_id: string | null; capabilities: unknown }
     | { type: "chunk"; role: "agent" | "thought"; text: string }
     | { type: "message_end"; role: "agent" | "thought" }
-    | { type: "tool_call"; id: string; kind: ToolKind; title: string; status: ToolStatus; locations: string[] }
+    | { type: "tool_call"; id: string; kind: ToolKind; title: string; status: ToolStatus; locations: string[]; /** the agent's own tool name, when it gives one */ tool?: string | null }
     | { type: "tool_update"; id: string; status: ToolStatus; output_delta: string | null; diff: Diff | null }
     | { type: "plan"; entries: PlanEntry[] }
     | {
@@ -267,6 +341,8 @@ export type AuraEvent = Base &
     | { type: "permission_request"; id: string; tool: string; title: string; options: PermOption[] }
     | { type: "permission_decided"; id: string; option: PermOption; by: "policy" | "user" }
     | { type: "compaction"; before: number | null; after: number | null }
+    /** The agent's own account of its context window (Claude: get_context_usage + mcp_status). */
+    | { type: "context_usage"; snapshot: ContextSnapshot }
     | { type: "turn_end"; stop_reason: string; duration_ms: number }
     | { type: "error"; kind: string; message: string; retryable: boolean }
     | { type: "exited"; code: number | null; signal: number | null }

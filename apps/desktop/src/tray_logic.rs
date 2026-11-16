@@ -234,7 +234,8 @@ pub fn click_shows(visible: bool, ms_since_blur_hide: Option<u128>) -> bool {
 
 // ---- what the popover may ask the shell for ------------------------------------------------
 
-/// The four things the popover can ask for, each by navigating to an exact same-origin path.
+/// The things the shell can be asked for, each by navigating to an exact same-origin path. The
+/// popover may ask for all of them; the main window only for `OpenContext`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// `/desktop/open`: show, unminimise and focus the main window.
@@ -245,6 +246,8 @@ pub enum Action {
     OpenStart,
     /// `/desktop/quit`: quit the app.
     Quit,
+    /// `/desktop/context?session=<uuid>`: open (or focus) that session's Context window.
+    OpenContext(String),
 }
 
 /// A canonical lowercase UUID: 8-4-4-4-12 hex digits, lowercase only.
@@ -284,6 +287,10 @@ pub fn parse_action(url: &Url, port: u16) -> Option<Action> {
             let id = q.strip_prefix("session=")?;
             is_canonical_uuid(id).then(|| Action::OpenSession(id.to_string()))
         }
+        ("/desktop/context", Some(q)) => {
+            let id = q.strip_prefix("session=")?;
+            is_canonical_uuid(id).then(|| Action::OpenContext(id.to_string()))
+        }
         _ => None,
     }
 }
@@ -311,9 +318,48 @@ pub fn popover_nav(url: &Url, port: u16) -> Nav {
 }
 
 /// The main window may go anywhere on the exact origin except the shell request paths: those
-/// are accepted from the popover only.
+/// are accepted from the popover only (and `/desktop/context?session=<uuid>`, see `main_nav`).
+/// The Context window uses this same rule: it takes no shell request at all.
 pub fn main_nav_allowed(url: &Url, port: u16) -> bool {
     is_origin(url, port) && !is_desktop_path(url)
+}
+
+/// What the main window's `on_navigation` does with a URL: the rest of the app loads, a valid
+/// `/desktop/context?session=<uuid>` opens the Context window without navigating, and every other
+/// shell request (`open`, `quit`, a malformed one) is refused.
+pub fn main_nav(url: &Url, port: u16) -> Nav {
+    if is_origin(url, port) && is_desktop_path(url) {
+        return match parse_action(url, port) {
+            Some(a @ Action::OpenContext(_)) => Nav::Act(a),
+            _ => Nav::Refuse,
+        };
+    }
+    if main_nav_allowed(url, port) {
+        Nav::Allow
+    } else {
+        Nav::Refuse
+    }
+}
+
+/// The Context window of one session: its label, the page it loads and its geometry. The id is
+/// validated here, so the label and the URL are built only from a canonical UUID and a port.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextWindow {
+    pub label: String,
+    pub url: String,
+    pub title: &'static str,
+    pub size: (f64, f64),
+    pub min_size: (f64, f64),
+}
+
+pub fn context_window(port: u16, id: &str) -> Option<ContextWindow> {
+    is_canonical_uuid(id).then(|| ContextWindow {
+        label: format!("context-{id}"),
+        url: format!("http://127.0.0.1:{port}/#/context/{id}"),
+        title: "Context \u{b7} aura-ai",
+        size: (1280.0, 860.0),
+        min_size: (980.0, 640.0),
+    })
 }
 
 /// The fixed script that moves the main window's router; `session` is a validated UUID.
@@ -808,6 +854,116 @@ mod tests {
         assert!(!ok("http://localhost:4321/"));
         assert!(!ok("https://127.0.0.1:4321/"));
         assert!(!ok("file:///etc/passwd"));
+    }
+
+    #[test]
+    fn the_context_request_has_one_exact_shape() {
+        let o = format!("http://127.0.0.1:{PORT}");
+        assert_eq!(
+            act(&format!("{o}/desktop/context?session={ID}")),
+            Some(Action::OpenContext(ID.into()))
+        );
+        for bad in [
+            format!("{o}/desktop/context"),
+            format!("{o}/desktop/context?"),
+            format!("{o}/desktop/context/"),
+            format!("{o}/desktop/contextx?session={ID}"),
+            format!("{o}/desktop/context/x?session={ID}"),
+            format!("{o}/Desktop/context?session={ID}"),
+            format!("{o}/desktop/context?session="),
+            format!("{o}/desktop/context?session=../x"),
+            format!("{o}/desktop/context?session=..%2Fx"),
+            format!("{o}/desktop/context?session={ID}%2F"),
+            format!("{o}/desktop/context?session={}", ID.to_uppercase()),
+            format!("{o}/desktop/context?session={}", ID.replace('-', "")),
+            format!("{o}/desktop/context?session={ID}&session={ID}"),
+            format!("{o}/desktop/context?session={ID}&x=1"),
+            format!("{o}/desktop/context?x=1&session={ID}"),
+            format!("{o}/desktop/context?Session={ID}"),
+            format!("{o}/desktop/context?view=start"),
+            format!("{o}/desktop/context?session={ID}#x"),
+            format!("{o}/desktop/context?session={ID}'+alert(1)+'"),
+            format!("{o}/desktop/open/context?session={ID}"),
+            format!("http://127.0.0.1:{}/desktop/context?session={ID}", PORT + 1),
+            format!("http://localhost:{PORT}/desktop/context?session={ID}"),
+            format!("https://127.0.0.1:{PORT}/desktop/context?session={ID}"),
+            format!("http://127.0.0.1.evil.test:{PORT}/desktop/context?session={ID}"),
+            format!("http://user:pw@127.0.0.1:{PORT}/desktop/context?session={ID}"),
+            format!("http://evil.test/desktop/context?session={ID}"),
+        ] {
+            assert_eq!(act(&bad), None, "{bad} must be refused");
+        }
+        // the popover acts on it like on the other shell requests
+        let o = format!("http://127.0.0.1:{PORT}");
+        assert_eq!(
+            popover_nav(&url(&format!("{o}/desktop/context?session={ID}")), PORT),
+            Nav::Act(Action::OpenContext(ID.into()))
+        );
+        assert_eq!(
+            popover_nav(&url(&format!("{o}/desktop/context?session=x")), PORT),
+            Nav::Refuse
+        );
+    }
+
+    #[test]
+    fn the_main_window_takes_the_context_request_and_nothing_else_from_the_shell() {
+        let nav = |s: &str| main_nav(&url(s), PORT);
+        let o = format!("http://127.0.0.1:{PORT}");
+        assert_eq!(
+            nav(&format!("{o}/desktop/context?session={ID}")),
+            Nav::Act(Action::OpenContext(ID.into()))
+        );
+        // the app itself still loads
+        assert_eq!(nav(&format!("{o}/")), Nav::Allow);
+        assert_eq!(nav(&format!("{o}/?t=abc")), Nav::Allow);
+        assert_eq!(nav(&format!("{o}/menubar")), Nav::Allow);
+        // every other shell request is refused, valid or not
+        for bad in [
+            format!("{o}/desktop/quit"),
+            format!("{o}/desktop/open"),
+            format!("{o}/desktop/open?view=start"),
+            format!("{o}/desktop/open?session={ID}"),
+            format!("{o}/desktop"),
+            format!("{o}/desktop/context"),
+            format!("{o}/desktop/context?session=x"),
+            format!("{o}/desktop/context?session={ID}&x=1"),
+            format!("{o}/desktop/context?session={ID}#x"),
+            format!("http://localhost:{PORT}/desktop/context?session={ID}"),
+            "http://evil.test/desktop/context?session=0b7d6c1e-8a3f-4c52-9d10-1f2e3a4b5c6d"
+                .to_string(),
+            "file:///etc/passwd".to_string(),
+        ] {
+            assert_eq!(nav(&bad), Nav::Refuse, "{bad}");
+        }
+        // the Context window itself takes no shell request at all
+        assert!(!main_nav_allowed(
+            &url(&format!("{o}/desktop/context?session={ID}")),
+            PORT
+        ));
+        assert!(main_nav_allowed(&url(&format!("{o}/#/context/{ID}")), PORT));
+    }
+
+    #[test]
+    fn the_context_window_is_built_only_from_a_canonical_uuid() {
+        let w = context_window(PORT, ID).unwrap();
+        assert_eq!(w.label, format!("context-{ID}"));
+        assert_eq!(w.url, format!("http://127.0.0.1:{PORT}/#/context/{ID}"));
+        assert_eq!(w.title, "Context \u{b7} aura-ai");
+        assert_eq!(w.size, (1280.0, 860.0));
+        assert_eq!(w.min_size, (980.0, 640.0));
+        // the page it loads is on the exact origin and not a shell path
+        assert!(main_nav_allowed(&url(&w.url), PORT));
+        for bad in [
+            "",
+            "x",
+            "../x",
+            &ID.to_uppercase(),
+            "0b7d6c1e-8a3f-4c52-9d10-1f2e3a4b5c6d/../x",
+        ] {
+            assert_eq!(context_window(PORT, bad), None, "{bad}");
+        }
+        // one window per session: the label is the key
+        assert_eq!(context_window(PORT, ID), context_window(PORT, ID));
     }
 
     #[test]

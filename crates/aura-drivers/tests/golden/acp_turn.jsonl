@@ -4,7 +4,7 @@
 {"role":"agent","session":"sess-1","t":0,"text":"po","type":"chunk"}
 {"role":"agent","session":"sess-1","t":0,"text":"ng\nline2","type":"chunk"}
 {"role":"agent","session":"sess-1","t":0,"type":"message_end"}
-{"id":"t1","kind":"run","locations":["/work/a.txt:3"],"session":"sess-1","status":"pending","t":0,"title":"ls -la","type":"tool_call"}
+{"id":"t1","kind":"run","locations":["/work/a.txt:3"],"session":"sess-1","status":"pending","t":0,"title":"ls -la","tool":"execute","type":"tool_call"}
 {"diff":null,"id":"t1","output_delta":null,"session":"sess-1","status":"running","t":0,"type":"tool_update"}
 {"diff":{"new":"two","old":"one","path":"/work/a.txt"},"id":"t1","output_delta":"total 0","session":"sess-1","status":"ok","t":0,"type":"tool_update"}
 {"entries":[{"status":"done","text":"read"},{"status":"running","text":"write"},{"status":"pending","text":"test"}],"session":"sess-1","t":0,"type":"plan"}

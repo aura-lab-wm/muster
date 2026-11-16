@@ -11,6 +11,7 @@ mod accounts;
 mod money;
 mod report;
 mod sessions;
+mod statusline;
 mod web;
 
 use clap::{Parser, Subcommand};
@@ -192,6 +193,22 @@ enum SessionsCmd {
         /// A session id, or a prefix of one that matches a single session
         session: String,
     },
+    /// What fills a session's context window: categories, MCP, tool calls (every agent)
+    Context {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
+        /// Ask a live session for a fresh breakdown (needs the running web UI; see the note)
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// The rows of your Claude status line command for a Claude session (colours kept)
+    Statusline {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
+        /// The width the command sees as $COLUMNS (40 to 400)
+        #[arg(long, default_value_t = 120)]
+        cols: u32,
+    },
     /// One file's diff in one finished turn
     Diff {
         /// A session id, or a prefix of one that matches a single session
@@ -361,8 +378,16 @@ fn run() -> Result<ExitCode> {
         }) => return report::session_info(&session, json),
         Some(Cmd::Sessions {
             json,
+            action: Some(SessionsCmd::Context { session, refresh }),
+        }) => return report::session_context(&reg, &session, json, refresh),
+        Some(Cmd::Sessions {
+            json,
             action: Some(SessionsCmd::Changes { session }),
         }) => return report::session_changes(&session, json),
+        Some(Cmd::Sessions {
+            json,
+            action: Some(SessionsCmd::Statusline { session, cols }),
+        }) => return statusline::session_statusline(&session, cols, json),
         Some(Cmd::Sessions {
             json,
             action:
