@@ -176,8 +176,9 @@ const CONTAINER_MAX: usize = 4096;
 
 /// A credential field in text whose value opens a quote, array or object:
 /// `(key_start, value_start, value_end, closed)`. The value runs to its matching close (strings
-/// and escapes respected, bounded by [`CONTAINER_MAX`]); a close that never comes, or the closing
-/// bracket of an enclosing container, ends it with `closed == false`.
+/// and escapes respected); a close that never comes, or the closing bracket of an enclosing
+/// container, ends it with `closed == false`. A value still open after [`CONTAINER_MAX`] bytes
+/// runs to the end of the text: what follows may be the credential, so none of it is released.
 fn container_values(s: &str) -> Vec<(usize, usize, usize, bool)> {
     let b = s.as_bytes();
     let mut out = Vec::new();
@@ -253,6 +254,11 @@ fn container_values(s: &str) -> Vec<(usize, usize, usize, bool)> {
                 }
             }
             k += 1;
+        }
+        if !closed && k >= limit && limit < b.len() {
+            // the scan budget ran out inside the value: everything after it may still be the
+            // credential, so the value is taken to run to the end of the text (fail closed)
+            end = b.len();
         }
         let mut end = end.min(b.len());
         while !s.is_char_boundary(end) {
@@ -691,11 +697,15 @@ impl TextHold {
             return true;
         }
         const PREFIXES: [&str; 8] = ["sk", "ghp", "gho", "ghu", "ghs", "github", "xox", "akia"];
+        // `refreshT` and `refreshToken` are (the start of) `refresh_token` in another spelling
+        let norm = key_norm(w.trim_matches(punct));
         !LEADS
             .iter()
             .chain(ASSIGN_LEADS.iter())
             .chain(PREFIXES.iter())
-            .any(|l| l.starts_with(lower.as_str()))
+            .any(|l| {
+                l.starts_with(lower.as_str()) || l.replace('-', "_").starts_with(norm.as_str())
+            })
     }
 }
 
@@ -1232,6 +1242,37 @@ mod tests {
                     "chunks of {size} lost the text after the value: {out}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_credential_container_longer_than_the_scan_limit_never_releases_its_rest() {
+        let pads = vec!["\"pad\""; 700].join(",");
+        let text = format!(
+            "upstream said {{\"error\":{{\"data\":{{\"refreshToken\":[{pads},\"short1\"]}}}}}} after"
+        );
+        assert!(text.len() > CONTAINER_MAX);
+        // static error text, and the same as one detail string in a JSON value
+        let m = mask_secrets(&text);
+        assert!(
+            !m.contains("short1"),
+            "{}",
+            m.chars().rev().take(120).collect::<String>()
+        );
+        let v = mask_value(&serde_json::json!({ "details": text }));
+        assert!(!v.to_string().contains("short1"));
+        // one streamed chunk larger than the limit, and the same in small chunks
+        for size in [text.len(), 4000, 333] {
+            let mut h = TextHold::default();
+            let mut out = String::new();
+            let mut i = 0;
+            while i < text.len() {
+                let e = (i + size).min(text.len());
+                out.push_str(&h.push(&text[i..e]));
+                i = e;
+            }
+            out.push_str(&h.flush());
+            assert!(!out.contains("short1"), "chunks of {size}");
         }
     }
 }
