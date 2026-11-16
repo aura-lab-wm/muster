@@ -11,6 +11,7 @@
 pub mod acp;
 pub mod claude_stream;
 pub mod codex_app_server;
+pub mod grokhome;
 pub mod host;
 pub mod launch;
 pub mod proto;
