@@ -21,7 +21,7 @@ const startArgs = {
   cwd: repo,
   stub: ["grok"], // a runner with no agent installed still gets an enabled Grok card
   env: { AURA_HOME: home, HOME: userHome, USERPROFILE: userHome },
-  args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, "permedit"])}`],
+  args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, "permedit", "", "grok-4.7"])}`],
 };
 const aura = await startAura(startArgs);
 let current = aura;
@@ -150,7 +150,7 @@ try {
     fs.writeFileSync(path.join(r, "a.txt"), "one\n");
     git(r, "add", "-A");
     git(r, "commit", "-q", "-m", "init");
-    return { cwd: r, stub: ["grok"], env: { AURA_HOME: h }, args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, mode])}`] };
+    return { cwd: r, stub: ["grok"], env: { AURA_HOME: h }, args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, mode, "", "grok-4.7"])}`] };
   };
   const startGrok = async (prompt) => {
     await page.getByRole("button", { name: /New session/ }).first().click();

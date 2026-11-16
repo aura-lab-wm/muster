@@ -39,7 +39,7 @@ for line in sys.stdin:
         out({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": 1, "agentInfo": {"name": "perf-acp", "version": "0.0.1"},
              "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": False}}}})
     elif m == "session/new":
-        out({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": SID, "models": {"currentModelId": "fake-model-1", "availableModels": [{"modelId": "fake-model-1"}]}}})
+        out({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": SID, "models": {"currentModelId": "fake-model-1", "availableModels": [{"modelId": "fake-model-1"}, {"modelId": "grok-4.7"}]}}})
     elif m == "session/set_model":
         out({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
     elif m == "session/prompt":

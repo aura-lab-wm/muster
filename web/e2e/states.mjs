@@ -71,7 +71,7 @@ const track = (page, label) => {
 let A_URL = "http://127.0.0.1:1";
 const servers = [];
 try {
-  const A = await start([PY, fixture, "permedit"]); // permission requests
+  const A = await start([PY, fixture, "permedit", "", "grok-4.7"]); // permission requests
   servers.push(A);
   A_URL = A.url;
   const B = await start([PY, perfAgent, "perf"]); // a long transcript to scroll

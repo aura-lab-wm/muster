@@ -42,6 +42,10 @@ Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel te
   allbanned   every advertised model (the current one included) carries argv[3] in id and name
   deadhs    dies (exit 3) when session/new arrives, after writing to stderr
   stubborn  like turn, but ignores stdin closing (sleeps), so aura must kill it
+In the plain modes (not cfg*, plaincfg*, withbanned, bannedcur, allbanned) a non-empty argv[3] is a comma-separated
+list of extra models the agent offers, as a real agent's catalogue does (the browser E2E passes "grok-4.7", the
+plan route it starts, with an empty argv[2]: no log). Without it the agent offers only fake-model-1/2, so a route
+outside them fails closed before ready.
 Every prompt is answered, so several turns work. Whatever aura writes is appended to the log.
 """
 import json, os, sys, time
@@ -119,6 +123,10 @@ while True:
             res["configOptions"] = PCFG("fake-model-1")
         elif mode != "nomodel":
             av = [{"modelId": "fake-model-1"}, {"modelId": "fake-model-2"}]
+            if mode not in ("withbanned", "bannedcur", "allbanned") and len(sys.argv) > 3 and sys.argv[3]:
+                # like a real agent's catalogue: it also offers these (the current model stays fake-model-1,
+                # so a route among them is selected with session/set_model)
+                av += [{"modelId": x} for x in sys.argv[3].split(",") if x]
             if mode == "withbanned":
                 bad = sys.argv[3] if len(sys.argv) > 3 else "banned-x"
                 av.append({"modelId": bad + "-x", "name": bad.upper()})
