@@ -520,27 +520,31 @@ async fn model_reported(s: &Srv, id: &str) -> Value {
 // PROVEN on the installed claude 2.1.325 (2026-11-16, haiku -> sonnet through this endpoint): the
 // set_model reply names the resolved model (claude-sonnet-5-5) and the next turn's system/init
 // names it too. The session reports that model, and the turn is recorded on it, not on the alias
-// the route asked for or the model the session started on.
+// the route asked for or the model the session started on. The fixture plays those real strings.
 #[tokio::test]
 async fn claude_switch_reports_the_model_claude_confirmed_and_records_the_next_turn_on_it() {
     let d = logs();
     let log = d.path().join("claude.log");
-    let s = server(&[("claude", argv("agent_claude.py", "ctlok", &log, &[]))]).await;
+    let s = server(&[(
+        "claude",
+        argv("agent_claude.py", "real", &log, &["claude-haiku-5-5"]),
+    )])
+    .await;
     let id = start(&s, "claude", Some("haiku-5.5")).await;
     turn(&s, &id, 1).await;
-    assert_eq!(turn_model(&s, &id, 1).await, "claude-fake-1");
+    assert_eq!(turn_model(&s, &id, 1).await, "claude-haiku-5-5");
     let (code, body) = switch(&s, &id, "sonnet").await;
     assert_eq!(code, 200, "{body}");
     assert_eq!(
         model_reported(&s, &id).await,
-        "claude-sonnet-resolved",
+        "claude-sonnet-5-5",
         "the session reports the model claude confirmed, not the route's alias"
     );
     turn(&s, &id, 2).await;
-    assert_eq!(model_reported(&s, &id).await, "claude-sonnet-resolved");
+    assert_eq!(model_reported(&s, &id).await, "claude-sonnet-5-5");
     assert_eq!(
         turn_model(&s, &id, 2).await,
-        "claude-sonnet-resolved",
+        "claude-sonnet-5-5",
         "the turn after the switch is recorded on the new model"
     );
     let warned = mismatches_after_switch(&s, &id).await;
@@ -583,7 +587,11 @@ async fn claude_switch_confirmed_with_another_model_ends_the_session() {
 async fn claude_turn_after_a_switch_that_reports_another_model_ends_the_session() {
     let d = logs();
     let log = d.path().join("claude.log");
-    let s = server(&[("claude", argv("agent_claude.py", "ctldrift", &log, &[]))]).await;
+    let s = server(&[(
+        "claude",
+        argv("agent_claude.py", "realstay", &log, &["claude-haiku-5-5"]),
+    )])
+    .await;
     let id = start(&s, "claude", Some("haiku-5.5")).await;
     turn(&s, &id, 1).await;
     let (code, body) = switch(&s, &id, "sonnet").await;
@@ -606,7 +614,7 @@ async fn claude_turn_after_a_switch_that_reports_another_model_ends_the_session(
     let ended = ev["events"].as_array().into_iter().flatten().any(|e| {
         e["type"] == "error"
             && e["message"].as_str().is_some_and(|m| {
-                m.contains("claude-fake-1") && m.contains("sonnet") && m.contains("stopped")
+                m.contains("claude-haiku-5-5") && m.contains("sonnet") && m.contains("stopped")
             })
     });
     assert!(ended, "{ev}");
@@ -619,6 +627,57 @@ async fn claude_turn_after_a_switch_that_reports_another_model_ends_the_session(
     assert_eq!(
         sent(&log, |m| m["type"] == "user"),
         2,
+        "a prompt reached claude after the session ended"
+    );
+    s.stop().await;
+}
+
+/// The first turn of a session runs another model than its route's (claude names it in that
+/// turn's system/init): the session ends with a plain error naming both, none of that turn is in
+/// the replay, and a later prompt never reaches claude.
+#[tokio::test]
+async fn claude_first_turn_on_another_model_than_the_route_ends_the_session() {
+    let d = logs();
+    let log = d.path().join("claude.log");
+    let s = server(&[(
+        "claude",
+        argv("agent_claude.py", "real", &log, &["claude-sonnet-5-5"]),
+    )])
+    .await;
+    let id = start(&s, "claude", Some("haiku-5.5")).await;
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "say ok"}),
+    )
+    .await;
+    let mut st = String::new();
+    for _ in 0..100 {
+        st = status_of(&s, &id).await;
+        if ["exited", "error"].contains(&st.as_str()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(["exited", "error"].contains(&st.as_str()), "still {st}");
+    let ev = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+    let events = ev["events"].as_array().cloned().unwrap_or_default();
+    assert!(
+        events.iter().any(|e| e["type"] == "error"
+            && e["message"].as_str().is_some_and(|m| {
+                m.contains("claude-sonnet-5-5") && m.contains("haiku-5.5") && m.contains("stopped")
+            })),
+        "{ev}"
+    );
+    assert!(!events.iter().any(|e| e["type"] == "chunk"), "{ev}");
+    s.post(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "again"}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        sent(&log, |m| m["type"] == "user"),
+        1,
         "a prompt reached claude after the session ended"
     );
     s.stop().await;

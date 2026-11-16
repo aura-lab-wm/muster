@@ -328,7 +328,10 @@ impl Session {
         let (note_tx, note_rx) = mpsc::unbounded_channel::<Note>();
         let rec = Arc::new(Mutex::new(TurnRecorder::default()));
         let agent_sid = Arc::new(Mutex::new(None));
-        // An ACP session whose model does not match is stopped by its driver, not just warned about.
+        // An ACP session whose model does not match is stopped by its driver, not just warned about;
+        // so is a Claude session, by its driver, at the first turn's init (it checks every turn's
+        // init against the same expected model, `LaunchSpec::expect_model`). The warning below
+        // covers the driver that does not stop for it (Codex).
         let acp = p.manifest.driver == aura_core::manifest::Driver::Acp;
         let expected = Arc::new(Mutex::new(p.expected_model.clone().filter(|_| !acp)));
         // Every session's events are kept (see `aura_core::transcript`), whoever started it.

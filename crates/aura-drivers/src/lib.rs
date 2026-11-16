@@ -78,6 +78,11 @@ pub struct LaunchSpec {
     pub env: Vec<(String, String)>,
     /// The model the driver itself must select (Codex `thread/start`), when the route names one.
     pub model: Option<String>,
+    /// What the route asked for (the planned expected model), for a driver that reads the model
+    /// of every turn itself: Claude checks each turn's `system/init` against it, the first turn
+    /// included, and ends the session on any other model. `None` = no route: the first turn's
+    /// model is the one later turns are checked against.
+    pub expect_model: Option<String>,
     /// A model the agent itself offered, which the ACP driver must select by its plain id before
     /// the session is ready (not DSH's provider-pinned pair). It fails the start when the agent
     /// cannot switch to it.
@@ -110,6 +115,7 @@ impl std::fmt::Debug for LaunchSpec {
             .field("argv", &self.argv)
             .field("env (names only)", &env_names)
             .field("model", &self.model)
+            .field("expect_model", &self.expect_model)
             .field("select_model", &self.select_model)
             .field("verify_default", &self.verify_default)
             .field("rejected_ids (count)", &self.rejected_ids.len())
@@ -132,6 +138,7 @@ impl LaunchSpec {
             argv,
             env: Vec::new(),
             model: None,
+            expect_model: None,
             select_model: None,
             verify_default: false,
             rejected_ids: Vec::new(),

@@ -525,6 +525,11 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     // An ACP agent with no model asked for (Default, or no route) has its live model read and
     // checked before ready; the agent's own default is never trusted unseen.
     spec.verify_default = routes::lists_offered_models(m) && select.is_none() && expected.is_none();
+    // Claude names each turn's model only in that turn's init: its driver checks every init
+    // against what the route asked for, matched as the start matches it.
+    if m.driver == aura_core::manifest::Driver::ClaudeStream {
+        spec.expect_model = expected.clone();
+    }
     spec.select_model = select;
     spec.rejected_ids = rejected_ids;
     Ok(Planned {

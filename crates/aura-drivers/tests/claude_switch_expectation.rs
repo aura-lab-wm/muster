@@ -2,6 +2,8 @@
 //! names each turn's model in that turn's `system/init`; one that is not the switched-to model
 //! (the id Claude confirmed, or what the asked alias resolves to) ends the session with a plain
 //! error, and nothing more is sent. A confirmation that names no model keeps that expectation.
+//! The fixture plays claude with the strings it really reports (`--model haiku` runs
+//! `claude-haiku-5-5`, `set_model sonnet` is confirmed as `claude-sonnet-5-5`).
 
 use aura_core::event::*;
 use aura_core::registry::Registry;
@@ -48,7 +50,8 @@ fn turn_or_exit(b: &Body) -> bool {
     matches!(b, Body::TurnEnd { .. } | Body::Exited { .. })
 }
 
-/// A Claude session on `haiku-5.5`, one turn, then a confirmed switch to `sonnet`.
+/// A Claude session on `haiku-5.5` (claude runs `claude-haiku-5-5`), one turn, then a confirmed
+/// switch to `sonnet`.
 async fn switched(mode: &str) -> (Session, mpsc::Receiver<Event>, tempfile::TempDir) {
     let d = tempfile::tempdir().unwrap();
     let log = d.path().join("log");
@@ -62,6 +65,7 @@ async fn switched(mode: &str) -> (Session, mpsc::Receiver<Event>, tempfile::Temp
             script.to_string_lossy().into_owned(),
             mode.into(),
             log.to_string_lossy().into_owned(),
+            "claude-haiku-5-5".into(),
         ]),
         ..PlanOpts::default()
     };
@@ -117,9 +121,9 @@ async fn ends_after_the_switch(mode: &str) {
         })
         .collect();
     assert!(
-        errors
-            .iter()
-            .any(|m| m.contains("claude-fake-1") && m.contains("sonnet") && m.contains("stopped")),
+        errors.iter().any(|m| m.contains("claude-haiku-5-5")
+            && m.contains("sonnet")
+            && m.contains("stopped")),
         "{mode}: {errors:?}"
     );
     assert!(
@@ -141,18 +145,18 @@ async fn ends_after_the_switch(mode: &str) {
 
 #[tokio::test]
 async fn a_turn_after_a_switch_that_runs_another_model_ends_the_session() {
-    ends_after_the_switch("ctldrift").await;
+    ends_after_the_switch("realstay").await;
 }
 
 #[tokio::test]
 async fn a_confirmation_without_a_model_keeps_the_expectation() {
-    ends_after_the_switch("ctlnomodel").await;
+    ends_after_the_switch("realquietstay").await;
 }
 
 /// The switched-to model, named by its resolved id, keeps the session going for every turn.
 #[tokio::test]
 async fn turns_on_the_switched_to_model_go_on() {
-    for mode in ["ctlok", "ctlnomodelok"] {
+    for mode in ["real", "realquiet"] {
         let (mut s, mut rx, _d) = switched(mode).await;
         for t in ["two", "three"] {
             s.prompt(t).await.unwrap();

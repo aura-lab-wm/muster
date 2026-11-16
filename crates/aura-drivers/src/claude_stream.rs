@@ -20,11 +20,18 @@
 //!   `"model":"claude-haiku-5-5"`, turn 2 (after the switch) `"model":"claude-sonnet-5-5"`; the
 //!   turn's `assistant` messages carry the same id in `message.model`, and its `result` has
 //!   `model_usage_since_last_result` keyed by it alone (`modelUsage` keeps every model the
-//!   session used). The first init starts the session; each later one is checked against the
-//!   model the session is known to run: before any switch the first init's (another one is
-//!   flagged), after a confirmed switch the model the switch asked for, matched as the start
-//!   matches a route ([`model_matches`]: the alias or the id Claude resolved it to). A turn on any
-//!   other model ends the session.
+//!   session used).
+//! - the route's `--model` value is what that init names, resolved: `haiku` -> `claude-haiku-5-5`,
+//!   `sonnet` -> `claude-sonnet-5-5`, `opus` and `claude-opus-5-5[1m]` -> `claude-opus-5-5`; and
+//!   (through `aura run`, 2026-11-16) `claude-sonnet-5` and `claude-opus-4-8` as given.
+//!
+//! Every init, the first included, is checked before anything of its turn is accepted, against
+//! the model the session runs: what the launch route asked for, after a confirmed switch what the
+//! switch asked for (matched as the start matches a route, [`model_matches`]: the alias or the id
+//! Claude resolved it to), and with no route the model the first turn ran. A turn on any other
+//! model, or a report of the denylisted family, ends the session with a plain error; the rest of
+//! that turn is dropped and nothing more is sent. Claude writes nothing before the first user
+//! frame, so that frame is the one thing a session on the wrong model has received.
 //!
 //! INFERRED (not run): the `can_use_tool` permission exchange, taken from the Agent SDK and the
 //! strings in the binary.
@@ -62,9 +69,28 @@ pub struct ClaudeStream {
     switching: Option<(String, String)>,
     /// Set when claude reported a model that is not allowed; the host ends the session.
     drift: Option<String>,
-    /// The model a confirmed switch asked for (the route's value, `sonnet`): every later turn
-    /// must run it, whether or not the confirmation named the id Claude resolved it to.
-    expect: Option<String>,
+    /// The model every turn must run, the first included, and where that comes from: what the
+    /// launch route asked for (`haiku-5.5`), what a confirmed switch asked for (`sonnet`, whether
+    /// or not the confirmation named the id Claude resolved it to), or, with no route, the model
+    /// the first turn ran. `None` only before the first turn of a session with no route.
+    expect: Option<(String, Expect)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    Route,
+    Switch,
+    FirstTurn,
+}
+
+impl Expect {
+    fn what(self) -> &'static str {
+        match self {
+            Expect::Route => "the model of this session's route",
+            Expect::Switch => "the model this session was switched to",
+            Expect::FirstTurn => "the model this session started on",
+        }
+    }
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -196,6 +222,9 @@ impl ClaudeStream {
         let index = n(ev, "index").unwrap_or(0);
         match ty {
             "message_start" => {
+                if !self.message_model_allowed(ev.pointer("/message/model"), cx) {
+                    return;
+                }
                 if let Some(id) = ev.pointer("/message/id").and_then(Value::as_str) {
                     self.streamed.insert(id.to_string());
                 }
@@ -258,6 +287,9 @@ impl ClaudeStream {
 
     fn assistant(&mut self, v: &Value, cx: &mut Ctx) {
         let msg = v.get("message").cloned().unwrap_or(Value::Null);
+        if !self.message_model_allowed(msg.get("model"), cx) {
+            return;
+        }
         let streamed = s(&msg, "id").is_some_and(|i| self.streamed.contains(i));
         for b in msg
             .get("content")
@@ -475,7 +507,7 @@ impl ClaudeStream {
         let Some(got) = got.filter(|g| !g.trim().is_empty()) else {
             // the id it resolves to is learnt from the next turn's init, which must match it
             self.info.model_reported = None;
-            self.expect = Some(asked.to_string());
+            self.expect = Some((asked.to_string(), Expect::Switch));
             return Ok(None);
         };
         if aura_core::denylist::is_banned(got) || !model_matches(asked, got) {
@@ -491,58 +523,92 @@ impl ClaudeStream {
         }
         let got = aura_core::sanitize::clean(got);
         self.info.model_reported = Some(got.clone());
-        self.expect = Some(asked.to_string());
+        self.expect = Some((asked.to_string(), Expect::Switch));
         Ok(Some(got))
     }
 
-    /// A later turn's `system/init`: the model it names is checked against the one the session
-    /// is known to run. After a confirmed switch that is the switched-to model, and a turn on any
-    /// other ends the session with a plain error. Before any switch another model is flagged (as
-    /// a mismatch at the start is) and becomes the one later turns are checked against. A model
-    /// that is not allowed ends the session.
-    fn turn_init(&mut self, v: &Value, cx: &mut Ctx) {
-        let Some(got) = s(v, "model").filter(|g| !g.trim().is_empty()) else {
-            return;
+    /// Every turn's `system/init`, the first included, before anything of the turn is accepted:
+    /// the model it names must not be of the denylisted family and must be the one the session
+    /// runs (`expect`). Anything else, or an init that names no model, ends the session.
+    /// Returns the model when the init is accepted.
+    fn check_init(&mut self, v: &Value, cx: &mut Ctx) -> Option<String> {
+        let Some(got) = s(v, "model").map(str::trim).filter(|g| !g.is_empty()) else {
+            self.stop(cx, "claude names no model for this turn".into());
+            return None;
         };
         if aura_core::denylist::is_banned(got) {
-            let msg = format!(
-                "claude reports {} for this turn; the session was stopped",
+            let why = format!(
+                "claude reports {} for this turn",
                 aura_core::denylist::BANNED_PLACEHOLDER
             );
-            cx.error(ErrorKind::Agent, &msg, false);
-            self.drift = Some(msg);
-            return;
+            self.stop(cx, why);
+            return None;
         }
         let got = aura_core::sanitize::clean(got);
-        if let Some(asked) = &self.expect {
-            if !model_matches(asked, &got) {
-                let msg = format!(
-                    "claude reports {} for this turn, not {}, the model this session was switched to; the session was stopped",
+        match &self.expect {
+            Some((want, from)) if !model_matches(want, &got) => {
+                let why = format!(
+                    "claude reports {} for this turn, not {}, {}",
                     aura_core::sanitize::mask_trunc(&got, 80),
-                    aura_core::sanitize::clean_trunc(asked, 80)
+                    aura_core::sanitize::clean_trunc(want, 80),
+                    from.what()
                 );
-                cx.error(ErrorKind::Agent, &msg, false);
-                self.drift = Some(msg);
-                return;
+                self.stop(cx, why);
+                return None;
             }
-            self.info.model_reported = Some(got);
-            return;
+            Some(_) => {}
+            None => self.expect = Some((got.clone(), Expect::FirstTurn)),
         }
-        match self.info.model_reported.as_deref() {
-            Some(known) if known == got => {}
-            Some(known) => {
-                cx.emit(Body::Notice {
-                    level: "warn".into(),
-                    message: format!(
-                        "model mismatch: this session runs {}, claude reports {} for this turn",
-                        aura_core::sanitize::clean_trunc(known, 80),
-                        aura_core::sanitize::mask_trunc(&got, 80)
-                    ),
-                });
-                self.info.model_reported = Some(got);
-            }
-            None => self.info.model_reported = Some(got),
+        self.info.model_reported = Some(got.clone());
+        Some(got)
+    }
+
+    /// The model a message of the turn names (`message.model`): one of the denylisted family ends
+    /// the session. It is not compared with the session's model: a subagent's messages may name
+    /// the subagent's own (INFERRED, not run).
+    fn message_model_allowed(&mut self, model: Option<&Value>, cx: &mut Ctx) -> bool {
+        if !model
+            .and_then(Value::as_str)
+            .is_some_and(aura_core::denylist::is_banned)
+        {
+            return true;
         }
+        let why = format!(
+            "claude reports {} for a message of this turn",
+            aura_core::denylist::BANNED_PLACEHOLDER
+        );
+        self.stop(cx, why);
+        false
+    }
+
+    /// The first accepted init starts the session.
+    fn session_started(&mut self, v: &Value, cx: &mut Ctx) {
+        self.started = true;
+        self.info.agent_session_id = s(v, "session_id").map(str::to_string);
+        let count = |k: &str| v.get(k).and_then(Value::as_array).map(Vec::len);
+        self.info.capabilities = json!({
+            "claude_code_version": s(v, "claude_code_version"),
+            "permission_mode": s(v, "permissionMode"),
+            "api_key_source": s(v, "apiKeySource"),
+            "tools": count("tools"), "mcp_servers": count("mcp_servers"),
+            "slash_commands": count("slash_commands"), "skills": count("skills"),
+        });
+        cx.emit(Body::SessionStarted {
+            agent: self.agent.clone(),
+            build: self.build.clone(),
+            route: self.route.clone(),
+            model_reported: self.info.model_reported.clone(),
+            agent_session_id: self.info.agent_session_id.clone(),
+            capabilities: self.info.capabilities.clone(),
+        });
+    }
+
+    /// End the session with a plain error: the host kills claude, whatever it still writes is
+    /// dropped, and every later prompt is refused.
+    fn stop(&mut self, cx: &mut Ctx, why: String) {
+        let msg = format!("{why}; the session was stopped, nothing more was sent");
+        cx.error(ErrorKind::Agent, &msg, false);
+        self.drift = Some(msg);
     }
 }
 
@@ -565,7 +631,11 @@ impl Proto for ClaudeStream {
             next_ctl: 0,
             switching: None,
             drift: None,
-            expect: None,
+            expect: spec
+                .expect_model
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .map(|m| (m, Expect::Route)),
         }
     }
 
@@ -590,28 +660,12 @@ impl Proto for ClaudeStream {
         }
         match s(&v, "type") {
             Some("system") => match s(&v, "subtype") {
-                Some("init") if !self.started => {
-                    self.started = true;
-                    self.info.model_reported = s(&v, "model").map(str::to_string);
-                    self.info.agent_session_id = s(&v, "session_id").map(str::to_string);
-                    let count = |k: &str| v.get(k).and_then(Value::as_array).map(Vec::len);
-                    self.info.capabilities = json!({
-                        "claude_code_version": s(&v, "claude_code_version"),
-                        "permission_mode": s(&v, "permissionMode"),
-                        "api_key_source": s(&v, "apiKeySource"),
-                        "tools": count("tools"), "mcp_servers": count("mcp_servers"),
-                        "slash_commands": count("slash_commands"), "skills": count("skills"),
-                    });
-                    cx.emit(Body::SessionStarted {
-                        agent: self.agent.clone(),
-                        build: self.build.clone(),
-                        route: self.route.clone(),
-                        model_reported: self.info.model_reported.clone(),
-                        agent_session_id: self.info.agent_session_id.clone(),
-                        capabilities: self.info.capabilities.clone(),
-                    });
+                Some("init") => {
+                    // checked before it is accepted, the first turn's included
+                    if self.check_init(&v, cx).is_some() && !self.started {
+                        self.session_started(&v, cx);
+                    }
                 }
-                Some("init") => self.turn_init(&v, cx),
                 other => cx.unmapped(&format!("system:{}", other.unwrap_or("?")), &v),
             },
             Some("stream_event") => {
@@ -775,6 +829,50 @@ impl Proto for ClaudeStream {
         open.sort_by_key(|(i, _)| *i);
         for (_, role) in open {
             cx.emit(Body::MessageEnd { role });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(expect: Option<&str>) -> LaunchSpec {
+        let mut s = LaunchSpec::new("claude", "standard", "s-1", std::env::temp_dir(), vec![]);
+        s.expect_model = expect.map(str::to_string);
+        s
+    }
+
+    /// An init that names no model (or an empty one) cannot be checked, so it is never accepted:
+    /// the session ends, with or without a route, and it never counts as started.
+    #[test]
+    fn an_init_that_names_no_model_ends_the_session() {
+        for expect in [None, Some("haiku-5.5")] {
+            for init in [
+                json!({"type": "system", "subtype": "init", "session_id": "x"}),
+                json!({"type": "system", "subtype": "init", "session_id": "x", "model": " "}),
+            ] {
+                let sp = spec(expect);
+                let mut p = ClaudeStream::create(&sp);
+                let mut cx = Ctx::new(&sp);
+                p.frame(Frame::Other(init.clone()), &mut cx);
+                assert!(p.fatal().is_some(), "{expect:?} {init}");
+                assert!(
+                    !cx.events
+                        .iter()
+                        .any(|e| matches!(e.body, Body::SessionStarted { .. })),
+                    "{expect:?} {init}: {:?}",
+                    cx.events
+                );
+                assert!(
+                    cx.events
+                        .iter()
+                        .any(|e| matches!(&e.body, Body::Error { message, .. }
+                        if message.contains("names no model") && message.contains("stopped"))),
+                    "{expect:?} {init}: {:?}",
+                    cx.events
+                );
+            }
         }
     }
 }
