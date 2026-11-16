@@ -16,6 +16,16 @@
   ctldrift  like ctlok, but the turn after the switch reports the model it had before (claude-fake-1)
   ctlnomodel    like ctldrift, but the success names no model ({"response": {}})
   ctlnomodelok  like ctlok, but the success names no model; the turn after the switch reports the resolved one
+  real      shaped like the real claude (2.1.325): argv[3] is the model the session starts on (the id the
+            route's --model resolves to, e.g. claude-haiku-5-5), and every init and message names the model
+            the turn runs; a set_model is confirmed with the id claude resolves it to (sonnet ->
+            claude-sonnet-5-5, haiku -> claude-haiku-5-5, opus -> claude-opus-5-5, <id>[1m] -> <id>, an id
+            as given) and the next turn runs it
+  realstay  like real, but a confirmed set_model leaves the turns on the model they had
+  realflip  like real, but from the second turn on the init names argv[4], a model nobody asked for
+  realmsg   like real, but the turn's messages (message_start, assistant) name argv[4]
+  realquiet      like real, but the set_model success names no model ({"response": {}})
+  realquietstay  like realquiet, and the turns stay on the model they had
 Several user frames play several turns. Like the real claude (PROVEN 2.1.325, 2026-11-16), each turn
 starts with a system/init that names the model the turn runs; after a set_model it names the new one.
 """
@@ -57,6 +67,12 @@ USAGE = {"input_tokens": 3, "cache_creation_input_tokens": 500, "cache_read_inpu
 started = False
 turns = 0
 model = "claude-fake-1"  # the model the next turn runs (and its init names)
+REAL = ("real", "realstay", "realflip", "realmsg", "realquiet", "realquietstay")
+if mode in REAL and len(sys.argv) > 3:
+    model = sys.argv[3]
+other = sys.argv[4] if len(sys.argv) > 4 else "claude-other-1"
+# what the real claude resolves a set_model value to (PROVEN 2.1.325, 2026-11-16: haiku, sonnet, opus, <id>[1m])
+RESOLVED = {"sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "opus": "claude-opus-5-5"}
 cancelled = []
 for _sig in ("SIGINT", "SIGBREAK"):  # Windows delivers aura's interrupt as Ctrl-Break
     if hasattr(signal, _sig):
@@ -65,6 +81,15 @@ while True:
     msg = read()
     req = msg.get("request") or {}
     CTL = ("ctlok", "ctlrefuse", "ctldelay", "ctlother", "ctldrift", "ctlnomodel", "ctlnomodelok")
+    if msg.get("type") == "control_request" and req.get("subtype") == "set_model" and mode in REAL:
+        asked = str(req.get("model", "x"))
+        resolved = RESOLVED.get(asked, asked.split("[")[0])
+        named = {} if mode in ("realquiet", "realquietstay") else {"model": resolved}
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": msg.get("request_id"),
+                                                       "response": named}})
+        if mode not in ("realstay", "realquietstay"):
+            model = resolved
+        continue
     if msg.get("type") == "control_request" and req.get("subtype") == "set_model" and mode in CTL:
         rid = msg.get("request_id")
         if mode == "ctldelay":
@@ -87,12 +112,15 @@ while True:
     if not started:
         started = True
         out({"type": "system", "subtype": "hook_started", "hook_name": "SessionStart:startup", "session_id": SID})
-    out({"type": "system", "subtype": "init", "model": model, "session_id": SID, "cwd": os.getcwd(),
+    turn_model = other if mode == "realflip" and turns > 1 else model
+    # the model the turn's messages name: the fixed fake id, except in the real-shaped modes
+    msg_model = (other if mode == "realmsg" else turn_model) if mode in REAL else "claude-fake-1"
+    out({"type": "system", "subtype": "init", "model": turn_model, "session_id": SID, "cwd": os.getcwd(),
          "tools": ["Bash", "Read"], "mcp_servers": [], "permissionMode": "default", "apiKeySource": "none",
          "claude_code_version": "0.0.0-fake", "slash_commands": ["help"]})
     if mode == "crash":
         os._exit(9)
-    ev({"type": "message_start", "message": {"id": "msg_1", "model": "claude-fake-1", "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 500, "output_tokens": 1}}})
+    ev({"type": "message_start", "message": {"id": "msg_1", "model": msg_model, "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 500, "output_tokens": 1}}})
     ev({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}})
     ev({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "hmm"}})
     ev({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "abc"}})
@@ -117,7 +145,7 @@ while True:
     ev({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}})
     ev({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"command\":"}})
     ev({"type": "content_block_stop", "index": 2})
-    out({"type": "assistant", "message": {"id": "msg_1", "model": "claude-fake-1", "content": [
+    out({"type": "assistant", "message": {"id": "msg_1", "model": msg_model, "content": [
         {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls -la", "description": "list"}}]}, "session_id": SID})
     ev({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": USAGE})
     ev({"type": "message_stop"})
@@ -132,7 +160,7 @@ while True:
     out({"type": "user", "message": {"role": "user", "content": [
         {"type": "tool_result", "tool_use_id": "toolu_1", "content": "password=hunter2\nkey sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123" if secrets else "total 0", "is_error": False}]},
         "tool_use_result": {"filePath": "/work/a.txt", "oldString": "one", "newString": "password=hunter2" if secrets else "two"}})
-    ev({"type": "message_start", "message": {"id": "msg_2", "model": "claude-fake-1", "usage": {"input_tokens": 4, "cache_read_input_tokens": 1500, "cache_creation_input_tokens": 0, "output_tokens": 1}}})
+    ev({"type": "message_start", "message": {"id": "msg_2", "model": msg_model, "usage": {"input_tokens": 4, "cache_read_input_tokens": 1500, "cache_creation_input_tokens": 0, "output_tokens": 1}}})
     ev({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
     ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "pong"}})
     ev({"type": "content_block_stop", "index": 0})
@@ -148,4 +176,4 @@ while True:
          "session_id": SID, "duration_ms": 1234, "total_cost_usd": 0.01 * turns,
          "usage": {"input_tokens": 7, "cache_read_input_tokens": 2500, "cache_creation_input_tokens": 500, "output_tokens": 49,
                    "output_tokens_details": {"thinking_tokens": 12}},
-         "model_usage_since_last_result": {"claude-fake-1": {"costUSD": 0.01, "contextWindow": 1000000}}})
+         "model_usage_since_last_result": {msg_model: {"costUSD": 0.01, "contextWindow": 1000000}}})
