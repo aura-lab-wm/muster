@@ -111,3 +111,21 @@ fn a_pause_never_releases_a_credential_field_before_its_value() {
         "the tokens are fine"
     );
 }
+
+#[test]
+fn a_pause_never_releases_a_credential_header_name_before_its_value() {
+    for (text, secret) in [
+        ("Cookie: sid=short8\nok", "short8"),
+        ("Set-Cookie: a=short9\nok", "short9"),
+        ("Authorization: Bearer short10\nok", "short10"),
+        ("Proxy-Authorization: Basic short11\nok", "short11"),
+        ("X-Api-Key: short12\nok", "short12"),
+    ] {
+        for i in 0..=text.len() {
+            for j in i..=text.len() {
+                let got = stream_idle(&[&text[..i], &text[i..j], &text[j..]]);
+                assert!(!got.contains(secret), "splits {i},{j}: {secret} in {got:?}");
+            }
+        }
+    }
+}

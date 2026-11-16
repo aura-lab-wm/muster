@@ -592,7 +592,9 @@ fn hold_from(buf: &str) -> usize {
             start = start.min(ks);
         }
     }
-    let line_start = buf.rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    // the line the held text starts on: a chunk can end right after a header line's newline,
+    // and the held word is still that header's value
+    let line_start = buf[..start].rfind(['\n', '\r']).map_or(0, |i| i + 1);
     let line = buf[line_start..].to_ascii_lowercase();
     if COOKIE_HEADERS
         .iter()
@@ -699,9 +701,12 @@ impl TextHold {
         const PREFIXES: [&str; 8] = ["sk", "ghp", "gho", "ghu", "ghs", "github", "xox", "akia"];
         // `refreshT` and `refreshToken` are (the start of) `refresh_token` in another spelling
         let norm = key_norm(w.trim_matches(punct));
+        // a credential header's name (`Cookie`, `Authorization`...) is its value's context too
         !LEADS
             .iter()
             .chain(ASSIGN_LEADS.iter())
+            .chain(COOKIE_HEADERS.iter())
+            .chain(AUTH_HEADERS.iter())
             .chain(PREFIXES.iter())
             .any(|l| {
                 l.starts_with(lower.as_str()) || l.replace('-', "_").starts_with(norm.as_str())
