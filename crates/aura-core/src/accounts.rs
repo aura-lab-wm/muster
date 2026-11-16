@@ -490,6 +490,34 @@ pub fn codex_login(home: &Path, env: &Env) -> Login {
     }
 }
 
+/// The account a Codex plan reading names by its account (workspace) id: `login` itself when it
+/// is that account (so the reading carries the login's own label), else a bare identity of the
+/// id. The key is built exactly as [`codex_login`] builds it (`openai:<id>`), so a reading of the
+/// signed-in account matches its routes and no other. `None` for an empty id.
+pub fn codex_identity_of(account_id: &str, login: Option<&Identity>) -> Option<Identity> {
+    let bare = Identity::new(
+        None,
+        Some("OpenAI account".into()),
+        None,
+        None,
+        Some(account_id.into()),
+    )?
+    .scoped_by_id("openai");
+    bare.id.as_ref()?;
+    match login {
+        Some(i) if i.key() == bare.key() => Some(i.clone()),
+        _ => Some(bare),
+    }
+}
+
+/// The signed-in Codex account, if the login names one.
+pub fn codex_account(home: &Path, env: &Env) -> Option<Identity> {
+    match codex_login(home, env) {
+        Login::Account(i) => Some(i),
+        _ => None,
+    }
+}
+
 #[derive(Deserialize)]
 struct GoogleAccounts {
     active: Option<String>,
@@ -1850,6 +1878,38 @@ mod tests {
         );
         // the key carries no email
         assert!(!w1.key().contains('@'), "{}", w1.key());
+    }
+
+    #[test]
+    fn a_codex_reading_names_its_account_with_the_logins_own_key() {
+        let d = tempfile::tempdir().unwrap();
+        put(
+            d.path(),
+            ".codex/auth.json",
+            r#"{"auth_mode":"chatgpt","tokens":{"account_id":" FAKE-ACCT-A ","access_token":"FAKE-TOKEN-1"}}"#,
+        );
+        let login = codex_account(d.path(), &Env::default()).unwrap();
+        // the signed-in account: the login itself, label and all
+        let same = codex_identity_of("FAKE-ACCT-A", Some(&login)).unwrap();
+        assert_eq!(same, login);
+        assert_eq!(same.key(), "openai:FAKE-ACCT-A");
+        // another account: a bare identity of that id, which never matches the login
+        let other = codex_identity_of("FAKE-ACCT-B", Some(&login)).unwrap();
+        assert_eq!(other.key(), "openai:FAKE-ACCT-B");
+        assert_eq!(other.label(), "OpenAI account");
+        assert_eq!(
+            codex_identity_of("FAKE-ACCT-A", None).unwrap().key(),
+            login.key()
+        );
+        // an id that is empty names nobody
+        assert!(codex_identity_of("  ", Some(&login)).is_none());
+        // an API-key login is no account
+        put(
+            d.path(),
+            ".codex/auth.json",
+            r#"{"auth_mode":"apikey","OPENAI_API_KEY":"FAKE-TOKEN-1"}"#,
+        );
+        assert!(codex_account(d.path(), &Env::default()).is_none());
     }
 
     fn two_build_claude() -> Manifest {

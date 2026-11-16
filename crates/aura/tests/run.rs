@@ -32,6 +32,8 @@ fn argv(script: &str, mode: &str) -> String {
 fn aura(home: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
     c.env("AURA_HOME", home);
+    // never read the real Codex account from a test (no app-server is started)
+    c.env("AURA_CODEX_RATE_LIMITS", "off");
     c
 }
 

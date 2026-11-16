@@ -23,6 +23,7 @@ fn aura_web_prints_only_the_link_and_serves_it() {
         .args(["web", "--port", "0", "--cwd"])
         .arg(home.path())
         .env("AURA_HOME", home.path())
+        .env("AURA_CODEX_RATE_LIMITS", "off")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
