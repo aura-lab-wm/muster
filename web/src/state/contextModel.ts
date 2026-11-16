@@ -10,9 +10,15 @@ export interface ContextModel {
   turn: number | null;
   total: number;
   max: number;
-  threshold: number;
-  /** Where the compaction line sits, 0..1 of the window. */
-  compactAt: number;
+  /** The agent's compaction threshold, or null when it does not report one (no line is drawn then). */
+  threshold: number | null;
+  /** Where the compaction line sits, 0..1 of the window; null with no threshold. */
+  compactAt: number | null;
+  compaction: boolean;
+  /** Section ids the agent did not report (ContextView.not_reported); each section says so in its own body. */
+  notReported: Set<string>;
+  /** Whether any tool reports tokens (Claude's tools_by_type); false: the tokens column says not reported. */
+  hasToolTokens: boolean;
   /** Rows of the used stack, bottom to top. Empty when the agent gives no breakdown. */
   stack: StackRow[];
   messagesRows: StackRow[];
@@ -23,13 +29,15 @@ export interface ContextModel {
   tools: ToolRow[];
   toolsTokens: number;
   mcp: {
-    status: { connected: number; needsAuth: number; pending: number; other: number };
+    status: { connected: number; needsAuth: number; pending: number; used: number; configured: number; other: number };
     total: number;
     inContext: number;
     loaded: number;
     instructions: number;
     deferred: number;
     connectedTools: number;
+    /** false: no MCP token figure at all (not reported, or none loaded and none deferred): the tokens say so. */
+    hasTokens: boolean;
     top: McpServer[];
   };
   memory: ContextSnapshot["memory_files"];
@@ -41,7 +49,7 @@ export interface ContextModel {
 }
 
 const STACK_ORDER = ["system_prompt", "system_tools", "mcp_tools", "mcp_instructions", "custom_agents", "memory_files", "skills"];
-const LABELS: Record<string, string> = { mcp_tools: "MCP tools loaded", mcp_instructions: "MCP instructions", memory_files: "Memory files" };
+const LABELS: Record<string, string> = { in_context: "In context", mcp_tools: "MCP tools loaded", mcp_instructions: "MCP instructions", memory_files: "Memory files" };
 
 /** "mcp__openalex__openalex_search_entities" -> "MCP · openalex"; any other tool keeps its name. */
 export function mcpToolLabel(name: string): string {
@@ -106,7 +114,7 @@ export function contextModel(v: ContextView, fallbackMax?: number | null): Conte
   const total = l?.total ?? last?.total;
   const max = l?.max || fallbackMax || 0;
   if (total == null) return null;
-  const threshold = l?.autocompact_threshold ?? Math.round(max * 0.8);
+  const threshold = l?.autocompact_threshold ?? null;
   const w = (t: number) => (max > 0 ? (t * 100) / max : 0);
 
   const cats = l?.categories ?? [];
@@ -115,7 +123,7 @@ export function contextModel(v: ContextView, fallbackMax?: number | null): Conte
   const used = cats.filter((c) => c.kind === "used");
   const base: StackRow[] = [];
   for (const id of STACK_ORDER) { const c = byId.get(id); if (c && c.kind === "used" && c.tokens > 0) base.push(row(id, LABELS[id] ?? c.name, c.tokens, "base")); }
-  for (const c of used) if (c.id !== "messages" && !STACK_ORDER.includes(c.id) && c.tokens > 0) base.push(row(c.id, c.name, c.tokens, "base"));
+  for (const c of used) if (c.id !== "messages" && !STACK_ORDER.includes(c.id) && c.tokens > 0) base.push(row(c.id, LABELS[c.id] ?? c.name, c.tokens, "base"));
 
   let messagesRows: StackRow[] = [];
   const msg = l?.messages;
@@ -131,11 +139,13 @@ export function contextModel(v: ContextView, fallbackMax?: number | null): Conte
   const stack = [...base, ...messagesRows];
 
   const servers = l?.mcp.servers ?? [];
-  const status = { connected: 0, needsAuth: 0, pending: 0, other: 0 };
+  const status = { connected: 0, needsAuth: 0, pending: 0, used: 0, configured: 0, other: 0 };
   for (const s of servers) {
     if (s.status === "connected") status.connected++;
     else if (s.status === "needs-auth") status.needsAuth++;
     else if (s.status === "pending") status.pending++;
+    else if (s.status === "used") status.used++;
+    else if (s.status === "configured") status.configured++;
     else status.other++;
   }
 
@@ -158,17 +168,20 @@ export function contextModel(v: ContextView, fallbackMax?: number | null): Conte
   return {
     turn: l?.turn ?? last?.turn ?? null,
     total, max, threshold,
-    compactAt: max > 0 ? threshold / max : 0.8,
+    compactAt: threshold != null && max > 0 ? threshold / max : null,
+    compaction: threshold != null,
+    notReported: new Set(v.not_reported ?? []),
+    hasToolTokens: toks.some((t) => t.tokens > 0),
     stack,
     messagesRows,
     messagesTotal: sum(messagesRows.map((r) => r.tokens)),
     deferred: cats.filter((c) => c.kind === "deferred").map((c) => ({ id: c.id, label: c.name.replace(/ \(deferred\)$/, ""), tokens: c.tokens })),
-    buffer: byId.get("autocompact_buffer")?.tokens ?? Math.max(0, max - threshold),
+    buffer: threshold == null ? 0 : byId.get("autocompact_buffer")?.tokens ?? Math.max(0, max - threshold),
     kpis: {
       used: total,
       pctWindow: max > 0 ? w(total) : null,
       cacheRead: last?.cache_read ?? null,
-      toCompaction: max > 0 ? Math.max(0, threshold - total) : null,
+      toCompaction: max > 0 && threshold != null ? Math.max(0, threshold - total) : null,
       toolCalls: l ? sum(calls.map((c) => c.calls)) : null,
       mcpConnected: l ? status.connected : null,
       mcpTotal: l ? servers.length : null,
@@ -180,8 +193,9 @@ export function contextModel(v: ContextView, fallbackMax?: number | null): Conte
       inContext: (l?.mcp.tokens_loaded ?? 0) + (l?.mcp.tokens_instructions ?? 0),
       loaded: l?.mcp.tokens_loaded ?? 0, instructions: l?.mcp.tokens_instructions ?? 0,
       deferred: l?.mcp.tokens_deferred ?? 0,
+      hasTokens: !(v.not_reported ?? []).includes("mcp_tools") && (servers.some((x) => x.tokens > 0) || (l?.mcp.tokens_loaded ?? 0) + (l?.mcp.tokens_instructions ?? 0) + (l?.mcp.tokens_deferred ?? 0) > 0),
       connectedTools: sum(servers.filter((s) => s.status === "connected").map((s) => s.tools)),
-      top: servers.filter((s) => s.tokens > 0).sort((a, b) => b.tokens - a.tokens).slice(0, 8),
+      top: [...servers].sort((a, b) => b.tokens - a.tokens || b.tools - a.tools || a.name.localeCompare(b.name)).slice(0, 8),
     },
     memory: l?.memory_files ?? [],
     skills: l?.skills ?? null, agents: l?.agents ?? null, commands: l?.slash_commands ?? null,

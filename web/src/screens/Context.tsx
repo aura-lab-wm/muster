@@ -114,11 +114,10 @@ export function ContextScreen({ id }: { id: string }) {
   const modelName = (route?.model ?? summary?.label.split("·")[1]?.trim() ?? "").replace(/\s*\[[^\]]*\]$/, "");
   const home = userHome(boot?.home);
   const cwd = detail.data?.cwd ? middleEllipsis(tildePath(detail.data.cwd, home), 64) : null;
-  const claude = (view?.agent ?? summary?.agent) === "claude";
 
   return (
     <div className="cx-page">
-      <aside className="cx-col" aria-label="Context window memory map"><MemoryMap model={model} supported={view?.supported ?? true} max={fallbackMax} loaded={!!view} /></aside>
+      <aside className="cx-col" aria-label="Context window memory map"><MemoryMap model={model} who={agentName} max={fallbackMax} loaded={!!view} /></aside>
       <main className="cx-right" aria-label="Context window details">
         <header className="cx-hdr">
           <div className="cx-h1">
@@ -132,7 +131,7 @@ export function ContextScreen({ id }: { id: string }) {
               <i className={`cx-dot${live ? "" : " off"}`} aria-hidden="true" />
               {error && !view ? `Could not read: ${error}` : model?.turn != null && view?.latest ? `${live ? "updated" : "session ended; last breakdown"} after turn ${model.turn} · ${ago(now - changedAt)}` : live ? "waiting for the first turn" : "session ended"}
             </span>
-            <button type="button" className="cx-btn" onClick={() => void refresh()} disabled={busy || !live || (view ? !view.supported : false)} aria-busy={busy || undefined} title={!live ? "The session has ended" : undefined}>
+            <button type="button" className="cx-btn" onClick={() => void refresh()} disabled={busy || !live} aria-busy={busy || undefined} title={!live ? "The session has ended" : undefined}>
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.1M13.5 2.5v3h-3" /></svg>
               {busy ? "Refreshing…" : "Refresh"}
             </button>
@@ -141,59 +140,48 @@ export function ContextScreen({ id }: { id: string }) {
         </header>
         {!view && !error && <div className="cx-card cx-note" role="status">Reading the context window…</div>}
         {error && !view && <div className="cx-card cx-note" role="alert">{error}</div>}
-        {view && <Body view={view} model={model} live={live} claude={claude} refresh={() => void refresh()} busy={busy} />}
+        {view && <Body view={view} model={model} live={live} who={agentName} refresh={() => void refresh()} busy={busy} />}
       </main>
     </div>
   );
 }
 
-function Body({ view, model, live, claude, refresh, busy }: { view: ContextView; model: ContextModel | null; live: boolean; claude: boolean; refresh: () => void; busy: boolean }) {
+/** ONE layout for every agent: each section is always here, and says "not reported by <Agent>" in its own body when its data is missing. */
+function Body({ view, model, live, who, refresh, busy }: { view: ContextView; model: ContextModel | null; live: boolean; who: string; refresh: () => void; busy: boolean }) {
   if (!model) {
     return (
       <div className="cx-card cx-empty">
         <b>The first breakdown arrives after the first turn</b>
-        <span>{view.supported ? "Claude Code reports what is in its context window once a turn has run." : view.reason ?? "This agent reports no context window."}</span>
-        {view.supported && live && <button type="button" className="cx-btn" onClick={refresh} disabled={busy}>{busy ? "Refreshing…" : "Refresh"}</button>}
+        <span>{who} reports its context window once a turn has run.</span>
+        {live && <button type="button" className="cx-btn" onClick={refresh} disabled={busy}>{busy ? "Refreshing…" : "Refresh"}</button>}
       </div>
     );
   }
-  const hasBreakdown = view.supported && !!view.latest;
+  void view;
   return (
     <>
-      <Kpis model={model} breakdown={hasBreakdown} />
+      <Kpis model={model} />
       <Growth model={model} />
-      {hasBreakdown ? (
-        <>
-          <Tools model={model} />
-          <Mcp model={model} />
-          <div className="cx-bottom"><OnDemand model={model} /><Memory model={model} /></div>
-        </>
-      ) : (
-        <div className="cx-card cx-quiet" role="note">
-          <b>{claude ? "No breakdown yet" : "Only Claude Code reports a breakdown"}</b>
-          <span>{claude ? "The first breakdown arrives after the first turn." : view.reason ?? "The growth and totals come from this agent's usage events."}</span>
-        </div>
-      )}
+      <Tools model={model} who={who} />
+      <Mcp model={model} who={who} />
+      <div className="cx-bottom"><OnDemand model={model} who={who} /><Memory model={model} who={who} /></div>
     </>
   );
 }
 
+const NR = (who: string) => `not reported by ${who}`;
+
 // ---- KPIs ------------------------------------------------------------------------------------------
 
-function Kpis({ model, breakdown }: { model: ContextModel; breakdown: boolean }) {
+function Kpis({ model }: { model: ContextModel }) {
   const k = model.kpis;
   const cells: { v: React.ReactNode; l: string }[] = [
     { v: tokens(k.used), l: model.max ? `used of ${tokens(model.max)}` : "used" },
     { v: k.pctWindow == null ? "–" : <>{k.pctWindow < 1 && k.pctWindow > 0 ? "<1" : Math.round(k.pctWindow)}<small>%</small></>, l: "of the window" },
     { v: tokens(k.cacheRead), l: "read from cache" },
-    { v: tokens(k.toCompaction), l: "to compaction" },
+    { v: k.toCompaction == null ? "–" : tokens(k.toCompaction), l: "to compaction" },
   ];
-  if (breakdown) {
-    cells.push({ v: k.toolCalls ?? "–", l: "tool calls" }, { v: <>{k.mcpConnected ?? "–"}<small>/{k.mcpTotal ?? "–"}</small></>, l: "MCP connected" });
-  } else {
-    const turns = model.series.length ? model.series[model.series.length - 1].turn : null;
-    cells.push({ v: turns ?? "–", l: "turns" }, { v: model.series.filter((p) => p.trimmed).length, l: "trims" });
-  }
+  cells.push({ v: k.toolCalls ?? "–", l: "tool calls" }, { v: <>{k.mcpConnected ?? "–"}<small>/{k.mcpTotal ?? "–"}</small></>, l: "MCP connected" });
   return (
     <section className="cx-card cx-kpis" aria-label="Totals">
       {cells.map((c, i) => <div className="cx-kpi" key={i}><div className="v">{c.v}</div><div className="lab">{c.l}</div></div>)}
@@ -268,7 +256,7 @@ function Growth({ model }: { model: ContextModel }) {
 
 const SHOWN_TOOLS = 8;
 
-function Tools({ model }: { model: ContextModel }) {
+function Tools({ model, who }: { model: ContextModel; who: string }) {
   const rows = model.tools.slice(0, SHOWN_TOOLS);
   const maxC = Math.max(1, ...rows.map((r) => r.calls));
   const maxT = Math.max(1, ...rows.map((r) => r.tokens));
@@ -276,61 +264,68 @@ function Tools({ model }: { model: ContextModel }) {
   const calls = model.kpis.toolCalls ?? 0;
   return (
     <section className="cx-card cx-tools" aria-label="Tool calls">
-      <div className="cx-ct"><span className="lab">Tool calls</span><span className="sum">{calls} call{calls === 1 ? "" : "s"} · {tk(model.toolsTokens)} tokens (call + result){more > 0 ? ` · ${more} more tool${more === 1 ? "" : "s"} not shown` : ""}</span></div>
+      <div className="cx-ct"><span className="lab">Tool calls</span><span className="sum">{calls} call{calls === 1 ? "" : "s"} · {model.hasToolTokens ? `${tk(model.toolsTokens)} tokens (call + result)` : `tokens ${NR(who)}`}{more > 0 ? ` · ${more} more tool${more === 1 ? "" : "s"} not shown` : ""}</span></div>
       <div className="cx-tr hd"><span>TOOL</span><span>CALLS</span><span>TOKENS</span></div>
+      <div className="cx-tbody">
       {rows.length === 0 && <div className="cx-none">No tool call yet</div>}
       {rows.map((r) => (
         <div className="cx-tr" key={r.label}>
           <span className="code nm" title={r.label}>{r.label}</span>
           <span className="cx-cell"><span className="num">{r.calls}</span><span className="bt"><span className="bf" style={{ width: `${(r.calls / maxC) * 100}%` }} /></span></span>
-          <span className="cx-cell"><span className="num">{tk(r.tokens)}</span><span className="bt"><span className="bf" style={{ width: `${(r.tokens / maxT) * 100}%` }} /></span></span>
+          <span className="cx-cell"><span className="num">{model.hasToolTokens ? tk(r.tokens) : "–"}</span><span className="bt"><span className="bf" style={{ width: `${(r.tokens / maxT) * 100}%` }} /></span></span>
         </div>
       ))}
+      </div>
     </section>
   );
 }
 
 // ---- MCP -------------------------------------------------------------------------------------------
 
-function Mcp({ model }: { model: ContextModel }) {
+function Mcp({ model, who }: { model: ContextModel; who: string }) {
   const m = model.mcp;
   const total = Math.max(1, m.total);
   const w = (n: number) => `${(n / total) * 100}%`;
   const all = m.inContext + m.deferred;
   const maxTok = Math.max(1, ...m.top.map((s) => s.tokens));
+  const noTok = !m.hasTokens;
   const left = m.top.slice(0, 4), right = m.top.slice(4, 8);
   const table = (rows: typeof m.top) => (
     <div className="cx-srv">
       <div className="cx-sr hd"><span>SERVER</span><span>TOOLS</span><span>TOKENS (DEFERRED)</span></div>
       {rows.map((s) => (
-        <div className="cx-sr" key={s.name}><span className="nm" title={s.name}>{s.name}</span><span className="num">{s.tools}</span><span className="cx-cell"><span className="num">{tk(s.tokens)}</span><span className="bt"><span className="bf" style={{ width: `${(s.tokens / maxTok) * 100}%` }} /></span></span></div>
+        <div className="cx-sr" key={s.name}><span className="nm" title={s.name}>{s.name}</span><span className="num">{s.tools === 0 && s.status !== "connected" ? "–" : s.tools}</span><span className="cx-cell"><span className="num">{s.tokens === 0 && (noTok || s.status !== "connected") ? "–" : tk(s.tokens)}</span><span className="bt"><span className="bf" style={{ width: `${(s.tokens / maxTok) * 100}%` }} /></span></span></div>
       ))}
       {rows.length === 0 && <div className="cx-none">–</div>}
     </div>
   );
   return (
     <section className="cx-card cx-mcp" aria-label="MCP servers">
-      <div className="cx-ct"><span className="lab">MCP</span><span className="sum">{m.connectedTools} tools on the connected servers</span></div>
+      <div className="cx-ct"><span className="lab">MCP</span><span className="sum">{m.total === 0 ? "no MCP server" : noTok && m.connectedTools === 0 ? `${m.total} server${m.total === 1 ? "" : "s"}` : `${m.connectedTools} tools on the connected servers`}</span></div>
       <div className="cx-mcols">
         <div>
-          <div className="cx-sbar" role="img" aria-label={`${m.status.connected} connected, ${m.status.needsAuth} need login, ${m.status.pending} pending`}>
-            <i className="ok" style={{ width: w(m.status.connected) }} /><i className="nl" style={{ width: w(m.status.needsAuth) }} /><i className="pe" style={{ width: w(m.status.pending + m.status.other) }} />
+          <div className="cx-sbar" role="img" aria-label={`${m.status.connected + m.status.used} connected or used, ${m.status.needsAuth} need login, ${m.status.pending + m.status.configured + m.status.other} other`}>
+            <i className="ok" style={{ width: w(m.status.connected + m.status.used) }} /><i className="nl" style={{ width: w(m.status.needsAuth) }} /><i className="pe" style={{ width: w(m.status.pending + m.status.configured + m.status.other) }} />
           </div>
           <div className="cx-sleg">
-            <span><i className="ok" /><b>{m.status.connected}</b> connected</span>
-            <span><i className="nl" /><b>{m.status.needsAuth}</b> need login</span>
-            <span><i className="pe" /><b>{m.status.pending}</b> pending</span>
+            {m.status.connected > 0 || m.total === 0 ? <span><i className="ok" /><b>{m.status.connected}</b> connected</span> : null}
+            {m.status.used > 0 && <span><i className="ok" /><b>{m.status.used}</b> used</span>}
+            {m.status.configured > 0 && <span><i className="pe" /><b>{m.status.configured}</b> configured</span>}
+            {m.status.needsAuth > 0 && <span><i className="nl" /><b>{m.status.needsAuth}</b> need login</span>}
+            {m.status.pending > 0 && <span><i className="pe" /><b>{m.status.pending}</b> pending</span>}
             {m.status.other > 0 && <span><b>{m.status.other}</b> other</span>}
           </div>
           {table(left)}
         </div>
         <div>
-          <div className="cx-dbar" role="img" aria-label={`${tokens(m.inContext)} in context, ${tokens(m.deferred)} deferred`}>
-            <i className="in" style={{ width: `${Math.max(2, (m.inContext / Math.max(1, all)) * 100)}%` }} /><i className="df" />
+          <div className={`cx-dbar${noTok ? " nr" : ""}`} role="img" aria-label={noTok ? `MCP tool tokens ${NR(who)}` : `${tk(m.inContext)} in context, ${tk(m.deferred)} deferred`}>
+            {!noTok && <><i className="in" style={{ width: `${Math.max(2, (m.inContext / Math.max(1, all)) * 100)}%` }} /><i className="df" /></>}
           </div>
           <div className="cx-sleg">
-            <span><i className="ok" />in context <b>{tk(m.inContext)}</b> <em>({tk(m.loaded)} tools + {tk(m.instructions)} instructions)</em></span>
-            <span><b>{tk(m.deferred)}</b> deferred</span>
+            {noTok ? <span>MCP tool tokens: {NR(who)}</span> : <>
+              <span><i className="ok" />in context <b>{tk(m.inContext)}</b> <em>({tk(m.loaded)} tools + {tk(m.instructions)} instructions)</em></span>
+              <span><b>{tk(m.deferred)}</b> deferred</span>
+            </>}
           </div>
           {table(right)}
         </div>
@@ -341,24 +336,24 @@ function Mcp({ model }: { model: ContextModel }) {
 
 // ---- on demand, memory -----------------------------------------------------------------------------
 
-function OnDemand({ model }: { model: ContextModel }) {
+function OnDemand({ model, who }: { model: ContextModel; who: string }) {
   const total = Math.max(1, model.deferred.reduce((a, d) => a + d.tokens, 0));
   return (
     <section className="cx-card cx-demand" aria-label="Loaded on demand">
       <div className="cx-ct"><span className="lab">Loaded on demand (deferred)</span><span className="sum">not in the {tokens(model.total)}</span></div>
       <div className="cx-dm">
         {model.deferred.map((d) => <div key={d.id} className="seg" style={{ flex: `${Math.max(d.tokens, total * 0.08)} 1 96px` }}><span>{d.label}</span> <b>{tk(d.tokens)}</b></div>)}
-        {model.deferred.length === 0 && <div className="cx-none">Nothing deferred</div>}
+        {model.deferred.length === 0 && <div className="seg nr">{model.notReported.has("deferred") ? `Deferred tools: ${NR(who)}` : "Nothing deferred"}</div>}
       </div>
-      <p>Left MCP tools, right system tools. ToolSearch pulls a tool in when used.</p>
+      <p>{model.deferred.length ? "Left MCP tools, right system tools. ToolSearch pulls a tool in when used." : "Tools an agent loads only when it needs them show here."}</p>
     </section>
   );
 }
 
-function Memory({ model }: { model: ContextModel }) {
+function Memory({ model, who }: { model: ContextModel; who: string }) {
   const files = model.memory.slice(0, 2);
-  const stat = (v: { count: number; tokens: number } | null, l: string) => (
-    <div className="cx-st"><div className="v">{v ? v.count : "–"} <small>{v ? tk(v.tokens) : ""}</small></div><div className="lab">{l}</div></div>
+  const stat = (v: { count: number; tokens: number } | null, l: string, id: string) => (
+    <div className="cx-st" title={v ? undefined : NR(who)}><div className="v">{v ? v.count : "–"} <small>{v ? tk(v.tokens) : model.notReported.has(id) ? "not reported" : ""}</small></div><div className="lab">{l}</div></div>
   );
   return (
     <section className="cx-card cx-memory" aria-label="Memory, skills and agents">
@@ -367,8 +362,8 @@ function Memory({ model }: { model: ContextModel }) {
         <div className="cx-mf" key={f.path}><b className="code">{f.path.replace(/^.*\//, "")}</b><span className="code p" title={f.path}>{f.path}</span><span className="cx-chip">{f.kind}</span><span className="num">{tk(f.tokens)}</span></div>
       ))}
       {model.memory.length > files.length && <div className="cx-more">+{model.memory.length - files.length} more memory files</div>}
-      {model.memory.length === 0 && <div className="cx-none">No memory file loaded</div>}
-      <div className="cx-stats">{stat(model.skills, "SKILLS")}{stat(model.agents, "AGENTS")}{stat(model.commands, "COMMANDS")}</div>
+      {model.memory.length === 0 && <div className="cx-mf"><span className="cx-none">{model.notReported.has("memory_files") ? `Memory files: ${NR(who)}` : "No memory file loaded"}</span></div>}
+      <div className="cx-stats">{stat(model.skills, "SKILLS", "skills")}{stat(model.agents, "AGENTS", "custom_agents")}{stat(model.commands, "COMMANDS", "slash_commands")}</div>
     </section>
   );
 }
@@ -380,13 +375,14 @@ const rowClass = (r: StackRow): string => {
   return { system_prompt: "s-sp", system_tools: "s-st", mcp_tools: "s-ml", mcp_instructions: "s-mi", custom_agents: "s-ag", memory_files: "s-me", skills: "s-sk" }[r.id] ?? "s-st";
 };
 
-function MemoryMap({ model, supported, max: givenMax, loaded }: { model: ContextModel | null; supported: boolean; max: number | null; loaded: boolean }) {
+function MemoryMap({ model, who, max: givenMax, loaded }: { model: ContextModel | null; who: string; max: number | null; loaded: boolean }) {
   const [ref, { h }] = useSize<HTMLDivElement>();
   const H = Math.max(h, 760);
   const max = model?.max || givenMax || 0;
   const barX = 138, barW = 20, barTop = 60, barH = 232, barBot = barTop + barH;
   const total = model?.total ?? 0;
-  const compactAt = model?.compactAt ?? 0.8;
+  const hasLine = !!model?.compaction;
+  const compactAt = model?.compactAt ?? 0.8; // where the line, or its "not reported" note, sits
   const limY = barTop + barH * (1 - compactAt);
   const usedH = max > 0 ? Math.max(3, barH * (total / max)) : 0;
   const usedTop = barBot - usedH;
@@ -401,10 +397,9 @@ function MemoryMap({ model, supported, max: givenMax, loaded }: { model: Context
   const ly = layoutLabels(topDown.map((q) => q.c), 27, stackTop + 8, stackBot - 8);
   const msg = rects.filter((q) => q.r.group === "messages");
   const zoom = model ? zoomFactor(total, max, barH, S) : 1;
-  const free = model ? Math.max(0, model.threshold - total) : 0;
+  const free = model?.threshold != null ? Math.max(0, model.threshold - total) : 0;
   const def = model?.deferred ?? [];
-  const defTotal = def.reduce((a, d) => a + d.tokens, 0);
-  const defH = rowHeights(def.map((d) => d.tokens), S, 30);
+    const defH = rowHeights(def.map((d) => d.tokens), S, 30);
   let dy = stackTop;
   const ticks = max > 0 ? [max, max / 2, max / 4, 0] : [];
   return (
@@ -418,7 +413,7 @@ function MemoryMap({ model, supported, max: givenMax, loaded }: { model: Context
         {max > 0 && (
           <g>
             <rect className="free" x={barX} y={barTop} width={barW} height={barH} />
-            {model && compactAt < 1 && <rect fill="url(#cx-hatch)" className="hb" x={barX} y={barTop} width={barW} height={Math.max(0, limY - barTop)} />}
+            {model && hasLine && compactAt < 1 && <rect fill="url(#cx-hatch)" className="hb" x={barX} y={barTop} width={barW} height={Math.max(0, limY - barTop)} />}
             <rect className="outline" x={barX} y={barTop} width={barW} height={barH} />
             {total > 0 && <rect className="used" x={barX} y={usedTop} width={barW} height={usedH} />}
             {ticks.map((t) => {
@@ -427,10 +422,12 @@ function MemoryMap({ model, supported, max: givenMax, loaded }: { model: Context
             })}
             {model && (
               <>
-                <line className="lim" x1="18" x2="322" y1={limY} y2={limY} />
-                <text className="attn e" x="322" y={limY + 16}>COMPACTS AT {Math.round(compactAt * 100)}% · {tk(model.threshold)}</text>
+                {hasLine ? <>
+                  <line className="lim" x1="18" x2="322" y1={limY} y2={limY} />
+                  <text className="attn e" x="322" y={limY + 16}>COMPACTS AT {Math.round(compactAt * 100)}% · {tk(model.threshold ?? 0)}</text>
+                </> : <text className="t3 e" x="322" y={limY + 16}>compaction: not reported</text>}
                 {model.buffer > 0 && <><text className="t2" x={barX + barW + 12} y={barTop + 12}>autocompact buffer · {tk(model.buffer)}</text><text className="t3" x={barX + barW + 12} y={barTop + 26}>hatched, above the limit</text></>}
-                {free > 0 && usedTop - limY > 52 && <><text className="tb" x={barX + barW + 12} y={(limY + usedTop) / 2 - 2}>{tk(free)} free</text><text className="t2" x={barX + barW + 12} y={(limY + usedTop) / 2 + 13}>to compaction</text></>}
+                {free > 0 && usedTop - limY > 52 && hasLine && <><text className="tb" x={barX + barW + 12} y={(limY + usedTop) / 2 - 2}>{tk(free)} free</text><text className="t2" x={barX + barW + 12} y={(limY + usedTop) / 2 + 13}>to compaction</text></>}
                 <text className="tb" x={barX + barW + 12} y={Math.min(usedTop + 10, barBot - 14)}>{tokens(total)} used</text>
                 <text className="t2" x={barX + barW + 12} y={Math.min(usedTop + 24, barBot)}>{pctText((total * 100) / max)} of the window</text>
               </>
@@ -461,10 +458,18 @@ function MemoryMap({ model, supported, max: givenMax, loaded }: { model: Context
             })()}
           </g>
         )}
-        {model && def.length > 0 && (
+        {model && (
           <g>
             <text className="cap" x="16" y={stackTop - 26}>Deferred</text>
             <text className="cap" x="16" y={stackTop - 12}>on demand</text>
+            {def.length === 0 && (
+              <g>
+                <rect className="gh" x="16" y={stackTop} width="56" height={S} />
+                <text className="t3 m" x="44" y={stackTop + S / 2 - 6}>not</text>
+                <text className="t3 m" x="44" y={stackTop + S / 2 + 8}>reported</text>
+                <title>Deferred tools: {NR(who)}</title>
+              </g>
+            )}
             {def.map((d, i) => {
               const y = dy; dy += defH[i];
               const words = d.label.split(" ");
@@ -478,14 +483,13 @@ function MemoryMap({ model, supported, max: givenMax, loaded }: { model: Context
                 </g>
               );
             })}
-            {defTotal <= 0 && null}
           </g>
         )}
         {!model && loaded && (
-          <text className="t3" x="20" y={barBot + 40}>{supported ? "The stack appears after the first turn." : "Only Claude Code reports a stack."}</text>
+          <text className="t3" x="20" y={barBot + 40}>The stack appears after the first turn.</text>
         )}
         {model && stack.length === 0 && (
-          <text className="t3" x="20" y={barBot + 40}>{supported ? "The stack appears after the first turn." : "Only Claude Code reports a stack."}</text>
+          <text className="t3" x="20" y={barBot + 40}>{NR(who)}</text>
         )}
       </svg>
     </div>

@@ -35,8 +35,7 @@ async function req<T>(method: "GET" | "POST", path: string, body?: unknown): Pro
     throw new ApiError(res.status, msg);
   }
   // a 202 can come with no body
-  const text = await res.text();
-  return (text ? JSON.parse(text) : {}) as T;
+  try { return (await res.json()) as T; } catch { return {} as T; }
 }
 
 const enc = encodeURIComponent;

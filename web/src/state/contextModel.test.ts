@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ContextView } from "../api/types";
 import sample from "../fixtures/context-sample.json";
+import codexSample from "../fixtures/context-codex-sample.json";
 import { contextModel, layoutLabels, mcpToolLabel, pctText, rowHeights, zoomFactor } from "./contextModel";
 
 const view = sample as unknown as ContextView;
+const codex = codexSample as unknown as ContextView;
 
 describe("context view model", () => {
   const m = contextModel(view)!;
@@ -26,7 +28,7 @@ describe("context view model", () => {
   });
 
   it("counts the MCP statuses and splits context from deferred", () => {
-    expect(m.mcp.status).toEqual({ connected: 29, needsAuth: 35, pending: 1, other: 0 });
+    expect(m.mcp.status).toEqual({ connected: 29, needsAuth: 35, pending: 1, used: 0, configured: 0, other: 0 });
     expect(m.mcp.inContext).toBe(450 + 3400);
     expect(m.mcp.deferred).toBe(115900);
     expect(m.mcp.top[0].name).toBe("Microsoft 365");
@@ -49,6 +51,7 @@ describe("context view model", () => {
 
   it("compaction line sits at the threshold of the window", () => {
     expect(m.compactAt).toBeCloseTo(0.8);
+    expect(m.compaction).toBe(true);
     expect(m.threshold).toBe(800000);
   });
 
@@ -63,12 +66,38 @@ describe("context view model", () => {
     expect(pctText(13.4)).toBe("13%");
   });
 
-  it("an unsupported agent still gets a model from the series", () => {
-    const u = contextModel({ ...view, agent: "codex", supported: false, reason: "only Claude Code reports a breakdown", latest: null }, 400000)!;
+  it("an aura-built view (Codex) has the same model shape: one In context row, no compaction, tools, configured MCP", () => {
+    const c = contextModel(codex)!;
+    expect(c.stack.map((r) => [r.id, r.tokens])).toEqual([["in_context", 61200]]);
+    expect(c.compaction).toBe(false);
+    expect(c.compactAt).toBeNull();
+    expect(c.threshold).toBeNull();
+    expect(c.kpis.toCompaction).toBeNull();
+    expect(c.buffer).toBe(0);
+    expect(c.kpis.used).toBe(61200);
+    expect(c.kpis.toolCalls).toBe(52);
+    expect(c.mcp.status.configured).toBe(2);
+    expect(c.kpis).toMatchObject({ mcpConnected: 0, mcpTotal: 2 });
+    expect(c.mcp.top.map((x) => x.name)).toEqual(["github", "openalex"]);
+    // the same keys as Claude's model: nothing is added or dropped for another agent
+    expect(Object.keys(c).sort()).toEqual(Object.keys(m).sort());
+    expect(Object.keys(c.kpis).sort()).toEqual(Object.keys(m.kpis).sort());
+  });
+
+  it("reads which sections the agent did not report", () => {
+    const c = contextModel(codex)!;
+    for (const id of ["system_prompt", "memory_files", "skills", "messages_split", "deferred", "autocompact"]) expect(c.notReported.has(id)).toBe(true);
+    expect(m.notReported.size).toBe(0);
+    expect(c.hasToolTokens).toBe(false);
+    expect(m.hasToolTokens).toBe(true);
+  });
+
+  it("a series with no snapshot still yields the same model, every section empty", () => {
+    const u = contextModel({ ...codex, latest: null }, 258400)!;
     expect(u.stack).toEqual([]);
-    expect(u.kpis.used).toBe(view.series.at(-1)!.total);
+    expect(u.kpis.used).toBe(codex.series.at(-1)!.total);
     expect(u.kpis.toolCalls).toBeNull();
-    expect(u.kpis.toCompaction).toBe(400000 * 0.8 - view.series.at(-1)!.total);
+    expect(u.kpis.toCompaction).toBeNull();
   });
 
   it("returns null with nothing to show", () => {
