@@ -1,5 +1,6 @@
 import type { LaunchAccount } from "../api/types";
 import { usd } from "../format";
+import { chargedToday } from "./charged";
 
 export interface PlanWin {
   provider: string; provider_label?: string; window: string; window_id?: string; label?: string;
@@ -74,8 +75,9 @@ export function weeklyFor<T extends PlanWin>(wins: T[], agent: string | null | u
 }
 
 /** The top bar's "$X today · week N%": today's charged amount and the weekly figure of `agent`'s provider plan. */
-export function cashOf(money: { charged: { total_usd: number }; plan_windows?: PlanWin[] } | null | undefined, agent: string | null | undefined, launch?: LaunchAccount | null) {
-  return { today: usd(money?.charged.total_usd), week: weeklyFor(money?.plan_windows ?? [], agent, launch) };
+export function cashOf(money: { charged: { total_usd: number; incomplete?: boolean; incomplete_note?: string | null }; plan_windows?: PlanWin[] } | null | undefined, agent: string | null | undefined, launch?: LaunchAccount | null) {
+  const t = money ? chargedToday(money) : { text: usd(undefined), note: null };
+  return { today: t.text, todayNote: t.note, week: weeklyFor(money?.plan_windows ?? [], agent, launch) };
 }
 
 const isFiveHour = (w: PlanWin): boolean => (w.window_id ? w.window_id === "five_hour" : /^5-hour$/i.test(w.window.trim()));

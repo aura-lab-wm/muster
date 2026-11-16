@@ -8,6 +8,7 @@ import markUrl from "../assets/aura-mark-on-chrome.svg";
 import { BrandIcon } from "../components/BrandIcon";
 import { ToastStack } from "../components/Toasts";
 import { Chip, Meter } from "../components/ui";
+import { Charged } from "../components/Charged";
 import { displayOf } from "../format";
 import { answerRequest, answeringSessions, pendingWord, requestKey, useHiddenRequests } from "../state/answered";
 import { inboxOf } from "../state/inbox";
@@ -96,7 +97,7 @@ function Popover() {
       <header className="chrome mb-head">
         <div className="brand"><img src={markUrl} alt="" /><span>aura<span className="brand-dot">·</span>ai</span></div>
         {!conn ? <div className="crumb" role="status">reconnecting…</div> : null}
-        <div className="cash"><b>{cash.today}</b> today{cash.week && <> · <span title={cash.week.notReportedFor ? `${cash.week.provider} plan: not reported for ${cash.week.notReportedFor}` : `${cash.week.provider} plan, all models, this week`}>week {cash.week.pct == null ? <em>not reported</em> : <b>{Math.round(cash.week.pct)}%</b>}{cash.week.stale && <em className="stale"> stale</em>}</span></>}</div>
+        <div className="cash"><b><Charged text={cash.today} note={cash.todayNote} /></b> today{cash.week && <> · <span title={cash.week.notReportedFor ? `${cash.week.provider} plan: not reported for ${cash.week.notReportedFor}` : `${cash.week.provider} plan, all models, this week`}>week {cash.week.pct == null ? <em>not reported</em> : <b>{Math.round(cash.week.pct)}%</b>}{cash.week.stale && <em className="stale"> stale</em>}</span></>}</div>
       </header>
       <main className="mb-body" aria-label="aura-ai sessions">
         {model.requests.length > 0 && (

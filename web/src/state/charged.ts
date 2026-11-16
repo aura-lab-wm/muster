@@ -1,3 +1,4 @@
+import { usd } from "../format";
 /** Billing classes (the server's `live::map_billing`) that charge nothing: a free route, this Mac, the GPU server. */
 const NO_CHARGE = ["free", "local", "gpu"];
 
@@ -17,4 +18,14 @@ export function chargedLine(
   if (billing === "plan") return { usd: cost?.charged_usd ?? 0, note: "charged · on your plan" };
   if (NO_CHARGE.includes(billing)) return { usd: cost?.charged_usd ?? 0, note: "charged · no charge" };
   return { usd: null, note: "charge not known · this route's billing is unknown, so aura cannot say what it charged" };
+}
+
+/**
+ * Today's charged total as every surface shows it: the amount and, when the server says the total is a floor, its
+ * own words for why (`note`). One place, so the top bar, Routes, Start and the menu bar cannot disagree.
+ */
+export function chargedToday(money: { charged: { total_usd: number; incomplete?: boolean; incomplete_note?: string | null } } | null | undefined): { text: string; note: string | null } {
+  if (!money) return { text: "–", note: null };
+  const note = money.charged.incomplete === true ? (money.charged.incomplete_note ?? "Incomplete: part of this period is not in the meter's ledger, so this total may be low.") : null;
+  return { text: usd(money.charged.total_usd), note };
 }

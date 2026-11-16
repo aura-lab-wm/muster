@@ -6,6 +6,8 @@ import { BrandIcon } from "../components/BrandIcon";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { RouteBoard, type BoardAgent } from "../components/RouteBoard";
 import { Chip, ErrorLine, Meter, Skeleton, SkeletonGroup, StatusGlyph } from "../components/ui";
+import { Charged } from "../components/Charged";
+import { chargedToday } from "../state/charged";
 import { BILLING_LABEL, HEALTH_LABEL, pct, price, routeNote, routesNote, tokens, usd, whereName, displayOf } from "../format";
 import { useRouteDocsSettled } from "../state/routes";
 import { planFigures } from "../state/weekly";
@@ -174,7 +176,7 @@ export function RoutesScreen() {
         <div className="rtx-stats">
           <div className="rtx-stat"><b>{liveSessions.length}</b><span className="lbl">Live sessions</span></div>
           <div className="rtx-stat"><b>{providers}</b><span className="lbl">Providers in use</span></div>
-          <div className="rtx-stat"><b>{money ? usd(money.charged.total_usd) : "–"}</b><span className="lbl">Charged today</span></div>
+          <div className="rtx-stat"><b><Charged {...chargedToday(money)} /></b><span className="lbl">Charged today</span></div>
           <div className={`rtx-stat${waiting > 0 ? " attn" : ""}`}><b>{waiting}</b><span className="lbl">Waiting on you</span></div>
         </div>
       </section>

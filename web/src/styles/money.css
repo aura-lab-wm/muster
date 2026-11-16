@@ -21,7 +21,7 @@
 .mn-col + .mn-col { padding-left: 24px; border-left: 1px solid var(--line); }
 .mn-col h3 { margin: 0 0 10px; }
 .mn-empty { padding: 8px 0; color: var(--ink-3); font-size: 13px; line-height: 1.5; }
-.mn-brow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; padding: 6px 0; }
+.mn-brow { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: minmax(28px, auto); gap: 4px 12px; align-items: center; padding: 6px 0; }
 .mn-brow .n { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .mn-brow .v { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 .mn-brow .bar { grid-column: 1 / -1; height: 8px; border-radius: 4px; overflow: hidden; background: var(--seg-off); }
@@ -29,15 +29,16 @@
 .mn-brow .sub { grid-column: 1 / -1; font-size: 12px; color: var(--ink-3); }
 
 .mn-chartwrap { padding-top: 12px; }
-.mn-chart { display: block; width: 100%; height: auto; max-height: 260px; color: var(--ink-2); }
+.mn-chart { display: block; max-width: none; color: var(--ink-2); }
 .mn-scroll { overflow-x: auto; }
-.mn-tick { font-family: var(--ui); font-size: 11px; fill: currentColor; }
-.mn-day { font-family: var(--ui); font-size: 12px; font-weight: 500; fill: currentColor; }
-.mn-sub { font-family: var(--ui); font-size: 11px; fill: var(--ink-3); }
+.mn-tick { font-family: var(--ui); font-size: 12px; fill: currentColor; }
+.mn-day { font-family: var(--ui); font-size: 13px; font-weight: 500; fill: currentColor; }
+.mn-sub { font-family: var(--ui); font-size: 12px; fill: var(--ink-3); }
 .mn-val { font-family: var(--ui); font-size: 13px; font-weight: 700; fill: var(--ink); }
 .mn-legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); margin-top: 8px; align-items: center; }
 .mn-legend > span { display: inline-flex; gap: 6px; align-items: center; }
 .mn-sw { width: 10px; height: 10px; display: inline-block; }
+.mn-sw-line { width: 18px; height: 10px; flex: none; display: inline-block; }
 .mn-legend .btn { margin-left: auto; }
 
 .mn-tbl { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
@@ -73,8 +74,11 @@
   .mn-three { grid-template-columns: 1fr; }
   .mn-col, .mn-col + .mn-col { padding: 12px 0; border-left: 0; border-bottom: 1px solid var(--line); }
   .mn-two { grid-template-columns: 1fr; }
-  .mn-chart { min-width: 640px; }
 }
 .ph-money .ph-title h1 { white-space: nowrap; }
 .mn-seg { margin-top: 0; }
 .mn-tbl.sr-only { width: 1px; }
+/* today's charged total: the incomplete marker hangs in the margin, so the amount never moves between states */
+.chg { position: relative; display: inline-block; }
+.chg-mark { position: absolute; right: 100%; bottom: .08em; margin-right: .1em; font-size: .55em; line-height: 1; font-style: normal; font-weight: 500; color: var(--ink-3); }
+.chrome .chg-mark { color: var(--on-chrome-3); font-size: 1em; bottom: 0; }
