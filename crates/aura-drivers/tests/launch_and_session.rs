@@ -976,3 +976,29 @@ fn grok_launches_without_claude_code_mcp_servers_skills_or_hooks() {
     let codex_route = reg.get("codex").unwrap().plan_routes[0].id.clone();
     assert!(env(&planned("codex", &codex_route)).is_empty());
 }
+
+#[test]
+fn an_agent_whose_config_is_pinned_cannot_carry_a_launch_env() {
+    // DSH's launch config is verified exactly before it starts; an environment it does not
+    // verify would make that check inspect something other than what runs
+    let d = tempfile::tempdir().unwrap();
+    let mut agents = Registry::builtin().unwrap().agents;
+    let dsh = agents.iter_mut().find(|m| m.name == "dsh").unwrap();
+    assert!(dsh.route_required);
+    dsh.launch_env
+        .insert("NODE_OPTIONS".into(), "--require /tmp/x.js".into());
+    let reg = Registry::from_manifests(agents);
+    let e = plan(
+        &reg,
+        &PlanOpts {
+            agent: "dsh".into(),
+            route: Some("claude-nearai-gw-model".into()),
+            cwd: d.path().to_path_buf(),
+            argv_override: Some(vec!["true".into()]),
+            ..PlanOpts::default()
+        },
+        Gateway::default,
+    )
+    .unwrap_err();
+    assert!(format!("{e:#}").contains("launch environment"), "{e:#}");
+}

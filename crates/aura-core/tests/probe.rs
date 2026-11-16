@@ -468,3 +468,20 @@ fn an_initialize_error_is_masked_in_the_result_and_in_the_saved_sheet() {
         assert!(text.contains("[redacted]"), "{what}: {text}");
     }
 }
+
+#[test]
+fn a_probe_launches_the_agent_with_its_launch_env() {
+    // `aura probe` and Doctor's refresh start the agent as aura's sessions do: with the
+    // manifest's launch environment (Grok without Claude Code's imports)
+    let mut m = manifest("acp");
+    m.launch_env
+        .insert("AURA_TEST_LAUNCH_ENV".into(), "on".into());
+    let sheet = probe_one(&m, None, &argv("agent_acp.py", "envecho"), &opts());
+    assert!(sheet.to_string().contains("\"version\":\"on\""), "{sheet}");
+    let got = aura_core::probe::capture_models(&m, &argv("agent_acp.py", "envecho"), &opts());
+    assert!(format!("{got:?}").contains("env-on"), "{got:?}");
+    // without it the agent sees nothing
+    let plain = manifest("acp");
+    let got = aura_core::probe::capture_models(&plain, &argv("agent_acp.py", "envecho"), &opts());
+    assert!(format!("{got:?}").contains("env-unset"), "{got:?}");
+}

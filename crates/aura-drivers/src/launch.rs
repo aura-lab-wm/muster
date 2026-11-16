@@ -256,6 +256,14 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 .join(", ")
         )
     })?;
+    if m.route_required && !m.launch_env.is_empty() {
+        // its launch config is verified exactly before it starts: an environment that check
+        // does not see would make it inspect something other than what runs
+        bail!(
+            "{} pins its launch config, so its manifest cannot set a launch environment; nothing was started",
+            m.display
+        );
+    }
     if m.route_required && o.route.is_none() {
         bail!(
             "{} starts only on a model you pick; choose a route (aura routes {})",
