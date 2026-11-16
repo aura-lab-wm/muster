@@ -3,7 +3,9 @@
 //!
 //! The threat model, in one place:
 //! - the command comes ONLY from the `statusLine` setting (Claude Code's precedence:
-//!   `<cwd>/.claude/settings.local.json` > `<cwd>/.claude/settings.json` > `~/.claude/settings.json`);
+//!   `<cwd>/.claude/settings.local.json` > `<cwd>/.claude/settings.json` > `~/.claude/settings.json`),
+//!   and the two project files count only when Claude Code marked the folder trusted
+//!   (`folder_trusted`), so a cloned repo cannot run a command by being opened;
 //!   the request supplies one number, `cols` (clamped to 40..=400), and it only becomes `COLUMNS`;
 //! - the JSON on the command's stdin is built from the session, never from the request;
 //! - the command runs in its own process group with a deadline; on timeout (or when it floods stdout)
@@ -94,14 +96,69 @@ fn parse_setting(v: &Value) -> Found {
     })
 }
 
+#[derive(Deserialize, Default)]
+struct TrustFile {
+    #[serde(default)]
+    projects: HashMap<String, TrustEntry>,
+}
+
+#[derive(Deserialize, Default)]
+struct TrustEntry {
+    #[serde(default, rename = "hasTrustDialogAccepted")]
+    accepted: serde_json::Value,
+}
+
+const MAX_TRUST_FILE: u64 = 64 << 20;
+
+/// Has Claude Code marked this folder trusted? The rule is Claude Code's own (read from the
+/// installed 2.1.325 binary): `~/.claude.json` -> `projects["<real path>"].hasTrustDialogAccepted`
+/// is exactly `true` for the folder or for a folder above it (the walk goes up); the home folder's
+/// own entry never counts (its trust is session-only). Only that one boolean is read: the typed
+/// parse keeps nothing else of the file (it holds account data). A missing, unreadable, oversize
+/// or malformed file, or a folder that cannot be resolved, is untrusted.
+/// `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` set also means untrusted, as for Claude Code itself.
+/// (Not mirrored: Claude Code's special handling of git worktrees, which only makes it stricter
+/// here: a linked worktree needs its own or a parent's entry.)
+pub fn folder_trusted(cwd: &FsPath, claude_home: &FsPath) -> bool {
+    if std::env::var_os("CLAUDE_CODE_IGNORE_PERSISTED_TRUST").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    let Ok(real) = std::fs::canonicalize(cwd) else {
+        return false;
+    };
+    let file = claude_home.join(".claude.json");
+    let Ok(meta) = std::fs::metadata(&file) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > MAX_TRUST_FILE {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(&file) else {
+        return false;
+    };
+    let Ok(t) = serde_json::from_slice::<TrustFile>(&bytes) else {
+        return false;
+    };
+    let home = std::fs::canonicalize(claude_home).unwrap_or_else(|_| claude_home.to_path_buf());
+    real.ancestors().any(|a| {
+        a != home
+            && a.to_str()
+                .and_then(|k| t.projects.get(k))
+                .is_some_and(|e| e.accepted == Value::Bool(true))
+    })
+}
+
 /// The status line setting with Claude Code's precedence. `claude_home` is the folder that holds
-/// `.claude/` (the user's home).
+/// `.claude/` and `.claude.json` (the user's home). The project's own settings files (they can
+/// carry a command, so a cloned repo could run one) count only when the folder is trusted
+/// (`folder_trusted`); an untrusted folder falls back to the user's `~/.claude/settings.json`.
 pub fn find_setting(cwd: &FsPath, claude_home: &FsPath) -> Found {
-    let files = [
-        cwd.join(".claude").join("settings.local.json"),
-        cwd.join(".claude").join("settings.json"),
-        claude_home.join(".claude").join("settings.json"),
-    ];
+    let mut files = Vec::new();
+    if folder_trusted(cwd, claude_home) {
+        files.push(cwd.join(".claude").join("settings.local.json"));
+        files.push(cwd.join(".claude").join("settings.json"));
+    }
+    files.push(claude_home.join(".claude").join("settings.json"));
     for f in &files {
         if let Some(v) = read_settings(f) {
             if let Some(s) = v.get("statusLine").filter(|s| !s.is_null()) {
@@ -747,6 +804,12 @@ mod tests {
         std::fs::create_dir_all(cwd.join(".claude")).unwrap();
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         let w = |p: PathBuf, s: &str| std::fs::write(p, s).unwrap();
+        let key = std::fs::canonicalize(&cwd).unwrap();
+        w(
+            home.join(".claude.json"),
+            &json!({"projects": {key.to_string_lossy(): {"hasTrustDialogAccepted": true}}})
+                .to_string(),
+        );
         assert_eq!(find_setting(&cwd, &home), Found::None);
         w(
             home.join(".claude/settings.json"),
@@ -814,6 +877,52 @@ mod tests {
                 refresh_ms: MAX_REFRESH_MS
             })
         );
+    }
+
+    #[test]
+    fn trust_follows_claude_codes_rule() {
+        let d = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(d.path()).unwrap().join("home");
+        let proj = home.join("work").join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let file = home.join(".claude.json");
+        let set = |v: Value| std::fs::write(&file, v.to_string()).unwrap();
+        let key = |p: &FsPath| p.to_string_lossy().to_string();
+        // missing file
+        assert!(!folder_trusted(&proj, &home));
+        // malformed, a directory, wrong shapes
+        std::fs::write(&file, "{ nope").unwrap();
+        assert!(!folder_trusted(&proj, &home));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(!folder_trusted(&proj, &home));
+        std::fs::remove_dir(&file).unwrap();
+        for v in [
+            json!([]),
+            json!({"projects": []}),
+            json!({"projects": {key(&proj): {"hasTrustDialogAccepted": false}}}),
+            json!({"projects": {key(&proj): {"hasTrustDialogAccepted": "true"}}}),
+            json!({"projects": {key(&proj): {"hasTrustDialogAccepted": 1}}}),
+            json!({"projects": {key(&proj): {}}}),
+            json!({"projects": {"/elsewhere": {"hasTrustDialogAccepted": true}}}),
+        ] {
+            set(v.clone());
+            assert!(!folder_trusted(&proj, &home), "{v}");
+        }
+        // exact entry; a parent; not a sibling, not a child's entry
+        set(json!({"projects": {key(&proj): {"hasTrustDialogAccepted": true}}}));
+        assert!(folder_trusted(&proj, &home));
+        set(json!({"projects": {key(&home.join("work")): {"hasTrustDialogAccepted": true}}}));
+        assert!(folder_trusted(&proj, &home));
+        assert!(!folder_trusted(&home.join("other"), &home) || home.join("other").exists());
+        set(json!({"projects": {key(&proj.join("sub")): {"hasTrustDialogAccepted": true}}}));
+        assert!(!folder_trusted(&proj, &home));
+        // the home folder's own entry never counts
+        set(json!({"projects": {key(&home): {"hasTrustDialogAccepted": true}}}));
+        assert!(!folder_trusted(&proj, &home));
+        // a folder that does not exist cannot be trusted
+        set(json!({"projects": {key(&home.join("gone")): {"hasTrustDialogAccepted": true}}}));
+        assert!(!folder_trusted(&home.join("gone"), &home));
     }
 
     #[cfg(unix)]

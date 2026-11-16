@@ -258,6 +258,11 @@ fn sessions_statusline_runs_the_configured_command_for_a_recorded_session() {
         std::fs::create_dir_all(p).unwrap();
     }
     let id = "11111111-2222-3333-4444-555555555555";
+    std::fs::write(
+        user.join(".claude.json"),
+        serde_json::json!({"projects": {std::fs::canonicalize(&repo).unwrap().to_string_lossy(): {"hasTrustDialogAccepted": true}}}).to_string(),
+    )
+    .unwrap();
     let tool = script(
         d.path(),
         "fake-statusline",

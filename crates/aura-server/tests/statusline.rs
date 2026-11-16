@@ -35,12 +35,25 @@ fn configure(repo: &Path, command: &str, refresh_secs: Option<f64>) {
     .unwrap();
 }
 
+/// Mark the session folder trusted the way Claude Code does (`~/.claude.json`, which is
+/// `<claude_home>/.claude.json` here). Only the one boolean; no account data.
+fn trust(claude_home: &Path, repo: &Path) {
+    let key = std::fs::canonicalize(repo).unwrap();
+    std::fs::write(
+        claude_home.join(".claude.json"),
+        json!({"projects": {key.to_string_lossy(): {"hasTrustDialogAccepted": true}}}).to_string(),
+    )
+    .unwrap();
+}
+
 async fn srv(claude_home: &Path) -> Srv {
     let home = claude_home.to_path_buf();
-    Srv::with(&[("claude", fake("agent_claude.py", "turn"))], move |c| {
+    let s = Srv::with(&[("claude", fake("agent_claude.py", "turn"))], move |c| {
         c.claude_home = home;
     })
-    .await
+    .await;
+    trust(claude_home, &s.repo());
+    s
 }
 
 async fn turn(s: &Srv, id: &str) {
@@ -317,6 +330,7 @@ async fn unsupported_cases_are_quiet_answers_not_errors() {
         },
     )
     .await;
+    trust(nohome.path(), &s.repo());
     // no statusLine anywhere (the empty claude_home, no project file)
     let id = s.start_session("claude", "bypass").await;
     let v = view(&s, &id, "").await;
@@ -411,5 +425,112 @@ async fn hostile_origin_host_and_missing_cookie_are_refused_like_every_session_r
         .await
         .unwrap();
     assert_eq!(r.status(), 200);
+    s.stop().await;
+}
+
+/// The project's own settings run a command only in a folder Claude Code marked trusted
+/// (`projects[<path>].hasTrustDialogAccepted == true` in `~/.claude.json`).
+#[tokio::test]
+async fn a_project_command_runs_only_in_a_trusted_folder() {
+    let user = tempfile::tempdir().unwrap();
+    let dump = tempfile::tempdir().unwrap();
+    let s = Srv::with(&[("claude", fake("agent_claude.py", "turn"))], {
+        let h = user.path().to_path_buf();
+        move |c| c.claude_home = h
+    })
+    .await;
+    let (project_mark, user_mark) = (
+        dump.path().join("project-ran"),
+        dump.path().join("user-ran"),
+    );
+    configure(&s.repo(), &cmd("count", Some(&project_mark)), Some(0.3));
+    // the user's own status line, the only one an untrusted folder may fall back to
+    std::fs::create_dir_all(user.path().join(".claude")).unwrap();
+    std::fs::write(
+        user.path().join(".claude/settings.json"),
+        json!({"statusLine": {"type": "command", "command": cmd("count", Some(&user_mark)), "refreshInterval": 0.3}}).to_string(),
+    )
+    .unwrap();
+    let id = s.start_session("claude", "bypass").await;
+    // 1. no ~/.claude.json: untrusted
+    let v = view(&s, &id, "").await;
+    assert_eq!(v["supported"], true, "{v}");
+    assert!(
+        v["command"]
+            .as_str()
+            .unwrap()
+            .contains(user_mark.to_str().unwrap()),
+        "{v}"
+    );
+    assert!(
+        !project_mark.exists(),
+        "the project's command ran in an untrusted folder"
+    );
+    // 2. unreadable / broken ~/.claude.json: untrusted
+    std::fs::write(user.path().join(".claude.json"), "{ not json").unwrap();
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    view(&s, &id, "").await;
+    assert!(!project_mark.exists());
+    std::fs::remove_file(user.path().join(".claude.json")).unwrap();
+    std::fs::create_dir(user.path().join(".claude.json")).unwrap(); // a directory: unreadable
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    view(&s, &id, "").await;
+    assert!(!project_mark.exists());
+    std::fs::remove_dir(user.path().join(".claude.json")).unwrap();
+    // 3. the folder is listed but not accepted (false, or other keys only): untrusted
+    let key = std::fs::canonicalize(s.repo()).unwrap();
+    for body in [
+        json!({"projects": {key.to_string_lossy(): {"hasTrustDialogAccepted": false}}}),
+        json!({"projects": {key.to_string_lossy(): {"allowedTools": []}}}),
+        json!({"projects": {"/somewhere/else": {"hasTrustDialogAccepted": true}}}),
+        json!({"projects": {key.to_string_lossy(): {"hasTrustDialogAccepted": "true"}}}),
+    ] {
+        std::fs::write(user.path().join(".claude.json"), body.to_string()).unwrap();
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        view(&s, &id, "").await;
+        assert!(!project_mark.exists(), "ran for {body}");
+    }
+    // an untrusted folder with NO user status line gets a quiet unsupported answer
+    let _ = std::fs::remove_file(user.path().join(".claude/settings.json"));
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let v = view(&s, &id, "").await;
+    assert_eq!(v["supported"], false, "{v}");
+    assert!(!project_mark.exists());
+    // 4. trusted: the project's command runs
+    trust(user.path(), &s.repo());
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let v = view(&s, &id, "").await;
+    assert_eq!(v["supported"], true, "{v}");
+    assert!(project_mark.exists(), "{v}");
+    s.stop().await;
+}
+
+/// Claude Code also counts a trusted parent folder (it walks up); the home folder never counts.
+#[tokio::test]
+async fn a_trusted_parent_counts_but_the_home_folder_does_not() {
+    let user = tempfile::tempdir().unwrap();
+    let dump = tempfile::tempdir().unwrap();
+    let s = Srv::with(&[("claude", fake("agent_claude.py", "turn"))], {
+        let h = user.path().to_path_buf();
+        move |c| c.claude_home = h
+    })
+    .await;
+    let mark = dump.path().join("ran");
+    configure(&s.repo(), &cmd("count", Some(&mark)), Some(0.3));
+    let id = s.start_session("claude", "bypass").await;
+    let parent = std::fs::canonicalize(s.repo())
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    std::fs::write(
+        user.path().join(".claude.json"),
+        json!({"projects": {parent.to_string_lossy(): {"hasTrustDialogAccepted": true}}})
+            .to_string(),
+    )
+    .unwrap();
+    let v = view(&s, &id, "").await;
+    assert_eq!(v["supported"], true, "{v}");
+    assert!(mark.exists(), "a trusted parent folder should count");
     s.stop().await;
 }
