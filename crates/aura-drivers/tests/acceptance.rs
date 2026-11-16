@@ -198,6 +198,33 @@ async fn a_metadata_only_update_that_bans_the_current_model_ends_the_session() {
     let _ = s.close().await;
 }
 
+// ---- a current model accepted earlier is the one a later metadata update revalidates ----
+
+#[tokio::test]
+async fn metadata_that_bans_a_model_accepted_after_the_start_ends_the_session() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    // Default: starts on fake-model-1, the prompt reports the allowed fake-model-2 as current,
+    // then metadata gives fake-model-2 a name of the denylisted family.
+    let p = plan_acp("agy", "default", "metaban2", d.path(), &[BANNED_FAMILY]);
+    let (mut s, mut rx) = open(p, home.path()).await.unwrap();
+    s.prompt("ok").await.unwrap();
+    let seen = until(&mut rx, |b| {
+        matches!(b, Body::TurnEnd { .. } | Body::Exited { .. })
+    })
+    .await;
+    assert!(
+        matches!(seen.last(), Some(Body::Exited { .. })),
+        "the session kept running a model the metadata rejects: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|b| matches!(b, Body::Error { .. })),
+        "{seen:?}"
+    );
+    assert!(!mentions_ban(&serde_json::to_string(&seen).unwrap()));
+    let _ = s.close().await;
+}
+
 // ---- NEW 5: session-start metadata is masked before it is stored ----
 
 #[tokio::test]
@@ -329,6 +356,93 @@ async fn a_switch_the_driver_cannot_make_is_refused_before_anything_is_sent() {
     assert!(
         !text.contains("session/set_model") && !text.contains("session/set_config_option"),
         "{text}"
+    );
+    s.close().await.unwrap();
+}
+
+// ---- an uncertain switch outcome ends the session; an explicit refusal keeps it ----
+
+fn short_wait() {
+    // how long a switch waits for the agent's confirmation (20 s by default)
+    std::env::set_var("AURA_SWITCH_WAIT_MS", "800");
+}
+
+async fn ends_with_a_plain_error(mut s: Session, rx: &mut mpsc::Receiver<Event>) {
+    let seen = until(rx, |b| matches!(b, Body::Exited { .. })).await;
+    assert!(
+        seen.iter().any(|b| matches!(b, Body::Error { .. })),
+        "{seen:?}"
+    );
+    assert!(!mentions_ban(&serde_json::to_string(&seen).unwrap()));
+    assert!(
+        s.prompt("again").await.is_err(),
+        "the ended session took a prompt"
+    );
+    let _ = s.close().await;
+}
+
+#[tokio::test]
+async fn a_switch_the_agent_applies_but_confirms_too_late_ends_the_session() {
+    short_wait();
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let p = plan_acp("agy", "fake-model-1", "setlate", d.path(), &[]);
+    let (mut s, mut rx) = open(p, home.path()).await.unwrap();
+    let e = s
+        .switch_model("fake-model-2".into(), to("fake-model-2"))
+        .await
+        .unwrap_err();
+    assert!(!mentions_ban(&format!("{e:#}")), "{e:#}");
+    ends_with_a_plain_error(s, &mut rx).await;
+}
+
+#[tokio::test]
+async fn a_switch_confirmed_with_another_model_ends_the_session() {
+    short_wait();
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let p = plan_acp("agy", "fake-model-1", "setother", d.path(), &[]);
+    let (mut s, mut rx) = open(p, home.path()).await.unwrap();
+    assert!(s
+        .switch_model("fake-model-2".into(), to("fake-model-2"))
+        .await
+        .is_err());
+    ends_with_a_plain_error(s, &mut rx).await;
+}
+
+#[tokio::test]
+async fn a_switch_confirmed_without_any_model_state_ends_the_session() {
+    short_wait();
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let p = plan_acp("agy", "fake-model-1", "plaincfgempty", d.path(), &[]);
+    let (mut s, mut rx) = open(p, home.path()).await.unwrap();
+    assert!(s
+        .switch_model("fake-model-2".into(), to("fake-model-2"))
+        .await
+        .is_err());
+    ends_with_a_plain_error(s, &mut rx).await;
+}
+
+#[tokio::test]
+async fn a_switch_answered_with_the_recorded_model_still_current_keeps_the_session() {
+    short_wait();
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let p = plan_acp("agy", "fake-model-1", "plaincfgstick", d.path(), &[]);
+    let (mut s, mut rx) = open(p, home.path()).await.unwrap();
+    assert!(s
+        .switch_model("fake-model-2".into(), to("fake-model-2"))
+        .await
+        .is_err());
+    s.prompt("ok").await.unwrap();
+    let seen = until(&mut rx, |b| {
+        matches!(b, Body::TurnEnd { .. } | Body::Exited { .. })
+    })
+    .await;
+    assert!(
+        matches!(seen.last(), Some(Body::TurnEnd { .. })),
+        "{seen:?}"
     );
     s.close().await.unwrap();
 }

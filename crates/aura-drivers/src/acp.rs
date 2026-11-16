@@ -4,7 +4,7 @@
 //! aura's client capabilities are all false: an agent that calls `fs/*` or `terminal/*` gets
 //! JSON-RPC `-32601`.
 
-use crate::proto::{classify_error, rpc_error_text, Ctx, Proto};
+use crate::proto::{classify_error, rpc_error_text, Ctx, Proto, SwitchError};
 use crate::{Command, LaunchSpec, Policy, SessionInfo};
 use aura_core::event::*;
 use aura_core::probe::acp_initialize_params;
@@ -312,6 +312,28 @@ impl Acp {
         }
     }
 
+    /// Does a reply to a switch show the agent still on the model the session was pinned to?
+    fn reply_names_recorded_model(&self, by_option: bool, result: Option<&Value>) -> bool {
+        let Some(cur) = self.select_model.as_deref() else {
+            return false;
+        };
+        let named = if by_option {
+            result
+                .and_then(|r| r.get("configOptions"))
+                .and_then(Value::as_array)
+                .and_then(|a| {
+                    a.iter()
+                        .find(|o| o.get("category").and_then(Value::as_str) == Some("model"))
+                })
+                .and_then(|o| o.get("currentValue").and_then(Value::as_str))
+        } else {
+            result
+                .and_then(|r| r.pointer("/models/currentModelId"))
+                .and_then(Value::as_str)
+        };
+        named.is_some_and(|got| !self.banned_model(got) && plain_is(got, cur))
+    }
+
     /// Remember the agent's thought level (`thought_level` config option) from a reply or update.
     fn note_level(&mut self, v: &Value) {
         for o in v
@@ -340,8 +362,14 @@ impl Acp {
             .filter_map(|k| up.get(*k).and_then(Value::as_str))
             .map(str::to_string)
             .collect();
+        // what the update names as the current model (the others may name any model)
+        let mut current: Option<String> = up
+            .get("currentModelId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         if let Some(m) = up.pointer("/models/currentModelId").and_then(Value::as_str) {
             named.push(m.to_string());
+            current = Some(m.to_string());
         }
         for o in up
             .get("configOptions")
@@ -352,6 +380,7 @@ impl Acp {
         {
             if let Some(v) = o.get("currentValue").and_then(Value::as_str) {
                 named.push(v.to_string());
+                current = Some(v.to_string());
             }
         }
         for m in named {
@@ -359,6 +388,11 @@ impl Acp {
             if self.banned_model(&m) || off_route {
                 return self.drift_to(cx, &m);
             }
+        }
+        // Everything this update named is accepted: its current model is the one the session runs
+        // now, and is the one every later metadata change is checked against.
+        if let Some(c) = current {
+            self.info.model_reported = Some(model_label(&c));
         }
         // Whatever this update said, the model the session is running is checked again against
         // everything now known: a name that arrives without a current id can reject it.
@@ -683,11 +717,12 @@ impl Acp {
             Pending::Switch(want, by_option) => {
                 self.switching = None;
                 if let Some(e) = error {
-                    return cx.switch_done(Err(format!(
+                    // an explicit refusal: the agent stays on the model it had
+                    return cx.switch_done(Err(SwitchError::Refused(format!(
                         "{} refused the model: {}",
                         self.agent.to_uppercase(),
                         aura_core::sanitize::mask_trunc(&rpc_error_text(e, "rejected"), 120)
-                    )));
+                    ))));
                 }
                 // What the reply advertises is taken in, and checked, before it is believed.
                 if let Some(r) = result {
@@ -697,13 +732,22 @@ impl Acp {
                 if self.banned_model(&want) || self.confirmed_banned(result) {
                     // the agent may already run it: this session ends, it is not left on it
                     self.drift_to(cx, &want);
-                    return cx.switch_done(Err("that model is not allowed".into()));
+                    return cx.switch_done(Err(SwitchError::Refused(
+                        "that model is not allowed".into(),
+                    )));
                 }
                 if !self.plain_confirmed(by_option, result, &want) {
-                    return cx.switch_done(Err(format!(
-                        "{} did not confirm that model; nothing was changed",
-                        self.agent.to_uppercase()
-                    )));
+                    // Only a reply that names the model the session had says nothing changed;
+                    // any other reply leaves the agent's model unknown.
+                    let stays = self.reply_names_recorded_model(by_option, result);
+                    let why = format!("{} did not confirm that model", self.agent.to_uppercase());
+                    return cx.switch_done(Err(if stays {
+                        SwitchError::Refused(format!("{why}; nothing was changed"))
+                    } else {
+                        SwitchError::Uncertain(format!(
+                            "{why}, so the session was ended; start a new session"
+                        ))
+                    }));
                 }
                 // from here the verified model is the one the session is pinned to
                 self.select_model = Some(want.clone());
@@ -1412,7 +1456,8 @@ impl Proto for Acp {
     }
 
     fn switch_model(&mut self, model: String, cx: &mut Ctx) {
-        let no = |cx: &mut Ctx, why: &str| cx.switch_done(Err(why.to_string()));
+        let no =
+            |cx: &mut Ctx, why: &str| cx.switch_done(Err(SwitchError::Refused(why.to_string())));
         if self.want_model.is_some() {
             return no(
                 cx,

@@ -162,7 +162,9 @@ pub trait Driver: Send {
     /// Send one command.
     fn send(&mut self, cmd: Command) -> impl Future<Output = Result<()>> + Send;
     /// Switch the session to another model and wait for the agent to confirm it. `Err` (a plain
-    /// reason) means nothing changed. The caller has already checked that `model` is a plan route
+    /// reason) means the session's recorded model stands: after an explicit refusal the session
+    /// carries on, and after any uncertain outcome (no answer in time, an answer that does not
+    /// confirm the model) the session has been ended. The caller has already checked that `model` is a plan route
     /// of this session's agent and build.
     fn switch_model(&mut self, model: String) -> impl Future<Output = Result<()>> + Send;
     /// Graceful close, then kill the process group after the grace period; always reaps.
