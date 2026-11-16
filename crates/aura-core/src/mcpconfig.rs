@@ -30,6 +30,16 @@ pub fn server_names(files: &[McpConfig]) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// A server or tool name from outside (a config key, a tool name an agent wrote) made safe to put
+/// in a response, a page or a terminal: control sequences stripped, secrets masked, at most 80
+/// characters. `None` when nothing is left or it names the denylisted family.
+pub fn safe_name(raw: &str) -> Option<String> {
+    let n = crate::sanitize::mask_trunc(raw, 80);
+    let n = n.trim();
+    (!n.is_empty() && !crate::denylist::is_banned(n) && !crate::denylist::is_banned(raw))
+        .then(|| n.to_string())
+}
+
 /// `codex-toml`: the keys of `[mcp_servers]` (Codex, Grok). `json-mcpServers`: the keys of the
 /// top-level `mcpServers` object (Claude, Gemini and Antigravity style). Any other format: none.
 pub fn names_in(format: &str, text: &str) -> Vec<String> {
@@ -38,7 +48,9 @@ pub fn names_in(format: &str, text: &str) -> Vec<String> {
             .parse::<toml::Table>()
             .ok()
             .and_then(|t| match t.get("mcp_servers") {
-                Some(toml::Value::Table(s)) => Some(s.keys().cloned().collect()),
+                Some(toml::Value::Table(s)) => {
+                    Some(s.keys().filter_map(|k| safe_name(k)).collect())
+                }
                 _ => None,
             })
             .unwrap_or_default(),
@@ -47,7 +59,7 @@ pub fn names_in(format: &str, text: &str) -> Vec<String> {
             .and_then(|v| {
                 v.get("mcpServers")
                     .and_then(|s| s.as_object())
-                    .map(|o| o.keys().cloned().collect())
+                    .map(|o| o.keys().filter_map(|k| safe_name(k)).collect())
             })
             .unwrap_or_default(),
         _ => Vec::new(),
@@ -87,5 +99,41 @@ mod tests {
         };
         let got = server_names(&[cfg(&a), cfg(&d.path().join("none.json")), cfg(&b)]);
         assert_eq!(got, ["x", "y", "z"]);
+    }
+
+    /// A name from a config file is untrusted text: terminal controls are stripped, secrets are
+    /// masked, it is bounded, and one of the denylisted family is dropped, in the JSON and TOML
+    /// formats alike.
+    #[test]
+    fn names_are_cleaned_bounded_masked_and_denylist_filtered() {
+        use crate::denylist::BANNED_FAMILY;
+        let banned = format!("my-{BANNED_FAMILY}-server");
+        let long = "x".repeat(500);
+        let json = format!(
+            r#"{{"mcpServers":{{"a\u001b]0;pwned\u0007b":{{}},"c\u001b[2Jd":{{}},"{banned}":{{}},"{long}":{{}},"tok sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123":{{}},"":{{}}}}}}"#
+        );
+        let got = names_in("json-mcpServers", &json);
+        let all = got.join("|");
+        assert!(!all.chars().any(|c| c.is_control()), "{all:?}");
+        assert!(!all.contains("pwned") || !all.contains('\u{1b}'));
+        assert!(!crate::denylist::is_banned(&all), "{all:?}");
+        assert!(
+            got.iter().all(|n| !n.is_empty() && n.chars().count() <= 81),
+            "{got:?}"
+        );
+        assert!(!all.contains("abcdefghijklmnopqrstuvwxyz0123"), "{all:?}");
+        assert_eq!(
+            got.len(),
+            4,
+            "the banned and the empty name are dropped: {got:?}"
+        );
+        let toml =
+            format!("[mcp_servers.\"a\\u001b[31mred\"]\nx=1\n[mcp_servers.\"{banned}\"]\nx=1\n");
+        let t = names_in("codex-toml", &toml);
+        assert!(
+            t.iter().all(|n| !n.chars().any(|c| c.is_control())),
+            "{t:?}"
+        );
+        assert_eq!(t.len(), 1, "{t:?}");
     }
 }
