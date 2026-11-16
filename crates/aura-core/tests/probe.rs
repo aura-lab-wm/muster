@@ -72,8 +72,7 @@ fn logged(log: &Path) -> Vec<Value> {
         .collect()
 }
 
-// Only the AURA_HOME test touches the process environment; it is the sole user of this lock.
-#[cfg(unix)]
+// Every test that sets AURA_HOME (on every platform) holds this lock while it does.
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
