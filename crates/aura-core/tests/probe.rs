@@ -578,3 +578,43 @@ fn a_saved_sheet_keeps_the_model_ids_and_names_the_agent_offers() {
     assert!(!out.to_string().contains("sk-FAKEFAKE"), "{out}");
     assert!(!out.to_string().contains("FAKE-TOKEN-1234567890"), "{out}");
 }
+
+#[test]
+fn a_saved_sheet_still_masks_credentials_and_emails_in_model_ids_and_names() {
+    // ids and names skip only the shape rule: a credential header, an assignment, a known
+    // credential prefix or an email address in them is masked as anywhere else in the sheet
+    let sheet = serde_json::json!({
+        "agent": "agy",
+        "models_offered": [
+            {"id": "gemini-4-hydrogen-medium", "name": "Authorization: Bearer FAKE-BEARER-TOKEN-1", "current": true},
+            {"id": "token:FAKEsecret123", "name": "rocco · rocco · claude-rocco-qwen38-flash-next-uncensored", "current": false},
+            {"id": "qwen3-coder-plus(openai)", "name": "shared by a@example.test", "current": false},
+            {"id": "sk-FAKEFAKEFAKEFAKE1234567890", "name": "x", "current": false},
+            {"id": "b@example.test", "name": "y", "current": false}
+        ]
+    });
+    let out = aura_core::probe::sanitize_sheet(&sheet);
+    let m = &out["models_offered"];
+    // real ids and names keep their text
+    assert_eq!(m[0]["id"], "gemini-4-hydrogen-medium");
+    assert_eq!(
+        m[1]["name"],
+        "rocco · rocco · claude-rocco-qwen38-flash-next-uncensored"
+    );
+    assert_eq!(m[2]["id"], "qwen3-coder-plus(openai)");
+    // credentials and emails in them do not
+    let all = out.to_string();
+    for secret in [
+        "FAKE-BEARER-TOKEN-1",
+        "FAKEsecret123",
+        "a@example.test",
+        "b@example.test",
+        "sk-FAKE",
+    ] {
+        assert!(!all.contains(secret), "{secret} survived in {all}");
+    }
+    // the text around a masked value stays
+    assert_eq!(m[0]["name"], "Authorization: Bearer [redacted]");
+    assert_eq!(m[1]["id"], "token:[redacted]");
+    assert_eq!(m[2]["name"], "shared by [redacted]");
+}

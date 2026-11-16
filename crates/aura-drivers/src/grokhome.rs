@@ -28,6 +28,7 @@
 //! uses, or a project folder's files. A hostile process running as the same user is out of
 //! scope: it can already edit anything aura or Grok can.
 
+use aura_core::sanitize::Lenient;
 use aura_core::{fsx, paths};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
@@ -333,18 +334,39 @@ pub fn user_skill_names(user_home: &Path) -> BTreeSet<String> {
     out
 }
 
+/// All [`user_models`] reads of the user's Grok `config.toml`: `[models] default` and
+/// `default_reasoning_effort`, and the ids of the custom `[model.<id>]` entries. Their contents,
+/// headers, keys, servers and every other key are skipped as the file is parsed, never kept in
+/// a value.
+#[derive(Debug, serde::Deserialize)]
+struct UserConfig {
+    #[serde(default)]
+    models: Lenient<UserModels>,
+    #[serde(default)]
+    model: Lenient<std::collections::BTreeMap<String, serde::de::IgnoredAny>>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct UserModels {
+    #[serde(default)]
+    default: Lenient<String>,
+    #[serde(default)]
+    default_reasoning_effort: Lenient<String>,
+}
+
 /// The user's own model choice from their Grok `config.toml` (`[models] default` and
 /// `default_reasoning_effort`), so the lean build answers like the user's Grok. A default that
 /// names a custom `[model.<id>]` entry (a gateway model the lean home does not define) is left out.
 fn user_models(user_grok_home: &Path) -> toml::Table {
     let mut out = toml::Table::new();
-    let Some(t) = read_capped(&user_grok_home.join("config.toml"), 4 << 20)
-        .and_then(|s| toml::from_str::<toml::Table>(&s).ok())
+    // read into the narrow projection: every other key is skipped as the file is parsed
+    let Some(cfg) = read_capped(&user_grok_home.join("config.toml"), 4 << 20)
+        .and_then(|s| toml::from_str::<UserConfig>(&s).ok())
     else {
         return out;
     };
-    let custom = t.get("model").and_then(|m| m.as_table());
-    let Some(models) = t.get("models").and_then(|m| m.as_table()) else {
+    let custom = cfg.model.0.unwrap_or_default();
+    let Some(models) = cfg.models.0 else {
         return out;
     };
     let plain = |s: &str, extra: &str| {
@@ -353,16 +375,13 @@ fn user_models(user_grok_home: &Path) -> toml::Table {
             && s.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-._".contains(c) || extra.contains(c))
     };
-    if let Some(d) = models.get("default").and_then(|v| v.as_str()) {
-        if plain(d, "") && !custom.is_some_and(|c| c.contains_key(d)) {
+    if let Some(d) = models.default.0 {
+        if plain(&d, "") && !custom.contains_key(&d) {
             out.insert("default".into(), d.into());
         }
     }
-    if let Some(e) = models
-        .get("default_reasoning_effort")
-        .and_then(|v| v.as_str())
-    {
-        if plain(e, "") {
+    if let Some(e) = models.default_reasoning_effort.0 {
+        if plain(&e, "") {
             out.insert("default_reasoning_effort".into(), e.into());
         }
     }
@@ -521,6 +540,61 @@ mod tests {
             .map(|x| x.as_str().unwrap().to_string())
             .collect();
         assert_eq!(got, names);
+    }
+
+    /// The user's config with header tokens and keys in its servers, its custom models and its
+    /// `[models]` table: what is parsed holds none of them, and the lean config gets only the
+    /// model choice.
+    #[test]
+    fn the_user_model_choice_is_read_without_keeping_any_header_token_or_key() {
+        let text = r#"
+[models]
+default = "grok-4.7"
+default_reasoning_effort = "xhigh"
+api_key = "FAKE-TOKEN-1"
+
+[mcp_servers.x.headers]
+Authorization = "Bearer FAKE-TOKEN-2"
+
+[model."rocco/m"]
+base_url = "http://127.0.0.1:4110/v1"
+api_key = "FAKE-TOKEN-3"
+
+[model."rocco/m".env_http_headers]
+x-api-key = "FAKE-TOKEN-4"
+"#;
+        // the projection itself: its Debug shows every field it has, and none holds a token
+        let cfg: UserConfig = toml::from_str(text).unwrap();
+        let seen = format!("{cfg:?}");
+        assert!(!seen.contains("FAKE"), "{seen}");
+        assert!(
+            seen.contains("grok-4.7") && seen.contains("xhigh") && seen.contains("rocco/m"),
+            "{seen}"
+        );
+        // the model choice read from a file
+        let h = tempfile::tempdir().unwrap();
+        std::fs::write(h.path().join("config.toml"), text).unwrap();
+        let got = user_models(h.path());
+        assert_eq!(
+            toml::to_string(&got).unwrap(),
+            "default = \"grok-4.7\"\ndefault_reasoning_effort = \"xhigh\"\n"
+        );
+        // a value of the wrong type spoils no other; a custom model as default is left out
+        std::fs::write(
+            h.path().join("config.toml"),
+            "[models]\ndefault = 5\ndefault_reasoning_effort = \"high\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            toml::to_string(&user_models(h.path())).unwrap(),
+            "default_reasoning_effort = \"high\"\n"
+        );
+        std::fs::write(
+            h.path().join("config.toml"),
+            "[models]\ndefault = \"rocco/m\"\n\n[model.\"rocco/m\"]\napi_key = \"FAKE-TOKEN-5\"\n",
+        )
+        .unwrap();
+        assert!(user_models(h.path()).is_empty());
     }
 
     #[test]
