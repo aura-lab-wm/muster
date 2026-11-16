@@ -17,6 +17,8 @@ pub fn canonical_id(raw: &str) -> String {
         "alibaba" | "qwen" => "alibaba",
         "moonshot" | "kimi" => "moonshot",
         "github" | "copilot" => "github",
+        // Muse runs on the operator's Meta plan (its manifest's `plan_where`)
+        "meta" | "muse" => "meta",
         "rocco" | "rocco-gateway" => "rocco",
         "mac" | "mlx" | "mac mlx" | "mac ollama" => "mac",
         other => return other.to_string(),
@@ -38,6 +40,7 @@ pub fn display_name(raw: &str) -> String {
         "alibaba" => "Alibaba".into(),
         "moonshot" => "Moonshot".into(),
         "github" => "GitHub".into(),
+        "meta" => "Meta".into(),
         "rocco" => "rocco".into(),
         "mac" => "This Mac".into(),
         _ => raw.trim().to_string(),
@@ -69,6 +72,8 @@ mod tests {
         assert_eq!(display_name("openrouter"), "OpenRouter");
         assert_eq!(display_name("ollama-cloud"), "Ollama cloud");
         assert_eq!(display_name("claude"), "Anthropic");
+        assert_eq!(display_name("muse"), "Meta");
+        assert_eq!(canonical_id("Meta"), "meta");
     }
 
     #[test]

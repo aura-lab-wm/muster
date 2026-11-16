@@ -572,12 +572,32 @@ pub fn grok_login(home: &Path) -> Login {
     Login::None
 }
 
-/// Kimi Code keeps an OAuth token file with no identity field.
+/// Only whether each token of Kimi's token file is non-empty; the values are dropped here.
+#[derive(Deserialize)]
+struct KimiTokens {
+    #[serde(default, deserialize_with = "non_empty")]
+    access_token: bool,
+    #[serde(default, deserialize_with = "non_empty")]
+    refresh_token: bool,
+}
+
+fn non_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.is_some_and(|s| !s.trim().is_empty()))
+}
+
+/// Kimi Code keeps an OAuth token file with no identity field. Signing out leaves the file in
+/// place with every token blanked (PROVEN on this Mac 2026-11-16: `access_token` and
+/// `refresh_token` empty, `expires_at` 0, and `kimi acp` answers "Authentication required"), so
+/// the file only counts as a login while it still holds a token.
 pub fn kimi_login(home: &Path) -> Login {
-    if home.join(".kimi-code/credentials/kimi-code.json").is_file() {
-        Login::SignedIn
-    } else {
-        Login::None
+    let p = home.join(".kimi-code/credentials/kimi-code.json");
+    if !p.is_file() {
+        return Login::None;
+    }
+    match read_json::<KimiTokens>(&p) {
+        Some(t) if !t.access_token && !t.refresh_token => Login::None,
+        // a shape aura does not know is left to the agent to judge (its start error is recorded)
+        _ => Login::SignedIn,
     }
 }
 
@@ -719,6 +739,10 @@ impl Launch {
         match (self.kind, &self.identity) {
             (_, Some(i)) => i.label(),
             ("api_key", _) => self.key_label.clone().unwrap_or_else(|| "API key".into()),
+            // a token file whose start was refused is not a sign-in, whatever the file says
+            ("signed_in", _) if self.state == "not_signed_in" => {
+                "login refused (identity not stored)".into()
+            }
             ("signed_in", _) => "signed in (identity not stored)".into(),
             _ => "no login found".into(),
         }
@@ -939,7 +963,7 @@ pub fn resolve(
     };
     l.state = state;
     l.state_reason = reason;
-    l.fix = fix_line(m, state);
+    l.fix = fix_line(m, state, l.kind == "api_key");
     l
 }
 
@@ -960,8 +984,14 @@ fn login_hint(agent: &str) -> &'static str {
     }
 }
 
-fn fix_line(m: &Manifest, state: &str) -> Option<String> {
+/// `key`: the launch runs on an API key, so a refusal is about that key, not a missing sign-in.
+fn fix_line(m: &Manifest, state: &str, key: bool) -> Option<String> {
     match state {
+        "not_signed_in" if key => Some(format!(
+            "{}'s API key was refused: run `{}`",
+            m.display,
+            login_hint(&m.name)
+        )),
         "not_signed_in" => Some(format!(
             "{} is not signed in: run `{}`",
             m.display,
@@ -975,6 +1005,21 @@ fn fix_line(m: &Manifest, state: &str) -> Option<String> {
         }),
         _ => None,
     }
+}
+
+/// What to tell the user about a real start (or a first prompt) of `m` that failed with `msg`
+/// while authenticating with `src`: the sign-in command, or the licence line. `None` for any other error, and for a
+/// gateway key failure, which is about the gateway's key and never about the agent's own login.
+pub fn start_error_fix(m: &Manifest, src: AuthSource, msg: &str) -> Option<String> {
+    if src == AuthSource::GatewayKey {
+        return None;
+    }
+    let (state, _) = classify_start_error(msg)?;
+    let l = msg.to_lowercase();
+    let key = ["api key", "api-key", "api_key"]
+        .iter()
+        .any(|k| l.contains(k));
+    fix_line(m, state, key)
 }
 
 /// `(state, plain reason)` when a start error says the agent is not signed in or has no licence.
@@ -991,6 +1036,9 @@ pub fn classify_start_error(msg: &str) -> Option<(&'static str, String)> {
         || l.contains("please login")
         || l.contains("unauthenticated")
         || l.contains("invalid api key")
+        || l.contains("invalid api-key")
+        || l.contains("invalid_api_key")
+        || l.contains("incorrect api key")
         || l.contains("401 unauthorized")
     {
         return Some(("not_signed_in", plain(msg)));
@@ -1231,7 +1279,7 @@ fn overlay_for(
     if let Some((state, reason)) = current_failure(l, src, aura_home, home, env) {
         l.state = state;
         l.state_reason = reason;
-        l.fix = fix_line(m, state);
+        l.fix = fix_line(m, state, l.kind == "api_key");
         l.confirmed_failure = true;
     }
 }
@@ -1574,6 +1622,78 @@ mod tests {
             ),
         );
         assert_eq!(muse_login(d.path()), Login::SignedIn);
+    }
+
+    #[test]
+    fn a_kimi_token_file_with_no_token_left_is_not_a_login() {
+        // the shape `kimi` leaves behind once its login is gone: every token blanked, no expiry
+        let h = tempfile::tempdir().unwrap();
+        put(
+            h.path(),
+            ".kimi-code/credentials/kimi-code.json",
+            r#"{"access_token":"","refresh_token":"","expires_at":0,"scope":"kimi-code","token_type":"Bearer","expires_in":0}"#,
+        );
+        assert_eq!(kimi_login(h.path()), Login::None);
+        let a = tempfile::tempdir().unwrap();
+        let kimi = manifest("kimi", &[]);
+        let l = resolve_state(&kimi, None, h.path(), a.path(), &Env::default(), None);
+        assert_eq!(l.state, "not_signed_in");
+        assert_eq!(
+            l.fix.as_deref(),
+            Some("X is not signed in: run `kimi login`")
+        );
+        // a refresh token alone is still a login (the access token is renewed from it)
+        put(
+            h.path(),
+            ".kimi-code/credentials/kimi-code.json",
+            &format!(r#"{{"access_token":"","refresh_token":"{FAKE_SECRET}"}}"#),
+        );
+        assert_eq!(kimi_login(h.path()), Login::SignedIn);
+    }
+
+    #[test]
+    fn a_refused_login_is_not_labelled_signed_in() {
+        let a = tempfile::tempdir().unwrap();
+        let h = tempfile::tempdir().unwrap();
+        let kimi = manifest("kimi", &[]);
+        put(
+            h.path(),
+            ".kimi-code/credentials/kimi-code.json",
+            &format!(r#"{{"access_token":"{FAKE_SECRET}"}}"#),
+        );
+        let sc = current_scope(&kimi, None, h.path(), &Env::default());
+        note_start(
+            a.path(),
+            "kimi",
+            &sc,
+            Err("session/new failed: Authentication required"),
+        );
+        let l = resolve_state(&kimi, None, h.path(), a.path(), &Env::default(), None);
+        assert_eq!(l.state, "not_signed_in");
+        assert!(
+            !l.label().contains("signed in ("),
+            "the account says {:?} while its start was refused",
+            l.label()
+        );
+        assert_eq!(l.to_json()["label"], l.label());
+    }
+
+    #[test]
+    fn every_agent_account_names_the_provider_its_plan_routes_run_on() {
+        // the Start screen puts the launch account next to the plan group whose name matches it
+        let reg = crate::registry::Registry::builtin().unwrap();
+        for m in &reg.agents {
+            let Some(w) = m.plan_where.as_deref() else {
+                continue;
+            };
+            let group = w.strip_suffix(" plan").unwrap_or(w);
+            assert_eq!(
+                providers::display_name(&providers::canonical_id(&m.name)),
+                group,
+                "{}'s account provider differs from where its plan routes run",
+                m.name
+            );
+        }
     }
 
     #[test]
