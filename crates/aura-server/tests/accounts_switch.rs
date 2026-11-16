@@ -33,9 +33,14 @@ async fn a_session_keeps_its_account_after_another_account_signs_in() {
             .map(|x| x["account"]["account"]["email"].clone())
             .unwrap()
     };
-    assert_eq!(email(&first), "a@example.test", "A's session is still A's");
-    assert_eq!(email(&second), "b@example.test");
+    // the API shows each address masked (first letter and domain)
+    assert_eq!(
+        email(&first),
+        "a***@example.test",
+        "A's session is still A's"
+    );
+    assert_eq!(email(&second), "b***@example.test");
     // what a new launch would use now is B
     let r = s.get_json("/api/v1/routes?agent=claude").await;
-    assert_eq!(r["account"]["account"]["email"], "b@example.test");
+    assert_eq!(r["account"]["account"]["email"], "b***@example.test");
 }

@@ -8,14 +8,12 @@ use aura_core::registry::Registry;
 use serde_json::{json, Value};
 use std::process::ExitCode;
 
-fn who(a: &Value, reveal: bool) -> String {
+/// `Label <email>`; the document already holds the email masked, or full under `--reveal`.
+fn who(a: &Value) -> String {
     let label = a["label"].as_str().unwrap_or("?");
     match a["email"].as_str() {
-        Some(e) if label == mask_email(e) => label.to_string(),
-        Some(e) => format!(
-            "{label} <{}>",
-            if reveal { e.to_string() } else { mask_email(e) }
-        ),
+        Some(e) if label == mask_email(e) || label == e => label.to_string(),
+        Some(e) => format!("{label} <{e}>"),
         None => label.to_string(),
     }
 }
@@ -24,13 +22,15 @@ pub fn accounts(reg: &Registry, json: bool, reveal: bool) -> Result<ExitCode> {
     let home = aura_core::paths::home();
     let hub = plan_windows::load_hub();
     let list = accounts::load_hub_accounts();
-    let mut doc = accounts::document(
+    // emails are masked unless --reveal (the JSON output too); keys never hold one
+    let mut doc = accounts::document_with(
         &reg.agents,
         &home,
         &aura_core::paths::aura_home(),
         &Env::from_process(),
         hub.as_ref().map_err(String::as_str),
         list.as_ref().map_err(String::as_str),
+        reveal,
     );
     let pw = plan_windows::collect_local(plan_windows::unix_now());
     doc["plan_windows"] = Value::Array(
@@ -56,7 +56,7 @@ pub fn accounts(reg: &Registry, json: bool, reveal: bool) -> Result<ExitCode> {
         for b in a["builds"].as_array().into_iter().flatten() {
             let acct = &b["account"];
             let line = if acct.is_object() {
-                who(acct, reveal)
+                who(acct)
             } else {
                 b["label"].as_str().unwrap_or("").to_string()
             };
@@ -86,7 +86,7 @@ pub fn accounts(reg: &Registry, json: bool, reveal: bool) -> Result<ExitCode> {
     }
     println!("\nModel hub:");
     match &doc["hub"]["active"] {
-        a if a.is_object() => println!("  active account  {}", who(a, reveal)),
+        a if a.is_object() => println!("  active account  {}", who(a)),
         _ => println!(
             "  active account  none ({})",
             doc["hub"]["error"].as_str().unwrap_or("not signed in")
@@ -94,7 +94,7 @@ pub fn accounts(reg: &Registry, json: bool, reveal: bool) -> Result<ExitCode> {
     }
     for h in doc["hub"]["accounts"].as_array().into_iter().flatten() {
         let acct = if h["account"].is_object() {
-            who(&h["account"], reveal)
+            who(&h["account"])
         } else {
             "no identity".to_string()
         };

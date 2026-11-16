@@ -158,9 +158,17 @@ fn every_shipped_plan_route_runs_on_the_plan_login() {
             &env,
             None,
         );
+        let a = aura_core::accounts::Identity::new(
+            Some("a@example.test".into()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .map(|i| i.key());
         assert_eq!(
-            l.key().as_deref(),
-            Some("email:a@example.test"),
+            l.key(),
+            a,
             "route {} ({}) captures the plan account",
             r.id,
             r.billing
