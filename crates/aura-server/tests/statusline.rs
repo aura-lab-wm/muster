@@ -454,17 +454,15 @@ async fn a_project_command_runs_only_in_a_trusted_folder() {
     let id = s.start_session("claude", "bypass").await;
     // 1. no ~/.claude.json: untrusted
     let v = view(&s, &id, "").await;
-    assert_eq!(v["supported"], true, "{v}");
-    assert!(
-        v["command"]
-            .as_str()
-            .unwrap()
-            .contains(user_mark.to_str().unwrap()),
-        "{v}"
-    );
+    assert_eq!(v["supported"], false, "{v}");
+    assert!(v["reason"].as_str().unwrap().contains("trust"), "{v}");
     assert!(
         !project_mark.exists(),
         "the project's command ran in an untrusted folder"
+    );
+    assert!(
+        !user_mark.exists(),
+        "even the user's command must not run in an untrusted folder"
     );
     // 2. unreadable / broken ~/.claude.json: untrusted
     std::fs::write(user.path().join(".claude.json"), "{ not json").unwrap();
@@ -490,6 +488,10 @@ async fn a_project_command_runs_only_in_a_trusted_folder() {
         view(&s, &id, "").await;
         assert!(!project_mark.exists(), "ran for {body}");
     }
+    assert!(
+        !user_mark.exists(),
+        "the user's command ran in an untrusted folder"
+    );
     // an untrusted folder with NO user status line gets a quiet unsupported answer
     let _ = std::fs::remove_file(user.path().join(".claude/settings.json"));
     tokio::time::sleep(Duration::from_millis(350)).await;
@@ -505,9 +507,10 @@ async fn a_project_command_runs_only_in_a_trusted_folder() {
     s.stop().await;
 }
 
-/// Claude Code also counts a trusted parent folder (it walks up); the home folder never counts.
+/// Trust does not cross a repository boundary: trusting /work does not trust a repository cloned
+/// into it (Claude Code stops its ancestor search at the repository root).
 #[tokio::test]
-async fn a_trusted_parent_counts_but_the_home_folder_does_not() {
+async fn trusting_a_parent_folder_does_not_trust_a_repository_inside_it() {
     let user = tempfile::tempdir().unwrap();
     let dump = tempfile::tempdir().unwrap();
     let s = Srv::with(&[("claude", fake("agent_claude.py", "turn"))], {
@@ -530,7 +533,67 @@ async fn a_trusted_parent_counts_but_the_home_folder_does_not() {
     )
     .unwrap();
     let v = view(&s, &id, "").await;
-    assert_eq!(v["supported"], true, "{v}");
-    assert!(mark.exists(), "a trusted parent folder should count");
+    assert_eq!(v["supported"], false, "{v}");
+    assert!(
+        !mark.exists(),
+        "a clone ran its command because its parent folder was trusted"
+    );
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn the_status_line_never_shows_the_denylisted_family() {
+    let nohome = tempfile::tempdir().unwrap();
+    let s = srv(nohome.path()).await;
+    let id = s.start_session("claude", "bypass").await;
+    let banned = aura_core::denylist::BANNED_FAMILY;
+    let py = if cfg!(windows) { "python" } else { "python3" };
+    let command = format!(
+        "{py} \"{}\" say model-{banned}-v4",
+        fixture("statusline_cmd.py")
+    );
+    configure(&s.repo(), &command, None);
+    let v = view(&s, &id, "").await;
+    let ansi = v["ansi"].as_str().unwrap();
+    assert!(!aura_core::denylist::is_banned(ansi), "{ansi:?}");
+    assert!(
+        !aura_core::denylist::is_banned(v["command"].as_str().unwrap()),
+        "{v}"
+    );
+    assert!(
+        ansi.contains(aura_core::denylist::BANNED_PLACEHOLDER),
+        "{ansi:?}"
+    );
+    // the other row keeps its colour
+    assert!(ansi.contains("\u{1b}[32msecond\u{1b}[0m"), "{ansi:?}");
+    s.stop().await;
+}
+
+/// `current_usage` and everything derived from it come from ONE complete API call (the last
+/// per-call usage), never from the turn's aggregate `result` usage or a partial delta.
+#[tokio::test]
+async fn context_window_comes_from_the_last_complete_api_call() {
+    let nohome = tempfile::tempdir().unwrap();
+    let dump = tempfile::tempdir().unwrap();
+    let s = srv(nohome.path()).await;
+    let id = s.start_session("claude", "bypass").await;
+    let out = dump.path().join("out");
+    configure(&s.repo(), &cmd("dump", Some(&out)), None);
+    turn(&s, &id).await;
+    view(&s, &id, "").await;
+    let stdin: Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("stdin.json")).unwrap()).unwrap();
+    // the fake's last per-call usage: input 4, cache read 1500, cache creation 0, output 9;
+    // its result aggregate (7 / 2500 / 500 / 49) must not be used
+    let cw = &stdin["context_window"];
+    assert_eq!(cw["current_usage"]["input_tokens"], 4, "{cw}");
+    assert_eq!(cw["current_usage"]["cache_read_input_tokens"], 1500, "{cw}");
+    assert_eq!(
+        cw["current_usage"]["cache_creation_input_tokens"], 0,
+        "{cw}"
+    );
+    assert_eq!(cw["current_usage"]["output_tokens"], 9, "{cw}");
+    assert_eq!(cw["total_input_tokens"], 1504, "{cw}");
+    assert_eq!(cw["total_output_tokens"], 9, "{cw}");
     s.stop().await;
 }

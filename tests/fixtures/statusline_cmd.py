@@ -8,6 +8,7 @@
   flood   prints 200 KB
   escapes prints SGR colours mixed with OSC, cursor moves and a CR
   count   appends a line to the file argv[2], sleeps 0.6 s, prints how many runs the file shows
+  say     prints argv[2] (with SGR colours around it), then a plain second row
   fail    exits 7 after printing a line
 """
 import json, os, subprocess, sys, time
@@ -45,6 +46,9 @@ elif mode == "count":
     time.sleep(0.6)
     with open(arg) as f:
         print("runs=%d" % len(f.readlines()))
+elif mode == "say":
+    print("\x1b[31m%s\x1b[0m" % arg)
+    print("\x1b[32msecond\x1b[0m")
 elif mode == "fail":
     print("partial")
     sys.exit(7)
