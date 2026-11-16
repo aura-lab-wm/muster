@@ -85,6 +85,8 @@ async fn no_endpoint_hands_out_a_full_email_and_a_hostile_origin_gets_nothing() 
     fake_logins(h.path());
     // this test binary only: every login source points into the fake home
     std::env::set_var("HOME", h.path());
+    // on Windows the home is USERPROFILE (paths::home reads it first)
+    std::env::set_var("USERPROFILE", h.path());
     std::env::remove_var("CLAUDE_CONFIG_DIR");
     std::env::set_var("CODEX_HOME", h.path().join(".codex"));
     std::env::set_var("GH_CONFIG_DIR", h.path().join(".config/gh"));
