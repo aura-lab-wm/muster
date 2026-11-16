@@ -294,6 +294,16 @@ fn switch_wait() -> Duration {
         .unwrap_or(SWITCH_WAIT)
 }
 
+/// Test hook: how long a caller that stopped waiting holds its abandonment back (0 normally), so
+/// a test can make the agent's late confirmation arrive first.
+fn abandon_delay() -> Duration {
+    std::env::var("AURA_SWITCH_ABANDON_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::ZERO)
+}
+
 pub struct ProtoDriver<P: Proto> {
     tx: mpsc::Sender<Event>,
     cmd_tx: Option<mpsc::Sender<Req>>,
@@ -383,6 +393,10 @@ impl<P: Proto> Driver for ProtoDriver<P> {
             Err(_) => {
                 // The agent may already run the new model: the session ends, it is not left
                 // accepting prompts on a model nothing records.
+                let delay = abandon_delay();
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
                 let _ = tx.send(Req::AbandonSwitch).await;
                 bail!(UNCERTAIN_TIMEOUT)
             }
@@ -457,14 +471,19 @@ async fn actor<P: Proto>(
         () => {
             flush(&mut cx, &host, &tx).await;
             if let Some(r) = cx.switch.take() {
-                let uncertain = match &r {
+                let mut uncertain = match &r {
                     Err(SwitchError::Uncertain(m)) => Some(m.clone()),
                     // an answer nobody is waiting for any more: the agent may run the model
                     Ok(()) if switch_reply.is_none() => Some(UNCERTAIN_TIMEOUT.to_string()),
                     _ => None,
                 };
                 if let Some(reply) = switch_reply.take() {
-                    let _ = reply.send(r);
+                    let applied = r.is_ok();
+                    // the caller stopped waiting just before this answer: a success it never
+                    // receives leaves the agent on a model nothing records
+                    if reply.send(r).is_err() && applied {
+                        uncertain.get_or_insert_with(|| UNCERTAIN_TIMEOUT.to_string());
+                    }
                 }
                 if let Some(m) = uncertain {
                     end_uncertain!(m);
@@ -531,11 +550,13 @@ async fn actor<P: Proto>(
                     after_step!();
                 }
                 Some(Req::AbandonSwitch) => {
-                    // the caller stopped waiting before any answer: nobody knows the model now
+                    // The caller stopped waiting and told the user the switch is uncertain: the
+                    // session ends whatever was processed in between (an answer that arrived
+                    // after the caller gave up was never recorded either).
                     if switch_reply.take().is_some() {
                         p.abandon_switch();
-                        end_uncertain!(UNCERTAIN_TIMEOUT);
                     }
+                    end_uncertain!(UNCERTAIN_TIMEOUT);
                 }
             },
             st = &mut host.exit, if status.is_none() => {
