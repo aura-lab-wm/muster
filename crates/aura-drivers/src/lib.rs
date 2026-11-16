@@ -9,6 +9,7 @@
 //! owns the child (own process group, one task per stream, one writer) and always reaps it.
 
 pub mod acp;
+pub mod claude_context;
 pub mod claude_stream;
 pub mod codex_app_server;
 pub mod grokhome;
@@ -57,6 +58,9 @@ pub enum Command {
     SetModel {
         model: String,
     },
+    /// Ask the agent for a breakdown of its context window now (Claude Code only; the answer
+    /// arrives as a `context_usage` event). Every other driver ignores it.
+    ContextUsage,
     Close,
 }
 

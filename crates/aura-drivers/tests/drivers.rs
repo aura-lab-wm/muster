@@ -639,8 +639,25 @@ async fn claude_full_turn_matches_the_golden_stream() {
     check_golden("claude_turn.jsonl", &evs);
     // closing stdin ended the child by itself
     assert_eq!((exit.code, exit.killed), (Some(0), false));
-    // aura never writes anything but user frames in a plain turn
-    assert!(r.logged().iter().all(|m| m["type"] == "user"));
+    // aura writes the user frame, and after the turn's result its two context requests
+    let logged = r.logged();
+    assert_eq!(logged[0]["type"], "user");
+    let rest: Vec<(&str, &str)> = logged[1..]
+        .iter()
+        .map(|m| {
+            (
+                m["type"].as_str().unwrap_or(""),
+                m["request"]["subtype"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rest,
+        [
+            ("control_request", "get_context_usage"),
+            ("control_request", "mcp_status")
+        ]
+    );
     assert!(exit.unmapped.contains_key("system:hook_started"));
 }
 

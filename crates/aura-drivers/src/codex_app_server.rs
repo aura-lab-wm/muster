@@ -739,7 +739,7 @@ impl Proto for CodexAppServer {
                     message: format!("model {model} applies from the next prompt"),
                 });
             }
-            Command::Close => {}
+            Command::ContextUsage | Command::Close => {}
         }
     }
 
