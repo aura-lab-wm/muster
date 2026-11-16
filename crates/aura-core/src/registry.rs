@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// Manifests in display order. One file per agent in `agents/`.
-const BUILTIN: [(&str, &str); 10] = [
+const BUILTIN: [(&str, &str); 9] = [
     ("claude", include_str!("../../../agents/claude.toml")),
     ("codex", include_str!("../../../agents/codex.toml")),
     ("grok", include_str!("../../../agents/grok.toml")),
@@ -18,7 +18,6 @@ const BUILTIN: [(&str, &str); 10] = [
     ("dsh", include_str!("../../../agents/dsh.toml")),
     ("copilot", include_str!("../../../agents/copilot.toml")),
     ("muse", include_str!("../../../agents/muse.toml")),
-    ("gemini", include_str!("../../../agents/gemini.toml")),
 ];
 
 #[derive(Debug, Clone)]
@@ -213,15 +212,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_registry_has_ten_agents_in_order() {
+    fn builtin_registry_has_nine_agents_in_order() {
         let r = Registry::builtin().unwrap();
         let names: Vec<_> = r.agents.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(
             names,
-            [
-                "claude", "codex", "grok", "agy", "qwen", "kimi", "dsh", "copilot", "muse",
-                "gemini"
-            ]
+            ["claude", "codex", "grok", "agy", "qwen", "kimi", "dsh", "copilot", "muse"]
         );
     }
 
@@ -256,7 +252,6 @@ mod tests {
         assert_eq!(args("dsh"), "--profile acp");
         assert_eq!(args("copilot"), "--acp");
         assert_eq!(args("muse"), "acp");
-        assert_eq!(args("gemini"), "--acp");
     }
 
     #[test]
@@ -265,9 +260,7 @@ mod tests {
         let d = |n: &str| r.get(n).unwrap().driver.as_str();
         assert_eq!(d("claude"), "claude-stream");
         assert_eq!(d("codex"), "codex-app-server");
-        for n in [
-            "grok", "agy", "qwen", "kimi", "dsh", "copilot", "muse", "gemini",
-        ] {
+        for n in ["grok", "agy", "qwen", "kimi", "dsh", "copilot", "muse"] {
             assert_eq!(d(n), "acp", "{n}");
         }
     }

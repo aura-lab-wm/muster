@@ -99,7 +99,7 @@ pub async fn doctor(State(st): St, Query(q): Query<DoctorQ>) -> ApiResult {
             );
         }
         let mut v = doctor::doctor_json(&st.reg, &st.inventory());
-        v["probes"] = probes(&st.home);
+        v["probes"] = probes(&st.home, &st.reg);
         // each agent's sign-in state: a fix line when it is not signed in or has no licence
         let tools = crate::money::cached_tools(&st);
         let hub_who = tools
@@ -144,8 +144,9 @@ pub async fn doctor(State(st): St, Query(q): Query<DoctorQ>) -> ApiResult {
     Ok(Json(v))
 }
 
-/// The saved probe sheets (`aura probe` writes `<home>/probe/<agent>.json`), newest first.
-fn probes(home: &FsPath) -> Value {
+/// The saved probe sheets (`aura probe` writes `<home>/probe/<agent>.json`), newest first. A sheet
+/// of an agent aura no longer runs (one dropped from the registry) stays on disk but is not shown.
+fn probes(home: &FsPath, reg: &aura_core::registry::Registry) -> Value {
     let mut out: Vec<(std::time::SystemTime, Value)> = Vec::new();
     for e in std::fs::read_dir(home.join("probe"))
         .into_iter()
@@ -174,6 +175,9 @@ fn probes(home: &FsPath) -> Value {
             .and_then(|m| m.modified())
             .unwrap_or(std::time::UNIX_EPOCH);
         let sheet = aura_core::probe::sanitize_sheet(&sheet);
+        if reg.get(sheet["agent"].as_str().unwrap_or(&stem)).is_none() {
+            continue;
+        }
         out.push((
             mtime,
             json!({"agent": sheet["agent"].as_str().unwrap_or(&stem), "at": sheet["probed_at"], "sheet": sheet}),
@@ -334,14 +338,37 @@ mod route_tests {
     use aura_core::accounts::Launch;
 
     #[test]
+    fn a_saved_sheet_of_an_agent_aura_no_longer_runs_is_not_listed() {
+        // Gemini CLI was dropped from the registry; its old sheet stays on disk but is not shown
+        let h = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(h.path().join("probe")).unwrap();
+        for a in ["gemini", "agy"] {
+            std::fs::write(
+                h.path().join(format!("probe/{a}.json")),
+                serde_json::json!({"agent": a, "driver": "acp"}).to_string(),
+            )
+            .unwrap();
+        }
+        let reg = aura_core::registry::Registry::builtin().unwrap();
+        let out = super::probes(h.path(), &reg);
+        let agents: Vec<_> = out
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["agent"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(agents, ["agy"]);
+    }
+
+    #[test]
     fn a_saved_sheet_from_older_code_is_masked_when_it_is_read() {
         // a sheet written before the persistence boundary masked everything: its errors echo credentials
         let h = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(h.path().join("probe")).unwrap();
         std::fs::write(
-            h.path().join("probe/fake.json"),
+            h.path().join("probe/agy.json"),
             serde_json::json!({
-                "agent": "fake",
+                "agent": "agy",
                 "error": "initialize failed: Cookie: session=FAKE-COOKIE-123; Authorization: Bearer FAKE-BEARER-456",
                 "models_offered_error": "{\"refreshToken\": \"FAKE-REFRESH-789\"}",
                 "detail": {"refresh_token": "FAKE-REFRESH-000", "list": ["x-api-key: FAKE-KEY-111"]}
@@ -349,9 +376,10 @@ mod route_tests {
             .to_string(),
         )
         .unwrap();
-        let out = super::probes(h.path()).to_string();
+        let reg = aura_core::registry::Registry::builtin().unwrap();
+        let out = super::probes(h.path(), &reg).to_string();
         assert!(
-            out.contains("\"agent\":\"fake\""),
+            out.contains("\"agent\":\"agy\""),
             "the sheet is listed: {out}"
         );
         for s in [

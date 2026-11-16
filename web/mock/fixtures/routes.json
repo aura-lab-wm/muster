@@ -6081,14 +6081,6 @@
       "plan_routes": 0,
       "route_count": 0,
       "routes": []
-    },
-    {
-      "agent": "gemini",
-      "banned_routes_dropped": 0,
-      "gateway_routes": 0,
-      "plan_routes": 0,
-      "route_count": 0,
-      "routes": []
     }
   ],
   "banned_ids": 0,

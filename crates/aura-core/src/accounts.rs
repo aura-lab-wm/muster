@@ -187,7 +187,7 @@ impl<'de> Deserialize<'de> for Present {
     }
 }
 
-/// `security.auth.selectedType` of a Gemini / Qwen settings file: the type, nothing else.
+/// `security.auth.selectedType` of a Qwen settings file: the type, nothing else.
 #[derive(Debug, Deserialize)]
 pub(crate) struct AuthSettings {
     security: Option<AuthSecurity>,
@@ -495,20 +495,12 @@ struct GoogleAccounts {
     active: Option<String>,
 }
 
-/// Gemini CLI: the active Google account of `~/.gemini/google_accounts.json`.
-pub fn gemini_login(home: &Path) -> Login {
-    let mode = read_json::<AuthSettings>(&home.join(".gemini/settings.json"))
-        .and_then(AuthSettings::selected_type);
-    if mode.as_deref().is_some_and(|m| m.contains("api-key")) {
-        return Login::ApiKey;
-    }
-    match read_json::<GoogleAccounts>(&home.join(".gemini/google_accounts.json"))
+/// The active Google account of `~/.gemini/google_accounts.json`: the Google sign-in Antigravity
+/// shares (the email only).
+fn google_account(home: &Path) -> Option<Identity> {
+    read_json::<GoogleAccounts>(&home.join(".gemini/google_accounts.json"))
         .and_then(|g| g.active)
         .and_then(|e| Identity::new(Some(e), None, None, None, None))
-    {
-        Some(i) => Login::Account(i),
-        None => Login::None,
-    }
 }
 
 #[derive(Deserialize)]
@@ -516,8 +508,8 @@ struct JetskiToken {
     id_token_email: Option<String>,
 }
 
-/// Antigravity: the email of its own sign-in token file, else Gemini CLI's active Google account
-/// (the two share `~/.gemini`).
+/// Antigravity: the email of its own sign-in token file, else the shared Google account of
+/// `~/.gemini/google_accounts.json`.
 pub fn agy_login(home: &Path) -> Login {
     if let Some(i) = read_json::<JetskiToken>(&home.join(".gemini/jetski-standalone-oauth-token"))
         .and_then(|t| t.id_token_email)
@@ -525,9 +517,9 @@ pub fn agy_login(home: &Path) -> Login {
     {
         return Login::Account(i);
     }
-    match gemini_login(home) {
-        Login::ApiKey => Login::None,
-        l => l,
+    match google_account(home) {
+        Some(i) => Login::Account(i),
+        None => Login::None,
     }
 }
 
@@ -873,12 +865,6 @@ fn resolve_identity(
             "",
             "Codex has no login",
         ),
-        "gemini" => from_login(
-            gemini_login(home),
-            "active account in ~/.gemini/google_accounts.json",
-            "",
-            "Gemini CLI has no Google login",
-        ),
         "agy" => from_login(
             agy_login(home),
             "id_token_email in ~/.gemini/jetski-standalone-oauth-token (else google_accounts.json)",
@@ -964,7 +950,6 @@ fn login_hint(agent: &str) -> &'static str {
         "kimi" => "kimi login",
         "claude" => "claude, then /login",
         "codex" => "codex login",
-        "gemini" => "gemini, then choose Sign in with Google",
         "grok" => "grok login",
         "copilot" => "gh auth login",
         "qwen" => "qwen, then choose an auth type",
@@ -983,7 +968,7 @@ fn fix_line(m: &Manifest, state: &str) -> Option<String> {
             login_hint(&m.name)
         )),
         "no_licence" => Some(match m.name.as_str() {
-            "gemini" | "agy" => {
+            "agy" => {
                 format!("{}'s Google account has no Code Assist licence", m.display)
             }
             _ => format!("{}'s account has no licence for it", m.display),
@@ -1041,10 +1026,6 @@ fn login_files(agent: &str, home: &Path, env: &Env) -> Vec<PathBuf> {
             .clone()
             .unwrap_or_else(|| rel(".codex"))
             .join("auth.json")],
-        "gemini" => vec![
-            rel(".gemini/settings.json"),
-            rel(".gemini/google_accounts.json"),
-        ],
         "agy" => vec![
             rel(".gemini/jetski-standalone-oauth-token"),
             rel(".gemini/google_accounts.json"),
@@ -1524,9 +1505,7 @@ mod tests {
                 r#"{{"token":{{"access_token":"{FAKE_SECRET}","refresh_token":"{FAKE_SECRET}"}},"auth_method":"oauth","id_token_email":"j@example.test"}}"#
             ),
         );
-        let Login::Account(g) = gemini_login(d.path()) else {
-            panic!()
-        };
+        let g = google_account(d.path()).unwrap();
         let Login::Account(a) = agy_login(d.path()) else {
             panic!()
         };
@@ -1704,11 +1683,11 @@ mod tests {
             ".gemini/google_accounts.json",
             r#"{"active":"g@example.test"}"#,
         );
-        let g = manifest("gemini", &[]);
+        let g = manifest("agy", &[]);
         let sc = current_scope(&g, None, h.path(), &Env::default());
         note_start(
             a.path(),
-            "gemini",
+            "agy",
             &sc,
             Err("session/new failed: Permission 'cloudaicompanion.licenses.selfAssign' denied"),
         );
@@ -1718,8 +1697,8 @@ mod tests {
             l.fix.as_deref(),
             Some("X's Google account has no Code Assist licence")
         );
-        note_start(a.path(), "gemini", &sc, Ok(()));
-        note_start(a.path(), "gemini", &sc, Err("connection reset"));
+        note_start(a.path(), "agy", &sc, Ok(()));
+        note_start(a.path(), "agy", &sc, Err("connection reset"));
         assert_eq!(
             resolve_state(&g, None, h.path(), a.path(), &Env::default(), None).state,
             "signed_in"
@@ -1727,7 +1706,7 @@ mod tests {
         // the stored file never holds a token-shaped value
         note_start(
             a.path(),
-            "gemini",
+            "agy",
             &sc,
             Err("Authentication required sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"),
         );
@@ -1775,7 +1754,7 @@ mod tests {
         .unwrap();
         assert_eq!(a.has_api_key, Some(Present(true)));
         assert!(!format!("{a:?}").contains(FAKE), "{a:?}");
-        // qwen / gemini settings: the auth type only, whatever else the file holds
+        // qwen settings: the auth type only, whatever else the file holds
         let q: AuthSettings = serde_json::from_str(&format!(
             r#"{{"env":{{"OPENAI_API_KEY":"{FAKE}"}},"security":{{"auth":{{"selectedType":"openai","apiKey":"{FAKE}"}}}}}}"#
         ))

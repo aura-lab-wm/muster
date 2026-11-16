@@ -1,6 +1,6 @@
 //! aura-drivers: one `Driver` trait over three protocols.
 //!
-//! * `acp`: Agent Client Protocol over stdio (grok, qwen, kimi, agy, muse, gemini, copilot)
+//! * `acp`: Agent Client Protocol over stdio (grok, qwen, kimi, agy, muse, copilot)
 //! * `claude_stream`: Claude Code's `-p --output-format stream-json` (both directions)
 //! * `codex_app_server`: `codex app-server` JSON-RPC over stdio
 //!

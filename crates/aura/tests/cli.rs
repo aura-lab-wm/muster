@@ -108,7 +108,7 @@ fn routes_reports_an_unavailable_catalogue_without_failing() {
 }
 
 #[test]
-fn agents_json_has_ten_agents_and_parses_patch_state() {
+fn agents_json_has_nine_agents_and_parses_patch_state() {
     let d = tempfile::tempdir().unwrap();
     let ap = script(d.path(), "agent-patcher", "echo 'claude stock 2.1.325 binary 2.1.326, tweakcc record 2.1.325'\necho 'codex patched 0.1 cxstatusline'\necho 'meter  x'");
     let v = run_json(
@@ -116,7 +116,7 @@ fn agents_json_has_ten_agents_and_parses_patch_state() {
             .env("AURA_AGENT_PATCHER", ap)
             .args(["agents", "--json"]),
     );
-    assert_eq!(v["total"], 10);
+    assert_eq!(v["total"], 9);
     let names: Vec<_> = v["agents"]
         .as_array()
         .unwrap()
@@ -125,7 +125,7 @@ fn agents_json_has_ten_agents_and_parses_patch_state() {
         .collect();
     assert_eq!(
         names,
-        ["claude", "codex", "grok", "agy", "qwen", "kimi", "dsh", "copilot", "muse", "gemini"]
+        ["claude", "codex", "grok", "agy", "qwen", "kimi", "dsh", "copilot", "muse"]
     );
     let claude = &v["agents"][0];
     assert_eq!(claude["patch"]["state"], "stock");
@@ -140,7 +140,7 @@ fn agents_json_has_ten_agents_and_parses_patch_state() {
 #[test]
 fn doctor_json_is_banned_free_and_complete() {
     let v = run_json(aura().args(["doctor", "--json"]));
-    assert_eq!(v["agents"].as_array().unwrap().len(), 10);
+    assert_eq!(v["agents"].as_array().unwrap().len(), 9);
     assert_eq!(v["summary"]["banned_ids"], 0);
     assert!(v["services"]["hub"]["addr"].is_string());
     assert!(!aura_core::denylist::is_banned(&v.to_string()));
@@ -212,8 +212,9 @@ fn accounts_json_reads_identity_fields_from_a_fake_home_and_never_a_secret() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|a| a["agent"] == "gemini")
+        .find(|a| a["agent"] == "agy")
         .unwrap();
+    // Antigravity has no token file of its own here: the shared Google account is its account
     assert_eq!(gem["builds"][0]["account"]["email"], "g@example.test");
     // the hub is not installed in this fake home: reported, not invented
     assert_eq!(v["hub"]["accounts"].as_array().unwrap().len(), 0);

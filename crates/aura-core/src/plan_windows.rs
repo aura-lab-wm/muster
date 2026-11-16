@@ -6,7 +6,7 @@
 //! - Codex's own rollout files, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, whose
 //!   `token_count` events carry `rate_limits`.
 //!
-//! Every other agent aura runs (Kimi Code, Grok, Copilot, Qwen Code, Antigravity, Gemini CLI,
+//! Every other agent aura runs (Kimi Code, Grok, Copilot, Qwen Code, Antigravity,
 //! Muse) was checked on this Mac: none writes a plan or quota window to disk or sends one over
 //! its protocol, so [`UNSOURCED`] lists each with a plain reason. Nothing here invents a window
 //! or a percentage.
@@ -60,7 +60,7 @@ pub const UNSOURCED: &[(&str, &str, &str)] = &[
     (
         "google",
         "Google",
-        "Antigravity and Gemini CLI report token usage only, no plan window",
+        "Antigravity reports token usage only, no plan window",
     ),
     (
         "meta",

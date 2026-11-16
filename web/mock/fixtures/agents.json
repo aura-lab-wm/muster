@@ -256,29 +256,8 @@
       "resolved_via": "candidate",
       "version": "1.4.20",
       "version_error": null
-    },
-    {
-      "builds": [
-        {
-          "exec": "/opt/homebrew/bin/gemini",
-          "name": "default",
-          "present": true,
-          "probe": true,
-          "proof": "PROVEN 2026-11-14: `gemini --help` lists --acp (Starts the agent in ACP mode)",
-          "via": "/opt/homebrew/bin/gemini -> node_modules/@google/gemini-cli/bundle/gemini.js"
-        }
-      ],
-      "display": "Gemini CLI",
-      "driver": "acp",
-      "installed": true,
-      "name": "gemini",
-      "patch": null,
-      "path": "/opt/homebrew/bin/gemini",
-      "resolved_via": "candidate",
-      "version": "0.65.0",
-      "version_error": null
     }
   ],
-  "installed": 10,
-  "total": 10
+  "installed": 9,
+  "total": 9
 }

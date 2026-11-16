@@ -182,22 +182,6 @@
       "start_allowed": true,
       "version": "1.4.20",
       "version_error": null
-    },
-    {
-      "binary_found": true,
-      "drift": null,
-      "driver": "acp",
-      "headless_command": [
-        "/opt/homebrew/bin/gemini",
-        "--acp"
-      ],
-      "headless_resolved": true,
-      "name": "gemini",
-      "patch": null,
-      "path": "/opt/homebrew/bin/gemini",
-      "start_allowed": true,
-      "version": "0.65.0",
-      "version_error": null
     }
   ],
   "services": {
@@ -215,9 +199,9 @@
     }
   },
   "summary": {
-    "agents_total": 10,
+    "agents_total": 9,
     "banned_ids": 0,
-    "headless_resolved": 10,
+    "headless_resolved": 9,
     "start_refused": []
   }
 }
