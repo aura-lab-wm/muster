@@ -12,6 +12,9 @@ import { shareState } from "./share";
 import { initSession, reduceAll, reduceEvent, type SessionState } from "./events";
 import { limiter, MAX_FETCHES, planHistory, touchRecent } from "./history";
 
+/** How often the session list is re-read from the server (it also is on focus). */
+export const SESSIONS_REFRESH_MS = 15_000;
+
 /** What the server adds to a session summary beyond the contract's base fields (all additive). */
 export type SessionRow = SessionSummary & {
   /** The first prompt, one line, already masked by the server. */
@@ -189,6 +192,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       /* offline: the socket retries */
     }
   }, [catchUp, reconcile]);
+
+  // The socket only reports sessions this server starts, changes or ends. Sessions added or
+  // removed outside it (an `aura run` in a terminal, an archived history) are picked up by
+  // re-reading the list now and then and when the window comes back into view.
+  useEffect(() => {
+    const iv = setInterval(() => void resync(), SESSIONS_REFRESH_MS);
+    const onShow = () => {
+      if (document.visibilityState === "visible") void resync();
+    };
+    window.addEventListener("focus", onShow);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      clearInterval(iv);
+      window.removeEventListener("focus", onShow);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, [resync]);
 
   useEffect(() => {
     api.bootstrap().then(setBoot).catch(() => undefined);
