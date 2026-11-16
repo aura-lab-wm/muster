@@ -10,7 +10,7 @@ use aura_core::event::*;
 use aura_core::probe::acp_initialize_params;
 use aura_core::rpc::{self, Frame};
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 enum Pending {
@@ -50,6 +50,15 @@ pub struct Acp {
     /// The display names the agent advertised, by model id or option value. A model whose id
     /// looks innocent but whose name is the denylisted family's is as banned as its id.
     model_names: HashMap<String, String>,
+    /// Model ids (and their labels) the denylist rejected by id or by any display name the agent
+    /// ever advertised for them. Sticky: a later, innocent re-advertisement never clears one.
+    rejected: HashSet<String>,
+    /// Set when the agent reported a model other than the one this session was verified on; the
+    /// host ends the session.
+    drift: Option<String>,
+    /// The agent's `thought_level` option value, when it has one. Some agents (agy) split a route
+    /// `<model>-<level>` into a model option and a level option and report them separately.
+    thought_level: Option<String>,
     /// No model was asked for (the Default route, or none): the agent's own live model is read
     /// before ready and the start fails closed when it is absent or not allowed.
     verify_default: bool,
@@ -188,7 +197,7 @@ impl Acp {
         let (kind, retry) = classify_error(code, msg);
         let full = format!("{what}: {msg}");
         cx.error(kind, &full, retry);
-        self.failed = Some(aura_core::sanitize::clean_trunc(&full, 300));
+        self.failed = Some(aura_core::sanitize::mask_trunc(&full, 300));
     }
 
     /// Fail the start closed: say so, and let the host end the child before any prompt is sent.
@@ -202,7 +211,7 @@ impl Acp {
                 .unwrap_or("the route's model"),
         );
         cx.error(ErrorKind::Agent, &msg, false);
-        self.failed = Some(aura_core::sanitize::clean_trunc(&msg, 300));
+        self.failed = Some(aura_core::sanitize::mask_trunc(&msg, 300));
     }
 
     /// The handshake is complete: announce the session.
@@ -218,23 +227,121 @@ impl Acp {
         });
     }
 
-    /// Is this model value banned by its id or by the display name the agent advertised for it?
+    /// Is this model value banned by its id, by the display name the agent advertised for it, or
+    /// because it was rejected earlier (rejections are sticky)?
     fn banned_model(&self, v: &str) -> bool {
-        let label = model_label(v);
-        aura_core::denylist::is_banned(v)
-            || aura_core::denylist::is_banned(&label)
-            || [v, label.as_str()].iter().any(|k| {
-                self.model_names
-                    .get(*k)
+        model_keys(v).iter().any(|k| {
+            aura_core::denylist::is_banned(k)
+                || self.rejected.contains(k)
+                || self
+                    .model_names
+                    .get(k)
                     .is_some_and(|n| aura_core::denylist::is_banned(n))
-            })
+        })
+    }
+
+    /// Take in the models and display names a reply or update advertises. A name never replaces a
+    /// rejected one: a banned name followed by an innocent duplicate stays banned.
+    fn ingest_models(&mut self, v: &Value) {
+        for (id, name) in advertised_names(v) {
+            let bad = aura_core::denylist::is_banned(&id) || aura_core::denylist::is_banned(&name);
+            for k in model_keys(&id) {
+                let was_bad = self
+                    .model_names
+                    .get(&k)
+                    .is_some_and(|n| aura_core::denylist::is_banned(n));
+                if bad || was_bad {
+                    self.rejected.insert(k.clone());
+                }
+                // an innocent name never replaces a banned one
+                if !was_bad {
+                    self.model_names.insert(k, name.clone());
+                }
+            }
+        }
+    }
+
+    /// Is this model value the one the session was verified on? `None` when the session is not
+    /// pinned to a route (the agent's own default).
+    fn is_pinned_model(&self, v: &str) -> Option<bool> {
+        if let Some(want) = &self.want_model {
+            return Some(model_value_is(v, want));
+        }
+        self.select_model.as_ref().map(|sel| {
+            plain_is(v, sel)
+                // the agent's own split of `<model>-<level>`: the model option plus the level option
+                || self.thought_level.as_ref().is_some_and(|l| {
+                    unprefixed(sel) == format!("{}-{l}", unprefixed(&model_label(v)))
+                })
+        })
+    }
+
+    /// Remember the agent's thought level (`thought_level` config option) from a reply or update.
+    fn note_level(&mut self, v: &Value) {
+        for o in v
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|o| o.get("category").and_then(Value::as_str) == Some("thought_level"))
+        {
+            if let Some(l) = o.get("currentValue").and_then(Value::as_str) {
+                self.thought_level = Some(l.to_string());
+            }
+        }
+    }
+
+    /// A model change the agent reported after ready: enforce the verified identity. A banned model,
+    /// or any model but the route's, ends the session with an error.
+    fn on_model_report(&mut self, cx: &mut Ctx, up: &Value) {
+        self.ingest_models(up);
+        self.note_level(up);
+        if !self.ready || self.drift.is_some() {
+            return;
+        }
+        let mut named: Vec<String> = ["currentModelId", "modelId", "model"]
+            .iter()
+            .filter_map(|k| up.get(*k).and_then(Value::as_str))
+            .map(str::to_string)
+            .collect();
+        if let Some(m) = up.pointer("/models/currentModelId").and_then(Value::as_str) {
+            named.push(m.to_string());
+        }
+        for o in up
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|o| o.get("category").and_then(Value::as_str) == Some("model"))
+        {
+            if let Some(v) = o.get("currentValue").and_then(Value::as_str) {
+                named.push(v.to_string());
+            }
+        }
+        for m in named {
+            let off_route = self.is_pinned_model(&m) == Some(false);
+            if self.banned_model(&m) || off_route {
+                let shown = if self.banned_model(&m) {
+                    aura_core::denylist::BANNED_PLACEHOLDER.to_string()
+                } else {
+                    aura_core::sanitize::mask_trunc(&model_label(&m), 80)
+                };
+                let msg = format!(
+                    "{} changed the model to {shown} mid-session; the session was stopped",
+                    self.agent.to_uppercase()
+                );
+                cx.error(ErrorKind::Agent, &msg, false);
+                self.drift = Some(msg);
+                return;
+            }
+        }
     }
 
     /// Fail the start closed with a plain reason about the agent's own model.
     fn fail_model(&mut self, cx: &mut Ctx, what: &str) {
         let msg = format!("{} {what}; nothing was sent", self.agent.to_uppercase());
         cx.error(ErrorKind::Agent, &msg, false);
-        self.failed = Some(aura_core::sanitize::clean_trunc(&msg, 300));
+        self.failed = Some(aura_core::sanitize::mask_trunc(&msg, 300));
     }
 
     /// Before ready: make the agent run the route's model, or fail closed. The agent's own
@@ -321,12 +428,17 @@ impl Acp {
                 "session/set_config_option",
                 json!({"sessionId": sid, "configId": opt, "value": value}),
             );
-        } else if self.model_ids.iter().any(|v| v == &want) {
+        } else if let Some(id) = self
+            .model_ids
+            .iter()
+            .find(|v| !self.banned_model(v) && plain_is(v, &want))
+            .cloned()
+        {
             self.request(
                 cx,
                 Pending::SelectPlain(want.clone(), false),
                 "session/set_model",
-                json!({"sessionId": sid, "modelId": want}),
+                json!({"sessionId": sid, "modelId": id}),
             );
         } else {
             self.fail_start(cx, "the agent does not offer it");
@@ -450,16 +562,20 @@ impl Acp {
                     );
                     c.insert("model_ids".into(), json!(self.model_ids));
                 }
-                self.model_names = advertised_names(&r);
+                self.ingest_models(&r);
+                self.note_level(&r);
                 self.settle_model(cx);
             }
             Pending::Select(want) => {
                 if let Some(e) = error {
-                    let why = e
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("rejected");
-                    return self.fail_start(cx, &aura_core::sanitize::clean_trunc(why, 120));
+                    return self.fail_start(
+                        cx,
+                        &aura_core::sanitize::mask_trunc(&rpc_error_text(e, "rejected"), 120),
+                    );
+                }
+                // What the reply advertises is taken in before its state is believed.
+                if let Some(r) = result {
+                    self.ingest_models(r);
                 }
                 // Only an explicit, valid confirmation of the exact route model makes the
                 // session ready. A reply without model state (`{}`, an empty option list, a
@@ -473,9 +589,9 @@ impl Acp {
                     })
                     .and_then(|o| o.get("currentValue").and_then(Value::as_str))
                     .map(str::to_string);
-                let confirmed = reported.as_deref().is_some_and(|got| {
-                    !aura_core::denylist::is_banned(got) && model_value_is(got, &want)
-                });
+                let confirmed = reported
+                    .as_deref()
+                    .is_some_and(|got| !self.banned_model(got) && model_value_is(got, &want));
                 if !confirmed {
                     return self.fail_start(cx, "the agent did not confirm that model");
                 }
@@ -484,11 +600,13 @@ impl Acp {
             }
             Pending::SelectPlain(want, by_option) => {
                 if let Some(e) = error {
-                    let why = e
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("rejected");
-                    return self.fail_start(cx, &aura_core::sanitize::clean_trunc(why, 120));
+                    return self.fail_start(
+                        cx,
+                        &aura_core::sanitize::mask_trunc(&rpc_error_text(e, "rejected"), 120),
+                    );
+                }
+                if let Some(r) = result {
+                    self.ingest_models(r);
                 }
                 let shown = |o: &Value| o.get("category").and_then(Value::as_str) == Some("model");
                 let state = result
@@ -502,12 +620,15 @@ impl Acp {
                     (true, Some(got)) => !self.banned_model(&got) && plain_is(&got, &want),
                     (true, None) => false,
                     // `session/set_model` has an empty result; an explicit success is the answer,
-                    // unless the reply does name a model, which must then be the one asked for
+                    // unless the reply does name a model, which must then be the one asked for.
+                    // The model asked for must not have been rejected by anything the reply said.
                     (false, _) => {
                         let named = result
                             .and_then(|r| r.pointer("/models/currentModelId"))
                             .and_then(Value::as_str);
-                        named.is_none_or(|got| plain_is(got, &want))
+                        !self.banned_model(&want)
+                            && named
+                                .is_none_or(|got| !self.banned_model(got) && plain_is(got, &want))
                     }
                 };
                 if !confirmed {
@@ -548,10 +669,7 @@ impl Acp {
             }
             Pending::SetModel(m) => match error {
                 Some(e) => {
-                    let msg = e
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("rejected");
+                    let msg = rpc_error_text(e, "rejected");
                     cx.error(ErrorKind::Agent, &format!("set model failed: {msg}"), false);
                 }
                 None => {
@@ -759,6 +877,9 @@ impl Acp {
                     source: UsageSource::Stream,
                 });
             }
+            "current_model_update" | "config_option_update" | "available_models_update" => {
+                self.on_model_report(cx, &up)
+            }
             "compaction_update" => cx.emit(Body::Compaction {
                 before: None,
                 after: None,
@@ -910,24 +1031,51 @@ fn model_value_is(value: &str, want: &str) -> bool {
     )
 }
 
-/// Is this agent model value the plain model id asked for? The value is the id itself or a
-/// `["provider","model"]` pair whose model is that id.
-fn plain_is(value: &str, want: &str) -> bool {
-    !want.is_empty() && (value == want || model_label(value) == want)
+/// The gateway's provider prefix on a model id (`rocco/<route id>`): the one documented
+/// normalisation between a route id and the id a gateway ACP agent reports for it.
+const GATEWAY_PREFIX: &str = "rocco/";
+
+fn unprefixed(id: &str) -> &str {
+    id.strip_prefix(GATEWAY_PREFIX).unwrap_or(id)
 }
 
-/// The display name of every model the agent advertised, by model id (`models.availableModels`)
-/// and by option value (a `model` config option, flat or grouped).
-fn advertised_names(r: &Value) -> HashMap<String, String> {
-    let mut out = HashMap::new();
+/// Is this agent model value the plain model id asked for? The value is the id itself or a
+/// `["provider","model"]` pair whose model is that id; the gateway's `rocco/` prefix on either
+/// side is the only difference allowed. Never a substring or prefix match.
+fn plain_is(value: &str, want: &str) -> bool {
+    if want.is_empty() {
+        return false;
+    }
+    let same = |v: &str| v == want || unprefixed(v) == unprefixed(want);
+    same(value) || same(&model_label(value))
+}
+
+/// Every spelling a model id may be keyed under: itself, its label, and each without or with the
+/// gateway prefix, so a rejection of one is a rejection of all.
+fn model_keys(v: &str) -> Vec<String> {
+    let label = model_label(v);
+    let mut out = vec![v.to_string(), label.clone()];
+    for x in [v, label.as_str()] {
+        out.push(unprefixed(x).to_string());
+        out.push(format!("{GATEWAY_PREFIX}{}", unprefixed(x)));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Every (id, display name) pair a reply or update advertises: `models.availableModels` (or a
+/// bare `availableModels`) by model id, and a `model` config option's values, flat or grouped.
+fn advertised_names(r: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
     let mut put = |id: Option<&str>, name: Option<&str>| {
         if let (Some(id), Some(name)) = (id, name) {
-            out.insert(id.to_string(), name.to_string());
-            out.insert(model_label(id), name.to_string());
+            out.push((id.to_string(), name.to_string()));
         }
     };
     for m in r
         .pointer("/models/availableModels")
+        .or_else(|| r.get("availableModels"))
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
@@ -993,6 +1141,9 @@ impl Proto for Acp {
             model_option: None,
             model_values: Vec::new(),
             model_names: HashMap::new(),
+            rejected: HashSet::new(),
+            drift: None,
+            thought_level: None,
             verify_default: spec.verify_default,
             want_model: spec.model.clone(),
             select_model: spec.select_model.clone(),
@@ -1019,6 +1170,11 @@ impl Proto for Acp {
     }
 
     fn frame(&mut self, f: Frame, cx: &mut Ctx) {
+        // After a drift the session is over: whatever the agent had already buffered is dropped,
+        // so nothing it says on the wrong model reaches the consumer.
+        if self.drift.is_some() {
+            return;
+        }
         match f {
             Frame::Response { id, result, error } => {
                 self.on_response(&id, result.as_ref(), error.as_ref(), cx)
@@ -1094,6 +1250,20 @@ impl Proto for Acp {
                 // A pinned session runs its route's model only: changing the route is a new
                 // launch (new overlay, new confirmation), never a protocol call mid-session.
                 let pinned = self.want_model.clone();
+                if let Some(sel) = &self.select_model {
+                    // A route the driver selected and verified is the route for the whole session.
+                    if !plain_is(&model, sel) {
+                        return cx.error(
+                            ErrorKind::Agent,
+                            "this session is pinned to its route's model; start a new session to change it",
+                            false,
+                        );
+                    }
+                    return cx.emit(Body::Notice {
+                        level: "info".into(),
+                        message: "the session already runs that model".into(),
+                    });
+                }
                 if let Some(want) = &pinned {
                     if model != *want && !model_value_is(&model, want) {
                         return cx.error(
@@ -1167,6 +1337,10 @@ impl Proto for Acp {
 
     fn failed(&self) -> Option<String> {
         self.failed.clone()
+    }
+
+    fn fatal(&self) -> Option<String> {
+        self.drift.clone()
     }
 
     fn info(&self) -> SessionInfo {

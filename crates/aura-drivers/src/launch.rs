@@ -385,6 +385,9 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 billing = r.billing;
                 model = Some(id.to_string());
                 expected = Some(id.to_string());
+                if m.driver == aura_core::manifest::Driver::Acp {
+                    select = Some(id.to_string());
+                }
             } else {
                 let launcher = o
                     .launcher
@@ -406,6 +409,11 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 billing = r.billing;
                 model = Some(id.to_string());
                 expected = Some(id.to_string());
+                // The gateway agent's live metadata is read and the route's model confirmed by
+                // the driver before ready, exactly as for a plan route.
+                if m.driver == aura_core::manifest::Driver::Acp {
+                    select = Some(id.to_string());
+                }
             }
         }
     }
