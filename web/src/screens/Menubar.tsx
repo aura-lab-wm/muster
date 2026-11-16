@@ -14,7 +14,7 @@ import { usePending } from "../state/pending";
 import { menubarModel, openHref, quitHref, shellKind, type MbLive, type MbRequest } from "../state/menubar";
 import { StoreProvider, useStore } from "../state/store";
 import { cashOf } from "../state/weekly";
-import { launchOf } from "../state/accounts";
+import { sessionAccount } from "../state/accounts";
 import { useTheme } from "../theme";
 
 const shell = shellKind(window as unknown as { __auraShell?: unknown });
@@ -77,7 +77,7 @@ function Live({ s, nav, answering }: { s: MbLive; nav: Go; answering: boolean })
 }
 
 function Popover() {
-  const { sessions, logs, agents, money, accounts, conn, toast } = useStore();
+  const { sessions, logs, agents, money, conn, toast } = useStore();
   const [theme] = useTheme();
   const display = (a: string) => agents.find((x) => x.name === a)?.display ?? a;
   const hidden = useHiddenRequests();
@@ -87,7 +87,7 @@ function Popover() {
   // answered requests are already gone from the list
   const model = useMemo(() => (hidden.size ? { ...built, requests: built.requests.filter((r) => !hidden.has(requestKey(r.session, r.request, r.t))) } : built), [built, hidden]);
   const current = sessions.find((s) => s.needs_you) ?? sessions.find((s) => s.status === "streaming") ?? sessions[0] ?? null;
-  const cash = cashOf(money, current?.agent, accounts ? launchOf(accounts, current?.agent, current?.build) : undefined);
+  const cash = cashOf(money, current?.agent, sessionAccount(current));
   const quit = quitHref(shell);
   const empty = model.live.length === 0 && model.requests.length === 0;
   return (

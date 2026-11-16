@@ -1259,6 +1259,49 @@ mod tests {
     }
 
     #[test]
+    fn switching_the_codex_login_from_a_to_b_never_shows_a_reading_for_b() {
+        let home = tempfile::tempdir().unwrap();
+        let login = |ws: &str| {
+            let p = home.path().join(".codex/auth.json");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(
+                p,
+                format!(r#"{{"auth_mode":"chatgpt","tokens":{{"account_id":"{ws}"}}}}"#),
+            )
+            .unwrap();
+        };
+        let reg = crate::registry::Registry::builtin().unwrap();
+        let m = reg.get("codex").unwrap();
+        let who = |ws: &str| {
+            login(ws);
+            accounts::resolve_named(m, None, home.path(), &Env::default(), None)
+        };
+        // A is signed in: a reading is taken for A at 100%
+        let a = who("ws-a");
+        let mut ws = vec![window_json(
+            "OpenAI",
+            "weekly",
+            100.0,
+            json!(NOW + 9000),
+            Some(1),
+            "t",
+        )];
+        tag_account(&mut ws, a.identity.as_ref());
+        let rs = crate::routes::routes_for(m, &[]);
+        let r = rs.routes.iter().find(|r| r.kind == "plan").unwrap();
+        let (text, limit) = route_plan_use(r, &ws, NOW - 100, Some(&a.sel())).unwrap();
+        assert_eq!(text, "week 100%");
+        assert!(limit.is_some(), "A's own reading is shown for A");
+        // the login switches to B (a different workspace)
+        let b = who("ws-b");
+        assert_ne!(a.key(), b.key());
+        let (text, limit) = route_plan_use(r, &ws, NOW - 100, Some(&b.sel())).unwrap();
+        assert_eq!(text, format!("not reported for {}", b.label()));
+        assert!(limit.is_none(), "A's 100% must not block B");
+        assert!(!text.contains("100"), "{text}");
+    }
+
+    #[test]
     fn a_limit_read_for_another_account_does_not_block_this_one() {
         let hub = ident("hub@example.test", "Team");
         let login = ident("login@example.test", "Ultra");

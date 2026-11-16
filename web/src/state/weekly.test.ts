@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import type { LaunchAccount } from "../api/types";
-import { planFigures, sessionWindows, weeklyFor, windowsFor, type PlanWin } from "./weekly";
+import { sessionAccount } from "./accounts";
+import { cashOf, planFigures, sessionWindows, weeklyFor, windowsFor, type PlanWin } from "./weekly";
 
 const w = (o: Partial<PlanWin> & { window: string; used_pct: number }): PlanWin => ({ provider: "anthropic", provider_label: "Anthropic", age_s: 10, ...o });
 
@@ -83,5 +85,27 @@ describe("a session's Money panel", () => {
     expect(sessionWindows(wins, "claude", undefined)).toEqual([]);
     expect(sessionWindows(wins, "claude", null)).toEqual([]);
     expect(sessionWindows(wins, "claude", launch(null))).toEqual([]);
+  });
+});
+
+describe("an existing session after another account signs in", () => {
+  const a = { key: "email:a@example.test", label: "A (Team)" };
+  const acct = (x: { key: string; label: string }) => ({ agent: "claude", build: "x", provider: "anthropic", provider_label: "Anthropic", kind: "account", label: x.label, account: { ...x, email: null, name: null, org: null, plan: null }, source: "", note: "" }) as LaunchAccount;
+  const money = { charged: { total_usd: 0 }, plan_windows: [w({ window: "weekly", window_id: "week", used_pct: 100, account: a })] };
+  it("keeps showing its own account's figure, and none when it captured no account", () => {
+    type S = { agent: string; build: string; account?: LaunchAccount | null };
+    const sessionOfA: S = { agent: "claude", build: "x", account: acct(a) };
+    const bare: S = { agent: "claude", build: "x" };
+    expect(cashOf(money, "claude", sessionAccount(sessionOfA)).week).toMatchObject({ pct: 100 });
+    // B is signed in now (a launch of this agent would use B): the session still follows A
+    expect(cashOf(money, "claude", sessionAccount(bare)).week).toBeNull();
+    expect(cashOf(money, "claude", sessionAccount({ ...bare, account: null })).week).toBeNull();
+    expect(sessionAccount(null)).toBeUndefined();
+  });
+  it("no screen looks an existing session's account up from the current login", () => {
+    for (const f of ["App.tsx", "screens/Menubar.tsx", "screens/Routes.tsx"]) {
+      const src = readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
+      expect(src, f).not.toMatch(/launchOf\(accounts, (current|sel)\b/);
+    }
   });
 });
