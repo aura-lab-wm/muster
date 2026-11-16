@@ -243,3 +243,94 @@ fn accounts_json_reads_identity_fields_from_a_fake_home_and_never_a_secret() {
     // the hub is not installed in this fake home: reported, not invented
     assert_eq!(v["hub"]["accounts"].as_array().unwrap().len(), 0);
 }
+
+/// `aura sessions statusline`: a recorded Claude session, a FAKE status line command from the
+/// session folder's own settings (never the user's), and a HOME with no `.claude`.
+#[test]
+fn sessions_statusline_runs_the_configured_command_for_a_recorded_session() {
+    let d = tempfile::tempdir().unwrap();
+    let (home, repo, user) = (
+        d.path().join("aura"),
+        d.path().join("repo"),
+        d.path().join("user"),
+    );
+    for p in [&home, &repo, &user] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    let id = "11111111-2222-3333-4444-555555555555";
+    std::fs::write(
+        user.join(".claude.json"),
+        serde_json::json!({"projects": {std::fs::canonicalize(&repo).unwrap().to_string_lossy(): {"hasTrustDialogAccepted": true}}}).to_string(),
+    )
+    .unwrap();
+    let tool = script(
+        d.path(),
+        "fake-statusline",
+        "in=$(cat)\nprintf '\\033[1mrow\\033[0m cols=%s\\n' \"$COLUMNS\"\nprintf '%s\\n' \"$in\" | tr ',' '\\n' | grep -E 'used_percentage|display_name' | tr -d ' ' | head -2\nprintf '\\033]0;pwned\\007\\n'",
+    );
+    std::fs::create_dir_all(repo.join(".claude")).unwrap();
+    std::fs::write(
+        repo.join(".claude/settings.local.json"),
+        serde_json::json!({"statusLine": {"type": "command", "command": tool.to_string_lossy()}})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("launches.jsonl"),
+        format!(
+            "{}\n",
+            serde_json::json!({"session": id, "agent": "claude", "build": "standard", "route": "default",
+                "billing": "subscription", "cwd": repo, "start": "2026-11-16T10:00:00Z"})
+        ),
+    )
+    .unwrap();
+    let sdir = home.join("sessions").join(id);
+    std::fs::create_dir_all(&sdir).unwrap();
+    let rows = [
+        serde_json::json!({"session": id, "t": 1, "seq": 1, "type": "session_started", "agent": "claude", "build": "standard",
+            "route": null, "model_reported": "claude-opus-5-5", "agent_session_id": "claude-sid", "capabilities": null}),
+        serde_json::json!({"session": id, "t": 2, "seq": 2, "type": "usage", "input": 100, "output": 50, "cache_read": 1000,
+            "cache_write": 200, "context_used": 1300, "context_size": 10000, "cost_usd": 0.5, "source": "stream"}),
+    ];
+    std::fs::write(
+        sdir.join("events.jsonl"),
+        rows.iter().map(|r| format!("{r}\n")).collect::<String>(),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        aura()
+            .env("AURA_HOME", &home)
+            .env("HOME", &user)
+            .env("USERPROFILE", &user)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let o = run(&["sessions", "statusline", "1111", "--cols", "90"]);
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(
+        o.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    // SGR kept, the OSC stripped, the input rebuilt from the transcript, --cols is COLUMNS
+    assert!(
+        out.starts_with("\u{1b}[1mrow\u{1b}[0m cols=90\n"),
+        "{out:?}"
+    );
+    assert!(out.contains("\"display_name\":\"Opus5.5\""), "{out:?}");
+    assert!(out.contains("\"used_percentage\":13"), "{out:?}");
+    assert!(!out.contains("pwned"), "{out:?}");
+    // --json is the endpoint's document
+    let o = run(&["sessions", "statusline", id, "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["supported"], true);
+    assert_eq!(v["error"], serde_json::Value::Null);
+    assert!(v["ansi"].as_str().unwrap().contains("cols=120"));
+    // no setting anywhere: a quiet message and a failing exit
+    std::fs::remove_file(repo.join(".claude/settings.local.json")).unwrap();
+    let o = run(&["sessions", "statusline", id]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("statusLine"));
+    assert!(o.stdout.is_empty());
+}

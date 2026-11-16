@@ -13,6 +13,7 @@ mod money;
 mod recent;
 pub mod report;
 mod security;
+mod statusline;
 pub mod switch;
 mod util;
 mod ws;
@@ -39,6 +40,9 @@ pub fn money_report(home: &std::path::Path, since: &str) -> Result<Value, String
     money::report(home, since)
 }
 
+/// The `/statusline` document of a recorded session for the CLI (`aura sessions statusline`).
+pub use statusline::recorded_view as statusline_report;
+
 /// The default port (reserved in `~/.claude/PORTS.md`).
 pub const DEFAULT_PORT: u16 = 3108;
 
@@ -63,6 +67,8 @@ pub struct ServerConfig {
     pub max_live: usize,
     /// WebSocket connections at once (further ones get 429).
     pub max_ws: usize,
+    /// The folder that holds the user's `.claude/` (where the status line setting is read).
+    pub claude_home: PathBuf,
 }
 
 impl ServerConfig {
@@ -77,6 +83,7 @@ impl ServerConfig {
             external_tools: true,
             max_live: 32,
             max_ws: 16,
+            claude_home: aura_core::paths::home(),
         }
     }
 }
@@ -107,6 +114,8 @@ pub struct AppState {
     pub external_tools: bool,
     pub max_live: usize,
     pub max_ws: usize,
+    pub claude_home: PathBuf,
+    pub(crate) statusline: statusline::Runner,
     /// Session slots taken by `POST /sessions` that are still planning (not in `sessions` yet).
     pub reserved: std::sync::atomic::AtomicUsize,
     pub ws_conns: std::sync::atomic::AtomicUsize,
@@ -277,6 +286,7 @@ fn router(st: Arc<AppState>) -> Router {
         .route("/api/v1/sessions/{id}/changes", get(changes))
         .route("/api/v1/sessions/{id}/diff", get(diff))
         .route("/api/v1/sessions/{id}/undo", post(undo))
+        .route("/api/v1/sessions/{id}/statusline", get(statusline::handler))
         .route("/ws", get(ws::handler))
         .fallback(assets::serve)
         .layer(DefaultBodyLimit::max(512 * 1024))
@@ -314,6 +324,8 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
         external_tools: cfg.external_tools,
         max_live: cfg.max_live.max(1),
         max_ws: cfg.max_ws.max(1),
+        claude_home: cfg.claude_home,
+        statusline: statusline::Runner::default(),
         reserved: std::sync::atomic::AtomicUsize::new(0),
         ws_conns: std::sync::atomic::AtomicUsize::new(0),
         sessions: Mutex::new(BTreeMap::new()),
