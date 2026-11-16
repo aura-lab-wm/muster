@@ -47,7 +47,10 @@
 .st-rack { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
 .st-map { padding: 16px 20px 20px; background: var(--bg); flex: 1; }
 .st-empty { padding: 24px; color: var(--ink-3); }
-.st-rh, .st-rt { display: grid; grid-template-columns: 14px minmax(0, 1fr) 100px 108px 200px 64px; column-gap: 14px; align-items: center; padding: 0 18px; min-width: 640px; }
+/* The route's name has the room (the three Gemini "carbon" routes must not all read "gemini-4-carbo"); price and plan
+   text give way first, with an ellipsis and the whole note in the row's tooltip. */
+.st-rh, .st-rt { display: grid; grid-template-columns: 14px minmax(0, 1.7fr) 96px 92px minmax(0, 1fr) 56px; column-gap: 14px; align-items: center; padding: 0 18px; min-width: 640px; }
+.st-rh > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .st-rh { height: 36px; border-bottom: 1px solid var(--line); font-size: var(--label-size); letter-spacing: var(--label-track); text-transform: uppercase; font-weight: 600; color: var(--ink-3); flex: none; }
 .st-rh span:last-child, .st-rt .cx { text-align: right; }
 .st-grp { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 18px; margin-top: 6px; background: var(--sunken); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); min-width: 640px; flex: none; }
@@ -58,19 +61,25 @@
 .st-rt.sel { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
 .st-rt.off { opacity: .6; }
 .st-rt:disabled { cursor: not-allowed; }
-.st-rt .rn { font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.st-rt .rn { font-size: 14.5px; white-space: nowrap; overflow: hidden; min-width: 0; }
+.st-rt .rn .nm.bi-row { display: flex; min-width: 0; }
+.st-rt .rn .t, .st-rt .pm .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-rt .nm { font-weight: var(--display-weight); }
 .st-rt .hl { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .st-rt .pr { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.st-rt .pm { display: grid; grid-template-columns: 70px auto; gap: 8px; align-items: center; }
+.st-rt .pm { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 8px; align-items: center; }
 .st-rt .cx { font-size: 13px; color: var(--ink-2); }
 .st-more { padding: 8px 16px; font-size: 12px; color: var(--ink-3); min-width: 640px; }
 .st-path { flex: none; display: flex; align-items: center; gap: 20px; padding: 12px 32px; background: var(--chrome); color: var(--on-chrome); border-top: 1px solid var(--chrome-line); }
-.st-path .hops { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.st-path .hop { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px; border: 1px solid var(--chrome-btn-line); border-radius: var(--radius-sm); background: var(--chrome-field); font-size: 12.5px; text-transform: uppercase; letter-spacing: var(--label-track); font-weight: 600; white-space: nowrap; }
-.st-path .hop .d { font-weight: 400; color: var(--on-chrome-2); }
+/* The signal path gives way from the right of each hop: the dim parts (build, context, account) and the note first,
+   then the names with an ellipsis; it never runs under Cancel and Start session. */
+.st-path .hops { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.st-path .hop { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px; border: 1px solid var(--chrome-btn-line); border-radius: var(--radius-sm); background: var(--chrome-field); font-size: 12.5px; text-transform: uppercase; letter-spacing: var(--label-track); font-weight: 600; white-space: nowrap; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.st-path .hop > * { flex: none; }
+.st-path .hop .t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.st-path .hop .d { font-weight: 400; color: var(--on-chrome-2); flex: 0 1000000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .st-path .arrow { color: var(--chrome-accent); display: flex; flex: none; }
-.st-path .pnote { font-size: 12.5px; color: var(--on-chrome-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-path .pnote { font-size: 12.5px; color: var(--on-chrome-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1000000000 auto; min-width: 0; }
 .st-path .pnote.lim { color: var(--chrome-attn); }
 .st-path .pfold { display: flex; align-items: center; gap: 10px; margin-left: auto; min-width: 0; }
 .st-path .pfold .lbl { color: var(--on-chrome-3); }
@@ -81,7 +90,28 @@
 .st-path .btn:hover:not(:disabled) { background: transparent; }
 .st-path .btn.fill { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
 @media (max-width: 1600px) { .st-path .pfold { display: none; } .st-path .acts { margin-left: auto; } }
+/* The Build card scrolls as one: every build is listed whole (Claude Code's five were cut to one and a half), the
+   selected build's details follow, and Permissions with the working folder stay pinned at the bottom, always in view. */
+@media (min-width: 901px) {
+  .st-col[aria-label="Build rack"] { overflow: auto; }
+  .st-col[aria-label="Build rack"] .st-list { flex: none; overflow: visible; }
+  .st-col[aria-label="Build rack"] .st-side:last-child { position: sticky; bottom: 0; z-index: 1; margin-top: auto; box-shadow: 0 -8px 16px -12px var(--shadow); }
+}
 @media (max-width: 1100px) { .st-legend { display: none; } .st-view { margin-left: auto; } }
+/* Below 1280px three columns leave the route rack too narrow to read a route's name: Agent and Build share the left
+   column (each scrolls), the rack takes the rest. The Build card scrolls as one, so its builds are never squeezed out. */
+@media (min-width: 901px) and (max-width: 1279px) {
+  .st-hdr { padding: 20px 24px 14px; }
+  .st-cols { grid-template-columns: 280px minmax(0, 1fr); grid-template-rows: minmax(0, 0.85fr) minmax(0, 1.15fr); gap: 12px; padding: 0 24px 16px; }
+  /* too short to pin Permissions: the Build card scrolls whole, builds first */
+  .st-col[aria-label="Build rack"] .st-side:last-child { position: static; box-shadow: none; }
+  .st-col[aria-label="Agent rack"] { grid-column: 1; grid-row: 1; }
+  .st-col[aria-label="Build rack"] { grid-column: 1; grid-row: 2; }
+  .st-col[aria-label="Route rack"] { grid-column: 2; grid-row: 1 / 3; }
+  .st-path { padding: 12px 24px; }
+  /* the dim parts of the path (build, context, account) are shown in the columns above; the names keep the room */
+  .st-path .hop .d { display: none; }
+}
 @media (max-width: 900px) {
   .st { overflow: auto; }
   .st-hdr { flex-direction: column; align-items: flex-start; gap: 12px; padding: 16px 12px; }

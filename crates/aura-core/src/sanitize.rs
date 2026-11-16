@@ -168,7 +168,129 @@ fn assigns(lead: &str, sep: char) -> bool {
 /// Applied to every string an agent can hand us that reaches output or records (errors, notices,
 /// raw payloads, stderr) and to the prompt text of a `user_prompt` and its turn title.
 pub fn mask_secrets(s: &str) -> String {
-    mask_words(&mask_containers(&mask_headers(s)))
+    mask_words(&mask_containers(&mask_headers(s)), true)
+}
+
+/// [`mask_secrets`] for a model's id or display name, plus email addresses. Every rule but one
+/// applies: credential headers, assignments (`token:...`), values after a lead word, known
+/// prefixes (`sk-...`). The rule left out is the generic shape (a long run mixing letters and
+/// digits), which reads real models (`claude-rocco-qwen38-flash-next-uncensored`) as keys.
+pub fn mask_identifier(s: &str) -> String {
+    mask_words(&mask_emails(&mask_containers(&mask_headers(s))), false)
+}
+
+/// Non-ASCII punctuation and symbols: quotes, dashes, guillemets, ellipses, middle dots, CJK and
+/// full-width punctuation, arrows, emoji and the punctuation of other scripts. Letters, digits
+/// and combining marks (an accent written as its own character, a virama) are not in it.
+const ADDRESS_BREAKS: [(char, char); 41] = [
+    ('\u{A0}', '\u{BF}'), // Latin-1 punctuation and symbols (letters and digits in it excepted)
+    ('\u{D7}', '\u{D7}'),
+    ('\u{F7}', '\u{F7}'),
+    ('\u{37E}', '\u{37E}'), // Greek question mark and ano teleia
+    ('\u{387}', '\u{387}'),
+    ('\u{55A}', '\u{55F}'), // Armenian
+    ('\u{589}', '\u{58A}'),
+    ('\u{5BE}', '\u{5BE}'), // Hebrew
+    ('\u{5C0}', '\u{5C0}'),
+    ('\u{5C3}', '\u{5C3}'),
+    ('\u{5C6}', '\u{5C6}'),
+    ('\u{5F3}', '\u{5F4}'),
+    ('\u{606}', '\u{60F}'), // Arabic
+    ('\u{61B}', '\u{61F}'),
+    ('\u{66A}', '\u{66D}'),
+    ('\u{6D4}', '\u{6D4}'),
+    ('\u{700}', '\u{70D}'), // Syriac
+    ('\u{964}', '\u{965}'), // danda
+    ('\u{970}', '\u{970}'), // Devanagari abbreviation sign
+    ('\u{E3F}', '\u{E3F}'), // Thai
+    ('\u{E4F}', '\u{E4F}'),
+    ('\u{E5A}', '\u{E5B}'),
+    ('\u{F04}', '\u{F12}'),   // Tibetan
+    ('\u{104A}', '\u{104F}'), // Myanmar
+    ('\u{10FB}', '\u{10FB}'),
+    ('\u{1360}', '\u{1368}'), // Ethiopic
+    ('\u{166D}', '\u{166E}'),
+    ('\u{17D4}', '\u{17DB}'), // Khmer
+    ('\u{1800}', '\u{180A}'), // Mongolian
+    ('\u{2000}', '\u{2BFF}'), // general punctuation (quotes, dashes), currency, arrows, math, shapes
+    ('\u{2E00}', '\u{2E7F}'), // supplemental punctuation
+    ('\u{3000}', '\u{303F}'), // CJK symbols and punctuation (。、「」 and the ideographic space)
+    ('\u{30A0}', '\u{30A0}'),
+    ('\u{30FB}', '\u{30FB}'), // katakana middle dot
+    ('\u{FE10}', '\u{FE1F}'), // vertical forms
+    ('\u{FE30}', '\u{FE6F}'), // CJK compatibility and small forms
+    ('\u{FF00}', '\u{FF0F}'), // full-width ！＂＃＄％＆＇（）＊＋，－．／
+    ('\u{FF1A}', '\u{FF20}'), // full-width ：；＜＝＞？＠
+    ('\u{FF3B}', '\u{FF40}'),
+    ('\u{FF5B}', '\u{FF65}'), // full-width ｛｜｝～ and half-width 。「」、・
+    ('\u{FFF0}', '\u{FFFF}'), // specials, the replacement character among them
+];
+
+/// Whether a non-ASCII character can be part of an email address: a letter, a digit or a
+/// combining mark, never whitespace, punctuation or a symbol.
+fn joins_address(c: char) -> bool {
+    if c.is_whitespace() || ('\u{1F000}'..='\u{1FBFF}').contains(&c) {
+        return false;
+    }
+    c.is_alphanumeric() || !ADDRESS_BREAKS.iter().any(|(a, z)| (*a..=*z).contains(&c))
+}
+
+/// Replace every email address (`local@domain.tld`, non-ASCII letters included) with
+/// `[redacted]`. A `name@version` with no dotted domain (`claude-sonnet@20250514`) is not an
+/// address. The scan is by character: punctuation around an address (`“a@example.test”`, an em
+/// dash, `«…»`, `。`) ends it and stays in the text.
+pub fn mask_emails(s: &str) -> String {
+    let local = |c: char| {
+        if c.is_ascii() {
+            c.is_ascii_alphanumeric() || "._%+-".contains(c)
+        } else {
+            joins_address(c)
+        }
+    };
+    let domain = |c: char| {
+        if c.is_ascii() {
+            c.is_ascii_alphanumeric() || c == '.' || c == '-'
+        } else {
+            joins_address(c)
+        }
+    };
+    let mut out = String::with_capacity(s.len());
+    let (mut at, mut i) = (0, 0);
+    while let Some(k) = s[i..].find('@') {
+        let sign = i + k;
+        let start = s[at..sign]
+            .char_indices()
+            .rev()
+            .take_while(|&(_, c)| local(c))
+            .last()
+            .map_or(sign, |(p, _)| at + p);
+        let rest = &s[sign + 1..];
+        let end = rest
+            .char_indices()
+            .find(|&(_, c)| !domain(c))
+            .map_or(rest.len(), |(p, _)| p);
+        // a sentence's full stop, a trailing hyphen or a stray mark is not part of the domain
+        let host = rest[..end].trim_end_matches(|c: char| !c.is_alphanumeric());
+        let labels: Vec<&str> = host.split('.').collect();
+        // a top-level domain is letters (with their combining marks), never digits: `@4.5`
+        let tld_char = |c: char| c.is_alphabetic() || (!c.is_ascii() && !c.is_alphanumeric());
+        let address = start < sign
+            && labels.len() >= 2
+            && labels.iter().all(|l| !l.is_empty())
+            && labels
+                .last()
+                .is_some_and(|t| t.chars().count() >= 2 && t.chars().all(tld_char));
+        if address {
+            out.push_str(&s[at..start]);
+            out.push_str("[redacted]");
+            at = sign + 1 + host.len();
+            i = at;
+        } else {
+            i = sign + 1;
+        }
+    }
+    out.push_str(&s[at..]);
+    out
 }
 
 /// How far a credential value that opens a quote or a bracket is followed to find its end.
@@ -384,7 +506,8 @@ fn mask_headers(s: &str) -> String {
     out
 }
 
-fn mask_words(s: &str) -> String {
+/// The word rules of [`mask_secrets`]; `shape` turns the generic credential-shape rule on.
+fn mask_words(s: &str, shape: bool) -> String {
     const HEADER_LEADS: [&str; 2] = ["bearer", "basic"];
     #[derive(Clone, Copy, PartialEq)]
     enum Mode {
@@ -410,7 +533,7 @@ fn mask_words(s: &str) -> String {
         let letters = tok.chars().any(|c| c.is_ascii_alphabetic());
         let digits = tok.chars().any(|c| c.is_ascii_digit());
         let lower = tok.to_ascii_lowercase();
-        let looks = tok.len() >= 24 && letters && digits && !is_uuid(tok);
+        let looks = shape && tok.len() >= 24 && letters && digits && !is_uuid(tok);
         let led = match (*lead, mode) {
             (_, Mode::Assign) => true,
             (Some(_), _) if LEADS.contains(&lower.as_str()) => false,
@@ -781,6 +904,64 @@ pub fn mask_value(v: &Value) -> Value {
     }
 }
 
+/// One field of a projection of an untrusted config file (`~/.grok/config.toml`): `Some` when its
+/// value has the wanted shape, else `None`. A value of another shape is skipped and never fails
+/// the rest of the file, and keys a projection does not name are skipped by serde as they are
+/// read, so a header token or an API key elsewhere in the file is never kept in a value. Meant
+/// for tree-shaped formats (TOML), where a value that fails part-way is already its own subtree.
+#[derive(Debug)]
+pub struct Lenient<T>(pub Option<T>);
+
+impl<T> Default for Lenient<T> {
+    fn default() -> Self {
+        Lenient(None)
+    }
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Lenient<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{value, Error, MapAccess, SeqAccess, Visitor};
+        struct V<T>(std::marker::PhantomData<T>);
+        impl<'de, T: serde::Deserialize<'de>> Visitor<'de> for V<T> {
+            type Value = Option<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_bool<E: Error>(self, v: bool) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::BoolDeserializer::<E>::new(v)).ok())
+            }
+            fn visit_i64<E: Error>(self, v: i64) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::I64Deserializer::<E>::new(v)).ok())
+            }
+            fn visit_u64<E: Error>(self, v: u64) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::U64Deserializer::<E>::new(v)).ok())
+            }
+            fn visit_f64<E: Error>(self, v: f64) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::F64Deserializer::<E>::new(v)).ok())
+            }
+            fn visit_str<E: Error>(self, v: &str) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::StrDeserializer::<E>::new(v)).ok())
+            }
+            fn visit_string<E: Error>(self, v: String) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::StringDeserializer::<E>::new(v)).ok())
+            }
+            fn visit_none<E: Error>(self) -> Result<Option<T>, E> {
+                Ok(None)
+            }
+            fn visit_unit<E: Error>(self) -> Result<Option<T>, E> {
+                Ok(None)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, s: A) -> Result<Option<T>, A::Error> {
+                Ok(T::deserialize(value::SeqAccessDeserializer::new(s)).ok())
+            }
+            fn visit_map<A: MapAccess<'de>>(self, m: A) -> Result<Option<T>, A::Error> {
+                Ok(T::deserialize(value::MapAccessDeserializer::new(m)).ok())
+            }
+        }
+        d.deserialize_any(V(std::marker::PhantomData)).map(Lenient)
+    }
+}
+
 /// Clean every string (keys and values) in a JSON value.
 pub fn clean_value(v: &Value) -> Value {
     match v {
@@ -960,6 +1141,81 @@ mod tests {
         assert_eq!(v["Cookie"], "[redacted]");
         assert_eq!(v["n"]["api_key"], "[redacted]");
         assert_eq!(v["id"], uuid);
+    }
+
+    #[test]
+    fn identifiers_skip_only_the_shape_rule_and_lose_their_emails() {
+        let long = "claude-rocco-qwen38-flash-next-uncensored";
+        // the shape rule alone would mask this model
+        assert_eq!(mask_secrets(long), "[redacted]");
+        for keep in [
+            long,
+            "gemini-4-hydrogen-medium",
+            "rocco · rocco · claude-rocco-qwen38-flash-next-uncensored",
+            "qwen3-coder-plus(openai)",
+            "Gemini 4 Hydrogen (Medium)",
+            // a version after `@` is not an email domain
+            "claude-sonnet-4@20250514",
+        ] {
+            assert_eq!(mask_identifier(keep), keep);
+        }
+        for (t, secret) in [
+            ("Authorization: Bearer FAKE-BEARER-1", "FAKE-BEARER-1"),
+            ("token:FAKEsecret123", "FAKEsecret123"),
+            ("api_key=FAKE-KEY-2", "FAKE-KEY-2"),
+            ("Cookie: sid=FAKE-COOKIE-3", "FAKE-COOKIE-3"),
+            ("sk-FAKEFAKEFAKEFAKE1234", "sk-FAKE"),
+            ("by a@example.test.", "a@example.test"),
+            ("by jörg@exämple.test", "jörg"),
+        ] {
+            let m = mask_identifier(t);
+            assert!(
+                m.contains("[redacted]") && !m.contains(secret),
+                "{t} -> {m}"
+            );
+        }
+        assert_eq!(
+            mask_emails("mail a.b+c@example.test. Then x@y and v@1.2"),
+            "mail [redacted]. Then x@y and v@1.2"
+        );
+    }
+
+    #[test]
+    fn an_email_beside_unicode_punctuation_is_masked_and_the_punctuation_stays() {
+        // the domain scan took every non-ASCII byte as a letter, so a closing curly quote became
+        // part of the top-level domain, which then failed the letters-only check: the whole
+        // address was kept
+        for (t, want) in [
+            ("Shared by “a@example.test”", "Shared by “[redacted]”"),
+            ("Shared by ‘a@example.test’", "Shared by ‘[redacted]’"),
+            ("a@example.test—shared", "[redacted]—shared"),
+            ("owner – a@example.test – team", "owner – [redacted] – team"),
+            ("«a@example.test»", "«[redacted]»"),
+            ("‹a@example.test›", "‹[redacted]›"),
+            ("邮箱：a@example.test。", "邮箱：[redacted]。"),
+            ("「a@example.test」、", "「[redacted]」、"),
+            ("（a@example.test）", "（[redacted]）"),
+            ("a@example.test… more", "[redacted]… more"),
+            ("rocco · a@example.test·x", "rocco · [redacted]·x"),
+            ("a@example.test🙂", "[redacted]🙂"),
+            ("संपर्क@डाटामेल.भारत।", "[redacted]।"),
+            // decomposed accents (a letter plus a combining mark) stay inside the address
+            ("by jo\u{308}rg@exa\u{308}mple.test.", "by [redacted]."),
+            // at the very end of the text
+            ("shared by a@example.test", "shared by [redacted]"),
+            ("“shared by” jörg@exämple.test", "“shared by” [redacted]"),
+        ] {
+            assert_eq!(mask_emails(t), want, "mask_emails({t})");
+            assert_eq!(mask_identifier(t), want, "mask_identifier({t})");
+        }
+        // a version after `@` is still not an address
+        for keep in [
+            "claude-sonnet-4@20250514",
+            "“claude-sonnet-4@20250514”",
+            "x@y",
+        ] {
+            assert_eq!(mask_identifier(keep), keep);
+        }
     }
 
     #[test]

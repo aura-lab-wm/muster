@@ -1,10 +1,18 @@
 //! Plan windows: ONE collection shared by `/api/money`, the top bar, `aura money` and `aura routes`.
 //!
-//! Sources, newest reading of each (provider, window) wins:
+//! Sources, newest reading of each (provider, account, window) wins:
 //! - `rate_limit` events of live sessions (the server hands them in; they live in its memory),
 //! - `dsh-hub status --json` (Anthropic),
+//! - Codex's app-server, `account/rateLimits/read` (no thread, no prompt): Codex's own answer for
+//!   the account it is signed in with, which it names (`accountId`). This is the Codex source.
 //! - Codex's own rollout files, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, whose
-//!   `token_count` events carry `rate_limits`.
+//!   `token_count` events carry `rate_limits`. A fallback only: each file's first line
+//!   (`session_meta`) names the account that created the session (`creator_account_id`), and its
+//!   readings are tied to that account. A file that names none stays untied. Readings of an
+//!   account the app-server just answered for are dropped (the answer supersedes them).
+//!
+//! Every reading carries the account it was read for (`account.key`), and a route only shows
+//! the readings of the account its launch would use.
 //!
 //! Every other agent aura runs (Kimi Code, Grok, Copilot, Qwen Code, Antigravity,
 //! Muse) was checked on this Mac: none writes a plan or quota window to disk or sends one over
@@ -18,17 +26,26 @@
 use crate::accounts::{self, AccountSel, Env, Identity};
 use crate::clock::parse_rfc3339;
 use crate::routes::{ascii_prefix_rest, plan_use, PlanWindow, Route};
-use crate::{paths, proc, providers, sanitize};
+use crate::{paths, probe, proc, providers, sanitize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 /// A reading older than this is flagged stale.
 pub const STALE_S: u64 = 15 * 60;
 /// The most bytes read from the end of one rollout file.
 pub const TAIL_CAP: u64 = 512 * 1024;
+/// The most bytes read from the start of one rollout file for its `session_meta` line (real ones
+/// are 19-28 KB, most of it the session's instructions).
+pub const HEAD_CAP: u64 = 256 * 1024;
+/// How long one answer of Codex's app-server is reused by a long-running process (the server):
+/// the windows move slowly, and each read starts a Codex process.
+pub const CODEX_LIVE_TTL: Duration = Duration::from_secs(120);
+/// The source name of a reading from Codex's app-server.
+pub const CODEX_LIVE_SOURCE: &str = "codex app-server account/rateLimits/read";
 /// The most rollout files read.
 pub const MAX_FILES_READ: usize = 6;
 /// The most directory entries examined across all date folders in one scan.
@@ -176,6 +193,53 @@ pub struct Reading {
     pub at: u64,
 }
 
+/// The windows of one Codex limit bucket (`rate_limits` of a rollout event, or one snapshot of
+/// the app-server's answer), named as aura names them: `5-hour`, `weekly`, or `window N min`. A
+/// limit other than the plain `codex` one is scoped (a per-model limit) by its name. `windows` is
+/// `(used percent, length in minutes, resets at)` of the primary and secondary window; one with no
+/// length, or a percentage that is not a plain number, is skipped, never guessed.
+fn codex_bucket(
+    limit_id: Option<&str>,
+    limit_name: Option<&str>,
+    windows: [(Option<f64>, Option<u64>, Option<u64>); 2],
+    at: u64,
+) -> Vec<Reading> {
+    let scope = match limit_id {
+        None | Some("codex") => None,
+        Some(_) => Some(
+            limit_name
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(|n| sanitize::clean_trunc(n, 40))
+                .unwrap_or_else(|| "scoped".to_string()),
+        ),
+    };
+    let mut out = Vec::new();
+    for (pct, min, resets_at) in windows {
+        let (Some(pct), Some(min)) = (pct, min) else {
+            continue;
+        };
+        if !pct.is_finite() || !(0.0..=1000.0).contains(&pct) || min == 0 {
+            continue;
+        }
+        let base = match min {
+            300 => "5-hour".to_string(),
+            10080 => "weekly".to_string(),
+            m => format!("window {m} min"),
+        };
+        out.push(Reading {
+            window: match &scope {
+                Some(s) => format!("{base} {s}"),
+                None => base,
+            },
+            used_pct: pct,
+            resets_at,
+            at,
+        });
+    }
+    out
+}
+
 /// The windows of every `rate_limits` event in `bytes`, oldest first. `partial_head` drops the
 /// first line (a tail read starts mid-line). Truncated or foreign lines, a window with no length,
 /// and a percentage that is not a plain number are skipped, never guessed.
@@ -201,44 +265,46 @@ pub fn parse_rollout(bytes: &[u8], partial_head: bool) -> Vec<Reading> {
         if !rl.is_object() {
             continue;
         }
-        // a limit other than the plain "codex" one is scoped (a per-model limit)
-        let scope = match rl["limit_id"].as_str() {
-            None | Some("codex") => None,
-            Some(_) => Some(
-                rl["limit_name"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                    .map(|n| sanitize::clean_trunc(n, 40))
-                    .unwrap_or_else(|| "scoped".to_string()),
-            ),
+        let w = |k: &str| {
+            let w = &rl[k];
+            (
+                w["used_percent"].as_f64(),
+                w["window_minutes"].as_u64(),
+                w["resets_at"].as_u64(),
+            )
         };
-        for key in ["primary", "secondary"] {
-            let w = &rl[key];
-            let (Some(pct), Some(min)) = (w["used_percent"].as_f64(), w["window_minutes"].as_u64())
-            else {
-                continue;
-            };
-            if !pct.is_finite() || !(0.0..=1000.0).contains(&pct) || min == 0 {
-                continue;
-            }
-            let base = match min {
-                300 => "5-hour".to_string(),
-                10080 => "weekly".to_string(),
-                m => format!("window {m} min"),
-            };
-            out.push(Reading {
-                window: match &scope {
-                    Some(s) => format!("{base} {s}"),
-                    None => base,
-                },
-                used_pct: pct,
-                resets_at: w["resets_at"].as_u64(),
-                at,
-            });
-        }
+        out.extend(codex_bucket(
+            rl["limit_id"].as_str(),
+            rl["limit_name"].as_str(),
+            [w("primary"), w("secondary")],
+            at,
+        ));
     }
     out
+}
+
+/// The account a rollout's first line names: `payload.creator_account_id` of its `session_meta`.
+/// `head` is the start of the file; a first line longer than it, or one that is not a
+/// `session_meta`, names nobody.
+pub fn rollout_creator(head: &[u8]) -> Option<String> {
+    let end = head.iter().position(|b| *b == b'\n')?;
+    let v: Value = serde_json::from_slice(&head[..end]).ok()?;
+    if v["type"] != "session_meta" {
+        return None;
+    }
+    v["payload"]["creator_account_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The first [`HEAD_CAP`] bytes of an open file (from its start).
+fn read_head(f: &mut std::fs::File) -> Option<Vec<u8>> {
+    f.seek(SeekFrom::Start(0)).ok()?;
+    let mut b = Vec::new();
+    f.take(HEAD_CAP).read_to_end(&mut b).ok()?;
+    Some(b)
 }
 
 fn open_nofollow(p: &Path) -> std::io::Result<std::fs::File> {
@@ -264,9 +330,8 @@ pub fn read_tail_file(mut f: std::fs::File, cap: u64) -> std::io::Result<(Vec<u8
         return Err(std::io::Error::other("not a regular file"));
     }
     let cut = m.len() > cap;
-    if cut {
-        f.seek(SeekFrom::Start(m.len() - cap))?;
-    }
+    // from the start when it all fits: the head may already have been read from this handle
+    f.seek(SeekFrom::Start(if cut { m.len() - cap } else { 0 }))?;
     let mut b = Vec::new();
     (&mut f).take(cap).read_to_end(&mut b)?;
     Ok((b, cut))
@@ -300,45 +365,154 @@ pub fn codex_sessions_dir(home: &Path, env: &Env) -> PathBuf {
         .join("sessions")
 }
 
-/// The newest reading of each Codex window across the newest rollout files under `root`
-/// (`~/.codex/sessions`). A window whose `resets_at` has passed is flagged stale: the figure
-/// belongs to a window that has since rolled over.
-pub fn read_codex(root: &Path, now: u64) -> CodexRead {
-    let mut best: BTreeMap<String, Reading> = BTreeMap::new();
+/// One Codex reading as the `/money` document carries it, tied to `who` (untied when `None`). A
+/// window whose `resets_at` has passed is flagged stale: the figure belongs to a window that has
+/// since rolled over.
+fn codex_window(r: &Reading, now: u64, source: &str, who: Option<&Identity>) -> Value {
+    let mut w = [window_json(
+        "OpenAI",
+        &r.window,
+        r.used_pct,
+        json!(r.resets_at),
+        Some(now.saturating_sub(r.at)),
+        source,
+    )];
+    tag_account(&mut w, who);
+    let [mut w] = w;
+    if r.resets_at.is_some_and(|t| t <= now) {
+        w["stale"] = json!(true);
+        w["reset_passed"] = json!(true);
+    }
+    w
+}
+
+/// The newest reading of each (account, window) across the newest rollout files under `root`
+/// (`~/.codex/sessions`). Each file's readings are tied to the account its `session_meta` names
+/// (labelled as `login` when it is that account); a file that names none is untied.
+pub fn read_codex(root: &Path, now: u64, login: Option<&Identity>) -> CodexRead {
+    let mut best: BTreeMap<(Option<String>, String), Reading> = BTreeMap::new();
     let mut files_read = 0;
-    for f in newest_rollouts(root) {
+    for mut f in newest_rollouts(root) {
+        let creator = read_head(&mut f).and_then(|h| rollout_creator(&h));
         let Ok((bytes, cut)) = read_tail_file(f, TAIL_CAP) else {
             continue;
         };
         files_read += 1;
         for r in parse_rollout(&bytes, cut) {
-            if best.get(&r.window).is_none_or(|b| r.at >= b.at) {
-                best.insert(r.window.clone(), r);
+            let k = (creator.clone(), r.window.clone());
+            if best.get(&k).is_none_or(|b| r.at >= b.at) {
+                best.insert(k, r);
             }
         }
     }
     let windows = best
-        .into_values()
-        .map(|r| {
-            let mut w = window_json(
-                "OpenAI",
-                &r.window,
-                r.used_pct,
-                json!(r.resets_at),
-                Some(now.saturating_sub(r.at)),
-                "codex rollout file",
-            );
-            if r.resets_at.is_some_and(|t| t <= now) {
-                w["stale"] = json!(true);
-                w["reset_passed"] = json!(true);
-            }
-            w
+        .into_iter()
+        .map(|((creator, _), r)| {
+            let who = creator
+                .as_deref()
+                .and_then(|id| accounts::codex_identity_of(id, login));
+            codex_window(&r, now, "codex rollout file", who.as_ref())
         })
         .collect();
     CodexRead {
         windows,
         files_read,
     }
+}
+
+// ---- Codex's app-server ----
+
+/// One `account/rateLimits/read` answer of Codex's app-server and when it came (unix seconds).
+#[derive(Debug, Clone)]
+pub struct CodexLive {
+    pub result: Value,
+    pub at: u64,
+}
+
+/// The windows of an `account/rateLimits/read` answer, tied to the account it names
+/// (`accountId`; labelled as `login` when it is that account) and untied when it names none.
+/// The multi-bucket view (`rateLimitsByLimitId`) is read when present, else the single bucket
+/// (`rateLimits`); a window name met twice keeps its first reading.
+pub fn codex_live_windows(c: &CodexLive, now: u64, login: Option<&Identity>) -> Vec<Value> {
+    let r = &c.result;
+    let who = r["accountId"]
+        .as_str()
+        .and_then(|id| accounts::codex_identity_of(id, login));
+    let mut buckets: Vec<&Value> = r["rateLimitsByLimitId"]
+        .as_object()
+        .map(|m| m.values().collect())
+        .unwrap_or_default();
+    if buckets.is_empty() {
+        buckets.push(&r["rateLimits"]);
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for b in buckets.into_iter().filter(|b| b.is_object()) {
+        let w = |k: &str| {
+            let w = &b[k];
+            (
+                w["usedPercent"].as_f64(),
+                w["windowDurationMins"].as_u64(),
+                w["resetsAt"].as_u64(),
+            )
+        };
+        for x in codex_bucket(
+            b["limitId"].as_str(),
+            b["limitName"].as_str(),
+            [w("primary"), w("secondary")],
+            c.at,
+        ) {
+            if seen.insert(x.window.clone()) {
+                out.push(codex_window(&x, now, CODEX_LIVE_SOURCE, who.as_ref()));
+            }
+        }
+    }
+    out
+}
+
+/// Set to `off`, aura never asks Codex's app-server for its plan windows (the test suites set it:
+/// a test must not read the real account).
+pub const CODEX_LIVE_OFF_ENV: &str = "AURA_CODEX_RATE_LIMITS";
+
+/// Ask Codex's app-server, once, for the plan windows of the account it is signed in with (see
+/// [`probe::codex_rate_limits`]: no thread, no prompt). The Codex of aura's registry, first build.
+/// Codex is not started when its login names no account (an API key, or no login): there is no
+/// plan to read.
+pub fn load_codex_live() -> Result<CodexLive, String> {
+    if std::env::var_os(CODEX_LIVE_OFF_ENV).is_some_and(|v| v == "off") {
+        return Err(format!("not asked ({CODEX_LIVE_OFF_ENV}=off)"));
+    }
+    if accounts::codex_account(&paths::home(), &Env::from_process()).is_none() {
+        return Err("Codex is not signed in with an account".into());
+    }
+    let reg = crate::registry::Registry::builtin()
+        .map_err(|e| sanitize::clean_trunc(&e.to_string(), 120))?;
+    let m = reg.get("codex").ok_or("no codex agent in the registry")?;
+    let opts = probe::ProbeOpts {
+        timeout: Duration::from_secs(10),
+        ..probe::ProbeOpts::default()
+    };
+    let result = probe::codex_rate_limits(m, &opts)?;
+    Ok(CodexLive {
+        result,
+        at: unix_now(),
+    })
+}
+
+static CODEX_LIVE: Mutex<Option<(Instant, Result<CodexLive, String>)>> = Mutex::new(None);
+
+/// [`load_codex_live`], reused for `ttl` by this process. One caller reads at a time and the
+/// others wait for its answer, so a burst of requests starts one Codex process, not many.
+pub fn codex_live_cached(ttl: Duration) -> Result<CodexLive, String> {
+    let mut g = CODEX_LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = g.as_ref() {
+        if at.elapsed() < ttl {
+            return v.clone();
+        }
+    }
+    let v = load_codex_live();
+    *g = Some((Instant::now(), v.clone()));
+    v
 }
 
 // ---- dsh-hub ----
@@ -417,8 +591,11 @@ pub struct Inputs<'a> {
     pub live: Vec<Value>,
     /// `dsh-hub status --json`, or why it is missing.
     pub hub: Result<&'a Value, Option<&'a str>>,
-    /// The user's home directory when the on-disk sources are to be read (Codex's rollout files);
-    /// `None` reads no file and lists no provider as unsourced.
+    /// Codex's app-server answer (`account/rateLimits/read`), or why it is missing (`None`: not
+    /// asked).
+    pub codex_live: Result<&'a CodexLive, Option<&'a str>>,
+    /// The user's home directory when the on-disk sources are to be read (Codex's rollout files
+    /// and its login, for labels); `None` reads no file and lists no provider as unsourced.
     pub disk_home: Option<&'a Path>,
     pub now: u64,
 }
@@ -455,20 +632,56 @@ pub fn collect(i: &Inputs) -> Collected {
             "why": e.map(str::to_string).unwrap_or_else(|| "not read".into())}),
         ),
     }
+    // the CODEX_HOME that codex runs with: its login labels the readings, its rollouts are read
+    let codex_env = Env::from_process();
+    let login = i
+        .disk_home
+        .and_then(|h| accounts::codex_account(h, &codex_env));
+    // Codex's own answer for the account it is signed in with comes first: on an equal age it
+    // wins, and the rollout readings of the account it answered for are dropped below
+    let mut answered = BTreeSet::new();
+    match i.codex_live {
+        Ok(c) => {
+            let ws = codex_live_windows(c, now, login.as_ref());
+            let n = ws.len();
+            let tied = ws.iter().any(|w| w["account"].is_object());
+            answered.extend(
+                ws.iter()
+                    .filter_map(|w| w["account"]["key"].as_str().map(str::to_string)),
+            );
+            sources.push(json!({"name": CODEX_LIVE_SOURCE, "kind": "plan windows",
+                "gives": "plan window", "used": n > 0, "windows": n, "age_s": now.saturating_sub(c.at),
+                "why": if n == 0 { "Codex answered with no plan window." }
+                       else if tied { "Codex's own answer for the account it is signed in with (no thread, no prompt)." }
+                       else { "Codex answered without naming its account, so its windows apply to no route." }}));
+            windows.extend(ws);
+        }
+        Err(e) => sources.push(json!({"name": CODEX_LIVE_SOURCE, "kind": "plan windows",
+            "gives": "plan window", "used": false, "error": e,
+            "why": e.map(str::to_string).unwrap_or_else(|| "not read".into())})),
+    }
     if let Some(home) = i.disk_home {
-        // the rollouts of the CODEX_HOME that codex runs with (the one identity is read from too)
-        let c = read_codex(&codex_sessions_dir(home, &Env::from_process()), now);
-        let n = c.windows.len();
-        let age = c.windows.iter().filter_map(|w| w["age_s"].as_u64()).min();
+        let c = read_codex(&codex_sessions_dir(home, &codex_env), now, login.as_ref());
+        // A rollout is written by the account its session_meta names, and its readings are tied
+        // to it (never stamped with whoever is signed in now). They are the fallback: an account
+        // the app-server just answered for keeps only that answer.
+        let cw: Vec<Value> = c
+            .windows
+            .into_iter()
+            .filter(|w| {
+                w["account"]["key"]
+                    .as_str()
+                    .is_none_or(|k| !answered.contains(k))
+            })
+            .collect();
+        let n = cw.len();
+        let age = cw.iter().filter_map(|w| w["age_s"].as_u64()).min();
         sources.push(json!({"name": "codex rollout files (~/.codex/sessions)", "kind": "plan windows",
             "gives": "plan window", "used": n > 0, "windows": n, "age_s": age, "files_read": c.files_read,
-            "why": if n > 0 { "Newest rate_limits reading per window from Codex's own session files." }
+            "tied": cw.iter().filter(|w| w["account"].is_object()).count(),
+            "why": if n > 0 { "Newest rate_limits reading per account and window from Codex's own session files, each tied to the account its session names; used for accounts Codex's app-server did not answer for." }
+                   else if !answered.is_empty() { "Not needed: Codex's app-server answered for the signed-in account." }
                    else { "No recent Codex session file holds a rate_limits reading." }}));
-        // A rollout is written by whichever account was signed in when that session ran, and the
-        // file does not say which. The reading is left untied (never stamped with whoever is signed
-        // in now), so no account is shown another account's percentage.
-        let mut cw = c.windows;
-        tag_account(&mut cw, None);
         windows.extend(cw);
     }
     let windows = reconcile_windows(windows);
@@ -493,9 +706,14 @@ pub fn collect(i: &Inputs) -> Collected {
     }
     if i.disk_home.is_some() {
         if !has("openai") {
+            let live = match i.codex_live {
+                Ok(_) => "Codex's app-server reported no plan window".to_string(),
+                Err(Some(e)) => format!("Codex's app-server did not answer ({e})"),
+                Err(None) => "Codex's app-server was not asked".to_string(),
+            };
             missing.push(json!({"provider": "OpenAI", "provider_label": "OpenAI",
                 "label": "Plan windows",
-                "reason": "no recent Codex session file holds a rate_limits reading"}));
+                "reason": format!("{live}, and no recent Codex session file holds a rate_limits reading")}));
         }
         for (id, label, reason) in UNSOURCED {
             if !has(id) {
@@ -511,17 +729,24 @@ pub fn collect(i: &Inputs) -> Collected {
     }
 }
 
-/// The collection for a process with no live sessions (the CLI): the hub and the files.
+/// The collection for a process with no live sessions (the CLI): the hub, Codex's app-server
+/// and the files.
 pub fn collect_local(now: u64) -> Collected {
-    let hub = load_hub();
-    let err = hub.as_ref().err().cloned();
+    let (hub, codex) = std::thread::scope(|sc| {
+        let codex = sc.spawn(|| codex_live_cached(CODEX_LIVE_TTL));
+        let hub = load_hub();
+        (
+            hub,
+            codex
+                .join()
+                .unwrap_or_else(|_| Err("the read stopped".into())),
+        )
+    });
     let home = paths::home();
     collect(&Inputs {
         live: Vec::new(),
-        hub: match &hub {
-            Ok(v) => Ok(v),
-            Err(_) => Err(err.as_deref()),
-        },
+        hub: hub.as_ref().map_err(|e| Some(e.as_str())),
+        codex_live: codex.as_ref().map_err(|e| Some(e.as_str())),
         disk_home: Some(&home),
         now,
     })
@@ -572,7 +797,8 @@ pub fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// Providers whose plan windows are read per account (the hub's identity, Codex's id_token).
+/// Providers whose plan windows are read per account (the hub's identity; the account Codex's
+/// app-server names, or the one a rollout's session names).
 const ACCOUNT_AWARE: [&str; 2] = ["anthropic", "openai"];
 
 /// What a plan route shows: the text (`5h 5% · week 6%`, `On your plan` when no window applies,
@@ -587,7 +813,8 @@ pub fn route_plan_use(
     now: u64,
     account: Option<&AccountSel>,
 ) -> Option<(String, Option<Value>)> {
-    if r.kind == "gateway" {
+    // a gateway route, or a model the agent sends to another endpoint: no plan window is its
+    if r.kind == "gateway" || r.billing == "unknown" {
         return None;
     }
     let provider =
@@ -704,7 +931,7 @@ mod tests {
             &[line("2026-11-15T07:00:00Z", 3.0, 10080, NOW + 5000)],
         );
         let at = parse_rfc3339("2026-11-15T16:30:00Z").unwrap();
-        let c = read_codex(&root, at + 60);
+        let c = read_codex(&root, at + 60, None);
         assert_eq!(c.files_read, 2);
         assert_eq!(c.windows.len(), 1);
         let w = &c.windows[0];
@@ -717,7 +944,7 @@ mod tests {
         assert_eq!(w["stale"], false);
         assert_eq!(w["window_id"], "week");
         // the same reading, read after its window reset, is flagged stale
-        let late = read_codex(&root, NOW + 6000);
+        let late = read_codex(&root, NOW + 6000, None);
         assert_eq!(late.windows[0]["stale"], true);
         assert_eq!(late.windows[0]["reset_passed"], true);
     }
@@ -734,7 +961,7 @@ mod tests {
         assert!(std::fs::metadata(&p).unwrap().len() > TAIL_CAP);
         let (b, cut) = read_tail(&p, TAIL_CAP).unwrap();
         assert!(cut && b.len() as u64 <= TAIL_CAP);
-        let c = read_codex(&root, NOW);
+        let c = read_codex(&root, NOW, None);
         assert_eq!(c.windows[0]["used_pct"], 6.0);
     }
 
@@ -754,7 +981,9 @@ mod tests {
         // resolved once and read; only what is below it is never followed
         symlink(&outside, t.path().join("sessions")).unwrap();
         assert_eq!(
-            read_codex(&t.path().join("sessions"), NOW).windows.len(),
+            read_codex(&t.path().join("sessions"), NOW, None)
+                .windows
+                .len(),
             1,
             "a symlinked root is the user's choice"
         );
@@ -762,7 +991,7 @@ mod tests {
         let root = t.path().join("real");
         std::fs::create_dir_all(root.join("2026/11")).unwrap();
         symlink(outside.join("2026/11/15"), root.join("2026/11/15")).unwrap();
-        assert!(read_codex(&root, NOW).windows.is_empty());
+        assert!(read_codex(&root, NOW, None).windows.is_empty());
         // a rollout file is a link
         let d = root.join("2026/11/16");
         std::fs::create_dir_all(&d).unwrap();
@@ -771,7 +1000,7 @@ mod tests {
             d.join("rollout-l.jsonl"),
         )
         .unwrap();
-        assert!(read_codex(&root, NOW).windows.is_empty());
+        assert!(read_codex(&root, NOW, None).windows.is_empty());
         // and a direct read of a link is refused
         assert!(read_tail(&d.join("rollout-l.jsonl"), 100).is_err());
     }
@@ -792,17 +1021,17 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         // a symlinked YEAR folder
         symlink(outside.join("2026"), root.join("2026")).unwrap();
-        assert!(read_codex(&root, NOW).windows.is_empty());
+        assert!(read_codex(&root, NOW, None).windows.is_empty());
         std::fs::remove_file(root.join("2026")).unwrap();
         // a symlinked MONTH folder
         std::fs::create_dir_all(root.join("2026")).unwrap();
         symlink(outside.join("2026/11"), root.join("2026/11")).unwrap();
-        assert!(read_codex(&root, NOW).windows.is_empty());
+        assert!(read_codex(&root, NOW, None).windows.is_empty());
         std::fs::remove_file(root.join("2026/11")).unwrap();
         // a symlinked DAY folder
         std::fs::create_dir_all(root.join("2026/11")).unwrap();
         symlink(outside.join("2026/11/15"), root.join("2026/11/15")).unwrap();
-        assert!(read_codex(&root, NOW).windows.is_empty());
+        assert!(read_codex(&root, NOW, None).windows.is_empty());
         std::fs::remove_file(root.join("2026/11/15")).unwrap();
         // a symlinked rollout FILE inside a real day folder
         std::fs::create_dir_all(root.join("2026/11/15")).unwrap();
@@ -811,7 +1040,7 @@ mod tests {
             root.join("2026/11/15/rollout-l.jsonl"),
         )
         .unwrap();
-        assert!(read_codex(&root, NOW).windows.is_empty());
+        assert!(read_codex(&root, NOW, None).windows.is_empty());
     }
 
     #[cfg(unix)]
@@ -890,7 +1119,7 @@ mod tests {
         )
         .unwrap();
         drop(f);
-        let c = read_codex(&root, parse_rfc3339("2026-11-15T16:01:00Z").unwrap());
+        let c = read_codex(&root, parse_rfc3339("2026-11-15T16:01:00Z").unwrap(), None);
         assert_eq!(c.windows.len(), 1);
         assert_eq!(
             c.windows[0]["used_pct"], 55.0,
@@ -914,6 +1143,7 @@ mod tests {
         let c = collect(&Inputs {
             live: vec![],
             hub: Err(Some("x")),
+            codex_live: Err(None),
             disk_home: Some(t.path()),
             now: NOW,
         });
@@ -927,6 +1157,7 @@ mod tests {
         let before = collect(&Inputs {
             live: vec![],
             hub: Err(Some("x")),
+            codex_live: Err(None),
             disk_home: Some(t.path()),
             now: NOW - 2000,
         });
@@ -948,8 +1179,10 @@ mod tests {
     #[test]
     fn a_missing_root_or_an_empty_one_reads_nothing() {
         let t = tempfile::tempdir().unwrap();
-        assert!(read_codex(&t.path().join("none"), NOW).windows.is_empty());
-        assert!(read_codex(t.path(), NOW).windows.is_empty());
+        assert!(read_codex(&t.path().join("none"), NOW, None)
+            .windows
+            .is_empty());
+        assert!(read_codex(t.path(), NOW, None).windows.is_empty());
     }
 
     fn w(provider: &str, window: &str, pct: f64, age: Option<u64>, source: &str) -> Value {
@@ -1007,6 +1240,7 @@ mod tests {
         let c = collect(&Inputs {
             live: vec![],
             hub: Err(Some("x")),
+            codex_live: Err(None),
             disk_home: Some(t.path()),
             now,
         });
@@ -1077,6 +1311,7 @@ mod tests {
         let c = collect(&Inputs {
             live: vec![],
             hub: Ok(&hub),
+            codex_live: Err(None),
             disk_home: Some(t.path()),
             now,
         });
@@ -1113,6 +1348,7 @@ mod tests {
         let n = collect(&Inputs {
             live: vec![],
             hub: Ok(&hub),
+            codex_live: Err(None),
             disk_home: None,
             now,
         });
@@ -1134,6 +1370,7 @@ mod tests {
         let c = collect(&Inputs {
             live,
             hub: Err(Some("x")),
+            codex_live: Err(None),
             disk_home: Some(t.path()),
             now: NOW,
         });
@@ -1363,6 +1600,423 @@ mod tests {
             tagged("Anthropic", "weekly", 40.0, &b),
         ]);
         assert_eq!(ws.len(), 2);
+    }
+
+    // ---- Codex readings tied to the account that wrote or answered them ----
+
+    /// A `session_meta` first line shaped like a real one (codex-cli 0.167.2): the account that
+    /// created the session is `payload.creator_account_id`. Every value is fake.
+    fn meta(account: &str) -> String {
+        format!(
+            r#"{{"timestamp":"2026-11-15T16:00:00.000Z","type":"session_meta","ordinal":0,"payload":{{"creator_user_id":"FAKE-USER-1","creator_account_id":"{account}","session_id":"FAKE-THREAD-1","id":"FAKE-THREAD-1","timestamp":"2026-11-15T16:00:00.000Z","cwd":"/tmp/fake","runtime_workspace_roots":["/tmp/fake"],"originator":"codex_exec","cli_version":"0.167.2","source":"exec","model_provider":"openai","base_instructions":{{"provenance":"builtin","text":"{}"}},"history_mode":"full","context_window":{{"window_id":"FAKE-W"}},"git":{{}}}}}}"#,
+            "x".repeat(20_000)
+        )
+    }
+
+    /// `~/.codex/auth.json` signed in to `account` (identity fields only, fake values).
+    fn codex_login_as(home: &Path, account: &str) {
+        let p = home.join(".codex/auth.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(
+            p,
+            format!(
+                r#"{{"auth_mode":"chatgpt","tokens":{{"account_id":"{account}","access_token":"FAKE-TOKEN-1"}}}}"#
+            ),
+        )
+        .unwrap();
+    }
+
+    fn codex_launch(home: &Path) -> AccountSel {
+        let reg = crate::registry::Registry::builtin().unwrap();
+        accounts::resolve_named(reg.get("codex").unwrap(), None, home, &Env::default(), None).sel()
+    }
+
+    fn codex_plan_route() -> Route {
+        let reg = crate::registry::Registry::builtin().unwrap();
+        crate::routes::routes_for(reg.get("codex").unwrap(), &[])
+            .routes
+            .into_iter()
+            .find(|r| r.kind == "plan")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_rollout_reading_is_tied_to_the_account_its_session_names() {
+        let t = tempfile::tempdir().unwrap();
+        let sessions = t.path().join(".codex/sessions");
+        codex_login_as(t.path(), "FAKE-ACCT-A");
+        // A's own session at 73%, an older session of account B at 100%, a file with no meta
+        rollout(
+            &sessions,
+            "2026/11/15",
+            "rollout-a.jsonl",
+            &[
+                meta("FAKE-ACCT-A"),
+                line("2026-11-15T16:30:00Z", 73.0, 10080, NOW + 5000),
+            ],
+        );
+        rollout(
+            &sessions,
+            "2026/11/14",
+            "rollout-b.jsonl",
+            &[
+                meta("FAKE-ACCT-B"),
+                line("2026-11-15T16:31:00Z", 100.0, 10080, NOW + 5000),
+            ],
+        );
+        let now = parse_rfc3339("2026-11-15T16:32:00Z").unwrap();
+        let c = collect(&Inputs {
+            live: vec![],
+            hub: Err(Some("x")),
+            codex_live: Err(None),
+            disk_home: Some(t.path()),
+            now,
+        });
+        let a = c
+            .windows
+            .iter()
+            .find(|w| w["account"]["key"] == "openai:FAKE-ACCT-A")
+            .unwrap_or_else(|| panic!("no window tied to A: {:?}", c.windows));
+        assert_eq!(a["used_pct"], 73.0);
+        // the label is the signed-in login's own when it is that account
+        let sel = codex_launch(t.path());
+        assert_eq!(a["account"]["label"], sel.label.as_str());
+        let b = c
+            .windows
+            .iter()
+            .find(|w| w["account"]["key"] == "openai:FAKE-ACCT-B")
+            .unwrap();
+        assert_eq!(b["used_pct"], 100.0);
+        // the route of A shows A's week and is not blocked by B's 100%
+        let (text, limit) =
+            route_plan_use(&codex_plan_route(), &c.windows, now, Some(&sel)).unwrap();
+        assert_eq!(text, "week 73%");
+        assert!(limit.is_none(), "B's 100% blocked A: {limit:?}");
+    }
+
+    /// One limit bucket of an `account/rateLimits/read` answer, shaped like the one codex-cli
+    /// 0.167.2 sent on a real login (2026-11-15). Every value is fake.
+    fn snap(limit_id: &str, name: Option<&str>, primary: Value, secondary: Value) -> Value {
+        json!({"credits": {"balance": "0", "hasCredits": false, "unlimited": false},
+            "individualLimit": null, "limitId": limit_id, "limitName": name, "normalModelSlug": null,
+            "planType": "pro", "primary": primary, "rateLimitReachedType": null,
+            "secondary": secondary, "spendControlReached": false})
+    }
+
+    fn win(pct: u64, mins: u64, reset: u64) -> Value {
+        json!({"usedPercent": pct, "windowDurationMins": mins, "resetsAt": reset})
+    }
+
+    /// A whole answer: the single-bucket view and the multi-bucket view, as the real one has both.
+    fn answer(account: Option<&str>, pct: u64, at: u64) -> CodexLive {
+        let s = snap("codex", None, win(pct, 10080, NOW + 5000), Value::Null);
+        CodexLive {
+            result: json!({"accountId": account, "ordinaryUsageAllowed": true,
+                "rateLimitResetCredits": {"availableCount": 0, "credits": null}, "rateLimitUpsell": null,
+                "rateLimits": s, "rateLimitsByLimitId": {"codex": s}}),
+            at,
+        }
+    }
+
+    fn collect_with(home: &Path, live: &CodexLive, now: u64) -> Collected {
+        collect(&Inputs {
+            live: vec![],
+            hub: Err(Some("x")),
+            codex_live: Ok(live),
+            disk_home: Some(home),
+            now,
+        })
+    }
+
+    #[test]
+    fn the_app_servers_answer_is_tied_to_the_account_it_names() {
+        let t = tempfile::tempdir().unwrap();
+        codex_login_as(t.path(), "FAKE-ACCT-A");
+        let now = NOW;
+        let c = collect_with(t.path(), &answer(Some("FAKE-ACCT-A"), 41, now - 30), now);
+        let ws: Vec<_> = c
+            .windows
+            .iter()
+            .filter(|w| w["provider"] == "OpenAI")
+            .collect();
+        assert_eq!(
+            ws.len(),
+            1,
+            "one window, though both views carry it: {ws:?}"
+        );
+        assert_eq!(ws[0]["source"], CODEX_LIVE_SOURCE);
+        assert_eq!(ws[0]["account"]["key"], "openai:FAKE-ACCT-A");
+        assert_eq!(ws[0]["age_s"], 30);
+        let a = codex_launch(t.path());
+        assert_eq!(ws[0]["account"]["label"], a.label.as_str());
+        let r = codex_plan_route();
+        assert_eq!(
+            route_plan_use(&r, &c.windows, now, Some(&a)).unwrap().0,
+            "week 41%"
+        );
+        assert!(c
+            .sources
+            .iter()
+            .any(|s| s["name"] == CODEX_LIVE_SOURCE && s["used"] == true));
+        // B is signed in now; the answer A gave (even at 100%) is never B's
+        codex_login_as(t.path(), "FAKE-ACCT-B");
+        let c = collect_with(t.path(), &answer(Some("FAKE-ACCT-A"), 100, now - 30), now);
+        let b = codex_launch(t.path());
+        let (text, limit) = route_plan_use(&r, &c.windows, now, Some(&b)).unwrap();
+        assert_eq!(text, format!("not reported for {}", b.label));
+        assert!(limit.is_none(), "A's 100% blocked B");
+        // and the window is still listed, for A, with A's bare label (A is not signed in)
+        let w = c
+            .windows
+            .iter()
+            .find(|w| w["provider"] == "OpenAI")
+            .unwrap();
+        assert_eq!(w["account"]["key"], "openai:FAKE-ACCT-A");
+        assert_eq!(w["account"]["label"], "OpenAI account");
+    }
+
+    #[test]
+    fn the_answer_supersedes_the_rollouts_of_its_account_and_keeps_the_others() {
+        let t = tempfile::tempdir().unwrap();
+        let sessions = t.path().join(".codex/sessions");
+        codex_login_as(t.path(), "FAKE-ACCT-A");
+        let now = parse_rfc3339("2026-11-15T16:40:00Z").unwrap();
+        // A's rollout says 100% (and has a 5-hour window the answer does not have); B's says 60%
+        let mut five = line("2026-11-15T16:39:00Z", 100.0, 300, NOW + 5000);
+        five.push('\n');
+        five.push_str(&line("2026-11-15T16:39:00Z", 100.0, 10080, NOW + 5000));
+        rollout(
+            &sessions,
+            "2026/11/15",
+            "rollout-a.jsonl",
+            &[meta("FAKE-ACCT-A"), five],
+        );
+        rollout(
+            &sessions,
+            "2026/11/15",
+            "rollout-b.jsonl",
+            &[
+                meta("FAKE-ACCT-B"),
+                line("2026-11-15T16:00:00Z", 60.0, 10080, NOW + 5000),
+            ],
+        );
+        // the app-server's answer for A, read 90 s ago (older than A's rollout line)
+        let c = collect_with(t.path(), &answer(Some("FAKE-ACCT-A"), 41, now - 90), now);
+        let mine: Vec<_> = c
+            .windows
+            .iter()
+            .filter(|w| w["account"]["key"] == "openai:FAKE-ACCT-A")
+            .collect();
+        assert_eq!(mine.len(), 1, "{mine:?}");
+        assert_eq!(mine[0]["used_pct"], 41.0);
+        assert_eq!(mine[0]["source"], CODEX_LIVE_SOURCE);
+        let theirs: Vec<_> = c
+            .windows
+            .iter()
+            .filter(|w| w["account"]["key"] == "openai:FAKE-ACCT-B")
+            .collect();
+        assert_eq!(theirs.len(), 1);
+        assert_eq!(theirs[0]["source"], "codex rollout file");
+        let (text, limit) = route_plan_use(
+            &codex_plan_route(),
+            &c.windows,
+            now,
+            Some(&codex_launch(t.path())),
+        )
+        .unwrap();
+        assert_eq!(text, "week 41%");
+        assert!(
+            limit.is_none(),
+            "a superseded rollout reading blocked the route"
+        );
+        let roll = c
+            .sources
+            .iter()
+            .find(|s| s["name"].as_str().unwrap().starts_with("codex rollout"))
+            .unwrap();
+        assert_eq!(roll["tied"], 1);
+    }
+
+    #[test]
+    fn an_answer_that_names_no_account_applies_to_no_route() {
+        let t = tempfile::tempdir().unwrap();
+        codex_login_as(t.path(), "FAKE-ACCT-A");
+        let c = collect_with(t.path(), &answer(None, 41, NOW), NOW);
+        let w = c
+            .windows
+            .iter()
+            .find(|w| w["provider"] == "OpenAI")
+            .unwrap();
+        assert!(w["account"].is_null());
+        let a = codex_launch(t.path());
+        assert_eq!(
+            route_plan_use(&codex_plan_route(), &c.windows, NOW, Some(&a))
+                .unwrap()
+                .0,
+            format!("not reported for {}", a.label)
+        );
+        let s = c
+            .sources
+            .iter()
+            .find(|s| s["name"] == CODEX_LIVE_SOURCE)
+            .unwrap();
+        assert!(s["why"]
+            .as_str()
+            .unwrap()
+            .contains("without naming its account"));
+    }
+
+    #[test]
+    fn every_bucket_and_window_of_an_answer_is_named_as_the_rollouts_name_them() {
+        let by = json!({
+            "codex": snap("codex", None, win(12, 300, 9), win(30, 10080, 10)),
+            "codex_spark": snap("codex_spark", Some("Spark"), win(40, 10080, 11), Value::Null),
+            "codex_x": snap("codex_x", None, win(1, 45, 12), json!({"usedPercent": 5})),
+        });
+        let c = CodexLive {
+            result: json!({"accountId": "FAKE-ACCT-A", "rateLimits": by["codex"], "rateLimitsByLimitId": by}),
+            at: NOW,
+        };
+        let mut names: Vec<String> = codex_live_windows(&c, NOW, None)
+            .iter()
+            .map(|w| w["window"].as_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["5-hour", "weekly", "weekly Spark", "window 45 min scoped"]
+        );
+        // an answer with only the single-bucket view
+        let one = CodexLive {
+            result: json!({"accountId": "FAKE-ACCT-A", "rateLimits": by["codex"], "rateLimitsByLimitId": null}),
+            at: NOW,
+        };
+        assert_eq!(codex_live_windows(&one, NOW, None).len(), 2);
+        // a bad shape gives nothing and never panics
+        for bad in [
+            json!(null),
+            json!({"rateLimits": 5}),
+            json!({"rateLimitsByLimitId": []}),
+        ] {
+            let c = CodexLive {
+                result: bad,
+                at: NOW,
+            };
+            assert!(codex_live_windows(&c, NOW, None).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_failed_read_is_a_source_line_and_the_rollouts_still_count() {
+        let t = tempfile::tempdir().unwrap();
+        let sessions = t.path().join(".codex/sessions");
+        codex_login_as(t.path(), "FAKE-ACCT-A");
+        rollout(
+            &sessions,
+            "2026/11/15",
+            "rollout-a.jsonl",
+            &[
+                meta("FAKE-ACCT-A"),
+                line("2026-11-15T16:30:00Z", 7.0, 10080, NOW + 5000),
+            ],
+        );
+        let now = parse_rfc3339("2026-11-15T16:31:00Z").unwrap();
+        let c = collect(&Inputs {
+            live: vec![],
+            hub: Err(Some("x")),
+            codex_live: Err(Some("account/rateLimits/read: timed out")),
+            disk_home: Some(t.path()),
+            now,
+        });
+        let s = c
+            .sources
+            .iter()
+            .find(|s| s["name"] == CODEX_LIVE_SOURCE)
+            .unwrap();
+        assert_eq!(s["used"], false);
+        assert_eq!(s["error"], "account/rateLimits/read: timed out");
+        assert_eq!(
+            route_plan_use(
+                &codex_plan_route(),
+                &c.windows,
+                now,
+                Some(&codex_launch(t.path()))
+            )
+            .unwrap()
+            .0,
+            "week 7%"
+        );
+        // no reading anywhere: the missing line says why for both sources
+        let e = tempfile::tempdir().unwrap();
+        let c = collect(&Inputs {
+            live: vec![],
+            hub: Err(Some("x")),
+            codex_live: Err(Some("timed out")),
+            disk_home: Some(e.path()),
+            now,
+        });
+        let m = c
+            .missing
+            .iter()
+            .find(|m| m["provider"] == "OpenAI")
+            .unwrap();
+        let why = m["reason"].as_str().unwrap();
+        assert!(
+            why.contains("app-server did not answer (timed out)") && why.contains("session file"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_big_rollout_is_tied_by_its_first_line_and_the_tail_is_still_read() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("sessions");
+        let filler = "x".repeat(1000);
+        let mut lines = vec![meta("FAKE-ACCT-A")];
+        lines.extend((0..700).map(|_| format!("{{\"pad\":\"{filler}\"}}")));
+        lines.push(line("2026-11-15T02:00:00Z", 6.0, 10080, NOW + 5000));
+        let p = rollout(&root, "2026/11/15", "rollout-big.jsonl", &lines);
+        assert!(std::fs::metadata(&p).unwrap().len() > TAIL_CAP);
+        let c = read_codex(&root, NOW, None);
+        assert_eq!(c.windows.len(), 1);
+        assert_eq!(c.windows[0]["used_pct"], 6.0);
+        assert_eq!(c.windows[0]["account"]["key"], "openai:FAKE-ACCT-A");
+        // a small file is read whole after its head: the readings are not lost to the head read
+        let small = t.path().join("small");
+        rollout(
+            &small,
+            "2026/11/15",
+            "rollout-s.jsonl",
+            &[
+                meta("FAKE-ACCT-A"),
+                line("2026-11-15T02:00:00Z", 9.0, 10080, NOW + 5000),
+            ],
+        );
+        assert_eq!(read_codex(&small, NOW, None).windows[0]["used_pct"], 9.0);
+    }
+
+    #[test]
+    fn the_off_switch_asks_codex_nothing() {
+        // only this test reads the switch; no other test calls load_codex_live
+        std::env::set_var(CODEX_LIVE_OFF_ENV, "off");
+        let e = load_codex_live().unwrap_err();
+        std::env::remove_var(CODEX_LIVE_OFF_ENV);
+        assert_eq!(e, format!("not asked ({CODEX_LIVE_OFF_ENV}=off)"));
+    }
+
+    #[test]
+    fn only_a_session_meta_first_line_names_a_creator() {
+        let m = meta("FAKE-ACCT-A") + "\n";
+        assert_eq!(
+            rollout_creator(m.as_bytes()).as_deref(),
+            Some("FAKE-ACCT-A")
+        );
+        // a first line that is not the session's meta, or is cut before its end, names nobody
+        let ev = line("2026-11-15T02:00:00Z", 6.0, 10080, 1) + "\n" + &m;
+        assert_eq!(rollout_creator(ev.as_bytes()), None);
+        assert_eq!(rollout_creator(&m.as_bytes()[..m.len() / 2]), None);
+        assert_eq!(rollout_creator((meta("  ") + "\n").as_bytes()), None);
+        assert_eq!(rollout_creator(b"\xff\xfe\n"), None);
     }
 
     #[test]

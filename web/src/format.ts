@@ -195,8 +195,19 @@ export function buildText(description: string | undefined, version: string | nul
   return (description ?? "").replace("{version}", version ?? "").replace(/\s+,/g, ",").replace(/\s{2,}/g, " ").trim();
 }
 
-export function agentDisplay(name: string, display?: string): string {
-  return display && display.length ? display : titleCase(name);
+/** The agents' product names, for when the agents list could not be read: a screen then still says "Antigravity",
+ *  not the raw id "agy". */
+const KNOWN_AGENTS: Record<string, string> = {
+  claude: "Claude Code", codex: "Codex", grok: "Grok", agy: "Antigravity", qwen: "Qwen Code", kimi: "Kimi Code", dsh: "DSH", copilot: "Copilot", muse: "Muse",
+};
+
+export function agentDisplay(name: string, display?: string | null): string {
+  return display && display.length ? display : KNOWN_AGENTS[name] ?? titleCase(name);
+}
+
+/** An agent's display name from the agents list, else its product name: never the raw id. */
+export function displayOf(agents: { name: string; display?: string | null }[], id: string): string {
+  return agentDisplay(id, agents.find((a) => a.name === id)?.display);
 }
 
 export function modelName(label: string, model?: string): string {
@@ -254,4 +265,57 @@ export function rowTitle(s: { title?: string | null; cwd?: string }): string {
 export function modelOf(s: { label: string; route: string }): string {
   const parts = s.label.split("·").map((x) => x.trim());
   return parts.length >= 2 ? parts[1] : s.route.replace(/^claude-/, "");
+}
+
+/** "1 build", "5 builds": the count with its noun, singular for one. */
+export function counted(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/** A session's state in words, for lists and the palette; never the raw status id ("done", "exited"). */
+export function stateText(s: SessionStatus): string {
+  switch (s) {
+    case "done": case "exited": return "Ended";
+    case "error": return "Ended with an error";
+    case "waiting": return "Needs you";
+    case "streaming": return "Streaming";
+    case "idle": return "Idle";
+    case "starting": return "Starting";
+  }
+  return s;
+}
+
+/** The board's caption: how many routes the filters show, out of all of them, and across how many agents. */
+export function routesNote(shown: number, total: number, agents: number): string {
+  const of = shown === total ? "" : ` of ${total}`;
+  return `${shown}${of} ${total === 1 ? "route" : "routes"} across ${counted(agents, "agent")}, grouped by where ${shown === 1 ? "it runs" : "they run"}.`;
+}
+
+/** The context size beside a model's name, or null when there is none or the name already says it ("Opus 5.5 · 1M"). */
+export function sizeTag(model: string, size: number | null | undefined): string | null {
+  if (!size) return null;
+  const t = tokens(size);
+  return new RegExp(`(^|[^0-9.])${t.replace(".", "\\.")}$`, "i").test(model.trim()) ? null : t;
+}
+
+/** An agent's message as drawn: without the blank lines it starts with or the whitespace it ends with (an empty gap
+ *  on screen); the indentation of its first line and everything inside are kept. */
+export function messageText(text: string): string {
+  return text.replace(/^(?:[ \t]*\r?\n)+/, "").replace(/\s+$/, "");
+}
+
+/** A plan route's note under a header that already says "for <account>": the account is not repeated on every row
+ *  ("not reported for Antonio (Ultra)" -> "Not reported"), so the note fits its column. Anything else is unchanged. */
+export function planNote(text: string, account: string | null | undefined): string {
+  if (!account) return text;
+  const tail = ` for ${account}`;
+  if (!text.endsWith(tail) || text.length === tail.length) return text;
+  const t = text.slice(0, -tail.length).trim();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** A session in the palette: agent, model and its first prompt, so four "Grok · grok-4.7" rows can be told apart. */
+export function paletteLabel(agentName: string, s: { label: string; route: string; title?: string | null }): string {
+  const model = s.label.split("·")[1]?.trim() ?? s.route;
+  return `${agentName} · ${model}${s.title ? ` · ${s.title}` : ""}`;
 }

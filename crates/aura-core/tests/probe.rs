@@ -266,6 +266,50 @@ fn codex_initialize_then_model_list_and_nothing_else() {
     assert_eq!(methods, ["initialize", "initialized", "model/list"]);
 }
 
+/// A Codex manifest whose binary is the fake app-server (python + the fixture as its args).
+fn fake_codex_manifest(mode: &str, log: &Path) -> Manifest {
+    Manifest::parse(&format!(
+        "name=\"codex\"\ndisplay=\"Codex\"\ndriver=\"codex-app-server\"\nversion_args=[\"--version\"]\nheadless_args=['{}', '{mode}', '{}']\n[binary]\nname=\"{}\"\n",
+        fixture("fake_codex.py"),
+        log.display(),
+        python()
+    ))
+    .unwrap()
+}
+
+#[test]
+fn codex_rate_limits_is_one_read_with_no_thread_and_no_prompt() {
+    let log = log_path("codex-rl");
+    let r = aura_core::probe::codex_rate_limits(&fake_codex_manifest("", &log), &opts()).unwrap();
+    assert_eq!(r["accountId"], "FAKE-ACCT-A");
+    assert_eq!(r["rateLimits"]["primary"]["usedPercent"], 41);
+    assert_eq!(
+        r["rateLimitsByLimitId"]["codex"]["primary"]["windowDurationMins"],
+        10080
+    );
+    let sent = logged(&log);
+    let methods: Vec<&str> = sent.iter().filter_map(|m| m["method"].as_str()).collect();
+    assert_eq!(
+        methods,
+        ["initialize", "initialized", "account/rateLimits/read"],
+        "only the read: no thread/start, no turn/start"
+    );
+    assert_eq!(sent[2]["params"]["excludeResetCreditDetails"], true);
+}
+
+#[test]
+fn codex_rate_limits_returns_the_agents_refusal_and_never_panics() {
+    let log = log_path("codex-rl-err");
+    let e = aura_core::probe::codex_rate_limits(&fake_codex_manifest("rl-error", &log), &opts())
+        .unwrap_err();
+    assert!(
+        e.starts_with("account/rateLimits/read: not signed in"),
+        "{e}"
+    );
+    // an agent of another protocol is never asked
+    assert!(aura_core::probe::codex_rate_limits(&manifest("acp"), &opts()).is_err());
+}
+
 #[test]
 fn a_missing_executable_is_a_spawn_failure_not_a_panic() {
     let s = probe_one(
@@ -484,4 +528,126 @@ fn a_probe_launches_the_agent_with_its_launch_env() {
     let plain = manifest("acp");
     let got = aura_core::probe::capture_models(&plain, &argv("agent_acp.py", "envecho"), &opts());
     assert!(format!("{got:?}").contains("env-unset"), "{got:?}");
+}
+
+#[test]
+fn a_saved_sheet_keeps_the_model_ids_and_names_the_agent_offers() {
+    // the credential shape rule (a long run of letters and digits) turned real model ids into
+    // "[redacted]", which then showed as a route that could not start
+    let sheet = serde_json::json!({
+        "agent": "agy",
+        "models_offered": [
+            {"id": "gemini-4-hydrogen-medium", "name": "Gemini 4 Hydrogen (Medium)", "current": true},
+            {"id": "claude-sonnet-5-5-medium", "name": "claude-sonnet-5-5-medium", "current": false},
+            {"id": "qwen3-coder-plus-2026-11(openai)", "name": "qwen3-coder-plus-2026-11(openai)", "current": false},
+            {"id": "rocco/claude-rocco-qwen38-flash-next-uncensored", "name": "rocco · rocco · claude-rocco-qwen38-flash-next-uncensored", "current": false},
+            {"id": "rocco/whiterabbitneo-70b-tools", "name": "rocco · Mac Ollama · whiterabbitneo-70b-tools", "current": false},
+            {"id": "sk-FAKEFAKEFAKEFAKE1234567890", "name": "x", "current": false}
+        ],
+        "error": "upstream said token=FAKE-TOKEN-1234567890abcdefghij"
+    });
+    let out = aura_core::probe::sanitize_sheet(&sheet);
+    let ids: Vec<_> = out["models_offered"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        &ids[..3],
+        [
+            "gemini-4-hydrogen-medium",
+            "claude-sonnet-5-5-medium",
+            "qwen3-coder-plus-2026-11(openai)"
+        ]
+    );
+    assert_eq!(
+        out["models_offered"][0]["name"],
+        "Gemini 4 Hydrogen (Medium)"
+    );
+    // a secret-shaped "id" is still masked, and so is the rest of the sheet
+    // a display name with the gateway's middle dots keeps its text too
+    assert_eq!(
+        out["models_offered"][3]["name"],
+        "rocco · rocco · claude-rocco-qwen38-flash-next-uncensored"
+    );
+    assert_eq!(
+        out["models_offered"][4]["name"],
+        "rocco · Mac Ollama · whiterabbitneo-70b-tools"
+    );
+    assert!(!out.to_string().contains("sk-FAKEFAKE"), "{out}");
+    assert!(!out.to_string().contains("FAKE-TOKEN-1234567890"), "{out}");
+}
+
+#[test]
+fn a_saved_sheet_still_masks_credentials_and_emails_in_model_ids_and_names() {
+    // ids and names skip only the shape rule: a credential header, an assignment, a known
+    // credential prefix or an email address in them is masked as anywhere else in the sheet
+    let sheet = serde_json::json!({
+        "agent": "agy",
+        "models_offered": [
+            {"id": "gemini-4-hydrogen-medium", "name": "Authorization: Bearer FAKE-BEARER-TOKEN-1", "current": true},
+            {"id": "token:FAKEsecret123", "name": "rocco · rocco · claude-rocco-qwen38-flash-next-uncensored", "current": false},
+            {"id": "qwen3-coder-plus(openai)", "name": "shared by a@example.test", "current": false},
+            {"id": "sk-FAKEFAKEFAKEFAKE1234567890", "name": "x", "current": false},
+            {"id": "b@example.test", "name": "y", "current": false}
+        ]
+    });
+    let out = aura_core::probe::sanitize_sheet(&sheet);
+    let m = &out["models_offered"];
+    // real ids and names keep their text
+    assert_eq!(m[0]["id"], "gemini-4-hydrogen-medium");
+    assert_eq!(
+        m[1]["name"],
+        "rocco · rocco · claude-rocco-qwen38-flash-next-uncensored"
+    );
+    assert_eq!(m[2]["id"], "qwen3-coder-plus(openai)");
+    // credentials and emails in them do not
+    let all = out.to_string();
+    for secret in [
+        "FAKE-BEARER-TOKEN-1",
+        "FAKEsecret123",
+        "a@example.test",
+        "b@example.test",
+        "sk-FAKE",
+    ] {
+        assert!(!all.contains(secret), "{secret} survived in {all}");
+    }
+    // the text around a masked value stays
+    assert_eq!(m[0]["name"], "Authorization: Bearer [redacted]");
+    assert_eq!(m[1]["id"], "token:[redacted]");
+    assert_eq!(m[2]["name"], "shared by [redacted]");
+}
+
+#[test]
+fn a_saved_sheet_masks_emails_set_off_by_unicode_punctuation() {
+    // a closing curly quote, an em dash or a guillemet right after the address was read as part
+    // of its domain, the domain then failed the check, and the whole address was kept
+    let long = format!("{} “e@example.test”", "x".repeat(130));
+    let sheet = serde_json::json!({
+        "agent": "agy",
+        "models_offered": [
+            {"id": "gemini-4-hydrogen-medium", "name": "Shared by “a@example.test”", "current": true},
+            {"id": "qwen3-coder-plus(openai)", "name": "b@example.test—team", "current": false},
+            {"id": "rocco/whiterabbitneo-70b-tools", "name": "«c@example.test»", "current": false},
+            {"id": "“d@example.test”", "name": "by d2@exämple.test", "current": false},
+            {"id": "gemini-4-hydrogen-medium", "name": long, "current": false}
+        ]
+    });
+    let out = aura_core::probe::sanitize_sheet(&sheet);
+    let m = &out["models_offered"];
+    assert_eq!(m[0]["name"], "Shared by “[redacted]”");
+    assert_eq!(m[1]["name"], "[redacted]—team");
+    assert_eq!(m[2]["name"], "«[redacted]»");
+    // an id that is not a route id, and a name over the length bound, keep every rule
+    assert_eq!(m[3]["id"], "“[redacted]”");
+    assert_eq!(m[3]["name"], "by [redacted]");
+    assert!(
+        m[4]["name"].as_str().unwrap().ends_with(" “[redacted]”"),
+        "{}",
+        m[4]
+    );
+    let all = out.to_string();
+    assert!(!all.contains("@example.test"), "an address survived: {all}");
+    assert!(!all.contains("exämple"), "{all}");
 }

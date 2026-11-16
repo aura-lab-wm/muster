@@ -60,6 +60,7 @@ async fn a_gateway_start_that_fails_on_auth_does_not_blame_the_plan_login() {
             id: "fake-model-1".into(),
             name: "fake-model-1".into(),
             current: true,
+            endpoint: None,
         }]),
         argv_override: Some(vec![
             py.into(),
@@ -158,9 +159,17 @@ fn every_shipped_plan_route_runs_on_the_plan_login() {
             &env,
             None,
         );
+        let a = aura_core::accounts::Identity::new(
+            Some("a@example.test".into()),
+            None,
+            None,
+            None,
+            None,
+        )
+        .map(|i| i.key());
         assert_eq!(
-            l.key().as_deref(),
-            Some("email:a@example.test"),
+            l.key(),
+            a,
             "route {} ({}) captures the plan account",
             r.id,
             r.billing

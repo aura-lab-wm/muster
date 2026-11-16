@@ -61,6 +61,9 @@ pub struct CodexAppServer {
     last: Totals,
     perms: HashMap<String, PendingPerm>,
     perm_order: Vec<String>,
+    /// Set when the session must end (a turn rerouted to a model the session does not run): the
+    /// host kills the agent before it reads another line.
+    drift: Option<String>,
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -93,6 +96,47 @@ fn window_name(mins: Option<u64>) -> String {
 }
 
 impl CodexAppServer {
+    /// `model/rerouted` (codex 0.167.2: `{threadId, turnId, fromModel, toModel, reason}`): the turn
+    /// goes on on `toModel`. Unless that is the model this session runs (the one it sends with
+    /// every turn, else the one `thread/start` reported), the session is ended before anything
+    /// more of the turn is read, and later prompts are refused.
+    fn rerouted(&mut self, p: &Value, cx: &mut Ctx) {
+        let want = self
+            .model
+            .clone()
+            .or_else(|| self.info.model_reported.clone());
+        let to = s(p, "toModel").map(str::trim).filter(|t| !t.is_empty());
+        let ok = match (&want, to) {
+            (Some(want), Some(to)) => {
+                !aura_core::denylist::is_banned(to) && crate::launch::model_matches(want, to)
+            }
+            _ => false,
+        };
+        if ok {
+            cx.emit(Body::Notice {
+                level: "info".into(),
+                message: "codex rerouted the turn to the model it already runs".into(),
+            });
+            return;
+        }
+        let shown = match to {
+            Some(t) if aura_core::denylist::is_banned(t) => {
+                aura_core::denylist::BANNED_PLACEHOLDER.to_string()
+            }
+            Some(t) => aura_core::sanitize::mask_trunc(t, 80),
+            None => "a model it does not name".into(),
+        };
+        let asked = want
+            .as_deref()
+            .map(|w| aura_core::sanitize::clean_trunc(w, 80))
+            .unwrap_or_else(|| "the model it started on".into());
+        let msg = format!(
+            "codex rerouted the turn to {shown}, not {asked}; the session was stopped, nothing more was sent"
+        );
+        cx.error(ErrorKind::Agent, &msg, false);
+        self.drift = Some(msg);
+    }
+
     fn request(&mut self, cx: &mut Ctx, p: Pending, method: &str, params: Value) {
         self.next_id += 1;
         self.pending.insert(self.next_id, p);
@@ -454,13 +498,7 @@ impl CodexAppServer {
                     p.get("willRetry").and_then(Value::as_bool).unwrap_or(false),
                 );
             }
-            "model/rerouted" => {
-                cx.emit(Body::Notice {
-                    level: "warn".into(),
-                    message: "codex rerouted the model".into(),
-                });
-                cx.unmapped(method, p);
-            }
+            "model/rerouted" => self.rerouted(p, cx),
             "turn/started" => {
                 if let Some(t) = p.pointer("/turn/id").and_then(Value::as_str) {
                     self.turn_id = Some(t.to_string());
@@ -600,6 +638,7 @@ impl Proto for CodexAppServer {
             last: Totals::default(),
             perms: HashMap::new(),
             perm_order: Vec::new(),
+            drift: None,
         }
     }
 
@@ -614,6 +653,11 @@ impl Proto for CodexAppServer {
     }
 
     fn frame(&mut self, f: Frame, cx: &mut Ctx) {
+        // After a reroute the session is over: whatever codex had already written for the
+        // rerouted turn (read while the host drains stdout) is dropped, not shown or counted.
+        if self.drift.is_some() {
+            return;
+        }
         match f {
             Frame::Response { id, result, error } => {
                 self.on_response(&id, result.as_ref(), error.as_ref(), cx)
@@ -709,6 +753,10 @@ impl Proto for CodexAppServer {
 
     fn failed(&self) -> Option<String> {
         self.failed.clone()
+    }
+
+    fn fatal(&self) -> Option<String> {
+        self.drift.clone()
     }
 
     fn info(&self) -> SessionInfo {

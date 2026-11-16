@@ -8,6 +8,7 @@ import markUrl from "../assets/aura-mark-on-chrome.svg";
 import { BrandIcon } from "../components/BrandIcon";
 import { ToastStack } from "../components/Toasts";
 import { Chip, Meter } from "../components/ui";
+import { displayOf } from "../format";
 import { answerRequest, answeringSessions, pendingWord, requestKey, useHiddenRequests } from "../state/answered";
 import { inboxOf } from "../state/inbox";
 import { usePending } from "../state/pending";
@@ -79,7 +80,7 @@ function Live({ s, nav, answering }: { s: MbLive; nav: Go; answering: boolean })
 function Popover() {
   const { sessions, logs, agents, money, conn, toast } = useStore();
   const [theme] = useTheme();
-  const display = (a: string) => agents.find((x) => x.name === a)?.display ?? a;
+  const display = (a: string) => displayOf(agents, a);
   const hidden = useHiddenRequests();
   const nav = useGo();
   const answering = useMemo(() => answeringSessions(inboxOf(sessions, logs), hidden), [sessions, logs, hidden]);

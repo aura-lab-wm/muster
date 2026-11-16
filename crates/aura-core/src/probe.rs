@@ -413,7 +413,37 @@ fn finish(
 /// An agent's own text (errors, initialize results, notices) can echo a cookie or a token; this
 /// is applied where a sheet is returned, saved and printed, to the complete sheet.
 pub fn sanitize_sheet(sheet: &Value) -> Value {
-    sanitize::mask_value(&sanitize::clean_value(sheet))
+    let mut out = sanitize::mask_value(&sanitize::clean_value(sheet));
+    // The models an agent offers are identifiers: the generic credential shape rule (a long run
+    // of letters and digits) would turn `gemini-4-hydrogen-medium` into "[redacted]", a route
+    // that cannot start. An id that is a valid route id and a display name within bounds skip
+    // that one rule (`mask_identifier`); credential headers, assignments, known prefixes and
+    // email addresses in them are masked all the same. Any other id or name keeps every rule,
+    // and loses its email addresses too.
+    // (a display name is shown, never run: the gateway's own names use middle dots,
+    // "rocco · rocco · <model>")
+    let plain_name = |s: &str| s.chars().count() <= 120;
+    if let (Some(src), Some(dst)) = (
+        sheet.get("models_offered").and_then(Value::as_array),
+        out.get_mut("models_offered").and_then(Value::as_array_mut),
+    ) {
+        for (s, d) in src.iter().zip(dst.iter_mut()) {
+            for (key, ok) in [
+                ("id", &crate::routes::valid_id as &dyn Fn(&str) -> bool),
+                ("name", &plain_name),
+            ] {
+                if let Some(v) = s.get(key).and_then(Value::as_str) {
+                    let c = sanitize::clean(v);
+                    d[key] = json!(if ok(&c) {
+                        sanitize::mask_identifier(&c)
+                    } else {
+                        sanitize::mask_emails(&sanitize::mask_secrets(&c))
+                    });
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Probe one agent build. Never panics on agent behaviour; every outcome is a sheet.
@@ -461,7 +491,6 @@ pub fn capture_models(
             )]
         }
     };
-    let _ = m;
     let deadline = s.deadline;
     let mut out: Vec<(&'static str, Value)> = Vec::new();
     let err = |why: String| {
@@ -513,7 +542,12 @@ pub fn capture_models(
             },
             _,
         ))) => {
-            let models = crate::catalogue::parse_session_new(&r);
+            // where each model runs: what session/new says, else what the agent's own model
+            // config says (Grok's `base_url`; read for that field only)
+            let models = crate::catalogue::with_endpoints(
+                crate::catalogue::parse_session_new(&r),
+                &crate::catalogue::config_endpoints(&m.name, &paths::home()),
+            );
             out.push(("session_created", json!(true)));
             out.push(("models_offered", crate::catalogue::to_json(&models)));
         }
@@ -655,6 +689,73 @@ fn probe_codex(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {
         Err(_) => status = "model_list_timeout",
     }
     finish(sheet, status, s, opts, extra)
+}
+
+/// The result of one request, or why there is none (an agent's error text is masked and cut).
+fn result_of(r: Result<Option<(Frame, Duration)>, Wait>, what: &str) -> Result<Value, String> {
+    match r {
+        Ok(Some((
+            Frame::Response {
+                result: Some(v), ..
+            },
+            _,
+        ))) => Ok(v),
+        Ok(Some((Frame::Response { error, .. }, _))) => Err(format!(
+            "{what}: {}",
+            sanitize::mask_trunc(
+                error
+                    .as_ref()
+                    .and_then(|e| e.get("message").and_then(Value::as_str))
+                    .unwrap_or("error"),
+                160
+            )
+        )),
+        Ok(_) => Err(format!("{what}: no answer")),
+        Err(_) => Err(format!("{what}: timed out")),
+    }
+}
+
+/// The plan windows Codex itself reports for the account it is signed in with: its app-server
+/// started as a session of the agent's first build would be (same argv, same launch env), then
+/// `initialize`, `initialized` and `account/rateLimits/read` and nothing else. No thread is
+/// started and no prompt is sent. Returns the `account/rateLimits/read` result (strings cleaned),
+/// or why there is none. The child is killed and reaped either way.
+pub fn codex_rate_limits(m: &Manifest, opts: &ProbeOpts) -> Result<Value, String> {
+    if m.driver != Driver::CodexAppServer {
+        return Err(format!(
+            "{} does not speak the Codex app-server protocol",
+            m.name
+        ));
+    }
+    let resolved = registry::resolve(m).ok_or_else(|| format!("{} is not installed", m.display))?;
+    let b = m.builds.first();
+    if b.is_some_and(|b| !b.probe) {
+        return Err("its first build may not be started without a person".into());
+    }
+    let argv = registry::headless_argv(m, b, &resolved);
+    let mut s = Session::spawn(&argv, &m.launch_env, opts.timeout)
+        .map_err(|e| sanitize::mask_trunc(&e.to_string(), 160))?;
+    let deadline = s.deadline;
+    let init = json!({"clientInfo": client_info(), "capabilities": {}});
+    let out = if s.send(&rpc::request(1, "initialize", init)) {
+        result_of(s.read_until(deadline, response_to(1)), "initialize").and_then(|_| {
+            let _ = s.send(&rpc::notification("initialized", json!({})));
+            // a background read: the reset-credit detail lookup is skipped (the count stays)
+            let _ = s.send(&rpc::request(
+                2,
+                "account/rateLimits/read",
+                json!({"excludeResetCreditDetails": true}),
+            ));
+            result_of(
+                s.read_until(deadline, response_to(2)),
+                "account/rateLimits/read",
+            )
+        })
+    } else {
+        Err("the agent closed its input".into())
+    };
+    let _ = s.shutdown(opts.grace);
+    out.map(|v| sanitize::clean_value(&v))
 }
 
 fn probe_claude(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {

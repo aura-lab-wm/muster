@@ -41,8 +41,9 @@ pub struct Ctx {
     pub(crate) events: Vec<Event>,
     pub(crate) sigint: bool,
     pub(crate) close_stdin: bool,
-    /// The agent's answer to a model switch asked for with [`Driver::switch_model`].
-    pub(crate) switch: Option<std::result::Result<(), SwitchError>>,
+    /// The agent's answer to a model switch asked for with [`Driver::switch_model`]: on success,
+    /// the model the agent confirmed, as it named it (when its answer names one).
+    pub(crate) switch: Option<std::result::Result<Option<String>, SwitchError>>,
     pub unmapped: BTreeMap<String, u64>,
 }
 
@@ -62,9 +63,10 @@ impl Ctx {
         }
     }
 
-    /// The model switch asked for is over: confirmed by the agent (`Ok`), refused (`Refused`, the
-    /// agent stays on its model) or left uncertain (`Uncertain`, the session is ended).
-    pub fn switch_done(&mut self, r: std::result::Result<(), SwitchError>) {
+    /// The model switch asked for is over: confirmed by the agent (`Ok`, with the model it named
+    /// when it named one), refused (`Refused`, the agent stays on its model) or left uncertain
+    /// (`Uncertain`, the session is ended).
+    pub fn switch_done(&mut self, r: std::result::Result<Option<String>, SwitchError>) {
         self.switch = Some(r);
     }
 
@@ -119,9 +121,12 @@ pub trait Proto: Send + 'static {
     /// caller) and report the agent's answer through [`Ctx::switch_done`], now or when the agent
     /// replies. The default applies the model as `Command::SetModel` does and reports it done:
     /// for a protocol whose model is named by each request (Codex), applying is the whole switch.
-    fn switch_model(&mut self, model: String, cx: &mut Ctx) {
+    /// `expect` is what the route promises when it differs from the value sent (a route
+    /// `haiku-5.5` is sent as `haiku`); a driver that checks the model it reports holds to it.
+    fn switch_model(&mut self, model: String, expect: Option<String>, cx: &mut Ctx) {
+        let _ = expect;
         self.command(Command::SetModel { model }, cx);
-        cx.switch_done(Ok(()));
+        cx.switch_done(Ok(None));
     }
     /// The caller stopped waiting for a switch: a late answer must not apply it.
     fn abandon_switch(&mut self) {}
@@ -276,7 +281,8 @@ enum Req {
     Cmd(Command),
     Switch(
         String,
-        oneshot::Sender<std::result::Result<(), SwitchError>>,
+        Option<String>,
+        oneshot::Sender<std::result::Result<Option<String>, SwitchError>>,
     ),
     AbandonSwitch,
 }
@@ -378,13 +384,17 @@ impl<P: Proto> Driver for ProtoDriver<P> {
             .map_err(|_| anyhow!("the session has ended"))
     }
 
-    async fn switch_model(&mut self, model: String) -> Result<()> {
+    async fn switch_model(
+        &mut self,
+        model: String,
+        expect: Option<String>,
+    ) -> Result<Option<String>> {
         let tx = self
             .cmd_tx
             .as_ref()
             .ok_or_else(|| anyhow!("session not started"))?;
         let (rtx, rrx) = oneshot::channel();
-        tx.send(Req::Switch(model, rtx))
+        tx.send(Req::Switch(model, expect, rtx))
             .await
             .map_err(|_| anyhow!("the session has ended"))?;
         match tokio::time::timeout(switch_wait(), rrx).await {
@@ -451,7 +461,9 @@ async fn actor<P: Proto>(
     let handshake_deadline = Instant::now() + handshake_timeout;
     let mut handshake_failed: Option<String> = None;
     let mut fatal = false;
-    let mut switch_reply: Option<oneshot::Sender<std::result::Result<(), SwitchError>>> = None;
+    let mut switch_reply: Option<
+        oneshot::Sender<std::result::Result<Option<String>, SwitchError>>,
+    > = None;
 
     p.begin(&mut cx);
     flush(&mut cx, &host, &tx).await;
@@ -474,7 +486,7 @@ async fn actor<P: Proto>(
                 let mut uncertain = match &r {
                     Err(SwitchError::Uncertain(m)) => Some(m.clone()),
                     // an answer nobody is waiting for any more: the agent may run the model
-                    Ok(()) if switch_reply.is_none() => Some(UNCERTAIN_TIMEOUT.to_string()),
+                    Ok(_) if switch_reply.is_none() => Some(UNCERTAIN_TIMEOUT.to_string()),
                     _ => None,
                 };
                 if let Some(reply) = switch_reply.take() {
@@ -544,9 +556,9 @@ async fn actor<P: Proto>(
                     after_step!();
                 }
                 Some(Req::Cmd(c)) => { p.command(c, &mut cx); after_step!(); }
-                Some(Req::Switch(model, reply)) => {
+                Some(Req::Switch(model, expect, reply)) => {
                     switch_reply = Some(reply);
-                    p.switch_model(model, &mut cx);
+                    p.switch_model(model, expect, &mut cx);
                     after_step!();
                 }
                 Some(Req::AbandonSwitch) => {

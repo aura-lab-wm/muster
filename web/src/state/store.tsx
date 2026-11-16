@@ -12,6 +12,9 @@ import { shareState } from "./share";
 import { initSession, reduceAll, reduceEvent, type SessionState } from "./events";
 import { limiter, MAX_FETCHES, planHistory, touchRecent } from "./history";
 
+/** How often the session list is re-read from the server (it also is on focus). */
+export const SESSIONS_REFRESH_MS = 15_000;
+
 /** What the server adds to a session summary beyond the contract's base fields (all additive). */
 export type SessionRow = SessionSummary & {
   /** The first prompt, one line, already masked by the server. */
@@ -76,6 +79,8 @@ interface Ctx {
   logs: Record<string, SessionState>;
   hist: Record<string, History>;
   agents: AgentInfo[];
+  /** Why the agents list could not be read (it is asked for again every 10 s until it can); null once it has been. */
+  agentsError: string | null;
   money: MoneyDoc | null;
   /** Which account a launch of each agent build would use; null until it has loaded. */
   accounts: AccountsDoc | null;
@@ -98,6 +103,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [conn, setConn] = useState(false);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
   const [money, setMoney] = useState<MoneyDoc | null>(null);
   const [accounts, setAccounts] = useState<AccountsDoc | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -190,9 +196,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, [catchUp, reconcile]);
 
+  // The socket only reports sessions this server starts, changes or ends. Sessions added or
+  // removed outside it (an `aura run` in a terminal, an archived history) are picked up by
+  // re-reading the list now and then and when the window comes back into view.
+  useEffect(() => {
+    const iv = setInterval(() => void resync(), SESSIONS_REFRESH_MS);
+    const onShow = () => {
+      if (document.visibilityState === "visible") void resync();
+    };
+    window.addEventListener("focus", onShow);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      clearInterval(iv);
+      window.removeEventListener("focus", onShow);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, [resync]);
+
   useEffect(() => {
     api.bootstrap().then(setBoot).catch(() => undefined);
-    api.agents().then(setAgents).catch(() => undefined);
+    // The agents list feeds Start, Routes and every agent's name: a failed read is said, and asked again until it answers.
+    let agentsTry: ReturnType<typeof setTimeout> | undefined;
+    let mounted = true;
+    const readAgents = (): Promise<void> => api.agents().then((a) => { setAgents(a); setAgentsError(null); }, (e: Error) => {
+      if (!mounted) return;
+      setAgentsError(e.message || "The agents list could not be read.");
+      agentsTry = setTimeout(() => void readAgents(), 10_000);
+    });
+    void readAgents();
     refreshMoney();
     const iv = setInterval(refreshMoney, 30_000);
     // Live events are applied once per animation frame, not once per socket message.
@@ -226,6 +257,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       },
     });
     return () => {
+      mounted = false;
+      clearTimeout(agentsTry);
       clearInterval(iv);
       live.cancel();
       liveQueue.current = null;
@@ -237,8 +270,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => { retireResolved(pendingKeys(st.logs)); }, [st.logs]);
 
   const value = useMemo<Ctx>(
-    () => ({ boot, conn, sessions: st.sessions, logs: st.logs, hist: st.hist, agents, money, accounts, toast, say, refreshMoney, select }),
-    [boot, conn, st, agents, money, accounts, toast, say, refreshMoney, select],
+    () => ({ boot, conn, sessions: st.sessions, logs: st.logs, hist: st.hist, agents, agentsError, money, accounts, toast, say, refreshMoney, select }),
+    [boot, conn, st, agents, agentsError, money, accounts, toast, say, refreshMoney, select],
   );
   return <C.Provider value={value}>{children}</C.Provider>;
 }

@@ -11,6 +11,7 @@
 pub mod acp;
 pub mod claude_stream;
 pub mod codex_app_server;
+pub mod grokhome;
 pub mod host;
 pub mod launch;
 pub mod proto;
@@ -77,6 +78,11 @@ pub struct LaunchSpec {
     pub env: Vec<(String, String)>,
     /// The model the driver itself must select (Codex `thread/start`), when the route names one.
     pub model: Option<String>,
+    /// What the route asked for (the planned expected model), for a driver that reads the model
+    /// of every turn itself: Claude checks each turn's `system/init` against it, the first turn
+    /// included, and ends the session on any other model. `None` = no route: the first turn's
+    /// model is the one later turns are checked against.
+    pub expect_model: Option<String>,
     /// A model the agent itself offered, which the ACP driver must select by its plain id before
     /// the session is ready (not DSH's provider-pinned pair). It fails the start when the agent
     /// cannot switch to it.
@@ -84,6 +90,11 @@ pub struct LaunchSpec {
     /// No model is asked for (the Default route): the ACP driver reads the agent's live model
     /// before ready and fails the start when it is missing or not allowed.
     pub verify_default: bool,
+    /// Model ids the ACP driver refuses for the whole session, whatever the agent advertises: the
+    /// agent's own config sends them to an endpoint of the denylisted family (Grok's `base_url`,
+    /// see `catalogue::config_endpoints`). The Default the agent picks, a selected model and a
+    /// later switch are all checked against them.
+    pub rejected_ids: Vec<String>,
     /// Emit unmapped agent payloads as `Raw` events.
     pub raw: bool,
     pub handshake_timeout: Duration,
@@ -104,8 +115,10 @@ impl std::fmt::Debug for LaunchSpec {
             .field("argv", &self.argv)
             .field("env (names only)", &env_names)
             .field("model", &self.model)
+            .field("expect_model", &self.expect_model)
             .field("select_model", &self.select_model)
             .field("verify_default", &self.verify_default)
+            .field("rejected_ids (count)", &self.rejected_ids.len())
             .field("raw", &self.raw)
             .field("handshake_timeout", &self.handshake_timeout)
             .field("grace", &self.grace)
@@ -125,8 +138,10 @@ impl LaunchSpec {
             argv,
             env: Vec::new(),
             model: None,
+            expect_model: None,
             select_model: None,
             verify_default: false,
+            rejected_ids: Vec::new(),
             raw: false,
             handshake_timeout: Duration::from_secs(30),
             grace: Duration::from_secs(3),
@@ -161,12 +176,18 @@ pub trait Driver: Send {
     fn start(&mut self, spec: &LaunchSpec) -> impl Future<Output = Result<SessionInfo>> + Send;
     /// Send one command.
     fn send(&mut self, cmd: Command) -> impl Future<Output = Result<()>> + Send;
-    /// Switch the session to another model and wait for the agent to confirm it. `Err` (a plain
-    /// reason) means the session's recorded model stands: after an explicit refusal the session
-    /// carries on, and after any uncertain outcome (no answer in time, an answer that does not
-    /// confirm the model) the session has been ended. The caller has already checked that `model` is a plan route
-    /// of this session's agent and build.
-    fn switch_model(&mut self, model: String) -> impl Future<Output = Result<()>> + Send;
+    /// Switch the session to another model and wait for the agent to confirm it. `Ok` carries the
+    /// model the agent confirmed, as it named it, when its answer names one (Claude resolves an
+    /// alias: `sonnet` -> `claude-sonnet-5-5`). `Err` (a plain reason) means the session's
+    /// recorded model stands: after an explicit refusal the session carries on, and after any
+    /// uncertain outcome (no answer in time, an answer that does not confirm the model) the
+    /// session has been ended. The caller has already checked that `model` is a plan route of
+    /// this session's agent and build.
+    fn switch_model(
+        &mut self,
+        model: String,
+        expect: Option<String>,
+    ) -> impl Future<Output = Result<Option<String>>> + Send;
     /// Graceful close, then kill the process group after the grace period; always reaps.
     fn close(&mut self) -> impl Future<Output = Result<ExitInfo>> + Send;
 }
@@ -208,11 +229,15 @@ impl Driver for AnyDriver {
             AnyDriver::CodexAppServer(d) => d.send(cmd).await,
         }
     }
-    async fn switch_model(&mut self, model: String) -> Result<()> {
+    async fn switch_model(
+        &mut self,
+        model: String,
+        expect: Option<String>,
+    ) -> Result<Option<String>> {
         match self {
-            AnyDriver::Acp(d) => d.switch_model(model).await,
-            AnyDriver::ClaudeStream(d) => d.switch_model(model).await,
-            AnyDriver::CodexAppServer(d) => d.switch_model(model).await,
+            AnyDriver::Acp(d) => d.switch_model(model, expect).await,
+            AnyDriver::ClaudeStream(d) => d.switch_model(model, expect).await,
+            AnyDriver::CodexAppServer(d) => d.switch_model(model, expect).await,
         }
     }
     async fn close(&mut self) -> Result<ExitInfo> {

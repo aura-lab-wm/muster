@@ -31,6 +31,7 @@ fn refresh(mode: &str) -> (String, String) {
         .env("HOME", d.path())
         .env("AURA_HOME", &home)
         .env("AURA_ROCCO_AGENTS", d.path().join("no-such-tool"))
+        .env("AURA_CODEX_RATE_LIMITS", "off")
         .args(["routes", "--refresh", "muse"])
         .output()
         .unwrap();

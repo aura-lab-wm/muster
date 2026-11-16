@@ -21,6 +21,7 @@
   refused   session/prompt answers qwen's generic "Internal error" with the real reason in error.data.details (a 402 spend guard, plus a key)
   holdend   like grok: the reply is done and `response_completed` arrives, then the prompt result is held 1.5 s (a stop hook / MCP restart)
   leak      session/prompt answers an error that carries a credential-shaped token
+  keyerr    session/prompt answers qwen's DashScope refusal: 401 Invalid API-key provided (the start itself succeeds)
   latecost  cumulative usage_update cost: 1.0 trails turn 1's result, 3.0 arrives inside turn 2
   flood     like turn, then 5000 more chunks after the result (a consumer must keep reading)
   slowedit  like turn, but a.txt is written half way through each turn ("turn N partial") and finished 0.6 s later ("turn N final")
@@ -59,6 +60,8 @@
             available_models_update (no current id) naming fake-model-2 with a display name carrying argv[3]
   setlate   (plain agent) session/set_model answers ok, but 3 s late (the agent applies it; aura has stopped waiting)
   setother  (plain agent) session/set_model answers ok but its reply names fake-model-9 as the current model
+  endpointban  the current model fake-model-1 carries an innocent name, but its _meta.baseUrl names argv[3] (the
+            denylisted family): the agent sends it to that family's endpoint (fake-model-2 has no endpoint)
 Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel tests).
   bannedcur   the current model has an innocent id but a display name carrying argv[3] (the denylisted family)
   allbanned   every advertised model (the current one included) carries argv[3] in id and name
@@ -116,7 +119,8 @@ SID = "fake-session-1"
 PCFG = lambda cur, two="Two": [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": cur,
                      "options": [{"value": "fake-model-1", "name": "One"}, {"value": "fake-model-2", "name": two}]}]
 LONGERR = "upstream said: " + "x" * 90 + " sk-or-v1-0123456789abcdef0123456789abcdef"
-NOEXTRA = ("levelupd", "levelupdhigh", "withbanned", "bannedcur", "allbanned", "gwalias", "dupname", "selbanned", "driftbanned")
+NOEXTRA = ("levelupd", "levelupdhigh", "withbanned", "bannedcur", "allbanned", "gwalias", "dupname", "selbanned", "driftbanned",
+           "endpointban")
 turn = 0
 while True:
     msg = read()
@@ -186,6 +190,9 @@ while True:
             if mode == "gwalias":
                 cur = sys.argv[3]
                 av = [{"modelId": cur, "name": sys.argv[4]}]
+            if mode == "endpointban":
+                av = [{"modelId": "fake-model-1", "name": "One",
+                       "_meta": {"baseUrl": "https://api." + sys.argv[3] + ".example/v1"}}, {"modelId": "fake-model-2"}]
             if mode == "dupname":
                 bad = sys.argv[3]
                 cur = "alias-1"
@@ -260,6 +267,9 @@ while True:
                  "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]}]})
         if mode == "driftbanned":
             update(SID, {"sessionUpdate": "current_model_update", "currentModelId": sys.argv[3] + "-x"})
+        if mode == "keyerr":
+            out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "401 Invalid API-key provided. For details, see: https://help.example.test/error-code#apikey-error"}})
+            continue
         if mode == "promptfail":
             out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
             continue

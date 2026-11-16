@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { LaunchAccount, Route } from "../api/types";
 import { Who } from "./Who";
-import { price, tokens } from "../format";
+import { planNote, price, tokens } from "../format";
 import { BrandIcon } from "./BrandIcon";
 import { Chip } from "./ui";
 
@@ -51,6 +51,9 @@ export function RouteBoard({ groups, agentsOf, accountsOf, selectedId, onPick, p
         const isOpen = expandAll || !!open[g.key];
         const shown = shownRoutes(g.routes, isOpen, selectedId);
         const agents = agentsOf(g.routes);
+        // the header names the one account a plan column runs on, so its rows do not repeat it
+        const accts = g.billing === "plan" && accountsOf ? accountsOf(g) : [];
+        const forAcct = accts.length === 1 ? accts[0].label : null;
         return (
           <section key={g.key} className="rb-col" role="listitem" aria-label={`${g.title}: ${g.routes.length} routes, ${up} answering`}>
             <header className="rb-h">
@@ -72,7 +75,7 @@ export function RouteBoard({ groups, agentsOf, accountsOf, selectedId, onPick, p
                     <BrandIcon kind="model" id={r.model || r.label} size={16} />
                     <span className="rb-n" title={r.label}>{r.model || r.label}</span>
                     <span className={`dot ${r.health}`} aria-label={r.health === "ok" ? "answering" : r.health === "cold" ? "cold" : "not answering"} />
-                    <span className="rb-s">{price(r)}{r.context ? ` · ${tokens(r.context)}` : ""}</span>
+                    <span className="rb-s">{planNote(price(r), forAcct)}{r.context ? ` · ${tokens(r.context)}` : ""}</span>
                   </button>
                 </li>
               ))}

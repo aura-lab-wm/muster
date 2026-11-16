@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
-import { pad2 } from "../format";
+import { displayOf, pad2 } from "../format";
 import { parseUnified, type DiffView } from "../state/diff";
 import { initialFile } from "../state/paths";
 import { useAsync, useStore } from "../state/store";
@@ -76,7 +76,7 @@ export function DiffDialog({ session, turn, path, onClose: close }: { session: s
   const ref = useRef<HTMLButtonElement>(null);
   const changes = useAsync(() => api.changes(session), [session]);
   const sum = sessions.find((s) => s.id === session);
-  const name = sum ? agents.find((a) => a.name === sum.agent)?.display ?? sum.agent : "";
+  const name = sum ? displayOf(agents, sum.agent) : "";
   const model = sum?.label.split("·")[1]?.trim() ?? "";
   useEffect(() => { ref.current?.focus(); }, []);
   const turns = [...(changes.data?.turns ?? [])].reverse();

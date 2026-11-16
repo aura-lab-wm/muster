@@ -26,6 +26,7 @@ async fn a_confirmation_processed_before_the_abandonment_still_ends_the_session(
         id: i.into(),
         name: i.into(),
         current: false,
+        endpoint: None,
     };
     let o = PlanOpts {
         agent: "agy".into(),

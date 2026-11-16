@@ -8,7 +8,7 @@ import { Chip, Meter, Rich } from "../components/ui";
 import { ReadoutSkeleton, TranscriptSkeleton, TurnsSkeleton } from "../components/Skeletons";
 import { useEscape, useExit } from "../components/overlay";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
-import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, startAgainHref, tokens, usd } from "../format";
+import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, sizeTag, messageText, startAgainHref, tokens, usd, whereName, displayOf } from "../format";
 import { go, href } from "../route";
 import { contextTape, ganttOf, initSession, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
@@ -16,6 +16,9 @@ import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
 import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
 import { useRoutes } from "../state/routes";
+import { emptyView } from "../state/emptyView";
+import { isFolded } from "../state/fold";
+import { chargedLine } from "../state/charged";
 import { sessionWindows } from "../state/weekly";
 import { useAsync, useStore, type History, type SessionRow } from "../state/store";
 import { answerRequest, answeringSessions, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
@@ -91,7 +94,7 @@ export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette
             </div>
           </Fragment>
         ) : (
-          <NoSession />
+          <NoSession gone={emptyView(id, sessions) === "gone"} />
         )}
         <NeedsYouBar />
       </div>
@@ -99,7 +102,19 @@ export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette
   );
 }
 
-function NoSession() {
+function NoSession({ gone }: { gone: boolean }) {
+  if (gone) {
+    return (
+      <main className="sx-empty">
+        <div>
+          <div className="h">This session is not in your history any more</div>
+          <div style={{ marginBottom: 16 }}>It was archived or removed. Pick another session, or start a new one.</div>
+          <button type="button" className="btn lg" onClick={() => go("sessions")}>Back to sessions</button>{" "}
+          <button type="button" className="btn fill lg" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
+        </div>
+      </main>
+    );
+  }
   return (
     <main className="sx-empty">
       <div>
@@ -120,7 +135,7 @@ function Rail({ current }: { current: string | null }) {
   const [all, setAll] = useState(false);
   const now = useNow();
   const shown = all || earlier.length <= EARLIER_CAP ? earlier : earlier.slice(0, EARLIER_CAP);
-  const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
+  const dn = (name: string) => displayOf(agents, name);
   // With no finished sessions there is nothing to list: the screen gets the whole width.
   if (earlier.length === 0) return null;
   if (!open) {
@@ -158,7 +173,7 @@ function Strip({ current }: { current: string | null }) {
   const answering = answeringSessions(inboxOf(sessions, logs), hidden);
   const live = sessions.filter((s) => !isEnded(s));
   const now = useNow();
-  const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
+  const dn = (name: string) => displayOf(agents, name);
   if (live.length === 0) return null;
   return (
     <nav className="sx-strip" aria-label="Sessions">
@@ -247,7 +262,7 @@ function NeedsYouBar() {
   if (!shown) return null;
   const { session, perm } = shown.req;
   const sum = sessions.find((s) => s.id === session);
-  const name = sum ? agents.find((a) => a.name === sum.agent)?.display ?? sum.agent : session;
+  const name = sum ? displayOf(agents, sum.agent) : session;
   const liveSessions = sessions.filter((s) => !isEnded(s));
   const idx = liveSessions.findIndex((s) => s.id === session);
   const waited = sum ? Math.max(0, Math.round((now - Date.parse(sum.started_at) - perm.t) / 1000)) : 0;
@@ -289,13 +304,13 @@ function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState 
   const ended = isEnded(summary);
   const turnN = ended ? Math.max(summary.turns, log?.turns.length ?? 0) : (log?.turns.length ?? summary.turns);
   return (
-    <main className="sx-stage" aria-label={`Session ${agent?.display ?? summary.agent}`}>
+    <main className="sx-stage" aria-label={`Session ${displayOf(agents, summary.agent)}`}>
       {ended && (
         <div className="sx-eyebrow lbl" data-testid="ended-head"><i className="sx-led off" aria-hidden="true" /><span>{sessionHeadline(summary, turnN)}</span></div>
       )}
-      <RouteLine summary={summary} route={route} agentName={agent?.display ?? summary.agent} version={agent?.version ?? null} log={log} />
+      <RouteLine summary={summary} route={route} agentName={displayOf(agents, summary.agent)} version={agent?.version ?? null} log={log} />
       <Tape summary={summary} log={log} />
-      <Transcript summary={summary} log={log} hist={hist} agentName={(agent?.display ?? summary.agent).split(" ")[0]} />
+      <Transcript summary={summary} log={log} hist={hist} agentName={displayOf(agents, summary.agent).split(" ")[0]} />
       {ended ? <EndedBar summary={summary} route={route} /> : <Composer summary={summary} log={log} routes={doc?.routes ?? []} route={route} />}
     </main>
   );
@@ -308,14 +323,15 @@ function RouteLine({ summary, log, route, agentName, version }: { summary: Sessi
   useEscape(menu, () => setMenu(false));
   const size = log?.context?.size ?? summary.context?.size ?? null;
   const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
-  const where = route?.group ?? route?.where ?? summary.label.split("·")[2]?.trim() ?? "";
+  // "Google" beside its PLAN chip, as Start and Routes write it (not "Google plan" and PLAN again)
+  const where = route ? whereName(route) : (summary.label.split("·")[2]?.trim() ?? "").replace(/ plan$/, "");
   const down = route ? route.health === "down" : false;
   const ok = !down && summary.status !== "error" && summary.status !== "exited";
   return (
     <section className="sx-routeln" aria-label={`Route: ${agentName} ${version ?? ""} ${summary.build}, to ${model}, running on ${where}, billed ${summary.billing === "plan" ? "to your plan" : summary.billing}`}>
       <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><BrandIcon kind="agent" id={summary.agent} name={agentName} size={22} /><span className="nm">{agentName}</span><span className="v">{version ? `${version} · ` : ""}{summary.build}</span></div>
       <span className="sx-wire" />
-      <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><BrandIcon kind="model" id={model} size={22} /><span className="nm">{model}</span>{size ? <span className="v">{tokens(size)}</span> : null}</div>
+      <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><BrandIcon kind="model" id={model} size={22} /><span className="nm">{model}</span>{sizeTag(model, size) ? <span className="v">{sizeTag(model, size)}</span> : null}</div>
       <span className="sx-wire" />
       <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><BrandIcon kind="provider" id={route?.where ?? where} name={where} size={22} /><span className="nm">{where || "Route"}</span><Chip billing={summary.billing} /></div>
       <div className="sx-acts">
@@ -386,10 +402,16 @@ const TurnHead = memo(function TurnHead({ n, ts }: { n: number; ts: string | nul
   );
 });
 
-const UserMsg = memo(function UserMsg({ item }: { item: UserItem }) {
+/** The agent's speaker label. In a user row it is drawn hidden behind "You", so every row's speaker column is as wide
+ *  as the agent's name: the columns line up and a long name ("Antigravity") never runs into the text. */
+function AgentLabel({ agentName, agentId }: { agentName: string; agentId: string }) {
+  return <span className="bi-row"><BrandIcon kind="agent" id={agentId} name={agentName} size={16} />{agentName}</span>;
+}
+
+const UserMsg = memo(function UserMsg({ item, agentName, agentId }: { item: UserItem; agentName: string; agentId: string }) {
   return (
     <div className="sx-msg">
-      <span className="lbl w">{item.steer ? "Steer" : "You"}</span>
+      <span className="lbl w"><span>{item.steer ? "Steer" : "You"}</span><span className="sx-ghost" aria-hidden="true"><AgentLabel agentName={agentName} agentId={agentId} /></span></span>
       <div><p><Rich text={item.text} /></p></div>
     </div>
   );
@@ -399,7 +421,7 @@ const AgentBlock = memo(
   function AgentBlock({ items, turn, lastT, session, agentName, agentId, cursor, over = false }: { items: Item[]; turn: Turn | undefined; lastT: number; session: string; agentName: string; agentId: string; cursor: Item | null; over?: boolean }) {
     return (
       <div className="sx-msg">
-        <span className="lbl w cl bi-row"><BrandIcon kind="agent" id={agentId} name={agentName} size={16} />{agentName}</span>
+        <span className="lbl w cl"><AgentLabel agentName={agentName} agentId={agentId} /></span>
         <div className="ag" style={{ minWidth: 0 }}>
           {items.map((it, ii) => <AgentItem key={ii} it={it} turn={turn} lastT={lastT} session={session} cursor={cursor === it} over={over} />)}
         </div>
@@ -436,7 +458,7 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
   const blocks = useMemo(() => {
     const out: Block[] = [];
     for (const it of items ?? []) {
-      if (it.turn <= hidden) continue;
+      if (isFolded(it.turn, hidden)) continue;
       if (it.k === "user") out.push({ k: "user", item: it });
       else {
         const last = out[out.length - 1];
@@ -463,7 +485,7 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
       lastTurn = turnN;
       out.push(<TurnHead key={`h${turnN}`} n={turnN} ts={turn ? clock(startMs + turn.startT) : null} />);
     }
-    if (b.k === "user") out.push(<UserMsg key={`b${bi}`} item={b.item} />);
+    if (b.k === "user") out.push(<UserMsg key={`b${bi}`} item={b.item} agentName={agentName} agentId={summary.agent} />);
     else {
       out.push(
         <AgentBlock
@@ -587,7 +609,7 @@ function AgentItem({ it, turn, lastT, session, cursor, over = false }: { it: Ite
     case "agent":
       return (
         <p>
-          <Rich text={it.text} />
+          <Rich text={messageText(it.text)} />
           {cursor && <span className="sx-cur" aria-hidden="true" />}
         </p>
       );
@@ -877,10 +899,15 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
   return (
     <div className="sx-sec">
       <div className="sx-sh"><span className="lbl">Money</span><Chip billing={summary.billing} /></div>
-      <div className="sx-money">
-        <span className="v">{usd(summary.cost?.charged_usd ?? 0)}</span>
-        <span>charged · {summary.billing === "plan" ? "on your plan" : summary.billing === "metered" ? "from the ledger" : "no charge"}</span>
-      </div>
+      {(() => {
+        const c = chargedLine(summary.billing, summary.cost);
+        return (
+          <div className="sx-money">
+            <span className="v">{c.usd != null ? usd(c.usd) : "–"}</span>
+            <span>{c.note}</span>
+          </div>
+        );
+      })()}
       <div className="sx-kv" style={{ marginTop: 4 }}><span>{ended ? "API value, last turn" : "API value, this turn"}</span><b>{turnApi != null ? usd(turnApi, true) : "–"}</b></div>
       <div className="sx-kv"><span>API value, session</span><b>{usd(sessionEst, true)}</b></div>
       {wins.map((w) => (

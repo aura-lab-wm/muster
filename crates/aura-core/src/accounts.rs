@@ -9,7 +9,12 @@
 //!   key or cookie is never copied into a value, a log line, a document or a test. The one decoded
 //!   secret-bearing string is Codex's `id_token`, whose payload is read for its identity claims and
 //!   dropped in the same function.
-//! - the output of [`Identity::to_json`] has exactly the keys in [`IDENTITY_KEYS`].
+//! - the output of [`Identity::to_json`] has exactly the keys in [`IDENTITY_KEYS`], and no full
+//!   email: addresses are masked (`a***@domain`) and the match key is a digest. Only
+//!   `aura accounts --reveal` shows a full address ([`Identity::to_json_revealed`]).
+//! - a Codex build's launcher script (a small text file its manifest names, else the binary the
+//!   registry resolves for the default build) is read for its `--profile` name only, and the
+//!   profile's config for its provider fields only.
 
 use crate::manifest::{Build, Manifest};
 use crate::{paths, proc, providers, sanitize};
@@ -55,6 +60,24 @@ pub fn mask_email(e: &str) -> String {
     }
 }
 
+/// A display field that may be an address (a name or an organisation set to one), masked.
+fn masked(s: &str) -> String {
+    if s.contains('@') {
+        mask_email(s)
+    } else {
+        s.to_string()
+    }
+}
+
+/// The match key of an address: `email-sha256:` and the first 16 hex digits of the SHA-256 of the
+/// trimmed, lower-cased address. Stable across readings and sources, and never the address.
+fn email_key(e: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(e.trim().to_lowercase().as_bytes());
+    let hex: String = d.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("email-sha256:{hex}")
+}
+
 impl Identity {
     pub fn new(
         email: Option<String>,
@@ -84,25 +107,29 @@ impl Identity {
     }
 
     /// What two readings of the same account share. A provider that scopes accounts by id
-    /// (Codex workspaces) keys on `provider:id`, never on the email; otherwise the lower-cased
-    /// email, else the account id. An identity with nothing to tell it apart keys on its name and
-    /// so matches nothing it was not read from.
+    /// (Codex workspaces) keys on `provider:id`, never on the email; otherwise a digest of the
+    /// lower-cased email ([`email_key`]), else the account id. An identity with nothing to tell it
+    /// apart keys on its name and so matches nothing it was not read from. No key holds an
+    /// address.
     pub fn key(&self) -> String {
         if let (Some(p), Some(i)) = (self.id_scoped, &self.id) {
             format!("{p}:{i}")
         } else if let Some(e) = &self.email {
-            format!("email:{}", e.to_lowercase())
+            email_key(e)
         } else if let Some(i) = &self.id {
             format!("id:{i}")
         } else {
-            format!(
-                "name:{}",
-                self.org
-                    .as_deref()
-                    .or(self.name.as_deref())
-                    .unwrap_or("")
-                    .to_lowercase()
-            )
+            let n = self
+                .org
+                .as_deref()
+                .or(self.name.as_deref())
+                .unwrap_or("")
+                .to_lowercase();
+            if n.contains('@') {
+                email_key(&n)
+            } else {
+                format!("name:{n}")
+            }
         }
     }
 
@@ -112,7 +139,7 @@ impl Identity {
         let head = self
             .org
             .clone()
-            .or_else(|| self.name.clone())
+            .or_else(|| self.name.as_deref().map(masked))
             .or_else(|| self.email.as_deref().map(mask_email))
             .unwrap_or_else(|| "account".into());
         match &self.plan {
@@ -121,9 +148,26 @@ impl Identity {
         }
     }
 
+    /// The form every API response carries: the email (and a name that is an address) masked to
+    /// its first letter and domain. No consumer of the API needs the full address; accounts are
+    /// matched by [`Identity::key`].
     pub fn to_json(&self) -> Value {
-        json!({"key": self.key(), "label": self.label(), "email": self.email,
-               "name": self.name, "org": self.org, "plan": self.plan})
+        self.json(false)
+    }
+
+    /// [`Identity::to_json`] with the full email, for `aura accounts --reveal` only (the
+    /// operator's own terminal, on request).
+    pub fn to_json_revealed(&self) -> Value {
+        self.json(true)
+    }
+
+    fn json(&self, reveal: bool) -> Value {
+        let show = |v: &Option<String>| {
+            v.as_deref()
+                .map(|s| if reveal { s.to_string() } else { masked(s) })
+        };
+        json!({"key": self.key(), "label": self.label(), "email": show(&self.email),
+               "name": show(&self.name), "org": show(&self.org), "plan": self.plan})
     }
 }
 
@@ -211,6 +255,26 @@ impl AuthSettings {
 #[derive(Debug, Deserialize)]
 pub(crate) struct MuseAuth {
     providers: Option<Present>,
+}
+
+/// The identity fields of Muse's `auth.json` providers (`user_email`, `user_full_name`); its
+/// credentials live in the keychain, and any other key of an entry is skipped while parsing.
+#[derive(Debug, Deserialize)]
+struct MuseIdentity {
+    providers: Option<BTreeMap<String, MuseProvider>>,
+}
+#[derive(Debug, Deserialize)]
+struct MuseProvider {
+    user_email: Option<String>,
+    user_full_name: Option<String>,
+}
+
+/// Kimi Code's token file: whether a token is in it, never the token. Signing out leaves the file
+/// in place with empty tokens.
+#[derive(Debug, Deserialize)]
+pub(crate) struct KimiCredentials {
+    access_token: Option<Present>,
+    refresh_token: Option<Present>,
 }
 
 /// `accounts-state.json`: per provider, the terminal flag and the error kind.
@@ -467,11 +531,7 @@ fn title_case(s: &str) -> String {
 /// Codex's login: the identity claims of the `id_token` in `~/.codex/auth.json` (`CODEX_HOME`).
 /// The token is decoded in memory for `email`, `name` and the plan claim and dropped here.
 pub fn codex_login(home: &Path, env: &Env) -> Login {
-    let dir = env
-        .codex_home
-        .clone()
-        .unwrap_or_else(|| home.join(".codex"));
-    let Some(a) = read_json::<CodexAuth>(&dir.join("auth.json")) else {
+    let Some(a) = read_json::<CodexAuth>(&codex_dir(home, env).join("auth.json")) else {
         return Login::None;
     };
     let key_set = a.has_api_key.is_some_and(|p| p.0);
@@ -487,6 +547,263 @@ pub fn codex_login(home: &Path, env: &Env) -> Login {
     match Identity::new(c.email, c.name, None, c.plan, id) {
         Some(i) => Login::Account(i.scoped_by_id("openai")),
         None => Login::SignedIn,
+    }
+}
+
+/// The account a Codex plan reading names by its account (workspace) id: `login` itself when it
+/// is that account (so the reading carries the login's own label), else a bare identity of the
+/// id. The key is built exactly as [`codex_login`] builds it (`openai:<id>`), so a reading of the
+/// signed-in account matches its routes and no other. `None` for an empty id.
+pub fn codex_identity_of(account_id: &str, login: Option<&Identity>) -> Option<Identity> {
+    let bare = Identity::new(
+        None,
+        Some("OpenAI account".into()),
+        None,
+        None,
+        Some(account_id.into()),
+    )?
+    .scoped_by_id("openai");
+    bare.id.as_ref()?;
+    match login {
+        Some(i) if i.key() == bare.key() => Some(i.clone()),
+        _ => Some(bare),
+    }
+}
+
+/// The signed-in Codex account, if the login names one.
+pub fn codex_account(home: &Path, env: &Env) -> Option<Identity> {
+    match codex_login(home, env) {
+        Login::Account(i) => Some(i),
+        _ => None,
+    }
+}
+
+/// Codex's config, provider fields only: which provider is selected and, per provider, its name
+/// and whether it uses the OpenAI login. Every other key (headers included) is skipped while
+/// parsing.
+#[derive(Debug, Default, Deserialize)]
+struct CodexConfig {
+    model_provider: Option<String>,
+    #[serde(default)]
+    model_providers: BTreeMap<String, CodexProvider>,
+}
+#[derive(Debug, Clone, Deserialize)]
+struct CodexProvider {
+    name: Option<String>,
+    requires_openai_auth: Option<bool>,
+}
+
+/// The most bytes of a build's launcher script that are read for its `--profile`.
+const LAUNCHER_CAP: u64 = 4096;
+
+fn valid_profile(p: &str) -> bool {
+    (1..=64).contains(&p.len())
+        && !p.starts_with('.')
+        && !p.contains("..")
+        && p.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// `--profile <name>`, `--profile=<name>` or `-p <name>` among `args`.
+fn profile_flag<'a>(args: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let v = if a == "--profile" || a == "-p" {
+            it.next()
+        } else {
+            a.strip_prefix("--profile=")
+        };
+        if let Some(v) = v {
+            let v = v.trim_matches(|c| c == '"' || c == '\'');
+            return valid_profile(v).then(|| v.to_string());
+        }
+    }
+    None
+}
+
+/// The argv a Codex build starts with, for its profile: the build's own `exec`, else the binary
+/// the registry resolves for the agent (what [`registry::build_prefix`] runs when `exec` is
+/// empty). The default build has no `exec`, and the binary it resolves to can be a wrapper that
+/// supplies `--profile` itself.
+///
+/// [`registry::build_prefix`]: crate::registry::build_prefix
+fn codex_launcher(m: &Manifest, build: Option<&Build>) -> Vec<String> {
+    match build {
+        Some(b) if !b.exec.is_empty() => b.exec.clone(),
+        _ => crate::registry::resolve(m)
+            .map(|r| vec![r.path.to_string_lossy().into_owned()])
+            .unwrap_or_default(),
+    }
+}
+
+/// A launcher script's text: only a regular file of at most [`LAUNCHER_CAP`] bytes that is UTF-8.
+/// The checks are made on the opened handle (a swap after a path check cannot change what is
+/// read), the read stops one byte past the cap, and on Unix the open does not wait on a FIFO.
+fn read_launcher(path: &Path) -> Option<String> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NONBLOCK);
+    let f = o.open(path).ok()?;
+    let md = f.metadata().ok()?;
+    if !md.is_file() || md.len() > LAUNCHER_CAP {
+        return None;
+    }
+    let mut v = Vec::new();
+    f.take(LAUNCHER_CAP + 1).read_to_end(&mut v).ok()?;
+    if v.len() as u64 > LAUNCHER_CAP {
+        return None;
+    }
+    String::from_utf8(v).ok()
+}
+
+/// The words of one launcher line with their quotes removed: a quoted path with a space in it
+/// (`"C:\Program Files\OpenAI\codex.exe"`, `'/opt/My Tools/codex'`) is one word.
+fn launcher_words(line: &str) -> Vec<String> {
+    let (mut out, mut cur) = (Vec::new(), String::new());
+    let (mut quote, mut quoted) = (None, false);
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => cur.push(c),
+            None if c == '"' || c == '\'' => (quote, quoted) = (Some(c), true),
+            None if c.is_whitespace() => {
+                if quoted || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    quoted = false;
+                }
+            }
+            None => cur.push(c),
+        }
+    }
+    if quoted || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// A comment line of a shell script (`# ...`) or a batch file (`rem ...`, `@rem ...`, `:: ...`).
+fn launcher_comment(line: &str) -> bool {
+    let t = line.trim_start();
+    let w = t.strip_prefix('@').unwrap_or(t);
+    t.starts_with('#')
+        || t.starts_with("::")
+        || (w.get(..3).is_some_and(|r| r.eq_ignore_ascii_case("rem"))
+            && w[3..].chars().next().is_none_or(char::is_whitespace))
+}
+
+/// Whether a launcher word runs Codex: `codex` by a `/` or `\` path, a Windows `codex.exe`,
+/// `codex.cmd` or `codex.bat` (any case), a batch `%~dp0codex.exe` or `@codex.exe`.
+fn runs_codex(word: &str) -> bool {
+    let w = word.strip_prefix('@').unwrap_or(word);
+    let w = w.strip_prefix("%~dp0").unwrap_or(w);
+    let base = w.rsplit(['/', '\\']).next().unwrap_or(w);
+    let (stem, windows) = match base.rsplit_once('.') {
+        Some((s, e))
+            if ["exe", "cmd", "bat"]
+                .iter()
+                .any(|x| e.eq_ignore_ascii_case(x)) =>
+        {
+            (s, true)
+        }
+        _ => (base, w.contains('\\')),
+    };
+    // Windows file names ignore case; elsewhere `codex` is the name
+    stem == "codex" || (windows && stem.eq_ignore_ascii_case("codex"))
+}
+
+/// The Codex profile a build runs with: on its own argv, else on the line of the launcher script
+/// it starts (see [`codex_launcher`]) that runs `codex` (a small text file: a shell script, or a
+/// batch file on Windows; only the profile name is kept, and only when it is a plain name).
+fn codex_profile(exec: &[String], home: &Path) -> Option<String> {
+    if let Some(p) = profile_flag(exec.iter().skip(1).map(String::as_str)) {
+        return Some(p);
+    }
+    let first = exec.first()?;
+    let path = match first.strip_prefix("~/") {
+        Some(r) => home.join(r),
+        None => PathBuf::from(first),
+    };
+    let text = read_launcher(&path)?;
+    text.lines().filter(|l| !launcher_comment(l)).find_map(|l| {
+        let words = launcher_words(l);
+        let at = words.iter().position(|w| runs_codex(w))?;
+        profile_flag(words[at + 1..].iter().map(String::as_str))
+    })
+}
+
+fn codex_dir(home: &Path, env: &Env) -> PathBuf {
+    env.codex_home
+        .clone()
+        .unwrap_or_else(|| home.join(".codex"))
+}
+
+/// The credential a Codex build authenticates with.
+#[derive(Debug, PartialEq)]
+enum CodexCred {
+    /// The OpenAI login of `auth.json` (ChatGPT or an OpenAI key).
+    OpenAi,
+    /// The key of the provider its config selects: `label` (`Kira AI key`), and where that was
+    /// read.
+    Provider { label: String, source: String },
+}
+
+/// Which credential `exec` (a Codex build) uses. Codex layers `<CODEX_HOME>/<profile>.config.toml`
+/// over `<CODEX_HOME>/config.toml` (`codex --help`, 0.167: "Layer $CODEX_HOME/<name>.config.toml
+/// on top of the base user config"); the selected `model_provider` decides. `openai`, or a
+/// provider with `requires_openai_auth = true`, uses the OpenAI login; any other provider runs on
+/// its own key.
+fn codex_cred(exec: &[String], home: &Path, env: &Env) -> CodexCred {
+    let dir = codex_dir(home, env);
+    let shown = if env.codex_home.is_some() {
+        "$CODEX_HOME"
+    } else {
+        "~/.codex"
+    };
+    let read = |p: &Path| -> CodexConfig {
+        read_capped(p)
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|t| toml::from_str(&t).ok())
+            .unwrap_or_default()
+    };
+    let base = read(&dir.join("config.toml"));
+    let profile = codex_profile(exec, home);
+    let layer = profile
+        .as_ref()
+        .map(|p| read(&dir.join(format!("{p}.config.toml"))));
+    let (id, from) = match (
+        layer.as_ref().and_then(|l| l.model_provider.clone()),
+        profile.as_deref(),
+    ) {
+        (Some(id), Some(p)) => (id, format!("{shown}/{p}.config.toml (profile {p})")),
+        _ => match base.model_provider.clone() {
+            Some(id) => (id, format!("{shown}/config.toml")),
+            None => return CodexCred::OpenAi,
+        },
+    };
+    if id == "openai" {
+        return CodexCred::OpenAi;
+    }
+    let def = layer
+        .as_ref()
+        .and_then(|l| l.model_providers.get(&id))
+        .or_else(|| base.model_providers.get(&id))
+        .cloned();
+    let id_shown = sanitize::clean_trunc(&id, 40);
+    let source = format!("model_provider {id_shown} in {from}");
+    match def {
+        Some(d) if d.requires_openai_auth == Some(true) => CodexCred::OpenAi,
+        Some(d) => CodexCred::Provider {
+            label: format!(
+                "{} key",
+                sanitize::clean_trunc(d.name.as_deref().unwrap_or(&id), 40)
+            ),
+            source,
+        },
+        None => CodexCred::Provider {
+            label: format!("{id_shown} provider"),
+            source,
+        },
     }
 }
 
@@ -572,12 +889,21 @@ pub fn grok_login(home: &Path) -> Login {
     Login::None
 }
 
-/// Kimi Code keeps an OAuth token file with no identity field.
+/// Kimi Code keeps an OAuth token file with no identity field. It is a login only while it holds
+/// a token: signing out leaves the file in place with every token blanked (PROVEN on this Mac
+/// 2026-11-16: `access_token` and `refresh_token` empty, `expires_at` 0, and `kimi acp` answers
+/// "Authentication required"). Only whether a token is present is read, never its value.
 pub fn kimi_login(home: &Path) -> Login {
-    if home.join(".kimi-code/credentials/kimi-code.json").is_file() {
-        Login::SignedIn
-    } else {
-        Login::None
+    let p = home.join(".kimi-code/credentials/kimi-code.json");
+    if !p.is_file() {
+        return Login::None;
+    }
+    let has = |p: Option<Present>| p.is_some_and(|p| p.0);
+    match read_json::<KimiCredentials>(&p) {
+        Some(c) if has(c.access_token) || has(c.refresh_token) => Login::SignedIn,
+        Some(_) => Login::None,
+        // a shape aura does not know is left to the agent to judge (its start error is recorded)
+        None => Login::SignedIn,
     }
 }
 
@@ -593,10 +919,22 @@ pub fn qwen_login(home: &Path) -> Login {
     }
 }
 
-/// Muse: `~/.config/muse/auth.json` lists provider names only.
+/// Muse: `~/.config/muse/auth.json` lists its providers; a provider's entry names the account
+/// (`user_email`, `user_full_name`; Meta's first). Its credentials are in the keychain.
 pub fn muse_login(home: &Path) -> Login {
-    let has = read_json::<MuseAuth>(&home.join(".config/muse/auth.json"))
-        .is_some_and(|a| a.providers.is_some_and(|p| p.0));
+    let p = home.join(".config/muse/auth.json");
+    let who = read_json::<MuseIdentity>(&p)
+        .and_then(|m| m.providers)
+        .and_then(|mut ps| {
+            let meta = ps.remove("meta");
+            meta.into_iter()
+                .chain(ps.into_values())
+                .find_map(|e| Identity::new(e.user_email, e.user_full_name, None, None, None))
+        });
+    if let Some(i) = who {
+        return Login::Account(i);
+    }
+    let has = read_json::<MuseAuth>(&p).is_some_and(|a| a.providers.is_some_and(|p| p.0));
     if has {
         Login::SignedIn
     } else {
@@ -641,7 +979,11 @@ pub fn load_hub_accounts() -> Result<Value, String> {
 
 /// The hub's accounts, identity fields and health only, in a stable shape. `active` marks the
 /// one `dsh-hub status` reports as signed in (`status_identity`).
-pub fn hub_accounts_json(accounts: &Value, status_identity: Option<&Identity>) -> Vec<Value> {
+pub fn hub_accounts_json(
+    accounts: &Value,
+    status_identity: Option<&Identity>,
+    reveal: bool,
+) -> Vec<Value> {
     accounts["accounts"]
         .as_array()
         .into_iter()
@@ -660,7 +1002,7 @@ pub fn hub_accounts_json(accounts: &Value, status_identity: Option<&Identity>) -
                 "health": a["health"].as_str(),
                 "expired": a["expired"] == true,
                 "active": active,
-                "account": ident.as_ref().map(Identity::to_json),
+                "account": ident.as_ref().map(|i| i.json(reveal)),
             })
         })
         .collect()
@@ -719,6 +1061,10 @@ impl Launch {
         match (self.kind, &self.identity) {
             (_, Some(i)) => i.label(),
             ("api_key", _) => self.key_label.clone().unwrap_or_else(|| "API key".into()),
+            // a token file whose start was refused is not a sign-in, whatever the file says
+            ("signed_in", _) if self.state == "not_signed_in" => {
+                "login refused (identity not stored)".into()
+            }
             ("signed_in", _) => "signed in (identity not stored)".into(),
             _ => "no login found".into(),
         }
@@ -729,12 +1075,22 @@ impl Launch {
         self.identity.as_ref().map(Identity::key)
     }
 
+    /// The API form: the account's email masked (see [`Identity::to_json`]).
     pub fn to_json(&self) -> Value {
+        self.json(false)
+    }
+
+    /// [`Launch::to_json`] with the full email, for `aura accounts --reveal` only.
+    pub fn to_json_revealed(&self) -> Value {
+        self.json(true)
+    }
+
+    fn json(&self, reveal: bool) -> Value {
         json!({
             "agent": self.agent, "build": self.build, "provider": self.provider,
             "provider_label": providers::display_name(&self.provider),
             "kind": self.kind, "label": self.label(),
-            "account": self.identity.as_ref().map(Identity::to_json),
+            "account": self.identity.as_ref().map(|i| i.json(reveal)),
             "source": self.source, "note": self.note,
             "state": self.state, "state_reason": self.state_reason, "fix": self.fix,
             "confirmed_failure": self.confirmed_failure,
@@ -859,12 +1215,27 @@ fn resolve_identity(
                 }
             }
         }
-        "codex" => from_login(
-            codex_login(home, env),
-            "id_token claims in ~/.codex/auth.json",
-            "",
-            "Codex has no login",
-        ),
+        "codex" => {
+            let exec = codex_launcher(m, build);
+            match codex_cred(&exec, home, env) {
+                CodexCred::Provider { label, source } => {
+                    let mut x = mk(
+                        "api_key",
+                        None,
+                        &source,
+                        "this build's Codex config selects another provider: its key is used, not the ChatGPT login",
+                    );
+                    x.key_label = Some(label);
+                    x
+                }
+                CodexCred::OpenAi => from_login(
+                    codex_login(home, env),
+                    "id_token claims in ~/.codex/auth.json",
+                    "",
+                    "Codex has no login",
+                ),
+            }
+        }
         "agy" => from_login(
             agy_login(home),
             "id_token_email in ~/.gemini/jetski-standalone-oauth-token (else google_accounts.json)",
@@ -887,7 +1258,7 @@ fn resolve_identity(
             kimi_login(home),
             "~/.kimi-code/credentials (token file, no identity field)",
             "signed in; Kimi Code stores no identity locally",
-            "Kimi Code has no login",
+            "Kimi Code has no login (its token file is missing or holds no token)",
         ),
         "qwen" => from_login(
             qwen_login(home),
@@ -897,8 +1268,8 @@ fn resolve_identity(
         ),
         "muse" => from_login(
             muse_login(home),
-            "~/.config/muse/auth.json (provider names only)",
-            "signed in; Muse stores no identity locally",
+            "user_email of the provider entry in ~/.config/muse/auth.json",
+            "signed in; this Muse login names no account",
             "Muse has no login",
         ),
         "dsh" => match hub {
@@ -939,7 +1310,7 @@ pub fn resolve(
     };
     l.state = state;
     l.state_reason = reason;
-    l.fix = fix_line(m, state);
+    l.fix = fix_line(m, state, l.kind == "api_key");
     l
 }
 
@@ -960,8 +1331,14 @@ fn login_hint(agent: &str) -> &'static str {
     }
 }
 
-fn fix_line(m: &Manifest, state: &str) -> Option<String> {
+/// `key`: the launch runs on an API key, so a refusal is about that key, not a missing sign-in.
+fn fix_line(m: &Manifest, state: &str, key: bool) -> Option<String> {
     match state {
+        "not_signed_in" if key => Some(format!(
+            "{}'s API key was refused: run `{}`",
+            m.display,
+            login_hint(&m.name)
+        )),
         "not_signed_in" => Some(format!(
             "{} is not signed in: run `{}`",
             m.display,
@@ -975,6 +1352,21 @@ fn fix_line(m: &Manifest, state: &str) -> Option<String> {
         }),
         _ => None,
     }
+}
+
+/// What to tell the user about a real start (or a first prompt) of `m` that failed with `msg`
+/// while authenticating with `src`: the sign-in command, or the licence line. `None` for any other error, and for a
+/// gateway key failure, which is about the gateway's key and never about the agent's own login.
+pub fn start_error_fix(m: &Manifest, src: AuthSource, msg: &str) -> Option<String> {
+    if src == AuthSource::GatewayKey {
+        return None;
+    }
+    let (state, _) = classify_start_error(msg)?;
+    let l = msg.to_lowercase();
+    let key = ["api key", "api-key", "api_key"]
+        .iter()
+        .any(|k| l.contains(k));
+    fix_line(m, state, key)
 }
 
 /// `(state, plain reason)` when a start error says the agent is not signed in or has no licence.
@@ -991,6 +1383,9 @@ pub fn classify_start_error(msg: &str) -> Option<(&'static str, String)> {
         || l.contains("please login")
         || l.contains("unauthenticated")
         || l.contains("invalid api key")
+        || l.contains("invalid api-key")
+        || l.contains("invalid_api_key")
+        || l.contains("incorrect api key")
         || l.contains("401 unauthorized")
     {
         return Some(("not_signed_in", plain(msg)));
@@ -1231,7 +1626,7 @@ fn overlay_for(
     if let Some((state, reason)) = current_failure(l, src, aura_home, home, env) {
         l.state = state;
         l.state_reason = reason;
-        l.fix = fix_line(m, state);
+        l.fix = fix_line(m, state, l.kind == "api_key");
         l.confirmed_failure = true;
     }
 }
@@ -1312,7 +1707,8 @@ pub fn resolve_named(
     resolve(m, b, home, env, hub)
 }
 
-/// The `accounts` document: every agent, every build, and the hub.
+/// The `accounts` document: every agent, every build, and the hub. Emails are masked; this is the
+/// form `GET /api/v1/accounts` serves.
 pub fn document(
     agents: &[Manifest],
     home: &Path,
@@ -1320,6 +1716,28 @@ pub fn document(
     env: &Env,
     hub_status: Result<&Value, &str>,
     hub_accounts: Result<&Value, &str>,
+) -> Value {
+    document_with(
+        agents,
+        home,
+        aura_home,
+        env,
+        hub_status,
+        hub_accounts,
+        false,
+    )
+}
+
+/// [`document`], with full emails when `reveal` (`aura accounts --reveal`, the operator's own
+/// terminal).
+pub fn document_with(
+    agents: &[Manifest],
+    home: &Path,
+    aura_home: &Path,
+    env: &Env,
+    hub_status: Result<&Value, &str>,
+    hub_accounts: Result<&Value, &str>,
+    reveal: bool,
 ) -> Value {
     let hub_ident = hub_status.ok().and_then(hub_identity);
     let rows: Vec<Value> = agents
@@ -1341,12 +1759,12 @@ pub fn document(
                 "provider": providers::canonical_id(&m.name),
                 "provider_label": providers::display_name(&m.name),
                 "default_build": builds.first().map(|b| b.build.clone()),
-                "builds": builds.iter().map(Launch::to_json).collect::<Vec<_>>(),
+                "builds": builds.iter().map(|b| b.json(reveal)).collect::<Vec<_>>(),
             })
         })
         .collect();
     let (accounts, accounts_error) = match hub_accounts {
-        Ok(v) => (hub_accounts_json(v, hub_ident.as_ref()), None),
+        Ok(v) => (hub_accounts_json(v, hub_ident.as_ref(), reveal), None),
         Err(e) => (Vec::new(), Some(e.to_string())),
     };
     json!({
@@ -1354,13 +1772,13 @@ pub fn document(
         "hub": {
             "reachable": hub_status.is_ok(),
             "error": hub_status.err(),
-            "active": hub_ident.as_ref().map(Identity::to_json),
+            "active": hub_ident.as_ref().map(|i| i.json(reveal)),
             "accounts": accounts,
             "accounts_error": accounts_error,
             "state_file": hub_state_file(home),
         },
         "codex": match codex_login(home, env) {
-            Login::Account(i) => json!({"account": i.to_json()}),
+            Login::Account(i) => json!({"account": i.json(reveal)}),
             _ => json!({"account": null}),
         },
     })
@@ -1402,7 +1820,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(", ");
         let t = format!(
-            "name = \"{name}\"\ndisplay = \"X\"\ndriver = \"acp\"\nversion_args = [\"--version\"]\nheadless_args = []\n[binary]\nname = \"{name}\"\n[[builds]]\nname = \"b\"\nexec = [{exec}]\n"
+            "name = \"{name}\"\ndisplay = \"X\"\ndriver = \"acp\"\nversion_args = [\"--version\"]\nheadless_args = []\n[binary]\nname = \"aura-test-absent-{name}\"\n[[builds]]\nname = \"b\"\nexec = [{exec}]\n"
         );
         toml::from_str(&t).unwrap()
     }
@@ -1577,6 +1995,78 @@ mod tests {
     }
 
     #[test]
+    fn a_kimi_token_file_with_no_token_left_is_not_a_login() {
+        // the shape `kimi` leaves behind once its login is gone: every token blanked, no expiry
+        let h = tempfile::tempdir().unwrap();
+        put(
+            h.path(),
+            ".kimi-code/credentials/kimi-code.json",
+            r#"{"access_token":"","refresh_token":"","expires_at":0,"scope":"kimi-code","token_type":"Bearer","expires_in":0}"#,
+        );
+        assert_eq!(kimi_login(h.path()), Login::None);
+        let a = tempfile::tempdir().unwrap();
+        let kimi = manifest("kimi", &[]);
+        let l = resolve_state(&kimi, None, h.path(), a.path(), &Env::default(), None);
+        assert_eq!(l.state, "not_signed_in");
+        assert_eq!(
+            l.fix.as_deref(),
+            Some("X is not signed in: run `kimi login`")
+        );
+        // a refresh token alone is still a login (the access token is renewed from it)
+        put(
+            h.path(),
+            ".kimi-code/credentials/kimi-code.json",
+            &format!(r#"{{"access_token":"","refresh_token":"{FAKE_SECRET}"}}"#),
+        );
+        assert_eq!(kimi_login(h.path()), Login::SignedIn);
+    }
+
+    #[test]
+    fn a_refused_login_is_not_labelled_signed_in() {
+        let a = tempfile::tempdir().unwrap();
+        let h = tempfile::tempdir().unwrap();
+        let kimi = manifest("kimi", &[]);
+        put(
+            h.path(),
+            ".kimi-code/credentials/kimi-code.json",
+            &format!(r#"{{"access_token":"{FAKE_SECRET}"}}"#),
+        );
+        let sc = current_scope(&kimi, None, h.path(), &Env::default());
+        note_start(
+            a.path(),
+            "kimi",
+            &sc,
+            Err("session/new failed: Authentication required"),
+        );
+        let l = resolve_state(&kimi, None, h.path(), a.path(), &Env::default(), None);
+        assert_eq!(l.state, "not_signed_in");
+        assert!(
+            !l.label().contains("signed in ("),
+            "the account says {:?} while its start was refused",
+            l.label()
+        );
+        assert_eq!(l.to_json()["label"], l.label());
+    }
+
+    #[test]
+    fn every_agent_account_names_the_provider_its_plan_routes_run_on() {
+        // the Start screen puts the launch account next to the plan group whose name matches it
+        let reg = crate::registry::Registry::builtin().unwrap();
+        for m in &reg.agents {
+            let Some(w) = m.plan_where.as_deref() else {
+                continue;
+            };
+            let group = w.strip_suffix(" plan").unwrap_or(w);
+            assert_eq!(
+                providers::display_name(&providers::canonical_id(&m.name)),
+                group,
+                "{}'s account provider differs from where its plan routes run",
+                m.name
+            );
+        }
+    }
+
+    #[test]
     fn a_claude_build_resolves_by_its_auth_mode() {
         let d = tempfile::tempdir().unwrap();
         put(
@@ -1588,8 +2078,8 @@ mod tests {
         let acct = manifest("claude", &["x.sh", "--auth", "account"]);
         let l = resolve_named(&acct, None, d.path(), &env, None);
         assert_eq!(
-            (l.kind, l.key().as_deref()),
-            ("account", Some("email:zed@example.test"))
+            (l.kind, l.key()),
+            ("account", Some(email_key("zed@example.test")))
         );
         let key = manifest("claude", &["x.sh", "--auth", "apikey"]);
         let l = resolve_named(&key, None, d.path(), &env, None);
@@ -1611,7 +2101,7 @@ mod tests {
              "identity":{"email":"Hub@Example.test","name":"H","org":"Lab","plan":"Team"}},
             {"provider":"openai-codex","signedIn":false}]});
         let who = Identity::new(Some("hub@example.test".into()), None, None, None, None).unwrap();
-        let rows = hub_accounts_json(&v, Some(&who));
+        let rows = hub_accounts_json(&v, Some(&who), false);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["active"], true);
         assert_eq!(rows[1]["active"], false);
@@ -1852,6 +2342,38 @@ mod tests {
         assert!(!w1.key().contains('@'), "{}", w1.key());
     }
 
+    #[test]
+    fn a_codex_reading_names_its_account_with_the_logins_own_key() {
+        let d = tempfile::tempdir().unwrap();
+        put(
+            d.path(),
+            ".codex/auth.json",
+            r#"{"auth_mode":"chatgpt","tokens":{"account_id":" FAKE-ACCT-A ","access_token":"FAKE-TOKEN-1"}}"#,
+        );
+        let login = codex_account(d.path(), &Env::default()).unwrap();
+        // the signed-in account: the login itself, label and all
+        let same = codex_identity_of("FAKE-ACCT-A", Some(&login)).unwrap();
+        assert_eq!(same, login);
+        assert_eq!(same.key(), "openai:FAKE-ACCT-A");
+        // another account: a bare identity of that id, which never matches the login
+        let other = codex_identity_of("FAKE-ACCT-B", Some(&login)).unwrap();
+        assert_eq!(other.key(), "openai:FAKE-ACCT-B");
+        assert_eq!(other.label(), "OpenAI account");
+        assert_eq!(
+            codex_identity_of("FAKE-ACCT-A", None).unwrap().key(),
+            login.key()
+        );
+        // an id that is empty names nobody
+        assert!(codex_identity_of("  ", Some(&login)).is_none());
+        // an API-key login is no account
+        put(
+            d.path(),
+            ".codex/auth.json",
+            r#"{"auth_mode":"apikey","OPENAI_API_KEY":"FAKE-TOKEN-1"}"#,
+        );
+        assert!(codex_account(d.path(), &Env::default()).is_none());
+    }
+
     fn two_build_claude() -> Manifest {
         let t = "name = \"claude\"\ndisplay = \"X\"\ndriver = \"acp\"\nversion_args = [\"--version\"]\nheadless_args = []\n[binary]\nname = \"claude\"\n[[builds]]\nname = \"one\"\nexec = []\n[[builds]]\nname = \"two\"\nexec = []\n";
         toml::from_str(t).unwrap()
@@ -1937,7 +2459,7 @@ mod tests {
         );
         let (m, env) = (two_build_claude(), Env::default());
         let plan = resolve_planned(&m, Some("one"), AuthSource::PlanLogin, h.path(), &env, None);
-        assert_eq!(plan.key().as_deref(), Some("email:a@example.test"));
+        assert_eq!(plan.key(), Some(email_key("a@example.test")));
         let l = resolve_planned(
             &m,
             Some("one"),
@@ -1956,6 +2478,353 @@ mod tests {
     fn emails_are_masked_to_a_letter_and_the_domain() {
         assert_eq!(mask_email("zed@example.test"), "z***@example.test");
         assert_eq!(mask_email("nonsense"), "***");
+    }
+
+    // ---- round 4: least privilege, and the logins the agents really use ----------------------
+
+    #[test]
+    fn the_api_form_of_an_identity_holds_no_full_email() {
+        // a display name can be an address too
+        let i = Identity::new(
+            Some("Zed.Q@Example.test".into()),
+            Some("zed@example.test".into()),
+            None,
+            Some("Max".into()),
+            None,
+        )
+        .unwrap();
+        let j = i.to_json();
+        let text = j.to_string().to_lowercase();
+        for full in ["zed.q@example.test", "zed@example.test"] {
+            assert!(!text.contains(full), "{full} in {text}");
+        }
+        assert_eq!(j["email"], "Z***@Example.test");
+        assert_eq!(j["name"], "z***@example.test");
+        assert_eq!(i.label(), "z***@example.test (Max)");
+        outputs_only(&j);
+        // the key is a stable digest, never the address
+        let k = i.key();
+        assert!(!k.contains('@') && !k.to_lowercase().contains("zed"), "{k}");
+        let same =
+            Identity::new(Some("zed.q@EXAMPLE.TEST".into()), None, None, None, None).unwrap();
+        assert_eq!(same.key(), k, "one address in any case is one account");
+        let other = Identity::new(Some("zee@example.test".into()), None, None, None, None).unwrap();
+        assert_ne!(other.key(), k);
+    }
+
+    #[test]
+    fn the_document_is_masked_and_only_reveal_shows_the_address() {
+        let (a, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        put(
+            h.path(),
+            ".claude.json",
+            r#"{"oauthAccount":{"emailAddress":"zed@example.test","displayName":"Zed"}}"#,
+        );
+        let hub = json!({"identity": {"email": "hub@example.test", "org": "Lab", "plan": "Team"}});
+        let list = json!({"accounts": [{"provider": "anthropic", "signedIn": true,
+            "identity": {"email": "hub@example.test", "org": "Lab", "plan": "Team"}}]});
+        let agents = [manifest("claude", &[])];
+        let env = Env::default();
+        let doc = |reveal| {
+            document_with(
+                &agents,
+                h.path(),
+                a.path(),
+                &env,
+                Ok(&hub),
+                Ok(&list),
+                reveal,
+            )
+            .to_string()
+        };
+        let masked = doc(false);
+        for full in ["zed@example.test", "hub@example.test"] {
+            assert!(!masked.contains(full), "{full}: {masked}");
+        }
+        assert!(masked.contains("z***@example.test") && masked.contains("h***@example.test"));
+        assert_eq!(
+            masked,
+            document(&agents, h.path(), a.path(), &env, Ok(&hub), Ok(&list)).to_string(),
+            "the API document is the masked one"
+        );
+        let full = doc(true);
+        assert!(full.contains("zed@example.test") && full.contains("hub@example.test"));
+        // the keys are the same either way: revealing changes what is shown, never what matches
+        let keys = |t: &str| {
+            let v: Value = serde_json::from_str(t).unwrap();
+            (
+                v["agents"][0]["builds"][0]["account"]["key"].clone(),
+                v["hub"]["active"]["key"].clone(),
+            )
+        };
+        assert_eq!(keys(&masked), keys(&full));
+    }
+
+    #[test]
+    fn kimi_with_an_emptied_token_file_is_not_signed_in() {
+        // the shape Kimi Code leaves behind once its login is gone: the file stays, its tokens
+        // are empty (seen on this Mac 2026-11-15; its ACP server then answers
+        // session/new with "Authentication required")
+        let (a, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        put(
+            h.path(),
+            ".kimi-code/credentials/kimi-code.json",
+            r#"{"access_token":"","refresh_token":"","expires_at":0,"expires_in":0,"scope":"kimi-code","token_type":"Bearer"}"#,
+        );
+        assert_eq!(kimi_login(h.path()), Login::None);
+        let kimi = manifest("kimi", &[]);
+        let l = resolve_state(&kimi, None, h.path(), a.path(), &Env::default(), None);
+        assert_eq!(l.state, "not_signed_in");
+        assert_eq!(
+            l.fix.as_deref(),
+            Some("X is not signed in: run `kimi login`")
+        );
+        // a refresh token alone is still a login (the access token is renewed from it)
+        put(
+            h.path(),
+            ".kimi-code/credentials/kimi-code.json",
+            r#"{"access_token":"","refresh_token":"FAKE-TOKEN-1","expires_at":0}"#,
+        );
+        assert_eq!(kimi_login(h.path()), Login::SignedIn);
+    }
+
+    #[test]
+    fn muse_names_the_account_its_login_file_names() {
+        let d = tempfile::tempdir().unwrap();
+        put(
+            d.path(),
+            ".config/muse/auth.json",
+            &format!(
+                r#"{{"schema_version":2,"providers":{{"meta":{{"mechanism":"oauth","storage":"keychain","user_email":"mu@example.test","user_full_name":"Mu Fake","subs_active":true,"token":"{FAKE_SECRET}"}}}}}}"#
+            ),
+        );
+        let Login::Account(i) = muse_login(d.path()) else {
+            panic!("{:?}", muse_login(d.path()))
+        };
+        assert_eq!(i.email.as_deref(), Some("mu@example.test"));
+        assert_eq!(i.label(), "Mu Fake");
+        outputs_only(&i.to_json());
+    }
+
+    #[test]
+    fn a_codex_build_whose_profile_picks_another_provider_runs_on_that_key() {
+        let d = tempfile::tempdir().unwrap();
+        let tok = jwt(
+            r#"{"email":"cx@example.test","https://api.openai.com/auth":{"chatgpt_plan_type":"pro"}}"#,
+        );
+        put(
+            d.path(),
+            "cx/auth.json",
+            &format!(
+                r#"{{"auth_mode":"chatgpt","tokens":{{"id_token":"{tok}","account_id":"acct-1"}}}}"#
+            ),
+        );
+        // the profile layer of the real kira build: its own provider, on its own key
+        put(
+            d.path(),
+            "cx/kira.config.toml",
+            &format!(
+                "model = \"m\"\nmodel_provider = \"kira\"\n[model_providers.kira]\nname = \"Kira AI\"\nbase_url = \"https://kira.example.test/v1\"\nenv_key = \"KIRA_API_KEY\"\nrequires_openai_auth = false\nhttp_headers = {{ Authorization = \"{FAKE_SECRET}\" }}\n"
+            ),
+        );
+        put(
+            d.path(),
+            "cx/team.config.toml",
+            "model_provider = \"proxy\"\n[model_providers.proxy]\nname = \"Proxy\"\nrequires_openai_auth = true\n",
+        );
+        // the real launcher's shape (~/.local/bin/codex-kira)
+        put(
+            d.path(),
+            "bin/codex-kira",
+            "#!/bin/zsh\nset -e\n[ -f \"$HOME/.codex/kira.env\" ] && . \"$HOME/.codex/kira.env\"\nexec codex --profile kira \"$@\"\n",
+        );
+        let env = Env {
+            codex_home: Some(d.path().join("cx")),
+            ..Env::default()
+        };
+        let launcher = d.path().join("bin/codex-kira");
+        let l = resolve_named(
+            &manifest("codex", &[launcher.to_str().unwrap()]),
+            None,
+            d.path(),
+            &env,
+            None,
+        );
+        assert_eq!(
+            (l.kind, l.label().as_str(), l.key()),
+            ("api_key", "Kira AI key", None),
+            "{l:?}"
+        );
+        assert!(l.identity.is_none());
+        assert!(!l.to_json().to_string().contains(FAKE_SECRET));
+        // a profile named on the build's own argv is read the same way
+        let l = resolve_named(
+            &manifest("codex", &["codex", "-p", "kira"]),
+            None,
+            d.path(),
+            &env,
+            None,
+        );
+        assert_eq!(l.kind, "api_key");
+        // no profile: the ChatGPT login
+        let l = resolve_named(&manifest("codex", &[]), None, d.path(), &env, None);
+        assert_eq!(l.key().as_deref(), Some("openai:acct-1"));
+        // a provider that asks for the OpenAI login keeps the account
+        let l = resolve_named(
+            &manifest("codex", &["codex", "--profile=team"]),
+            None,
+            d.path(),
+            &env,
+            None,
+        );
+        assert_eq!(l.key().as_deref(), Some("openai:acct-1"));
+    }
+
+    #[test]
+    fn a_default_codex_build_reads_the_profile_of_the_launcher_it_resolves_to() {
+        // the default build has no exec: it runs the binary the registry resolves, which can be a
+        // wrapper that supplies `--profile`; that profile's provider key is the credential, so the
+        // ChatGPT account (and its plan windows) must not be shown for it
+        let d = tempfile::tempdir().unwrap();
+        let tok = jwt(
+            r#"{"email":"cx@example.test","https://api.openai.com/auth":{"chatgpt_plan_type":"pro"}}"#,
+        );
+        put(
+            d.path(),
+            "cx/auth.json",
+            &format!(
+                r#"{{"auth_mode":"chatgpt","tokens":{{"id_token":"{tok}","account_id":"acct-1"}}}}"#
+            ),
+        );
+        put(
+            d.path(),
+            "cx/paid.config.toml",
+            &format!(
+                "model_provider = \"paid\"\n[model_providers.paid]\nname = \"Paid AI\"\nenv_key = \"PAID_API_KEY\"\nhttp_headers = {{ Authorization = \"{FAKE_SECRET}\" }}\n"
+            ),
+        );
+        let env = Env {
+            codex_home: Some(d.path().join("cx")),
+            ..Env::default()
+        };
+        let wrapper = d.path().join(if cfg!(windows) {
+            "bin/codex.cmd"
+        } else {
+            "bin/codex"
+        });
+        let write = |body: &[u8]| {
+            fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+            fs::write(&wrapper, body).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        // a manifest whose binary is that wrapper, and whose build has no exec override
+        let m: Manifest = toml::from_str(&format!(
+            "name = \"codex\"\ndisplay = \"X\"\ndriver = \"codex-app-server\"\nversion_args = [\"--version\"]\nheadless_args = []\n[binary]\nname = \"aura-test-absent-codex\"\ncandidates = [{:?}]\n[[builds]]\nname = \"default\"\n",
+            wrapper.to_str().unwrap()
+        ))
+        .unwrap();
+        assert!(m.builds[0].exec.is_empty());
+        let run = || resolve_named(&m, None, d.path(), &env, None);
+        // the wrapper in the platform's own syntax: a shell script, or a batch file on Windows
+        // (`call` the real binary by its Windows path, pass the arguments on with `%*`)
+        let (with_profile, without, bad_name, plain): (&[u8], &[u8], &[u8], &[u8]) = if cfg!(
+            windows
+        ) {
+            (
+                b"@echo off\r\nrem a wrapper\r\ncall C:\\tools\\codex.exe --profile paid %*\r\n",
+                b"@echo off\r\ncall C:\\tools\\codex.exe %*\r\n",
+                b"@echo off\r\ncall C:\\tools\\codex.exe --profile ..\\paid %*\r\n",
+                b"@echo off\r\ncall codex.exe --profile paid %*\r\n",
+            )
+        } else {
+            (
+                    b"#!/bin/sh\n# a wrapper\nexec \"$HOME/.local/libexec/x/bin/codex\" --profile paid \"$@\"\n",
+                    b"#!/bin/sh\nexec \"$HOME/.local/libexec/x/bin/codex\" \"$@\"\n",
+                    b"#!/bin/sh\nexec codex --profile ../paid \"$@\"\n",
+                    b"#!/bin/sh\nexec codex --profile paid \"$@\"\n",
+                )
+        };
+        write(with_profile);
+        let l = run();
+        assert_eq!(
+            (l.kind, l.label().as_str(), l.key()),
+            ("api_key", "Paid AI key", None),
+            "{l:?}"
+        );
+        assert!(l.identity.is_none());
+        assert!(l.source.contains("paid.config.toml"), "{}", l.source);
+        assert!(!l.to_json().to_string().contains(FAKE_SECRET));
+        // without a profile the wrapper runs on the ChatGPT login
+        write(without);
+        assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
+        // only a small text file is read: a launcher over the cap, or a binary, is not parsed
+        let mut big = plain.to_vec();
+        big.resize(LAUNCHER_CAP as usize + 1, b' ');
+        write(&big);
+        assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
+        write(b"\xcf\xfa\xed\xfe\x00codex --profile paid\n");
+        assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
+        // a profile name that is not a plain name is never used as a path
+        write(bad_name);
+        assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
+        // a build's own exec still wins over the resolved launcher
+        write(plain);
+        let mut own = m.clone();
+        own.builds[0].exec = vec!["codex".into(), "--profile".into(), "none-here".into()];
+        let l = resolve_named(&own, None, d.path(), &env, None);
+        assert_eq!(l.key().as_deref(), Some("openai:acct-1"), "{l:?}");
+    }
+
+    #[test]
+    fn a_batch_launcher_names_its_profile_with_windows_paths_and_quoting() {
+        // a resolved Windows wrapper runs `codex.exe` by a `\` path, often quoted for a space in
+        // `Program Files`; the parser split on `/` only and never found `codex` there
+        let d = tempfile::tempdir().unwrap();
+        let cmd = d.path().join("codex.cmd");
+        let profile = |body: &str| {
+            fs::write(&cmd, body).unwrap();
+            codex_profile(&[cmd.to_string_lossy().into_owned()], d.path())
+        };
+        for body in [
+            "@echo off\r\ncall C:\\tools\\codex.exe --profile paid %*\r\n",
+            "@echo off\r\nrem a wrapper\r\n\"C:\\Program Files\\OpenAI\\Codex\\codex.exe\" --profile paid %*\r\n",
+            "@\"C:\\Program Files\\OpenAI\\Codex\\codex.exe\" --profile=paid %*\r\n",
+            "@echo off\r\n\"%~dp0codex.exe\" -p paid %*\r\n",
+            "@echo off\r\ncall \"%LOCALAPPDATA%\\OpenAI\\CODEX.EXE\" --profile \"paid\" %*\r\n",
+            "@echo off\r\ncall C:\\tools\\codex.cmd --profile paid %*\r\n",
+            "@echo off\r\nC:/tools/codex.bat --profile paid %*\r\n",
+        ] {
+            assert_eq!(profile(body).as_deref(), Some("paid"), "{body:?}");
+        }
+        for body in [
+            // comments are not commands
+            "@echo off\r\nrem call codex.exe --profile paid %*\r\ncall codex.exe %*\r\n",
+            "@echo off\r\n:: codex.exe --profile paid\r\n@REM codex.exe --profile paid\r\n",
+            // another program, or a name that only contains `codex`
+            "@echo off\r\ncall C:\\tools\\codex-helper.exe --profile paid %*\r\n",
+            "@echo off\r\ncall C:\\tools\\mycodex.exe --profile paid %*\r\n",
+            // a profile that is not a plain name is never used as a path
+            "@echo off\r\ncall C:\\tools\\codex.exe --profile ..\\paid %*\r\n",
+            "@echo off\r\ncall C:\\tools\\codex.exe --profile C:\\paid %*\r\n",
+            "@echo off\r\ncall C:\\tools\\codex.exe --profile %PROFILE% %*\r\n",
+        ] {
+            assert_eq!(profile(body), None, "{body:?}");
+        }
+        // the POSIX forms still read
+        for body in [
+            "#!/bin/sh\nexec \"$HOME/.local/libexec/x/bin/codex\" --profile paid \"$@\"\n",
+            "#!/bin/sh\nexec '/opt/My Tools/codex' --profile=paid \"$@\"\n",
+        ] {
+            assert_eq!(profile(body).as_deref(), Some("paid"), "{body:?}");
+        }
+        assert_eq!(
+            profile("#!/bin/sh\n# codex --profile paid\nexec codex \"$@\"\n"),
+            None
+        );
     }
 
     #[test]

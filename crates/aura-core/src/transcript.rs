@@ -394,19 +394,43 @@ pub fn read(home: &Path, id: &str, since: u64, limit: usize) -> Option<Page> {
     })
 }
 
-/// The text of the first prompt (already masked), for a one-line title; reads only the head of
-/// the file.
+/// How far into a transcript the first prompt is looked for. An agent's handshake can come
+/// first and be large (grok's command and skill lists: ~1.2 MB).
+const PROMPT_SCAN: u64 = 8 << 20;
+
+/// First prompts already found, by transcript path, with the file length they were read at: the
+/// list of sessions is re-read often, and an ended transcript does not change.
+static FIRST_PROMPTS: std::sync::Mutex<std::collections::BTreeMap<String, (u64, Option<String>)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The text of the first prompt (already masked), for a one-line title. Reads at most
+/// [`PROMPT_SCAN`] bytes, and parses only lines that can hold a prompt.
 pub fn first_prompt(home: &Path, id: &str) -> Option<String> {
     let f = open_for_read(home, id)?;
-    let r = BufReader::new(f.take(256 << 10));
-    for line in r.split(b'\n').take(200).map_while(Result::ok) {
+    let key = path_of(home, id)?.to_string_lossy().into_owned();
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut cache = FIRST_PROMPTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, p)) = cache.get(&key) {
+        // a found prompt never changes; a missing one is looked for again once the file grows
+        if p.is_some() || *at == len {
+            return p.clone();
+        }
+    }
+    let r = BufReader::new(f.take(PROMPT_SCAN));
+    let mut found = None;
+    for line in r.split(b'\n').map_while(Result::ok) {
+        if !line.windows(13).any(|w| w == b"\"user_prompt\"") {
+            continue;
+        }
         if let Ok(v) = serde_json::from_slice::<Value>(&line) {
             if v["type"] == "user_prompt" {
-                return v["text"].as_str().map(str::to_string);
+                found = v["text"].as_str().map(str::to_string);
+                break;
             }
         }
     }
-    None
+    cache.insert(key, (len, found.clone()));
+    found
 }
 
 #[cfg(test)]
@@ -425,6 +449,21 @@ mod tests {
                 text: text.into(),
             },
         )
+    }
+
+    #[test]
+    fn the_first_prompt_is_found_after_a_large_handshake() {
+        // grok's handshake events (its command and skill lists) came to ~1.2 MB before the
+        // prompt, so the title read "No prompt recorded"
+        let h = tempfile::tempdir().unwrap();
+        let d = dir_of(h.path(), ID).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        let big = serde_json::json!({"type": "unmapped", "raw": "x".repeat(600 << 10)}).to_string();
+        let prompt = serde_json::json!({"type": "user_prompt", "text": "say ok"}).to_string();
+        std::fs::write(d.join("events.jsonl"), format!("{big}\n{big}\n{prompt}\n")).unwrap();
+        assert_eq!(first_prompt(h.path(), ID).as_deref(), Some("say ok"));
+        // read again: the same answer (from the cache while the file is unchanged)
+        assert_eq!(first_prompt(h.path(), ID).as_deref(), Some("say ok"));
     }
 
     #[test]

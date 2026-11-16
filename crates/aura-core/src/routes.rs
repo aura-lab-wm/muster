@@ -54,6 +54,76 @@ pub struct Gateway {
     /// Gateway models the spend guard refuses (HTTP 402) until the operator confirms a price:
     /// read from `agent-patcher quota prices` (read-only; aura never sets a price).
     pub unpriced: std::collections::BTreeSet<String>,
+    /// The rates the meter charges (`agent-patcher quota prices`, the prices behind every
+    /// `spend.jsonl` row). They replace the catalogue's `cost_per_token`, which can be stale.
+    pub meter_prices: std::collections::BTreeMap<String, MeterPrice>,
+}
+
+/// One confirmed rate of the meter, per 1M tokens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeterPrice {
+    pub in_per_m: f64,
+    pub out_per_m: f64,
+    /// Cache reads cost this times the input rate.
+    pub cache_read_mult: Option<f64>,
+    /// Where the meter says the rate comes from (`meter.mjs, confirmed`).
+    pub source: String,
+}
+
+/// The confirmed rates in `agent-patcher quota prices`: `<id>  in $3  out $5 /1M  cache-read x0.1
+/// (source)`. A line that does not have this shape is skipped.
+pub fn parse_meter_prices(text: &str) -> std::collections::BTreeMap<String, MeterPrice> {
+    let num = |s: &str, p: char| {
+        s.strip_prefix(p)
+            .and_then(|x| x.parse::<f64>().ok())
+            .filter(|x| x.is_finite() && *x >= 0.0)
+    };
+    text.lines()
+        .filter_map(|l| {
+            let (head, source) = match l.find('(') {
+                Some(i) => (&l[..i], l[i + 1..].trim().strip_suffix(')').unwrap_or("")),
+                None => (l, ""),
+            };
+            let w: Vec<&str> = head.split_whitespace().collect();
+            let id = *w.first()?;
+            if !valid_id(id) || w.get(1) != Some(&"in") || w.get(3) != Some(&"out") {
+                return None;
+            }
+            let (i, o) = (num(w.get(2)?, '$')?, num(w.get(4)?, '$')?);
+            if w.get(5) != Some(&"/1M") {
+                return None;
+            }
+            let cr = w
+                .iter()
+                .position(|x| *x == "cache-read")
+                .and_then(|k| num(w.get(k + 1)?, 'x'));
+            Some((
+                id.to_string(),
+                MeterPrice {
+                    in_per_m: i,
+                    out_per_m: o,
+                    cache_read_mult: cr,
+                    source: sanitize::clean_trunc(source, 120),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The meter's rate stands in for the catalogue's on every model it prices.
+pub fn apply_meter_prices(
+    models: &mut [GatewayModel],
+    prices: &std::collections::BTreeMap<String, MeterPrice>,
+) {
+    for m in models {
+        if let Some(p) = prices.get(&m.id) {
+            m.cost_per_token = CostPerToken {
+                input: Some(p.in_per_m / 1e6),
+                out: Some(p.out_per_m / 1e6),
+                cache_read: p.cache_read_mult.map(|x| p.in_per_m * x / 1e6),
+            };
+        }
+    }
 }
 
 /// The model ids `agent-patcher quota prices` lists as `UNPRICED`: one line per model, the id first.
@@ -71,8 +141,13 @@ pub fn parse_unpriced(text: &str) -> std::collections::BTreeSet<String> {
 /// The prices the gateway's spend guard has not confirmed. Best effort: no tool, a failure or a
 /// timeout means "nothing known", never an error for the route list.
 pub fn load_unpriced() -> std::collections::BTreeSet<String> {
+    parse_unpriced(&quota_prices_text())
+}
+
+/// `agent-patcher quota prices`, or nothing when the tool is missing or fails.
+fn quota_prices_text() -> String {
     let Some(bin) = crate::patcher::locate() else {
-        return Default::default();
+        return String::new();
     };
     let argv = vec![
         bin.to_string_lossy().into_owned(),
@@ -80,8 +155,8 @@ pub fn load_unpriced() -> std::collections::BTreeSet<String> {
         "prices".into(),
     ];
     match proc::run(&argv, Duration::from_secs(10)) {
-        Ok(o) if o.success() => parse_unpriced(&o.stdout_text()),
-        _ => Default::default(),
+        Ok(o) if o.success() => o.stdout_text(),
+        _ => String::new(),
     }
 }
 
@@ -108,7 +183,10 @@ pub fn parse_catalog(text: &str) -> Result<Vec<GatewayModel>> {
 
 pub fn load_gateway() -> Gateway {
     let mut g = load_catalog();
-    g.unpriced = load_unpriced();
+    let prices = quota_prices_text();
+    g.unpriced = parse_unpriced(&prices);
+    g.meter_prices = parse_meter_prices(&prices);
+    apply_meter_prices(&mut g.models, &g.meter_prices);
     g
 }
 
@@ -178,7 +256,8 @@ fn load_catalog() -> Gateway {
 pub struct Route {
     pub agent: String,
     pub id: String,
-    /// "plan" (the agent's own plan or default) or "gateway"
+    /// "plan" (the agent's own route: its manifest, a model it offers, or its default; started
+    /// on its own login and config, `billing` says whether its plan pays) or "gateway"
     pub kind: &'static str,
     pub model: String,
     pub where_: String,
@@ -348,7 +427,27 @@ pub fn routes_with_catalogue(
             out.banned_dropped += 1;
             continue;
         }
-        if !valid_id(&o.id) || seen.contains(&o.id) {
+        if !valid_id(&o.id) {
+            continue;
+        }
+        if let Some(h) = &o.endpoint {
+            // a route the manifest lists that the agent's own config sends to another endpoint
+            // runs there: placed and billed as that endpoint, as the launch bills it
+            if let Some(r) = out
+                .routes
+                .iter_mut()
+                .find(|r| r.kind == "plan" && r.id == o.id)
+            {
+                let at = labels::where_of_endpoint(h);
+                r.billing = offered_billing(std::slice::from_ref(o), &o.id).into();
+                r.label = labels::compose(&m.display, &r.model, &at, false);
+                r.where_note = labels::where_note("plan", &at, &r.billing);
+                r.where_ = at;
+                r.source = format!("{}; {}", r.source, endpoint_source(h));
+                continue;
+            }
+        }
+        if seen.contains(&o.id) {
             continue;
         }
         // An agent that is wired to the rocco gateway lists the gateway's models too; those are
@@ -358,15 +457,32 @@ pub fn routes_with_catalogue(
         }
         seen.push(o.id.clone());
         let model = sanitize::clean(&o.id);
+        // the agent's plan covers only what runs on its own service: a model it sends to
+        // another endpoint runs there, billed in a way the agent does not say
+        let billing = offered_billing(std::slice::from_ref(o), &o.id);
+        let (at, source) = match &o.endpoint {
+            Some(h) => (
+                labels::where_of_endpoint(h),
+                format!(
+                    "{} session/new models (probe sheet); {}",
+                    m.name,
+                    endpoint_source(h)
+                ),
+            ),
+            None => (
+                where_.clone(),
+                format!("{} session/new models (probe sheet)", m.name),
+            ),
+        };
         extra.push(Route {
             agent: m.name.clone(),
             id: model.clone(),
             kind: "plan",
-            where_: where_.clone(),
-            label: labels::compose(&m.display, &model, &where_, false),
-            where_note: labels::where_note("plan", &where_, "plan"),
+            label: labels::compose(&m.display, &model, &at, false),
+            where_note: labels::where_note("plan", &at, billing),
+            where_: at,
             model,
-            billing: "plan".into(),
+            billing: billing.into(),
             group: None,
             ctx: None,
             vision: None,
@@ -374,7 +490,7 @@ pub fn routes_with_catalogue(
             cost_per_token: None,
             api_base: None,
             upstream: None,
-            source: format!("{} session/new models (probe sheet)", m.name),
+            source,
         });
     }
     if extra.is_empty() && offered.is_none_or(|o| o.is_empty()) {
@@ -405,6 +521,29 @@ pub fn routes_with_catalogue(
         .unwrap_or(out.routes.len());
     out.routes.splice(at..at, extra);
     out
+}
+
+/// Where a route's source says the agent sends it.
+fn endpoint_source(host: &str) -> String {
+    format!("the agent sends it to {}", sanitize::clean_trunc(host, 100))
+}
+
+/// The endpoint the agent says it sends a model to, when the catalogue names one.
+pub fn offered_endpoint<'a>(offered: &'a [crate::catalogue::Offered], id: &str) -> Option<&'a str> {
+    offered
+        .iter()
+        .find(|o| o.id == id)
+        .and_then(|o| o.endpoint.as_deref())
+}
+
+/// How a model the agent offers is billed: `plan` when it runs on the agent's own service,
+/// `unknown` when the agent sends it to another endpoint (its own config names one: aura knows
+/// where it runs, not who pays). The route listing and the launch planner both use this.
+pub fn offered_billing(offered: &[crate::catalogue::Offered], id: &str) -> &'static str {
+    match offered_endpoint(offered, id) {
+        Some(_) => "unknown",
+        None => "plan",
+    }
 }
 
 /// [`routes_with_catalogue`] with the catalogue saved under `home` by the last probe.
@@ -531,7 +670,9 @@ pub fn valid_id(id: &str) -> bool {
         && id.len() <= 120
         && id
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._:/[]-".contains(c))
+            // `(`/`)`: Qwen Code names its models `<id>(<provider>)`; ids only reach argv
+            // elements (no shell), JSON values and URL-encoded query values
+            .all(|c| c.is_ascii_alphanumeric() || "._:/[]()-".contains(c))
 }
 
 #[cfg(test)]
@@ -578,6 +719,56 @@ mod tests {
             .unwrap();
         assert!(!denylist::is_banned(&text));
         assert!(text.contains("qwen3.8-27b") && text.contains("glm-5.2:cloud"));
+    }
+
+    #[test]
+    fn the_meters_confirmed_rate_replaces_a_stale_catalogue_price() {
+        // `agent-patcher quota prices` on 2026-11-15 (the denylisted family's line swapped for a
+        // neutral id); the catalogue then listed glm53-large at $5/$5 and base at $3/$3, while the
+        // meter charges, and docs.abliteration.ai/pricing lists, $3/$5 and $1/$3
+        let text = "claude-abliteration-glm53-large          in $3  out $5 /1M  cache-read x0.1  (meter.mjs, confirmed)\n\
+claude-abliteration-base                 in $1  out $3 /1M  cache-read x0.1  (meter.mjs, confirmed)\n\
+kimi-k2.6:cloud                          UNPRICED — llm-quota price kimi-k2.6:cloud <in $/1M> <out $/1M>\n\
+claude-nearai-other-model                in $0.3  out $1.2 /1M  cache-read x0.02  (NEAR AI /v1/models pricing 2026-11-08 (input_cache_read $0.006/1M))\n\
+claude-nearai-qwen3.8-27b-abliterated    in $0.04  out $1.35 /1M  cache-read x0.45  (NEAR AI /v1/models pricing 2026-11-08 (input_cache_read $0.018/1M))\n\
+bad id with spaces in $1 out $2 /1M\n\
+claude-x in $-1 out $2 /1M\n";
+        let p = parse_meter_prices(text);
+        assert_eq!(p.len(), 4, "{p:?}");
+        let large = &p["claude-abliteration-glm53-large"];
+        assert_eq!(
+            (large.in_per_m, large.out_per_m, large.cache_read_mult),
+            (3.0, 5.0, Some(0.1))
+        );
+        assert_eq!(large.source, "meter.mjs, confirmed");
+        assert_eq!(
+            p["claude-nearai-other-model"].source,
+            "NEAR AI /v1/models pricing 2026-11-08 (input_cache_read $0.006/1M)"
+        );
+        assert!(!p.contains_key("kimi-k2.6:cloud"));
+        // the unpriced list still reads from the same text
+        assert!(parse_unpriced(text).contains("kimi-k2.6:cloud"));
+
+        let mut stale = gm(
+            "claude-abliteration-glm53-large",
+            "abliteration",
+            "anthropic/x",
+        );
+        stale.billing = "metered".into();
+        stale.cost_per_token = CostPerToken {
+            input: Some(5e-6),
+            out: Some(5e-6),
+            cache_read: None,
+        };
+        let mut unknown = gm("claude-nearai-not-in-meter", "NEAR", "custom/y");
+        unknown.cost_per_token.input = Some(7e-6);
+        let mut models = vec![stale, unknown];
+        apply_meter_prices(&mut models, &p);
+        let c = &models[0].cost_per_token;
+        assert_eq!((c.input, c.out), (Some(3e-6), Some(5e-6)));
+        assert!((c.cache_read.unwrap() - 3e-7).abs() < 1e-15);
+        // a model the meter does not price keeps the catalogue's rate
+        assert_eq!(models[1].cost_per_token.input, Some(7e-6));
     }
 
     #[test]
@@ -769,6 +960,11 @@ mod tests {
         for bad in ["x; rm -rf", "a\u{1b}b", "", &"a".repeat(121)] {
             assert!(!valid_id(bad), "{bad:?}");
         }
+        // Qwen Code names its models `<id>(<provider>)`
+        assert!(valid_id("qwen3-coder-plus(openai)"));
+        for bad in ["a(b) c", "a$(b)", "a`b`", "a|b"] {
+            assert!(!valid_id(bad), "{bad:?}");
+        }
     }
 
     fn off(ids: &[&str]) -> Vec<crate::catalogue::Offered> {
@@ -777,6 +973,7 @@ mod tests {
                 id: (*i).into(),
                 name: (*i).into(),
                 current: false,
+                endpoint: None,
             })
             .collect()
     }
@@ -877,16 +1074,19 @@ mod tests {
                 id: format!("x-{b}"),
                 name: "n".into(),
                 current: false,
+                endpoint: None,
             },
             crate::catalogue::Offered {
                 id: "fine".into(),
                 name: format!("{b} fine"),
                 current: false,
+                endpoint: None,
             },
             crate::catalogue::Offered {
                 id: "ok-1".into(),
                 name: "ok".into(),
                 current: false,
+                endpoint: None,
             },
         ];
         let r = routes_with_catalogue(reg.get("agy").unwrap(), &[], Some(&o));
@@ -914,6 +1114,50 @@ mod tests {
             let with = routes_with_catalogue(m, &[], Some(&off(&["zzz"])));
             assert_eq!(plain.routes.len(), with.routes.len(), "{n}");
         }
+    }
+
+    /// The sheet a refresh saved for Grok on 2026-11-16: its xAI models name no endpoint; the
+    /// `qwen3.8-max` it lists is a `[model."qwen3.8-max"]` entry of its own config whose
+    /// `base_url` is Alibaba's token-plan endpoint (the host below; other values fake).
+    fn grok_sheet() -> Value {
+        json!({"models_offered": [
+            {"id": "grok-4.7", "name": "Grok 4.7", "current": true},
+            {"id": "grok-4.6", "name": "Grok 4.6", "current": false},
+            {"id": "qwen3.8-max", "name": "Qwen 3.8 Max", "current": false,
+             "endpoint": "token-plan.ap-southeast-1.maas.aliyuncs.com"},
+        ]})
+    }
+
+    #[test]
+    fn a_model_the_agent_sends_to_another_endpoint_is_not_on_its_plan() {
+        let reg = Registry::builtin().unwrap();
+        let grok = reg.get("grok").unwrap();
+        let cat = crate::catalogue::from_sheet(&grok_sheet()).unwrap();
+        let r = routes_with_catalogue(grok, &[], Some(&cat));
+        let get = |id: &str| r.routes.iter().find(|x| x.id == id).unwrap();
+        // Grok's own model stays on the xAI plan
+        let own = get("grok-4.6");
+        assert_eq!(
+            (own.where_.as_str(), own.billing.as_str()),
+            ("xAI plan", "plan")
+        );
+        // the model Grok sends to Alibaba is neither on the xAI plan nor called plan-billed
+        let q = get("qwen3.8-max");
+        assert_eq!(q.where_, "Alibaba Cloud");
+        assert_eq!(q.billing, "unknown");
+        assert_eq!(q.billing_class(), "unknown");
+        assert_eq!(q.label, "Grok \u{b7} qwen3.8-max \u{b7} Alibaba Cloud");
+        assert_eq!(q.where_note, "Alibaba Cloud \u{b7} billing unknown");
+        assert!(!q.to_json().to_string().contains("xAI"));
+        // and no plan window is put on it
+        assert_eq!(
+            crate::plan_windows::route_plan_use(q, &[], 1_795_000_000, None),
+            None
+        );
+        assert!(crate::plan_windows::route_plan_use(own, &[], 1_795_000_000, None).is_some());
+        // the launch planner and the listing decide billing with the same rule
+        assert_eq!(offered_billing(&cat, "qwen3.8-max"), "unknown");
+        assert_eq!(offered_billing(&cat, "grok-4.6"), "plan");
     }
 
     #[test]

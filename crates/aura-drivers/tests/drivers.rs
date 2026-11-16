@@ -1128,3 +1128,66 @@ fn rpc_error_details_with_cookies_and_refresh_tokens_are_masked_at_the_source() 
         );
     }
 }
+
+/// Codex reroutes a turn of a session on `gpt-6-astra` to another model: the session ends with a
+/// plain error before anything more of the turn is read, and it takes no more prompts.
+#[tokio::test]
+async fn codex_a_turn_rerouted_to_another_model_ends_the_session() {
+    let mut r = rig(Kind::Codex);
+    let mut spec = r.spec(Kind::Codex, "reroute");
+    spec.model = Some("gpt-6-astra".into());
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let evs = r.rest().await;
+    assert!(
+        evs.iter().any(|e| matches!(&e.body, Body::Error { message, .. }
+            if message.contains("gpt-fake-rerouted") && message.contains("gpt-6-astra") && message.contains("stopped"))),
+        "{}",
+        evs.iter().map(Event::to_line).collect::<Vec<_>>().join("\n")
+    );
+    // the rest of the rerouted turn is not taken in
+    assert!(
+        !evs.iter().any(|e| matches!(
+            &e.body,
+            Body::Chunk { .. } | Body::ToolCall { .. } | Body::TurnEnd { .. }
+        )),
+        "{}",
+        evs.iter()
+            .map(Event::to_line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(r
+        .driver
+        .send(Command::Prompt { text: "y".into() })
+        .await
+        .is_err());
+    let _ = r.driver.close().await;
+}
+
+/// Control: a reroute that names the model the session already runs goes on.
+#[tokio::test]
+async fn codex_a_reroute_to_the_session_s_own_model_goes_on() {
+    let mut r = rig(Kind::Codex);
+    let mut spec = r.spec(Kind::Codex, "reroutesame");
+    spec.model = Some("gpt-6-astra".into());
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let evs = r.until(is_end).await;
+    assert!(
+        matches!(evs.last().map(|e| &e.body), Some(Body::TurnEnd { .. })),
+        "{}",
+        evs.iter()
+            .map(Event::to_line)
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(!evs.iter().any(|e| matches!(&e.body, Body::Error { .. })));
+    r.driver.close().await.unwrap();
+}

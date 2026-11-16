@@ -15,6 +15,32 @@ pub fn where_of_group(group: &str) -> &'static str {
     }
 }
 
+/// Where a model runs, from the endpoint host its agent sends it to (see
+/// `catalogue::Offered::endpoint`): a known provider's name, else the host itself. A loopback
+/// host stays a host: aura cannot tell a local model from a local proxy to a paid service.
+pub fn where_of_endpoint(host: &str) -> String {
+    if host == crate::catalogue::UNREADABLE_ENDPOINT {
+        return "an endpoint it names".into();
+    }
+    let name = match host.rfind(':') {
+        Some(i) if host[i + 1..].chars().all(|c| c.is_ascii_digit()) => &host[..i],
+        _ => host,
+    };
+    let is = |d: &str| name == d || name.ends_with(&format!(".{d}"));
+    let known = [
+        ("aliyuncs.com", "Alibaba Cloud"),
+        ("openai.com", "OpenAI"),
+        ("anthropic.com", "Anthropic"),
+        ("x.ai", "xAI"),
+        ("openrouter.ai", "OpenRouter"),
+        ("near.ai", "NEAR AI"),
+    ];
+    match known.iter().find(|(d, _)| is(d)) {
+        Some((_, n)) => (*n).to_string(),
+        None => sanitize::clean_trunc(host, 100),
+    }
+}
+
 const GROUP_PREFIXES: [&str; 7] = [
     "nearai-",
     "abliteration-",
@@ -221,6 +247,10 @@ pub fn plan_model(model: &str) -> String {
 
 /// The second line of a route row: where it runs and how it is reached.
 pub fn where_note(kind: &str, where_: &str, billing: &str) -> String {
+    // a model the agent sends to another endpoint: aura knows where, not how it is billed
+    if billing == "unknown" {
+        return format!("{where_} \u{b7} billing unknown");
+    }
     if kind == "plan" {
         let provider = where_.strip_suffix(" plan").unwrap_or(where_);
         return format!("{provider} \u{b7} your plan");
@@ -402,6 +432,33 @@ mod tests {
         assert_eq!(
             l,
             "Qwen Code \u{b7} Qwen3.8 27B uncensored \u{b7} Q4 \u{b7} this Mac"
+        );
+    }
+
+    #[test]
+    fn where_by_endpoint() {
+        assert_eq!(
+            where_of_endpoint("token-plan.ap-southeast-1.maas.aliyuncs.com"),
+            "Alibaba Cloud"
+        );
+        assert_eq!(
+            where_of_endpoint("dashscope-us.aliyuncs.com"),
+            "Alibaba Cloud"
+        );
+        assert_eq!(where_of_endpoint("api.openai.com:443"), "OpenAI");
+        // a look-alike is not the provider, and a loopback proxy is not called local
+        assert_eq!(
+            where_of_endpoint("aliyuncs.com.example"),
+            "aliyuncs.com.example"
+        );
+        assert_eq!(where_of_endpoint("127.0.0.1:4110"), "127.0.0.1:4110");
+        assert_eq!(
+            where_of_endpoint(crate::catalogue::UNREADABLE_ENDPOINT),
+            "an endpoint it names"
+        );
+        assert_eq!(
+            where_note("plan", "Alibaba Cloud", "unknown"),
+            "Alibaba Cloud \u{b7} billing unknown"
         );
     }
 

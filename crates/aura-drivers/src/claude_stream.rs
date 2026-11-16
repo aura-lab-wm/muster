@@ -7,18 +7,52 @@
 //! PROVEN by sending the installed claude only control requests, no prompt (2026-11-16):
 //! `set_model` answers `{"type":"control_response","response":{"subtype":"success",
 //! "request_id":<same>,"response":{"model":<resolved id>}}}` (haiku -> claude-haiku-5-5,
-//! claude-opus-5-5[1m] -> claude-opus-5-5, so the reply's model is not compared with the route
-//! id; the per-turn model check follows the switch), and an unknown model answers
+//! claude-opus-5-5[1m] -> claude-opus-5-5, so the reply's model is matched with the asked value
+//! by [`model_matches`], never compared as a string), and an unknown model answers
 //! `{"subtype":"error","request_id":<same>,"error":"Model '<id>' not found"}`.
+//! PROVEN through `aura web` on claude 2.1.325 (2026-11-16 UTC, real turns: haiku, then
+//! `POST /sessions/{id}/model {"model":"sonnet"}`, then a turn):
+//! - aura writes `{"type":"control_request","request_id":"aura-1","request":{"subtype":
+//!   "set_model","model":"sonnet"}}` between turns; claude answers 4 ms later with
+//!   `{"type":"control_response","response":{"subtype":"success","request_id":"aura-1",
+//!   "response":{"model":"claude-sonnet-5-5"}}}` and writes nothing else.
+//! - every turn starts with its own `system/init` that names the model the turn runs: turn 1
+//!   `"model":"claude-haiku-5-5"`, turn 2 (after the switch) `"model":"claude-sonnet-5-5"`; the
+//!   turn's `assistant` messages carry the same id in `message.model`, and its `result` has
+//!   `model_usage_since_last_result` keyed by it alone (`modelUsage` keeps every model the
+//!   session used).
+//! - the route's `--model` value is what that init names, resolved: `haiku` -> `claude-haiku-5-5`,
+//!   `sonnet` -> `claude-sonnet-5-5`, `opus` and `claude-opus-5-5[1m]` -> `claude-opus-5-5`; and
+//!   (through `aura run`, 2026-11-16) `claude-sonnet-5` and `claude-opus-4-8` as given.
+//!
+//! Every init, the first included, is checked before anything of its turn is accepted, against
+//! the model the session runs: what the launch route asked for, after a confirmed switch what the
+//! switch asked for (matched as the start matches a route, [`model_matches`]: the alias or the id
+//! Claude resolved it to), and with no route the model the first turn ran. A turn on any other
+//! model, or a report of the denylisted family, ends the session with a plain error; the rest of
+//! that turn is dropped and nothing more is sent. Claude writes nothing before the first user
+//! frame, so that frame is the one thing a session on the wrong model has received.
+//!
+//! A turn can also leave its model after an accepted init: with a fallback model configured,
+//! claude switches the turn to it after repeated overloads or an unavailable model, and says so
+//! in a `system/model_fallback` notice (its shape read in the code of the installed 2.1.325 and of
+//! the 2.1.280 tree, not run). That notice, naming any model but the session's, ends the session
+//! the same way, and so does a message of the main agent (no `parent_tool_use_id`) on another
+//! model; a subagent's messages are checked for the denylisted family only.
+//!
 //! INFERRED (not run): the `can_use_tool` permission exchange, taken from the Agent SDK and the
 //! strings in the binary.
 
+use crate::launch::{is_claude_family, model_matches};
 use crate::proto::{classify_error, Ctx, Proto, SwitchError};
 use crate::{Command, LaunchSpec, Policy, SessionInfo};
 use aura_core::event::*;
 use aura_core::rpc::Frame;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+
+/// The model claude names in the messages it writes itself (an API error, an interruption).
+const SYNTHETIC: &str = "<synthetic>";
 
 struct PendingPerm {
     request_id: String,
@@ -41,8 +75,33 @@ pub struct ClaudeStream {
     perms: HashMap<String, PendingPerm>,
     perm_order: Vec<String>,
     next_ctl: u64,
-    /// The request id of the `set_model` control request a switch waits on.
-    switching: Option<String>,
+    /// The `set_model` control request a switch waits on: its request id and the model asked for.
+    /// The switch being waited on: request id, the value sent, and what the route promises.
+    switching: Option<(String, String, Option<String>)>,
+    /// Set when claude reported a model that is not allowed; the host ends the session.
+    drift: Option<String>,
+    /// The model every turn must run, the first included, and where that comes from: what the
+    /// launch route asked for (`haiku-5.5`), what a confirmed switch asked for (`sonnet`, whether
+    /// or not the confirmation named the id Claude resolved it to), or, with no route, the model
+    /// the first turn ran. `None` only before the first turn of a session with no route.
+    expect: Option<(String, Expect)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    Route,
+    Switch,
+    FirstTurn,
+}
+
+impl Expect {
+    fn what(self) -> &'static str {
+        match self {
+            Expect::Route => "the model of this session's route",
+            Expect::Switch => "the model this session was switched to",
+            Expect::FirstTurn => "the model this session started on",
+        }
+    }
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -169,11 +228,15 @@ impl ClaudeStream {
         }
     }
 
-    fn stream_event(&mut self, ev: &Value, cx: &mut Ctx) {
+    /// `parent`: the `parent_tool_use_id` the event carries (a subagent's), if any.
+    fn stream_event(&mut self, ev: &Value, parent: Option<&str>, cx: &mut Ctx) {
         let ty = s(ev, "type").unwrap_or("");
         let index = n(ev, "index").unwrap_or(0);
         match ty {
             "message_start" => {
+                if !self.message_model_allowed(ev.pointer("/message/model"), parent, cx) {
+                    return;
+                }
                 if let Some(id) = ev.pointer("/message/id").and_then(Value::as_str) {
                     self.streamed.insert(id.to_string());
                 }
@@ -236,6 +299,9 @@ impl ClaudeStream {
 
     fn assistant(&mut self, v: &Value, cx: &mut Ctx) {
         let msg = v.get("message").cloned().unwrap_or(Value::Null);
+        if !self.message_model_allowed(msg.get("model"), s(v, "parent_tool_use_id"), cx) {
+            return;
+        }
         let streamed = s(&msg, "id").is_some_and(|i| self.streamed.contains(i));
         for b in msg
             .get("content")
@@ -444,6 +510,205 @@ impl ClaudeStream {
     }
 }
 
+impl ClaudeStream {
+    /// A `set_model` success: claude names the model it resolved the asked value to. A name that
+    /// is not the asked model (or is not allowed) leaves the session's model unknown, so the
+    /// session is ended; a success that names no model is taken as given. Either way the asked
+    /// model is what every later turn must run.
+    fn confirmed(
+        &mut self,
+        asked: &str,
+        want: Option<&str>,
+        got: Option<&str>,
+    ) -> Result<Option<String>, SwitchError> {
+        // what every later turn must run: the route's own promise when it differs from the value
+        // sent (the route `haiku-5.5` is sent as the alias `haiku`, which any Haiku would meet)
+        let want = want.unwrap_or(asked);
+        let Some(got) = got.filter(|g| !g.trim().is_empty()) else {
+            // the id it resolves to is learnt from the next turn's init, which must match it
+            self.info.model_reported = None;
+            self.expect = Some((want.to_string(), Expect::Switch));
+            return Ok(None);
+        };
+        if aura_core::denylist::is_banned(got)
+            || !model_matches(asked, got)
+            || !model_matches(want, got)
+        {
+            let shown = if aura_core::denylist::is_banned(got) {
+                aura_core::denylist::BANNED_PLACEHOLDER.to_string()
+            } else {
+                aura_core::sanitize::mask_trunc(got, 80)
+            };
+            return Err(SwitchError::Uncertain(format!(
+                "claude confirmed {shown}, not {}, so the session was ended; start a new session",
+                aura_core::sanitize::clean_trunc(want, 80)
+            )));
+        }
+        let got = aura_core::sanitize::clean(got);
+        self.info.model_reported = Some(got.clone());
+        self.expect = Some((want.to_string(), Expect::Switch));
+        Ok(Some(got))
+    }
+
+    /// Every turn's `system/init`, the first included, before anything of the turn is accepted:
+    /// the model it names must not be of the denylisted family and must be the one the session
+    /// runs (`expect`). Anything else, or an init that names no model, ends the session.
+    /// Returns the model when the init is accepted.
+    fn check_init(&mut self, v: &Value, cx: &mut Ctx) -> Option<String> {
+        let Some(got) = s(v, "model").map(str::trim).filter(|g| !g.is_empty()) else {
+            self.stop(cx, "claude names no model for this turn".into());
+            return None;
+        };
+        if aura_core::denylist::is_banned(got) {
+            let why = format!(
+                "claude reports {} for this turn",
+                aura_core::denylist::BANNED_PLACEHOLDER
+            );
+            self.stop(cx, why);
+            return None;
+        }
+        let got = aura_core::sanitize::clean(got);
+        match &self.expect {
+            Some((want, from)) if !model_matches(want, &got) => {
+                let why = format!(
+                    "claude reports {} for this turn, not {}, {}",
+                    aura_core::sanitize::mask_trunc(&got, 80),
+                    aura_core::sanitize::clean_trunc(want, 80),
+                    from.what()
+                );
+                self.stop(cx, why);
+                return None;
+            }
+            Some(_) => {}
+            None => self.expect = Some((got.clone(), Expect::FirstTurn)),
+        }
+        self.info.model_reported = Some(got.clone());
+        Some(got)
+    }
+
+    /// The model a message of the turn names (`message.model`). One of the denylisted family ends
+    /// the session, whoever wrote the message. A message of the main agent (no
+    /// `parent_tool_use_id`) must also be on the model the session runs (`expect`): a turn that
+    /// claude moved to another model after its init ends there. A subagent's message (it carries
+    /// the `parent_tool_use_id` of the tool call that runs it, one the session has seen) may name
+    /// the subagent's own model.
+    /// Not held to `expect`: a message that names no model; claude's own messages, which name
+    /// `<synthetic>` (an API error, an interruption; seen in the operator's transcripts); and the
+    /// messages of a session whose model is not of Anthropic's families, a gateway route's, since
+    /// the gateway answers with its upstream's own id (seen in the operator's transcripts:
+    /// `rocco-qwen38-q4` on a `claude-rocco-...` route). There the init and the fallback notices
+    /// are what is checked.
+    fn message_model_allowed(
+        &mut self,
+        model: Option<&Value>,
+        parent: Option<&str>,
+        cx: &mut Ctx,
+    ) -> bool {
+        let got = model.and_then(Value::as_str).map(str::trim).unwrap_or("");
+        if aura_core::denylist::is_banned(got) {
+            let why = format!(
+                "claude reports {} for a message of this turn",
+                aura_core::denylist::BANNED_PLACEHOLDER
+            );
+            self.stop(cx, why);
+            return false;
+        }
+        // a subagent runs in a tool call the session has seen (claude writes the assistant message
+        // that holds a tool_use when that block ends, before the tool runs); a parent that names
+        // no such call makes no subagent of a main-agent message
+        let subagent = parent.is_some_and(|p| !p.trim().is_empty() && self.tools.contains(p));
+        if subagent || got.is_empty() || got == SYNTHETIC {
+            return true;
+        }
+        let why = match &self.expect {
+            Some((want, from)) if is_claude_family(want) && !model_matches(want, got) => format!(
+                "claude reports {} for a message of this turn, not {}, {}",
+                aura_core::sanitize::mask_trunc(got, 80),
+                aura_core::sanitize::clean_trunc(want, 80),
+                from.what()
+            ),
+            _ => return true,
+        };
+        self.stop(cx, why);
+        false
+    }
+
+    /// A notice that claude moved the turn off the model it was on: `system/model_fallback`
+    /// (repeated overloads, a server error, an unknown, refused or blocked model, once a fallback
+    /// model is configured), `model_consent_fallback` (a consent gate swapped the model) or
+    /// `model_refusal_fallback` (a refusal retried on another model). The model it falls back to
+    /// must be the one the session runs, else the session ends with a plain error; one of the
+    /// denylisted family, or a notice that names no model, ends it too. The shape is the one in
+    /// the installed claude 2.1.325 and in the 2.1.280 tree (read in their code, not run):
+    /// `{"type":"system","subtype":"model_fallback","uuid":..,"trigger":"overloaded",
+    /// "original_model":..,"fallback_model":..,"content":..,"session_id":..}`. It carries no
+    /// `parent_tool_use_id`, so every such notice is taken as the session's.
+    fn fallback(&mut self, v: &Value, sub: &str, cx: &mut Ctx) {
+        if aura_core::denylist::is_banned(&v.to_string()) {
+            let why = format!(
+                "claude fell back to {} for this turn",
+                aura_core::denylist::BANNED_PLACEHOLDER
+            );
+            return self.stop(cx, why);
+        }
+        let Some(got) = s(v, "fallback_model")
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+        else {
+            return self.stop(
+                cx,
+                "claude fell back to a model it does not name for this turn".into(),
+            );
+        };
+        match &self.expect {
+            Some((want, from)) if !model_matches(want, got) => {
+                let why = format!(
+                    "claude fell back to {} for this turn ({}), not {}, {}",
+                    aura_core::sanitize::mask_trunc(got, 80),
+                    aura_core::sanitize::clean_trunc(
+                        s(v, "trigger").or_else(|| s(v, "choice")).unwrap_or(sub),
+                        40
+                    ),
+                    aura_core::sanitize::clean_trunc(want, 80),
+                    from.what()
+                );
+                self.stop(cx, why)
+            }
+            _ => cx.unmapped(&format!("system:{sub}"), v),
+        }
+    }
+
+    /// The first accepted init starts the session.
+    fn session_started(&mut self, v: &Value, cx: &mut Ctx) {
+        self.started = true;
+        self.info.agent_session_id = s(v, "session_id").map(str::to_string);
+        let count = |k: &str| v.get(k).and_then(Value::as_array).map(Vec::len);
+        self.info.capabilities = json!({
+            "claude_code_version": s(v, "claude_code_version"),
+            "permission_mode": s(v, "permissionMode"),
+            "api_key_source": s(v, "apiKeySource"),
+            "tools": count("tools"), "mcp_servers": count("mcp_servers"),
+            "slash_commands": count("slash_commands"), "skills": count("skills"),
+        });
+        cx.emit(Body::SessionStarted {
+            agent: self.agent.clone(),
+            build: self.build.clone(),
+            route: self.route.clone(),
+            model_reported: self.info.model_reported.clone(),
+            agent_session_id: self.info.agent_session_id.clone(),
+            capabilities: self.info.capabilities.clone(),
+        });
+    }
+
+    /// End the session with a plain error: the host kills claude, whatever it still writes is
+    /// dropped, and every later prompt is refused.
+    fn stop(&mut self, cx: &mut Ctx, why: String) {
+        let msg = format!("{why}; the session was stopped, nothing more was sent");
+        cx.error(ErrorKind::Agent, &msg, false);
+        self.drift = Some(msg);
+    }
+}
+
 impl Proto for ClaudeStream {
     fn create(spec: &LaunchSpec) -> Self {
         ClaudeStream {
@@ -462,6 +727,12 @@ impl Proto for ClaudeStream {
             perm_order: Vec::new(),
             next_ctl: 0,
             switching: None,
+            drift: None,
+            expect: spec
+                .expect_model
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .map(|m| (m, Expect::Route)),
         }
     }
 
@@ -479,34 +750,27 @@ impl Proto for ClaudeStream {
             }
             Frame::Response { id, .. } => return cx.unmapped("response", &json!({"id": id})),
         };
+        // After a drift the session is over: whatever claude had already written on the wrong
+        // model (the rest of that turn) is dropped, so none of it reaches the consumer.
+        if self.drift.is_some() {
+            return;
+        }
         match s(&v, "type") {
             Some("system") => match s(&v, "subtype") {
-                Some("init") if !self.started => {
-                    self.started = true;
-                    self.info.model_reported = s(&v, "model").map(str::to_string);
-                    self.info.agent_session_id = s(&v, "session_id").map(str::to_string);
-                    let count = |k: &str| v.get(k).and_then(Value::as_array).map(Vec::len);
-                    self.info.capabilities = json!({
-                        "claude_code_version": s(&v, "claude_code_version"),
-                        "permission_mode": s(&v, "permissionMode"),
-                        "api_key_source": s(&v, "apiKeySource"),
-                        "tools": count("tools"), "mcp_servers": count("mcp_servers"),
-                        "slash_commands": count("slash_commands"), "skills": count("skills"),
-                    });
-                    cx.emit(Body::SessionStarted {
-                        agent: self.agent.clone(),
-                        build: self.build.clone(),
-                        route: self.route.clone(),
-                        model_reported: self.info.model_reported.clone(),
-                        agent_session_id: self.info.agent_session_id.clone(),
-                        capabilities: self.info.capabilities.clone(),
-                    });
+                Some("init") => {
+                    // checked before it is accepted, the first turn's included
+                    if self.check_init(&v, cx).is_some() && !self.started {
+                        self.session_started(&v, cx);
+                    }
                 }
+                Some(
+                    sub @ ("model_fallback" | "model_consent_fallback" | "model_refusal_fallback"),
+                ) => self.fallback(&v, sub, cx),
                 other => cx.unmapped(&format!("system:{}", other.unwrap_or("?")), &v),
             },
             Some("stream_event") => {
                 let ev = v.get("event").cloned().unwrap_or(Value::Null);
-                self.stream_event(&ev, cx)
+                self.stream_event(&ev, s(&v, "parent_tool_use_id"), cx)
             }
             Some("assistant") => self.assistant(&v, cx),
             Some("user") => self.user(&v, cx),
@@ -530,11 +794,19 @@ impl Proto for ClaudeStream {
             Some("control_response") => {
                 let r = v.get("response").cloned().unwrap_or(Value::Null);
                 let rid = s(&r, "request_id");
-                if rid.is_some() && rid == self.switching.as_deref() {
+                let waited = self
+                    .switching
+                    .as_ref()
+                    .is_some_and(|(id, _, _)| rid == Some(id.as_str()));
+                if waited {
                     // the answer to the switch being waited on, and only that one
-                    self.switching = None;
+                    let (_, asked, want) = self.switching.take().expect("waited");
                     return match s(&r, "subtype") {
-                        Some("success") => cx.switch_done(Ok(())),
+                        Some("success") => {
+                            let got = r.pointer("/response/model").and_then(Value::as_str);
+                            let r = self.confirmed(&asked, want.as_deref(), got);
+                            cx.switch_done(r)
+                        }
                         _ => cx.switch_done(Err(SwitchError::Refused(format!(
                             "claude refused the model: {}",
                             aura_core::sanitize::mask_trunc(
@@ -562,6 +834,18 @@ impl Proto for ClaudeStream {
     }
 
     fn command(&mut self, c: Command, cx: &mut Ctx) {
+        if self.drift.is_some()
+            && matches!(
+                c,
+                Command::Prompt { .. } | Command::Steer { .. } | Command::SetModel { .. }
+            )
+        {
+            return cx.error(
+                ErrorKind::Agent,
+                "the session was stopped; nothing was sent",
+                false,
+            );
+        }
         match c {
             // A second user frame is queued by Claude until the running turn ends.
             Command::Prompt { text } | Command::Steer { text } => {
@@ -604,15 +888,20 @@ impl Proto for ClaudeStream {
         }
     }
 
-    fn switch_model(&mut self, model: String, cx: &mut Ctx) {
+    fn switch_model(&mut self, model: String, expect: Option<String>, cx: &mut Ctx) {
         if self.switching.is_some() {
             return cx.switch_done(Err(SwitchError::Refused(
                 "a model switch is already in progress".into(),
             )));
         }
         // The switch completes when Claude answers this request, not when it is written.
-        self.command(Command::SetModel { model }, cx);
-        self.switching = Some(format!("aura-{}", self.next_ctl));
+        self.command(
+            Command::SetModel {
+                model: model.clone(),
+            },
+            cx,
+        );
+        self.switching = Some((format!("aura-{}", self.next_ctl), model, expect));
     }
 
     fn abandon_switch(&mut self) {
@@ -621,6 +910,10 @@ impl Proto for ClaudeStream {
 
     fn ready(&self) -> bool {
         true
+    }
+
+    fn fatal(&self) -> Option<String> {
+        self.drift.clone()
     }
 
     fn in_turn(&self) -> bool {
@@ -636,6 +929,132 @@ impl Proto for ClaudeStream {
         open.sort_by_key(|(i, _)| *i);
         for (_, role) in open {
             cx.emit(Body::MessageEnd { role });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(expect: Option<&str>) -> LaunchSpec {
+        let mut s = LaunchSpec::new("claude", "standard", "s-1", std::env::temp_dir(), vec![]);
+        s.expect_model = expect.map(str::to_string);
+        s
+    }
+
+    /// An init that names no model (or an empty one) cannot be checked, so it is never accepted:
+    /// the session ends, with or without a route, and it never counts as started.
+    #[test]
+    fn an_init_that_names_no_model_ends_the_session() {
+        for expect in [None, Some("haiku-5.5")] {
+            for init in [
+                json!({"type": "system", "subtype": "init", "session_id": "x"}),
+                json!({"type": "system", "subtype": "init", "session_id": "x", "model": " "}),
+            ] {
+                let sp = spec(expect);
+                let mut p = ClaudeStream::create(&sp);
+                let mut cx = Ctx::new(&sp);
+                p.frame(Frame::Other(init.clone()), &mut cx);
+                assert!(p.fatal().is_some(), "{expect:?} {init}");
+                assert!(
+                    !cx.events
+                        .iter()
+                        .any(|e| matches!(e.body, Body::SessionStarted { .. })),
+                    "{expect:?} {init}: {:?}",
+                    cx.events
+                );
+                assert!(
+                    cx.events
+                        .iter()
+                        .any(|e| matches!(&e.body, Body::Error { message, .. }
+                        if message.contains("names no model") && message.contains("stopped"))),
+                    "{expect:?} {init}: {:?}",
+                    cx.events
+                );
+            }
+        }
+    }
+
+    /// A session on `haiku-5.5` whose first init (claude-haiku-5-5) was accepted, then `frames`.
+    fn after_init(frames: &[Value]) -> (ClaudeStream, Ctx) {
+        let sp = spec(Some("haiku-5.5"));
+        let mut p = ClaudeStream::create(&sp);
+        let mut cx = Ctx::new(&sp);
+        let init = json!({"type": "system", "subtype": "init", "session_id": "x", "model": "claude-haiku-5-5"});
+        p.frame(Frame::Other(init), &mut cx);
+        assert!(p.fatal().is_none());
+        for f in frames {
+            p.frame(Frame::Other(f.clone()), &mut cx);
+        }
+        (p, cx)
+    }
+
+    /// claude's own messages name `<synthetic>` (an API error it writes itself): they are no model
+    /// substitution, and the session goes on.
+    #[test]
+    fn claude_s_own_synthetic_messages_go_on() {
+        let msg = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m1",
+            "model": SYNTHETIC, "content": [{"type": "text", "text": "API Error: 529 overloaded"}]}});
+        let (p, cx) = after_init(&[msg]);
+        assert!(p.fatal().is_none(), "{:?}", cx.events);
+        assert!(cx
+            .events
+            .iter()
+            .any(|e| matches!(&e.body, Body::Chunk { text, .. } if text.contains("529"))));
+    }
+
+    /// A main-agent message on another model is not let through by a `parent_tool_use_id` that
+    /// names no tool call of the session; one that names a seen call is a subagent's and goes on.
+    #[test]
+    fn only_a_parent_the_session_saw_makes_a_subagent_message() {
+        let tool = json!({"type": "assistant", "message": {"id": "m1", "model": "claude-haiku-5-5",
+            "content": [{"type": "tool_use", "id": "toolu_9", "name": "Agent", "input": {}}]}});
+        let msg = |parent: &str| {
+            json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"id": "m2",
+                "model": "claude-sonnet-5-5", "content": [{"type": "text", "text": "x"}]}})
+        };
+        let (p, cx) = after_init(&[tool.clone(), msg("toolu_9")]);
+        assert!(p.fatal().is_none(), "{:?}", cx.events);
+        for bogus in ["toolu_unseen", " "] {
+            let (p, _) = after_init(&[tool.clone(), msg(bogus)]);
+            assert!(
+                p.fatal()
+                    .is_some_and(|m| m.contains("claude-sonnet-5-5") && m.contains("haiku-5.5")),
+                "{bogus:?}"
+            );
+        }
+    }
+
+    /// Every fallback notice is checked: one that names no model ends the session, one back onto
+    /// the session's own model goes on.
+    #[test]
+    fn fallback_notices_name_the_model_the_turn_must_keep() {
+        for sub in [
+            "model_fallback",
+            "model_consent_fallback",
+            "model_refusal_fallback",
+        ] {
+            let quiet =
+                json!({"type": "system", "subtype": sub, "original_model": "claude-haiku-5-5"});
+            let (p, cx) = after_init(&[quiet]);
+            assert!(
+                p.fatal().is_some_and(|m| m.contains("does not name")),
+                "{sub}: {:?}",
+                cx.events
+            );
+            let other =
+                json!({"type": "system", "subtype": sub, "fallback_model": "claude-haiku-4-5"});
+            let (p, _) = after_init(&[other]);
+            assert!(
+                p.fatal()
+                    .is_some_and(|m| m.contains("claude-haiku-4-5") && m.contains("haiku-5.5")),
+                "{sub}"
+            );
+            let back =
+                json!({"type": "system", "subtype": sub, "fallback_model": "claude-haiku-5-5"});
+            let (p, cx) = after_init(&[back]);
+            assert!(p.fatal().is_none(), "{sub}: {:?}", cx.events);
         }
     }
 }

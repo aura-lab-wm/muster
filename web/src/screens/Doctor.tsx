@@ -57,7 +57,7 @@ export function DoctorScreen() {
     <Page refreshing={refreshing}>
       <PageHead label="Checks" title="Is everything" accent="healthy" stats={d ? [{ v: String(d.summary.agents_total), l: "Agents" }, { v: String(ready), l: "Ready to start" }, { v: String(fails), l: "Needs attention", attn: fails > 0 }] : []} />
       <div className="dr-page">
-        {error && <ErrorLine error={error} />}
+        {error && <ErrorLine error={`The checks could not be run: ${error}`} />}
         {!d && !error && <SectionsSkeleton label="Running the checks" sections={2} rows={4} rowH={58} />}
         {d && (
           <>
@@ -92,7 +92,7 @@ export function DoctorScreen() {
                     const facts = (p.sheet.facts && typeof p.sheet.facts === "object" ? p.sheet.facts : p.sheet) as Record<string, unknown>;
                     return (
                       <details key={p.agent} className="dr-sh">
-                        <summary><span className="bi-row"><BrandIcon kind="agent" id={p.agent} name={p.agent} size={18} />{agentDisplay(p.agent, agents.find((x) => x.name === p.agent)?.display)}</span> <span className="dr-id">{String(p.sheet.driver ?? "")}</span></summary>
+                        <summary><span className="bi-row"><BrandIcon kind="agent" id={p.agent} name={p.agent} size={18} />{agentDisplay(p.agent, agents.find((x) => x.name === p.agent)?.display)}</span> <span className="dr-id">{driverLabel(String(p.sheet.driver ?? ""))}</span></summary>
                         <dl className="dr-sheet">
                           {Object.entries(facts).map(([k, v]) => (<div key={k}><dt>{k}</dt><dd>{val(v)}</dd></div>))}
                         </dl>

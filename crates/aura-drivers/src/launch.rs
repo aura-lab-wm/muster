@@ -205,26 +205,52 @@ fn norm(s: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-/// Does the model an agent reports correspond to the route that was asked for? Ids are
-/// compared with punctuation folded (`haiku-5.5` ~ `claude-haiku-5-5`) and the gateway's
-/// `claude-<group>-` prefix optional.
+/// The Claude families a bare alias names (`--model sonnet`, the `sonnet` and `haiku` routes):
+/// the alias stands for whichever model of its family claude resolves it to.
+const CLAUDE_ALIASES: [&str; 3] = ["opus", "sonnet", "haiku"];
+
+/// The gateway's model groups: a gateway id is `claude-<group>-<model>`, and an agent may report
+/// it with or without that prefix.
+const GATEWAY_GROUPS: [&str; 5] = ["nearai-", "rocco-", "mac-", "mlx-", "abliteration-"];
+
+/// A model id as it is compared: lowercase, any `[...]` suffix dropped (`[1m]`), punctuation
+/// folded (`haiku-5.5` ~ `haiku-5-5`), and a leading `claude-` dropped.
+fn canon(s: &str) -> String {
+    let n = norm(s);
+    match n.strip_prefix("claude-") {
+        Some(x) => x.to_string(),
+        None => n,
+    }
+}
+
+/// Does the model an agent reports correspond to the one that was asked for? Both ids are
+/// canonical (`canon`) and compared EXACTLY, so `claude-sonnet-5` is not `claude-sonnet-5-5`. A
+/// bare family alias (`sonnet`) matches any model of that family (`claude-sonnet-5-5`); the
+/// gateway id asked for (`claude-nearai-<model>`) matches with or without its group prefix, never
+/// the same model of another group.
 pub fn model_matches(expected: &str, reported: &str) -> bool {
-    let (e, r) = (norm(expected), norm(reported));
+    let (e, r) = (canon(expected), canon(reported));
     if e.is_empty() || r.is_empty() {
         return false;
     }
-    let mut variants = vec![e.clone()];
-    if let Some(x) = e.strip_prefix("claude-") {
-        variants.push(x.to_string());
-        for g in ["nearai-", "rocco-", "mac-", "mlx-", "abliteration-"] {
-            if let Some(y) = x.strip_prefix(g) {
-                variants.push(y.to_string());
-            }
-        }
+    if CLAUDE_ALIASES.contains(&e.as_str()) {
+        return r == e
+            || r.strip_prefix(e.as_str())
+                .is_some_and(|x| x.starts_with('-'));
     }
-    variants
+    r == e
+        || GATEWAY_GROUPS
+            .iter()
+            .any(|g| e.strip_prefix(g) == Some(r.as_str()))
+}
+
+/// Is this a model of Anthropic's own families (an alias such as `sonnet`, or an id such as
+/// `claude-opus-5-5`), rather than a gateway route's id (`claude-rocco-...`)?
+pub fn is_claude_family(model: &str) -> bool {
+    let c = canon(model);
+    CLAUDE_ALIASES
         .iter()
-        .any(|v| r.contains(v.as_str()) || (r.len() >= 4 && v.contains(r.as_str())))
+        .any(|f| c == *f || c.strip_prefix(f).is_some_and(|x| x.starts_with('-')))
 }
 
 /// The catalogue the agent offered: the override, or the one its last probe saved.
@@ -290,6 +316,8 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     let build_name = build
         .map(|b| b.name.clone())
         .unwrap_or_else(|| "default".into());
+    // Grok's lean build: aura's own Grok home (see `grokhome`), on Grok's own plan routes only
+    let lean_grok = crate::grokhome::is_lean(&m.name, &build_name);
     let session = o.session.clone().unwrap_or_else(new_session_id);
 
     let mut argv = match (&o.argv_override, &resolved) {
@@ -311,6 +339,12 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
             m.display
         );
     }
+    // The models the agent's own config sends to an endpoint of the denylisted family (Grok's
+    // `base_url`): refused by id before anything starts and, through the driver, for the whole
+    // session (the live Default, a selection, a switch), whatever a saved catalogue still lists.
+    let rejected_ids = aura_core::catalogue::endpoint_rejected_ids(
+        &aura_core::catalogue::config_endpoints(&m.name, &aura_core::paths::home()),
+    );
     let mut billing = "default".to_string();
     let mut auth = aura_core::accounts::AuthSource::own(&m.name);
     // the agent's own launch environment first (DSH's pinned env, below, adds to it)
@@ -328,6 +362,14 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         }
         if denylist::is_banned(id) {
             bail!("{}", denylist::BANNED_PLACEHOLDER);
+        }
+        let unprefixed = |x: &str| x.strip_prefix("rocco/").unwrap_or(x).to_string();
+        if rejected_ids.iter().any(|r| unprefixed(r) == unprefixed(id)) {
+            bail!(
+                "{} sends {:?} to an endpoint that is not allowed; nothing was started",
+                m.display,
+                sanitize::clean_trunc(id, 60)
+            );
         }
         // Resolve the route once, then dispatch by what it resolved to: a model the agent
         // advertises that is also a gateway route is the gateway route, exactly as the route
@@ -350,6 +392,14 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 }));
         if let Some(p) = m.plan_routes.iter().find(|p| p.id == id) {
             billing = p.billing.clone();
+            if routes::lists_offered_models(m) {
+                // a route the agent's own config sends to another endpoint is billed as the
+                // listing shows it ([`routes::routes_with_catalogue`]), not as the plan
+                let list = offered_list(o, m);
+                if routes::offered_endpoint(&list, id).is_some() {
+                    billing = routes::offered_billing(&list, id).into();
+                }
+            }
             model = Some(p.flag_value().to_string());
             expected = Some(p.id.clone());
             // Whether or not a cached catalogue lists it, an ACP agent's concrete route is
@@ -361,9 +411,11 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 argv.extend(["--model".into(), p.flag_value().to_string()]);
             }
         } else if is_plan_choice {
-            // A model the agent itself offered (or its own default): a plan route. The driver
-            // selects the model before the session is ready; `default` selects nothing.
-            billing = "plan".into();
+            // A model the agent itself offered (or its own default): the agent's own route,
+            // billed as the listing says (its plan, or `unknown` for a model it sends to another
+            // endpoint). The driver selects the model before the session is ready; `default`
+            // selects nothing.
+            billing = routes::offered_billing(&offered_list(o, m), id).into();
             if id != routes::DEFAULT_ROUTE {
                 select = Some(id.to_string());
                 expected = Some(id.to_string());
@@ -373,6 +425,14 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 bail!(
                     "{} has no route {:?}",
                     m.name,
+                    sanitize::clean_trunc(id, 60)
+                );
+            }
+            if lean_grok {
+                // a gateway model is an entry of the user's ~/.grok/config.toml, which aura's
+                // Grok home does not have
+                bail!(
+                    "the lean Grok build runs only on Grok's own plan routes, and {:?} is not one; start the default build for it",
                     sanitize::clean_trunc(id, 60)
                 );
             }
@@ -464,6 +524,15 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         }
     }
 
+    if lean_grok {
+        // after every route check, so a refused route writes nothing; also under the test hook,
+        // so the environment a lean launch gets is the one tests see
+        let lean = crate::grokhome::prepare().map_err(|e| {
+            anyhow!("the lean Grok build could not be prepared: {e}; nothing was started")
+        })?;
+        env.extend(lean.env);
+    }
+
     let version = resolved
         .as_ref()
         .and_then(|r| registry::version_of(m, r).parsed);
@@ -482,7 +551,13 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     // An ACP agent with no model asked for (Default, or no route) has its live model read and
     // checked before ready; the agent's own default is never trusted unseen.
     spec.verify_default = routes::lists_offered_models(m) && select.is_none() && expected.is_none();
+    // Claude names each turn's model only in that turn's init: its driver checks every init
+    // against what the route asked for, matched as the start matches it.
+    if m.driver == aura_core::manifest::Driver::ClaudeStream {
+        spec.expect_model = expected.clone();
+    }
     spec.select_model = select;
+    spec.rejected_ids = rejected_ids;
     Ok(Planned {
         spec,
         manifest: m.clone(),
@@ -530,5 +605,72 @@ mod tests {
         assert!(!model_matches("haiku-5.5", "claude-opus-5-5"));
         assert!(!model_matches("gpt-6-astra", "grok-4.7"));
         assert!(!model_matches("x", ""));
+    }
+
+    /// The pairs the installed claude (2.1.325) really reports for the shipped routes, and the
+    /// exact ids of other agents, match; a concrete id never matches another version of its
+    /// family, while a bare alias matches any model of its family only.
+    #[test]
+    fn concrete_ids_match_only_their_own_version_and_aliases_their_family() {
+        for (want, got) in [
+            ("haiku", "claude-haiku-5-5"),
+            ("haiku-5.5", "claude-haiku-5-5"),
+            ("sonnet", "claude-sonnet-5-5"),
+            ("claude-sonnet-5", "claude-sonnet-5"),
+            ("claude-opus-5-5[1m]", "claude-opus-5-5"),
+            ("claude-opus-4-8", "claude-opus-4-8"),
+            ("opus", "claude-opus-5-5"),
+            ("gpt-6-astra", "gpt-6-astra"),
+            ("grok-4.7", "grok-4.7"),
+            // an alias stands for whichever model of its family claude resolves it to
+            ("sonnet", "claude-sonnet-5"),
+            ("opus", "claude-opus-4-8"),
+            ("sonnet", "claude-sonnet-resolved"),
+            ("claude-haiku-5.5", "claude-haiku-5-5"),
+            ("Claude-Sonnet-5", "claude-sonnet-5"),
+        ] {
+            assert!(model_matches(want, got), "{want} should accept {got}");
+        }
+        for (want, got) in [
+            ("claude-sonnet-5", "claude-sonnet-5-5"),
+            ("claude-sonnet-5-5", "claude-sonnet-5"),
+            ("claude-opus-4-8", "claude-opus-5-5"),
+            ("claude-opus-5-5", "claude-opus-4-8"),
+            ("haiku-5.5", "claude-haiku-4-5"),
+            ("claude-opus-5-5[1m]", "claude-opus-5"),
+            ("claude-opus-5-5[1m]", "claude-opus-5-5-1"),
+            ("gpt-6-astra", "gpt-6-astra-mini"),
+            ("gpt-6-astra", "gpt-6"),
+            ("grok-4.7", "grok-4"),
+            ("claude-nearai-qwen3.8-27b-abliterated", "qwen3.8-27b"),
+            // the same model of another gateway group is another route
+            ("claude-rocco-gw-model", "claude-nearai-gw-model"),
+            // an alias is its family only
+            ("sonnet", "claude-opus-5-5"),
+            ("haiku", "claude-sonnet-5-5"),
+            ("opus", "claude-opusx-5"),
+            ("sonnet", "claude-rocco-sonnet-5"),
+            // a concrete id is never an alias for the agent's report
+            ("claude-sonnet-5", "sonnet"),
+        ] {
+            assert!(!model_matches(want, got), "{want} should refuse {got}");
+        }
+        for m in [
+            "haiku-5.5",
+            "claude-opus-5-5[1m]",
+            "sonnet",
+            "claude-sonnet-5",
+        ] {
+            assert!(is_claude_family(m), "{m}");
+        }
+        for m in [
+            "claude-nearai-gw-model",
+            "claude-rocco-qwen3.8-27b-uncensored-q4",
+            "gpt-6-astra",
+            "claude-opusx-5",
+            "",
+        ] {
+            assert!(!is_claude_family(m), "{m}");
+        }
     }
 }

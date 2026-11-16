@@ -54,8 +54,10 @@ pub struct Acp {
     /// The display names the agent advertised, by model id or option value. A model whose id
     /// looks innocent but whose name is the denylisted family's is as banned as its id.
     model_names: HashMap<String, String>,
-    /// Model ids (and their labels) the denylist rejected by id or by any display name the agent
-    /// ever advertised for them. Sticky: a later, innocent re-advertisement never clears one.
+    /// Model ids (and their labels) the denylist rejected by id, by any display name the agent
+    /// ever advertised for them, or by the endpoint they are sent to (the plan's
+    /// `LaunchSpec::rejected_ids`, or an advertised `_meta.baseUrl`). Sticky: a later, innocent
+    /// re-advertisement never clears one.
     rejected: HashSet<String>,
     /// Set when the agent reported a model other than the one this session was verified on; the
     /// host ends the session.
@@ -246,9 +248,13 @@ impl Acp {
         })
     }
 
-    /// Take in the models and display names a reply or update advertises. A name never replaces a
-    /// rejected one: a banned name followed by an innocent duplicate stays banned.
+    /// Take in the models, display names and endpoints a reply or update advertises. A name never
+    /// replaces a rejected one: a banned name followed by an innocent duplicate stays banned, and
+    /// a model the agent says it sends to the denylisted family's endpoint is rejected for good.
     fn ingest_models(&mut self, v: &Value) {
+        for id in advertised_to_banned_endpoint(v) {
+            self.rejected.extend(model_keys(&id));
+        }
         for (id, name) in advertised_names(v) {
             let bad = aura_core::denylist::is_banned(&id) || aura_core::denylist::is_banned(&name);
             for k in model_keys(&id) {
@@ -751,8 +757,8 @@ impl Acp {
                 }
                 // from here the verified model is the one the session is pinned to
                 self.select_model = Some(want.clone());
-                self.info.model_reported = Some(want);
-                cx.switch_done(Ok(()));
+                self.info.model_reported = Some(want.clone());
+                cx.switch_done(Ok(Some(want)));
             }
             Pending::Prompt => {
                 let started = self.turn.take().map(|(_, t)| t);
@@ -1191,15 +1197,10 @@ fn model_keys(v: &str) -> Vec<String> {
     out
 }
 
-/// Every (id, display name) pair a reply or update advertises: `models.availableModels` (or a
+/// Every model entry a reply or update advertises, with its id: `models.availableModels` (or a
 /// bare `availableModels`) by model id, and a `model` config option's values, flat or grouped.
-fn advertised_names(r: &Value) -> Vec<(String, String)> {
+fn advertised_entries(r: &Value) -> Vec<(&str, &Value)> {
     let mut out = Vec::new();
-    let mut put = |id: Option<&str>, name: Option<&str>| {
-        if let (Some(id), Some(name)) = (id, name) {
-            out.push((id.to_string(), name.to_string()));
-        }
-    };
     for m in r
         .pointer("/models/availableModels")
         .or_else(|| r.get("availableModels"))
@@ -1207,10 +1208,7 @@ fn advertised_names(r: &Value) -> Vec<(String, String)> {
         .into_iter()
         .flatten()
     {
-        put(
-            m.get("modelId").and_then(Value::as_str),
-            m.get("name").and_then(Value::as_str),
-        );
+        out.extend(m.get("modelId").and_then(Value::as_str).map(|id| (id, m)));
     }
     for o in r
         .get("configOptions")
@@ -1225,24 +1223,44 @@ fn advertised_names(r: &Value) -> Vec<(String, String)> {
             .into_iter()
             .flatten()
         {
-            put(
-                x.get("value").and_then(Value::as_str),
-                x.get("name").and_then(Value::as_str),
-            );
+            out.extend(x.get("value").and_then(Value::as_str).map(|id| (id, x)));
             for y in x
                 .get("options")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
             {
-                put(
-                    y.get("value").and_then(Value::as_str),
-                    y.get("name").and_then(Value::as_str),
-                );
+                out.extend(y.get("value").and_then(Value::as_str).map(|id| (id, y)));
             }
         }
     }
     out
+}
+
+/// Every (id, display name) pair a reply or update advertises (see [`advertised_entries`]).
+fn advertised_names(r: &Value) -> Vec<(String, String)> {
+    advertised_entries(r)
+        .into_iter()
+        .filter_map(|(id, e)| {
+            let name = e.get("name").and_then(Value::as_str)?;
+            Some((id.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
+/// The ids a reply or update says the agent sends to an endpoint of the denylisted family (the
+/// entry's `_meta.baseUrl`, as Qwen Code advertises it): that family's models, whatever their
+/// id and name say.
+fn advertised_to_banned_endpoint(r: &Value) -> Vec<String> {
+    advertised_entries(r)
+        .into_iter()
+        .filter(|(_, e)| {
+            e.pointer("/_meta/baseUrl")
+                .and_then(Value::as_str)
+                .is_some_and(aura_core::denylist::is_banned)
+        })
+        .map(|(id, _)| id.to_string())
+        .collect()
 }
 
 fn has_output(v: &Value) -> bool {
@@ -1268,7 +1286,14 @@ impl Proto for Acp {
             model_option: None,
             model_values: Vec::new(),
             model_names: HashMap::new(),
-            rejected: HashSet::new(),
+            // the plan's endpoint rejections (the agent's own config sends these ids to the
+            // denylisted family): sticky from the first frame, so no Default, selection or switch
+            // ever runs them
+            rejected: spec
+                .rejected_ids
+                .iter()
+                .flat_map(|i| model_keys(i))
+                .collect(),
             drift: None,
             thought_level: None,
             verify_default: spec.verify_default,
@@ -1455,7 +1480,23 @@ impl Proto for Acp {
         }
     }
 
-    fn switch_model(&mut self, model: String, cx: &mut Ctx) {
+    // PROVEN through `aura web` on grok 1.0.77 (2026-11-16 UTC, real turns on grok-4.7, then
+    // `POST /sessions/{id}/model {"model":"grok-4.7-build-fast"}`, then a turn). session/new
+    // offers the model both ways (`models.currentModelId` + 62 `availableModels`, and a
+    // `configOptions` entry `{"id":"model","category":"model","currentValue":"grok-4.7"}` next
+    // to `{"id":"reasoning_effort","category":"thought_level","currentValue":"xhigh"}`), so the
+    // switch goes through the config option. aura writes `session/set_config_option
+    // {"sessionId":..,"configId":"model","value":"grok-4.7-build-fast"}`; within 100 ms grok sends,
+    // BEFORE its reply, `_x.ai/session_notification {"update":{"sessionUpdate":"model_changed",
+    // "model_id":"grok-4.7-build-fast","reasoning_effort":"xhigh"}}` (unmapped) and `session/update
+    // {"sessionUpdate":"config_option_update","configOptions":[model = grok-4.7-build-fast,
+    // reasoning_effort = xhigh]}` (checked against `switching`, so it is not a drift), then answers
+    // `{"result":{"configOptions":[{"id":"model","category":"model","currentValue":
+    // "grok-4.7-build-fast",..},{"id":"reasoning_effort",..,"currentValue":"xhigh"}]}}`. The next
+    // turn runs it: its prompt result carries `_meta.modelId: "grok-4.7-build-fast"` and
+    // `_x.ai/session_notification turn_completed` keys `usage.modelUsage` by it.
+    // an ACP route id is concrete: the id switched to is its own expectation
+    fn switch_model(&mut self, model: String, _expect: Option<String>, cx: &mut Ctx) {
         let no =
             |cx: &mut Ctx, why: &str| cx.switch_done(Err(SwitchError::Refused(why.to_string())));
         if self.want_model.is_some() {

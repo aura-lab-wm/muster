@@ -55,8 +55,9 @@ export function stubAgents(names) {
 export async function startAura({ cwd, env = {}, args = [], stub = [] }) {
   if (stub.length) env = { ...env, PATH: `${stubAgents(stub)}${path.delimiter}${process.env.PATH}` };
   const bin = process.env.AURA_BIN || path.join(root, process.platform === "win32" ? "target/debug/aura.exe" : "target/debug/aura");
+  // a run never reads the real Codex account (no app-server is started) unless the caller says so
   const child = spawn(bin, ["web", "--port", "0", "--cwd", cwd, ...args], {
-    env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, AURA_CODEX_RATE_LIMITS: "off", ...env }, stdio: ["ignore", "pipe", "pipe"],
   });
   let err = "";
   child.stderr.on("data", (d) => (err += d));

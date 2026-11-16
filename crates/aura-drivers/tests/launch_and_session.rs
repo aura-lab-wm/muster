@@ -166,11 +166,13 @@ fn a_model_the_agent_advertises_that_is_a_gateway_route_launches_as_the_gateway_
                 id: id.into(),
                 name: id.into(),
                 current: false,
+                endpoint: None,
             },
             Offered {
                 id: "plain-model".into(),
                 name: "Plain".into(),
                 current: false,
+                endpoint: None,
             },
         ];
         let g = gw(id, "metered");
