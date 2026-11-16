@@ -173,7 +173,7 @@ fn probes(home: &FsPath) -> Value {
             .metadata()
             .and_then(|m| m.modified())
             .unwrap_or(std::time::UNIX_EPOCH);
-        let sheet = sanitize::mask_value(&sanitize::clean_value(&sheet));
+        let sheet = aura_core::probe::sanitize_sheet(&sheet);
         out.push((
             mtime,
             json!({"agent": sheet["agent"].as_str().unwrap_or(&stem), "at": sheet["probed_at"], "sheet": sheet}),
@@ -332,6 +332,38 @@ fn route_price(x: &routes::Route, billing: &str) -> Option<Value> {
 #[cfg(test)]
 mod route_tests {
     use aura_core::accounts::Launch;
+
+    #[test]
+    fn a_saved_sheet_from_older_code_is_masked_when_it_is_read() {
+        // a sheet written before the persistence boundary masked everything: its errors echo credentials
+        let h = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(h.path().join("probe")).unwrap();
+        std::fs::write(
+            h.path().join("probe/fake.json"),
+            serde_json::json!({
+                "agent": "fake",
+                "error": "initialize failed: Cookie: session=FAKE-COOKIE-123; Authorization: Bearer FAKE-BEARER-456",
+                "models_offered_error": "{\"refreshToken\": \"FAKE-REFRESH-789\"}",
+                "detail": {"refresh_token": "FAKE-REFRESH-000", "list": ["x-api-key: FAKE-KEY-111"]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let out = super::probes(h.path()).to_string();
+        assert!(
+            out.contains("\"agent\":\"fake\""),
+            "the sheet is listed: {out}"
+        );
+        for s in [
+            "FAKE-COOKIE-123",
+            "FAKE-BEARER-456",
+            "FAKE-REFRESH-789",
+            "FAKE-REFRESH-000",
+            "FAKE-KEY-111",
+        ] {
+            assert!(!out.contains(s), "{s} reached the API: {out}");
+        }
+    }
 
     #[test]
     fn a_gateway_launch_captures_no_plan_account() {

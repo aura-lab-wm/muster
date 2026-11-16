@@ -303,7 +303,9 @@ fn mask_words(s: &str) -> String {
             .iter()
             .chain(ASSIGN_LEADS.iter())
             .copied()
-            .find(|l| *l == lower.as_str());
+            .find(|l| *l == lower.as_str())
+            // `refreshToken`, `REFRESH_TOKEN`, `Refresh-Token`: other spellings of the same names
+            .or_else(|| assign_lead_spelling(tok));
         *lead = next;
         *assign = false;
         tok.clear();
@@ -480,9 +482,9 @@ impl TextHold {
     }
 }
 
-/// Is this JSON key the name of a credential (`refresh_token`, `Cookie`, `api-key`...)?
-fn credential_key(k: &str) -> bool {
-    // `refreshToken`, `refresh-token`, `REFRESH_TOKEN` and `Refresh Token` are one name
+/// One spelling of a field name: `refreshToken`, `refresh-token`, `REFRESH_TOKEN` and
+/// `Refresh Token` all become `refresh_token`.
+fn key_norm(k: &str) -> String {
     let mut n = String::with_capacity(k.len() + 4);
     let mut prev_lower = false;
     for c in k.trim().chars() {
@@ -496,6 +498,22 @@ fn credential_key(k: &str) -> bool {
             c.to_ascii_lowercase()
         });
     }
+    n
+}
+
+/// The assignment lead word a field name in text is a spelling of (`refreshToken` and
+/// `Refresh-Token` are `refresh_token`), if it is one.
+fn assign_lead_spelling(word: &str) -> Option<&'static str> {
+    let n = key_norm(word);
+    ASSIGN_LEADS
+        .iter()
+        .copied()
+        .find(|l| l.replace('-', "_") == n)
+}
+
+/// Is this JSON key the name of a credential (`refresh_token`, `Cookie`, `api-key`...)?
+fn credential_key(k: &str) -> bool {
+    let n = key_norm(k);
     let n = n.as_str();
     ASSIGN_LEADS
         .iter()
@@ -846,5 +864,34 @@ mod tests {
             assert!(!v.contains(s), "{s} in {v}");
         }
         assert!(v.contains("\"tokenCount\":5") && v.contains("fine"), "{v}");
+    }
+
+    #[test]
+    fn credential_fields_in_text_match_in_every_spelling() {
+        // error text often carries an agent's JSON as a string: its field names come in any spelling
+        for (text, secret) in [
+            (
+                r#"{"refreshToken": "FAKE-REFRESH-789"}"#,
+                "FAKE-REFRESH-789",
+            ),
+            (r#"{"accessToken":"FAKE-ACCESS-1"}"#, "FAKE-ACCESS-1"),
+            (r#"{"idToken": "FAKE-ID-2"}"#, "FAKE-ID-2"),
+            (r#"{"clientSecret": "FAKE-CS-3"}"#, "FAKE-CS-3"),
+            (r#"{"apiKey": "FAKE-AK-4"}"#, "FAKE-AK-4"),
+            ("sessionId=FAKE-SID-5", "FAKE-SID-5"),
+            ("REFRESH_TOKEN: FAKE-RT-6", "FAKE-RT-6"),
+            ("Refresh-Token = FAKE-RT-7", "FAKE-RT-7"),
+        ] {
+            let m = mask_secrets(text);
+            assert!(!m.contains(secret), "{secret} survived in {m}");
+            assert!(m.contains("[redacted]"), "{m}");
+        }
+        // prose and ordinary fields are untouched
+        for keep in [
+            "the refresh token expired, sign in again",
+            r#"{"tokenCount": 5, "modelId": "fake-model-1"}"#,
+        ] {
+            assert_eq!(mask_secrets(keep), keep);
+        }
     }
 }
