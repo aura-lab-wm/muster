@@ -1495,7 +1495,8 @@ impl Proto for Acp {
     // "grok-4.7-build-fast",..},{"id":"reasoning_effort",..,"currentValue":"xhigh"}]}}`. The next
     // turn runs it: its prompt result carries `_meta.modelId: "grok-4.7-build-fast"` and
     // `_x.ai/session_notification turn_completed` keys `usage.modelUsage` by it.
-    fn switch_model(&mut self, model: String, cx: &mut Ctx) {
+    // an ACP route id is concrete: the id switched to is its own expectation
+    fn switch_model(&mut self, model: String, _expect: Option<String>, cx: &mut Ctx) {
         let no =
             |cx: &mut Ctx, why: &str| cx.switch_done(Err(SwitchError::Refused(why.to_string())));
         if self.want_model.is_some() {

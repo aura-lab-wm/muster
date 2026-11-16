@@ -121,7 +121,10 @@ pub trait Proto: Send + 'static {
     /// caller) and report the agent's answer through [`Ctx::switch_done`], now or when the agent
     /// replies. The default applies the model as `Command::SetModel` does and reports it done:
     /// for a protocol whose model is named by each request (Codex), applying is the whole switch.
-    fn switch_model(&mut self, model: String, cx: &mut Ctx) {
+    /// `expect` is what the route promises when it differs from the value sent (a route
+    /// `haiku-5.5` is sent as `haiku`); a driver that checks the model it reports holds to it.
+    fn switch_model(&mut self, model: String, expect: Option<String>, cx: &mut Ctx) {
+        let _ = expect;
         self.command(Command::SetModel { model }, cx);
         cx.switch_done(Ok(None));
     }
@@ -278,6 +281,7 @@ enum Req {
     Cmd(Command),
     Switch(
         String,
+        Option<String>,
         oneshot::Sender<std::result::Result<Option<String>, SwitchError>>,
     ),
     AbandonSwitch,
@@ -380,13 +384,17 @@ impl<P: Proto> Driver for ProtoDriver<P> {
             .map_err(|_| anyhow!("the session has ended"))
     }
 
-    async fn switch_model(&mut self, model: String) -> Result<Option<String>> {
+    async fn switch_model(
+        &mut self,
+        model: String,
+        expect: Option<String>,
+    ) -> Result<Option<String>> {
         let tx = self
             .cmd_tx
             .as_ref()
             .ok_or_else(|| anyhow!("session not started"))?;
         let (rtx, rrx) = oneshot::channel();
-        tx.send(Req::Switch(model, rtx))
+        tx.send(Req::Switch(model, expect, rtx))
             .await
             .map_err(|_| anyhow!("the session has ended"))?;
         match tokio::time::timeout(switch_wait(), rrx).await {
@@ -548,9 +556,9 @@ async fn actor<P: Proto>(
                     after_step!();
                 }
                 Some(Req::Cmd(c)) => { p.command(c, &mut cx); after_step!(); }
-                Some(Req::Switch(model, reply)) => {
+                Some(Req::Switch(model, expect, reply)) => {
                     switch_reply = Some(reply);
-                    p.switch_model(model, &mut cx);
+                    p.switch_model(model, expect, &mut cx);
                     after_step!();
                 }
                 Some(Req::AbandonSwitch) => {

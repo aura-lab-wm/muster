@@ -186,6 +186,7 @@ pub trait Driver: Send {
     fn switch_model(
         &mut self,
         model: String,
+        expect: Option<String>,
     ) -> impl Future<Output = Result<Option<String>>> + Send;
     /// Graceful close, then kill the process group after the grace period; always reaps.
     fn close(&mut self) -> impl Future<Output = Result<ExitInfo>> + Send;
@@ -228,11 +229,15 @@ impl Driver for AnyDriver {
             AnyDriver::CodexAppServer(d) => d.send(cmd).await,
         }
     }
-    async fn switch_model(&mut self, model: String) -> Result<Option<String>> {
+    async fn switch_model(
+        &mut self,
+        model: String,
+        expect: Option<String>,
+    ) -> Result<Option<String>> {
         match self {
-            AnyDriver::Acp(d) => d.switch_model(model).await,
-            AnyDriver::ClaudeStream(d) => d.switch_model(model).await,
-            AnyDriver::CodexAppServer(d) => d.switch_model(model).await,
+            AnyDriver::Acp(d) => d.switch_model(model, expect).await,
+            AnyDriver::ClaudeStream(d) => d.switch_model(model, expect).await,
+            AnyDriver::CodexAppServer(d) => d.switch_model(model, expect).await,
         }
     }
     async fn close(&mut self) -> Result<ExitInfo> {

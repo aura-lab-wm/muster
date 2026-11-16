@@ -137,7 +137,12 @@ enum SCmd {
     Steer(String, oneshot::Sender<Result<Option<u32>>>),
     Other(Command, oneshot::Sender<Result<()>>),
     /// Switch the model and wait for the agent's confirmation (the model it named, if any).
-    Switch(String, oneshot::Sender<Result<Option<String>>>),
+    /// The model value sent to the agent, and what the route promises (when it differs).
+    Switch(
+        String,
+        Option<String>,
+        oneshot::Sender<Result<Option<String>>>,
+    ),
     Close(oneshot::Sender<Result<ExitInfo>>),
 }
 
@@ -267,8 +272,8 @@ impl Runner {
                         if matches!(c, Command::Cancel) { self.queue.clear(); }
                         let _ = reply.send(self.driver.send(c).await);
                     }
-                    Some(SCmd::Switch(model, reply)) => {
-                        let _ = reply.send(self.driver.switch_model(model).await);
+                    Some(SCmd::Switch(model, expect, reply)) => {
+                        let _ = reply.send(self.driver.switch_model(model, expect).await);
                     }
                     Some(SCmd::Close(reply)) => {
                         let r = self.driver.close().await;
@@ -664,7 +669,7 @@ impl Session {
     pub async fn switch_model(&mut self, model: String, to: SwitchTo) -> Result<Option<String>> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
-            .send(SCmd::Switch(model, tx))
+            .send(SCmd::Switch(model, to.expected_model.clone(), tx))
             .await
             .map_err(|_| anyhow::anyhow!("the session has ended"))?;
         let confirmed = rx

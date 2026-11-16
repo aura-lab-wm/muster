@@ -76,7 +76,8 @@ pub struct ClaudeStream {
     perm_order: Vec<String>,
     next_ctl: u64,
     /// The `set_model` control request a switch waits on: its request id and the model asked for.
-    switching: Option<(String, String)>,
+    /// The switch being waited on: request id, the value sent, and what the route promises.
+    switching: Option<(String, String, Option<String>)>,
     /// Set when claude reported a model that is not allowed; the host ends the session.
     drift: Option<String>,
     /// The model every turn must run, the first included, and where that comes from: what the
@@ -514,14 +515,25 @@ impl ClaudeStream {
     /// is not the asked model (or is not allowed) leaves the session's model unknown, so the
     /// session is ended; a success that names no model is taken as given. Either way the asked
     /// model is what every later turn must run.
-    fn confirmed(&mut self, asked: &str, got: Option<&str>) -> Result<Option<String>, SwitchError> {
+    fn confirmed(
+        &mut self,
+        asked: &str,
+        want: Option<&str>,
+        got: Option<&str>,
+    ) -> Result<Option<String>, SwitchError> {
+        // what every later turn must run: the route's own promise when it differs from the value
+        // sent (the route `haiku-5.5` is sent as the alias `haiku`, which any Haiku would meet)
+        let want = want.unwrap_or(asked);
         let Some(got) = got.filter(|g| !g.trim().is_empty()) else {
             // the id it resolves to is learnt from the next turn's init, which must match it
             self.info.model_reported = None;
-            self.expect = Some((asked.to_string(), Expect::Switch));
+            self.expect = Some((want.to_string(), Expect::Switch));
             return Ok(None);
         };
-        if aura_core::denylist::is_banned(got) || !model_matches(asked, got) {
+        if aura_core::denylist::is_banned(got)
+            || !model_matches(asked, got)
+            || !model_matches(want, got)
+        {
             let shown = if aura_core::denylist::is_banned(got) {
                 aura_core::denylist::BANNED_PLACEHOLDER.to_string()
             } else {
@@ -529,12 +541,12 @@ impl ClaudeStream {
             };
             return Err(SwitchError::Uncertain(format!(
                 "claude confirmed {shown}, not {}, so the session was ended; start a new session",
-                aura_core::sanitize::clean_trunc(asked, 80)
+                aura_core::sanitize::clean_trunc(want, 80)
             )));
         }
         let got = aura_core::sanitize::clean(got);
         self.info.model_reported = Some(got.clone());
-        self.expect = Some((asked.to_string(), Expect::Switch));
+        self.expect = Some((want.to_string(), Expect::Switch));
         Ok(Some(got))
     }
 
@@ -785,14 +797,14 @@ impl Proto for ClaudeStream {
                 let waited = self
                     .switching
                     .as_ref()
-                    .is_some_and(|(id, _)| rid == Some(id.as_str()));
+                    .is_some_and(|(id, _, _)| rid == Some(id.as_str()));
                 if waited {
                     // the answer to the switch being waited on, and only that one
-                    let (_, asked) = self.switching.take().expect("waited");
+                    let (_, asked, want) = self.switching.take().expect("waited");
                     return match s(&r, "subtype") {
                         Some("success") => {
                             let got = r.pointer("/response/model").and_then(Value::as_str);
-                            let r = self.confirmed(&asked, got);
+                            let r = self.confirmed(&asked, want.as_deref(), got);
                             cx.switch_done(r)
                         }
                         _ => cx.switch_done(Err(SwitchError::Refused(format!(
@@ -876,7 +888,7 @@ impl Proto for ClaudeStream {
         }
     }
 
-    fn switch_model(&mut self, model: String, cx: &mut Ctx) {
+    fn switch_model(&mut self, model: String, expect: Option<String>, cx: &mut Ctx) {
         if self.switching.is_some() {
             return cx.switch_done(Err(SwitchError::Refused(
                 "a model switch is already in progress".into(),
@@ -889,7 +901,7 @@ impl Proto for ClaudeStream {
             },
             cx,
         );
-        self.switching = Some((format!("aura-{}", self.next_ctl), model));
+        self.switching = Some((format!("aura-{}", self.next_ctl), model, expect));
     }
 
     fn abandon_switch(&mut self) {

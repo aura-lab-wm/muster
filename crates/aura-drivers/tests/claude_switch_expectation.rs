@@ -310,3 +310,107 @@ async fn a_switch_confirmed_as_the_same_version_goes_on() {
         s.close().await.unwrap();
     }
 }
+
+/// Start on `claude-sonnet-5`, one turn, then switch to the route `haiku-5.5`, which claude is
+/// sent as `haiku` (the route's `model_arg`) while the route promises Haiku 5.5.
+async fn switched_to_haiku_5_5(
+    mode: &str,
+    resolved: &str,
+) -> (
+    Session,
+    mpsc::Receiver<Event>,
+    tempfile::TempDir,
+    Result<Option<String>, anyhow::Error>,
+) {
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("log");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/agent_claude.py");
+    let o = PlanOpts {
+        agent: "claude".into(),
+        route: Some("claude-sonnet-5".into()),
+        cwd: d.path().to_path_buf(),
+        argv_override: Some(vec![
+            python().into(),
+            script.to_string_lossy().into_owned(),
+            mode.into(),
+            log.to_string_lossy().into_owned(),
+            "claude-sonnet-5".into(),
+            resolved.into(),
+        ]),
+        ..PlanOpts::default()
+    };
+    let p = plan(
+        &Registry::builtin().unwrap(),
+        &o,
+        aura_core::routes::Gateway::default,
+    )
+    .unwrap();
+    let (tx, mut rx) = mpsc::channel(4096);
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: d.path().join("home"),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    s.prompt("one").await.unwrap();
+    let seen = until(&mut rx, turn_or_exit).await;
+    assert!(
+        matches!(seen.last(), Some(Body::TurnEnd { .. })),
+        "{mode}: {seen:?}"
+    );
+    let to = SwitchTo {
+        route: "haiku-5.5".into(),
+        billing: "plan".into(),
+        expected_model: Some("haiku-5.5".into()),
+    };
+    let r = s.switch_model("haiku".into(), to).await;
+    (s, rx, d, r)
+}
+
+/// A switch to `haiku-5.5` is sent as the alias `haiku`; claude confirming another Haiku version
+/// does not meet the route's promise: the switch fails and the session ends.
+#[tokio::test]
+async fn a_switch_to_haiku_5_5_confirmed_as_another_haiku_version_ends_the_session() {
+    let (mut s, mut rx, _d, r) = switched_to_haiku_5_5("realver", "claude-haiku-4-5").await;
+    let e = format!("{:#}", r.expect_err("claude-haiku-4-5 is not Haiku 5.5"));
+    assert!(e.contains("claude-haiku-4-5") && e.contains("ended"), "{e}");
+    let _ = until(&mut rx, |b| matches!(b, Body::Exited { .. })).await;
+    assert!(
+        s.prompt("two").await.is_err(),
+        "the ended session took a prompt"
+    );
+    let _ = s.close().await;
+}
+
+/// The same switch confirmed without a model name: the next turn running another Haiku version
+/// ends the session (the route's Haiku 5.5 is what every later turn must run).
+#[tokio::test]
+async fn a_quiet_switch_to_haiku_5_5_then_a_turn_on_another_haiku_version_ends_the_session() {
+    let (mut s, mut rx, _d, r) = switched_to_haiku_5_5("realverquiet", "claude-haiku-4-5").await;
+    r.expect("a confirmation naming no model is taken as given");
+    s.prompt("two").await.unwrap();
+    let seen = until(&mut rx, turn_or_exit).await;
+    assert!(
+        matches!(seen.last(), Some(Body::Exited { .. })),
+        "the session went on: {seen:?}"
+    );
+    let _ = s.close().await;
+}
+
+/// Control: the same switch confirmed as Haiku 5.5 goes on.
+#[tokio::test]
+async fn a_switch_to_haiku_5_5_confirmed_as_haiku_5_5_goes_on() {
+    let (mut s, mut rx, _d, r) = switched_to_haiku_5_5("realver", "claude-haiku-5-5").await;
+    assert_eq!(r.unwrap().as_deref(), Some("claude-haiku-5-5"));
+    s.prompt("two").await.unwrap();
+    let seen = until(&mut rx, turn_or_exit).await;
+    assert!(
+        matches!(seen.last(), Some(Body::TurnEnd { .. })),
+        "{seen:?}"
+    );
+    let _ = s.close().await;
+}
