@@ -16,6 +16,7 @@ import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
 import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
 import { useRoutes } from "../state/routes";
+import { emptyView } from "../state/emptyView";
 import { sessionWindows } from "../state/weekly";
 import { useAsync, useStore, type History, type SessionRow } from "../state/store";
 import { answerRequest, answeringSessions, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
@@ -91,7 +92,7 @@ export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette
             </div>
           </Fragment>
         ) : (
-          <NoSession />
+          <NoSession gone={emptyView(id, sessions) === "gone"} />
         )}
         <NeedsYouBar />
       </div>
@@ -99,7 +100,19 @@ export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette
   );
 }
 
-function NoSession() {
+function NoSession({ gone }: { gone: boolean }) {
+  if (gone) {
+    return (
+      <main className="sx-empty">
+        <div>
+          <div className="h">This session is not in your history any more</div>
+          <div style={{ marginBottom: 16 }}>It was archived or removed. Pick another session, or start a new one.</div>
+          <button type="button" className="btn lg" onClick={() => go("sessions")}>Back to sessions</button>{" "}
+          <button type="button" className="btn fill lg" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
+        </div>
+      </main>
+    );
+  }
   return (
     <main className="sx-empty">
       <div>
