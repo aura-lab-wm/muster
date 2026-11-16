@@ -65,7 +65,8 @@ while True:
         if mode == "ctlrefuse":
             out({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "model not available on this plan"}})
         else:
-            out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}})
+            # the real reply (claude, 2026-11-16) names the resolved model: haiku -> claude-haiku-5-5
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"model": "claude-" + str(req.get("model", "x")).split("[")[0] + "-resolved"}}})
         continue
     if msg.get("type") != "user":
         continue

@@ -4,9 +4,14 @@
 //! PROVEN by running claude 2.1.325 (2026-11-14): `system/init` arrives only after the first
 //! user frame; `stream_event`s carry the text deltas; `result` carries usage and
 //! `total_cost_usd`; closing stdin after the frame ends the turn and the child exits 0.
-//! INFERRED (not run; the plan's live prompt is text only): the `control_request` /
-//! `control_response` permission exchange and `set_model`, taken from the Agent SDK and the
-//! `can_use_tool` strings in the binary.
+//! PROVEN by sending the installed claude only control requests, no prompt (2026-11-16):
+//! `set_model` answers `{"type":"control_response","response":{"subtype":"success",
+//! "request_id":<same>,"response":{"model":<resolved id>}}}` (haiku -> claude-haiku-5-5,
+//! claude-opus-5-5[1m] -> claude-opus-5-5, so the reply's model is not compared with the route
+//! id; the per-turn model check follows the switch), and an unknown model answers
+//! `{"subtype":"error","request_id":<same>,"error":"Model '<id>' not found"}`.
+//! INFERRED (not run): the `can_use_tool` permission exchange, taken from the Agent SDK and the
+//! strings in the binary.
 
 use crate::proto::{classify_error, Ctx, Proto, SwitchError};
 use crate::{Command, LaunchSpec, Policy, SessionInfo};
