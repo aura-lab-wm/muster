@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ContextView } from "../api/types";
 import sample from "../fixtures/context-sample.json";
 import codexSample from "../fixtures/context-codex-sample.json";
-import { contextModel, layoutLabels, mcpToolLabel, pctText, rowHeights, zoomFactor } from "./contextModel";
+import { contextModel, layoutLabels, MAX_POINTS, MAX_TOKENS, mcpToolLabel, niceTicks, pctText, rowHeights, zoomFactor } from "./contextModel";
 
 const view = sample as unknown as ContextView;
 const codex = codexSample as unknown as ContextView;
@@ -131,5 +131,60 @@ describe("stack drawing helpers", () => {
     for (let i = 1; i < y.length; i++) expect(y[i] - y[i - 1]).toBeGreaterThanOrEqual(26 - 1e-9);
     expect(y[0]).toBeGreaterThanOrEqual(10);
     expect(y.at(-1)!).toBeLessThanOrEqual(330);
+  });
+});
+
+describe("hostile numbers from the server", () => {
+  const hostile = (over: Partial<ContextView["latest"] & object>, series?: ContextView["series"]): ContextView =>
+    ({ ...view, latest: { ...view.latest!, ...over }, series: series ?? view.series });
+
+  it("niceTicks gives a handful of ticks at any magnitude (10^18 used to mean 10^12 of them)", () => {
+    for (const max of [1, 134_000, 1e6, 1e9, 1e12, 1e18, Number.MAX_SAFE_INTEGER, 1.8e19]) {
+      const t = niceTicks(max);
+      expect(t.length).toBeGreaterThanOrEqual(2);
+      expect(t.length).toBeLessThanOrEqual(8);
+      expect(t[0]).toBe(0);
+      expect(t[t.length - 1]).toBeGreaterThanOrEqual(Math.min(max, MAX_TOKENS));
+    }
+    expect(niceTicks(NaN)).toEqual([0, 1]);
+    expect(niceTicks(-5)).toEqual([0, 1]);
+    expect(niceTicks(Infinity).length).toBeLessThanOrEqual(8);
+  });
+
+  it("clamps NaN, negative and absurd values; a total above the window is the window", () => {
+    const m = contextModel(hostile({ total: 1e18, max: 1_000_000 }, [{ turn: 0, t: 1, total: 1e18, cache_read: -5, trimmed: false }, { turn: 1, t: 2, total: NaN, cache_read: 1e19, trimmed: false }]))!;
+    expect(m.total).toBe(1_000_000);
+    expect(m.kpis.used).toBe(1_000_000);
+    expect(m.series.map((p) => p.total)).toEqual([1_000_000, 0]);
+    expect(m.series.map((p) => p.cache_read)).toEqual([0, 1_000_000]);
+    expect(m.kpis.pctWindow).toBe(100);
+    expect(m.kpis.toCompaction).toBe(0);
+  });
+
+  it("a window of 10^18 is capped too, and the zoom stays finite", () => {
+    const m = contextModel(hostile({ total: 1e18, max: 1e18, autocompact_threshold: 8e17 }))!;
+    expect(m.max).toBeLessThanOrEqual(MAX_TOKENS);
+    expect(Number.isFinite(m.compactAt!)).toBe(true);
+    expect(zoomFactor(1, 1e18, 240, 480)).toBeLessThanOrEqual(1e6);
+    expect(Number.isFinite(zoomFactor(NaN, NaN, 240, 480))).toBe(true);
+  });
+
+  it("negative and NaN tokens in categories, MCP, tools and memory become 0", () => {
+    const l = view.latest!;
+    const m = contextModel(hostile({
+      categories: l.categories.map((c, i) => (i === 0 ? { ...c, tokens: -1 } : i === 1 ? { ...c, tokens: NaN } : c)),
+      tool_calls: [{ name: "Bash", calls: -4 }, { name: "Read", calls: 1e30 }],
+      mcp: { ...l.mcp, servers: [{ name: "x", status: "connected", tools: NaN, tokens: -9 }] },
+    }))!;
+    expect(m.stack.every((r) => r.tokens > 0 && Number.isFinite(r.tokens))).toBe(true);
+    expect(m.tools.every((t) => Number.isFinite(t.calls) && t.calls >= 0 && t.calls <= MAX_TOKENS)).toBe(true);
+    expect(m.mcp.top[0]).toMatchObject({ tools: 0, tokens: 0 });
+  });
+
+  it("a huge series is bounded", () => {
+    const many = Array.from({ length: 50_000 }, (_, i) => ({ turn: i, t: i, total: i, cache_read: null, trimmed: i % 2 === 0 }));
+    const m = contextModel({ ...view, series: many })!;
+    expect(m.series.length).toBeLessThanOrEqual(MAX_POINTS);
+    expect(m.trims.length).toBeLessThanOrEqual(MAX_POINTS);
   });
 });

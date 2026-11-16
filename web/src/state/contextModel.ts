@@ -71,10 +71,71 @@ export function pctText(p: number): string {
   return `${Math.round(p)}%`;
 }
 
+/** The largest token figure the page believes (a trillion): anything above is clamped, so no figure can size a loop or a bar. */
+export const MAX_TOKENS = 1e12;
+/** The most growth points the page keeps (the latest ones). */
+export const MAX_POINTS = 1000;
+const MAX_ROWS = 500;
+
+/** A server number made safe: NaN, a non-number or a negative is 0; above MAX_TOKENS is MAX_TOKENS. */
+export const sane = (x: unknown): number => (typeof x === "number" && Number.isFinite(x) && x > 0 ? Math.min(x, MAX_TOKENS) : 0);
+
+/** Axis ticks from 0 to just above `max`: a step of 1, 2, 2.5, 5 x 10^n chosen from the magnitude, so never more than 6 ticks at any size. */
+export function niceTicks(max: number): number[] {
+  const m = typeof max === "number" && !Number.isNaN(max) ? Math.min(max, MAX_TOKENS) : 0;
+  if (!(m > 0)) return [0, 1];
+  const raw = m / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  let step = 10 * mag;
+  for (const k of [1, 2, 2.5, 5]) if (k * mag >= raw) { step = k * mag; break; }
+  const n = Math.min(6, Math.max(1, Math.ceil(m / step - 1e-9)));
+  return Array.from({ length: n + 1 }, (_, i) => i * step);
+}
+
+/** A ContextView with every number made safe, bounded in count, and no figure above the window. */
+function cleanView(v: ContextView, fallbackMax?: number | null): ContextView {
+  const l = v.latest;
+  const max = sane(l?.max) || sane(fallbackMax);
+  const cap = (x: unknown) => { const n = sane(x); return max > 0 ? Math.min(n, max) : n; };
+  const series = (Array.isArray(v.series) ? v.series : []).slice(-MAX_POINTS).map((p) => ({
+    ...p, turn: sane(p.turn), total: cap(p.total), cache_read: p.cache_read == null ? null : cap(p.cache_read),
+  }));
+  if (!l) return { ...v, series };
+  const cleanCount = <T extends { tokens: number }>(r: T): T => ({ ...r, tokens: sane(r.tokens) });
+  return {
+    ...v,
+    series,
+    latest: {
+      ...l,
+      turn: sane(l.turn),
+      total: cap(l.total), max,
+      autocompact_threshold: l.autocompact_threshold == null ? null : cap(l.autocompact_threshold),
+      categories: l.categories.slice(0, MAX_ROWS).map(cleanCount),
+      memory_files: l.memory_files.slice(0, MAX_ROWS).map(cleanCount),
+      mcp: {
+        servers: l.mcp.servers.slice(0, MAX_ROWS).map((x) => ({ ...x, tools: sane(x.tools), tokens: sane(x.tokens) })),
+        tokens_loaded: sane(l.mcp.tokens_loaded), tokens_instructions: sane(l.mcp.tokens_instructions), tokens_deferred: sane(l.mcp.tokens_deferred),
+      },
+      agents: l.agents ? { count: sane(l.agents.count), tokens: sane(l.agents.tokens) } : null,
+      skills: l.skills ? { count: sane(l.skills.count), tokens: sane(l.skills.tokens) } : null,
+      slash_commands: l.slash_commands ? { count: sane(l.slash_commands.count), tokens: sane(l.slash_commands.tokens) } : null,
+      messages: {
+        ...l.messages,
+        tool_calls: sane(l.messages.tool_calls), tool_results: sane(l.messages.tool_results), attachments: sane(l.messages.attachments),
+        assistant: sane(l.messages.assistant), user: sane(l.messages.user), other: sane(l.messages.other),
+        tools_by_type: l.messages.tools_by_type.slice(0, MAX_ROWS).map(cleanCount),
+        attachments_by_type: l.messages.attachments_by_type.slice(0, MAX_ROWS).map(cleanCount),
+      },
+      tool_calls: l.tool_calls.slice(0, MAX_ROWS).map((c) => ({ ...c, calls: sane(c.calls) })),
+    },
+  };
+}
+
 /** How many times the used part is stretched in the zoomed stack: the stack's height over the used part's height on the full bar. */
 export function zoomFactor(total: number, max: number, fullH: number, stackH: number): number {
-  if (total <= 0 || max <= 0 || fullH <= 0) return 1;
-  return stackH / (fullH * (total / max));
+  if (!(total > 0) || !(max > 0) || !(fullH > 0) || !(stackH > 0)) return 1;
+  const z = stackH / (fullH * (Math.min(total, max) / max));
+  return Number.isFinite(z) ? Math.min(z, 1e6) : 1;
 }
 
 /** Heights for rows of these tokens that add up to `total`; a small row keeps `min` and the others share the rest. */
@@ -115,11 +176,12 @@ export function tk(n: number): string {
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
-export function contextModel(v: ContextView, fallbackMax?: number | null): ContextModel | null {
+export function contextModel(raw: ContextView, fallbackMax?: number | null): ContextModel | null {
+  const v = cleanView(raw, fallbackMax);
   const l = v.latest;
   const last = v.series.length ? v.series[v.series.length - 1] : null;
   const total = l?.total ?? last?.total;
-  const max = l?.max || fallbackMax || 0;
+  const max = l?.max || sane(fallbackMax);
   if (total == null) return null;
   const threshold = l?.autocompact_threshold ?? null;
   const w = (t: number) => (max > 0 ? (t * 100) / max : 0);
