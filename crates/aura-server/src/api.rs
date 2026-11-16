@@ -325,6 +325,44 @@ mod route_tests {
     use aura_core::accounts::Launch;
 
     #[test]
+    fn a_gateway_launch_captures_no_plan_account() {
+        use aura_core::accounts::Env;
+        let h = tempfile::tempdir().unwrap();
+        std::fs::write(
+            h.path().join(".claude.json"),
+            r#"{"oauthAccount":{"emailAddress":"a@example.test"}}"#,
+        )
+        .unwrap();
+        let reg = aura_core::registry::Registry::builtin().unwrap();
+        let m = reg.get("claude").unwrap().clone();
+        let planned = |billing: &str| aura_drivers::launch::Planned {
+            spec: aura_drivers::LaunchSpec::new(
+                "claude",
+                "default",
+                "s1",
+                h.path().to_path_buf(),
+                vec![],
+            ),
+            manifest: m.clone(),
+            billing: billing.into(),
+            version: None,
+            expected_model: None,
+        };
+        let cap = |b: &str| super::captured_launch(&planned(b), h.path(), &Env::default(), None);
+        // a plan launch keeps the local account
+        assert_eq!(cap("plan").key().as_deref(), Some("email:a@example.test"));
+        assert_eq!(
+            cap("default").key().as_deref(),
+            Some("email:a@example.test")
+        );
+        // a gateway launch has none, so its Money panel is never matched to that account's plan
+        for b in ["metered", "free", "cloud", "unpriced"] {
+            let l = cap(b);
+            assert_eq!((l.key(), l.kind), (None, "api_key"), "{b}");
+        }
+    }
+
+    #[test]
     fn the_doctor_query_the_page_sends_parses() {
         let q = |u: &str| {
             axum::extract::Query::<super::DoctorQ>::try_from_uri(&u.parse().unwrap())
@@ -684,20 +722,15 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     let id = planned.spec.session.clone();
     // who this launch runs as, taken now and kept with the session
     let launch = {
-        let (st5, m5, b5) = (
-            st.clone(),
-            planned.manifest.clone(),
-            planned.spec.build.clone(),
-        );
+        let (st5, planned5) = (st.clone(), planned.clone());
         blocking(move || {
             let tools = crate::money::cached_tools(&st5);
             let hub_who = tools
                 .hub
                 .as_ref()
                 .and_then(aura_core::accounts::hub_identity);
-            aura_core::accounts::resolve_named(
-                &m5,
-                Some(&b5),
+            captured_launch(
+                &planned5,
                 &aura_core::paths::home(),
                 &aura_core::accounts::Env::from_process(),
                 hub_who.as_ref(),
@@ -748,6 +781,24 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     });
     st.publish_sessions();
     Ok(Json(json!({"id": id})))
+}
+
+/// The launch a session is captured with: the credential its planned route authenticates with,
+/// not just its agent and build. A gateway route has no plan account.
+fn captured_launch(
+    p: &aura_drivers::launch::Planned,
+    home: &FsPath,
+    env: &aura_core::accounts::Env,
+    hub: Option<&aura_core::accounts::Identity>,
+) -> aura_core::accounts::Launch {
+    aura_core::accounts::resolve_planned(
+        &p.manifest,
+        Some(&p.spec.build),
+        &p.billing,
+        home,
+        env,
+        hub,
+    )
 }
 
 /// One of the `max_live` session slots, held while a session is being planned and started.
