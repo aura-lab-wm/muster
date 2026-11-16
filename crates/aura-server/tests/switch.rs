@@ -443,6 +443,9 @@ async fn an_acp_agent_confirms_the_switch_then_is_pinned_to_it() {
     s.stop().await;
 }
 
+// DSH runs on a gateway route: the fake `rocco-agents` that serves the gateway catalogue is a
+// shell script, set up on Unix only (see `env`).
+#[cfg(unix)]
 #[tokio::test]
 async fn a_dsh_session_is_pinned_by_its_overlay_and_never_switches() {
     let d = logs();
