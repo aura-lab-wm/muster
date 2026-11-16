@@ -266,6 +266,50 @@ fn codex_initialize_then_model_list_and_nothing_else() {
     assert_eq!(methods, ["initialize", "initialized", "model/list"]);
 }
 
+/// A Codex manifest whose binary is the fake app-server (python + the fixture as its args).
+fn fake_codex_manifest(mode: &str, log: &Path) -> Manifest {
+    Manifest::parse(&format!(
+        "name=\"codex\"\ndisplay=\"Codex\"\ndriver=\"codex-app-server\"\nversion_args=[\"--version\"]\nheadless_args=['{}', '{mode}', '{}']\n[binary]\nname=\"{}\"\n",
+        fixture("fake_codex.py"),
+        log.display(),
+        python()
+    ))
+    .unwrap()
+}
+
+#[test]
+fn codex_rate_limits_is_one_read_with_no_thread_and_no_prompt() {
+    let log = log_path("codex-rl");
+    let r = aura_core::probe::codex_rate_limits(&fake_codex_manifest("", &log), &opts()).unwrap();
+    assert_eq!(r["accountId"], "FAKE-ACCT-A");
+    assert_eq!(r["rateLimits"]["primary"]["usedPercent"], 41);
+    assert_eq!(
+        r["rateLimitsByLimitId"]["codex"]["primary"]["windowDurationMins"],
+        10080
+    );
+    let sent = logged(&log);
+    let methods: Vec<&str> = sent.iter().filter_map(|m| m["method"].as_str()).collect();
+    assert_eq!(
+        methods,
+        ["initialize", "initialized", "account/rateLimits/read"],
+        "only the read: no thread/start, no turn/start"
+    );
+    assert_eq!(sent[2]["params"]["excludeResetCreditDetails"], true);
+}
+
+#[test]
+fn codex_rate_limits_returns_the_agents_refusal_and_never_panics() {
+    let log = log_path("codex-rl-err");
+    let e = aura_core::probe::codex_rate_limits(&fake_codex_manifest("rl-error", &log), &opts())
+        .unwrap_err();
+    assert!(
+        e.starts_with("account/rateLimits/read: not signed in"),
+        "{e}"
+    );
+    // an agent of another protocol is never asked
+    assert!(aura_core::probe::codex_rate_limits(&manifest("acp"), &opts()).is_err());
+}
+
 #[test]
 fn a_missing_executable_is_a_spawn_failure_not_a_panic() {
     let s = probe_one(

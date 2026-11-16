@@ -41,6 +41,9 @@ pub struct Tools {
     /// `dsh-hub accounts --json`.
     pub hub_accounts: Option<Value>,
     pub hub_accounts_error: Option<String>,
+    /// Codex's app-server answer for its signed-in account (`account/rateLimits/read`).
+    pub codex_live: Option<plan_windows::CodexLive>,
+    pub codex_live_error: Option<String>,
 }
 
 fn run_json(argv: Vec<String>, t: u64) -> Result<Value, String> {
@@ -58,6 +61,21 @@ fn run_json(argv: Vec<String>, t: u64) -> Result<Value, String> {
 }
 
 fn load_tools() -> Tools {
+    // Codex's app-server is asked beside the other tools (no thread, no prompt); one answer is
+    // reused for CODEX_LIVE_TTL, so the 20 s tools cache does not start a Codex process each time
+    std::thread::scope(|sc| {
+        let codex = sc.spawn(|| plan_windows::codex_live_cached(plan_windows::CODEX_LIVE_TTL));
+        let mut t = load_other_tools();
+        match codex.join() {
+            Ok(Ok(c)) => t.codex_live = Some(c),
+            Ok(Err(e)) => t.codex_live_error = Some(e),
+            Err(_) => t.codex_live_error = Some("the read stopped".into()),
+        }
+        t
+    })
+}
+
+fn load_other_tools() -> Tools {
     let mut t = Tools::default();
     match aura_core::patcher::locate() {
         Some(p) => {
@@ -327,12 +345,16 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         }
     }
 
-    // plan windows: one shared collection (live events, the hub, Codex's rollout files)
+    // plan windows: one shared collection (live events, the hub, Codex's app-server and files)
     let pw = plan_windows::collect(&plan_windows::Inputs {
         live: i.live_windows.clone(),
         hub: match &tools.hub {
             Some(h) => Ok(h),
             None => Err(tools.hub_error.as_deref()),
+        },
+        codex_live: match &tools.codex_live {
+            Some(c) => Ok(c),
+            None => Err(tools.codex_live_error.as_deref()),
         },
         disk_home: i.disk_home.as_deref(),
         now,
@@ -1016,5 +1038,69 @@ mod tests {
             .filter_map(|m| m["provider"].as_str())
             .collect();
         assert!(miss.contains(&"Moonshot") && miss.contains(&"xAI") && !miss.contains(&"OpenAI"));
+    }
+
+    #[test]
+    fn money_carries_codexs_own_answer_tied_to_the_account_it_names() {
+        // the shape of a real `account/rateLimits/read` answer (codex-cli 0.167.2); fake values
+        let snap = json!({"limitId": "codex", "limitName": null, "planType": "pro",
+            "primary": {"usedPercent": 41, "windowDurationMins": 10080, "resetsAt": NOW + 90_000},
+            "secondary": null, "credits": {"balance": "0", "hasCredits": false, "unlimited": false}});
+        let tools = Tools {
+            codex_live: Some(plan_windows::CodexLive {
+                result: json!({"accountId": "FAKE-ACCT-A", "rateLimits": snap, "rateLimitsByLimitId": {"codex": snap}}),
+                at: NOW - 20,
+            }),
+            ..Tools::default()
+        };
+        let rec = BTreeMap::new();
+        let d = compute(&Input {
+            rec: &rec,
+            tools: &tools,
+            balances: None,
+            live_windows: vec![],
+            disk_home: None,
+            since: "today",
+            now: NOW,
+            offset: 0,
+        })
+        .unwrap();
+        let w = d["plan_windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["provider"] == "OpenAI")
+            .expect("an OpenAI window");
+        assert_eq!(w["used_pct"], 41.0);
+        assert_eq!(w["age_s"], 20);
+        assert_eq!(w["source"], plan_windows::CODEX_LIVE_SOURCE);
+        assert_eq!(w["account"]["key"], "openai:FAKE-ACCT-A");
+        let src = d["source_details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == plan_windows::CODEX_LIVE_SOURCE)
+            .unwrap();
+        assert_eq!(src["used"], true);
+        // a failed read is said, never hidden
+        let failed = Tools {
+            codex_live_error: Some("account/rateLimits/read: timed out".into()),
+            ..Tools::default()
+        };
+        let d = compute(&Input {
+            rec: &rec,
+            tools: &failed,
+            balances: None,
+            live_windows: vec![],
+            disk_home: None,
+            since: "today",
+            now: NOW,
+            offset: 0,
+        })
+        .unwrap();
+        assert!(d["sources"].as_array().unwrap().iter().any(|s| s
+            .as_str()
+            .unwrap()
+            .contains("not used: account/rateLimits/read: timed out")));
     }
 }

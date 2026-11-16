@@ -14,6 +14,8 @@ fn aura() -> Command {
         "AURA_HOME",
         std::env::temp_dir().join(format!("aura-cli-{}", std::process::id())),
     );
+    // never read the real Codex account from a test (no app-server is started)
+    c.env("AURA_CODEX_RATE_LIMITS", "off");
     c
 }
 

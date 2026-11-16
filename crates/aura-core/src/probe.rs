@@ -689,6 +689,73 @@ fn probe_codex(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {
     finish(sheet, status, s, opts, extra)
 }
 
+/// The result of one request, or why there is none (an agent's error text is masked and cut).
+fn result_of(r: Result<Option<(Frame, Duration)>, Wait>, what: &str) -> Result<Value, String> {
+    match r {
+        Ok(Some((
+            Frame::Response {
+                result: Some(v), ..
+            },
+            _,
+        ))) => Ok(v),
+        Ok(Some((Frame::Response { error, .. }, _))) => Err(format!(
+            "{what}: {}",
+            sanitize::mask_trunc(
+                error
+                    .as_ref()
+                    .and_then(|e| e.get("message").and_then(Value::as_str))
+                    .unwrap_or("error"),
+                160
+            )
+        )),
+        Ok(_) => Err(format!("{what}: no answer")),
+        Err(_) => Err(format!("{what}: timed out")),
+    }
+}
+
+/// The plan windows Codex itself reports for the account it is signed in with: its app-server
+/// started as a session of the agent's first build would be (same argv, same launch env), then
+/// `initialize`, `initialized` and `account/rateLimits/read` and nothing else. No thread is
+/// started and no prompt is sent. Returns the `account/rateLimits/read` result (strings cleaned),
+/// or why there is none. The child is killed and reaped either way.
+pub fn codex_rate_limits(m: &Manifest, opts: &ProbeOpts) -> Result<Value, String> {
+    if m.driver != Driver::CodexAppServer {
+        return Err(format!(
+            "{} does not speak the Codex app-server protocol",
+            m.name
+        ));
+    }
+    let resolved = registry::resolve(m).ok_or_else(|| format!("{} is not installed", m.display))?;
+    let b = m.builds.first();
+    if b.is_some_and(|b| !b.probe) {
+        return Err("its first build may not be started without a person".into());
+    }
+    let argv = registry::headless_argv(m, b, &resolved);
+    let mut s = Session::spawn(&argv, &m.launch_env, opts.timeout)
+        .map_err(|e| sanitize::mask_trunc(&e.to_string(), 160))?;
+    let deadline = s.deadline;
+    let init = json!({"clientInfo": client_info(), "capabilities": {}});
+    let out = if s.send(&rpc::request(1, "initialize", init)) {
+        result_of(s.read_until(deadline, response_to(1)), "initialize").and_then(|_| {
+            let _ = s.send(&rpc::notification("initialized", json!({})));
+            // a background read: the reset-credit detail lookup is skipped (the count stays)
+            let _ = s.send(&rpc::request(
+                2,
+                "account/rateLimits/read",
+                json!({"excludeResetCreditDetails": true}),
+            ));
+            result_of(
+                s.read_until(deadline, response_to(2)),
+                "account/rateLimits/read",
+            )
+        })
+    } else {
+        Err("the agent closed its input".into())
+    };
+    let _ = s.shutdown(opts.grace);
+    out.map(|v| sanitize::clean_value(&v))
+}
+
 fn probe_claude(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {
     // No user message is written. We only watch for an init event.
     let until = Instant::now() + opts.claude_init_wait;
