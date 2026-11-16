@@ -38,7 +38,7 @@ proof = "PROVEN 2026-11-14: symlink read; `grok --version` = grok 1.0.77"
 
 [[builds]]
 name = "lean"
-description = "Grok {version} in aura's own Grok home: no plugins, no user skills, no MCP servers"
+description = "No plugins, user skills or MCP servers"
 # `aura probe` starts a build without aura's Grok home, so it would probe the default setup.
 probe = false
 via = "~/.grok/bin/grok -> ~/.grok/downloads/grok-<v>-macos-aarch64, with GROK_HOME=<aura home>/grok-home and the login passed by path (GROK_AUTH_PATH=~/.grok/auth.json, never copied); plan routes only"
