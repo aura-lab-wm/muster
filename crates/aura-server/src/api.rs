@@ -1245,7 +1245,7 @@ pub async fn set_model(State(st): St, Path(id): Path<String>, Json(b): Json<Mode
     let st3 = st.clone();
     let (label, group) = blocking(move || route_label(&st3, &m, route.as_deref())).await?;
     let billing = map_billing(&planned.billing, group.as_deref());
-    {
+    let now = {
         let mut g = lv.session.lock().await;
         let Some(sess) = g.as_mut() else {
             return Err(conflict("the session is closed"));
@@ -1259,8 +1259,8 @@ pub async fn set_model(State(st): St, Path(id): Path<String>, Json(b): Json<Mode
             },
         )
         .await
-        .map_err(|e| conflict(format!("{e:#}")))?;
-    }
+        .map_err(|e| conflict(format!("{e:#}")))?
+    };
     {
         let mut s = lock(&lv.state);
         s.cur = Current {
@@ -1268,7 +1268,8 @@ pub async fn set_model(State(st): St, Path(id): Path<String>, Json(b): Json<Mode
             label,
             billing,
         };
-        if let Some(m) = planned.expected_model.clone() {
+        // the model the agent confirmed (Claude names the id it resolved), else the route's
+        if let Some(m) = now {
             s.model_reported = Some(m);
         }
     }

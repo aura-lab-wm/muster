@@ -456,3 +456,164 @@ async fn a_dsh_session_is_pinned_by_its_overlay_and_never_switches() {
     refuses(&s, &id, GW, &log, acp_select, GW, "dsh same route").await;
     s.stop().await;
 }
+
+/// Prompt and wait (up to 10 s) until the session has finished `n` turns.
+async fn turn(s: &Srv, id: &str, n: usize) {
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "say ok"}),
+    )
+    .await;
+    for _ in 0..200 {
+        let d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
+        let done = d["turns"].as_array().map_or(0, Vec::len);
+        if done >= n && d["status"] == "idle" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("turn {n} never ended");
+}
+
+/// The model `turns.jsonl` records for one turn of a session (waits up to 5 s for the row).
+async fn turn_model(s: &Srv, id: &str, n: u64) -> Value {
+    let p = s.home.path().join("turns.jsonl");
+    for _ in 0..100 {
+        let rows: Vec<Value> = std::fs::read_to_string(&p)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        if let Some(r) = rows.iter().find(|r| r["session"] == id && r["turn"] == n) {
+            return r["model_reported"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no turn row {n} for {id}");
+}
+
+/// The warn notices about the model that came after the switch's own notice.
+async fn mismatches_after_switch(s: &Srv, id: &str) -> Vec<String> {
+    let ev = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+    let all = ev["events"].as_array().cloned().unwrap_or_default();
+    let at = all
+        .iter()
+        .position(|e| {
+            e["type"] == "notice"
+                && e["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("model switched"))
+        })
+        .expect("the switch notice");
+    all[at..]
+        .iter()
+        .filter(|e| e["type"] == "notice" && e["level"] == "warn")
+        .filter_map(|e| e["message"].as_str().map(str::to_string))
+        .filter(|m| m.contains("mismatch"))
+        .collect()
+}
+
+async fn model_reported(s: &Srv, id: &str) -> Value {
+    s.get_json(&format!("/api/v1/sessions/{id}")).await["model_reported"].clone()
+}
+
+// PROVEN on the installed claude 2.1.325 (2026-11-16, haiku -> sonnet through this endpoint): the
+// set_model reply names the resolved model (claude-sonnet-5-5) and the next turn's system/init
+// names it too. The session reports that model, and the turn is recorded on it, not on the alias
+// the route asked for or the model the session started on.
+#[tokio::test]
+async fn claude_switch_reports_the_model_claude_confirmed_and_records_the_next_turn_on_it() {
+    let d = logs();
+    let log = d.path().join("claude.log");
+    let s = server(&[("claude", argv("agent_claude.py", "ctlok", &log, &[]))]).await;
+    let id = start(&s, "claude", Some("haiku-5.5")).await;
+    turn(&s, &id, 1).await;
+    assert_eq!(turn_model(&s, &id, 1).await, "claude-fake-1");
+    let (code, body) = switch(&s, &id, "sonnet").await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(
+        model_reported(&s, &id).await,
+        "claude-sonnet-resolved",
+        "the session reports the model claude confirmed, not the route's alias"
+    );
+    turn(&s, &id, 2).await;
+    assert_eq!(model_reported(&s, &id).await, "claude-sonnet-resolved");
+    assert_eq!(
+        turn_model(&s, &id, 2).await,
+        "claude-sonnet-resolved",
+        "the turn after the switch is recorded on the new model"
+    );
+    let warned = mismatches_after_switch(&s, &id).await;
+    assert!(warned.is_empty(), "{warned:?}");
+    s.stop().await;
+}
+
+/// A success that names another model than the one asked for leaves the agent's model unknown:
+/// the session ends and nothing is recorded.
+#[tokio::test]
+async fn claude_switch_confirmed_with_another_model_ends_the_session() {
+    let d = logs();
+    let log = d.path().join("claude.log");
+    let s = server(&[("claude", argv("agent_claude.py", "ctlother", &log, &[]))]).await;
+    let id = start(&s, "claude", Some("haiku-5.5")).await;
+    let (code, body) = switch(&s, &id, "sonnet").await;
+    assert!(
+        code >= 400,
+        "a switch confirmed with another model was accepted ({code} {body})"
+    );
+    assert_eq!(route_of(&s, &id).await, "haiku-5.5", "the route changed");
+    let mut st = String::new();
+    for _ in 0..100 {
+        st = status_of(&s, &id).await;
+        if ["exited", "error"].contains(&st.as_str()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(["exited", "error"].contains(&st.as_str()), "still {st}");
+    let ev = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+    assert!(!ev.to_string().contains("model switched"), "{ev}");
+    s.stop().await;
+}
+
+/// Claude names the model of every turn in that turn's system/init: a turn after a confirmed switch
+/// that runs another model is flagged, as a mismatch at the start is. (Its turn row keeps the
+/// model the switch confirmed; the notice names both.)
+#[tokio::test]
+async fn claude_turn_after_a_switch_that_reports_another_model_is_flagged() {
+    let d = logs();
+    let log = d.path().join("claude.log");
+    let s = server(&[("claude", argv("agent_claude.py", "ctldrift", &log, &[]))]).await;
+    let id = start(&s, "claude", Some("haiku-5.5")).await;
+    turn(&s, &id, 1).await;
+    let (code, body) = switch(&s, &id, "sonnet").await;
+    assert_eq!(code, 200, "{body}");
+    turn(&s, &id, 2).await;
+    let warned = mismatches_after_switch(&s, &id).await;
+    assert!(
+        warned
+            .iter()
+            .any(|m| m.contains("claude-sonnet-resolved") && m.contains("claude-fake-1")),
+        "{warned:?}"
+    );
+    s.stop().await;
+}
+
+// PROVEN on the installed grok 1.0.77 (2026-11-16, grok-4.7 -> grok-4.7-build-fast through this
+// endpoint): the turn after the switch runs the new model (its prompt result names it in
+// `_meta.modelId`), so its turn row names it too.
+#[tokio::test]
+async fn an_acp_agent_s_turn_after_a_switch_is_recorded_on_the_new_model() {
+    let d = logs();
+    let log = d.path().join("grok.log");
+    let s = server(&[("grok", argv("agent_acp.py", "turn", &log, &["grok-4.7"]))]).await;
+    let id = start(&s, "grok", Some("grok-4.7")).await;
+    turn(&s, &id, 1).await;
+    assert_eq!(turn_model(&s, &id, 1).await, "grok-4.7");
+    let (code, body) = switch(&s, &id, "fake-model-2").await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(model_reported(&s, &id).await, "fake-model-2");
+    turn(&s, &id, 2).await;
+    assert_eq!(turn_model(&s, &id, 2).await, "fake-model-2");
+    s.stop().await;
+}

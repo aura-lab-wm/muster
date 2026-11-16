@@ -751,8 +751,8 @@ impl Acp {
                 }
                 // from here the verified model is the one the session is pinned to
                 self.select_model = Some(want.clone());
-                self.info.model_reported = Some(want);
-                cx.switch_done(Ok(()));
+                self.info.model_reported = Some(want.clone());
+                cx.switch_done(Ok(Some(want)));
             }
             Pending::Prompt => {
                 let started = self.turn.take().map(|(_, t)| t);
@@ -1455,6 +1455,21 @@ impl Proto for Acp {
         }
     }
 
+    // PROVEN through `aura web` on grok 1.0.77 (2026-11-16 UTC, real turns on grok-4.7, then
+    // `POST /sessions/{id}/model {"model":"grok-4.7-build-fast"}`, then a turn). session/new
+    // offers the model both ways (`models.currentModelId` + 62 `availableModels`, and a
+    // `configOptions` entry `{"id":"model","category":"model","currentValue":"grok-4.7"}` next
+    // to `{"id":"reasoning_effort","category":"thought_level","currentValue":"xhigh"}`), so the
+    // switch goes through the config option. aura writes `session/set_config_option
+    // {"sessionId":..,"configId":"model","value":"grok-4.7-build-fast"}`; within 100 ms grok sends,
+    // BEFORE its reply, `_x.ai/session_notification {"update":{"sessionUpdate":"model_changed",
+    // "model_id":"grok-4.7-build-fast","reasoning_effort":"xhigh"}}` (unmapped) and `session/update
+    // {"sessionUpdate":"config_option_update","configOptions":[model = grok-4.7-build-fast,
+    // reasoning_effort = xhigh]}` (checked against `switching`, so it is not a drift), then answers
+    // `{"result":{"configOptions":[{"id":"model","category":"model","currentValue":
+    // "grok-4.7-build-fast",..},{"id":"reasoning_effort",..,"currentValue":"xhigh"}]}}`. The next
+    // turn runs it: its prompt result carries `_meta.modelId: "grok-4.7-build-fast"` and
+    // `_x.ai/session_notification turn_completed` keys `usage.modelUsage` by it.
     fn switch_model(&mut self, model: String, cx: &mut Ctx) {
         let no =
             |cx: &mut Ctx, why: &str| cx.switch_done(Err(SwitchError::Refused(why.to_string())));

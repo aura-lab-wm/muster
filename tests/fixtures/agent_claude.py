@@ -12,7 +12,10 @@
   ctlrefuse like ctlok, but the control_response is an error ("model not available on this plan")
   ctldelay  like ctlok, but the success arrives 0.6 s late
   ctlnever  like turn: a set_model control_request is never answered
-Several user frames play several turns.
+  ctlother  like ctlok, but the success names another model than the one asked for (claude-opus-5-5)
+  ctldrift  like ctlok, but the turn after the switch reports the model it had before (claude-fake-1)
+Several user frames play several turns. Like the real claude (PROVEN 2.1.325, 2026-11-16), each turn
+starts with a system/init that names the model the turn runs; after a set_model it names the new one.
 """
 import json, os, signal, sys, time
 # Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
@@ -51,6 +54,7 @@ USAGE = {"input_tokens": 3, "cache_creation_input_tokens": 500, "cache_read_inpu
          "output_tokens_details": {"thinking_tokens": 12}}
 started = False
 turns = 0
+model = "claude-fake-1"  # the model the next turn runs (and its init names)
 cancelled = []
 for _sig in ("SIGINT", "SIGBREAK"):  # Windows delivers aura's interrupt as Ctrl-Break
     if hasattr(signal, _sig):
@@ -58,15 +62,20 @@ for _sig in ("SIGINT", "SIGBREAK"):  # Windows delivers aura's interrupt as Ctrl
 while True:
     msg = read()
     req = msg.get("request") or {}
-    if msg.get("type") == "control_request" and req.get("subtype") == "set_model" and mode in ("ctlok", "ctlrefuse", "ctldelay"):
+    if msg.get("type") == "control_request" and req.get("subtype") == "set_model" and mode in ("ctlok", "ctlrefuse", "ctldelay", "ctlother", "ctldrift"):
         rid = msg.get("request_id")
         if mode == "ctldelay":
             time.sleep(0.6)
         if mode == "ctlrefuse":
             out({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "model not available on this plan"}})
         else:
-            # the real reply (claude, 2026-11-16) names the resolved model: haiku -> claude-haiku-5-5
-            out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"model": "claude-" + str(req.get("model", "x")).split("[")[0] + "-resolved"}}})
+            # the real reply (claude 2.1.325, 2026-11-16) names the resolved model: sonnet -> claude-sonnet-5-5
+            resolved = "claude-" + str(req.get("model", "x")).split("[")[0] + "-resolved"
+            if mode == "ctlother":
+                resolved = "claude-opus-5-5"
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"model": resolved}}})
+            if mode != "ctldrift":
+                model = resolved
         continue
     if msg.get("type") != "user":
         continue
@@ -74,9 +83,9 @@ while True:
     if not started:
         started = True
         out({"type": "system", "subtype": "hook_started", "hook_name": "SessionStart:startup", "session_id": SID})
-        out({"type": "system", "subtype": "init", "model": "claude-fake-1", "session_id": SID, "cwd": os.getcwd(),
-             "tools": ["Bash", "Read"], "mcp_servers": [], "permissionMode": "default", "apiKeySource": "none",
-             "claude_code_version": "0.0.0-fake", "slash_commands": ["help"]})
+    out({"type": "system", "subtype": "init", "model": model, "session_id": SID, "cwd": os.getcwd(),
+         "tools": ["Bash", "Read"], "mcp_servers": [], "permissionMode": "default", "apiKeySource": "none",
+         "claude_code_version": "0.0.0-fake", "slash_commands": ["help"]})
     if mode == "crash":
         os._exit(9)
     ev({"type": "message_start", "message": {"id": "msg_1", "model": "claude-fake-1", "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 500, "output_tokens": 1}}})
