@@ -7,6 +7,9 @@
 //!   page gets no IPC permission at all; the UI talks to the server over HTTP and one WebSocket,
 //!   the same as in a browser;
 //! * every navigation, and every new window request, to any other origin is refused;
+//! * a second window, the per-session Context window (`context_window.rs`), opened by the shell
+//!   request `/desktop/context?session=<uuid>` from the main window or the popover, with the same
+//!   hardening and no IPC;
 //! * the page's CSP comes from the server (`connect-src` is that exact origin); devtools are
 //!   compiled out of release builds;
 //! * `aura-ai --selftest` never creates a window (see `selftest.rs`).
@@ -19,6 +22,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod console;
+mod context_window;
 mod selftest;
 mod server;
 #[cfg(target_os = "macos")]
@@ -78,8 +82,20 @@ fn main() {
                 // a fixed flag for the page (not IPC): it runs inside the desktop shell, so the app binds Cmd-[ and
                 // Cmd-] (previous / next session) there; in a browser they stay Back and Forward.
                 .initialization_script("window.__auraShell = 'desktop';")
-                // the shell's own request paths (`/desktop/...`) are taken from the popover only
-                .on_navigation(move |u| tray_logic::main_nav_allowed(u, port))
+                // the shell's own request paths (`/desktop/...`) are taken from the popover only,
+                // except `/desktop/context?session=<uuid>`, which opens the Context window
+                .on_navigation({
+                    let handle = app.handle().clone();
+                    move |u| match tray_logic::main_nav(u, port) {
+                        tray_logic::Nav::Allow => true,
+                        tray_logic::Nav::Refuse => false,
+                        tray_logic::Nav::Act(tray_logic::Action::OpenContext(id)) => {
+                            context_window::open_async(&handle, port, id);
+                            false
+                        }
+                        tray_logic::Nav::Act(_) => false,
+                    }
+                })
                 .on_new_window(|_url, _features| NewWindowResponse::Deny)
                 .build()?;
             #[cfg(target_os = "macos")]

@@ -4,7 +4,8 @@
 //! No IPC is added. The popover is a second ordinary webview on the same origin; it asks for
 //! things by navigating to exact same-origin paths that its `on_navigation` intercepts
 //! (`/desktop/open`, `/desktop/open?session=<uuid>`, `/desktop/open?view=start`,
-//! `/desktop/quit`), accepted from that window only and only in those shapes.
+//! `/desktop/quit`, `/desktop/context?session=<uuid>`), accepted from that window (and the main
+//! window for the last one) only and only in those shapes.
 
 use crate::tray_logic::{
     changed_view, click_shows, place_popover, popover_nav, route_script, view, Action, Counts,
@@ -196,6 +197,11 @@ fn build_popover(app: &tauri::App, port: u16, url: Url, blur: Blur) -> tauri::Re
         .on_navigation(move |u| match popover_nav(u, port) {
             Nav::Allow => true,
             Nav::Refuse => false,
+            Nav::Act(Action::OpenContext(id)) => {
+                hide_popover(&handle);
+                crate::context_window::open_async(&handle, port, id);
+                false
+            }
             Nav::Act(a) => {
                 perform_async(&handle, a);
                 false
