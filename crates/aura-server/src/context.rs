@@ -7,6 +7,7 @@ use crate::api::blocking;
 use crate::live::lock;
 use crate::util::{conflict, not_found, ApiResult};
 use crate::{recent, AppState};
+use aura_core::registry::Registry;
 use aura_core::transcript;
 use aura_drivers::Command;
 use axum::extract::{Path, State};
@@ -153,7 +154,11 @@ fn mcp_of(calls: &BTreeMap<String, u64>, configured: &[String]) -> Value {
     }
     let mut servers: Vec<(String, &str, u64)> = m.into_values().collect();
     // used first, then by name
-    servers.sort_by(|a, b| (a.1 != "used").cmp(&(b.1 != "used")).then_with(|| a.0.cmp(&b.0)));
+    servers.sort_by(|a, b| {
+        (a.1 != "used")
+            .cmp(&(b.1 != "used"))
+            .then_with(|| a.0.cmp(&b.0))
+    });
     json!({
         "servers": servers.iter().map(|(n, st, t)| json!({"name": n, "status": st, "tools": t, "tokens": 0})).collect::<Vec<_>>(),
         "tokens_loaded": 0, "tokens_instructions": 0, "tokens_deferred": 0,
@@ -166,7 +171,9 @@ fn mcp_of(calls: &BTreeMap<String, u64>, configured: &[String]) -> Value {
 fn aura_snapshot(sc: &Scan, configured: &[String], config_hint: &str) -> Option<Value> {
     let total = sc.used?;
     let max = sc.size.unwrap_or(0);
-    let mut cats = vec![json!({"id": "in_context", "name": "In context (agent total)", "tokens": total, "kind": "used"})];
+    let mut cats = vec![
+        json!({"id": "in_context", "name": "In context (agent total)", "tokens": total, "kind": "used"}),
+    ];
     if max > total {
         cats.push(json!({"id": "free_space", "name": "Free space", "tokens": max - total, "kind": "free"}));
     }
@@ -224,10 +231,22 @@ pub(crate) fn view<'a>(
     })
 }
 
+/// The document of a session of an earlier process, from its records and transcript (the CLI
+/// prints the same). `None` = no such session.
+pub(crate) fn stored(reg: &Registry, home: &std::path::Path, id: &str) -> Option<Value> {
+    let agent = recent::load(home)
+        .get(id)
+        .map(|r| r.launch["agent"].as_str().unwrap_or("").to_string())?;
+    let rows = transcript::read(home, id, 0, STORED_ROWS)
+        .map(|p| p.events)
+        .unwrap_or_default();
+    let conf = configured(reg, &agent);
+    Some(view(rows.iter(), id, &agent, false, &conf))
+}
+
 /// MCP server names the agent's config files list (names only).
-fn configured(st: &AppState, agent: &str) -> Vec<String> {
-    st.reg
-        .get(agent)
+fn configured(reg: &Registry, agent: &str) -> Vec<String> {
+    reg.get(agent)
         .map(|m| aura_core::mcpconfig::server_names(&m.mcp_config))
         .unwrap_or_default()
 }
@@ -236,22 +255,11 @@ pub async fn context(State(st): St, Path(id): Path<String>) -> ApiResult {
     if let Some(l) = st.live(&id) {
         let s = lock(&l.state);
         let live = !s.closed && !s.exited;
-        let conf = configured(&st, &l.meta.agent);
+        let conf = configured(&st.reg, &l.meta.agent);
         return Ok(Json(view(s.log.iter(), &id, &l.meta.agent, live, &conf)));
     }
-    let home = st.home.clone();
-    let st2 = st.clone();
-    let doc = blocking(move || {
-        let agent = recent::load(&home)
-            .get(&id)
-            .map(|r| r.launch["agent"].as_str().unwrap_or("").to_string())?;
-        let rows = transcript::read(&home, &id, 0, STORED_ROWS)
-            .map(|p| p.events)
-            .unwrap_or_default();
-        let conf = configured(&st2, &agent);
-        Some(view(rows.iter(), &id, &agent, false, &conf))
-    })
-    .await?;
+    let (home, st2) = (st.home.clone(), st.clone());
+    let doc = blocking(move || stored(&st2.reg, &home, &id)).await?;
     doc.map(Json).ok_or_else(|| not_found("no such session"))
 }
 
@@ -335,11 +343,27 @@ mod tests {
         let v = view(rows.iter(), "s", "grok", false, &[]);
         let p = v["series"].as_array().unwrap();
         assert_eq!(p.len(), 2, "{v}");
-        assert_eq!((p[0]["turn"].clone(), p[0]["total"].clone(), p[0]["cache_read"].clone()), (json!(1), json!(25), json!(5)));
-        assert_eq!((p[1]["turn"].clone(), p[1]["cache_read"].clone()), (json!(3), Value::Null));
+        assert_eq!(
+            (
+                p[0]["turn"].clone(),
+                p[0]["total"].clone(),
+                p[0]["cache_read"].clone()
+            ),
+            (json!(1), json!(25), json!(5))
+        );
+        assert_eq!(
+            (p[1]["turn"].clone(), p[1]["cache_read"].clone()),
+            (json!(3), Value::Null)
+        );
         // not Claude: aura builds the view, and says what the agent does not report
-        assert_eq!((v["supported"].clone(), v["origin"].clone()), (json!(true), json!("aura")));
-        assert!(v["not_reported"].as_array().unwrap().contains(&json!("memory_files")));
+        assert_eq!(
+            (v["supported"].clone(), v["origin"].clone()),
+            (json!(true), json!("aura"))
+        );
+        assert!(v["not_reported"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("memory_files")));
         assert_eq!(v["latest"]["total"], 40);
         rows.push(json!({"type": "context_usage", "snapshot": {"turn": 1}}));
         // a Claude session reports the last snapshot
@@ -365,7 +389,13 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|x| (x["name"].as_str().unwrap().into(), x["status"].as_str().unwrap().into(), x["tools"].as_u64().unwrap()))
+            .map(|x| {
+                (
+                    x["name"].as_str().unwrap().into(),
+                    x["status"].as_str().unwrap().into(),
+                    x["tools"].as_u64().unwrap(),
+                )
+            })
             .collect();
         assert_eq!(
             got,

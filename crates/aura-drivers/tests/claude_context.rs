@@ -63,12 +63,7 @@ async fn open(mode: &str) -> Run {
     )
     .await
     .unwrap();
-    Run {
-        s,
-        rx,
-        log,
-        _d: d,
-    }
+    Run { s, rx, log, _d: d }
 }
 
 async fn until<F: Fn(&Body) -> bool>(rx: &mut mpsc::Receiver<Event>, f: F) -> Vec<Body> {
@@ -133,7 +128,14 @@ async fn a_snapshot_follows_every_turn() {
     let ids: Vec<&str> = s.categories.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids[0], "system_prompt");
     assert!(ids.contains(&"mcp_tools_deferred") && ids.contains(&"free_space"));
-    let kind = |id: &str| s.categories.iter().find(|c| c.id == id).unwrap().kind.clone();
+    let kind = |id: &str| {
+        s.categories
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .kind
+            .clone()
+    };
     assert_eq!(kind("mcp_tools_deferred"), "deferred");
     assert_eq!(kind("autocompact_buffer"), "buffer");
     // memory file paths show `~/` for the home
@@ -142,22 +144,70 @@ async fn a_snapshot_follows_every_turn() {
     assert_eq!(s.memory_files[1].path, "/work/CLAUDE.md");
     // MCP: grouped by server, status merged from mcp_status on the normalised name
     let m = &s.mcp;
-    assert_eq!((m.tokens_loaded, m.tokens_instructions, m.tokens_deferred), (150, 700, 4000));
-    let by = |n: &str| m.servers.iter().find(|x| x.name == n).unwrap_or_else(|| panic!("{n}: {m:?}"));
+    assert_eq!(
+        (m.tokens_loaded, m.tokens_instructions, m.tokens_deferred),
+        (150, 700, 4000)
+    );
+    let by = |n: &str| {
+        m.servers
+            .iter()
+            .find(|x| x.name == n)
+            .unwrap_or_else(|| panic!("{n}: {m:?}"))
+    };
     let docs = by("claude.ai Fake Docs");
-    assert_eq!((docs.status.as_str(), docs.tools, docs.tokens), ("connected", 2, 2650));
+    assert_eq!(
+        (docs.status.as_str(), docs.tools, docs.tokens),
+        ("connected", 2, 2650)
+    );
     let stdio = by("plugin:fake:stdio");
-    assert_eq!((stdio.status.as_str(), stdio.tools, stdio.tokens), ("connected", 1, 1500));
+    assert_eq!(
+        (stdio.status.as_str(), stdio.tools, stdio.tokens),
+        ("connected", 1, 1500)
+    );
     let login = by("needs-login");
-    assert_eq!((login.status.as_str(), login.tools, login.tokens), ("needs-auth", 0, 0));
+    assert_eq!(
+        (login.status.as_str(), login.tools, login.tokens),
+        ("needs-auth", 0, 0)
+    );
     // messages: calls and results, `other` = redirected + unattributed, by tool
-    assert_eq!((s.messages.tool_calls, s.messages.tool_results, s.messages.other), (38, 25, 5));
-    assert_eq!(s.messages.tools_by_type, vec![NamedTokens { name: "Bash".into(), tokens: 63 }]);
+    assert_eq!(
+        (
+            s.messages.tool_calls,
+            s.messages.tool_results,
+            s.messages.other
+        ),
+        (38, 25, 5)
+    );
+    assert_eq!(
+        s.messages.tools_by_type,
+        vec![NamedTokens {
+            name: "Bash".into(),
+            tokens: 63
+        }]
+    );
     assert_eq!(s.messages.attachments_by_type.len(), 2);
     // counts
-    assert_eq!(s.agents, Some(ContextCount { count: 1, tokens: 70 }));
-    assert_eq!(s.skills, Some(ContextCount { count: 5, tokens: 400 }));
-    assert_eq!(s.slash_commands, Some(ContextCount { count: 12, tokens: 90 }));
+    assert_eq!(
+        s.agents,
+        Some(ContextCount {
+            count: 1,
+            tokens: 70
+        })
+    );
+    assert_eq!(
+        s.skills,
+        Some(ContextCount {
+            count: 5,
+            tokens: 400
+        })
+    );
+    assert_eq!(
+        s.slash_commands,
+        Some(ContextCount {
+            count: 12,
+            tokens: 90
+        })
+    );
     // the tool calls are counted by the server, not here
     assert!(s.tool_calls.is_empty());
 
@@ -200,7 +250,10 @@ async fn an_error_answer_leaves_the_session_alive_with_one_notice() {
     let mut r = open("ctxold").await;
     r.s.prompt("one").await.unwrap();
     let seen = until(&mut r.rx, |b| matches!(b, Body::Notice { .. })).await;
-    assert!(!seen.iter().any(|b| matches!(b, Body::Error { .. })), "{seen:?}");
+    assert!(
+        !seen.iter().any(|b| matches!(b, Body::Error { .. })),
+        "{seen:?}"
+    );
     assert!(!seen.iter().any(is_ctx));
     // the session goes on: a second turn, and a refresh, with no second notice and no error
     r.s.send(Command::ContextUsage).await.unwrap();
@@ -221,9 +274,10 @@ async fn an_error_answer_leaves_the_session_alive_with_one_notice() {
         rest.push(e.body);
     }
     assert!(
-        !rest
-            .iter()
-            .any(|b| matches!(b, Body::Error { .. } | Body::Notice { .. } | Body::ContextUsage { .. })),
+        !rest.iter().any(|b| matches!(
+            b,
+            Body::Error { .. } | Body::Notice { .. } | Body::ContextUsage { .. }
+        )),
         "{rest:?}"
     );
     assert!(r.s.close().await.is_ok());
@@ -236,9 +290,17 @@ async fn a_missing_mcp_answer_does_not_hold_the_snapshot_back_for_long() {
     let t = std::time::Instant::now();
     let s = snap(&until(&mut r.rx, is_ctx).await);
     let waited = t.elapsed();
-    assert!(waited >= Duration::from_millis(2500) && waited < Duration::from_secs(8), "{waited:?}");
+    assert!(
+        waited >= Duration::from_millis(2500) && waited < Duration::from_secs(8),
+        "{waited:?}"
+    );
     // no status answer: the servers with tools are connected, the rest is not known
-    let docs = s.mcp.servers.iter().find(|x| x.name == "claude_ai_Fake_Docs").unwrap();
+    let docs = s
+        .mcp
+        .servers
+        .iter()
+        .find(|x| x.name == "claude_ai_Fake_Docs")
+        .unwrap();
     assert_eq!(docs.status, "connected");
     assert!(!s.mcp.servers.iter().any(|x| x.name == "needs-login"));
     let _ = r.s.close().await;

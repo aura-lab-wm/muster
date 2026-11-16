@@ -78,12 +78,7 @@ pub(crate) fn tilde(path: &str, home: &str) -> String {
 
 /// `ctx`: the inner object of a `get_context_usage` success. `mcp`: the inner object of an
 /// `mcp_status` success, when it answered in time.
-pub(crate) fn snapshot(
-    ctx: &Value,
-    mcp: Option<&Value>,
-    turn: u32,
-    home: &str,
-) -> ContextSnapshot {
+pub(crate) fn snapshot(ctx: &Value, mcp: Option<&Value>, turn: u32, home: &str) -> ContextSnapshot {
     let categories: Vec<ContextCategory> = arr(ctx, "categories")
         .iter()
         .map(|c| {
@@ -148,10 +143,13 @@ pub(crate) fn snapshot(
                 tokens: a.iter().map(|x| n(x, "tokens")).sum(),
             })
         },
-        skills: ctx.get("skills").filter(|k| k.is_object()).map(|k| ContextCount {
-            count: n(k, "totalSkills"),
-            tokens: n(k, "tokens"),
-        }),
+        skills: ctx
+            .get("skills")
+            .filter(|k| k.is_object())
+            .map(|k| ContextCount {
+                count: n(k, "totalSkills"),
+                tokens: n(k, "tokens"),
+            }),
         slash_commands: ctx
             .get("slashCommands")
             .filter(|k| k.is_object())
@@ -230,8 +228,12 @@ fn mcp_state(ctx: &Value, status: Option<&Value>, categories: &[ContextCategory]
     ContextMcp {
         servers,
         tokens_loaded: loaded,
-        tokens_instructions: by_id("mcp_instructions")
-            .unwrap_or_else(|| arr(ctx, "mcpInstructions").iter().map(|i| n(i, "tokens")).sum()),
+        tokens_instructions: by_id("mcp_instructions").unwrap_or_else(|| {
+            arr(ctx, "mcpInstructions")
+                .iter()
+                .map(|i| n(i, "tokens"))
+                .sum()
+        }),
         tokens_deferred: by_id("mcp_tools_deferred").unwrap_or(deferred_sum),
     }
 }
@@ -248,12 +250,18 @@ mod tests {
         // the pairs claude 2.1.325 writes for one server (PROVEN on the operator's 65 servers)
         for (status, tools) in [
             ("claude.ai Claude Data", "claude_ai_Claude_Data"),
-            ("plugin:browser-use:browser-use", "plugin_browser-use_browser-use"),
+            (
+                "plugin:browser-use:browser-use",
+                "plugin_browser-use_browser-use",
+            ),
             ("chrome-devtools", "chrome-devtools"),
         ] {
             assert_eq!(mcp_key(status), tools);
         }
-        assert_eq!(tilde("/Users/a/.claude/CLAUDE.md", "/Users/a"), "~/.claude/CLAUDE.md");
+        assert_eq!(
+            tilde("/Users/a/.claude/CLAUDE.md", "/Users/a"),
+            "~/.claude/CLAUDE.md"
+        );
         assert_eq!(tilde("/Users/ab/x", "/Users/a"), "/Users/ab/x");
         assert_eq!(tilde("/Users/a", "/Users/a/"), "~");
         assert_eq!(tilde("/x/y", "/"), "/x/y");
@@ -261,12 +269,7 @@ mod tests {
 
     #[test]
     fn an_older_answer_still_yields_a_snapshot() {
-        let s = snapshot(
-            &serde_json::json!({"totalTokens": 7}),
-            None,
-            3,
-            "/h",
-        );
+        let s = snapshot(&serde_json::json!({"totalTokens": 7}), None, 3, "/h");
         assert_eq!((s.turn, s.total, s.max), (3, 7, 0));
         assert!(s.categories.is_empty() && s.agents.is_none() && s.skills.is_none());
     }

@@ -139,7 +139,9 @@ fn tool_item(ty: &str, item: &Value) -> Option<(ToolKind, String, String, Vec<St
             ToolKind::Read,
             format!("view image: {}", name("path").unwrap_or("")),
             "image_view".into(),
-            name("path").map(|p| vec![p.to_string()]).unwrap_or_default(),
+            name("path")
+                .map(|p| vec![p.to_string()])
+                .unwrap_or_default(),
         ),
         "imageGeneration" => (
             ToolKind::Other,

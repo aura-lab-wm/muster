@@ -17,8 +17,11 @@ async fn claude() -> (Srv, String, Ws) {
 }
 
 async fn prompt(s: &Srv, id: &str, text: &str) {
-    s.post_json(&format!("/api/v1/sessions/{id}/prompt"), json!({"text": text}))
-        .await;
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": text}),
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -27,7 +30,14 @@ async fn a_claude_session_serves_the_latest_breakdown_live_and_after_it_ended() 
     let path = format!("/api/v1/sessions/{id}/context");
     // nothing before the first turn: supported, no snapshot, no points
     let v = s.get_json(&path).await;
-    assert_eq!((v["agent"].as_str(), v["supported"].as_bool(), v["live"].as_bool()), (Some("claude"), Some(true), Some(true)));
+    assert_eq!(
+        (
+            v["agent"].as_str(),
+            v["supported"].as_bool(),
+            v["live"].as_bool()
+        ),
+        (Some("claude"), Some(true), Some(true))
+    );
     assert!(v["reason"].is_null() && v["latest"].is_null());
     assert_eq!(v["origin"], "agent");
     assert_eq!(v["series"], json!([]));
@@ -47,19 +57,33 @@ async fn a_claude_session_serves_the_latest_breakdown_live_and_after_it_ended() 
     assert_eq!(live["origin"], "agent");
     assert_eq!(live["not_reported"], json!([]));
     // the tool calls are the server's own count from the `tool_call` events (Bash, once a turn)
-    assert_eq!(live["latest"]["tool_calls"], json!([{"name": "Bash", "calls": 2}]));
-    assert_eq!(live["latest"]["mcp"]["servers"][0]["name"], "claude.ai Fake Docs");
+    assert_eq!(
+        live["latest"]["tool_calls"],
+        json!([{"name": "Bash", "calls": 2}])
+    );
+    assert_eq!(
+        live["latest"]["mcp"]["servers"][0]["name"],
+        "claude.ai Fake Docs"
+    );
     // the series: one point per turn end, from the turn's last usage event
     let pts = live["series"].as_array().unwrap();
     assert_eq!(pts.len(), 2, "{live}");
-    assert_eq!((pts[0]["turn"].clone(), pts[1]["turn"].clone()), (json!(1), json!(2)));
-    assert!(pts.iter().all(|p| p["total"].as_u64().unwrap() > 0 && p["trimmed"] == false));
+    assert_eq!(
+        (pts[0]["turn"].clone(), pts[1]["turn"].clone()),
+        (json!(1), json!(2))
+    );
+    assert!(pts
+        .iter()
+        .all(|p| p["total"].as_u64().unwrap() > 0 && p["trimmed"] == false));
     // the result's usage is the last of the turn
     assert_eq!(pts[0]["cache_read"], 2500);
 
     // after the session ended and the server restarted, the stored transcript answers the same
-    s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({})).await;
-    let s = s.restart(&[("claude", fake("agent_claude.py", "ctx"))]).await;
+    s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
+        .await;
+    let s = s
+        .restart(&[("claude", fake("agent_claude.py", "ctx"))])
+        .await;
     let gone = s.get_json(&path).await;
     assert_eq!(gone["live"], false);
     assert_eq!(gone["supported"], true);
@@ -85,12 +109,15 @@ async fn a_refresh_asks_the_live_session_again_and_answers_202() {
     assert_eq!(v["series"], json!([]));
 
     // not live any more: 409, and a session nobody knows: 404
-    s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({})).await;
+    s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
+        .await;
     let r = s
         .post(&format!("/api/v1/sessions/{id}/context/refresh"), json!({}))
         .await;
     assert_eq!(r.status(), 409);
-    let s = s.restart(&[("claude", fake("agent_claude.py", "ctx"))]).await;
+    let s = s
+        .restart(&[("claude", fake("agent_claude.py", "ctx"))])
+        .await;
     let r = s
         .post(&format!("/api/v1/sessions/{id}/context/refresh"), json!({}))
         .await;
@@ -114,12 +141,16 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
     let path = format!("/api/v1/sessions/{id}/context");
     // before any usage: the shape is there, the snapshot is not
     let v: Value = s.get_json(&path).await;
-    assert_eq!((v["supported"].clone(), v["origin"].clone()), (json!(true), json!("aura")));
+    assert_eq!(
+        (v["supported"].clone(), v["origin"].clone()),
+        (json!(true), json!("aura"))
+    );
     assert!(v["latest"].is_null() && v["series"] == json!([]));
     prompt(&s, &id, "one").await;
     ws.until(|m| is_event(m, &id, "turn_end")).await;
     prompt(&s, &id, "two").await;
-    ws.until(|m| is_event(m, &id, "turn_end") && m["event"]["duration_ms"].is_number()).await;
+    ws.until(|m| is_event(m, &id, "turn_end") && m["event"]["duration_ms"].is_number())
+        .await;
     // the second turn end: wait until the log holds both
     let v: Value = loop {
         let v = s.get_json(&path).await;
@@ -131,29 +162,76 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
     assert_eq!(v["agent"], "codex");
     assert_eq!(v["origin"], "aura");
     assert!(v["reason"].is_null());
-    let nr: Vec<&str> = v["not_reported"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
-    for want in ["system_prompt", "memory_files", "skills", "autocompact", "mcp_tools", "messages_split", "deferred"] {
+    let nr: Vec<&str> = v["not_reported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    for want in [
+        "system_prompt",
+        "memory_files",
+        "skills",
+        "autocompact",
+        "mcp_tools",
+        "messages_split",
+        "deferred",
+    ] {
         assert!(nr.contains(&want), "{want} in {nr:?}");
     }
     let l = &v["latest"];
     // codex reports its own window (`modelContextWindow`) and total
-    assert_eq!((l["total"].clone(), l["max"].clone(), l["turn"].clone()), (json!(1020), json!(258_400), json!(2)));
+    assert_eq!(
+        (l["total"].clone(), l["max"].clone(), l["turn"].clone()),
+        (json!(1020), json!(258_400), json!(2))
+    );
     assert!(l["source"].as_str().unwrap().starts_with("aura:"));
-    let cats: Vec<(&str, u64)> = l["categories"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap(), c["tokens"].as_u64().unwrap())).collect();
+    let cats: Vec<(&str, u64)> = l["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["id"].as_str().unwrap(), c["tokens"].as_u64().unwrap()))
+        .collect();
     assert_eq!(cats, [("in_context", 1020), ("free_space", 257_380)]);
     assert!(l["autocompact_threshold"].is_null());
     // the server's own count of the tool calls, by tool name, for two turns
-    let calls: std::collections::BTreeMap<String, u64> = l["tool_calls"].as_array().unwrap().iter().map(|c| (c["name"].as_str().unwrap().to_string(), c["calls"].as_u64().unwrap())).collect();
-    for (name, n) in [("shell", 1), ("apply_patch", 1), ("web_search", 2), ("mcp__fake_docs__read_page", 2), ("ns__lookup", 2)] {
+    let calls: std::collections::BTreeMap<String, u64> = l["tool_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["name"].as_str().unwrap().to_string(),
+                c["calls"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    for (name, n) in [
+        ("shell", 1),
+        ("apply_patch", 1),
+        ("web_search", 2),
+        ("mcp__fake_docs__read_page", 2),
+        ("ns__lookup", 2),
+    ] {
         assert_eq!(calls.get(name), Some(&n), "{name}: {calls:?}");
     }
     // the MCP tool call makes its server `used`
-    let srv = l["mcp"]["servers"].as_array().unwrap().iter().find(|x| x["name"] == "fake_docs").unwrap_or_else(|| panic!("{}", l["mcp"]));
-    assert_eq!((srv["status"].clone(), srv["tools"].clone()), (json!("used"), json!(1)));
+    let srv = l["mcp"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "fake_docs")
+        .unwrap_or_else(|| panic!("{}", l["mcp"]));
+    assert_eq!(
+        (srv["status"].clone(), srv["tools"].clone()),
+        (json!("used"), json!(1))
+    );
     // the series: usage events give a point per turn
     assert_eq!(v["series"][1]["total"], 1020);
     // refresh stays Claude's: another agent has nothing to ask for
-    let r = s.post(&format!("/api/v1/sessions/{id}/context/refresh"), json!({})).await;
+    let r = s
+        .post(&format!("/api/v1/sessions/{id}/context/refresh"), json!({}))
+        .await;
     assert_eq!(r.status(), 409);
     s.stop().await;
 }
@@ -169,14 +247,35 @@ async fn an_acp_agent_counts_its_tool_calls_by_kind() {
     prompt(&s, &id, "one").await;
     ws.until(|m| is_event(m, &id, "turn_end")).await;
     let v: Value = s.get_json(&format!("/api/v1/sessions/{id}/context")).await;
-    assert_eq!((v["agent"].clone(), v["origin"].clone(), v["supported"].clone()), (json!("grok"), json!("aura"), json!(true)));
+    assert_eq!(
+        (
+            v["agent"].clone(),
+            v["origin"].clone(),
+            v["supported"].clone()
+        ),
+        (json!("grok"), json!("aura"), json!(true))
+    );
     assert!(v["series"].is_array());
     // the events carry the kind as the tool name, and the count follows them
     let ev = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
-    let kinds: Vec<&str> = ev["events"].as_array().unwrap().iter().filter(|e| e["type"] == "tool_call").filter_map(|e| e["tool"].as_str()).collect();
+    let kinds: Vec<&str> = ev["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["type"] == "tool_call")
+        .filter_map(|e| e["tool"].as_str())
+        .collect();
     if !kinds.is_empty() {
-        let calls = v["latest"]["tool_calls"].as_array().expect("latest with usage");
-        assert_eq!(calls.iter().map(|c| c["calls"].as_u64().unwrap()).sum::<u64>() as usize, kinds.len());
+        let calls = v["latest"]["tool_calls"]
+            .as_array()
+            .expect("latest with usage");
+        assert_eq!(
+            calls
+                .iter()
+                .map(|c| c["calls"].as_u64().unwrap())
+                .sum::<u64>() as usize,
+            kinds.len()
+        );
     }
     s.stop().await;
 }

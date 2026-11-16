@@ -1241,12 +1241,17 @@ mod tests {
         assert!(cx.switch.is_none(), "the refusal resolved the switch");
         assert!(p.fatal().is_none());
         assert!(
-            !cx.events.iter().any(|e| matches!(e.body, Body::Error { .. })),
+            !cx.events
+                .iter()
+                .any(|e| matches!(e.body, Body::Error { .. })),
             "{:?}",
             cx.events
         );
         // a late answer to the other request of the pair is dropped quietly
-        p.frame(Frame::Other(ctx_ok("aura-mcp-1", json!({"mcpServers": []}))), &mut cx);
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-1", json!({"mcpServers": []}))),
+            &mut cx,
+        );
         assert!(cx.switch.is_none());
         // the switch's own answer still resolves it
         p.frame(
@@ -1305,6 +1310,10 @@ mod tests {
             Frame::Other(json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn"})),
             &mut cx,
         );
-        assert_eq!(cx.writes.len(), before, "no automatic request after a failure");
+        assert_eq!(
+            cx.writes.len(),
+            before,
+            "no automatic request after a failure"
+        );
     }
 }

@@ -269,7 +269,10 @@ fn router(st: Arc<AppState>) -> Router {
         .route("/api/v1/sessions/{id}/permission", post(permission))
         .route("/api/v1/sessions/{id}/model", post(set_model))
         .route("/api/v1/sessions/{id}/context", get(context::context))
-        .route("/api/v1/sessions/{id}/context/refresh", post(context::refresh))
+        .route(
+            "/api/v1/sessions/{id}/context/refresh",
+            post(context::refresh),
+        )
         .route("/api/v1/sessions/{id}/close", post(close))
         .route("/api/v1/sessions/{id}/changes", get(changes))
         .route("/api/v1/sessions/{id}/diff", get(diff))
