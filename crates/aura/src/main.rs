@@ -559,8 +559,11 @@ fn run() -> Result<ExitCode> {
                     .collect();
                 hs.into_iter()
                     .map(|h| {
-                        h.join()
-                            .unwrap_or_else(|_| json!({"status": "internal_error"}))
+                        // masked again at the output boundary: a sheet carries an agent's own text
+                        probe::sanitize_sheet(
+                            &h.join()
+                                .unwrap_or_else(|_| json!({"status": "internal_error"})),
+                        )
                     })
                     .collect()
             });

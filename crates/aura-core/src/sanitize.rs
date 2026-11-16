@@ -520,9 +520,7 @@ pub fn mask_value(v: &Value) -> Value {
                     let masked = match v {
                         Value::Null | Value::Bool(_) => v.clone(),
                         // a credential-named key: the whole value goes, array or object included
-                        _ if credential_key(k) => {
-                            Value::String("[redacted]".into())
-                        }
+                        _ if credential_key(k) => Value::String("[redacted]".into()),
                         _ => mask_value(v),
                     };
                     (k.clone(), masked)
@@ -834,8 +832,16 @@ mod tests {
         }))
         .to_string();
         for s in [
-            "FAKE-REFRESH", "FAKE-A", "FAKE-I", "FAKE-S", "FAKE-C1", "FAKE-C2", "FAKE-K", "FAKE-R2",
-            "FAKE-R3", "FAKE-SC",
+            "FAKE-REFRESH",
+            "FAKE-A",
+            "FAKE-I",
+            "FAKE-S",
+            "FAKE-C1",
+            "FAKE-C2",
+            "FAKE-K",
+            "FAKE-R2",
+            "FAKE-R3",
+            "FAKE-SC",
         ] {
             assert!(!v.contains(s), "{s} in {v}");
         }

@@ -47,7 +47,10 @@ fn refresh(mode: &str) -> (String, String) {
 fn routes_refresh_masks_an_initialize_error_in_its_output_and_in_the_saved_sheet() {
     let (out, saved) = refresh("initerr");
     assert!(out.contains("muse"), "{out}");
-    assert!(saved.contains("error_response"), "the fixture was not probed: {saved}");
+    assert!(
+        saved.contains("error_response"),
+        "the fixture was not probed: {saved}"
+    );
     for s in SECRETS {
         assert!(!out.contains(s), "output leaks {s}: {out}");
         assert!(!saved.contains(s), "saved sheet leaks {s}: {saved}");

@@ -303,10 +303,15 @@ async fn closing_a_session_whose_prompt_failed_terminates_the_child_that_survive
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     if !gone {
-        let _ = std::process::Command::new("kill").args(["-9", &pid]).status();
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid])
+            .status();
     }
     s.stop().await;
     let _ = std::fs::remove_file(&log);
     let _ = std::fs::remove_file(&pidfile);
-    assert!(gone, "closing the session must terminate its child (pid {pid})");
+    assert!(
+        gone,
+        "closing the session must terminate its child (pid {pid})"
+    );
 }

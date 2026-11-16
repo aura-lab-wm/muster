@@ -434,7 +434,12 @@ fn a_credential_in_a_session_new_error_is_masked_in_the_result_and_in_the_saved_
 
 #[test]
 fn an_initialize_error_is_masked_in_the_result_and_in_the_saved_sheet() {
-    let sheet = probe_one(&manifest("acp"), None, &argv("agent_acp.py", "initerr"), &opts());
+    let sheet = probe_one(
+        &manifest("acp"),
+        None,
+        &argv("agent_acp.py", "initerr"),
+        &opts(),
+    );
     assert_eq!(sheet["status"], "error_response", "{sheet}");
     let d = std::env::temp_dir().join(format!("aura-initerr-{}", std::process::id()));
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -453,7 +458,12 @@ fn an_initialize_error_is_masked_in_the_result_and_in_the_saved_sheet() {
         ("saved", t1),
         ("saved raw", t2),
     ] {
-        for secret in ["FAKE-COOKIE-123", "FAKE-REFRESH-456", "FAKE-ARRAY-789", "RkFLRS1CQVNJQw"] {
+        for secret in [
+            "FAKE-COOKIE-123",
+            "FAKE-REFRESH-456",
+            "FAKE-ARRAY-789",
+            "RkFLRS1CQVNJQw",
+        ] {
             assert!(!text.contains(secret), "{what} leaks {secret}: {text}");
         }
         assert!(text.contains("[redacted]"), "{what}: {text}");

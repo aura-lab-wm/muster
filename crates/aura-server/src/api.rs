@@ -288,7 +288,10 @@ pub(crate) fn plan_login_health(
         // The Doctor check re-reads ACP agents without a prompt. These three are not re-read
         // (that would spend plan use), so their failure ends when their login files change.
         if matches!(launch.agent.as_str(), "claude" | "codex" | "dsh") {
-            ("down", format!("{fix}. Sign in again; this clears when its login changes."))
+            (
+                "down",
+                format!("{fix}. Sign in again; this clears when its login changes."),
+            )
         } else {
             ("down", retry_note(fix))
         }

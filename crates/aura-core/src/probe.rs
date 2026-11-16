@@ -737,7 +737,10 @@ pub fn save_sheet(agent: &str, sheet: &Value) -> std::io::Result<PathBuf> {
     // An agent's text can echo a credential: whatever the caller did, the complete sheet is
     // masked on the way to disk (the carried-forward list included, below).
     let mut masked_sheet = sanitize_sheet(sheet);
-    if let Some(e) = masked_sheet.get("models_offered_error").and_then(Value::as_str) {
+    if let Some(e) = masked_sheet
+        .get("models_offered_error")
+        .and_then(Value::as_str)
+    {
         masked_sheet["models_offered_error"] = json!(sanitize::mask_trunc(e, 160));
     }
     let sheet = &masked_sheet;

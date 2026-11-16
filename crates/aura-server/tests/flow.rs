@@ -636,12 +636,20 @@ fn a_recorded_login_failure_of_claude_and_codex_ends_when_their_login_changes() 
         std::fs::write(&login, "{}").unwrap();
         let (m, env) = (reg.get(agent).unwrap(), Env::default());
         let scope = current_scope(m, None, &home, &env);
-        note_start(&state, agent, &scope, Err("authentication required: not logged in"));
+        note_start(
+            &state,
+            agent,
+            &scope,
+            Err("authentication required: not logged in"),
+        );
         let l = resolve_state(m, None, &home, &state, &env, None);
         assert!(l.confirmed_failure, "{agent}: {}", l.state);
         // signing in again rewrites the login file
         std::fs::write(&login, "{\"signed\": \"in again\"}").unwrap();
         let l = resolve_state(m, None, &home, &state, &env, None);
-        assert!(!l.confirmed_failure, "{agent}: the failure outlived the login change");
+        assert!(
+            !l.confirmed_failure,
+            "{agent}: the failure outlived the login change"
+        );
     }
 }
