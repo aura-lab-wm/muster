@@ -80,5 +80,6 @@
 .mn-tbl.sr-only { width: 1px; }
 /* today's charged total: the incomplete marker hangs in the margin, so the amount never moves between states */
 .chg { position: relative; display: inline-block; }
-.chg-mark { position: absolute; right: 100%; bottom: .08em; margin-right: .1em; font-size: .55em; line-height: 1; font-style: normal; font-weight: 500; color: var(--ink-3); }
-.chrome .chg-mark { color: var(--on-chrome-3); font-size: 1em; bottom: 0; }
+/* "at least": a full-size sign set on the amount's centre line in the margin, quiet but read as part of the figure */
+.chg-mark { position: absolute; right: 100%; top: 50%; transform: translateY(-50%); margin-right: .18em; font-size: .78em; line-height: 1; font-style: normal; font-weight: 500; color: var(--ink-3); }
+.chrome .chg-mark { color: var(--on-chrome-3); }
