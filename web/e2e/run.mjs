@@ -378,6 +378,87 @@ try {
   await dpop.close();
   assert.deepEqual(popErrors, [], "no console errors in the popover");
 
+  step("context window: Claude's own breakdown, a Grok session in the same layout, the Claude status line under the composer");
+  await stopCurrent();
+  const cxRepo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
+  git(cxRepo, "init", "-q", "-b", "main");
+  fs.writeFileSync(path.join(cxRepo, "a.txt"), "one\n");
+  git(cxRepo, "add", "-A");
+  git(cxRepo, "commit", "-q", "-m", "init");
+  const cxUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
+  fs.mkdirSync(path.join(cxUser, ".claude"), { recursive: true });
+  const slCmd = `"${PY}" "${path.join(root, "tests/fixtures/statusline_cmd.py")}" echo`;
+  fs.writeFileSync(path.join(cxUser, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: slCmd, refreshInterval: 1 } }));
+  current = await startAura({
+    cwd: cxRepo,
+    stub: ["claude", "grok"],
+    env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-")), HOME: cxUser, USERPROFILE: cxUser },
+    args: [
+      "--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctx", ""])}`,
+      "--test-argv", `grok=${JSON.stringify([PY, fixture, "turn", "", "grok-4.7"])}`,
+    ],
+  });
+  await page.goto(current.url, { waitUntil: "networkidle" });
+  const cxOrigin = new URL(current.url).origin;
+  const post = (p, body) => page.evaluate(([p, body]) => fetch(p, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) })
+    .then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) })), [p, body]);
+  const startOne = async (agent) => {
+    const r = await post("/api/v1/sessions", { agent, cwd: fs.realpathSync.native(cxRepo), permission: "bypass" });
+    assert.ok(r.json && r.json.id, `${agent} session started: ${JSON.stringify(r)}`);
+    await post(`/api/v1/sessions/${r.json.id}/prompt`, { text: "hi" });
+    return r.json.id;
+  };
+  const cid = await startOne("claude");
+  await until(async () => (await api(page, `/sessions/${cid}/context`)).latest != null, "Claude's own breakdown after the first turn");
+  const cview = await api(page, `/sessions/${cid}/context`);
+  assert.equal(cview.origin, "agent", "Claude's view is the agent's own");
+  assert.ok(cview.latest.categories.length > 2 && cview.latest.total > 0, `Claude's categories: ${JSON.stringify(cview.latest.categories)}`);
+  const gid = await startOne("grok");
+  await until(async () => (await api(page, `/sessions/${gid}/context`)).series.length > 0, "Grok's growth series after its first turn");
+  const gview = await api(page, `/sessions/${gid}/context`);
+  assert.equal(gview.origin, "aura", "Grok's view is built by aura");
+  assert.ok(gview.not_reported.includes("memory_files"), `Grok does not report memory files: ${gview.not_reported}`);
+
+  // the session screen: the entry button and the status line (the fixture prints the session id and $COLUMNS)
+  await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, cid);
+  await page.getByRole("button", { name: "Open the context window" }).waitFor();
+  const slStrip = page.getByTestId("status-strip");
+  await slStrip.waitFor();
+  await until(async () => /cols=\d+/.test((await slStrip.getAttribute("aria-label")) || ""), "the status line shows the command's rows");
+  assert.match(await slStrip.getAttribute("aria-label"), /sid=/, "the command got the session's id on stdin");
+  await shot(page, "14-session-statusline.png");
+  await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, gid);
+  await page.getByRole("button", { name: "Open the context window" }).waitFor();
+  assert.equal(await page.getByTestId("status-strip").count(), 0, "the status line is Claude's only");
+
+  // the context window, for both agents, at its own size: same boxes, no page scroll
+  const cx = await page.context().newPage();
+  const cxErrors = [];
+  cx.on("pageerror", (e) => cxErrors.push(String(e)));
+  cx.on("console", (m) => m.type() === "error" && !/favicon/.test(m.text()) && cxErrors.push(m.text()));
+  await cx.setViewportSize({ width: 1280, height: 860 });
+  const boxes = async (id) => {
+    await cx.goto(`${cxOrigin}/#/context/${id}`, { waitUntil: "networkidle" });
+    await cx.getByRole("region", { name: "Totals" }).waitFor();
+    await cx.getByRole("region", { name: "Tool calls" }).waitFor();
+    return cx.evaluate(() => {
+      const r = (s) => { const b = document.querySelector(s)?.getBoundingClientRect(); return b && [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)]; };
+      return { scroll: document.documentElement.scrollHeight, map: r(".cx-col"), kpis: r(".cx-kpis"), growth: r(".cx-growth"), tools: r(".cx-tools"), mcp: r(".cx-mcp"), demand: r(".cx-demand"), memory: r(".cx-memory") };
+    });
+  };
+  const cbox = await boxes(cid);
+  assert.match(await cx.getByRole("region", { name: "Tool calls" }).innerText(), /Bash/, "Claude's tool calls list Bash");
+  await shot(cx, "15-context-claude.png");
+  const gbox = await boxes(gid);
+  assert.match(await cx.getByRole("region", { name: "Memory, skills and agents" }).innerText(), /not reported by Grok/i, "Grok's missing data says so in place");
+  await shot(cx, "16-context-grok.png");
+  assert.ok(cbox.scroll <= 860 && gbox.scroll <= 860, `the window never scrolls at 1280x860: ${cbox.scroll} / ${gbox.scroll}`);
+  const { scroll: _c, ...cb } = cbox;
+  const { scroll: _g, ...gb } = gbox;
+  assert.deepEqual(gb, cb, "Grok's window has exactly Claude's layout");
+  await cx.close();
+  assert.deepEqual(cxErrors, [], "no console errors in the context window");
+
   assert.deepEqual(errors, [], "no console errors");
   console.log("E2E PASS: a.txt restored to 'one', new.txt removed, ended session readable after a restart, no console errors");
 } catch (e) {

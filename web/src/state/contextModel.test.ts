@@ -53,8 +53,8 @@ describe("context view model", () => {
   });
 
   it("counts MCP as connected-of-total only when the agent reports connection states", () => {
-    expect(contextModel(sample as unknown as ContextView).kpis.mcpLive).toBe(true);
-    const codex = contextModel(codexSample as unknown as ContextView).kpis;
+    expect(contextModel(sample as unknown as ContextView)!.kpis.mcpLive).toBe(true);
+    const codex = contextModel(codexSample as unknown as ContextView)!.kpis;
     expect(codex.mcpLive).toBe(false);
     expect(codex.mcpTotal).toBe(2);
   });
