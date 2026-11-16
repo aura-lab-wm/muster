@@ -618,3 +618,36 @@ fn a_saved_sheet_still_masks_credentials_and_emails_in_model_ids_and_names() {
     assert_eq!(m[1]["id"], "token:[redacted]");
     assert_eq!(m[2]["name"], "shared by [redacted]");
 }
+
+#[test]
+fn a_saved_sheet_masks_emails_set_off_by_unicode_punctuation() {
+    // a closing curly quote, an em dash or a guillemet right after the address was read as part
+    // of its domain, the domain then failed the check, and the whole address was kept
+    let long = format!("{} “e@example.test”", "x".repeat(130));
+    let sheet = serde_json::json!({
+        "agent": "agy",
+        "models_offered": [
+            {"id": "gemini-4-hydrogen-medium", "name": "Shared by “a@example.test”", "current": true},
+            {"id": "qwen3-coder-plus(openai)", "name": "b@example.test—team", "current": false},
+            {"id": "rocco/whiterabbitneo-70b-tools", "name": "«c@example.test»", "current": false},
+            {"id": "“d@example.test”", "name": "by d2@exämple.test", "current": false},
+            {"id": "gemini-4-hydrogen-medium", "name": long, "current": false}
+        ]
+    });
+    let out = aura_core::probe::sanitize_sheet(&sheet);
+    let m = &out["models_offered"];
+    assert_eq!(m[0]["name"], "Shared by “[redacted]”");
+    assert_eq!(m[1]["name"], "[redacted]—team");
+    assert_eq!(m[2]["name"], "«[redacted]»");
+    // an id that is not a route id, and a name over the length bound, keep every rule
+    assert_eq!(m[3]["id"], "“[redacted]”");
+    assert_eq!(m[3]["name"], "by [redacted]");
+    assert!(
+        m[4]["name"].as_str().unwrap().ends_with(" “[redacted]”"),
+        "{}",
+        m[4]
+    );
+    let all = out.to_string();
+    assert!(!all.contains("@example.test"), "an address survived: {all}");
+    assert!(!all.contains("exämple"), "{all}");
+}

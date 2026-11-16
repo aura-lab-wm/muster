@@ -179,46 +179,114 @@ pub fn mask_identifier(s: &str) -> String {
     mask_words(&mask_emails(&mask_containers(&mask_headers(s))), false)
 }
 
+/// Non-ASCII punctuation and symbols: quotes, dashes, guillemets, ellipses, middle dots, CJK and
+/// full-width punctuation, arrows, emoji and the punctuation of other scripts. Letters, digits
+/// and combining marks (an accent written as its own character, a virama) are not in it.
+const ADDRESS_BREAKS: [(char, char); 41] = [
+    ('\u{A0}', '\u{BF}'), // Latin-1 punctuation and symbols (letters and digits in it excepted)
+    ('\u{D7}', '\u{D7}'),
+    ('\u{F7}', '\u{F7}'),
+    ('\u{37E}', '\u{37E}'), // Greek question mark and ano teleia
+    ('\u{387}', '\u{387}'),
+    ('\u{55A}', '\u{55F}'), // Armenian
+    ('\u{589}', '\u{58A}'),
+    ('\u{5BE}', '\u{5BE}'), // Hebrew
+    ('\u{5C0}', '\u{5C0}'),
+    ('\u{5C3}', '\u{5C3}'),
+    ('\u{5C6}', '\u{5C6}'),
+    ('\u{5F3}', '\u{5F4}'),
+    ('\u{606}', '\u{60F}'), // Arabic
+    ('\u{61B}', '\u{61F}'),
+    ('\u{66A}', '\u{66D}'),
+    ('\u{6D4}', '\u{6D4}'),
+    ('\u{700}', '\u{70D}'), // Syriac
+    ('\u{964}', '\u{965}'), // danda
+    ('\u{970}', '\u{970}'), // Devanagari abbreviation sign
+    ('\u{E3F}', '\u{E3F}'), // Thai
+    ('\u{E4F}', '\u{E4F}'),
+    ('\u{E5A}', '\u{E5B}'),
+    ('\u{F04}', '\u{F12}'),   // Tibetan
+    ('\u{104A}', '\u{104F}'), // Myanmar
+    ('\u{10FB}', '\u{10FB}'),
+    ('\u{1360}', '\u{1368}'), // Ethiopic
+    ('\u{166D}', '\u{166E}'),
+    ('\u{17D4}', '\u{17DB}'), // Khmer
+    ('\u{1800}', '\u{180A}'), // Mongolian
+    ('\u{2000}', '\u{2BFF}'), // general punctuation (quotes, dashes), currency, arrows, math, shapes
+    ('\u{2E00}', '\u{2E7F}'), // supplemental punctuation
+    ('\u{3000}', '\u{303F}'), // CJK symbols and punctuation (。、「」 and the ideographic space)
+    ('\u{30A0}', '\u{30A0}'),
+    ('\u{30FB}', '\u{30FB}'), // katakana middle dot
+    ('\u{FE10}', '\u{FE1F}'), // vertical forms
+    ('\u{FE30}', '\u{FE6F}'), // CJK compatibility and small forms
+    ('\u{FF00}', '\u{FF0F}'), // full-width ！＂＃＄％＆＇（）＊＋，－．／
+    ('\u{FF1A}', '\u{FF20}'), // full-width ：；＜＝＞？＠
+    ('\u{FF3B}', '\u{FF40}'),
+    ('\u{FF5B}', '\u{FF65}'), // full-width ｛｜｝～ and half-width 。「」、・
+    ('\u{FFF0}', '\u{FFFF}'), // specials, the replacement character among them
+];
+
+/// Whether a non-ASCII character can be part of an email address: a letter, a digit or a
+/// combining mark, never whitespace, punctuation or a symbol.
+fn joins_address(c: char) -> bool {
+    if c.is_whitespace() || ('\u{1F000}'..='\u{1FBFF}').contains(&c) {
+        return false;
+    }
+    c.is_alphanumeric() || !ADDRESS_BREAKS.iter().any(|(a, z)| (*a..=*z).contains(&c))
+}
+
 /// Replace every email address (`local@domain.tld`, non-ASCII letters included) with
 /// `[redacted]`. A `name@version` with no dotted domain (`claude-sonnet@20250514`) is not an
-/// address.
+/// address. The scan is by character: punctuation around an address (`“a@example.test”`, an em
+/// dash, `«…»`, `。`) ends it and stays in the text.
 pub fn mask_emails(s: &str) -> String {
-    let b = s.as_bytes();
-    // bytes of non-ASCII characters count as letters; a scan stops only at an ASCII byte, so
-    // every cut is on a character boundary
-    let local = |c: u8| c >= 0x80 || c.is_ascii_alphanumeric() || b"._%+-".contains(&c);
-    let domain = |c: u8| c >= 0x80 || c.is_ascii_alphanumeric() || c == b'.' || c == b'-';
+    let local = |c: char| {
+        if c.is_ascii() {
+            c.is_ascii_alphanumeric() || "._%+-".contains(c)
+        } else {
+            joins_address(c)
+        }
+    };
+    let domain = |c: char| {
+        if c.is_ascii() {
+            c.is_ascii_alphanumeric() || c == '.' || c == '-'
+        } else {
+            joins_address(c)
+        }
+    };
     let mut out = String::with_capacity(s.len());
     let (mut at, mut i) = (0, 0);
-    while i < b.len() {
-        if b[i] != b'@' {
-            i += 1;
-            continue;
-        }
-        let mut start = i;
-        while start > at && local(b[start - 1]) {
-            start -= 1;
-        }
-        let mut end = i + 1;
-        while end < b.len() && domain(b[end]) {
-            end += 1;
-        }
-        // a sentence's full stop or a trailing hyphen is not part of the domain
-        let host = s[i + 1..end].trim_end_matches(['.', '-']);
+    while let Some(k) = s[i..].find('@') {
+        let sign = i + k;
+        let start = s[at..sign]
+            .char_indices()
+            .rev()
+            .take_while(|&(_, c)| local(c))
+            .last()
+            .map_or(sign, |(p, _)| at + p);
+        let rest = &s[sign + 1..];
+        let end = rest
+            .char_indices()
+            .find(|&(_, c)| !domain(c))
+            .map_or(rest.len(), |(p, _)| p);
+        // a sentence's full stop, a trailing hyphen or a stray mark is not part of the domain
+        let host = rest[..end].trim_end_matches(|c: char| !c.is_alphanumeric());
         let labels: Vec<&str> = host.split('.').collect();
-        let address = start < i
+        // a top-level domain is letters (with their combining marks), never digits: `@4.5`
+        let tld_char = |c: char| c.is_alphabetic() || (!c.is_ascii() && !c.is_alphanumeric());
+        let address = start < sign
             && labels.len() >= 2
             && labels.iter().all(|l| !l.is_empty())
             && labels
                 .last()
-                .is_some_and(|t| t.chars().count() >= 2 && t.chars().all(char::is_alphabetic));
+                .is_some_and(|t| t.chars().count() >= 2 && t.chars().all(tld_char));
         if address {
             out.push_str(&s[at..start]);
             out.push_str("[redacted]");
-            at = i + 1 + host.len();
+            at = sign + 1 + host.len();
             i = at;
         } else {
-            i += 1;
+            i = sign + 1;
         }
     }
     out.push_str(&s[at..]);
@@ -1110,6 +1178,44 @@ mod tests {
             mask_emails("mail a.b+c@example.test. Then x@y and v@1.2"),
             "mail [redacted]. Then x@y and v@1.2"
         );
+    }
+
+    #[test]
+    fn an_email_beside_unicode_punctuation_is_masked_and_the_punctuation_stays() {
+        // the domain scan took every non-ASCII byte as a letter, so a closing curly quote became
+        // part of the top-level domain, which then failed the letters-only check: the whole
+        // address was kept
+        for (t, want) in [
+            ("Shared by “a@example.test”", "Shared by “[redacted]”"),
+            ("Shared by ‘a@example.test’", "Shared by ‘[redacted]’"),
+            ("a@example.test—shared", "[redacted]—shared"),
+            ("owner – a@example.test – team", "owner – [redacted] – team"),
+            ("«a@example.test»", "«[redacted]»"),
+            ("‹a@example.test›", "‹[redacted]›"),
+            ("邮箱：a@example.test。", "邮箱：[redacted]。"),
+            ("「a@example.test」、", "「[redacted]」、"),
+            ("（a@example.test）", "（[redacted]）"),
+            ("a@example.test… more", "[redacted]… more"),
+            ("rocco · a@example.test·x", "rocco · [redacted]·x"),
+            ("a@example.test🙂", "[redacted]🙂"),
+            ("संपर्क@डाटामेल.भारत।", "[redacted]।"),
+            // decomposed accents (a letter plus a combining mark) stay inside the address
+            ("by jo\u{308}rg@exa\u{308}mple.test.", "by [redacted]."),
+            // at the very end of the text
+            ("shared by a@example.test", "shared by [redacted]"),
+            ("“shared by” jörg@exämple.test", "“shared by” [redacted]"),
+        ] {
+            assert_eq!(mask_emails(t), want, "mask_emails({t})");
+            assert_eq!(mask_identifier(t), want, "mask_identifier({t})");
+        }
+        // a version after `@` is still not an address
+        for keep in [
+            "claude-sonnet-4@20250514",
+            "“claude-sonnet-4@20250514”",
+            "x@y",
+        ] {
+            assert_eq!(mask_identifier(keep), keep);
+        }
     }
 
     #[test]
