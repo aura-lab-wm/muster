@@ -281,13 +281,19 @@ export interface ContextPoint {
   trimmed: boolean;
 }
 
-/** GET /api/v1/sessions/{id}/context */
+/** GET /api/v1/sessions/{id}/context. The same shape for EVERY agent (the UI never branches on the agent). */
 export interface ContextView {
   session: string;
   agent: string;
   live: boolean;
-  /** false: the agent gives no breakdown (only Claude does); `reason` says why, `series` still fills. */
+  /** Always true now: every agent gets a snapshot. Kept for older servers. */
   supported: boolean;
+  /** Where `latest` comes from: "agent" (the agent's own breakdown, e.g. Claude's get_context_usage)
+   *  or "aura" (aura built it from the session's own events and the agent's config). */
+  origin: "agent" | "aura";
+  /** Sections the agent does not report (e.g. ["system_prompt","memory_files","skills"]): the UI shows
+   *  the same section with "not reported by <agent>", never a different layout. */
+  not_reported: string[];
   reason: string | null;
   latest: ContextSnapshot | null;
   series: ContextPoint[];
@@ -316,7 +322,7 @@ export type AuraEvent = Base &
     | { type: "session_started"; agent: string; build: string; route: string | null; model_reported: string | null; agent_session_id: string | null; capabilities: unknown }
     | { type: "chunk"; role: "agent" | "thought"; text: string }
     | { type: "message_end"; role: "agent" | "thought" }
-    | { type: "tool_call"; id: string; kind: ToolKind; title: string; status: ToolStatus; locations: string[] }
+    | { type: "tool_call"; id: string; kind: ToolKind; title: string; status: ToolStatus; locations: string[]; /** the agent's own tool name, when it gives one */ tool?: string | null }
     | { type: "tool_update"; id: string; status: ToolStatus; output_delta: string | null; diff: Diff | null }
     | { type: "plan"; entries: PlanEntry[] }
     | {

@@ -247,6 +247,10 @@ pub enum Body {
         title: String,
         status: ToolStatus,
         locations: Vec<String>,
+        /// The agent's own name for the tool (`Bash`, `mcp__openalex__search`, `shell`, ...), the
+        /// key aura counts tool calls by for every agent. `None` when the agent names none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
     },
     ToolUpdate {
         id: String,
@@ -393,11 +397,15 @@ impl Event {
                 id,
                 title,
                 locations,
+                tool,
                 ..
             } => {
                 *id = c(id);
                 *title = sanitize::mask_secrets(&c(title));
                 locations.iter_mut().for_each(|l| *l = c(l));
+                if let Some(t) = tool {
+                    *t = sanitize::mask_secrets(&c(t));
+                }
             }
             Body::ToolUpdate {
                 id,
@@ -666,6 +674,7 @@ mod tests {
                 title: "ls".into(),
                 status: ToolStatus::Pending,
                 locations: vec!["/a".into()],
+                tool: None,
             },
             Body::ToolUpdate {
                 id: "1".into(),
@@ -770,6 +779,7 @@ mod tests {
                 title: "t\u{1b}[31m\nx".into(),
                 status: ToolStatus::Pending,
                 locations: vec![],
+                tool: None,
             },
         );
         let Body::ToolCall { id, title, .. } = &e.body else {
@@ -943,6 +953,7 @@ mod tests {
                 title: "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuv' x".into(),
                 status: ToolStatus::Running,
                 locations: vec![],
+                tool: None,
             },
         );
         assert!(!t.to_line().contains("abcdefghijkl"));
