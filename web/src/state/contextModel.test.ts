@@ -44,6 +44,21 @@ describe("context view model", () => {
     expect(mcpToolLabel("Bash")).toBe("Bash");
   });
 
+  it("names an MCP tool by its server's own name, joined on the agent's key", () => {
+    const servers = [{ name: "claude.ai Claude Data" }, { name: "plugin:browser-use:browser-use" }];
+    expect(mcpToolLabel("mcp__claude_ai_Claude_Data__get_live_results", servers)).toBe("MCP · claude.ai Claude Data");
+    expect(mcpToolLabel("mcp__plugin_browser-use_browser-use__browser_exec", servers)).toBe("MCP · plugin:browser-use:browser-use");
+    expect(mcpToolLabel("mcp__unknown_srv__x", servers)).toBe("MCP · unknown_srv");
+    expect(mcpToolLabel("Bash", servers)).toBe("Bash");
+  });
+
+  it("counts MCP as connected-of-total only when the agent reports connection states", () => {
+    expect(contextModel(sample as unknown as ContextView).kpis.mcpLive).toBe(true);
+    const codex = contextModel(codexSample as unknown as ContextView).kpis;
+    expect(codex.mcpLive).toBe(false);
+    expect(codex.mcpTotal).toBe(2);
+  });
+
   it("marks the trims with how much they cleared", () => {
     expect(m.trims.map((t) => [t.turn, t.total])).toEqual([[7, 117000], [15, 116000], [23, 129000]]);
     expect(m.trims.every((t) => t.drop > 0)).toBe(true);

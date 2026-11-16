@@ -181,7 +181,7 @@ function Kpis({ model }: { model: ContextModel }) {
     { v: tokens(k.cacheRead), l: "read from cache" },
     { v: k.toCompaction == null ? "–" : tokens(k.toCompaction), l: "to compaction" },
   ];
-  cells.push({ v: k.toolCalls ?? "–", l: "tool calls" }, { v: <>{k.mcpConnected ?? "–"}<small>/{k.mcpTotal ?? "–"}</small></>, l: "MCP connected" });
+  cells.push({ v: k.toolCalls ?? "–", l: "tool calls" }, k.mcpLive || k.mcpTotal == null ? { v: <>{k.mcpConnected ?? "–"}<small>/{k.mcpTotal ?? "–"}</small></>, l: "MCP connected" } : { v: k.mcpTotal, l: "MCP servers" });
   return (
     <section className="cx-card cx-kpis" aria-label="Totals">
       {cells.map((c, i) => <div className="cx-kpi" key={i}><div className="v">{c.v}</div><div className="lab">{c.l}</div></div>)}
@@ -294,7 +294,7 @@ function Mcp({ model, who }: { model: ContextModel; who: string }) {
     <div className="cx-srv">
       <div className="cx-sr hd"><span>SERVER</span><span>TOOLS</span><span>TOKENS (DEFERRED)</span></div>
       {rows.map((s) => (
-        <div className="cx-sr" key={s.name}><span className="nm" title={s.name}>{s.name}</span><span className="num">{s.tools === 0 && s.status !== "connected" ? "–" : s.tools}</span><span className="cx-cell"><span className="num">{s.tokens === 0 && (noTok || s.status !== "connected") ? "–" : tk(s.tokens)}</span><span className="bt"><span className="bf" style={{ width: `${(s.tokens / maxTok) * 100}%` }} /></span></span></div>
+        <div className="cx-sr" key={s.name}><span className="nm" title={s.name}>{s.name}</span><span className="num">{s.tools === 0 && s.status !== "connected" ? "–" : s.tools}</span><span className="cx-cell"><span className="num">{s.tokens === 0 && (noTok || s.status !== "connected") ? (noTok ? "" : "–") : tk(s.tokens)}</span><span className="bt"><span className="bf" style={{ width: `${(s.tokens / maxTok) * 100}%` }} /></span></span></div>
       ))}
       {rows.length === 0 && <div className="cx-none">–</div>}
     </div>

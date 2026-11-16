@@ -25,7 +25,7 @@ export interface ContextModel {
   messagesTotal: number;
   deferred: { id: string; label: string; tokens: number }[];
   buffer: number;
-  kpis: { used: number; pctWindow: number | null; cacheRead: number | null; toCompaction: number | null; toolCalls: number | null; mcpConnected: number | null; mcpTotal: number | null };
+  kpis: { used: number; pctWindow: number | null; cacheRead: number | null; toCompaction: number | null; toolCalls: number | null; mcpConnected: number | null; mcpTotal: number | null; mcpLive: boolean };
   tools: ToolRow[];
   toolsTokens: number;
   mcp: {
@@ -51,10 +51,17 @@ export interface ContextModel {
 const STACK_ORDER = ["system_prompt", "system_tools", "mcp_tools", "mcp_instructions", "custom_agents", "memory_files", "skills"];
 const LABELS: Record<string, string> = { in_context: "In context", mcp_tools: "MCP tools loaded", mcp_instructions: "MCP instructions", memory_files: "Memory files" };
 
-/** "mcp__openalex__openalex_search_entities" -> "MCP · openalex"; any other tool keeps its name. */
-export function mcpToolLabel(name: string): string {
+/** The key an agent uses for a server inside tool names: every character outside [A-Za-z0-9_-] becomes "_"
+ *  (Claude Code: "claude.ai Claude Data" -> "claude_ai_Claude_Data"). */
+export const mcpKey = (server: string): string => server.replace(/[^A-Za-z0-9_-]/g, "_");
+
+/** "mcp__openalex__openalex_search_entities" -> "MCP · openalex"; any other tool keeps its name. With the
+ *  session's servers, the label uses the server's own name ("MCP · claude.ai Claude Data"). */
+export function mcpToolLabel(name: string, servers: { name: string }[] = []): string {
   const m = /^mcp__(.+?)__/.exec(name);
-  return m ? `MCP · ${m[1]}` : name;
+  if (!m) return name;
+  const s = servers.find((x) => mcpKey(x.name) === m[1]);
+  return `MCP · ${s ? s.name : m[1]}`;
 }
 
 /** A share of the window as the design writes it: "<0.1%", "1.2%", "13%". */
@@ -153,7 +160,7 @@ export function contextModel(v: ContextView, fallbackMax?: number | null): Conte
   const toks = l?.messages.tools_by_type ?? [];
   const agg = new Map<string, ToolRow>();
   const bump = (name: string, c: number, t: number) => {
-    const label = mcpToolLabel(name);
+    const label = mcpToolLabel(name, servers);
     const r = agg.get(label) ?? { label, calls: 0, tokens: 0 };
     r.calls += c; r.tokens += t;
     agg.set(label, r);
@@ -185,6 +192,8 @@ export function contextModel(v: ContextView, fallbackMax?: number | null): Conte
       toolCalls: l ? sum(calls.map((c) => c.calls)) : null,
       mcpConnected: l ? status.connected : null,
       mcpTotal: l ? servers.length : null,
+      /** The agent reports connection states (Claude); otherwise aura only knows which servers exist. */
+      mcpLive: status.connected + status.needsAuth + status.pending > 0,
     },
     tools,
     toolsTokens: sum(toks.map((t) => t.tokens)),
