@@ -104,21 +104,7 @@ pub fn local_midnight() -> u64 {
 /// check and the open cannot redirect the read.
 pub fn read_plain_file(p: &std::path::Path, cap: u64) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let mut o = std::fs::OpenOptions::new();
-    o.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut o, 0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-    let mut f = o.open(p).map_err(|e| e.kind().to_string())?;
-    let m = f.metadata().map_err(|e| e.kind().to_string())?;
-    #[cfg(windows)]
-    if std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0 {
-        return Err("a link".into());
-    }
-    if !m.is_file() {
-        return Err("not a regular file".into());
-    }
+    let (mut f, m) = open_plain(p)?;
     if m.len() > cap {
         return Err("too large".into());
     }
@@ -131,6 +117,52 @@ pub fn read_plain_file(p: &std::path::Path, cap: u64) -> Result<Vec<u8>, String>
         return Err("too large".into());
     }
     Ok(b)
+}
+
+/// The open-and-validate step of [`read_plain_file`]: no link followed in the final component,
+/// no FIFO wait, and the OPENED handle must be a regular file (not a reparse point).
+fn open_plain(p: &std::path::Path) -> Result<(std::fs::File, std::fs::Metadata), String> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut o, 0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    let f = o.open(p).map_err(|e| e.kind().to_string())?;
+    let m = f.metadata().map_err(|e| e.kind().to_string())?;
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0 {
+        return Err("a link".into());
+    }
+    if !m.is_file() {
+        return Err("not a regular file".into());
+    }
+    Ok((f, m))
+}
+
+/// The last `cap` bytes of an append-only regular file, opened the way [`read_plain_file`] opens
+/// one, so a growing ledger is never read whole. Returns the bytes and whether they start at the
+/// beginning of the file; when they do not, the first (cut) line is dropped. At most `cap` bytes
+/// are read even when the file grows during the read.
+pub fn read_plain_tail(p: &std::path::Path, cap: u64) -> Result<(Vec<u8>, bool), String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let (mut f, m) = open_plain(p)?;
+    let start = m.len().saturating_sub(cap);
+    f.seek(SeekFrom::Start(start))
+        .map_err(|e| e.kind().to_string())?;
+    let mut b = Vec::new();
+    (&mut f)
+        .take(cap)
+        .read_to_end(&mut b)
+        .map_err(|e| e.kind().to_string())?;
+    if start > 0 {
+        let cut = b
+            .iter()
+            .position(|&c| c == b'\n')
+            .map_or(b.len(), |i| i + 1);
+        b.drain(..cut);
+    }
+    Ok((b, start == 0))
 }
 
 /// Resolve a `gitdir:` pointer WITHOUT touching the filesystem: no UNC/device/verbatim-share
