@@ -21,6 +21,7 @@
   refused   session/prompt answers qwen's generic "Internal error" with the real reason in error.data.details (a 402 spend guard, plus a key)
   holdend   like grok: the reply is done and `response_completed` arrives, then the prompt result is held 1.5 s (a stop hook / MCP restart)
   leak      session/prompt answers an error that carries a credential-shaped token
+  keyerr    session/prompt answers qwen's DashScope refusal: 401 Invalid API-key provided (the start itself succeeds)
   latecost  cumulative usage_update cost: 1.0 trails turn 1's result, 3.0 arrives inside turn 2
   flood     like turn, then 5000 more chunks after the result (a consumer must keep reading)
   slowedit  like turn, but a.txt is written half way through each turn ("turn N partial") and finished 0.6 s later ("turn N final")
@@ -260,6 +261,9 @@ while True:
                  "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]}]})
         if mode == "driftbanned":
             update(SID, {"sessionUpdate": "current_model_update", "currentModelId": sys.argv[3] + "-x"})
+        if mode == "keyerr":
+            out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "401 Invalid API-key provided. For details, see: https://help.example.test/error-code#apikey-error"}})
+            continue
         if mode == "promptfail":
             out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
             continue
