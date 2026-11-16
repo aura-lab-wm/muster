@@ -14,6 +14,8 @@
   ctlnever  like turn: a set_model control_request is never answered
   ctlother  like ctlok, but the success names another model than the one asked for (claude-opus-5-5)
   ctldrift  like ctlok, but the turn after the switch reports the model it had before (claude-fake-1)
+  ctlnomodel    like ctldrift, but the success names no model ({"response": {}})
+  ctlnomodelok  like ctlok, but the success names no model; the turn after the switch reports the resolved one
 Several user frames play several turns. Like the real claude (PROVEN 2.1.325, 2026-11-16), each turn
 starts with a system/init that names the model the turn runs; after a set_model it names the new one.
 """
@@ -62,7 +64,8 @@ for _sig in ("SIGINT", "SIGBREAK"):  # Windows delivers aura's interrupt as Ctrl
 while True:
     msg = read()
     req = msg.get("request") or {}
-    if msg.get("type") == "control_request" and req.get("subtype") == "set_model" and mode in ("ctlok", "ctlrefuse", "ctldelay", "ctlother", "ctldrift"):
+    CTL = ("ctlok", "ctlrefuse", "ctldelay", "ctlother", "ctldrift", "ctlnomodel", "ctlnomodelok")
+    if msg.get("type") == "control_request" and req.get("subtype") == "set_model" and mode in CTL:
         rid = msg.get("request_id")
         if mode == "ctldelay":
             time.sleep(0.6)
@@ -73,8 +76,9 @@ while True:
             resolved = "claude-" + str(req.get("model", "x")).split("[")[0] + "-resolved"
             if mode == "ctlother":
                 resolved = "claude-opus-5-5"
-            out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"model": resolved}}})
-            if mode != "ctldrift":
+            said = {} if mode in ("ctlnomodel", "ctlnomodelok") else {"model": resolved}
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": said}})
+            if mode not in ("ctldrift", "ctlnomodel"):
                 model = resolved
         continue
     if msg.get("type") != "user":

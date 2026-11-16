@@ -577,10 +577,10 @@ async fn claude_switch_confirmed_with_another_model_ends_the_session() {
 }
 
 /// Claude names the model of every turn in that turn's system/init: a turn after a confirmed switch
-/// that runs another model is flagged, as a mismatch at the start is. (Its turn row keeps the
-/// model the switch confirmed; the notice names both.)
+/// that runs another model than the switched-to one ends the session with a plain error naming
+/// both, and nothing more reaches claude.
 #[tokio::test]
-async fn claude_turn_after_a_switch_that_reports_another_model_is_flagged() {
+async fn claude_turn_after_a_switch_that_reports_another_model_ends_the_session() {
     let d = logs();
     let log = d.path().join("claude.log");
     let s = server(&[("claude", argv("agent_claude.py", "ctldrift", &log, &[]))]).await;
@@ -588,13 +588,38 @@ async fn claude_turn_after_a_switch_that_reports_another_model_is_flagged() {
     turn(&s, &id, 1).await;
     let (code, body) = switch(&s, &id, "sonnet").await;
     assert_eq!(code, 200, "{body}");
-    turn(&s, &id, 2).await;
-    let warned = mismatches_after_switch(&s, &id).await;
-    assert!(
-        warned
-            .iter()
-            .any(|m| m.contains("claude-sonnet-resolved") && m.contains("claude-fake-1")),
-        "{warned:?}"
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "say ok"}),
+    )
+    .await;
+    let mut st = String::new();
+    for _ in 0..100 {
+        st = status_of(&s, &id).await;
+        if ["exited", "error"].contains(&st.as_str()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(["exited", "error"].contains(&st.as_str()), "still {st}");
+    let ev = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+    let ended = ev["events"].as_array().into_iter().flatten().any(|e| {
+        e["type"] == "error"
+            && e["message"].as_str().is_some_and(|m| {
+                m.contains("claude-fake-1") && m.contains("sonnet") && m.contains("stopped")
+            })
+    });
+    assert!(ended, "{ev}");
+    s.post(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "again"}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        sent(&log, |m| m["type"] == "user"),
+        2,
+        "a prompt reached claude after the session ended"
     );
     s.stop().await;
 }

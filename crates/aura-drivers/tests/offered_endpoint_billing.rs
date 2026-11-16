@@ -62,3 +62,77 @@ fn the_launch_bills_an_offered_model_as_the_listing_does() {
         assert_eq!(p.spec.select_model.as_deref(), Some(route));
     }
 }
+
+/// Grok's own config can point a model the manifest already lists (`grok-4.7`) at another host.
+/// That route is then billed and placed as that endpoint, in the listing and in the launch alike,
+/// never as the agent's plan.
+#[test]
+fn a_manifest_route_the_agent_sends_to_another_endpoint_is_billed_there_in_listing_and_launch() {
+    let d = tempfile::tempdir().unwrap();
+    let bin = fake_bin(d.path(), "grok");
+    let mut reg = Registry::builtin().unwrap();
+    let m = reg.agents.iter_mut().find(|m| m.name == "grok").unwrap();
+    m.binary.candidates = vec![bin.to_string_lossy().into_owned()];
+    assert!(m.plan_routes.iter().any(|p| p.id == "grok-4.7"));
+    let cat = vec![
+        Offered {
+            id: "grok-4.7".into(),
+            name: "Grok 4.7".into(),
+            current: true,
+            endpoint: Some("token-plan.ap-southeast-1.maas.aliyuncs.com".into()),
+        },
+        Offered {
+            id: "grok-4.6".into(),
+            name: "Grok 4.6".into(),
+            current: false,
+            endpoint: None,
+        },
+    ];
+    let listed =
+        aura_core::routes::routes_with_catalogue(reg.get("grok").unwrap(), &[], Some(&cat));
+    let rows: Vec<_> = listed
+        .routes
+        .iter()
+        .filter(|r| r.id == "grok-4.7")
+        .collect();
+    assert_eq!(rows.len(), 1, "one row per route id");
+    let row = rows[0];
+    assert_eq!(
+        (row.where_.as_str(), row.billing.as_str()),
+        ("Alibaba Cloud", "unknown"),
+        "the listing"
+    );
+    assert!(
+        row.source
+            .contains("token-plan.ap-southeast-1.maas.aliyuncs.com"),
+        "{}",
+        row.source
+    );
+    let o = PlanOpts {
+        agent: "grok".into(),
+        route: Some("grok-4.7".into()),
+        cwd: d.path().to_path_buf(),
+        catalogue: Some(cat.clone()),
+        ..PlanOpts::default()
+    };
+    let p = plan(&reg, &o, Gateway::default).unwrap();
+    assert_eq!(p.billing, row.billing, "the launch");
+    assert_eq!(p.spec.select_model.as_deref(), Some("grok-4.7"));
+    // without an endpoint the manifest route stays the agent's plan
+    let plain = vec![Offered {
+        endpoint: None,
+        ..cat[0].clone()
+    }];
+    let listed =
+        aura_core::routes::routes_with_catalogue(reg.get("grok").unwrap(), &[], Some(&plain));
+    let row = listed.routes.iter().find(|r| r.id == "grok-4.7").unwrap();
+    assert_eq!(
+        (row.where_.as_str(), row.billing.as_str()),
+        ("xAI plan", "plan")
+    );
+    let o = PlanOpts {
+        catalogue: Some(plain),
+        ..o
+    };
+    assert_eq!(plan(&reg, &o, Gateway::default).unwrap().billing, "plan");
+}

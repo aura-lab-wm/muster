@@ -313,23 +313,52 @@ impl<'de> serde::Deserialize<'de> for EndpointOf {
     }
 }
 
+/// Does a configured endpoint ([`config_endpoints`]) send its model to the denylisted family?
+/// `config_endpoints` keeps an empty host for such a model, so its URL is never carried.
+fn rejected_endpoint(host: &str) -> bool {
+    host.is_empty() || denylist::is_banned(host)
+}
+
 /// The catalogue with each model's endpoint filled in from the agent's own config
 /// ([`config_endpoints`]) where `session/new` named none. A model whose configured endpoint
-/// names the banned family is dropped.
+/// names the banned family is that family's: it is rejected as a banned id is (sticky, and a
+/// list it empties is "all filtered", so no Default route stands in for it), whatever endpoint
+/// `session/new` named.
 pub fn with_endpoints(models: Vec<Offered>, from_config: &[(String, String)]) -> Vec<Offered> {
-    models
-        .into_iter()
-        .filter_map(|mut m| {
-            if m.endpoint.is_none() {
-                if let Some((_, h)) = from_config.iter().find(|(id, _)| *id == m.id) {
-                    if h.is_empty() || denylist::is_banned(h) {
-                        return None;
-                    }
-                    m.endpoint = Some(h.clone());
-                }
-            }
-            Some(m)
-        })
+    let mut out = Collect::default();
+    for m in models {
+        if m.id.is_empty() {
+            // the all-filtered marker of the list this one came from
+            out.banned_seen = true;
+            continue;
+        }
+        let configured = from_config
+            .iter()
+            .find(|(id, _)| *id == m.id)
+            .map(|(_, h)| h.as_str());
+        if configured.is_some_and(rejected_endpoint) {
+            out.reject(&m.id, None);
+            continue;
+        }
+        out.push(
+            &m.id,
+            Some(&m.name),
+            m.current,
+            m.endpoint.as_deref().or(configured),
+        );
+    }
+    out.finish()
+}
+
+/// The model ids the agent's own config sends to an endpoint of the denylisted family
+/// ([`config_endpoints`]). The launch plan hands them to the driver, which refuses them for the
+/// whole session: the agent's live Default, a selected model and a later switch. An id that is
+/// itself banned is refused by the denylist already and is never carried here.
+pub fn endpoint_rejected_ids(from_config: &[(String, String)]) -> Vec<String> {
+    from_config
+        .iter()
+        .filter(|(id, h)| rejected_endpoint(h) && !denylist::is_banned(id))
+        .map(|(id, _)| id.clone())
         .collect()
 }
 

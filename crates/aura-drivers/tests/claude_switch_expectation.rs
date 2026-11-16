@@ -1,0 +1,171 @@
+//! After a confirmed switch, every Claude turn must run the model the switch asked for. Claude
+//! names each turn's model in that turn's `system/init`; one that is not the switched-to model
+//! (the id Claude confirmed, or what the asked alias resolves to) ends the session with a plain
+//! error, and nothing more is sent. A confirmation that names no model keeps that expectation.
+
+use aura_core::event::*;
+use aura_core::registry::Registry;
+use aura_drivers::launch::{plan, PlanOpts};
+use aura_drivers::session::{Session, SessionOpts, SwitchTo};
+use serde_json::Value;
+use std::path::Path;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+fn python() -> &'static str {
+    if cfg!(windows) {
+        "python"
+    } else {
+        "python3"
+    }
+}
+
+fn users(log: &Path) -> usize {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|m| m["type"] == "user")
+        .count()
+}
+
+async fn until<F: Fn(&Body) -> bool>(rx: &mut mpsc::Receiver<Event>, f: F) -> Vec<Body> {
+    let mut seen = vec![];
+    loop {
+        let e = tokio::time::timeout(Duration::from_secs(20), rx.recv())
+            .await
+            .expect("timed out")
+            .expect("stream ended");
+        let stop = f(&e.body);
+        seen.push(e.body);
+        if stop {
+            return seen;
+        }
+    }
+}
+
+fn turn_or_exit(b: &Body) -> bool {
+    matches!(b, Body::TurnEnd { .. } | Body::Exited { .. })
+}
+
+/// A Claude session on `haiku-5.5`, one turn, then a confirmed switch to `sonnet`.
+async fn switched(mode: &str) -> (Session, mpsc::Receiver<Event>, tempfile::TempDir) {
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("log");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/agent_claude.py");
+    let o = PlanOpts {
+        agent: "claude".into(),
+        route: Some("haiku-5.5".into()),
+        cwd: d.path().to_path_buf(),
+        argv_override: Some(vec![
+            python().into(),
+            script.to_string_lossy().into_owned(),
+            mode.into(),
+            log.to_string_lossy().into_owned(),
+        ]),
+        ..PlanOpts::default()
+    };
+    let p = plan(
+        &Registry::builtin().unwrap(),
+        &o,
+        aura_core::routes::Gateway::default,
+    )
+    .unwrap();
+    let (tx, mut rx) = mpsc::channel(4096);
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: d.path().join("home"),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    s.prompt("one").await.unwrap();
+    let seen = until(&mut rx, turn_or_exit).await;
+    assert!(
+        matches!(seen.last(), Some(Body::TurnEnd { .. })),
+        "{mode}: {seen:?}"
+    );
+    let to = SwitchTo {
+        route: "sonnet".into(),
+        billing: "plan".into(),
+        expected_model: Some("sonnet".into()),
+    };
+    s.switch_model("sonnet".into(), to)
+        .await
+        .unwrap_or_else(|e| panic!("{mode}: the switch was refused: {e:#}"));
+    (s, rx, d)
+}
+
+/// The turn after the switch runs another model: the session ends with an error, the turn never
+/// finishes on it, and a later prompt is refused (nothing more reaches claude).
+async fn ends_after_the_switch(mode: &str) {
+    let (mut s, mut rx, d) = switched(mode).await;
+    s.prompt("two").await.unwrap();
+    let seen = until(&mut rx, turn_or_exit).await;
+    assert!(
+        matches!(seen.last(), Some(Body::Exited { .. })),
+        "{mode}: the session went on: {seen:?}"
+    );
+    let errors: Vec<&String> = seen
+        .iter()
+        .filter_map(|b| match b {
+            Body::Error { message, .. } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        errors
+            .iter()
+            .any(|m| m.contains("claude-fake-1") && m.contains("sonnet") && m.contains("stopped")),
+        "{mode}: {errors:?}"
+    );
+    assert!(
+        !seen.iter().any(|b| matches!(b, Body::Chunk { .. })),
+        "{mode}: the turn on the wrong model reached the consumer: {seen:?}"
+    );
+    assert!(
+        s.prompt("three").await.is_err(),
+        "{mode}: the ended session took a prompt"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        users(&d.path().join("log")),
+        2,
+        "{mode}: a later prompt reached claude"
+    );
+    let _ = s.close().await;
+}
+
+#[tokio::test]
+async fn a_turn_after_a_switch_that_runs_another_model_ends_the_session() {
+    ends_after_the_switch("ctldrift").await;
+}
+
+#[tokio::test]
+async fn a_confirmation_without_a_model_keeps_the_expectation() {
+    ends_after_the_switch("ctlnomodel").await;
+}
+
+/// The switched-to model, named by its resolved id, keeps the session going for every turn.
+#[tokio::test]
+async fn turns_on_the_switched_to_model_go_on() {
+    for mode in ["ctlok", "ctlnomodelok"] {
+        let (mut s, mut rx, _d) = switched(mode).await;
+        for t in ["two", "three"] {
+            s.prompt(t).await.unwrap();
+            let seen = until(&mut rx, turn_or_exit).await;
+            assert!(
+                matches!(seen.last(), Some(Body::TurnEnd { .. })),
+                "{mode} {t}: {seen:?}"
+            );
+            assert!(
+                !seen.iter().any(|b| matches!(b, Body::Error { .. })),
+                "{mode} {t}: {seen:?}"
+            );
+        }
+        s.close().await.unwrap();
+    }
+}
