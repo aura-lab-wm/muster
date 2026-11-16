@@ -168,7 +168,125 @@ fn assigns(lead: &str, sep: char) -> bool {
 /// Applied to every string an agent can hand us that reaches output or records (errors, notices,
 /// raw payloads, stderr) and to the prompt text of a `user_prompt` and its turn title.
 pub fn mask_secrets(s: &str) -> String {
-    mask_words(&mask_headers(s))
+    mask_words(&mask_containers(&mask_headers(s)))
+}
+
+/// How far a credential value that opens a quote or a bracket is followed to find its end.
+const CONTAINER_MAX: usize = 4096;
+
+/// A credential field in text whose value opens a quote, array or object:
+/// `(key_start, value_start, value_end, closed)`. The value runs to its matching close (strings
+/// and escapes respected, bounded by [`CONTAINER_MAX`]); a close that never comes, or the closing
+/// bracket of an enclosing container, ends it with `closed == false`.
+fn container_values(s: &str) -> Vec<(usize, usize, usize, bool)> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let basic = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
+        if !basic(b[i]) {
+            i += 1;
+            continue;
+        }
+        let ks = i;
+        while i < b.len() && basic(b[i]) {
+            i += 1;
+        }
+        let Some(lead) = assign_lead_spelling(&s[ks..i]) else {
+            continue;
+        };
+        let mut j = i;
+        let blank = |j: usize| j < b.len() && matches!(b[j], b' ' | b'\t');
+        if j < b.len() && matches!(b[j], b'"' | b'\'') {
+            j += 1;
+        }
+        while blank(j) {
+            j += 1;
+        }
+        if j >= b.len() || !matches!(b[j], b':' | b'=') || !assigns(lead, b[j] as char) {
+            continue;
+        }
+        j += 1;
+        while blank(j) {
+            j += 1;
+        }
+        if j >= b.len() || !matches!(b[j], b'"' | b'\'' | b'[' | b'{') {
+            continue;
+        }
+        let vs = j;
+        let limit = (vs + CONTAINER_MAX).min(b.len());
+        let mut stack: Vec<u8> = Vec::new();
+        let mut quote: Option<u8> = None;
+        let (mut end, mut closed) = (limit, false);
+        let mut k = vs;
+        while k < limit {
+            let c = b[k];
+            if let Some(q) = quote {
+                if c == b'\\' {
+                    k += 1;
+                } else if c == q {
+                    quote = None;
+                    if stack.is_empty() {
+                        end = k + 1;
+                        closed = true;
+                        break;
+                    }
+                }
+            } else {
+                match c {
+                    b'"' | b'\'' => quote = Some(c),
+                    b'[' => stack.push(b']'),
+                    b'{' => stack.push(b'}'),
+                    b']' | b'}' => {
+                        if stack.pop() != Some(c) {
+                            // a bracket of an enclosing container: not ours, not consumed
+                            end = k;
+                            break;
+                        }
+                        if stack.is_empty() {
+                            end = k + 1;
+                            closed = true;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            k += 1;
+        }
+        let mut end = end.min(b.len());
+        while !s.is_char_boundary(end) {
+            end += 1;
+        }
+        out.push((ks, vs, end, closed));
+        i = end.max(i);
+    }
+    out
+}
+
+/// Redact a whole quoted, array or object value after a credential field in text.
+fn mask_containers(s: &str) -> String {
+    let spans = container_values(s);
+    if spans.is_empty() {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut at = 0;
+    for (_, vs, end, _) in spans {
+        out.push_str(&s[at..vs]);
+        let quoted = matches!(s.as_bytes()[vs], b'"' | b'\'');
+        out.push_str(
+            if quoted && s[vs..end].len() > 1 && s[vs..end].ends_with(s.as_bytes()[vs] as char) {
+                // keep the quotes of a scalar: "[redacted]"
+                "\"[redacted]\""
+            } else {
+                "[redacted]"
+            },
+        );
+        at = end;
+    }
+    out.push_str(&s[at..]);
+    out
 }
 
 /// Header names whose whole value is a credential. A cookie header carries several `name=value`
@@ -376,7 +494,9 @@ fn hold_from(buf: &str) -> usize {
         .unwrap_or(0);
     let is_lead = |w: &str| {
         let l = w.to_ascii_lowercase();
-        LEADS.contains(&l.as_str()) || ASSIGN_LEADS.contains(&l.as_str())
+        LEADS.contains(&l.as_str())
+            || ASSIGN_LEADS.contains(&l.as_str())
+            || assign_lead_spelling(w).is_some()
     };
     // the last word may itself be a lead (`token:`); the one before it may be (`Bearer abc`)
     let mut start = word_start;
@@ -392,6 +512,14 @@ fn hold_from(buf: &str) -> usize {
     }
     // A credential header (`Cookie: a=b; c=d`) is one value that runs to the end of the line, so
     // the whole line stays back until it ends.
+    // A credential field whose quote, array or object is still open, or that reaches into the
+    // held word, is held from its key.
+    let held_from = start;
+    for (ks, _, end, closed) in container_values(buf) {
+        if !closed || end > held_from {
+            start = start.min(ks);
+        }
+    }
     let line_start = buf.rfind(['\n', '\r']).map_or(0, |i| i + 1);
     let line = buf[line_start..].to_ascii_lowercase();
     if COOKIE_HEADERS
@@ -892,6 +1020,99 @@ mod tests {
             r#"{"tokenCount": 5, "modelId": "fake-model-1"}"#,
         ] {
             assert_eq!(mask_secrets(keep), keep);
+        }
+    }
+
+    const STREAM_CASES: [(&str, &str); 4] = [
+        ("refreshToken: short1", "short1"),
+        (r#"{"accessToken":"short2"}"#, "short2"),
+        ("REFRESH_TOKEN=short3 done", "short3"),
+        ("Refresh-Token = short4 done", "short4"),
+    ];
+
+    #[test]
+    fn camel_case_assignments_stay_with_their_value_at_every_split() {
+        for (text, secret) in STREAM_CASES {
+            let ok = |got: &str, how: &str| {
+                assert!(
+                    !got.contains(secret) && got.contains("[redacted]"),
+                    "{how}: {text:?} -> {got:?}"
+                );
+            };
+            ok(&streamed(&[text]), "one chunk");
+            for i in 0..=text.len() {
+                if text.is_char_boundary(i) {
+                    ok(&streamed(&[&text[..i], &text[i..]]), &format!("split {i}"));
+                }
+            }
+            let chars: Vec<String> = text.chars().map(|c| c.to_string()).collect();
+            let refs: Vec<&str> = chars.iter().map(String::as_str).collect();
+            ok(&streamed(&refs), "char by char");
+        }
+    }
+
+    const CONTAINER_CASES: [(&str, &[&str]); 5] = [
+        (
+            r#"upstream said {"refreshToken":["short1","short2"]} and quit"#,
+            &["short1", "short2"],
+        ),
+        (r#"error {"refresh_token":{"a":"short3"}} end"#, &["short3"]),
+        (
+            r#"error { "accessToken" : [ "short4" , "short5" ] } end"#,
+            &["short4", "short5"],
+        ),
+        (
+            r#"x {"password": "short6 with spaces"} y"#,
+            &["short6", "spaces"],
+        ),
+        (r#"x {"secret":["a]b","short7"]} y"#, &["short7"]),
+    ];
+
+    #[test]
+    fn embedded_credential_containers_in_text_are_redacted_whole() {
+        for (text, secrets) in CONTAINER_CASES {
+            let m = mask_secrets(text);
+            for s in secrets {
+                assert!(!m.contains(s), "{s} survived in {m}");
+            }
+            assert!(m.contains("[redacted]"), "{m}");
+            // the enclosing text after the value is intact
+            assert!(
+                m.trim_end().ends_with("end")
+                    || m.trim_end().ends_with("quit")
+                    || m.trim_end().ends_with('y'),
+                "{m}"
+            );
+            // the same text inside error.data.details, through mask_value
+            let v =
+                mask_value(&serde_json::json!({"error": {"data": {"details": text}}})).to_string();
+            for s in secrets {
+                assert!(!v.contains(s), "{s} survived in {v}");
+            }
+            // streamed at every split
+            for i in 0..=text.len() {
+                if text.is_char_boundary(i) {
+                    let got = streamed(&[&text[..i], &text[i..]]);
+                    for s in secrets {
+                        assert!(!got.contains(s), "split {i}: {s} in {got:?}");
+                    }
+                }
+            }
+            let chars: Vec<String> = text.chars().map(|c| c.to_string()).collect();
+            let refs: Vec<&str> = chars.iter().map(String::as_str).collect();
+            let got = streamed(&refs);
+            for s in secrets {
+                assert!(!got.contains(s), "char by char: {s} in {got:?}");
+            }
+        }
+        for keep in [
+            "the refresh token expired, sign in again",
+            r#"{"tokenCount": 5}"#,
+            r#"{"modelId": "fake-model-1"}"#,
+            r#"{"items": ["a", "b"], "tokenCount": 5}"#,
+        ] {
+            assert_eq!(mask_secrets(keep), keep);
+            assert_eq!(streamed(&[keep]), keep);
         }
     }
 }
