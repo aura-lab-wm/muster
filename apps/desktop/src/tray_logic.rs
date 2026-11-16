@@ -158,6 +158,70 @@ pub fn place_popover(
     Some(popover_position(m.logical(icon), size, m.logical(m.work)))
 }
 
+// ---- Thaw's in-place request ------------------------------------------------------------------
+
+/// Thaw (the menu bar manager) can ask an app that opted in (Info.plist `ThawInPlacePanel` = YES)
+/// to open its panel below a rectangle, instead of moving the app's real status item into the menu
+/// bar first. The distributed notification's object is `"<bundle id>|x|y|width|height"` in screen
+/// points with a BOTTOM-left origin (AppKit); the answer is `THAW_ACK` with the bundle id as its
+/// object. Same format and limits as Thaw's `InPlacePanelProtocol`
+/// (thaw-topbar docs/topbar/in-place).
+pub const THAW_REQUEST: &str = "com.stonerl.Thaw.openPanelInPlace";
+pub const THAW_ACK: &str = "com.stonerl.Thaw.openPanelInPlace.ack";
+/// Larger anchors are not a menu bar item.
+const THAW_MAX_ANCHOR: (f64, f64) = (400.0, 200.0);
+
+/// The anchor a Thaw request carries for `bundle_id` (AppKit points, bottom-left origin), or `None`
+/// when the request is for another app or malformed.
+pub fn thaw_anchor(object: &str, bundle_id: &str) -> Option<Rect> {
+    let parts: Vec<&str> = object.split('|').collect();
+    if parts.len() != 5 || parts[0] != bundle_id {
+        return None;
+    }
+    let n: Vec<f64> = parts[1..]
+        .iter()
+        .filter_map(|p| p.parse::<f64>().ok())
+        .collect();
+    let ok = n.len() == 4
+        && n.iter().all(|v| v.is_finite())
+        && n[2] > 0.0
+        && n[3] > 0.0
+        && n[2] <= THAW_MAX_ANCHOR.0
+        && n[3] <= THAW_MAX_ANCHOR.1;
+    ok.then(|| Rect {
+        x: n[0],
+        y: n[1],
+        w: n[2],
+        h: n[3],
+    })
+}
+
+/// Where the popover goes for a Thaw anchor, in LOGICAL points (global, top-left origin): the
+/// anchor is flipped from AppKit's bottom-left origin using the main display (the monitor at the
+/// origin), placed like a status item on the monitor that holds the anchor's centre, and kept
+/// inside that monitor's work area. `None` when no monitor holds the anchor.
+pub fn place_popover_at_anchor(
+    anchor: Rect,
+    size: (f64, f64),
+    monitors: &[MonitorGeom],
+) -> Option<(f64, f64)> {
+    let main = monitors
+        .iter()
+        .find(|m| m.bounds.x == 0.0 && m.bounds.y == 0.0)?;
+    let icon = Rect {
+        x: anchor.x,
+        y: main.bounds.h / main.scale - anchor.y - anchor.h,
+        w: anchor.w,
+        h: anchor.h,
+    };
+    let (cx, cy) = (icon.x + icon.w / 2.0, icon.y + icon.h / 2.0);
+    let m = monitors.iter().find(|m| {
+        let b = m.logical(m.bounds);
+        cx >= b.x && cx < b.x + b.w && cy >= b.y && cy < b.y + b.h
+    })?;
+    Some(popover_position(icon, size, m.logical(m.work)))
+}
+
 /// A click on the status item while the popover is shown must close it, but that click first
 /// takes focus away (the popover hides itself on blur), so by the time the click arrives the
 /// popover is already hidden. A click within this long after a blur-hide is that second click.
@@ -352,6 +416,119 @@ mod tests {
             needs_you: 1,
         });
         assert_eq!(v.tooltip, "aura-ai \u{b7} 1 live \u{b7} 1 needs you");
+    }
+
+    /// The MacBook as tao reports it: 1512x982 points at scale 2, a 33-point menu bar.
+    fn macbook() -> MonitorGeom {
+        MonitorGeom {
+            scale: 2.0,
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 3024.0,
+                h: 1964.0,
+            },
+            work: Rect {
+                x: 0.0,
+                y: 66.0,
+                w: 3024.0,
+                h: 1898.0,
+            },
+        }
+    }
+
+    #[test]
+    fn a_thaw_request_for_this_app_carries_its_anchor() {
+        let id = "edu.wm.auralab.aura-ai";
+        assert_eq!(
+            thaw_anchor(&format!("{id}|1000.0|909.0|89.0|33.0"), id),
+            Some(Rect {
+                x: 1000.0,
+                y: 909.0,
+                w: 89.0,
+                h: 33.0
+            })
+        );
+        assert_eq!(
+            thaw_anchor(&format!("{id}|1000.0|909.0|89.0|33.0"), "com.other"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_malformed_thaw_request_is_ignored() {
+        let id = "a.b";
+        for bad in [
+            "",
+            "a.b",
+            "a.b|1|2|3",
+            "a.b|1|2|3|4|5",
+            "a.b|x|2|3|4",
+            "a.b|1|2|0|4",
+            "a.b|1|2|-3|4",
+            "a.b|NaN|2|3|4",
+            "a.b|inf|2|3|4",
+            "a.b|1|2|401|4",
+            "a.b|1|2|3|201",
+            "c.d|1|2|3|4",
+        ] {
+            assert_eq!(thaw_anchor(bad, id), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_thaw_popover_hangs_centred_under_the_anchor() {
+        // Anchor 1000..1089 x, 909..942 AppKit y on the MacBook: top-left y 40..73.
+        let anchor = Rect {
+            x: 1000.0,
+            y: 909.0,
+            w: 89.0,
+            h: 33.0,
+        };
+        assert_eq!(
+            place_popover_at_anchor(anchor, (380.0, 520.0), &[macbook()]),
+            Some((854.5, 73.0))
+        );
+    }
+
+    #[test]
+    fn the_thaw_popover_goes_to_the_monitor_that_holds_the_anchor() {
+        // A 2560x1440 external at scale 1 to the left of the MacBook, tops aligned.
+        let left = MonitorGeom {
+            scale: 1.0,
+            bounds: Rect {
+                x: -2560.0,
+                y: 0.0,
+                w: 2560.0,
+                h: 1440.0,
+            },
+            work: Rect {
+                x: -2560.0,
+                y: 33.0,
+                w: 2560.0,
+                h: 1407.0,
+            },
+        };
+        let anchor = Rect {
+            x: -100.0,
+            y: 909.0,
+            w: 80.0,
+            h: 33.0,
+        };
+        let (x, y) = place_popover_at_anchor(anchor, (380.0, 520.0), &[macbook(), left]).unwrap();
+        // centred would put the right edge past x=0, so it is pushed back inside the external
+        assert_eq!((x, y), (-380.0, 73.0));
+        // an anchor on no monitor is refused
+        let nowhere = Rect {
+            x: 9000.0,
+            y: 909.0,
+            w: 80.0,
+            h: 33.0,
+        };
+        assert_eq!(
+            place_popover_at_anchor(nowhere, (380.0, 520.0), &[macbook(), left]),
+            None
+        );
     }
 
     #[test]

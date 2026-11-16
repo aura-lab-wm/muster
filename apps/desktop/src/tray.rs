@@ -137,25 +137,7 @@ fn toggle_popover(app: &AppHandle, blur: &Blur, rect: tauri::Rect, click: Physic
     }
     // tray-icon reports the icon rect and the click as logical points x the icon screen's
     // scale; the screen is not in the event, so `place_popover` resolves it per monitor.
-    let monitors: Vec<MonitorGeom> = app
-        .available_monitors()
-        .unwrap_or_default()
-        .iter()
-        .map(|m| {
-            let rect = |p: PhysicalPosition<i32>, s: tauri::PhysicalSize<u32>| Rect {
-                x: f64::from(p.x),
-                y: f64::from(p.y),
-                w: f64::from(s.width),
-                h: f64::from(s.height),
-            };
-            let work = m.work_area();
-            MonitorGeom {
-                scale: m.scale_factor(),
-                bounds: rect(*m.position(), *m.size()),
-                work: rect(work.position, work.size),
-            }
-        })
-        .collect();
+    let monitors = monitor_geoms(app);
     let pos = rect.position.to_physical::<f64>(1.0);
     let size = rect.size.to_physical::<f64>(1.0);
     let Some((x, y)) = place_popover(
@@ -175,6 +157,92 @@ fn toggle_popover(app: &AppHandle, blur: &Blur, rect: tauri::Rect, click: Physic
     let _ = pop.set_position(LogicalPosition::new(x.round(), y.round()));
     let _ = pop.show();
     let _ = pop.set_focus();
+}
+
+/// Every monitor as tao reports it (see `MonitorGeom`).
+fn monitor_geoms(app: &AppHandle) -> Vec<MonitorGeom> {
+    app.available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let rect = |p: PhysicalPosition<i32>, s: tauri::PhysicalSize<u32>| Rect {
+                x: f64::from(p.x),
+                y: f64::from(p.y),
+                w: f64::from(s.width),
+                h: f64::from(s.height),
+            };
+            let work = m.work_area();
+            MonitorGeom {
+                scale: m.scale_factor(),
+                bounds: rect(*m.position(), *m.size()),
+                work: rect(work.position, work.size),
+            }
+        })
+        .collect()
+}
+
+/// Thaw's in-place request: open the popover below a rectangle Thaw names, so a click on this
+/// app's item in Thaw's bar opens the popover there instead of Thaw first moving the real status
+/// item into the menu bar. Opted in by `ThawInPlacePanel` in Info.plist; format and checks in
+/// `tray_logic::thaw_anchor`.
+mod thaw {
+    use super::{monitor_geoms, POPOVER};
+    use crate::tray_logic::{place_popover_at_anchor, thaw_anchor, THAW_ACK, THAW_REQUEST};
+    use block2::RcBlock;
+    use objc2_foundation::{
+        NSDistributedNotificationCenter, NSNotification, NSOperationQueue, NSString,
+    };
+    use std::ptr::NonNull;
+    use tauri::{AppHandle, LogicalPosition, Manager};
+
+    pub fn listen(app: &AppHandle) {
+        let handle = app.clone();
+        let block = RcBlock::new(move |note: NonNull<NSNotification>| {
+            // SAFETY: the notification centre passes a live notification for the block's duration.
+            let object = unsafe { note.as_ref() }.object();
+            if let Some(text) = object.as_deref().and_then(|o| o.downcast_ref::<NSString>()) {
+                open(&handle, &text.to_string());
+            }
+        });
+        let center = NSDistributedNotificationCenter::defaultCenter();
+        // SAFETY: the main queue runs the block on the main thread, where Tauri windows are moved.
+        let observer = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(&NSString::from_str(THAW_REQUEST)),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &block,
+            )
+        };
+        // Observes for the life of the app.
+        std::mem::forget(observer);
+    }
+
+    fn open(app: &AppHandle, object: &str) {
+        let id = app.config().identifier.clone();
+        let Some(anchor) = thaw_anchor(object, &id) else {
+            return;
+        };
+        let Some(pop) = app.get_webview_window("menubar") else {
+            return;
+        };
+        let Some((x, y)) = place_popover_at_anchor(anchor, POPOVER, &monitor_geoms(app)) else {
+            return;
+        };
+        let _ = pop.set_position(LogicalPosition::new(x.round(), y.round()));
+        let _ = pop.show();
+        let _ = pop.set_focus();
+        // SAFETY: plain string name and object, no userInfo.
+        unsafe {
+            NSDistributedNotificationCenter::defaultCenter()
+                .postNotificationName_object_userInfo_deliverImmediately(
+                    &NSString::from_str(THAW_ACK),
+                    Some(&NSString::from_str(&id)),
+                    None,
+                    true,
+                );
+        }
+    }
 }
 
 /// The popover: a hidden 380x520 undecorated webview on the server's origin.
@@ -229,6 +297,7 @@ pub fn install(
     let blur: Blur = Arc::new(Mutex::new(None));
     build_popover(app, port, popover_url, blur.clone())?;
     let tray = build_tray(app.handle(), Some(blur))?;
+    thaw::listen(app.handle());
     std::thread::spawn(move || {
         let mut shown = Counts::default();
         loop {

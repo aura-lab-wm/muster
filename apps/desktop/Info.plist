@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Thaw (menu bar manager) may ask aura-ai to open its popover where its item was clicked;
+       see src/tray.rs, mod thaw. Tauri merges this file into the bundle's Info.plist. -->
+  <key>ThawInPlacePanel</key>
+  <true/>
+</dict>
+</plist>

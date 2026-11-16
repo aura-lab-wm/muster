@@ -34,6 +34,10 @@ tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 # line above on macOS, so Windows and Linux builds are unchanged and need no tray library.
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri = { version = "2", default-features = false, features = ["wry", "compression", "tray-icon", "image-png"] }
+# Thaw's in-place request is a distributed notification; these crates are already in the tree via tao.
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString", "NSDictionary", "NSObject"] }
 
 [build-dependencies]
 tauri-build = { version = "2", default-features = false, features = [] }
