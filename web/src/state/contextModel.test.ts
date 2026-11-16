@@ -155,8 +155,10 @@ describe("hostile numbers from the server", () => {
     const m = contextModel(hostile({ total: 1e18, max: 1_000_000 }, [{ turn: 0, t: 1, total: 1e18, cache_read: -5, trimmed: false }, { turn: 1, t: 2, total: NaN, cache_read: 1e19, trimmed: false }]))!;
     expect(m.total).toBe(1_000_000);
     expect(m.kpis.used).toBe(1_000_000);
-    expect(m.series.map((p) => p.total)).toEqual([1_000_000, 0]);
-    expect(m.series.map((p) => p.cache_read)).toEqual([0, 1_000_000]);
+    // history is bounded by sane() only, never by the current window
+    expect(m.series.map((p) => p.total)).toEqual([MAX_TOKENS, 0]);
+    expect(m.series.map((p) => p.cache_read)).toEqual([0, MAX_TOKENS]);
+    expect(m.kpis.cacheRead).toBe(1_000_000); // the current cache figure is capped at the window
     expect(m.kpis.pctWindow).toBe(100);
     expect(m.kpis.toCompaction).toBe(0);
   });
@@ -186,5 +188,25 @@ describe("hostile numbers from the server", () => {
     const m = contextModel({ ...view, series: many })!;
     expect(m.series.length).toBeLessThanOrEqual(MAX_POINTS);
     expect(m.trims.length).toBeLessThanOrEqual(MAX_POINTS);
+  });
+
+  it("history survives a window switch: 1M then 200k keeps its real totals and the real size of a trim", () => {
+    const l = view.latest!;
+    const v: ContextView = {
+      ...view,
+      latest: { ...l, total: 100_000, max: 200_000, autocompact_threshold: 160_000 },
+      series: [
+        { turn: 1, t: 1, total: 600_000, cache_read: 590_000, trimmed: false },
+        { turn: 2, t: 2, total: 100_000, cache_read: 90_000, trimmed: true },
+      ],
+    };
+    const m = contextModel(v)!;
+    expect(m.series.map((p) => p.total)).toEqual([600_000, 100_000]);
+    expect(m.series.map((p) => p.cache_read)).toEqual([590_000, 90_000]);
+    expect(m.trims).toEqual([{ turn: 2, total: 100_000, drop: 500_000 }]);
+    // the memory map still shows the current window
+    expect(m.total).toBe(100_000);
+    expect(m.max).toBe(200_000);
+    expect(m.kpis.cacheRead).toBe(90_000);
   });
 });
