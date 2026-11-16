@@ -122,7 +122,9 @@
 .rtx-seg { display: inline-flex; padding: 3px; gap: 2px; background: var(--sunken); border: 1px solid var(--card-line); border-radius: var(--radius); }
 .rtx-seg button { height: 28px; padding: 0 14px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--ink-2); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .rtx-seg button.on { background: var(--panel); color: var(--ink); box-shadow: var(--shadow-xs); }
-.rb { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(230px, 1fr); gap: 12px; align-items: start; overflow-x: auto; padding-bottom: 6px; }
+/* Every column on screen: they wrap into rows at the pane's width instead of running off its right edge (at 1440 the
+   fifth provider was cut in half and the rest were out of sight behind a sideways scroll). */
+.rb { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; align-items: start; padding-bottom: 6px; }
 .rb-col { min-width: 0; display: flex; flex-direction: column; background: var(--sunken); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .rb-h { padding: 12px 14px 11px; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
 .rb-t { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -143,7 +145,7 @@
 .rb-s { grid-area: s; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .rb-more { margin: 0 6px 8px; height: 30px; border: 1px dashed var(--line-2); border-radius: var(--radius-sm); background: transparent; color: var(--ink-2); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .rb-more:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
-@media (max-width: 900px) { .rb { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: minmax(0, 1fr); } .rtx-viewbar { flex-wrap: wrap; } }
+@media (max-width: 900px) { .rb { grid-template-columns: minmax(0, 1fr); } .rtx-viewbar { flex-wrap: wrap; } }
 .rtx-cols.wide { grid-template-columns: 280px minmax(0, 1fr); }
 @media (max-width: 1100px) { .rtx-cols.wide { grid-template-columns: 240px minmax(0, 1fr); } }
 .rb-acct { font-size: 12px; color: var(--ink-2); margin-top: 4px; }

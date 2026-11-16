@@ -19,13 +19,13 @@ export function FleetScreen() {
   const maxSess = Math.max(1, ...rows.map((r) => r.sessions_7d));
   return (
     <Page>
-      <PageHead label="Fleet · agents installed on this Mac" title="The" accent="fleet" stats={[{ v: String(rows.length), l: "Agents" }, { v: String(ok), l: "Ready" }, { v: String(live), l: "Live sessions" }]} />
+      <PageHead label="Fleet · agents installed on this Mac" title="The" accent="fleet" stats={[{ v: data ? String(rows.length) : "–", l: "Agents" }, { v: data ? String(ok) : "–", l: "Ready" }, { v: String(live), l: "Live sessions" }]} />
       <div className="rackwrap">
-        {error && <ErrorLine error={error} />}
+        {error && <ErrorLine error={`The fleet could not be read: ${error}`} />}
         <div className="rack" role="table" aria-label="Agents">
           <div className="rk-row rk-hdr" role="row">
             <span aria-hidden="true" /><span role="columnheader" className="lbl"><span className="sr-only">Status</span></span>
-            {["Agent", "Account", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"].map((h) => <span key={h} role="columnheader" className="lbl">{h}</span>)}
+            {["Agent", "Account", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"].map((h) => <span key={h} role="columnheader" className={`lbl h-${h.toLowerCase().replace(/ /g, "-")}`}>{h}</span>)}
           </div>
           {!data && !error && <RackSkeleton label="Loading the agents" />}
           {rows.map((r, i) => {
@@ -43,7 +43,9 @@ export function FleetScreen() {
                 <div className="rk-row" role="row">
                   <div className="ear" aria-hidden="true"><i /><span>{String(i + 1).padStart(2, "0")}</span><i /></div>
                   <span className={`led${isOk ? " on" : ""}`} role="cell" aria-label={isOk ? "Status: answering" : "Status: not answering"} />
-                  <div className="rk-nm" role="cell"><b className="bi-row"><BrandIcon kind="agent" id={r.agent} name={name} size={22} />{name}</b>{name.toLowerCase() !== r.agent.toLowerCase() && <span className="code">{r.agent}</span>}</div>
+                  <div className="rk-nm" role="cell"><b className="bi-row"><BrandIcon kind="agent" id={r.agent} name={name} size={22} />{name}</b>{name.toLowerCase() !== r.agent.toLowerCase() && <span className="code rk-id">{r.agent}</span>}
+                    {/* a narrower window has no Version and Driver columns: they are written under the name instead */}
+                    <span className="code rk-vd">{[name.toLowerCase() !== r.agent.toLowerCase() ? r.agent : null, r.version, driverLabel(r.driver)].filter(Boolean).join(" · ")}</span></div>
                   <div className="rk-ac" role="cell" data-l="Account">
                     {r.account ? <><span>{r.account.account ? <Who label={r.account.label} email={r.account.account.email} /> : r.account.label}</span>{stateWord(r.account) ? <span className="acct-bad" title={r.account.fix ?? undefined}>{stateWord(r.account)}</span> : <span className="acct-sub">{r.account.kind === "api_key" ? "API key" : r.account.provider_label}</span>}</> : <span className="acct-sub">–</span>}
                   </div>

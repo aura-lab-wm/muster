@@ -5,9 +5,9 @@ import type { Billing, Health, Route, SessionSummary } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { RouteBoard, type BoardAgent } from "../components/RouteBoard";
-import { Chip, Meter, Skeleton, SkeletonGroup, StatusGlyph } from "../components/ui";
-import { BILLING_LABEL, HEALTH_LABEL, pct, price, routeNote, tokens, usd, whereName } from "../format";
-import { useRouteDocs } from "../state/routes";
+import { Chip, ErrorLine, Meter, Skeleton, SkeletonGroup, StatusGlyph } from "../components/ui";
+import { BILLING_LABEL, HEALTH_LABEL, pct, price, routeNote, routesNote, tokens, usd, whereName, displayOf } from "../format";
+import { useRouteDocsSettled } from "../state/routes";
 import { planFigures } from "../state/weekly";
 import { accountsFor, sessionAccount } from "../state/accounts";
 import { Who } from "../components/Who";
@@ -24,10 +24,11 @@ function Led({ health }: { health: Health }) {
 }
 
 export function RoutesScreen() {
-  const { sessions, logs, agents, money, accounts, boot, say } = useStore();
-  const docs = useRouteDocs(agents.map((a) => a.name));
-  // Nothing has arrived yet: show the loading state, never "0 routes".
-  const loadingRoutes = agents.length === 0 || Object.keys(docs).length === 0;
+  const { sessions, logs, agents, agentsError, money, accounts, boot, say } = useStore();
+  // Loading until every agent has answered: never "0 routes", and the board's columns (ordered by size) and the billing
+  // filters land once instead of moving as each agent's routes arrive.
+  const { docs, settled } = useRouteDocsSettled(agents.map((a) => a.name));
+  const loadingRoutes = !settled;
   const [modeChoice, setMode] = useState<"live" | "every">("live");
   const [on, setOn] = useState<Record<Billing, boolean>>({ plan: true, metered: true, gpu: true, free: true, local: false, unpriced: true });
   const [hon, setHon] = useState<Record<Health, boolean>>({ ok: true, cold: true, down: true });
@@ -44,14 +45,15 @@ export function RoutesScreen() {
   const mode: "live" | "every" = modeChoice === "every" || liveSessions.length === 0 ? "every" : "live";
   const noneLive = liveSessions.length === 0;
   const sel = liveSessions.find((s) => s.id === selId) ?? liveSessions.find((s) => s.needs_you) ?? liveSessions[0] ?? null;
-  const dn = (name: string) => agents.find((a) => a.name === name)?.display ?? name;
+  const dn = (name: string) => displayOf(agents, name);
 
   // Counts across the unique routes of every agent's catalogue.
   const unique = useMemo(() => {
     const m = new Map<string, Route>();
-    for (const d of Object.values(docs)) for (const r of d.routes) if (!m.has(r.id)) m.set(r.id, r);
+    // in the agents' order, not the order their answers happened to arrive in, so groups never trade places on a reload
+    for (const a of agents) for (const r of docs[a.name]?.routes ?? []) if (!m.has(r.id)) m.set(r.id, r);
     return [...m.values()];
-  }, [docs]);
+  }, [docs, agents]);
   const bcount = (b: Billing) => unique.filter((r) => r.billing === b).length;
   const hcount = (h: Health) => unique.filter((r) => r.health === h).length;
 
@@ -155,7 +157,7 @@ export function RoutesScreen() {
   /** The agents that can run any of these routes (for a board column's header). */
   const agentsOf = (routes: Route[]): BoardAgent[] => {
     const ids = new Set(routes.map((r) => r.id));
-    return agents.filter((a) => docs[a.name]?.routes.some((r) => ids.has(r.id))).map((a) => ({ name: a.name, display: a.display ?? a.name }));
+    return agents.filter((a) => docs[a.name]?.routes.some((r) => ids.has(r.id))).map((a) => ({ name: a.name, display: displayOf(agents, a.name) }));
   };
   // A route picked on the catalogue map (no live session to follow): its own detail in the side panel.
   const picked = !sel && alt ? everyRoutes.find((r) => r.id === alt) ?? null : null;
@@ -183,19 +185,20 @@ export function RoutesScreen() {
             <button type="button" role="radio" aria-checked={mode === "live"} className={`rtx-opt${mode === "live" ? " sel" : ""}`} disabled={noneLive} onClick={() => setMode("live")}><span className="sq" aria-hidden="true" />Live sessions and their options</button>
             <button type="button" role="radio" aria-checked={mode === "every"} className={`rtx-opt${mode === "every" ? " sel" : ""}`} onClick={() => setMode("every")}><span className="sq" aria-hidden="true" />Every route<span className="n">{loadingRoutes ? "–" : unique.length}</span></button>
           </div>
+          {/* Health first: its three rows never change, while Billing's rows depend on the catalogue, so nothing moves when they land */}
+          <div className="rtx-sec">
+            <span className="lbl">Health</span>
+            {(["ok", "cold", "down"] as Health[]).map((h) => (
+              <label key={h} className="rtx-chk"><input type="checkbox" checked={hon[h]} onChange={() => setHon((x) => ({ ...x, [h]: !x[h] }))} /><Led health={h} /><span className="tx">{HEALTH_LABEL[h]}</span><span className="n">{loadingRoutes ? "–" : hcount(h)}</span></label>
+            ))}
+          </div>
           <div className="rtx-sec">
             <span className="lbl">Billing</span>
             {BILLINGS.filter((b) => bcount(b) > 0 || b === "plan").map((b) => (
               <label key={b} className="rtx-chk"><input type="checkbox" checked={on[b]} onChange={() => setOn((x) => ({ ...x, [b]: !x[b] }))} /><Chip billing={b} platform={boot?.platform} /><span className="n">{bcount(b)}</span></label>
             ))}
           </div>
-          <div className="rtx-sec">
-            <span className="lbl">Health</span>
-            {(["ok", "cold", "down"] as Health[]).map((h) => (
-              <label key={h} className="rtx-chk"><input type="checkbox" checked={hon[h]} onChange={() => setHon((x) => ({ ...x, [h]: !x[h] }))} /><Led health={h} /><span className="tx">{HEALTH_LABEL[h]}</span><span className="n">{hcount(h)}</span></label>
-            ))}
-          </div>
-          <p className="rtx-hint">{loadingRoutes ? "Reading every agent's routes…" : `${unique.length} routes across ${agents.length} agents.`}{mode === "live" ? " This view draws the live sessions and a few options for each." : ""}{hcount("down") > 0 ? ` ${hcount("down")} not answering, shown dimmed.` : ""}</p>
+          <p className="rtx-hint">{agentsError && agents.length === 0 ? "The agents could not be read." : loadingRoutes ? "Reading every agent's routes…" : `${unique.length} routes across ${agents.length} agents.`}{mode === "live" ? " This view draws the live sessions and a few options for each." : ""}{hcount("down") > 0 ? ` ${hcount("down")} not answering, shown dimmed.` : ""}</p>
         </aside>
 
         <main className="rtx-pane rtx-centre" aria-label="Patch bay">
@@ -208,14 +211,14 @@ export function RoutesScreen() {
           ) : (
             <>
               <div className="rtx-viewbar">
-                <p className="rtx-note">{`${everyRoutes.length} routes across ${agents.length} agents, grouped by where they run.`}{noneLive ? " Start a session to see its own wires." : ""}</p>
+                <p className="rtx-note">{loadingRoutes ? "Reading every agent's routes…" : routesNote(everyRoutes.length, unique.length, agents.length)}{noneLive && !loadingRoutes ? " Start a session to see its own wires." : ""}</p>
                 {view === "board" && <button type="button" className="btn sm" aria-pressed={expandAll} onClick={() => setExpandAll((v) => !v)}>{expandAll ? "Collapse all" : "Expand all"}</button>}
                 <div className="rtx-seg" role="radiogroup" aria-label="View">
                   <button type="button" role="radio" aria-checked={view === "board"} className={view === "board" ? "on" : undefined} onClick={() => setView("board")}>Board</button>
                   <button type="button" role="radio" aria-checked={view === "wires"} className={view === "wires" ? "on" : undefined} onClick={() => setView("wires")}>Wires</button>
                 </div>
               </div>
-              {loadingRoutes ? (
+              {agentsError && agents.length === 0 ? <ErrorLine error={`The agents could not be read, so there are no routes to show: ${agentsError}`} /> : loadingRoutes ? (
                 <SkeletonGroup label="Loading routes" className="rtx-skel">
                   {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} h={42} w={`${44 - (i % 3) * 4}%`} />)}
                 </SkeletonGroup>

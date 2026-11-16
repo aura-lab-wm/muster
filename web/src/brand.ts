@@ -37,6 +37,8 @@ const MODELS: [RegExp, string][] = [
   [/kimi/, "kimi-color"],
   [/glm/, "zhipu-color"],
   [/llama/, "meta-color"],
+  // Muse is Meta's own model family (Muse Spark, Wonder, Ember): the Meta mark, as for Llama.
+  [/\bmuse-/, "meta-color"],
   [/mistral/, "mistral-color"],
   [/intern(vl|lm)/, "internlm-color"],
   [/gemma/, "gemma-color"],

@@ -56,14 +56,23 @@
 .sx-stage { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); overflow: hidden; }
 .sx-readout { flex: none; width: 360px; min-height: 0; overflow: auto; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); padding: 4px 22px 12px; }
 .sx-eyebrow { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 22px; height: 38px; background: var(--sunken); border-bottom: 1px solid var(--line); color: var(--ink-2); }
-.sx-routeln { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 22px; height: 48px; border-bottom: 1px solid var(--line); min-width: 0; position: relative; }
-.sx-hop { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; }
-.sx-hop .nm { font-size: 15.5px; font-weight: var(--display-weight); color: var(--ink); }
-.sx-hop .v { font-family: var(--code); font-size: 11.5px; color: var(--ink-3); }
+.sx-routeln { flex: none; display: flex; align-items: center; gap: 6px; padding: 0 22px; height: 48px; border-bottom: 1px solid var(--line); min-width: 0; position: relative; }
+/* The line gives way in order, across all three hops: the versions, build and size first, then the wires down to a
+   short stub, and only then the names (with an ellipsis). Rings, logos, the billing chip and the buttons never shrink,
+   so nothing runs under a wire or the buttons. The hops are flattened so one order holds across them. */
+.sx-hop { display: contents; white-space: nowrap; }
+.sx-hop > * { flex: none; }
+.sx-hop .nm { font-size: 15.5px; font-weight: var(--display-weight); color: var(--ink); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sx-hop .v { font-family: var(--code); font-size: 11.5px; color: var(--ink-3); flex: 0 100000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: -2px; }
 .sx-ring { width: 9px; height: 9px; border: 1.5px solid var(--ink-3); border-radius: 50%; display: inline-block; flex: none; }
 .sx-ring.ok { border-color: var(--accent); background: var(--accent); }
-.sx-wire { flex: 0 1 44px; height: 1.5px; background: var(--line-2); min-width: 14px; }
-.sx-acts { margin-left: auto; display: flex; gap: 6px; }
+.sx-wire { flex: 0 1000 44px; height: 1.5px; background: var(--line-2); min-width: 12px; margin: 0 4px; }
+.sx-hop .bi { margin-left: 2px; }
+.sx-acts { padding-left: 8px; }
+/* a narrow stage (1024 wide, the readout open) drops the three health rings before it cuts a name */
+.sx-stage { container-type: inline-size; }
+@container (max-width: 680px) { .sx-routeln .sx-ring { display: none; } }
+.sx-acts { margin-left: auto; display: flex; gap: 6px; flex: none; }
 .sx-ib { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--line-2); background: var(--panel); color: var(--ink-2); cursor: pointer; padding: 0; border-radius: var(--radius-sm); }
 .sx-ib:hover { background: var(--sunken); color: var(--ink); }
 .menu { position: absolute; z-index: 20; min-width: 200px; padding: 4px; background: var(--raised); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: 0 12px 32px -10px var(--shadow); }
@@ -95,8 +104,10 @@
 .sx-thead { display: flex; align-items: center; gap: 10px; margin: 12px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .sx-thead .n { font-weight: 700; font-size: 14px; color: var(--accent); }
 .sx-thead .ts { margin-left: auto; }
-.sx-msg { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 12px; margin-bottom: 10px; }
-.sx-msg .w { padding-top: 1px; }
+.sx-msg { display: grid; grid-template-columns: minmax(74px, max-content) minmax(0, 1fr); gap: 12px; margin-bottom: 10px; }
+.sx-msg .w { padding-top: 1px; display: grid; white-space: nowrap; }
+.sx-msg .w > * { grid-area: 1 / 1; }
+.sx-ghost { visibility: hidden; height: 0; overflow: hidden; }
 /* the live end stays where the reader scrolled to; this puts them back on it */
 .sx-jump { position: sticky; bottom: 10px; display: flex; align-items: center; gap: 6px; margin: 8px auto 0; background: var(--raised); border: 1px solid var(--line-2); box-shadow: 0 2px 8px var(--shadow); z-index: 2; }
 .sx-msg .w.cl { color: var(--accent); }
@@ -230,7 +241,7 @@
   .sx-wire { display: none; }
   .sx-acts { margin-left: auto; }
   .sx-acts .sx-ib[aria-label="Split view"] { display: none; }
-  .sx-hop { flex: 1 1 100%; }
+  .sx-hop { display: flex; align-items: center; gap: 8px; flex: 1 1 100%; min-width: 0; }
   .sx-tape, .sx-scroll { padding-left: 12px; padding-right: 12px; }
   .sx-comp { margin: 0 12px 10px; }
   .sx-comp .in { flex-direction: column; align-items: stretch; }

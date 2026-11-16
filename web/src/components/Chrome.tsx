@@ -45,7 +45,9 @@ export function Chrome(p: {
         <span>Search sessions, switch route, run a command</span>
         <kbd>⌘K</kbd>
       </button>
-      {p.status ? <div className="crumb" role="status">{p.status}</div> : p.folder ? <div className="crumb" title={p.folder}><b>{p.folder}</b>{p.branch ? ` · ${p.branch}` : ""}</div> : null}
+      {/* Always there, even empty: it takes the room the bar has left, so the search box keeps one size and place on
+          every screen and for every session, whatever the folder, the cash or the buttons on the right. */}
+      {p.status ? <div className="crumb" role="status">{p.status}</div> : <div className="crumb" title={p.folder}>{p.folder ? <><b>{p.folder}</b>{p.branch ? ` · ${p.branch}` : ""}</> : null}</div>}
       {p.cash && (
         <div className="cash"><b>{p.cash.today}</b> today{p.cash.week && <> · <span title={p.cash.week.notReportedFor ? `${p.cash.week.provider} plan: not reported for ${p.cash.week.notReportedFor}` : `${p.cash.week.provider} plan for ${p.cash.week.account ?? "this account"}, all models, this week`}>{p.cash.week.pct == null ? <>week <em className="nr">not reported</em></> : <>week <b>{Math.round(p.cash.week.pct)}%</b></>}{p.cash.week.stale && <em className="stale"> stale</em>}</span></>}</div>
       )}
