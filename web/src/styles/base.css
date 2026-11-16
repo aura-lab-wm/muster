@@ -75,9 +75,6 @@ code.c { font-size: 12.5px; padding: 1px 6px; background: var(--sunken); color: 
 .toasts { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 60; display: flex; flex-direction: column-reverse; align-items: center; gap: 8px; pointer-events: none; max-width: calc(100vw - 32px); }
 .toast { padding: 11px 18px; background: var(--chrome); color: var(--on-chrome); border: 1px solid var(--chrome-btn-line); border-radius: var(--radius-sm); box-shadow: var(--card-shadow); font-size: 14px; font-weight: 600; animation: rise-in var(--dur-3) var(--ease-out) both; pointer-events: auto; }
 .toast-n { font-variant-numeric: tabular-nums; opacity: .7; }
-/* with the needs-you bar along the bottom, toasts rise above it instead of covering its middle (and, in a narrow
-   window, its buttons) */
-@media (min-width: 901px) { .app:has(.sx-need:not(.leaving)) .toasts { bottom: 92px; } }
 .toast.out { animation: fade-out var(--dur-2) var(--ease-out) both; }
 
 /* motion: one vocabulary (opacity + a small rise), the durations from tokens.css */

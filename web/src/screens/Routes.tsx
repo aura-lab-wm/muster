@@ -211,8 +211,8 @@ export function RoutesScreen() {
           ) : (
             <>
               <div className="rtx-viewbar">
-                <p className="rtx-note">{loadingRoutes ? "Reading every agent's routes…" : routesNote(everyRoutes.length, unique.length, agents.length)}{noneLive && !loadingRoutes ? " Start a session to see its own wires." : ""}</p>
-                {view === "board" && <button type="button" className="btn sm" aria-pressed={expandAll} onClick={() => setExpandAll((v) => !v)}>{expandAll ? "Collapse all" : "Expand all"}</button>}
+                <p className="rtx-note">{agentsError && agents.length === 0 ? "" : loadingRoutes ? "Reading every agent's routes…" : routesNote(everyRoutes.length, unique.length, agents.length)}{noneLive && !loadingRoutes ? " Start a session to see its own wires." : ""}</p>
+                {view === "board" && <button type="button" className="btn sm" disabled={loadingRoutes} aria-pressed={expandAll} onClick={() => setExpandAll((v) => !v)}>{expandAll ? "Collapse all" : "Expand all"}</button>}
                 <div className="rtx-seg" role="radiogroup" aria-label="View">
                   <button type="button" role="radio" aria-checked={view === "board"} className={view === "board" ? "on" : undefined} onClick={() => setView("board")}>Board</button>
                   <button type="button" role="radio" aria-checked={view === "wires"} className={view === "wires" ? "on" : undefined} onClick={() => setView("wires")}>Wires</button>
