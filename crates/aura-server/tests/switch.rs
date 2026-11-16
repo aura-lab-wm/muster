@@ -683,6 +683,73 @@ async fn claude_first_turn_on_another_model_than_the_route_ends_the_session() {
     s.stop().await;
 }
 
+/// Claude accepts the route's model at the turn's init, then falls back mid-turn to another
+/// (`system/model_fallback`, the shape in the installed claude's code): the session ends with a
+/// plain error naming both, nothing on the fallback model is in the replay, the turn is not
+/// recorded on it, and a later prompt never reaches claude.
+#[tokio::test]
+async fn claude_fallback_after_an_accepted_init_ends_the_session() {
+    let d = logs();
+    let log = d.path().join("claude.log");
+    let s = server(&[(
+        "claude",
+        argv(
+            "agent_claude.py",
+            "realfallback",
+            &log,
+            &["claude-haiku-5-5", "claude-sonnet-5-5"],
+        ),
+    )])
+    .await;
+    let id = start(&s, "claude", Some("haiku-5.5")).await;
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "say ok"}),
+    )
+    .await;
+    let mut st = String::new();
+    for _ in 0..100 {
+        st = status_of(&s, &id).await;
+        if ["exited", "error"].contains(&st.as_str()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(["exited", "error"].contains(&st.as_str()), "still {st}");
+    let ev = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+    let events = ev["events"].as_array().cloned().unwrap_or_default();
+    assert!(
+        events.iter().any(|e| e["type"] == "error"
+            && e["message"].as_str().is_some_and(|m| {
+                m.contains("fell back")
+                    && m.contains("claude-sonnet-5-5")
+                    && m.contains("haiku-5.5")
+                    && m.contains("stopped")
+            })),
+        "{ev}"
+    );
+    assert!(!events.iter().any(|e| e["type"] == "chunk"), "{ev}");
+    let rows = std::fs::read_to_string(s.home.path().join("turns.jsonl")).unwrap_or_default();
+    assert!(
+        !rows
+            .lines()
+            .any(|l| l.contains(&id) && l.contains("claude-sonnet-5-5")),
+        "{rows}"
+    );
+    s.post(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "again"}),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        sent(&log, |m| m["type"] == "user"),
+        1,
+        "a prompt reached claude after the session ended"
+    );
+    s.stop().await;
+}
+
 // PROVEN on the installed grok 1.0.77 (2026-11-16, grok-4.7 -> grok-4.7-build-fast through this
 // endpoint): the turn after the switch runs the new model (its prompt result names it in
 // `_meta.modelId`), so its turn row names it too.

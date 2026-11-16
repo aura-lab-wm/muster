@@ -390,3 +390,230 @@ async fn every_shipped_claude_plan_route_goes_on_with_the_model_claude_reports_f
         r.s.close().await.unwrap();
     }
 }
+
+/// A route that names a concrete model is that version only: claude running another version of
+/// the same family on the first turn ends the session at its init.
+#[tokio::test]
+async fn a_first_turn_on_another_version_of_the_route_s_model_ends_the_session() {
+    for (route, reported) in [
+        ("claude-sonnet-5", "claude-sonnet-5-5"),
+        ("claude-opus-4-8", "claude-opus-5-5"),
+        ("haiku-5.5", "claude-haiku-4-5"),
+        ("claude-opus-5-5[1m]", "claude-opus-5"),
+    ] {
+        let mut r = open(Some(route), "real", &[reported]).await;
+        let seen = turn(&mut r, "one").await;
+        let why = format!("{route} reporting {reported}");
+        assert!(
+            !seen
+                .iter()
+                .any(|b| matches!(b, Body::SessionStarted { .. })),
+            "{why}: the init was accepted: {seen:?}"
+        );
+        ended_by(r, seen, &[reported, route], (1, 0), &why).await;
+    }
+}
+
+/// Claude accepts the route's model at init and then falls back mid-turn to another one
+/// (`system/model_fallback`, as the installed claude writes it after repeated overloads): the
+/// notice ends the session before anything on the fallback model reaches the consumer. With no
+/// route, the model the first init named is the one the turn must keep.
+#[tokio::test]
+async fn a_fallback_to_another_model_after_an_accepted_init_ends_the_session() {
+    for (route, started, fallback, was) in [
+        (
+            Some("haiku-5.5"),
+            "claude-haiku-5-5",
+            "claude-sonnet-5-5",
+            "haiku-5.5",
+        ),
+        (
+            Some("claude-sonnet-5"),
+            "claude-sonnet-5",
+            "claude-sonnet-5-5",
+            "claude-sonnet-5",
+        ),
+        (
+            Some("sonnet"),
+            "claude-sonnet-5-5",
+            "claude-opus-4-8",
+            "sonnet",
+        ),
+        (
+            None,
+            "claude-opus-5-5",
+            "claude-opus-4-8",
+            "claude-opus-5-5",
+        ),
+    ] {
+        let mut r = open(route, "realfallback", &[started, fallback]).await;
+        let seen = turn(&mut r, "one").await;
+        let why = format!("{route:?} falling back to {fallback}");
+        assert!(
+            seen.iter()
+                .any(|b| matches!(b, Body::SessionStarted { model_reported: Some(m), .. } if m == started)),
+            "{why}: the init was not accepted: {seen:?}"
+        );
+        ended_by(r, seen, &[fallback, was, "fell back"], (1, 0), &why).await;
+    }
+}
+
+#[tokio::test]
+async fn a_fallback_to_the_denylisted_family_ends_the_session() {
+    denylisted_report_ends("realfallback", &["claude-haiku-5-5", &denylisted().0]).await;
+}
+
+/// A message of the main agent (no `parent_tool_use_id`) that names another model than the
+/// session runs ends the session, though the turn's init named the right one.
+#[tokio::test]
+async fn a_main_agent_message_on_another_model_ends_the_session() {
+    for (route, started, other, was) in [
+        (
+            Some("haiku-5.5"),
+            "claude-haiku-5-5",
+            "claude-sonnet-5-5",
+            "haiku-5.5",
+        ),
+        (
+            Some("haiku-5.5"),
+            "claude-haiku-5-5",
+            "claude-haiku-4-5",
+            "haiku-5.5",
+        ),
+        (
+            Some("claude-opus-4-8"),
+            "claude-opus-4-8",
+            "claude-opus-5-5",
+            "claude-opus-4-8",
+        ),
+        (
+            None,
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+        ),
+    ] {
+        let mut r = open(route, "realmsg", &[started, other]).await;
+        let seen = turn(&mut r, "one").await;
+        let why = format!("{route:?} with messages on {other}");
+        ended_by(r, seen, &[other, was], (1, 0), &why).await;
+    }
+}
+
+/// The control: a subagent's messages (they carry the `parent_tool_use_id` of the tool that runs
+/// it) may name the subagent's own model, and the session goes on.
+#[tokio::test]
+async fn a_subagent_message_on_another_model_goes_on() {
+    for route in [Some("haiku-5.5"), None] {
+        let mut r = open(route, "realsub", &["claude-haiku-5-5", "claude-opus-4-8"]).await;
+        for t in ["one", "two"] {
+            let seen = turn(&mut r, t).await;
+            let why = format!("{route:?} {t}");
+            assert!(
+                matches!(seen.last(), Some(Body::TurnEnd { .. })),
+                "{why}: {seen:?}"
+            );
+            assert!(errors(&seen).is_empty(), "{why}: {seen:?}");
+            assert!(
+                seen.iter()
+                    .any(|b| matches!(b, Body::Chunk { text, .. } if text == "pong")),
+                "{why}: {seen:?}"
+            );
+        }
+        r.s.close().await.unwrap();
+    }
+}
+
+/// A subagent's message is still checked for the denylisted family: it ends the session (the main
+/// agent's output before it has already been shown), and nothing more reaches claude.
+#[tokio::test]
+async fn a_subagent_message_of_the_denylisted_family_ends_the_session() {
+    for route in [None, Some("haiku-5.5")] {
+        let mut r = open(route, "realsub", &["claude-haiku-5-5", &denylisted().0]).await;
+        let seen = turn(&mut r, "one").await;
+        let why = format!("{route:?}");
+        assert!(
+            matches!(seen.last(), Some(Body::Exited { .. })),
+            "{why}: the session went on: {seen:?}"
+        );
+        assert!(
+            !denylist::is_banned(&format!("{seen:?}")),
+            "{why}: the family was shown"
+        );
+        assert!(
+            errors(&seen)
+                .iter()
+                .any(|m| m.contains(denylist::BANNED_PLACEHOLDER) && m.contains("stopped")),
+            "{why}: {seen:?}"
+        );
+        assert!(r.s.prompt("again").await.is_err(), "{why}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(sent(&r.log, "user"), 1, "{why}");
+        let _ = r.s.close().await;
+    }
+}
+
+/// The control for a gateway route: the gateway answers with its upstream's own model id in each
+/// message (seen in the operator's transcripts: `rocco-qwen38-q4` on a `claude-rocco-...` route),
+/// so the main agent's messages are not held to the route id there; the init still is.
+#[tokio::test]
+async fn a_gateway_route_s_messages_may_name_the_upstream_model() {
+    const GW: &str = "claude-nearai-gw-model";
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("log");
+    let argv = vec![
+        python().to_string(),
+        script().to_string_lossy().into_owned(),
+        "realmsg".into(),
+        log.to_string_lossy().into_owned(),
+        GW.into(),
+        "gw-upstream-model-1".into(),
+    ];
+    let gateway = || aura_core::routes::Gateway {
+        models: vec![aura_core::routes::GatewayModel {
+            id: GW.into(),
+            group: "NEAR".into(),
+            label: format!("NEAR · {GW}"),
+            ctx: 262144,
+            vision: false,
+            reasoning: true,
+            cost_per_token: aura_core::routes::CostPerToken {
+                input: Some(4e-8),
+                out: Some(1.35e-6),
+                cache_read: None,
+            },
+            billing: "metered".into(),
+            api_base: "cloud-api.near.ai".into(),
+            upstream: "custom_openai/Gw/M".into(),
+        }],
+        ..aura_core::routes::Gateway::default()
+    };
+    let p = plan(
+        &Registry::builtin().unwrap(),
+        &opts(Some(GW), None, d.path(), argv),
+        gateway,
+    )
+    .unwrap();
+    assert_eq!(p.spec.expect_model.as_deref(), Some(GW));
+    let (tx, rx) = mpsc::channel(4096);
+    let s = Session::open(
+        p,
+        SessionOpts {
+            home: d.path().join("home"),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    let mut r = Run { s, rx, log, _d: d };
+    for t in ["one", "two"] {
+        let seen = turn(&mut r, t).await;
+        assert!(
+            matches!(seen.last(), Some(Body::TurnEnd { .. })),
+            "{t}: {seen:?}"
+        );
+        assert!(errors(&seen).is_empty(), "{t}: {seen:?}");
+    }
+    r.s.close().await.unwrap();
+}
