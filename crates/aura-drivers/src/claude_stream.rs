@@ -91,6 +91,8 @@ pub struct ClaudeStream {
     streamed: HashSet<String>,
     tools: HashSet<String>,
     ctx_used: Option<u64>,
+    /// The usage object of the current API call's `message_start`: its input and cache numbers.
+    call_usage: Option<Value>,
     prev_total_cost: f64,
     perms: HashMap<String, PendingPerm>,
     perm_order: Vec<String>,
@@ -191,6 +193,22 @@ fn result_text(content: &Value) -> String {
     }
 }
 
+/// A call's usage: `start` (its `message_start` usage) overlaid with the `message_delta` usage.
+fn merge_call_usage(start: Option<&Value>, delta: &Value) -> Value {
+    let mut m = start
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(d) = delta.as_object() {
+        m.extend(
+            d.iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+    }
+    Value::Object(m)
+}
+
 /// Usage numbers from a message or result `usage` object.
 fn usage_body(u: &Value, ctx_used: Option<u64>, ctx_size: Option<u64>, cost: Option<f64>) -> Body {
     Body::Usage {
@@ -272,6 +290,7 @@ impl ClaudeStream {
                 }
                 if let Some(u) = ev.pointer("/message/usage") {
                     self.ctx_used = context_used(u);
+                    self.call_usage = Some(u.clone());
                 }
             }
             "content_block_start" => {
@@ -318,8 +337,12 @@ impl ClaudeStream {
             "content_block_stop" => self.close_block(cx, index),
             "message_delta" => {
                 if let Some(u) = ev.get("usage") {
-                    let used = context_used(u).or(self.ctx_used);
-                    cx.emit(usage_body(u, used, None, None));
+                    // One complete record per API call: Claude's `message_delta` usage may hold only
+                    // the output tokens, so the call's input and cache numbers come from its
+                    // `message_start`, and the delta's own numbers win where it has them.
+                    let merged = merge_call_usage(self.call_usage.as_ref(), u);
+                    let used = context_used(&merged).or(self.ctx_used);
+                    cx.emit(usage_body(&merged, used, None, None));
                 }
             }
             "message_stop" => {}
@@ -866,6 +889,7 @@ impl Proto for ClaudeStream {
             streamed: HashSet::new(),
             tools: HashSet::new(),
             ctx_used: None,
+            call_usage: None,
             prev_total_cost: 0.0,
             perms: HashMap::new(),
             perm_order: Vec::new(),
