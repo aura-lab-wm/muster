@@ -252,7 +252,7 @@ impl Event {
                 {
                     *s = c(s);
                 }
-                *capabilities = sanitize::clean_value(capabilities);
+                *capabilities = sanitize::mask_value(&sanitize::clean_value(capabilities));
             }
             Body::Chunk { text, .. } => *text = t(text),
             Body::MessageEnd { .. } => {}
@@ -806,5 +806,29 @@ mod tests {
         let all = texts(&out);
         assert!(!all.contains("abcdefghijklmn"), "{all}");
         assert!(all.contains("[redacted]"), "{all}");
+    }
+
+    #[test]
+    fn session_start_capabilities_are_masked_by_the_event_stream_itself() {
+        let mut m = EventMasker::new();
+        let ev = Event::new(
+            "s1",
+            0,
+            Body::SessionStarted {
+                agent: "a".into(),
+                build: "b".into(),
+                route: None,
+                model_reported: None,
+                agent_session_id: None,
+                capabilities: json!({"agentCapabilities": {"_meta": {"refreshToken": "FAKE-RT-1"}}}),
+            },
+        );
+        let out: String = m
+            .push(ev)
+            .iter()
+            .map(|e| serde_json::to_string(e).unwrap())
+            .collect();
+        assert!(!out.contains("FAKE-RT-1"), "{out}");
+        assert!(out.contains("agentCapabilities"), "{out}");
     }
 }

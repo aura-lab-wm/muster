@@ -321,20 +321,31 @@ impl Acp {
         for m in named {
             let off_route = self.is_pinned_model(&m) == Some(false);
             if self.banned_model(&m) || off_route {
-                let shown = if self.banned_model(&m) {
-                    aura_core::denylist::BANNED_PLACEHOLDER.to_string()
-                } else {
-                    aura_core::sanitize::mask_trunc(&model_label(&m), 80)
-                };
-                let msg = format!(
-                    "{} changed the model to {shown} mid-session; the session was stopped",
-                    self.agent.to_uppercase()
-                );
-                cx.error(ErrorKind::Agent, &msg, false);
-                self.drift = Some(msg);
-                return;
+                return self.drift_to(cx, &m);
             }
         }
+        // Whatever this update said, the model the session is running is checked again against
+        // everything now known: a name that arrives without a current id can reject it.
+        if let Some(cur) = self.info.model_reported.clone() {
+            if self.banned_model(&cur) {
+                self.drift_to(cx, &cur);
+            }
+        }
+    }
+
+    /// The session is on a model it must not be on: say so and let the host end it.
+    fn drift_to(&mut self, cx: &mut Ctx, m: &str) {
+        let shown = if self.banned_model(m) {
+            aura_core::denylist::BANNED_PLACEHOLDER.to_string()
+        } else {
+            aura_core::sanitize::mask_trunc(&model_label(m), 80)
+        };
+        let msg = format!(
+            "{} changed the model to {shown} mid-session; the session was stopped",
+            self.agent.to_uppercase()
+        );
+        cx.error(ErrorKind::Agent, &msg, false);
+        self.drift = Some(msg);
     }
 
     /// Fail the start closed with a plain reason about the agent's own model.
@@ -350,11 +361,11 @@ impl Acp {
         let Some(want) = self.want_model.clone() else {
             return self.settle_plain(cx);
         };
-        if aura_core::denylist::is_banned(&want) {
+        if self.banned_model(&want) {
             return self.fail_start(cx, "that model is not allowed");
         }
         let current = self.info.model_reported.clone().unwrap_or_default();
-        if !aura_core::denylist::is_banned(&current) && model_value_is(&current, &want) {
+        if !self.banned_model(&current) && model_value_is(&current, &want) {
             self.info.model_reported = Some(model_label(&current));
             return self.become_ready(cx);
         }
@@ -363,7 +374,7 @@ impl Acp {
             self.model_option.clone(),
             self.model_values
                 .iter()
-                .find(|v| !aura_core::denylist::is_banned(v) && model_value_is(v, &want))
+                .find(|v| !self.banned_model(v) && model_value_is(v, &want))
                 .cloned(),
         ) {
             self.request(
@@ -375,7 +386,7 @@ impl Acp {
         } else if let Some(id) = self
             .model_ids
             .iter()
-            .find(|v| !aura_core::denylist::is_banned(v) && model_value_is(v, &want))
+            .find(|v| !self.banned_model(v) && model_value_is(v, &want))
             .cloned()
         {
             self.request(
@@ -492,12 +503,14 @@ impl Acp {
                     return self.fail(cx, e, "initialize failed");
                 }
                 let r = result.cloned().unwrap_or(Value::Null);
-                self.info.capabilities = json!({
+                // masked before it is kept: a credential an agent echoes in its metadata is never
+                // stored in the session info, whatever the later event masking does
+                self.info.capabilities = aura_core::sanitize::mask_value(&json!({
                     "agentCapabilities": r.get("agentCapabilities").cloned().unwrap_or(Value::Null),
                     "agentInfo": r.get("agentInfo").cloned().unwrap_or(Value::Null),
                     "authMethods": r.get("authMethods").cloned().unwrap_or(Value::Null),
                     "protocolVersion": r.get("protocolVersion").cloned().unwrap_or(Value::Null),
-                });
+                }));
                 self.request(
                     cx,
                     Pending::NewSession,
@@ -558,7 +571,7 @@ impl Acp {
                 if let Some(c) = self.info.capabilities.as_object_mut() {
                     c.insert(
                         "modes".into(),
-                        r.get("modes").cloned().unwrap_or(Value::Null),
+                        aura_core::sanitize::mask_value(r.get("modes").unwrap_or(&Value::Null)),
                     );
                     c.insert("model_ids".into(), json!(self.model_ids));
                 }
@@ -673,6 +686,16 @@ impl Acp {
                     cx.error(ErrorKind::Agent, &format!("set model failed: {msg}"), false);
                 }
                 None => {
+                    // What the reply says is taken in and checked before the change is believed.
+                    if let Some(r) = result {
+                        self.on_model_report(cx, r);
+                    }
+                    if self.drift.is_some() {
+                        return;
+                    }
+                    if self.banned_model(&m) {
+                        return self.drift_to(cx, &m);
+                    }
                     self.info.model_reported = Some(m.clone());
                     cx.emit(Body::Notice {
                         level: "info".into(),

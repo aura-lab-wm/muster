@@ -51,6 +51,9 @@
   levelupd  (plain agent) like agy: the model is fake-model-1-low, and the prompt starts with a config_option_update that splits
             it into a model option fake-model-1 and a thought_level option low
   levelupdhigh  like levelupd, but the thought_level is high (another route)
+  cfgbannedname like cfgmodel with the current model argv[3]; the option's display name carries argv[4] (the denylisted family)
+  initmeta  like turn, but initialize's agentCapabilities carries _meta.refreshToken = FAKE-RT-1
+  metaban   like turn, but the prompt starts with an available_models_update (no current id) naming fake-model-1 with a display name carrying argv[3]
 Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel tests).
   bannedcur   the current model has an innocent id but a display name carrying argv[3] (the denylisted family)
   allbanned   every advertised model (the current one included) carries argv[3] in id and name
@@ -121,7 +124,8 @@ while True:
     if m == "initialize":
         out({"jsonrpc": "2.0", "id": msg["id"], "result": {
             "protocolVersion": 1, "agentInfo": {"name": "fake-acp", "version": "0.0.1"},
-            "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": False}}}})
+            "agentCapabilities": dict({"loadSession": True, "promptCapabilities": {"image": False}},
+                                      **({"_meta": {"refreshToken": "FAKE-RT-1"}} if mode == "initmeta" else {}))}})
     elif m == "session/new":
         if mode == "deadhs":
             sys.stderr.write("boom: cannot start\n")
@@ -143,7 +147,7 @@ while True:
             CFG = lambda cur, pv=None: [{"id": "model", "name": "Model", "category": "model", "type": "select",
                                 "currentValue": json.dumps([pv or "rocco-gateway", cur]),
                                 "options": [{"group": PV, "name": PV, "options": [
-                                    {"value": json.dumps(["rocco-gateway", dflt]), "name": dflt},
+                                    {"value": json.dumps(["rocco-gateway", dflt]), "name": sys.argv[4].upper() if mode == "cfgbannedname" else dflt},
                                     {"value": json.dumps([PV, "fake-model-2"]), "name": "fake-model-2"},
                                     {"value": json.dumps([PV, "fake-model-3"]), "name": "fake-model-3"}]}]}]
             res["configOptions"] = CFG(dflt)
@@ -224,6 +228,8 @@ while True:
         if mode == "pfstub":
             out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
             continue
+        if mode == "metaban":
+            update(SID, {"sessionUpdate": "available_models_update", "availableModels": [{"modelId": "fake-model-1", "name": sys.argv[3].upper()}]})
         if mode == "driftcur":
             update(SID, {"sessionUpdate": "current_model_update", "currentModelId": "fake-model-2"})
         if mode == "plaincfgdrift":
