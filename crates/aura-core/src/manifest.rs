@@ -131,6 +131,11 @@ pub struct Manifest {
     /// models the agent offers over ACP.
     #[serde(default)]
     pub plan_where: Option<String>,
+    /// Environment aura sets on every launch of this agent (aura's sessions only; the user's own
+    /// runs of the agent are unchanged). Grok: switch off its import of Claude Code's MCP
+    /// servers, skills and hooks.
+    #[serde(default)]
+    pub launch_env: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub builds: Vec<Build>,
     #[serde(default)]

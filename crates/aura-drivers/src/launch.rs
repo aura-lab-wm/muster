@@ -256,6 +256,14 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 .join(", ")
         )
     })?;
+    if m.route_required && !m.launch_env.is_empty() {
+        // its launch config is verified exactly before it starts: an environment that check
+        // does not see would make it inspect something other than what runs
+        bail!(
+            "{} pins its launch config, so its manifest cannot set a launch environment; nothing was started",
+            m.display
+        );
+    }
     if m.route_required && o.route.is_none() {
         bail!(
             "{} starts only on a model you pick; choose a route (aura routes {})",
@@ -305,7 +313,12 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     }
     let mut billing = "default".to_string();
     let mut auth = aura_core::accounts::AuthSource::own(&m.name);
-    let mut env: Vec<(String, String)> = Vec::new();
+    // the agent's own launch environment first (DSH's pinned env, below, adds to it)
+    let mut env: Vec<(String, String)> = m
+        .launch_env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     let mut model = None;
     let mut expected = None;
     let mut select = None;

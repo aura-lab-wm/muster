@@ -9,6 +9,7 @@
   hang      one chunk, then waits; session/cancel ends the turn with stopReason cancelled
   autherr   session/new answers an auth error
   authreq   session/new answers "Authentication required" (a sign-in failure aura records)
+  envecho   reports AURA_TEST_LAUNCH_ENV (or "unset") as its agentInfo version and as the one model it offers
   secreterr session/new answers an error that echoes fake credentials
   initerr   initialize answers an error that echoes fake credentials (header, camelCase field, array value)
   nomodel   session/new reports no model
@@ -127,7 +128,7 @@ while True:
         continue
     if m == "initialize":
         out({"jsonrpc": "2.0", "id": msg["id"], "result": {
-            "protocolVersion": 1, "agentInfo": {"name": "fake-acp", "version": "0.0.1"},
+            "protocolVersion": 1, "agentInfo": {"name": "fake-acp", "version": os.environ.get("AURA_TEST_LAUNCH_ENV", "unset") if mode == "envecho" else "0.0.1"},
             "agentCapabilities": dict({"loadSession": True, "promptCapabilities": {"image": False}},
                                       **({"_meta": {"refreshToken": "FAKE-RT-1"}} if mode == "initmeta" else {}))}})
     elif m == "session/new":
@@ -137,6 +138,10 @@ while True:
             os._exit(3)
         if mode == "secreterr":
             out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "auth required: refresh_token=00000000-1111-2222-3333-444444444444 then Cookie: session=fakecookievalue1; theme=x"}})
+            continue
+        if mode == "envecho":
+            seen = "env-" + os.environ.get("AURA_TEST_LAUNCH_ENV", "unset")
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": SID, "models": {"currentModelId": seen, "availableModels": [{"modelId": seen}]}}})
             continue
         if mode == "autherr":
             out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "auth required: run fake login"}})

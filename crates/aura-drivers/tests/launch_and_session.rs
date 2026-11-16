@@ -931,3 +931,74 @@ async fn a_later_set_model_is_refused_unless_it_is_the_pinned_route() {
     .unwrap();
     s.close().await.unwrap();
 }
+
+#[test]
+fn grok_launches_without_claude_code_mcp_servers_skills_or_hooks() {
+    // Grok imports Claude Code's MCP servers, skills and hooks by default: a "say ok" turn
+    // carried ~100k prompt tokens and ran the Claude Stop hooks (21.5 s). aura's launches switch
+    // those three imports off; the user's own `grok` runs are unchanged.
+    let d = tempfile::tempdir().unwrap();
+    let reg = Registry::builtin().unwrap();
+    let planned = |agent: &str, route: &str| {
+        plan(
+            &reg,
+            &PlanOpts {
+                agent: agent.into(),
+                route: Some(route.into()),
+                cwd: d.path().to_path_buf(),
+                catalogue: Some(vec![]),
+                argv_override: Some(vec!["true".into()]),
+                ..PlanOpts::default()
+            },
+            Gateway::default,
+        )
+        .unwrap()
+    };
+    let env = |p: &aura_drivers::launch::Planned| -> Vec<(String, String)> { p.spec.env.clone() };
+    let g = env(&planned("grok", "grok-4.7"));
+    for k in [
+        "GROK_CLAUDE_MCPS_ENABLED",
+        "GROK_CLAUDE_SKILLS_ENABLED",
+        "GROK_CLAUDE_HOOKS_ENABLED",
+    ] {
+        assert!(
+            g.iter().any(|(n, v)| n == k && v == "false"),
+            "{k} not set to false: {g:?}"
+        );
+    }
+    // Claude Code's own instruction files stay on: the user's standing rules still apply
+    assert!(!g
+        .iter()
+        .any(|(n, _)| n == "GROK_CLAUDE_AGENTS_ENABLED" || n == "GROK_CLAUDE_RULES_ENABLED"));
+    // other agents get nothing of it
+    let claude_route = reg.get("claude").unwrap().plan_routes[0].id.clone();
+    assert!(env(&planned("claude", &claude_route)).is_empty());
+    let codex_route = reg.get("codex").unwrap().plan_routes[0].id.clone();
+    assert!(env(&planned("codex", &codex_route)).is_empty());
+}
+
+#[test]
+fn an_agent_whose_config_is_pinned_cannot_carry_a_launch_env() {
+    // DSH's launch config is verified exactly before it starts; an environment it does not
+    // verify would make that check inspect something other than what runs
+    let d = tempfile::tempdir().unwrap();
+    let mut agents = Registry::builtin().unwrap().agents;
+    let dsh = agents.iter_mut().find(|m| m.name == "dsh").unwrap();
+    assert!(dsh.route_required);
+    dsh.launch_env
+        .insert("NODE_OPTIONS".into(), "--require /tmp/x.js".into());
+    let reg = Registry::from_manifests(agents);
+    let e = plan(
+        &reg,
+        &PlanOpts {
+            agent: "dsh".into(),
+            route: Some("claude-nearai-gw-model".into()),
+            cwd: d.path().to_path_buf(),
+            argv_override: Some(vec!["true".into()]),
+            ..PlanOpts::default()
+        },
+        Gateway::default,
+    )
+    .unwrap_err();
+    assert!(format!("{e:#}").contains("launch environment"), "{e:#}");
+}

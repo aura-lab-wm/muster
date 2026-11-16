@@ -123,10 +123,16 @@ struct Session {
 }
 
 impl Session {
-    fn spawn(argv: &[String], timeout: Duration) -> std::io::Result<Session> {
+    /// Start the agent with the manifest's launch environment, as aura's sessions do.
+    fn spawn(
+        argv: &[String],
+        env: &std::collections::BTreeMap<String, String>,
+        timeout: Duration,
+    ) -> std::io::Result<Session> {
         let started = Instant::now();
         let mut child = proc::spawn(
             proc::command(argv)
+                .envs(env)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped()),
@@ -417,7 +423,7 @@ pub fn probe_one(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &Pr
 
 fn probe_one_raw(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &ProbeOpts) -> Value {
     let sheet = base_sheet(m, build, argv);
-    let session = match Session::spawn(argv, opts.timeout) {
+    let session = match Session::spawn(argv, &m.launch_env, opts.timeout) {
         Ok(s) => s,
         Err(e) => {
             let mut sheet = sheet;
@@ -446,7 +452,7 @@ pub fn capture_models(
     argv: &[String],
     opts: &ProbeOpts,
 ) -> Vec<(&'static str, Value)> {
-    let mut s = match Session::spawn(argv, opts.timeout) {
+    let mut s = match Session::spawn(argv, &m.launch_env, opts.timeout) {
         Ok(s) => s,
         Err(e) => {
             return vec![(
