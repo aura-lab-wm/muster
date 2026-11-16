@@ -47,8 +47,12 @@ fn trust(claude_home: &Path, repo: &Path) {
 }
 
 async fn srv(claude_home: &Path) -> Srv {
+    srv_mode(claude_home, "turn").await
+}
+
+async fn srv_mode(claude_home: &Path, mode: &str) -> Srv {
     let home = claude_home.to_path_buf();
-    let s = Srv::with(&[("claude", fake("agent_claude.py", "turn"))], move |c| {
+    let s = Srv::with(&[("claude", fake("agent_claude.py", mode))], move |c| {
         c.claude_home = home;
     })
     .await;
@@ -595,5 +599,33 @@ async fn context_window_comes_from_the_last_complete_api_call() {
     assert_eq!(cw["current_usage"]["output_tokens"], 9, "{cw}");
     assert_eq!(cw["total_input_tokens"], 1504, "{cw}");
     assert_eq!(cw["total_output_tokens"], 9, "{cw}");
+    s.stop().await;
+}
+
+/// Claude's documented `message_delta` usage is output-only; the call's input and cache numbers
+/// are on its `message_start`. The status line still reports the LAST call's full record, not the
+/// turn's aggregate and not an older call's.
+#[tokio::test]
+async fn output_only_deltas_still_give_the_last_calls_input_and_cache() {
+    let nohome = tempfile::tempdir().unwrap();
+    let dump = tempfile::tempdir().unwrap();
+    let s = srv_mode(nohome.path(), "partial").await;
+    let id = s.start_session("claude", "bypass").await;
+    let out = dump.path().join("out");
+    configure(&s.repo(), &cmd("dump", Some(&out)), None);
+    turn(&s, &id).await;
+    view(&s, &id, "").await;
+    let stdin: Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("stdin.json")).unwrap()).unwrap();
+    let cw = &stdin["context_window"];
+    // call 2 of the turn: input 4, cache read 1500, cache creation 0, output 9
+    assert_eq!(cw["current_usage"]["input_tokens"], 4, "{cw}");
+    assert_eq!(cw["current_usage"]["cache_read_input_tokens"], 1500, "{cw}");
+    assert_eq!(
+        cw["current_usage"]["cache_creation_input_tokens"], 0,
+        "{cw}"
+    );
+    assert_eq!(cw["current_usage"]["output_tokens"], 9, "{cw}");
+    assert_eq!(cw["total_input_tokens"], 1504, "{cw}");
     s.stop().await;
 }

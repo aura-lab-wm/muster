@@ -618,6 +618,45 @@ fn stray_then_fixture(script: &str) -> Vec<String> {
 
 // ---------------------------------------------------------------- Claude stream-json
 
+/// Each API call's `usage` event is complete: Claude's `message_delta` usage may carry only the
+/// output tokens, so the call's input and cache numbers come from its `message_start`. The turn's
+/// aggregate (the `result` usage) is the last `usage` event before `turn_end`.
+#[tokio::test]
+async fn claude_per_call_usage_is_assembled_from_message_start_and_output_only_deltas() {
+    let mut r = rig(Kind::Claude);
+    let spec = r.spec(Kind::Claude, "partial");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "hi".into() })
+        .await
+        .unwrap();
+    let mut evs = r.until(is_end).await;
+    r.driver.close().await.unwrap();
+    evs.extend(r.rest().await);
+    let usage: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match &e.body {
+            Body::Usage {
+                input,
+                output,
+                cache_read,
+                cache_write,
+                ..
+            } => Some((*input, *output, *cache_read, *cache_write)),
+            _ => None,
+        })
+        .collect();
+    // call 1, call 2, then the turn's aggregate
+    assert_eq!(
+        usage,
+        vec![
+            (Some(3), Some(40), Some(1000), Some(500)),
+            (Some(4), Some(9), Some(1500), Some(0)),
+            (Some(7), Some(49), Some(2500), Some(500)),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn claude_full_turn_matches_the_golden_stream() {
     let mut r = rig(Kind::Claude);

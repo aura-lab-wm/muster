@@ -8,6 +8,8 @@
   hang   init and one delta, then waits for SIGINT and ends the turn with an error result
   error  the result is an error (rate limited)
   secrets like turn, but the text, the tool output and the edit carry credentials, one split across deltas
+  partial   like turn, but each message_delta usage is OUTPUT-ONLY ({"output_tokens": N}), the documented
+            shape: the call's input and cache numbers are only on its message_start
   ctlok     like turn, and answers a set_model control_request with a success control_response (same request_id)
   ctlrefuse like ctlok, but the control_response is an error ("model not available on this plan")
   ctldelay  like ctlok, but the success arrives 0.6 s late
@@ -216,7 +218,7 @@ while True:
     ev({"type": "content_block_stop", "index": 2})
     out({"type": "assistant", "message": {"id": "msg_1", "model": msg_model, "content": [
         {"type": "tool_use", "id": TID, "name": "Bash", "input": {"command": "ls -la", "description": "list"}}]}, "session_id": SID})
-    ev({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": USAGE})
+    ev({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 40} if mode == "partial" else USAGE})
     ev({"type": "message_stop"})
     if mode == "realsub":
         # a subagent's own messages, on its own model
@@ -238,7 +240,7 @@ while True:
     ev({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
     ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "pong"}})
     ev({"type": "content_block_stop", "index": 0})
-    ev({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"input_tokens": 4, "cache_read_input_tokens": 1500, "cache_creation_input_tokens": 0, "output_tokens": 9}})
+    ev({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 9} if mode == "partial" else {"input_tokens": 4, "cache_read_input_tokens": 1500, "cache_creation_input_tokens": 0, "output_tokens": 9}})
     ev({"type": "message_stop"})
     out({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "rateLimitType": "seven_day", "utilization": 0.73, "resetsAt": 1795096800}})
     if mode == "error":
