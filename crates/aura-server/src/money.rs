@@ -1235,6 +1235,8 @@ mod tests {
         let rec = rec_of(&[("a", "claude", route, NOW - 600, 4.0, false)]);
         let missing = load_ledger_from(&dir.path().join("spend.jsonl"), 0).unwrap_err();
         std::fs::create_dir(dir.path().join("folder.jsonl")).unwrap();
+        // a file the reader cannot open is added on Unix only
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut errors = vec![
             ("missing", missing),
             (
