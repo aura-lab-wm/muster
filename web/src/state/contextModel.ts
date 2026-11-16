@@ -92,13 +92,17 @@ export function niceTicks(max: number): number[] {
   return Array.from({ length: n + 1 }, (_, i) => i * step);
 }
 
-/** A ContextView with every number made safe, bounded in count, and no figure above the window. */
+/**
+ * A ContextView with every number made safe and bounded in count. History (the series) is bounded by sane() only: a window
+ * that changed (1M, then 200k) must not rewrite what an earlier turn held. Only the CURRENT figures (latest total, threshold)
+ * are capped at the current window, because the memory map draws them inside it.
+ */
 function cleanView(v: ContextView, fallbackMax?: number | null): ContextView {
   const l = v.latest;
   const max = sane(l?.max) || sane(fallbackMax);
   const cap = (x: unknown) => { const n = sane(x); return max > 0 ? Math.min(n, max) : n; };
   const series = (Array.isArray(v.series) ? v.series : []).slice(-MAX_POINTS).map((p) => ({
-    ...p, turn: sane(p.turn), total: cap(p.total), cache_read: p.cache_read == null ? null : cap(p.cache_read),
+    ...p, turn: sane(p.turn), total: sane(p.total), cache_read: p.cache_read == null ? null : sane(p.cache_read),
   }));
   if (!l) return { ...v, series };
   const cleanCount = <T extends { tokens: number }>(r: T): T => ({ ...r, tokens: sane(r.tokens) });
@@ -180,9 +184,11 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
   const v = cleanView(raw, fallbackMax);
   const l = v.latest;
   const last = v.series.length ? v.series[v.series.length - 1] : null;
-  const total = l?.total ?? last?.total;
   const max = l?.max || sane(fallbackMax);
-  if (total == null) return null;
+  // the current total sits inside the current window (the memory map draws it there); history is not capped
+  const total0 = l?.total ?? last?.total;
+  if (total0 == null) return null;
+  const total = max > 0 ? Math.min(total0, max) : total0;
   const threshold = l?.autocompact_threshold ?? null;
   const w = (t: number) => (max > 0 ? (t * 100) / max : 0);
 
@@ -249,7 +255,7 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
     kpis: {
       used: total,
       pctWindow: max > 0 ? w(total) : null,
-      cacheRead: last?.cache_read ?? null,
+      cacheRead: last?.cache_read == null ? null : max > 0 ? Math.min(last.cache_read, max) : last.cache_read,
       toCompaction: max > 0 && threshold != null ? Math.max(0, threshold - total) : null,
       toolCalls: l ? sum(calls.map((c) => c.calls)) : null,
       mcpConnected: l ? status.connected : null,
