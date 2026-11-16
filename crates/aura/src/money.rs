@@ -33,11 +33,20 @@ pub fn summary(d: &Value) -> String {
     } else {
         "today"
     };
+    let incomplete = d["charged"]["incomplete"] == true;
     o += &format!(
-        "Charged {range}: {}   (~API value, not billed: ~{})\n",
+        "Charged {range}: {}{}   (~API value, not billed: ~{})\n",
         usd(&d["charged"]["total_usd"]),
+        if incomplete {
+            " or more (incomplete)"
+        } else {
+            ""
+        },
         usd(&d["est"]["api_value_usd"])
     );
+    if let Some(n) = d["charged"]["incomplete_note"].as_str() {
+        o += &format!("  {n}\n");
+    }
     for (title, key) in [
         ("By agent", "agent"),
         ("By provider", "provider"),
@@ -107,10 +116,15 @@ pub fn summary(d: &Value) -> String {
     o += "\nLast 7 days (charged; ~API value)\n";
     for day in d["history"]["days"].as_array().into_iter().flatten() {
         o += &format!(
-            "  {}  {:>9}   ~{}\n",
+            "  {}  {:>9}   ~{}{}\n",
             day["day"].as_str().unwrap_or("?"),
             usd(&day["charged_usd"]),
-            usd(&day["api_value_usd"])
+            usd(&day["api_value_usd"]),
+            if day["incomplete"] == true {
+                "   incomplete"
+            } else {
+                ""
+            }
         );
     }
     o += "\nSources\n";
@@ -161,5 +175,32 @@ mod tests {
         assert!(s.contains("Outside aura") && s.contains("agent-patcher meter ledger"));
         assert!(s.contains("~$0.030") || s.contains("~$0.03"));
         assert!(s.contains("No provider balance is available"));
+        assert!(!s.contains("ncomplete"), "{s}");
+    }
+
+    #[test]
+    fn an_incomplete_total_and_its_days_are_marked() {
+        let note = "Incomplete: the meter's ledger was read only from 2026-11-14T12:00 (local). Spend outside aura before then is not known, so this total may be low.";
+        let d = json!({"since": "7d",
+            "charged": {"total_usd": 10.5, "incomplete": true, "incomplete_note": note, "rows": {}},
+            "est": {"api_value_usd": 0.0}, "plan_windows": [], "balances": [],
+            "history": {"days": [
+                {"day": "2026-11-14", "charged_usd": 10.0, "api_value_usd": 0.0, "incomplete": true},
+                {"day": "2026-11-15", "charged_usd": 0.5, "api_value_usd": 0.0, "incomplete": false}]},
+            "source_details": []});
+        let s = summary(&d);
+        assert!(
+            s.contains("Charged last 7 days: $10.50 or more (incomplete)"),
+            "{s}"
+        );
+        assert!(s.contains(note), "{s}");
+        assert!(
+            s.contains("2026-11-14     $10.00   ~$0   incomplete"),
+            "{s}"
+        );
+        assert!(
+            !s.contains("2026-11-15      $0.50   ~$0   incomplete"),
+            "{s}"
+        );
     }
 }

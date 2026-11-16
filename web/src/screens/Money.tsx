@@ -9,7 +9,7 @@ import { ago, resetDate, usd } from "../format";
 import { useAsync } from "../state/store";
 import { Who } from "../components/Who";
 import {
-  barLayout, isStale, money, rowsOf, shortDay,
+  barLayout, incompleteOf, isStale, money, rowsOf, shortDay,
   type BalanceX, type HistoryDay, type MoneyDocX, type Row, type SourceDetail, type WindowX,
 } from "./moneyModel";
 
@@ -114,10 +114,11 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
   const { bars, max } = barLayout(days, pw, ph);
   const ticks = [0, 0.5, 1].map((f) => f * max);
   const total = days.reduce((a, d) => a + d.charged_usd, 0);
+  const partly = days.some((d) => d.incomplete);
   const span = days.length ? `${shortDay(days[0].day).weekday} ${shortDay(days[0].day).date} to ${shortDay(days[days.length - 1].day).weekday} ${shortDay(days[days.length - 1].day).date}` : "";
   return (
     <section className="mn-sec" aria-label="Last 7 days">
-      <Head right={`${span ? `${span} · ` : ""}${money(total)} charged in 7 days`}>Last 7 days</Head>
+      <Head right={`${span ? `${span} · ` : ""}${partly ? "at least " : ""}${money(total)} charged in 7 days`}>Last 7 days</Head>
       <div className="mn-chartwrap">
         {!asTable && (
           <div className="mn-scroll">
@@ -134,16 +135,17 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
                 })}
                 {bars.map((b) => {
                   const s = shortDay(b.day);
+                  const inc = days.find((x) => x.day === b.day)?.incomplete === true;
                   const cx = b.x + b.w / 2;
                   const top = Math.max(b.h, 2);
                   return (
                     <g key={b.day}>
-                      <title>{`${s.weekday} ${s.date}: ${money(b.value)} charged, ~${money(b.est)} API value`}</title>
+                      <title>{`${s.weekday} ${s.date}: ${inc ? "at least " : ""}${money(b.value)} charged${inc ? " (incomplete: the meter's ledger does not cover the whole day)" : ""}, ~${money(b.est)} API value`}</title>
                       <rect x={b.x} y={ph - top} width={b.w} height={top} fill={b.value > 0 ? "var(--bar-live)" : "var(--bar)"} />
                       {b.est > 0 && <path d={`M${b.x - 9} ${b.estY} H${b.x + b.w + 9}`} stroke="var(--cache)" strokeWidth={2.5} strokeDasharray="5 3" />}
                       {b.value > 0 && <text x={cx} y={b.y - 6} textAnchor="middle" className="mn-val">{money(b.value)}</text>}
                       <text x={cx} y={ph + 20} textAnchor="middle" className="mn-day">{s.weekday} {s.date.split(" ")[1]}</text>
-                      <text x={cx} y={ph + 36} textAnchor="middle" className="mn-sub">{money(b.value)}</text>
+                      <text x={cx} y={ph + 36} textAnchor="middle" className="mn-sub">{inc ? `≥ ${money(b.value)}` : money(b.value)}</text>
                     </g>
                   );
                 })}
@@ -162,7 +164,7 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
             <thead><tr><th scope="col">Day</th><th scope="col" className="r">Charged</th><th scope="col" className="r">~API value</th></tr></thead>
             <tbody>
               {days.map((x) => (
-                <tr key={x.day}><th scope="row">{x.day}</th><td className="r">{money(x.charged_usd)}</td><td className="r">~{money(x.api_value_usd)}</td></tr>
+                <tr key={x.day}><th scope="row">{x.day}{x.incomplete && <> <span className="mn-stale">Incomplete</span></>}</th><td className="r">{x.incomplete ? "at least " : ""}{money(x.charged_usd)}</td><td className="r">~{money(x.api_value_usd)}</td></tr>
               ))}
             </tbody>
           </table>
@@ -201,9 +203,10 @@ export function MoneyScreen() {
   const { data, error, refreshing } = useAsync(() => api.money(since), [since], `money:${since}`);
   const d = data as unknown as MoneyDocX | null;
   const period = since === "today" ? "today" : "last 7 days";
+  const incomplete = d && incompleteOf(d);
   const lead = d && (
     <div className="ph-lead">
-      <div><div className="big">{usd(d.charged.total_usd)}</div><span className="lbl">Charged</span></div>
+      <div><div className="big">{usd(d.charged.total_usd)}</div><span className="lbl">{incomplete ? <>Charged, at least <span className="mn-stale" data-testid="mn-incomplete">Incomplete</span></> : "Charged"}</span></div>
       <div><div className="big sm">{usd(d.est.api_value_usd, true)}</div><span className="lbl">API value (estimate)</span></div>
     </div>
   );
@@ -218,6 +221,7 @@ export function MoneyScreen() {
               <button type="button" className={since === "7d" ? "on" : undefined} aria-pressed={since === "7d"} onClick={() => setSince("7d")}>7 days</button>
             </div>
             {d && <div className="mn-sum">Agent, provider and billing each add up to {usd(d.charged.total_usd)}</div>}
+            {incomplete && <div className="mn-sum" role="note" data-testid="mn-incomplete-note">{incomplete}</div>}
           </>
         }
       />

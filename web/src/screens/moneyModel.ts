@@ -2,7 +2,11 @@
 import type { MoneyDoc } from "../api/types";
 
 export interface Row { id: string; label: string; usd: number; note?: string | null }
-export interface HistoryDay { day: string; charged_usd: number; by_billing: Record<string, number>; api_value_usd: number }
+export interface HistoryDay {
+  day: string; charged_usd: number; by_billing: Record<string, number>; api_value_usd: number;
+  /** The meter's ledger read does not reach this day from its start: the amount is a floor. */
+  incomplete?: boolean;
+}
 export interface SourceDetail { name: string; gives?: string; kind?: string; used: boolean; why?: string; error?: string | null }
 export interface WindowX {
   provider: string; provider_label?: string; window: string; label?: string; used_pct: number;
@@ -14,7 +18,11 @@ export interface BalanceX { provider: string; label?: string; usd: number; cap_u
 
 /** `MoneyDoc` plus the fields this screen reads that older servers do not send. */
 export type MoneyDocX = Omit<MoneyDoc, "plan_windows" | "balances"> & {
-  charged: MoneyDoc["charged"] & { rows?: { agent: Row[]; provider: Row[]; billing: Row[] }; reconciled?: boolean };
+  charged: MoneyDoc["charged"] & {
+    rows?: { agent: Row[]; provider: Row[]; billing: Row[] }; reconciled?: boolean;
+    /** Part of the period is not in the meter's ledger read: the total is a floor. */
+    incomplete?: boolean; incomplete_note?: string | null;
+  };
   plan_windows: WindowX[];
   plan_windows_missing?: { provider: string; provider_label?: string; label: string; reason: string }[];
   balances: BalanceX[];
@@ -29,6 +37,12 @@ export function rowsOf(d: MoneyDocX, key: "agent" | "provider" | "billing"): Row
   if (r) return r;
   const m = key === "agent" ? d.charged.by_agent : key === "provider" ? d.charged.by_provider : d.charged.by_billing;
   return Object.entries(m).map(([id, usd]) => ({ id, label: id, usd })).sort((a, b) => b.usd - a.usd);
+}
+
+/** Why the charged total is incomplete (the server's own words), or null when it is complete. */
+export function incompleteOf(d: MoneyDocX): string | null {
+  if (d.charged.incomplete !== true) return null;
+  return d.charged.incomplete_note ?? "Incomplete: part of this period is not in the meter's ledger, so this total may be low.";
 }
 
 /** The top of a chart axis: 1, 2, 2.5, 5 or 10 times a power of ten above the largest value. */

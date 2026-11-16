@@ -282,9 +282,13 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         BTreeMap<String, f64>,
         BTreeMap<String, f64>,
     );
-    // aura's own charged turn rows (metered routes, non-estimate) and estimates, per local day
-    let mut aura: [Maps; 7] = Default::default();
-    let mut aura_sum = [0.0f64; 7];
+    // aura's own charged turn rows (metered routes, non-estimate) and estimates, per local day.
+    // Each day's rows are split where the ledger's read starts ([0] before it, [1] from it on):
+    // before that moment aura's rows are the only record, from it the ledger is. With no ledger
+    // every row is [1] (the meter's report, when it stands in, covers its whole day).
+    let cut = tools.ledger.as_ref().map_or(0, |l| l.covers_from);
+    let mut aura: [[Maps; 2]; 7] = Default::default();
+    let mut aura_sum = [[0.0f64; 2]; 7];
     let mut h_est = [0.0f64; 7];
     let mut rows = 0u64;
     for r in i.rec.values() {
@@ -292,7 +296,10 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         let (agent, route) = (l["agent"].as_str().unwrap_or("?"), l["route"].as_str());
         let billing = recent::billing_of(l);
         for t in &r.turns {
-            let Some(d) = t["ts"].as_str().and_then(parse_rfc3339).and_then(day_of) else {
+            let Some(ts) = t["ts"].as_str().and_then(parse_rfc3339) else {
+                continue;
+            };
+            let Some(d) = day_of(ts) else {
                 continue;
             };
             if d >= first_day {
@@ -302,10 +309,11 @@ pub fn compute(i: &Input) -> Result<Value, String> {
                 continue;
             };
             if billing == "metered" && t["est"] != json!(true) {
-                aura_sum[d] += c;
-                add(&mut aura[d].0, agent, c);
-                add(&mut aura[d].1, &provider_of(agent, route), c);
-                add(&mut aura[d].2, billing, c);
+                let s = usize::from(ts >= cut);
+                aura_sum[d][s] += c;
+                add(&mut aura[d][s].0, agent, c);
+                add(&mut aura[d][s].1, &provider_of(agent, route), c);
+                add(&mut aura[d][s].2, billing, c);
             } else {
                 h_est[d] += c;
             }
@@ -321,17 +329,23 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     // the meter's charged total and providers, per local day: from its ledger file for every day
     // it covers, else (no ledger file) from its report, for today only
     let mut meter_day: [Option<(f64, BTreeMap<String, f64>)>; 7] = Default::default();
+    // a day the ledger's read does not reach from its start: spend outside aura before the read
+    // starts is not known, so that day's charged amount is a floor
+    let mut incomplete = [false; 7];
     let mut ledger_note = "agent-patcher meter ledger";
     let mut ledger_today = None;
+    let mut incomplete_note = Value::Null;
     match &tools.ledger {
         Some(l) => {
             ledger_note = "meter ledger spend.jsonl";
             for (d, slot) in meter_day.iter_mut().enumerate() {
-                // a day that ended before the read starts is not known to the ledger
-                let end = hist_start + (d as u64 + 1) * 86400;
-                if l.covers_from < end {
+                // a day that ended before the read starts is not known to the ledger; a day it
+                // starts inside is known only from that moment on
+                let start = hist_start + d as u64 * 86400;
+                if l.covers_from < start + 86400 {
                     *slot = Some((0.0, BTreeMap::new()));
                 }
+                incomplete[d] = l.covers_from > start;
             }
             let mut n = 0u64;
             for r in &l.rows {
@@ -349,12 +363,18 @@ pub fn compute(i: &Input) -> Result<Value, String> {
             ledger_today = meter_day[6].as_ref().map(|m| m.0);
             let partial = l.covers_from > hist_start;
             let from = rfc3339((l.covers_from.min(now) as i64 + i.offset).max(0) as u64);
+            if incomplete[first_day..].contains(&true) {
+                incomplete_note = json!(format!(
+                    "Incomplete: the meter's ledger was read only from {} (local). Spend outside aura before then is not known, so this total may be low.",
+                    &from[..16]
+                ));
+            }
             sources.push(json!({
                 "name": "meter spend.jsonl", "kind": "ledger", "gives": "ledger", "used": true, "rows": n,
                 "covers": if partial { json!(format!("from {} (local)", &from[..16])) } else { json!("every day shown") },
                 "note": "the meter's own record of every per-token call; the same file `rocco-meter spend` reads",
                 "why": if partial {
-                    format!("The meter's per-call ledger, read only from {} (local); days before that count aura's own metered turns.", &from[..16])
+                    format!("The meter's per-call ledger, read only from {} (local); before that only aura's own metered turns are counted, so those days are incomplete.", &from[..16])
                 } else {
                     "The meter's per-call ledger: every day's charged total, aura sessions or not. Spend with no aura session is shown as Outside aura.".into()
                 },
@@ -443,30 +463,48 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     }
 
     // each day: aura's rows, or the meter's total with what aura's rows do not explain as
-    // "outside aura" (adding the two would count the same spend twice)
+    // "outside aura" (adding the two would count the same spend twice). On a day the ledger's
+    // read starts inside, the two parts are disjoint: aura's rows before the read, plus the
+    // meter's total (or aura's rows, when more) from it on.
+    let merge = |dst: &mut BTreeMap<String, f64>, src: &BTreeMap<String, f64>| {
+        for (k, v) in src {
+            add(dst, k, *v);
+        }
+    };
     let (mut by_agent, mut by_provider, mut by_billing) = Maps::default();
     let (mut total, mut est_total, mut outside_usd) = (0.0, 0.0, 0.0);
     let mut h_charged = [0.0f64; 7];
     for d in 0..7 {
-        let (mut a, mut p, mut b) = aura[d].clone();
-        let mut t = aura_sum[d];
-        if let Some((spent, prov)) = &meter_day[d] {
-            t = spent.max(aura_sum[d]).max(sum(prov));
-            p = prov.clone();
-            let resid = t - sum(&p);
-            if resid > 1e-9 {
-                add(&mut p, "unattributed", resid);
-            }
-            b.clear();
-            if t > 0.0 {
-                add(&mut b, "metered", t);
-            }
-            let out = t - aura_sum[d];
-            if out > 1e-9 {
-                add(&mut a, OUTSIDE, out);
-                if d >= first_day {
-                    outside_usd += out;
+        let [before, after] = &aura[d];
+        let [before_sum, after_sum] = aura_sum[d];
+        let (mut a, mut p, mut b) = before.clone();
+        merge(&mut a, &after.0);
+        let t;
+        match &meter_day[d] {
+            Some((spent, prov)) => {
+                let covered = spent.max(after_sum).max(sum(prov));
+                t = before_sum + covered;
+                merge(&mut p, prov);
+                let resid = covered - sum(prov);
+                if resid > 1e-9 {
+                    add(&mut p, "unattributed", resid);
                 }
+                b.clear();
+                if t > 0.0 {
+                    add(&mut b, "metered", t);
+                }
+                let out = covered - after_sum;
+                if out > 1e-9 {
+                    add(&mut a, OUTSIDE, out);
+                    if d >= first_day {
+                        outside_usd += out;
+                    }
+                }
+            }
+            None => {
+                t = before_sum + after_sum;
+                merge(&mut p, &after.1);
+                merge(&mut b, &after.2);
             }
         }
         h_charged[d] = t;
@@ -544,7 +582,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     // same figure its breakdown sums to
     let history_note = match &tools.ledger {
         Some(l) if l.covers_from <= hist_start => "Every day is the meter's ledger (spend.jsonl) total, aura sessions or not; spend with no aura session is Outside aura.",
-        Some(_) => "Days the meter's ledger covers use its total; days before it count aura's own metered turns.",
+        Some(_) => "Days the meter's ledger covers use its total. Before its read starts only aura's own metered turns are counted, so those days are marked incomplete.",
         None if meter_meta.is_null() => "No meter ledger was read: every day counts aura's own metered turns.",
         None => "Days before today count aura's own metered turns; the meter's total is used for today.",
     };
@@ -553,7 +591,8 @@ pub fn compute(i: &Input) -> Result<Value, String> {
             let day =
                 rfc3339(((hist_start + d as u64 * 86400) as i64 + i.offset + 12 * 3600) as u64);
             json!({"day": &day[..10], "charged_usd": h_charged[d],
-                   "by_billing": {"metered": h_charged[d]}, "api_value_usd": h_est[d]})
+                   "by_billing": {"metered": h_charged[d]}, "api_value_usd": h_est[d],
+                   "incomplete": incomplete[d]})
         })
         .collect();
 
@@ -590,7 +629,8 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         "since": since,
         "charged": {"total_usd": total, "by_agent": by_agent, "by_provider": by_provider, "by_billing": by_billing,
                     "rows": {"agent": agent_rows, "provider": provider_rows, "billing": billing_rows},
-                    "outside_aura": outside, "reconciled": reconciled},
+                    "outside_aura": outside, "reconciled": reconciled,
+                    "incomplete": !incomplete_note.is_null(), "incomplete_note": incomplete_note},
         "est": {"api_value_usd": est_total, "estimate": true,
                 "note": "API-list value of plan routes and estimated usage; not billed"},
         "plan_windows": windows,
@@ -1059,6 +1099,61 @@ mod tests {
             .find(|s| s["name"] == "meter spend.jsonl")
             .unwrap();
         assert!(src["why"].as_str().unwrap().contains("only from"), "{src}");
+    }
+
+    #[test]
+    fn a_day_the_ledger_tail_starts_inside_adds_auras_morning_to_the_ledgers_afternoon() {
+        // yesterday: $4 of aura turns in the morning, then the tail of spend.jsonl starts at noon
+        // and records $6 of outside spend; the morning is before the ledger, so neither source
+        // alone is the day: it is $4 + $6, not max($4, $6)
+        let midnight = midnight_at(NOW, 0);
+        let (day5, noon5) = (midnight - 86400, midnight - 86400 + 12 * 3600);
+        let route = "claude-nearai-qwen3.8-27b-abliterated";
+        let mut tools = ledger_of(&[(noon5, "nearai", 6.0), (midnight + 60, "nearai", 0.5)]);
+        tools.ledger.as_mut().unwrap().covers_from = noon5;
+        let rec = rec_of(&[
+            ("a", "claude", route, day5 + 8 * 3600, 3.0, false),
+            ("a", "claude", route, day5 + 9 * 3600, 1.0, false),
+        ]);
+        let d = doc(&rec, &tools, "7d");
+        assert_reconciled(&d);
+        assert_eq!(d["history"]["days"][5]["charged_usd"], 10.0, "{d}");
+        assert_eq!(d["charged"]["total_usd"], 10.5);
+        assert_eq!(d["charged"]["by_agent"]["claude"], 4.0);
+        assert_eq!(d["charged"]["by_agent"][OUTSIDE], 6.5);
+        assert_eq!(d["charged"]["by_provider"]["nearai"], 10.5);
+        assert_eq!(d["charged"]["by_billing"]["metered"], 10.5);
+        // the total is known to be incomplete: outside spend before noon is not in the read
+        assert_eq!(d["charged"]["incomplete"], true);
+        assert!(
+            d["charged"]["incomplete_note"]
+                .as_str()
+                .unwrap()
+                .contains("not known"),
+            "{d}"
+        );
+        assert_eq!(d["history"]["days"][5]["incomplete"], true);
+        assert_eq!(d["history"]["days"][6]["incomplete"], false);
+        // today is wholly inside the ledger: complete
+        let t = doc(&rec, &tools, "today");
+        assert_reconciled(&t);
+        assert_eq!(t["charged"]["total_usd"], 0.5);
+        assert_eq!(t["charged"]["incomplete"], false);
+        assert!(t["charged"]["incomplete_note"].is_null());
+        // an aura turn after noon is inside the ledger's own total: not counted twice
+        let rec = rec_of(&[
+            ("a", "claude", route, day5 + 8 * 3600, 4.0, false),
+            ("a", "claude", route, noon5 + 600, 1.0, false),
+        ]);
+        let d = doc(&rec, &tools, "7d");
+        assert_reconciled(&d);
+        assert_eq!(d["history"]["days"][5]["charged_usd"], 10.0, "{d}");
+        assert_eq!(d["charged"]["by_agent"]["claude"], 5.0);
+        assert_eq!(d["charged"]["by_agent"][OUTSIDE], 5.5);
+        // a ledger read whole is complete for every day
+        let d = doc(&rec, &ledger_of(&[(noon5, "nearai", 6.0)]), "7d");
+        assert_eq!(d["charged"]["incomplete"], false);
+        assert_eq!(d["history"]["days"][5]["charged_usd"], 6.0);
     }
 
     #[test]

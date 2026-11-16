@@ -12,8 +12,9 @@
 //! - the output of [`Identity::to_json`] has exactly the keys in [`IDENTITY_KEYS`], and no full
 //!   email: addresses are masked (`a***@domain`) and the match key is a digest. Only
 //!   `aura accounts --reveal` shows a full address ([`Identity::to_json_revealed`]).
-//! - a Codex build's launcher script (a small text file its manifest names) is read for its
-//!   `--profile` name only, and the profile's config for its provider fields only.
+//! - a Codex build's launcher script (a small text file its manifest names, else the binary the
+//!   registry resolves for the default build) is read for its `--profile` name only, and the
+//!   profile's config for its provider fields only.
 
 use crate::manifest::{Build, Manifest};
 use crate::{paths, proc, providers, sanitize};
@@ -620,8 +621,45 @@ fn profile_flag<'a>(args: impl IntoIterator<Item = &'a str>) -> Option<String> {
     None
 }
 
+/// The argv a Codex build starts with, for its profile: the build's own `exec`, else the binary
+/// the registry resolves for the agent (what [`registry::build_prefix`] runs when `exec` is
+/// empty). The default build has no `exec`, and the binary it resolves to can be a wrapper that
+/// supplies `--profile` itself.
+///
+/// [`registry::build_prefix`]: crate::registry::build_prefix
+fn codex_launcher(m: &Manifest, build: Option<&Build>) -> Vec<String> {
+    match build {
+        Some(b) if !b.exec.is_empty() => b.exec.clone(),
+        _ => crate::registry::resolve(m)
+            .map(|r| vec![r.path.to_string_lossy().into_owned()])
+            .unwrap_or_default(),
+    }
+}
+
+/// A launcher script's text: only a regular file of at most [`LAUNCHER_CAP`] bytes that is UTF-8.
+/// The checks are made on the opened handle (a swap after a path check cannot change what is
+/// read), the read stops one byte past the cap, and on Unix the open does not wait on a FIFO.
+fn read_launcher(path: &Path) -> Option<String> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NONBLOCK);
+    let f = o.open(path).ok()?;
+    let md = f.metadata().ok()?;
+    if !md.is_file() || md.len() > LAUNCHER_CAP {
+        return None;
+    }
+    let mut v = Vec::new();
+    f.take(LAUNCHER_CAP + 1).read_to_end(&mut v).ok()?;
+    if v.len() as u64 > LAUNCHER_CAP {
+        return None;
+    }
+    String::from_utf8(v).ok()
+}
+
 /// The Codex profile a build runs with: on its own argv, else on the line of the launcher script
-/// it names that runs `codex` (a small text file; only the profile name is kept).
+/// it starts (see [`codex_launcher`]) that runs `codex` (a small text file; only the profile name
+/// is kept).
 fn codex_profile(exec: &[String], home: &Path) -> Option<String> {
     if let Some(p) = profile_flag(exec.iter().skip(1).map(String::as_str)) {
         return Some(p);
@@ -631,11 +669,7 @@ fn codex_profile(exec: &[String], home: &Path) -> Option<String> {
         Some(r) => home.join(r),
         None => PathBuf::from(first),
     };
-    let md = std::fs::metadata(&path).ok()?;
-    if !md.is_file() || md.len() > LAUNCHER_CAP {
-        return None;
-    }
-    let text = String::from_utf8(read_capped(&path)?).ok()?;
+    let text = read_launcher(&path)?;
     text.lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .find_map(|l| {
@@ -1134,8 +1168,8 @@ fn resolve_identity(
             }
         }
         "codex" => {
-            let exec: &[String] = build.map(|b| b.exec.as_slice()).unwrap_or(&[]);
-            match codex_cred(exec, home, env) {
+            let exec = codex_launcher(m, build);
+            match codex_cred(&exec, home, env) {
                 CodexCred::Provider { label, source } => {
                     let mut x = mk(
                         "api_key",
@@ -1738,7 +1772,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(", ");
         let t = format!(
-            "name = \"{name}\"\ndisplay = \"X\"\ndriver = \"acp\"\nversion_args = [\"--version\"]\nheadless_args = []\n[binary]\nname = \"{name}\"\n[[builds]]\nname = \"b\"\nexec = [{exec}]\n"
+            "name = \"{name}\"\ndisplay = \"X\"\ndriver = \"acp\"\nversion_args = [\"--version\"]\nheadless_args = []\n[binary]\nname = \"aura-test-absent-{name}\"\n[[builds]]\nname = \"b\"\nexec = [{exec}]\n"
         );
         toml::from_str(&t).unwrap()
     }
@@ -2596,6 +2630,86 @@ mod tests {
             None,
         );
         assert_eq!(l.key().as_deref(), Some("openai:acct-1"));
+    }
+
+    #[test]
+    fn a_default_codex_build_reads_the_profile_of_the_launcher_it_resolves_to() {
+        // the default build has no exec: it runs the binary the registry resolves, which can be a
+        // wrapper that supplies `--profile`; that profile's provider key is the credential, so the
+        // ChatGPT account (and its plan windows) must not be shown for it
+        let d = tempfile::tempdir().unwrap();
+        let tok = jwt(
+            r#"{"email":"cx@example.test","https://api.openai.com/auth":{"chatgpt_plan_type":"pro"}}"#,
+        );
+        put(
+            d.path(),
+            "cx/auth.json",
+            &format!(
+                r#"{{"auth_mode":"chatgpt","tokens":{{"id_token":"{tok}","account_id":"acct-1"}}}}"#
+            ),
+        );
+        put(
+            d.path(),
+            "cx/paid.config.toml",
+            &format!(
+                "model_provider = \"paid\"\n[model_providers.paid]\nname = \"Paid AI\"\nenv_key = \"PAID_API_KEY\"\nhttp_headers = {{ Authorization = \"{FAKE_SECRET}\" }}\n"
+            ),
+        );
+        let env = Env {
+            codex_home: Some(d.path().join("cx")),
+            ..Env::default()
+        };
+        let wrapper = d.path().join(if cfg!(windows) {
+            "bin/codex.cmd"
+        } else {
+            "bin/codex"
+        });
+        let write = |body: &[u8]| {
+            fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+            fs::write(&wrapper, body).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        // a manifest whose binary is that wrapper, and whose build has no exec override
+        let m: Manifest = toml::from_str(&format!(
+            "name = \"codex\"\ndisplay = \"X\"\ndriver = \"codex-app-server\"\nversion_args = [\"--version\"]\nheadless_args = []\n[binary]\nname = \"aura-test-absent-codex\"\ncandidates = [{:?}]\n[[builds]]\nname = \"default\"\n",
+            wrapper.to_str().unwrap()
+        ))
+        .unwrap();
+        assert!(m.builds[0].exec.is_empty());
+        let run = || resolve_named(&m, None, d.path(), &env, None);
+        write(b"#!/bin/sh\n# a wrapper\nexec \"$HOME/.local/libexec/x/bin/codex\" --profile paid \"$@\"\n");
+        let l = run();
+        assert_eq!(
+            (l.kind, l.label().as_str(), l.key()),
+            ("api_key", "Paid AI key", None),
+            "{l:?}"
+        );
+        assert!(l.identity.is_none());
+        assert!(l.source.contains("paid.config.toml"), "{}", l.source);
+        assert!(!l.to_json().to_string().contains(FAKE_SECRET));
+        // without a profile the wrapper runs on the ChatGPT login
+        write(b"#!/bin/sh\nexec \"$HOME/.local/libexec/x/bin/codex\" \"$@\"\n");
+        assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
+        // only a small text file is read: a launcher over the cap, or a binary, is not parsed
+        let mut big = b"#!/bin/sh\nexec codex --profile paid \"$@\"\n".to_vec();
+        big.resize(LAUNCHER_CAP as usize + 1, b'#');
+        write(&big);
+        assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
+        write(b"\xcf\xfa\xed\xfe\x00codex --profile paid\n");
+        assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
+        // a profile name that is not a plain name is never used as a path
+        write(b"#!/bin/sh\nexec codex --profile ../paid \"$@\"\n");
+        assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
+        // a build's own exec still wins over the resolved launcher
+        write(b"#!/bin/sh\nexec codex --profile paid \"$@\"\n");
+        let mut own = m.clone();
+        own.builds[0].exec = vec!["codex".into(), "--profile".into(), "none-here".into()];
+        let l = resolve_named(&own, None, d.path(), &env, None);
+        assert_eq!(l.key().as_deref(), Some("openai:acct-1"), "{l:?}");
     }
 
     #[test]
