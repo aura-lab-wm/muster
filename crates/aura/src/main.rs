@@ -1,13 +1,15 @@
-//! `aura`: one terminal app for every coding agent. This is the CLI foundation (steps 0 and 1):
-//! `agents`, `routes`, `doctor` and `probe`. The TUI comes later.
+//! `aura`: one terminal app for every coding agent. Every `/api/v1` read the web app makes has a
+//! command here that prints the same document (`--json`) from the same code: `agents`, `routes`,
+//! `doctor`, `fleet`, `accounts`, `money`, `sessions` (`info`, `changes`, `diff`, `show`). `run`,
+//! `chat` and `undo` drive sessions headless. The TUI comes later.
 
 use anyhow::Result;
 use aura_core::doctor;
 use aura_core::probe::{self, ProbeOpts};
 use aura_core::registry::Registry;
-use aura_core::routes;
 mod accounts;
 mod money;
+mod report;
 mod sessions;
 mod web;
 
@@ -34,15 +36,23 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// List routes per agent: plan routes plus the rocco gateway catalogue
+    /// List routes per agent with their health, price and plan use (the web app's Routes)
     Routes {
         #[arg(long)]
         json: bool,
         /// Only this agent
         agent: Option<String>,
+        /// The build whose account plan use is read for (default: the agent's first build)
+        #[arg(long)]
+        build: Option<String>,
         /// Ask each ACP agent for the models it offers first (no prompt) and save them
         #[arg(long)]
         refresh: bool,
+    },
+    /// One row per agent: health, version, account, sessions this week, last route (the web app's Fleet)
+    Fleet {
+        #[arg(long)]
+        json: bool,
     },
     /// Which account a launch of each agent build would use (identity fields only), the hub's accounts, and each plan window's account
     Accounts {
@@ -52,10 +62,13 @@ enum Cmd {
         #[arg(long)]
         reveal: bool,
     },
-    /// Check each agent, the hub, the meter front door and agent-patcher drift
+    /// Check each agent and its sign-in, the hub, the meter front door, agent-patcher drift and the saved probe sheets
     Doctor {
         #[arg(long)]
         json: bool,
+        /// Run the check again: read each ACP agent's model list first (no prompt) and save it
+        #[arg(long)]
+        refresh: bool,
     },
     /// What it costs: charged by agent, provider and billing, plan windows, balances, 7-day history
     Money {
@@ -123,7 +136,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// List recorded sessions, their turns and snapshot refs; `show <id>` prints one transcript
+    /// List recorded sessions (title, status, cost, turns, snapshot refs); `show`, `info`, `changes`, `diff` look into one
     Sessions {
         #[arg(long, global = true)]
         json: bool,
@@ -169,6 +182,25 @@ enum SessionsCmd {
         /// A session id, or a prefix of one that matches a single session
         session: String,
     },
+    /// A session's record: route, status, cost, context and usage per turn
+    Info {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
+    },
+    /// The files each finished turn changed, from its snapshots
+    Changes {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
+    },
+    /// One file's diff in one finished turn
+    Diff {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
+        /// The turn number (see `aura sessions changes`)
+        turn: u32,
+        /// The file's path, as `aura sessions changes` lists it
+        path: String,
+    },
 }
 
 fn parse_test_argv(a: Option<String>) -> Result<Option<Vec<String>>> {
@@ -180,18 +212,6 @@ fn parse_test_argv(a: Option<String>) -> Result<Option<Vec<String>>> {
 
 fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
-}
-
-/// One `aura routes --refresh` row. The reason can come from an agent's own error text, so it is
-/// masked here again, at the output boundary.
-fn refresh_line(n: &str, r: &Result<usize, String>) -> String {
-    match r {
-        Ok(k) => format!("{n}: {k} models offered"),
-        Err(e) => format!(
-            "{n}: could not read the model list ({})",
-            aura_core::sanitize::mask_trunc(e, 160)
-        ),
-    }
 }
 
 fn main() -> ExitCode {
@@ -271,200 +291,11 @@ fn run() -> Result<ExitCode> {
         Some(Cmd::Routes {
             json,
             agent,
+            build,
             refresh,
-        }) => {
-            if refresh {
-                // read each ACP agent's model list again (no prompt), then list from the fresh sheets
-                let rows = probe::refresh_catalogues(&reg, agent.as_deref(), &ProbeOpts::default());
-                if !json {
-                    for (n, r) in &rows {
-                        eprintln!("{}", refresh_line(n, r));
-                    }
-                }
-            }
-            let gw = routes::load_gateway();
-            // the account a launch of each agent's first build would use: plan use is read for it
-            let hub_who = aura_core::plan_windows::load_hub()
-                .ok()
-                .and_then(|h| aura_core::accounts::hub_identity(&h));
-            let home = aura_core::paths::home();
-            let acct_env = aura_core::accounts::Env::from_process();
-            let launch_of = |m: &aura_core::manifest::Manifest| {
-                aura_core::accounts::resolve_named(m, None, &home, &acct_env, hub_who.as_ref())
-            };
-            // the same plan windows `aura money` and the web app show, from the shared code
-            let pw = aura_core::plan_windows::collect_local(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0),
-            );
-            let mut out = Vec::new();
-            let mut dropped = 0;
-            for m in reg
-                .agents
-                .iter()
-                .filter(|m| agent.as_deref().is_none_or(|a| a == m.name))
-            {
-                let r = routes::routes_live(m, &gw.models, &aura_core::paths::aura_home());
-                dropped += r.banned_dropped;
-                out.push((m.name.clone(), r));
-            }
-            let v = json!({
-                "gateway": {
-                    "source": gw.source.as_ref().map(|p| p.to_string_lossy().into_owned()),
-                    "models": gw.models.len(), "error": gw.error, "rejected_ids": gw.rejected_ids,
-                },
-                "agents": out.iter().map(|(n, r)| {
-                    let launch = reg.get(n).map(&launch_of);
-                    let sel = launch.as_ref().map(|l| l.sel());
-                    json!({
-                    "account": launch.as_ref().map(|l| l.to_json()),
-                    "agent": n, "route_count": r.routes.len(),
-                    "plan_routes": r.routes.iter().filter(|x| x.kind == "plan").count(),
-                    "gateway_routes": r.routes.iter().filter(|x| x.kind == "gateway").count(),
-                    "banned_routes_dropped": r.banned_dropped,
-                    "routes": r.routes.iter().map(|x| {
-                        let mut j = x.to_json();
-                        if let Some((text, limit)) = aura_core::plan_windows::route_plan_use(x, &pw.windows, aura_core::plan_windows::unix_now(), sel.as_ref()) {
-                            j["plan_use"] = json!(text);
-                            j["limit"] = limit.unwrap_or(serde_json::Value::Null);
-                        }
-                        j
-                    }).collect::<Vec<_>>(),
-                })}).collect::<Vec<_>>(),
-                "plan_windows": pw.windows,
-                "plan_windows_missing": pw.missing,
-                "banned_routes_dropped": dropped,
-                "banned_ids": 0,
-            });
-            let mut v = v;
-            v["banned_ids"] = json!(doctor::count_banned(&v));
-            if json {
-                print_json(&v);
-            } else {
-                match &gw.error {
-                    Some(e) => println!("gateway catalogue: unavailable ({e})"),
-                    None => println!(
-                        "gateway catalogue: {} models via rocco-agents",
-                        gw.models.len()
-                    ),
-                }
-                for (n, r) in &out {
-                    let sel = reg.get(n).map(|m| launch_of(m).sel());
-                    println!(
-                        "\n{n}: {} routes ({} plan, {} gateway)",
-                        r.routes.len(),
-                        r.routes.iter().filter(|x| x.kind == "plan").count(),
-                        r.routes.iter().filter(|x| x.kind == "gateway").count()
-                    );
-                    for x in &r.routes {
-                        println!(
-                            "  {:8} {:11} {}  [{}]",
-                            x.kind,
-                            x.billing_class(),
-                            x.label,
-                            x.where_note
-                        );
-                        if let Some((text, limit)) = aura_core::plan_windows::route_plan_use(
-                            x,
-                            &pw.windows,
-                            aura_core::plan_windows::unix_now(),
-                            sel.as_ref(),
-                        ) {
-                            let at = limit
-                                .as_ref()
-                                .map(|l| {
-                                    format!(
-                                        "   LIMIT REACHED: {}",
-                                        l["window"].as_str().unwrap_or("?")
-                                    )
-                                })
-                                .unwrap_or_default();
-                            println!("  {:20} plan use: {text}{at}", "");
-                        }
-                        if let Some(n) = x.price_note() {
-                            println!("  {:20} {n}", "");
-                        }
-                    }
-                }
-                if dropped > 0 {
-                    println!("\n{dropped} banned route(s) dropped");
-                }
-            }
-        }
-        Some(Cmd::Doctor { json }) => {
-            let inv = doctor::inventory(&reg);
-            let v = doctor::doctor_json(&reg, &inv);
-            if json {
-                print_json(&v);
-            } else {
-                for a in v["agents"].as_array().into_iter().flatten() {
-                    println!(
-                        "{:12} found={:5} version={:10} driver={:17} headless={:5} start={}{}",
-                        format!(
-                            "{} ({})",
-                            a["display"].as_str().unwrap_or(""),
-                            a["name"].as_str().unwrap_or("")
-                        ),
-                        a["binary_found"],
-                        a["version"].as_str().unwrap_or("-"),
-                        a["driver"].as_str().unwrap_or(""),
-                        a["headless_resolved"],
-                        if a["start_allowed"] == true {
-                            "ready"
-                        } else {
-                            a["headline"].as_str().unwrap_or("not ready")
-                        },
-                        a["fix"]
-                            .as_str()
-                            .map(|f| format!("  [{f}]"))
-                            .unwrap_or_default(),
-                    );
-                }
-                for a in v["agents"].as_array().into_iter().flatten() {
-                    if a["ready"] != true {
-                        println!(
-                            "{}: {}{}",
-                            a["name"].as_str().unwrap_or(""),
-                            a["headline"].as_str().unwrap_or(""),
-                            a["fix"]
-                                .as_str()
-                                .map(|f| format!(" -> {f}"))
-                                .unwrap_or_default()
-                        );
-                    }
-                }
-                let s = &v["services"];
-                println!(
-                    "hub {}: {}",
-                    doctor::HUB_ADDR,
-                    if s["hub"]["reachable"] == true {
-                        "reachable"
-                    } else {
-                        "NOT reachable"
-                    }
-                );
-                println!(
-                    "meter front door {}{}: {}",
-                    doctor::METER_ADDR,
-                    doctor::METER_HEALTH_PATH,
-                    if s["meter_front_door"]["healthy"] == true {
-                        "healthy"
-                    } else {
-                        "NOT healthy"
-                    }
-                );
-                println!("agent-patcher drift: {}", v["agent_patcher"]["drift"]);
-                println!(
-                    "{} of {} agents ready to start; headless command resolved for {}; banned ids in output: {}",
-                    v["summary"]["ready"],
-                    v["summary"]["agents_total"],
-                    v["summary"]["headless_resolved"],
-                    v["summary"]["banned_ids"]
-                );
-            }
-        }
+        }) => return report::routes(&reg, agent.as_deref(), build.as_deref(), json, refresh),
+        Some(Cmd::Fleet { json }) => return report::fleet(&reg, json),
+        Some(Cmd::Doctor { json, refresh }) => return report::doctor(&reg, json, refresh),
         Some(Cmd::Run {
             agent,
             build,
@@ -524,6 +355,23 @@ fn run() -> Result<ExitCode> {
             json,
             action: Some(SessionsCmd::Show { session }),
         }) => return sessions::show(&session, json),
+        Some(Cmd::Sessions {
+            json,
+            action: Some(SessionsCmd::Info { session }),
+        }) => return report::session_info(&session, json),
+        Some(Cmd::Sessions {
+            json,
+            action: Some(SessionsCmd::Changes { session }),
+        }) => return report::session_changes(&session, json),
+        Some(Cmd::Sessions {
+            json,
+            action:
+                Some(SessionsCmd::Diff {
+                    session,
+                    turn,
+                    path,
+                }),
+        }) => return report::session_diff(&session, turn, &path, json),
         Some(Cmd::Sessions { json, action: None }) => return sessions::sessions(json),
         Some(Cmd::Money { since, json }) => return money::money(&since, json),
         Some(Cmd::Web {
@@ -595,19 +443,4 @@ fn run() -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::refresh_line;
-
-    #[test]
-    fn the_refresh_row_masks_a_credential_in_the_reason() {
-        let line = refresh_line(
-            "k",
-            &Err("session/new: refresh_token=00000000-1111-2222-3333-444444444444".into()),
-        );
-        assert!(!line.contains("00000000-1111"), "{line}");
-        assert!(line.contains("[redacted]"), "{line}");
-    }
 }
