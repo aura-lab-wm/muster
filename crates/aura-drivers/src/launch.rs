@@ -50,6 +50,28 @@ pub struct Planned {
     pub expected_model: Option<String>,
 }
 
+impl Planned {
+    /// The model value a running session of this plan's driver takes to move to this route: the
+    /// id the ACP driver selects, the model Codex asks for per turn, the value of Claude's model
+    /// setting. `None` when the plan names no model of its own (the Default route) or the route
+    /// is not a plan route of the manifest (Claude), so it cannot be switched to in place.
+    pub fn switch_value(&self) -> Option<String> {
+        use aura_core::manifest::Driver as K;
+        match self.manifest.driver {
+            K::Acp => self.spec.select_model.clone(),
+            K::CodexAppServer => self.spec.model.clone(),
+            K::ClaudeStream => {
+                let id = self.spec.route.as_deref()?;
+                self.manifest
+                    .plan_routes
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.flag_value().to_string())
+            }
+        }
+    }
+}
+
 use dshpin::{GATEWAY_BASE, GATEWAY_KEY_ENV};
 
 fn read_gateway_key() -> Result<String> {

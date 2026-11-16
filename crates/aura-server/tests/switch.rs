@@ -1,0 +1,376 @@
+//! "Switch model" through the real HTTP endpoint, against fixture agents only: a verified switch
+//! to another plan route of the same agent and build makes that route the session's recorded
+//! route, and the agent's next request uses it. Anything else (a gateway route, an id that is not
+//! a route of the agent, a banned id, a DSH session, a Default session) is refused and nothing is
+//! sent to the agent. AURA_HOME is a temp dir and the registry's agents run fixtures, so no
+//! installed agent is started; this is its own test binary because AURA_HOME is process-wide.
+
+mod common;
+use aura_core::denylist::BANNED_FAMILY;
+use aura_core::registry::Registry;
+use common::*;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::time::Duration;
+
+const GW: &str = "claude-nearai-gw-model";
+
+struct Env {
+    _aura_home: tempfile::TempDir,
+    scratch: tempfile::TempDir,
+}
+
+static ENV: std::sync::OnceLock<Env> = std::sync::OnceLock::new();
+
+/// The process-wide environment, built once for all tests of this binary.
+fn shared() -> &'static Env {
+    ENV.get_or_init(env)
+}
+
+/// A scratch directory for one test's agent logs.
+fn logs() -> tempfile::TempDir {
+    tempfile::tempdir_in(shared().scratch.path()).unwrap()
+}
+
+/// AURA_HOME with grok's model catalogue (`grok-4.7` plus a plain model it also offers), and a
+/// fake `rocco-agents` whose gateway catalogue holds one model.
+fn env() -> Env {
+    let aura_home = tempfile::tempdir().unwrap();
+    std::env::set_var("AURA_HOME", aura_home.path());
+    std::fs::create_dir_all(aura_home.path().join("probe")).unwrap();
+    let sheet = json!({"models_offered": [
+        {"id": "grok-4.7", "name": "grok-4.7", "current": false},
+        {"id": "fake-model-2", "name": "Two", "current": false}]});
+    std::fs::write(aura_home.path().join("probe/grok.json"), sheet.to_string()).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = scratch.path().join("rocco-agents");
+        let cat = json!({"models": [{"id": GW, "group": "NEAR", "label": "NEAR gw", "ctx": 1000,
+            "cost_per_token": {"input": 1e-8, "out": 1e-8, "cache_read": null},
+            "billing": "metered", "api_base": "x.test", "upstream": "u/u"}]});
+        std::fs::write(&bin, format!("#!/bin/sh\ncat <<'EOF'\n{cat}\nEOF\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("AURA_ROCCO_AGENTS", &bin);
+    }
+    Env {
+        _aura_home: aura_home,
+        scratch,
+    }
+}
+
+/// The builtin agents, with a second plan route for Codex (the shipped manifest has one).
+fn registry() -> Registry {
+    let mut r = Registry::builtin().unwrap();
+    let codex = r.agents.iter_mut().find(|m| m.name == "codex").unwrap();
+    let mut second = codex.plan_routes[0].clone();
+    second.id = "gpt-6-nova".into();
+    second.model = "gpt-6-nova".into();
+    codex.plan_routes.push(second);
+    Registry::from_manifests(r.agents)
+}
+
+fn argv(script: &str, mode: &str, log: &Path, extra: &[&str]) -> Vec<String> {
+    let mut v = fake(script, mode);
+    v.push(log.to_string_lossy().into_owned());
+    v.extend(extra.iter().map(|s| s.to_string()));
+    v
+}
+
+fn logged(log: &Path) -> Vec<Value> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+async fn start(s: &Srv, agent: &str, route: Option<&str>) -> String {
+    let mut b = json!({"agent": agent, "cwd": s.repo.path(), "permission": "bypass"});
+    if let Some(r) = route {
+        b["route"] = json!(r);
+    }
+    let v = s.post_json("/api/v1/sessions", b).await;
+    let id = v["id"].as_str().unwrap().to_string();
+    for _ in 0..200 {
+        let d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
+        match d["status"].as_str() {
+            Some("starting") => tokio::time::sleep(Duration::from_millis(50)).await,
+            Some("error") => panic!("the session did not start: {d}"),
+            _ => return id,
+        }
+    }
+    panic!("the session never opened");
+}
+
+async fn switch(s: &Srv, id: &str, model: &str) -> (u16, Value) {
+    let r = s
+        .post(
+            &format!("/api/v1/sessions/{id}/model"),
+            json!({"model": model}),
+        )
+        .await;
+    let code = r.status().as_u16();
+    (code, r.json().await.unwrap_or(Value::Null))
+}
+
+async fn route_of(s: &Srv, id: &str) -> String {
+    let d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
+    d["route"].as_str().unwrap().to_string()
+}
+
+fn sent(log: &Path, pred: impl Fn(&Value) -> bool) -> usize {
+    logged(log).iter().filter(|m| pred(m)).count()
+}
+
+/// Wait (up to 5 s) until at least `n` logged messages match: the fixture logs what it reads.
+async fn wait_sent(log: &Path, n: usize, pred: impl Fn(&Value) -> bool + Copy) -> usize {
+    for _ in 0..100 {
+        if sent(log, pred) >= n {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    sent(log, pred)
+}
+
+fn claude_set_model(m: &Value) -> bool {
+    m["request"]["subtype"] == "set_model"
+}
+
+fn acp_select(m: &Value) -> bool {
+    matches!(
+        m["method"].as_str(),
+        Some("session/set_model" | "session/set_config_option")
+    )
+}
+
+/// Every refusal: an error status, the recorded route unchanged and nothing more sent to the agent.
+async fn refuses(
+    s: &Srv,
+    id: &str,
+    model: &str,
+    log: &Path,
+    count: impl Fn(&Value) -> bool,
+    route: &str,
+    why: &str,
+) {
+    let before = sent(log, &count);
+    let (code, body) = switch(s, id, model).await;
+    assert!(
+        code >= 400,
+        "{why}: the switch was accepted ({code} {body})"
+    );
+    assert!(body["error"].is_string(), "{why}: {body}");
+    assert!(
+        !aura_core::denylist::is_banned(&body.to_string()),
+        "{why}: {body}"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        sent(log, &count),
+        before,
+        "{why}: something reached the agent"
+    );
+    assert_eq!(route_of(s, id).await, route, "{why}: the route changed");
+}
+
+async fn server(overrides: &[(&str, Vec<String>)]) -> Srv {
+    shared();
+    Srv::with(overrides, |c| c.registry = Some(registry())).await
+}
+
+#[tokio::test]
+async fn claude_follows_a_switch_to_another_plan_route_and_refuses_the_rest() {
+    let d = logs();
+    let log = d.path().join("claude.log");
+    let s = server(&[("claude", argv("agent_claude.py", "turn", &log, &[]))]).await;
+    let id = start(&s, "claude", Some("haiku-5.5")).await;
+    assert_eq!(route_of(&s, &id).await, "haiku-5.5");
+    let (code, body) = switch(&s, &id, "sonnet").await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(
+        route_of(&s, &id).await,
+        "sonnet",
+        "the recorded route follows"
+    );
+    assert_eq!(wait_sent(&log, 1, claude_set_model).await, 1);
+    let sm: Vec<Value> = logged(&log).into_iter().filter(claude_set_model).collect();
+    assert_eq!(sm[0]["request"]["model"], "sonnet", "{sm:?}");
+    // the switch is in the replay, and the list shows the new route
+    let ev = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+    assert!(ev.to_string().contains("model switched to sonnet"), "{ev}");
+    let list = s.get_json("/api/v1/sessions").await;
+    assert!(list
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["id"] == id && x["route"] == "sonnet"));
+    // refusals: nothing more reaches the agent
+    refuses(
+        &s,
+        &id,
+        GW,
+        &log,
+        claude_set_model,
+        "sonnet",
+        "claude gateway route",
+    )
+    .await;
+    refuses(
+        &s,
+        &id,
+        "no-such-model",
+        &log,
+        claude_set_model,
+        "sonnet",
+        "claude unknown id",
+    )
+    .await;
+    refuses(
+        &s,
+        &id,
+        &format!("{BANNED_FAMILY}-x"),
+        &log,
+        claude_set_model,
+        "sonnet",
+        "claude banned id",
+    )
+    .await;
+    // a Default session has no recorded route to follow
+    let dflt = start(&s, "claude", None).await;
+    let (code, _) = switch(&s, &dflt, "sonnet").await;
+    assert!(code >= 400, "a Default session was switched");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(sent(&log, claude_set_model), 1);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn codex_follows_a_switch_and_its_next_turn_asks_for_the_new_model() {
+    let d = logs();
+    let log = d.path().join("codex.log");
+    let s = server(&[("codex", argv("agent_codex.py", "turn", &log, &[]))]).await;
+    let id = start(&s, "codex", Some("gpt-6-astra")).await;
+    let (code, body) = switch(&s, &id, "gpt-6-nova").await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(route_of(&s, &id).await, "gpt-6-nova");
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "hello"}),
+    )
+    .await;
+    let turns = |m: &Value| m["method"] == "turn/start";
+    assert_eq!(wait_sent(&log, 1, turns).await, 1);
+    let turn = logged(&log).into_iter().find(turns).unwrap();
+    assert_eq!(turn["params"]["model"], "gpt-6-nova", "{turn}");
+    let starts = |m: &Value| m["method"] == "thread/start" || m["method"] == "turn/start";
+    refuses(
+        &s,
+        &id,
+        GW,
+        &log,
+        starts,
+        "gpt-6-nova",
+        "codex gateway route",
+    )
+    .await;
+    refuses(
+        &s,
+        &id,
+        "no-such-model",
+        &log,
+        starts,
+        "gpt-6-nova",
+        "codex unknown id",
+    )
+    .await;
+    refuses(
+        &s,
+        &id,
+        &format!("{BANNED_FAMILY}-x"),
+        &log,
+        starts,
+        "gpt-6-nova",
+        "codex banned id",
+    )
+    .await;
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn an_acp_agent_confirms_the_switch_then_is_pinned_to_it() {
+    let d = logs();
+    let log = d.path().join("grok.log");
+    let s = server(&[("grok", argv("agent_acp.py", "turn", &log, &["grok-4.7"]))]).await;
+    let id = start(&s, "grok", Some("grok-4.7")).await;
+    let before = sent(&log, acp_select);
+    let (code, body) = switch(&s, &id, "fake-model-2").await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(route_of(&s, &id).await, "fake-model-2");
+    let sel: Vec<Value> = logged(&log)
+        .into_iter()
+        .filter(acp_select)
+        .skip(before)
+        .collect();
+    assert_eq!(sel.len(), 1, "{sel:?}");
+    assert_eq!(sel[0]["params"]["modelId"], "fake-model-2");
+    refuses(
+        &s,
+        &id,
+        GW,
+        &log,
+        acp_select,
+        "fake-model-2",
+        "grok gateway route",
+    )
+    .await;
+    refuses(
+        &s,
+        &id,
+        "no-such-model",
+        &log,
+        acp_select,
+        "fake-model-2",
+        "grok unknown id",
+    )
+    .await;
+    refuses(
+        &s,
+        &id,
+        &format!("{BANNED_FAMILY}-x"),
+        &log,
+        acp_select,
+        "fake-model-2",
+        "grok banned id",
+    )
+    .await;
+    let dflt = start(&s, "grok", None).await;
+    let n = sent(&log, acp_select);
+    let (code, _) = switch(&s, &dflt, "fake-model-2").await;
+    assert!(code >= 400, "a Default session was switched");
+    assert_eq!(sent(&log, acp_select), n);
+    // the session still works on the new route
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "hello"}),
+    )
+    .await;
+    assert_eq!(
+        wait_sent(&log, 1, |m| m["method"] == "session/prompt").await,
+        1
+    );
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn a_dsh_session_is_pinned_by_its_overlay_and_never_switches() {
+    let d = logs();
+    let log = d.path().join("dsh.log");
+    let s = server(&[("dsh", argv("agent_acp.py", "cfgmodel", &log, &[GW]))]).await;
+    let id = start(&s, "dsh", Some(GW)).await;
+    refuses(&s, &id, "fake-model-2", &log, acp_select, GW, "dsh").await;
+    refuses(&s, &id, GW, &log, acp_select, GW, "dsh same route").await;
+    s.stop().await;
+}

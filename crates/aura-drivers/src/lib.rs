@@ -161,6 +161,10 @@ pub trait Driver: Send {
     fn start(&mut self, spec: &LaunchSpec) -> impl Future<Output = Result<SessionInfo>> + Send;
     /// Send one command.
     fn send(&mut self, cmd: Command) -> impl Future<Output = Result<()>> + Send;
+    /// Switch the session to another model and wait for the agent to confirm it. `Err` (a plain
+    /// reason) means nothing changed. The caller has already checked that `model` is a plan route
+    /// of this session's agent and build.
+    fn switch_model(&mut self, model: String) -> impl Future<Output = Result<()>> + Send;
     /// Graceful close, then kill the process group after the grace period; always reaps.
     fn close(&mut self) -> impl Future<Output = Result<ExitInfo>> + Send;
 }
@@ -200,6 +204,13 @@ impl Driver for AnyDriver {
             AnyDriver::Acp(d) => d.send(cmd).await,
             AnyDriver::ClaudeStream(d) => d.send(cmd).await,
             AnyDriver::CodexAppServer(d) => d.send(cmd).await,
+        }
+    }
+    async fn switch_model(&mut self, model: String) -> Result<()> {
+        match self {
+            AnyDriver::Acp(d) => d.switch_model(model).await,
+            AnyDriver::ClaudeStream(d) => d.switch_model(model).await,
+            AnyDriver::CodexAppServer(d) => d.switch_model(model).await,
         }
     }
     async fn close(&mut self) -> Result<ExitInfo> {

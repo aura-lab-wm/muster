@@ -83,10 +83,7 @@ fn plan_acp(agent: &str, route: &str, mode: &str, dir: &Path, extra: &[&str]) ->
     plan(&reg, &o, move || gw(&route)).unwrap()
 }
 
-async fn open(
-    p: Planned,
-    home: &Path,
-) -> anyhow::Result<(Session, mpsc::Receiver<Event>)> {
+async fn open(p: Planned, home: &Path) -> anyhow::Result<(Session, mpsc::Receiver<Event>)> {
     let (tx, rx) = mpsc::channel(1024);
     let s = Session::open(
         p,
@@ -213,7 +210,9 @@ async fn initialize_metadata_credentials_never_reach_the_event_the_info_or_the_t
     let seen = until(&mut rx, |b| matches!(b, Body::SessionStarted { .. })).await;
     let started = seen.last().unwrap();
     assert!(
-        !serde_json::to_string(started).unwrap().contains("FAKE-RT-1"),
+        !serde_json::to_string(started)
+            .unwrap()
+            .contains("FAKE-RT-1"),
         "{started:?}"
     );
     assert!(
@@ -229,4 +228,107 @@ async fn initialize_metadata_credentials_never_reach_the_event_the_info_or_the_t
     assert!(!serde_json::to_string(&page.events)
         .unwrap()
         .contains("FAKE-RT-1"));
+}
+
+// ---- NEW 2 (driver half): a switch is confirmed with every check a start uses, then re-pins ----
+
+fn to(route: &str) -> aura_drivers::session::SwitchTo {
+    aura_drivers::session::SwitchTo {
+        route: route.into(),
+        billing: "plan".into(),
+        expected_model: Some(route.into()),
+    }
+}
+
+#[tokio::test]
+async fn a_confirmed_switch_re_pins_the_session_to_the_new_model() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    // `driftcur` reports fake-model-2 at the start of every prompt: a drift while the session is
+    // pinned to fake-model-1, the pinned model once the switch to fake-model-2 is confirmed.
+    let p = plan_acp("agy", "fake-model-1", "driftcur", d.path(), &[]);
+    let (mut s, mut rx) = open(p, home.path()).await.unwrap();
+    s.switch_model("fake-model-2".into(), to("fake-model-2"))
+        .await
+        .unwrap();
+    s.prompt("ok").await.unwrap();
+    let seen = until(&mut rx, |b| {
+        matches!(b, Body::TurnEnd { .. } | Body::Exited { .. })
+    })
+    .await;
+    assert!(
+        matches!(seen.last(), Some(Body::TurnEnd { .. })),
+        "{seen:?}"
+    );
+    assert!(seen
+        .iter()
+        .any(|b| matches!(b, Body::Notice { message, .. } if message.contains("model switched to fake-model-2"))));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_switch_the_agent_refuses_changes_nothing_and_says_why() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let p = plan_acp("agy", "fake-model-1", "setdeny", d.path(), &[]);
+    let (mut s, mut rx) = open(p, home.path()).await.unwrap();
+    let e = s
+        .switch_model("fake-model-2".into(), to("fake-model-2"))
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("refused"), "{e:#}");
+    // still alive, still on its route
+    s.prompt("ok").await.unwrap();
+    let seen = until(&mut rx, |b| {
+        matches!(b, Body::TurnEnd { .. } | Body::Exited { .. })
+    })
+    .await;
+    assert!(
+        matches!(seen.last(), Some(Body::TurnEnd { .. })),
+        "{seen:?}"
+    );
+    assert!(!seen.iter().any(|b| matches!(b, Body::Error { .. })));
+    s.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_switch_whose_reply_shows_a_banned_display_name_is_refused_and_ends_the_session() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let p = plan_acp(
+        "agy",
+        "fake-model-1",
+        "selbanned",
+        d.path(),
+        &[BANNED_FAMILY],
+    );
+    let (mut s, mut rx) = open(p, home.path()).await.unwrap();
+    let e = s
+        .switch_model("fake-model-2".into(), to("fake-model-2"))
+        .await
+        .unwrap_err();
+    assert!(format!("{e:#}").contains("not allowed"), "{e:#}");
+    assert!(!mentions_ban(&format!("{e:#}")));
+    let seen = until(&mut rx, |b| matches!(b, Body::Exited { .. })).await;
+    assert!(!mentions_ban(&serde_json::to_string(&seen).unwrap()));
+    let _ = s.close().await;
+}
+
+#[tokio::test]
+async fn a_switch_the_driver_cannot_make_is_refused_before_anything_is_sent() {
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let p = plan_acp("agy", "fake-model-1", "turn", d.path(), &[]);
+    let log = d.path().join("log");
+    let (mut s, _rx) = open(p, home.path()).await.unwrap();
+    for bad in ["not-offered", &format!("{BANNED_FAMILY}-x")] {
+        let e = s.switch_model(bad.into(), to(bad)).await.unwrap_err();
+        assert!(!mentions_ban(&format!("{e:#}")), "{e:#}");
+    }
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        !text.contains("session/set_model") && !text.contains("session/set_config_option"),
+        "{text}"
+    );
+    s.close().await.unwrap();
 }

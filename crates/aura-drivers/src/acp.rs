@@ -18,6 +18,10 @@ enum Pending {
     NewSession,
     Prompt,
     SetModel(String),
+    /// A model switch the session asked for after ready (`true` = through a config option). The
+    /// answer goes to whoever is waiting for it ([`Ctx::switch_done`]); nothing changes unless
+    /// the agent confirms the model.
+    Switch(String, bool),
     /// A plain model the agent offered, being selected while the session opens. `true` when it was
     /// asked through a config option (whose reply must show the new state), `false` through
     /// `session/set_model` (whose reply is empty by the protocol: success is the confirmation).
@@ -67,6 +71,8 @@ pub struct Acp {
     want_model: Option<String>,
     /// A model the agent offered, selected by its plain id (see `LaunchSpec::select_model`).
     select_model: Option<String>,
+    /// The model a switch in flight asks for: the agent may announce it before it answers.
+    switching: Option<String>,
     turn: Option<(u64, Instant)>,
     queue: VecDeque<String>,
     open_role: Option<Role>,
@@ -267,13 +273,43 @@ impl Acp {
         if let Some(want) = &self.want_model {
             return Some(model_value_is(v, want));
         }
-        self.select_model.as_ref().map(|sel| {
+        let split = |sel: &str| {
             plain_is(v, sel)
                 // the agent's own split of `<model>-<level>`: the model option plus the level option
                 || self.thought_level.as_ref().is_some_and(|l| {
                     unprefixed(sel) == format!("{}-{l}", unprefixed(&model_label(v)))
                 })
-        })
+        };
+        self.select_model
+            .as_ref()
+            .map(|sel| split(sel) || self.switching.as_ref().is_some_and(|t| split(t)))
+    }
+
+    /// Does the reply to a plain model selection prove the agent runs `want`? A config option
+    /// answers with its new state, which must be the model asked for; `session/set_model` has an
+    /// empty result, so an explicit success is the answer unless the reply names a model, which
+    /// must then be the one asked for. The model must not have been rejected by anything the
+    /// reply said (the reply is ingested first).
+    fn plain_confirmed(&self, by_option: bool, result: Option<&Value>, want: &str) -> bool {
+        let state = result
+            .and_then(|r| r.get("configOptions"))
+            .and_then(Value::as_array)
+            .and_then(|a| {
+                a.iter()
+                    .find(|o| o.get("category").and_then(Value::as_str) == Some("model"))
+            })
+            .and_then(|o| o.get("currentValue").and_then(Value::as_str));
+        match (by_option, state) {
+            (true, Some(got)) => !self.banned_model(got) && plain_is(got, want),
+            (true, None) => false,
+            (false, _) => {
+                let named = result
+                    .and_then(|r| r.pointer("/models/currentModelId"))
+                    .and_then(Value::as_str);
+                !self.banned_model(want)
+                    && named.is_none_or(|got| !self.banned_model(got) && plain_is(got, want))
+            }
+        }
     }
 
     /// Remember the agent's thought level (`thought_level` config option) from a reply or update.
@@ -331,6 +367,22 @@ impl Acp {
                 self.drift_to(cx, &cur);
             }
         }
+    }
+
+    /// Does a reply name a banned current model (by id or by any display name known)?
+    fn confirmed_banned(&self, result: Option<&Value>) -> bool {
+        let Some(r) = result else { return false };
+        let mut named: Vec<&str> = Vec::new();
+        named.extend(r.pointer("/models/currentModelId").and_then(Value::as_str));
+        named.extend(
+            r.get("configOptions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|o| o.get("category").and_then(Value::as_str) == Some("model"))
+                .filter_map(|o| o.get("currentValue").and_then(Value::as_str)),
+        );
+        named.into_iter().any(|m| self.banned_model(m))
     }
 
     /// The session is on a model it must not be on: say so and let the host end it.
@@ -621,34 +673,42 @@ impl Acp {
                 if let Some(r) = result {
                     self.ingest_models(r);
                 }
-                let shown = |o: &Value| o.get("category").and_then(Value::as_str) == Some("model");
-                let state = result
-                    .and_then(|r| r.get("configOptions"))
-                    .and_then(Value::as_array)
-                    .and_then(|a| a.iter().find(|o| shown(o)))
-                    .and_then(|o| o.get("currentValue").and_then(Value::as_str))
-                    .map(str::to_string);
-                let confirmed = match (by_option, state) {
-                    // a config option answers with its new state, which must be the model asked for
-                    (true, Some(got)) => !self.banned_model(&got) && plain_is(&got, &want),
-                    (true, None) => false,
-                    // `session/set_model` has an empty result; an explicit success is the answer,
-                    // unless the reply does name a model, which must then be the one asked for.
-                    // The model asked for must not have been rejected by anything the reply said.
-                    (false, _) => {
-                        let named = result
-                            .and_then(|r| r.pointer("/models/currentModelId"))
-                            .and_then(Value::as_str);
-                        !self.banned_model(&want)
-                            && named
-                                .is_none_or(|got| !self.banned_model(got) && plain_is(got, &want))
-                    }
-                };
+                let confirmed = self.plain_confirmed(by_option, result, &want);
                 if !confirmed {
                     return self.fail_start(cx, "the agent did not confirm that model");
                 }
                 self.info.model_reported = Some(want);
                 self.become_ready(cx);
+            }
+            Pending::Switch(want, by_option) => {
+                self.switching = None;
+                if let Some(e) = error {
+                    return cx.switch_done(Err(format!(
+                        "{} refused the model: {}",
+                        self.agent.to_uppercase(),
+                        aura_core::sanitize::mask_trunc(&rpc_error_text(e, "rejected"), 120)
+                    )));
+                }
+                // What the reply advertises is taken in, and checked, before it is believed.
+                if let Some(r) = result {
+                    self.ingest_models(r);
+                    self.note_level(r);
+                }
+                if self.banned_model(&want) || self.confirmed_banned(result) {
+                    // the agent may already run it: this session ends, it is not left on it
+                    self.drift_to(cx, &want);
+                    return cx.switch_done(Err("that model is not allowed".into()));
+                }
+                if !self.plain_confirmed(by_option, result, &want) {
+                    return cx.switch_done(Err(format!(
+                        "{} did not confirm that model; nothing was changed",
+                        self.agent.to_uppercase()
+                    )));
+                }
+                // from here the verified model is the one the session is pinned to
+                self.select_model = Some(want.clone());
+                self.info.model_reported = Some(want);
+                cx.switch_done(Ok(()));
             }
             Pending::Prompt => {
                 let started = self.turn.take().map(|(_, t)| t);
@@ -1170,6 +1230,7 @@ impl Proto for Acp {
             verify_default: spec.verify_default,
             want_model: spec.model.clone(),
             select_model: spec.select_model.clone(),
+            switching: None,
             turn: None,
             queue: VecDeque::new(),
             open_role: None,
@@ -1348,6 +1409,61 @@ impl Proto for Acp {
             }
             Command::Close => {}
         }
+    }
+
+    fn switch_model(&mut self, model: String, cx: &mut Ctx) {
+        let no = |cx: &mut Ctx, why: &str| cx.switch_done(Err(why.to_string()));
+        if self.want_model.is_some() {
+            return no(
+                cx,
+                "this session's model is pinned by its route; start a new session on that model",
+            );
+        }
+        if self.banned_model(&model) {
+            return no(cx, "that model is not allowed");
+        }
+        if self.switching.is_some() {
+            return no(cx, "a model switch is already in progress");
+        }
+        let Some(sid) = self.session_id.clone() else {
+            return no(cx, "no session to set a model on");
+        };
+        let by_option = self.model_option.clone().zip(
+            self.model_values
+                .iter()
+                .find(|v| !self.banned_model(v) && plain_is(v, &model))
+                .cloned(),
+        );
+        if let Some((opt, value)) = by_option {
+            self.switching = Some(model.clone());
+            self.request(
+                cx,
+                Pending::Switch(model, true),
+                "session/set_config_option",
+                json!({"sessionId": sid, "configId": opt, "value": value}),
+            );
+        } else if let Some(id) = self
+            .model_ids
+            .iter()
+            .find(|v| !self.banned_model(v) && plain_is(v, &model))
+            .cloned()
+        {
+            self.switching = Some(model.clone());
+            self.request(
+                cx,
+                Pending::Switch(model, false),
+                "session/set_model",
+                json!({"sessionId": sid, "modelId": id}),
+            );
+        } else {
+            no(cx, "the agent does not offer that model");
+        }
+    }
+
+    fn abandon_switch(&mut self) {
+        self.switching = None;
+        self.pending
+            .retain(|_, p| !matches!(p, Pending::Switch(..)));
     }
 
     fn ready(&self) -> bool {

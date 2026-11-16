@@ -136,6 +136,8 @@ enum SCmd {
     Prompt(String, oneshot::Sender<Result<Option<u32>>>),
     Steer(String, oneshot::Sender<Result<Option<u32>>>),
     Other(Command, oneshot::Sender<Result<()>>),
+    /// Switch the model and wait for the agent's confirmation.
+    Switch(String, oneshot::Sender<Result<()>>),
     Close(oneshot::Sender<Result<ExitInfo>>),
 }
 
@@ -152,10 +154,21 @@ pub struct Session {
     home: PathBuf,
     launch: Launch,
     agent_sid: Arc<Mutex<Option<String>>>,
+    /// The model the route asked for, which the reported model is compared with; follows a switch.
+    expected: Arc<Mutex<Option<String>>>,
     transcript: Option<Transcript>,
     stream: Stream,
     fwd: JoinHandle<()>,
     task: JoinHandle<()>,
+}
+
+/// What a confirmed model switch makes the session's record: the route it now runs, how that is
+/// billed and the model its reports are compared with.
+#[derive(Debug, Clone)]
+pub struct SwitchTo {
+    pub route: String,
+    pub billing: String,
+    pub expected_model: Option<String>,
 }
 
 /// Owns the driver. A prompt is sent (after its snapshot and its turn number) only when no turn
@@ -252,6 +265,9 @@ impl Runner {
                         if matches!(c, Command::Cancel) { self.queue.clear(); }
                         let _ = reply.send(self.driver.send(c).await);
                     }
+                    Some(SCmd::Switch(model, reply)) => {
+                        let _ = reply.send(self.driver.switch_model(model).await);
+                    }
                     Some(SCmd::Close(reply)) => {
                         let r = self.driver.close().await;
                         let _ = reply.send(r);
@@ -302,6 +318,9 @@ impl Session {
         let (note_tx, note_rx) = mpsc::unbounded_channel::<Note>();
         let rec = Arc::new(Mutex::new(TurnRecorder::default()));
         let agent_sid = Arc::new(Mutex::new(None));
+        // An ACP session whose model does not match is stopped by its driver, not just warned about.
+        let acp = p.manifest.driver == aura_core::manifest::Driver::Acp;
+        let expected = Arc::new(Mutex::new(p.expected_model.clone().filter(|_| !acp)));
         // Every session's events are kept (see `aura_core::transcript`), whoever started it.
         let transcript = Transcript::open(&o.home, &spec.session);
         let stream = Stream::new(out_tx, transcript.clone());
@@ -310,9 +329,8 @@ impl Session {
             let (rec, sid_slot) = (rec.clone(), agent_sid.clone());
             let stream = stream.clone();
             let (home, cwd, session) = (o.home.clone(), spec.cwd.clone(), spec.session.clone());
-            // An ACP session whose model does not match is stopped below, not just warned about.
-            let acp = p.manifest.driver == aura_core::manifest::Driver::Acp;
-            let (expected, snaps) = (p.expected_model.clone().filter(|_| !acp), o.snapshots);
+            let snaps = o.snapshots;
+            let expected = expected.clone();
             tokio::spawn(async move {
                 let write_rows = |rows: Vec<serde_json::Value>| {
                     for r in rows {
@@ -351,7 +369,8 @@ impl Session {
                     {
                         *sid_slot.lock().unwrap_or_else(|x| x.into_inner()) =
                             agent_session_id.clone();
-                        if let Some(want) = &expected {
+                        let want = expected.lock().unwrap_or_else(|x| x.into_inner()).clone();
+                        if let Some(want) = &want {
                             let msg = match model_reported {
                                 Some(got) if model_matches(want, got) => None,
                                 Some(got) => Some(format!(
@@ -531,6 +550,7 @@ impl Session {
             home: o.home,
             launch,
             agent_sid,
+            expected,
             transcript,
             stream,
             fwd,
@@ -579,6 +599,34 @@ impl Session {
         r.map_err(|_| anyhow::anyhow!("the session has ended"))?;
         rx_r.await
             .map_err(|_| anyhow::anyhow!("the session has ended"))?
+    }
+
+    /// Switch the running session to `model` (a plan route of this session's agent and build,
+    /// decided by the caller) and wait for the driver to confirm it. Only after the confirmation
+    /// does the session's record follow: its launch row, the model its reports are compared with,
+    /// and a notice in the event stream. On refusal or failure nothing changes.
+    pub async fn switch_model(&mut self, model: String, to: SwitchTo) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SCmd::Switch(model, tx))
+            .await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?;
+        rx.await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))??;
+        self.launch.route = Some(to.route.clone());
+        self.launch.billing = to.billing;
+        *self.expected.lock().unwrap_or_else(|x| x.into_inner()) = to.expected_model;
+        self.stream
+            .notice(
+                &self.session,
+                "info",
+                format!(
+                    "model switched to {}",
+                    aura_core::sanitize::clean_trunc(&to.route, 80)
+                ),
+            )
+            .await;
+        Ok(())
     }
 
     /// Close the child (graceful, then the process group), write the end launch row. The caller
