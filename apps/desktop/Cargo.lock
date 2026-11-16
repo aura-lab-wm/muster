@@ -81,6 +81,9 @@ name = "aura-ai"
 version = "0.1.0"
 dependencies = [
  "aura-server",
+ "block2",
+ "objc2",
+ "objc2-foundation",
  "tauri",
  "tauri-build",
  "tokio",
@@ -95,6 +98,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.11.1",
  "toml 0.8.2",
  "windows-sys 0.59.0",
 ]
@@ -108,6 +112,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "toml 0.8.2",
 ]
 
 [[package]]
