@@ -1201,11 +1201,13 @@ fn write_state(p: &Path, m: &BTreeMap<String, Value>) {
     }
 }
 
-/// Forget every recorded start failure of an agent (a catalogue refresh just reached its session).
-pub fn clear_start_error(aura_home: &Path, agent: &str) {
+/// Forget the recorded start failures a catalogue refresh answers: those of `build` of the agent
+/// on the agent's OWN credential (its plan login, or the hub for `dsh`). The refresh probes with
+/// that login, so it says nothing about a gateway key or about another build.
+pub fn clear_start_error(aura_home: &Path, agent: &str, build: &str) {
     let p = state_path(aura_home);
     let mut m: BTreeMap<String, Value> = read_json(&p).unwrap_or_default();
-    let prefix = format!("{agent}|");
+    let prefix = format!("{agent}|{build}|{}|", AuthSource::own(agent).tag());
     let before = m.len();
     m.retain(|k, _| !k.starts_with(&prefix));
     if m.len() != before {
@@ -1756,7 +1758,7 @@ mod tests {
             resolve_state(&claude, None, h.path(), a.path(), &env, None).state,
             "not_signed_in"
         );
-        clear_start_error(a.path(), "claude");
+        clear_start_error(a.path(), "claude", "b");
         assert_eq!(
             resolve_state(&claude, None, h.path(), a.path(), &env, None).state,
             "signed_in"
@@ -1975,5 +1977,45 @@ mod tests {
     fn emails_are_masked_to_a_letter_and_the_domain() {
         assert_eq!(mask_email("zed@example.test"), "z***@example.test");
         assert_eq!(mask_email("nonsense"), "***");
+    }
+
+    #[test]
+    fn a_refresh_clears_only_the_own_login_failure_of_the_refreshed_build() {
+        let a = tempfile::tempdir().unwrap();
+        let mut m = manifest("claude", &[]);
+        let mut second = m.builds[0].clone();
+        second.name = "other".to_string();
+        m.builds.push(second);
+        let (own1, own2) = (
+            format!("b|{}|acct|f", AuthSource::PlanLogin.tag()),
+            format!("other|{}|acct|f", AuthSource::PlanLogin.tag()),
+        );
+        let gw = format!("b|{}||", AuthSource::GatewayKey.tag());
+        let fail = "Authentication required";
+        for sc in [&own1, &own2, &gw] {
+            note_start(a.path(), "claude", sc, Err(fail));
+        }
+        // another agent's record is never touched
+        note_start(a.path(), "codex", &own1, Err(fail));
+        clear_start_error(a.path(), "claude", "b");
+        let left: BTreeMap<String, Value> = read_json(&state_path(a.path())).unwrap();
+        let keys: Vec<&str> = left.keys().map(String::as_str).collect();
+        assert!(
+            !keys.contains(&entry_key("claude", &own1).as_str()),
+            "{keys:?}"
+        );
+        for kept in [
+            entry_key("claude", &own2),
+            entry_key("claude", &gw),
+            entry_key("codex", &own1),
+        ] {
+            assert!(keys.contains(&kept.as_str()), "{kept} cleared: {keys:?}");
+        }
+        // the hub is dsh's own credential
+        let hub = format!("b|{}||", AuthSource::Hub.tag());
+        note_start(a.path(), "dsh", &hub, Err(fail));
+        clear_start_error(a.path(), "dsh", "b");
+        let left: BTreeMap<String, Value> = read_json(&state_path(a.path())).unwrap();
+        assert!(!left.contains_key(&entry_key("dsh", &hub)));
     }
 }
