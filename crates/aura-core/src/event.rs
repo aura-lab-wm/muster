@@ -294,7 +294,8 @@ pub enum Body {
     },
     /// The agent's own account of what is in its context window (see [`ContextSnapshot`]).
     ContextUsage {
-        snapshot: ContextSnapshot,
+        /// Boxed: the snapshot is far larger than every other event (serde keeps the JSON the same).
+        snapshot: Box<ContextSnapshot>,
     },
     TurnEnd {
         stop_reason: String,
@@ -841,7 +842,7 @@ mod tests {
             "s",
             0,
             Body::ContextUsage {
-                snapshot: ContextSnapshot {
+                snapshot: Box::new(ContextSnapshot {
                     model: Some(format!("{b}-v9")),
                     total: 134_000,
                     max: 1_000_000,
@@ -870,7 +871,7 @@ mod tests {
                         calls: 1,
                     }],
                     ..ContextSnapshot::default()
-                },
+                }),
             },
         )
         .sanitized();

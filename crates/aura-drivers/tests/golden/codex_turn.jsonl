@@ -4,10 +4,10 @@
 {"role":"agent","session":"sess-1","t":0,"text":"po","type":"chunk"}
 {"role":"agent","session":"sess-1","t":0,"text":"ng\nline2","type":"chunk"}
 {"role":"agent","session":"sess-1","t":0,"type":"message_end"}
-{"id":"c2","kind":"run","locations":["/work"],"session":"sess-1","status":"running","t":0,"title":"ls","type":"tool_call"}
+{"id":"c2","kind":"run","locations":["/work"],"session":"sess-1","status":"running","t":0,"title":"ls","tool":"shell","type":"tool_call"}
 {"diff":null,"id":"c2","output_delta":"a.txt\n","session":"sess-1","status":"running","t":0,"type":"tool_update"}
 {"diff":null,"id":"c2","output_delta":null,"session":"sess-1","status":"ok","t":0,"type":"tool_update"}
-{"id":"f1","kind":"edit","locations":["/work/a.txt"],"session":"sess-1","status":"running","t":0,"title":"apply patch: /work/a.txt","type":"tool_call"}
+{"id":"f1","kind":"edit","locations":["/work/a.txt"],"session":"sess-1","status":"running","t":0,"title":"apply patch: /work/a.txt","tool":"apply_patch","type":"tool_call"}
 {"diff":{"new":"","old":null,"path":"/work/a.txt","unified":"@@ -1 +1 @@\n-one\n+two\n"},"id":"f1","output_delta":null,"session":"sess-1","status":"ok","t":0,"type":"tool_update"}
 {"entries":[{"status":"done","text":"edit"},{"status":"running","text":"test"},{"status":"pending","text":"ship"}],"session":"sess-1","t":0,"type":"plan"}
 {"cache_read":600,"cache_write":0,"context_size":258400,"context_used":1020,"cost_usd":null,"input":1000,"output":20,"session":"sess-1","source":"stream","t":0,"thought":5,"type":"usage"}
