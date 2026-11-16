@@ -17,6 +17,8 @@ import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from 
 import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
 import { useRoutes } from "../state/routes";
 import { emptyView } from "../state/emptyView";
+import { isFolded } from "../state/fold";
+import { chargedLine } from "../state/charged";
 import { sessionWindows } from "../state/weekly";
 import { useAsync, useStore, type History, type SessionRow } from "../state/store";
 import { answerRequest, answeringSessions, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
@@ -449,7 +451,7 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
   const blocks = useMemo(() => {
     const out: Block[] = [];
     for (const it of items ?? []) {
-      if (it.turn <= hidden) continue;
+      if (isFolded(it.turn, hidden)) continue;
       if (it.k === "user") out.push({ k: "user", item: it });
       else {
         const last = out[out.length - 1];
@@ -890,10 +892,15 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
   return (
     <div className="sx-sec">
       <div className="sx-sh"><span className="lbl">Money</span><Chip billing={summary.billing} /></div>
-      <div className="sx-money">
-        <span className="v">{usd(summary.cost?.charged_usd ?? 0)}</span>
-        <span>charged · {summary.billing === "plan" ? "on your plan" : summary.billing === "metered" ? "from the ledger" : "no charge"}</span>
-      </div>
+      {(() => {
+        const c = chargedLine(summary.billing, summary.cost);
+        return (
+          <div className="sx-money">
+            <span className="v">{c.usd != null ? usd(c.usd) : "–"}</span>
+            <span>{c.note}</span>
+          </div>
+        );
+      })()}
       <div className="sx-kv" style={{ marginTop: 4 }}><span>{ended ? "API value, last turn" : "API value, this turn"}</span><b>{turnApi != null ? usd(turnApi, true) : "–"}</b></div>
       <div className="sx-kv"><span>API value, session</span><b>{usd(sessionEst, true)}</b></div>
       {wins.map((w) => (
