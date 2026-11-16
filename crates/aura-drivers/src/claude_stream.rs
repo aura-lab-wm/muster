@@ -49,7 +49,7 @@ use crate::{Command, LaunchSpec, Policy, SessionInfo};
 use aura_core::event::*;
 use aura_core::rpc::Frame;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// How long the `mcp_status` answer is waited for once the context answer is in.
@@ -95,8 +95,6 @@ pub struct ClaudeStream {
     next_ctl: u64,
     /// Results seen: the `turn` of a context snapshot.
     turns: u32,
-    /// `tool_use` blocks of the primary agent (no `parent_tool_use_id`), by tool name.
-    tool_calls: BTreeMap<String, u64>,
     next_ctx: u64,
     pending_ctx: Option<PendingContext>,
     /// A context request was refused or never answered: no automatic one after a turn any more.
@@ -342,10 +340,6 @@ impl ClaudeStream {
                     let id = s(b, "id").unwrap_or("").to_string();
                     let name = s(b, "name").unwrap_or("tool").to_string();
                     let input = b.get("input").cloned().unwrap_or(Value::Null);
-                    let primary = s(v, "parent_tool_use_id").is_none_or(|p| p.trim().is_empty());
-                    if primary && !self.tools.contains(&id) {
-                        *self.tool_calls.entry(name.clone()).or_insert(0) += 1;
-                    }
                     self.tool_call(cx, &id, &name, &input);
                 }
                 Some(t @ ("text" | "thinking")) if !streamed => {
@@ -562,13 +556,8 @@ impl ClaudeStream {
             return;
         };
         let home = aura_core::paths::home().to_string_lossy().into_owned();
-        let snapshot = crate::claude_context::snapshot(
-            &ctx,
-            p.mcp.as_ref(),
-            self.turns,
-            &self.tool_calls,
-            &home,
-        );
+        // the tool calls are counted by the server, from the session's `tool_call` events
+        let snapshot = crate::claude_context::snapshot(&ctx, p.mcp.as_ref(), self.turns, &home);
         cx.emit(Body::ContextUsage { snapshot });
     }
 
@@ -859,7 +848,6 @@ impl Proto for ClaudeStream {
             perm_order: Vec::new(),
             next_ctl: 0,
             turns: 0,
-            tool_calls: BTreeMap::new(),
             next_ctx: 0,
             pending_ctx: None,
             ctx_off: false,
@@ -1266,26 +1254,6 @@ mod tests {
             &mut cx,
         );
         assert!(matches!(cx.switch, Some(Ok(Some(ref m))) if m == "claude-sonnet-5-5"));
-    }
-
-    /// Only the primary agent's tool calls are counted: a subagent's carry a parent_tool_use_id.
-    #[test]
-    fn tool_calls_count_the_primary_agent_only() {
-        let call = |id: &str, name: &str, parent: Value| {
-            json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"id": format!("m-{id}"),
-                "model": "claude-haiku-5-5", "content": [{"type": "tool_use", "id": id, "name": name, "input": {}}]}})
-        };
-        let (p, _) = after_init(&[
-            call("t1", "Agent", Value::Null),
-            call("t2", "Bash", json!("t1")),
-            call("t3", "Bash", Value::Null),
-            call("t3", "Bash", Value::Null), // the same call written again
-            call("t4", "mcp__x__y", Value::Null),
-        ]);
-        assert_eq!(
-            p.tool_calls,
-            BTreeMap::from([("Agent".into(), 1), ("Bash".into(), 1), ("mcp__x__y".into(), 1)])
-        );
     }
 
     /// The `mcp_status` answer is waited for once the context answer is in, and no longer: at the

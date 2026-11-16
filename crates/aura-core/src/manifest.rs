@@ -142,6 +142,19 @@ pub struct Manifest {
     pub plan_routes: Vec<PlanRoute>,
     #[serde(default)]
     pub notes: Vec<String>,
+    /// Where the agent keeps its MCP server list (read for server NAMES only, see
+    /// `aura_core::mcpconfig`).
+    #[serde(default)]
+    pub mcp_config: Vec<McpConfig>,
+}
+
+/// One MCP config file of an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpConfig {
+    /// The file (`~` is the home folder).
+    pub path: String,
+    /// `codex-toml` (`[mcp_servers.<name>]`) or `json-mcpServers` (`{"mcpServers": {<name>: ..}}`).
+    pub format: String,
 }
 
 impl Manifest {

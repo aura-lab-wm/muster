@@ -14,46 +14,79 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 type St = State<Arc<AppState>>;
 
-/// The one agent that reports a breakdown of its context window.
+const ONLY_CLAUDE: &str = "only Claude Code has a breakdown of its own to refresh";
+
+/// The one agent that reports a breakdown of its own context window.
 const CLAUDE: &str = "claude";
-const ONLY_CLAUDE: &str = "only Claude Code reports a breakdown of its context window";
+
+/// What an agent other than Claude does not report: the same sections stay in the UI and say so.
+const NOT_REPORTED: [&str; 10] = [
+    "system_prompt",
+    "system_tools",
+    "custom_agents",
+    "memory_files",
+    "skills",
+    "slash_commands",
+    "messages_split",
+    "deferred",
+    "autocompact",
+    "mcp_tools",
+];
 
 /// Events read from a stored transcript (all of them: usage and turn ends are anywhere in it).
 const STORED_ROWS: usize = 5_000_000;
 
-/// The document for one session, from its event rows in order (the live log or the stored
-/// transcript). `latest` is the last `context_usage` row's snapshot; `series` has one point per
-/// turn end. For an agent other than Claude, `supported` is false and `series` still fills.
-pub(crate) fn view<'a>(
-    rows: impl IntoIterator<Item = &'a Value>,
-    id: &str,
-    agent: &str,
-    live: bool,
-) -> Value {
-    let supported = agent == CLAUDE;
-    let mut latest: Option<Value> = None;
-    let mut series: Vec<Value> = Vec::new();
+/// What the session's own events say, in one pass.
+#[derive(Default)]
+struct Scan {
+    latest: Option<Value>,
+    series: Vec<Value>,
+    /// tool name -> calls, from `tool_call` events (`tool`, else the `kind`)
+    calls: BTreeMap<String, u64>,
+    turns: u32,
+    model: Option<String>,
+    used: Option<u64>,
+    size: Option<u64>,
+}
+
+fn scan<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Scan {
+    let mut sc = Scan::default();
     // the turn's last usage: (context_used, cache_read)
     let mut cur: (Option<u64>, Option<u64>) = (None, None);
-    let mut turns = 0u64;
     let mut compacted = false;
     let mut open = false;
     let mut prev_total: Option<u64> = None;
     for e in rows {
         match e["type"].as_str().unwrap_or("") {
-            "context_usage" => latest = Some(e["snapshot"].clone()),
+            "context_usage" => sc.latest = Some(e["snapshot"].clone()),
+            "session_started" => sc.model = e["model_reported"].as_str().map(str::to_string),
+            "tool_call" => {
+                open = true;
+                let name = e["tool"]
+                    .as_str()
+                    .or_else(|| e["kind"].as_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("other");
+                *sc.calls.entry(name.to_string()).or_insert(0) += 1;
+            }
             // anything of a turn that follows the last turn end opens the next turn
-            "user_prompt" | "chunk" | "tool_call" | "tool_update" | "plan"
-            | "permission_request" => open = true,
+            "user_prompt" | "chunk" | "tool_update" | "plan" | "permission_request" => open = true,
             "usage" => {
                 let (used, cache) = (e["context_used"].as_u64(), e["cache_read"].as_u64());
-                if !open && !series.is_empty() {
+                if used.is_some() {
+                    sc.used = used;
+                }
+                if e["context_size"].as_u64().is_some() {
+                    sc.size = e["context_size"].as_u64();
+                }
+                if !open && !sc.series.is_empty() {
                     // usage that trails the turn end belongs to that turn
-                    if let (Some(p), Some(u)) = (series.last_mut(), used) {
+                    if let (Some(p), Some(u)) = (sc.series.last_mut(), used) {
                         p["total"] = json!(u);
                         p["cache_read"] = json!(cache.or(p["cache_read"].as_u64()));
                         prev_total = Some(u);
@@ -64,13 +97,13 @@ pub(crate) fn view<'a>(
             }
             "compaction" => compacted = true,
             "turn_end" => {
-                turns += 1;
+                sc.turns += 1;
                 open = false;
                 let (used, cache) = std::mem::take(&mut cur);
                 if let Some(total) = used {
                     let trimmed = !compacted && prev_total.is_some_and(|p| total < p);
-                    series.push(json!({
-                        "turn": turns, "t": e["t"].as_u64().unwrap_or(0), "total": total,
+                    sc.series.push(json!({
+                        "turn": sc.turns, "t": e["t"].as_u64().unwrap_or(0), "total": total,
                         "cache_read": cache, "trimmed": trimmed,
                     }));
                     prev_total = Some(total);
@@ -80,24 +113,134 @@ pub(crate) fn view<'a>(
             _ => {}
         }
     }
+    sc
+}
+
+fn calls_json(calls: &BTreeMap<String, u64>) -> Vec<Value> {
+    let mut v: Vec<(&String, &u64)> = calls.iter().collect();
+    v.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    v.into_iter()
+        .map(|(n, c)| json!({"name": n, "calls": c}))
+        .collect()
+}
+
+/// `mcp__<server>__<tool>` -> the server's key (as Claude and Codex write it in tool names).
+fn mcp_server_of(tool: &str) -> Option<&str> {
+    let rest = tool.strip_prefix("mcp__")?;
+    let (server, t) = rest.split_once("__")?;
+    (!server.is_empty() && !t.is_empty()).then_some(server)
+}
+
+/// MCP servers of an aura-built snapshot: the agent's configured ones (names only, status
+/// `configured`) and the ones whose tools were called (status `used`).
+fn mcp_of(calls: &BTreeMap<String, u64>, configured: &[String]) -> Value {
+    // key -> (display name, status, distinct tools)
+    let mut m: BTreeMap<String, (String, &str, u64)> = BTreeMap::new();
+    for name in configured {
+        m.insert(
+            aura_drivers::claude_context::mcp_key(name),
+            (name.clone(), "configured", 0),
+        );
+    }
+    for tool in calls.keys() {
+        if let Some(server) = mcp_server_of(tool) {
+            let e = m
+                .entry(server.to_string())
+                .or_insert_with(|| (server.to_string(), "used", 0));
+            e.1 = "used";
+            e.2 += 1;
+        }
+    }
+    let mut servers: Vec<(String, &str, u64)> = m.into_values().collect();
+    // used first, then by name
+    servers.sort_by(|a, b| (a.1 != "used").cmp(&(b.1 != "used")).then_with(|| a.0.cmp(&b.0)));
+    json!({
+        "servers": servers.iter().map(|(n, st, t)| json!({"name": n, "status": st, "tools": t, "tokens": 0})).collect::<Vec<_>>(),
+        "tokens_loaded": 0, "tokens_instructions": 0, "tokens_deferred": 0,
+    })
+}
+
+/// The snapshot aura builds for an agent that reports none: the agent's own context total and
+/// window from its latest `usage` event, the tool calls counted, and MCP from the calls and the
+/// agent's config. `None` until a usage event carries a context size.
+fn aura_snapshot(sc: &Scan, configured: &[String], config_hint: &str) -> Option<Value> {
+    let total = sc.used?;
+    let max = sc.size.unwrap_or(0);
+    let mut cats = vec![json!({"id": "in_context", "name": "In context (agent total)", "tokens": total, "kind": "used"})];
+    if max > total {
+        cats.push(json!({"id": "free_space", "name": "Free space", "tokens": max - total, "kind": "free"}));
+    }
+    let mut source = String::from("aura: usage events + tool calls");
+    if !configured.is_empty() {
+        source.push_str(" + ");
+        source.push_str(config_hint);
+    }
+    Some(json!({
+        "turn": sc.turns, "source": source, "model": sc.model, "total": total, "max": max,
+        "autocompact_threshold": null, "autocompact_enabled": null,
+        "categories": cats, "memory_files": [],
+        "mcp": mcp_of(&sc.calls, configured),
+        "agents": null, "skills": null, "slash_commands": null,
+        "messages": {"tool_calls": 0, "tool_results": 0, "attachments": 0, "assistant": 0, "user": 0,
+                     "other": 0, "tools_by_type": [], "attachments_by_type": []},
+        "tool_calls": calls_json(&sc.calls),
+    }))
+}
+
+/// The document for one session, from its event rows in order (the live log or the stored
+/// transcript). Every agent gets the same shape. Claude: `latest` is its own last `context_usage`
+/// snapshot (`origin: "agent"`). Any other agent: aura builds `latest` from the usage events, the
+/// tool calls and the agent's MCP config (`origin: "aura"`), and `not_reported` names what the
+/// agent does not say. The tool calls are always the server's own count, from `tool_call` events.
+/// `configured`: MCP server names from the agent's config files.
+pub(crate) fn view<'a>(
+    rows: impl IntoIterator<Item = &'a Value>,
+    id: &str,
+    agent: &str,
+    live: bool,
+    configured: &[String],
+) -> Value {
+    let sc = scan(rows);
+    let (origin, latest, not_reported) = if agent == CLAUDE {
+        let mut l = sc.latest.clone().unwrap_or(Value::Null);
+        if let Some(o) = l.as_object_mut() {
+            o.insert("tool_calls".into(), json!(calls_json(&sc.calls)));
+        }
+        ("agent", l, Vec::new())
+    } else {
+        let l = aura_snapshot(&sc, configured, "its MCP config").unwrap_or(Value::Null);
+        ("aura", l, NOT_REPORTED.to_vec())
+    };
     json!({
         "session": id,
         "agent": agent,
         "live": live,
-        "supported": supported,
-        "reason": (!supported).then_some(ONLY_CLAUDE),
-        "latest": if supported { latest.unwrap_or(Value::Null) } else { Value::Null },
-        "series": series,
+        "supported": true,
+        "origin": origin,
+        "not_reported": not_reported,
+        "reason": null,
+        "latest": latest,
+        "series": sc.series,
     })
+}
+
+/// MCP server names the agent's config files list (names only).
+fn configured(st: &AppState, agent: &str) -> Vec<String> {
+    st.reg
+        .get(agent)
+        .map(|m| aura_core::mcpconfig::server_names(&m.mcp_config))
+        .unwrap_or_default()
 }
 
 pub async fn context(State(st): St, Path(id): Path<String>) -> ApiResult {
     if let Some(l) = st.live(&id) {
         let s = lock(&l.state);
         let live = !s.closed && !s.exited;
-        return Ok(Json(view(s.log.iter(), &id, &l.meta.agent, live)));
+        let conf = configured(&st, &l.meta.agent);
+        return Ok(Json(view(s.log.iter(), &id, &l.meta.agent, live, &conf)));
     }
     let home = st.home.clone();
+    let st2 = st.clone();
     let doc = blocking(move || {
         let agent = recent::load(&home)
             .get(&id)
@@ -105,7 +248,8 @@ pub async fn context(State(st): St, Path(id): Path<String>) -> ApiResult {
         let rows = transcript::read(&home, &id, 0, STORED_ROWS)
             .map(|p| p.events)
             .unwrap_or_default();
-        Some(view(rows.iter(), &id, &agent, false))
+        let conf = configured(&st2, &agent);
+        Some(view(rows.iter(), &id, &agent, false, &conf))
     })
     .await?;
     doc.map(Json).ok_or_else(|| not_found("no such session"))
@@ -161,7 +305,7 @@ mod tests {
         turn(&mut rows, 70_000, 60_000, 30); // grew
         rows.push(json!({"type": "compaction", "before": 70_000, "after": 5_000}));
         turn(&mut rows, 5_000, 0, 40); // fell, but compacted
-        let v = view(rows.iter(), "s", "claude", true);
+        let v = view(rows.iter(), "s", "claude", true, &[]);
         let p = v["series"].as_array().unwrap();
         let flags: Vec<bool> = p.iter().map(|x| x["trimmed"].as_bool().unwrap()).collect();
         assert_eq!(flags, [false, true, false, false]);
@@ -188,18 +332,48 @@ mod tests {
             json!({"type": "usage", "context_used": 40}),
             json!({"type": "turn_end", "t": 3}),
         ];
-        let v = view(rows.iter(), "s", "grok", false);
+        let v = view(rows.iter(), "s", "grok", false, &[]);
         let p = v["series"].as_array().unwrap();
         assert_eq!(p.len(), 2, "{v}");
         assert_eq!((p[0]["turn"].clone(), p[0]["total"].clone(), p[0]["cache_read"].clone()), (json!(1), json!(25), json!(5)));
         assert_eq!((p[1]["turn"].clone(), p[1]["cache_read"].clone()), (json!(3), Value::Null));
-        // not Claude: no breakdown, with the reason, and the series stays
-        assert_eq!(v["supported"], false);
-        assert!(v["reason"].is_string() && v["latest"].is_null());
+        // not Claude: aura builds the view, and says what the agent does not report
+        assert_eq!((v["supported"].clone(), v["origin"].clone()), (json!(true), json!("aura")));
+        assert!(v["not_reported"].as_array().unwrap().contains(&json!("memory_files")));
+        assert_eq!(v["latest"]["total"], 40);
         rows.push(json!({"type": "context_usage", "snapshot": {"turn": 1}}));
         // a Claude session reports the last snapshot
-        let c = view(rows.iter(), "s", "claude", true);
+        let c = view(rows.iter(), "s", "claude", true, &[]);
         assert_eq!(c["latest"]["turn"], 1);
         assert!(c["reason"].is_null());
+    }
+
+    /// Configured servers are `configured`; a server whose tool was called is `used`, matched on the
+    /// normalised name (`mcp__claude_ai_Fake__x` is the configured `claude.ai Fake`); a called
+    /// server nobody configured is still listed.
+    #[test]
+    fn mcp_servers_merge_the_config_and_the_calls() {
+        let calls = BTreeMap::from([
+            ("mcp__claude_ai_Fake__a".to_string(), 3),
+            ("mcp__claude_ai_Fake__b".to_string(), 1),
+            ("mcp__other__x".to_string(), 2),
+            ("shell".to_string(), 9),
+            ("mcp__broken".to_string(), 1),
+        ]);
+        let m = mcp_of(&calls, &["claude.ai Fake".into(), "idle".into()]);
+        let got: Vec<(String, String, u64)> = m["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| (x["name"].as_str().unwrap().into(), x["status"].as_str().unwrap().into(), x["tools"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("claude.ai Fake".into(), "used".into(), 2),
+                ("other".into(), "used".into(), 1),
+                ("idle".into(), "configured".into(), 0)
+            ]
+        );
     }
 }

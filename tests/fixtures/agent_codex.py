@@ -9,6 +9,8 @@
   reroute   like turn, but right after the turn starts codex reroutes it (model/rerouted, as codex
             0.167.2 sends it) from the thread's model to argv[3] (default gpt-fake-rerouted)
   reroutesame  like reroute, but toModel is the thread's own model
+  tools     like turn, plus an MCP tool call (started and completed), a web search and a dynamic tool call
+            that arrive only complete, and an item type nobody maps (as codex 0.167.2's schema names them)
 Several turns work; the token totals are cumulative across them, as Codex's are.
 """
 import json, os, sys
@@ -90,6 +92,12 @@ while True:
         note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "commandExecution", "id": "c2", "command": "ls", "cwd": "/work", "status": "completed", "exitCode": 0, "aggregatedOutput": "a.txt\n", "commandActions": []}})
         note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "fileChange", "id": "f1", "status": "inProgress", "changes": [{"path": "/work/a.txt", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-one\n+two\n"}]}})
         note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "fileChange", "id": "f1", "status": "completed", "changes": [{"path": "/work/a.txt", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-one\n+two\n"}]}})
+        if mode == "tools":
+            note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "mcpToolCall", "id": "k1-%d" % turns, "server": "fake docs", "tool": "read_page", "status": "inProgress", "arguments": {}}})
+            note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "mcpToolCall", "id": "k1-%d" % turns, "server": "fake docs", "tool": "read_page", "status": "completed", "arguments": {}}})
+            note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "webSearch", "id": "k2-%d" % turns, "query": "aura", "action": None}})
+            note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "dynamicToolCall", "id": "k3-%d" % turns, "tool": "lookup", "namespace": "ns", "status": "failed", "arguments": {}}})
+            note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "sleep", "id": "k4-%d" % turns, "durationMs": 1}})
         note("turn/plan/updated", {"threadId": TID, "turnId": turn_id, "plan": [{"step": "edit", "status": "completed"}, {"step": "test", "status": "inProgress"}, {"step": "ship", "status": "pending"}]})
         note("turn/diff/updated", {"threadId": TID, "turnId": turn_id, "diff": "diff --git"})
         last = {"inputTokens": 1000, "cachedInputTokens": 600, "cacheWriteInputTokens": 0, "outputTokens": 20, "reasoningOutputTokens": 5, "totalTokens": 1020}

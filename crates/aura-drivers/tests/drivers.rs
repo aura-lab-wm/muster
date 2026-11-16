@@ -886,6 +886,37 @@ async fn codex_usage_is_per_turn_not_the_thread_total() {
     r.driver.close().await.unwrap();
 }
 
+/// Codex's tool-like items (`mcpToolCall`, `webSearch`, `dynamicToolCall`, read from the schema
+/// of codex-cli 0.167.2) become tool calls named the way aura counts them; an item that only
+/// arrives complete is announced first; an item nobody maps stays unmapped.
+#[tokio::test]
+async fn codex_tool_like_items_become_tool_calls() {
+    let (_r, evs, exit) = one_turn(Kind::Codex, "tools", Policy::Bypass).await;
+    let calls: Vec<(String, Option<String>, ToolKind)> = evs
+        .iter()
+        .filter_map(|e| match &e.body {
+            Body::ToolCall {
+                id, tool, kind, ..
+            } => Some((id.clone(), tool.clone(), *kind)),
+            _ => None,
+        })
+        .collect();
+    let named = |id: &str| calls.iter().find(|c| c.0 == id).unwrap_or_else(|| panic!("{id}: {calls:?}"));
+    assert_eq!(named("c2").1.as_deref(), Some("shell"));
+    assert_eq!(named("f1").1.as_deref(), Some("apply_patch"));
+    assert_eq!(named("k1-1").1.as_deref(), Some("mcp__fake_docs__read_page"));
+    assert_eq!(named("k2-1").1.as_deref(), Some("web_search"));
+    assert_eq!(named("k2-1").2, ToolKind::Fetch);
+    assert_eq!(named("k3-1").1.as_deref(), Some("ns__lookup"));
+    // each announced once, and each updated
+    assert_eq!(calls.iter().filter(|c| c.0 == "k1-1").count(), 1);
+    let failed = evs.iter().any(|e| matches!(&e.body, Body::ToolUpdate { id, status: ToolStatus::Failed, .. } if id == "k3-1"));
+    assert!(failed, "the failed dynamic call's status is kept");
+    // `sleep` is not a tool call and is not mapped
+    assert!(exit.unmapped.contains_key("item/completed:sleep"), "{:?}", exit.unmapped);
+    assert!(!exit.unmapped.keys().any(|k| k.contains("mcpToolCall") || k.contains("webSearch")));
+}
+
 #[tokio::test]
 async fn codex_approvals_under_both_policies() {
     let (r, evs, _) = one_turn(Kind::Codex, "approval", Policy::Bypass).await;

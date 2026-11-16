@@ -37,3 +37,8 @@ description = "Codex through the kira launcher"
 exec = ["~/.local/bin/codex-kira"]
 via = "~/.local/bin/codex-kira (109-byte launcher)"
 proof = "INFERRED: the launcher exists; its target was not read"
+
+# Read for server NAMES only. PROVEN 2026-11-16 on this Mac: the file exists and holds that table.
+[[mcp_config]]
+path = "~/.codex/config.toml"
+format = "codex-toml"

@@ -158,13 +158,12 @@ async fn a_snapshot_follows_every_turn() {
     assert_eq!(s.agents, Some(ContextCount { count: 1, tokens: 70 }));
     assert_eq!(s.skills, Some(ContextCount { count: 5, tokens: 400 }));
     assert_eq!(s.slash_commands, Some(ContextCount { count: 12, tokens: 90 }));
-    // the driver's own count of the primary agent's tool calls
-    assert_eq!(s.tool_calls, vec![ToolCallCount { name: "Bash".into(), calls: 1 }]);
+    // the tool calls are counted by the server, not here
+    assert!(s.tool_calls.is_empty());
 
     r.s.prompt("two").await.unwrap();
     let s2 = snap(&until(&mut r.rx, is_ctx).await);
     assert_eq!((s2.turn, s2.total), (2, 17_700));
-    assert_eq!(s2.tool_calls[0].calls, 2);
 
     // each request has an id of its own kind, never an `aura-<n>` set_model id
     let reqs = control_requests(&r.log);

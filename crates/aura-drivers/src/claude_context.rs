@@ -51,7 +51,7 @@ pub(crate) fn snake(name: &str) -> String {
 }
 
 /// How Claude Code writes a server's name inside tool names and `mcpTools[].serverName`.
-pub(crate) fn mcp_key(name: &str) -> String {
+pub fn mcp_key(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
@@ -82,7 +82,6 @@ pub(crate) fn snapshot(
     ctx: &Value,
     mcp: Option<&Value>,
     turn: u32,
-    tool_calls: &BTreeMap<String, u64>,
     home: &str,
 ) -> ContextSnapshot {
     let categories: Vec<ContextCategory> = arr(ctx, "categories")
@@ -133,15 +132,6 @@ pub(crate) fn snapshot(
             .collect(),
     };
 
-    let mut calls: Vec<ToolCallCount> = tool_calls
-        .iter()
-        .map(|(name, calls)| ToolCallCount {
-            name: name.clone(),
-            calls: *calls,
-        })
-        .collect();
-    calls.sort_by(|a, b| b.calls.cmp(&a.calls).then_with(|| a.name.cmp(&b.name)));
-
     ContextSnapshot {
         turn,
         source: "claude get_context_usage".into(),
@@ -172,7 +162,7 @@ pub(crate) fn snapshot(
         categories,
         memory_files,
         messages,
-        tool_calls: calls,
+        tool_calls: Vec::new(),
     }
 }
 
@@ -275,7 +265,6 @@ mod tests {
             &serde_json::json!({"totalTokens": 7}),
             None,
             3,
-            &BTreeMap::new(),
             "/h",
         );
         assert_eq!((s.turn, s.total, s.max), (3, 7, 0));
