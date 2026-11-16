@@ -39,6 +39,7 @@ pub const MIN_REFRESH_MS: u64 = 300;
 const MAX_REFRESH_MS: u64 = 300_000;
 const DEFAULT_REFRESH_MS: u64 = 3000;
 const MAX_SETTINGS_BYTES: u64 = 1 << 20;
+pub const UNTRUSTED: &str = "the status line runs only in folders Claude Code trusts";
 const MAX_COMMAND_CHARS: usize = 4096;
 
 /// The `statusLine` setting once read.
@@ -52,6 +53,8 @@ pub struct Setting {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Found {
     None,
+    /// The folder is not one Claude Code trusts: no status line runs there, whatever the settings say.
+    Untrusted,
     /// A `statusLine` that is not a runnable command (another type, or empty).
     Unusable(String),
     Command(Setting),
@@ -113,7 +116,8 @@ const MAX_TRUST_FILE: u64 = 64 << 20;
 /// Has Claude Code marked this folder trusted? The rule is Claude Code's own (read from the
 /// installed 2.1.325 binary): `~/.claude.json` -> `projects["<real path>"].hasTrustDialogAccepted`
 /// is exactly `true` for the folder or for a folder above it (the walk goes up); the home folder's
-/// own entry never counts (its trust is session-only). Only that one boolean is read: the typed
+/// own entry never counts (its trust is session-only). The upward search ends at the repository
+/// root, as in Claude Code (proved from the binary: the walk is bounded by the git root). Only that one boolean is read: the typed
 /// parse keeps nothing else of the file (it holds account data). A missing, unreadable, oversize
 /// or malformed file, or a folder that cannot be resolved, is untrusted.
 /// `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` set also means untrusted, as for Claude Code itself.
@@ -140,25 +144,52 @@ pub fn folder_trusted(cwd: &FsPath, claude_home: &FsPath) -> bool {
         return false;
     };
     let home = std::fs::canonicalize(claude_home).unwrap_or_else(|_| claude_home.to_path_buf());
-    real.ancestors().any(|a| {
+    let trusted = |a: &FsPath| {
         a != home
             && a.to_str()
                 .and_then(|k| t.projects.get(k))
                 .is_some_and(|e| e.accepted == Value::Bool(true))
-    })
+    };
+    // Claude Code's search for a trusted folder stops at the repository root (the first folder
+    // from the cwd up that holds `.git`, a directory or a file, not a link): trusting /work does
+    // not trust a repository cloned into it. Outside a repository only the folder itself counts.
+    match repo_root(&real) {
+        Some(root) => real
+            .ancestors()
+            .take_while(|a| a.starts_with(&root))
+            .any(trusted),
+        None => trusted(&real),
+    }
+}
+
+/// The first folder from `from` upward that holds `.git` as a directory or a file. A `.git` that
+/// is a link ends the search with no root (Claude Code refuses to follow it).
+fn repo_root(from: &FsPath) -> Option<PathBuf> {
+    for a in from.ancestors() {
+        match std::fs::symlink_metadata(a.join(".git")) {
+            Ok(m) if m.is_dir() || m.is_file() => return Some(a.to_path_buf()),
+            Ok(_) => return None,
+            Err(_) => {}
+        }
+    }
+    None
 }
 
 /// The status line setting with Claude Code's precedence. `claude_home` is the folder that holds
-/// `.claude/` and `.claude.json` (the user's home). The project's own settings files (they can
-/// carry a command, so a cloned repo could run one) count only when the folder is trusted
-/// (`folder_trusted`); an untrusted folder falls back to the user's `~/.claude/settings.json`.
+/// `.claude/` and `.claude.json` (the user's home). An untrusted folder (`folder_trusted`) runs no
+/// status line at all.
 pub fn find_setting(cwd: &FsPath, claude_home: &FsPath) -> Found {
-    let mut files = Vec::new();
-    if folder_trusted(cwd, claude_home) {
-        files.push(cwd.join(".claude").join("settings.local.json"));
-        files.push(cwd.join(".claude").join("settings.json"));
+    // Claude Code runs no status line before the workspace is trusted ("workspace trust required"),
+    // so an untrusted folder runs nothing: not the project's command, and not the user's either
+    // (a user command such as `node .claude/statusline.js` would run the clone's own script).
+    if !folder_trusted(cwd, claude_home) {
+        return Found::Untrusted;
     }
-    files.push(claude_home.join(".claude").join("settings.json"));
+    let files = [
+        cwd.join(".claude").join("settings.local.json"),
+        cwd.join(".claude").join("settings.json"),
+        claude_home.join(".claude").join("settings.json"),
+    ];
     for f in &files {
         if let Some(v) = read_settings(f) {
             if let Some(s) = v.get("statusLine").filter(|s| !s.is_null()) {
@@ -190,21 +221,58 @@ pub fn display_name(id: &str) -> String {
     format!("{f} {}", ver.join("."))
 }
 
+/// The latest COMPLETE per-API-call usage: one record with input, output, cache read and cache
+/// creation together. Claude also emits output-only deltas (skipped) and, at the end of a turn,
+/// the turn's aggregate `result` usage (the last `usage` row before `turn_end`, summed over every
+/// call of the turn, so it is not what the context holds now): that one is skipped too.
 fn last_usage(log: &VecDeque<Value>) -> Option<&Value> {
-    log.iter().rev().find(|r| r["type"] == "usage")
+    let complete = |r: &Value| {
+        ["input", "output", "cache_read", "cache_write"]
+            .iter()
+            .all(|k| r[*k].is_u64())
+    };
+    let (mut best, mut pend): (Option<&Value>, Option<&Value>) = (None, None);
+    for r in log {
+        match r["type"].as_str() {
+            Some("usage") => {
+                if let Some(p) = pend.replace(r).filter(|p| complete(p)) {
+                    best = Some(p);
+                }
+            }
+            Some("turn_end") => pend = None,
+            _ => {}
+        }
+    }
+    pend.filter(|p| complete(p)).or(best)
 }
 
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
+}
+
+/// The transcript file of Claude's own session, only when it is safe to name: the id is a
+/// canonical UUID (the agent supplies it; it never becomes a path otherwise), the file is a
+/// regular file and not a link, and its real path lies inside `~/.claude/projects`.
 fn transcript_path(claude_home: &FsPath, cwd: &str, claude_session: &str) -> Option<PathBuf> {
+    if !is_uuid(claude_session) {
+        return None;
+    }
     let dir: String = cwd
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    let p = claude_home
-        .join(".claude")
-        .join("projects")
-        .join(dir)
-        .join(format!("{claude_session}.jsonl"));
-    p.is_file().then_some(p)
+    let projects = claude_home.join(".claude").join("projects");
+    let p = projects.join(dir).join(format!("{claude_session}.jsonl"));
+    if !std::fs::symlink_metadata(&p).ok()?.is_file() {
+        return None;
+    }
+    let real = std::fs::canonicalize(&p).ok()?;
+    real.starts_with(std::fs::canonicalize(&projects).ok()?)
+        .then_some(p)
 }
 
 /// Claude Code's status line input for this session. The field set is the one the installed
@@ -232,16 +300,14 @@ pub fn build_input(meta: &Meta, st: &LState, claude_home: &FsPath) -> Value {
     let get = |k: &str| usage.and_then(|u| u[k].as_u64());
     let (input, output) = (get("input"), get("output"));
     let (cache_read, cache_write) = (get("cache_read"), get("cache_write"));
-    let used = st.context.and_then(|c| c.0).or_else(|| get("context_used"));
+    // every context_window field comes from this one record; only the window size is the model's
     let size = st
         .context
         .and_then(|c| c.1)
-        .or_else(|| get("context_size"))
         .filter(|s| *s > 0)
         .unwrap_or(200_000);
-    let total_in =
-        used.unwrap_or(input.unwrap_or(0) + cache_read.unwrap_or(0) + cache_write.unwrap_or(0));
-    let (pct, remaining, current) = if usage.is_some() || used.is_some() {
+    let total_in = input.unwrap_or(0) + cache_read.unwrap_or(0) + cache_write.unwrap_or(0);
+    let (pct, remaining, current) = if usage.is_some() {
         let p = ((total_in as f64 / size as f64) * 100.0)
             .round()
             .clamp(0.0, 100.0);
@@ -590,6 +656,39 @@ impl Runner {
     }
 }
 
+/// Redact the denylisted family from the visible rows, keeping the SGR colours of every row that
+/// does not name it. A row that does is rebuilt from its plain text (the colour of that row goes:
+/// a codes-in-the-middle spelling must not slip past the check).
+pub fn redact_output(s: &str) -> String {
+    let plain = |l: &str| {
+        let mut out = String::new();
+        let mut it = l.chars().peekable();
+        while let Some(c) = it.next() {
+            if c == '\u{1b}' && it.peek() == Some(&'[') {
+                for d in it.by_ref() {
+                    if d == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    s.lines()
+        .map(|l| {
+            let p = plain(l);
+            if aura_core::denylist::is_banned(&p) {
+                aura_core::denylist::redact(&p)
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Run the command once and make the view of it. Never fails: an error is the view's `error`.
 async fn compute(
     setting: &Setting,
@@ -600,11 +699,14 @@ async fn compute(
 ) -> Value {
     let res = run_command(&setting.command, cwd, &input.to_string(), cols, timeout).await;
     let (ansi, error) = match res {
-        Ok(b) => (sanitize(&String::from_utf8_lossy(&b)), Value::Null),
-        Err(e) => (String::new(), json!(e)),
+        Ok(b) => (
+            redact_output(&sanitize(&String::from_utf8_lossy(&b))),
+            Value::Null,
+        ),
+        Err(e) => (String::new(), json!(aura_core::denylist::redact(&e))),
     };
     json!({
-        "supported": true, "reason": null, "command": setting.command,
+        "supported": true, "reason": null, "command": aura_core::denylist::redact(&setting.command),
         "refresh_ms": setting.refresh_ms, "ansi": ansi, "error": error, "t": now_ms(),
     })
 }
@@ -646,6 +748,7 @@ pub fn recorded_view(
                 None,
             ))
         }
+        Found::Untrusted => return Ok(unsupported(UNTRUSTED, None)),
         Found::Unusable(why) => return Ok(unsupported(&why, None)),
     };
     let meta = Meta {
@@ -740,6 +843,7 @@ pub async fn handler(
             ))
             .into_response()
         }
+        Found::Untrusted => return Json(unsupported(UNTRUSTED, None)).into_response(),
         Found::Unusable(why) => return Json(unsupported(&why, None)).into_response(),
     };
     let v = st
@@ -880,11 +984,148 @@ mod tests {
     }
 
     #[test]
+    fn trust_stops_at_the_repository_root() {
+        let d = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(d.path()).unwrap().join("home");
+        let work = home.join("work");
+        let clone = work.join("clone");
+        let sub = clone.join("src").join("deep");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(clone.join(".git")).unwrap();
+        let plain = work.join("plain").join("inner");
+        std::fs::create_dir_all(&plain).unwrap();
+        let file = home.join(".claude.json");
+        let set = |paths: &[&FsPath]| {
+            let projects: Map<String, Value> = paths
+                .iter()
+                .map(|p| {
+                    (
+                        p.to_string_lossy().to_string(),
+                        json!({"hasTrustDialogAccepted": true}),
+                    )
+                })
+                .collect();
+            std::fs::write(&file, json!({ "projects": projects }).to_string()).unwrap();
+        };
+        // trusting /work does not trust a repository cloned into it, nor anything inside it
+        set(&[&work]);
+        assert!(!folder_trusted(&clone, &home));
+        assert!(!folder_trusted(&sub, &home));
+        // the repository root's own entry trusts it and the folders below it
+        set(&[&clone]);
+        assert!(folder_trusted(&clone, &home));
+        assert!(folder_trusted(&sub, &home));
+        // a folder between the cwd and the root counts too
+        set(&[&clone.join("src")]);
+        assert!(folder_trusted(&sub, &home));
+        assert!(!folder_trusted(&clone, &home));
+        // outside a repository only the exact folder counts, not its parent
+        set(&[&work]);
+        assert!(!folder_trusted(&plain, &home));
+        set(&[&plain]);
+        assert!(folder_trusted(&plain, &home));
+        // a `.git` FILE (a linked worktree or submodule) is a repository root as well
+        let wt = work.join("wt");
+        std::fs::create_dir_all(wt.join("pkg")).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: /elsewhere").unwrap();
+        set(&[&work]);
+        assert!(!folder_trusted(&wt.join("pkg"), &home));
+        set(&[&wt]);
+        assert!(folder_trusted(&wt.join("pkg"), &home));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_transcript_path_needs_a_uuid_and_a_regular_file_inside_projects() {
+        let d = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(d.path()).unwrap();
+        let cwd = "/tmp/x";
+        let dir = home.join(".claude/projects/-tmp-x");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "11111111-2222-3333-4444-555555555555";
+        std::fs::write(dir.join(format!("{id}.jsonl")), "{}").unwrap();
+        assert_eq!(
+            transcript_path(&home, cwd, id),
+            Some(dir.join(format!("{id}.jsonl")))
+        );
+        // not a canonical UUID: an absolute path, traversal, a short id, upper case
+        let outside = home.join("secret.jsonl");
+        std::fs::write(&outside, "{}").unwrap();
+        for bad in [
+            outside.with_extension("").to_string_lossy().to_string(),
+            "../../../secret".to_string(),
+            "x".to_string(),
+            "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE".to_string(),
+            format!("{id}/../{id}"),
+        ] {
+            assert_eq!(transcript_path(&home, cwd, &bad), None, "{bad}");
+        }
+        // a symlink named like a transcript, pointing outside
+        let id2 = "22222222-2222-3333-4444-555555555555";
+        std::os::unix::fs::symlink(&outside, dir.join(format!("{id2}.jsonl"))).unwrap();
+        assert_eq!(transcript_path(&home, cwd, id2), None);
+        // a projects folder that is itself a link to somewhere else
+        let other = home.join("elsewhere");
+        std::fs::create_dir_all(other.join("-tmp-y")).unwrap();
+        let id3 = "33333333-2222-3333-4444-555555555555";
+        std::fs::write(other.join("-tmp-y").join(format!("{id3}.jsonl")), "{}").unwrap();
+        std::os::unix::fs::symlink(other.join("-tmp-y"), home.join(".claude/projects/-tmp-y"))
+            .unwrap();
+        assert_eq!(transcript_path(&home, "/tmp/y", id3), None);
+    }
+
+    #[test]
+    fn partial_usage_rows_and_the_result_aggregate_do_not_make_current_usage() {
+        use aura_core::event::{Body, Event, UsageSource};
+        let (meta, mut s) = state_with_usage();
+        let ev = |b| Event {
+            session: "aura-1".into(),
+            t: 1,
+            seq: 0,
+            body: b,
+        };
+        let usage = |i, o, cr, cw| Body::Usage {
+            input: i,
+            output: o,
+            thought: None,
+            cache_read: cr,
+            cache_write: cw,
+            context_used: None,
+            context_size: None,
+            cost_usd: None,
+            source: UsageSource::Stream,
+        };
+        for b in [
+            // an output-only delta after the complete per-call usage
+            usage(None, Some(77), None, None),
+            // the turn's aggregate (the last usage before turn_end), larger than any one call
+            usage(Some(900), Some(900), Some(9000), Some(900)),
+            Body::TurnEnd {
+                stop_reason: "end_turn".into(),
+                duration_ms: 1,
+            },
+        ] {
+            let row = s.apply(&ev(b));
+            s.push_log(row);
+        }
+        let v = build_input(&meta, &s, FsPath::new("/nonexistent-home"));
+        let cw = &v["context_window"];
+        assert_eq!(cw["current_usage"]["input_tokens"], 100);
+        assert_eq!(cw["current_usage"]["output_tokens"], 50);
+        assert_eq!(cw["current_usage"]["cache_read_input_tokens"], 1000);
+        assert_eq!(cw["current_usage"]["cache_creation_input_tokens"], 200);
+        assert_eq!(cw["total_input_tokens"], 1300);
+        assert_eq!(cw["total_output_tokens"], 50);
+    }
+
+    #[test]
     fn trust_follows_claude_codes_rule() {
         let d = tempfile::tempdir().unwrap();
         let home = std::fs::canonicalize(d.path()).unwrap().join("home");
         let proj = home.join("work").join("proj");
         std::fs::create_dir_all(&proj).unwrap();
+        // `work` is a repository, so a trusted folder above `proj` counts (up to this root)
+        std::fs::create_dir_all(home.join("work").join(".git")).unwrap();
         let file = home.join(".claude.json");
         let set = |v: Value| std::fs::write(&file, v.to_string()).unwrap();
         let key = |p: &FsPath| p.to_string_lossy().to_string();
