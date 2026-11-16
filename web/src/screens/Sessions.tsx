@@ -309,7 +309,7 @@ function RouteLine({ summary, log, route, agentName, version }: { summary: Sessi
   const size = log?.context?.size ?? summary.context?.size ?? null;
   const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
   // "Google" beside its PLAN chip, as Start and Routes write it (not "Google plan" and PLAN again)
-  const where = route ? whereName(route) : summary.label.split("·")[2]?.trim() ?? "";
+  const where = route ? whereName(route) : (summary.label.split("·")[2]?.trim() ?? "").replace(/ plan$/, "");
   const down = route ? route.health === "down" : false;
   const ok = !down && summary.status !== "error" && summary.status !== "exited";
   return (

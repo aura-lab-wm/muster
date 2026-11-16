@@ -87,3 +87,11 @@ describe("the tour: an agent's name when the agents list could not be read", () 
     expect(displayOf([{ name: "kimi", display: "Kimi" }], "kimi")).toBe("Kimi");
   });
 });
+
+describe("the tour: sessions in the palette", () => {
+  it("carry their first prompt, so sessions on the same route are told apart", async () => {
+    const { paletteLabel } = await import("./format");
+    expect(paletteLabel("Grok", { label: "Grok · grok-4.7 · xAI plan", route: "grok-4.7", title: "edit the file for the diff" })).toBe("Grok · grok-4.7 · edit the file for the diff");
+    expect(paletteLabel("Grok", { label: "Grok", route: "grok-4.7", title: null })).toBe("Grok · grok-4.7");
+  });
+});

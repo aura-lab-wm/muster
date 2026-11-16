@@ -313,3 +313,9 @@ export function planNote(text: string, account: string | null | undefined): stri
   const t = text.slice(0, -tail.length).trim();
   return t.charAt(0).toUpperCase() + t.slice(1);
 }
+
+/** A session in the palette: agent, model and its first prompt, so four "Grok · grok-4.7" rows can be told apart. */
+export function paletteLabel(agentName: string, s: { label: string; route: string; title?: string | null }): string {
+  const model = s.label.split("·")[1]?.trim() ?? s.route;
+  return `${agentName} · ${model}${s.title ? ` · ${s.title}` : ""}`;
+}

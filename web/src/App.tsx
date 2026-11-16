@@ -20,7 +20,7 @@ import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
 import { StoreProvider, useAsync, useStore } from "./state/store";
 import { useTheme } from "./theme";
-import { tildePath, middleEllipsis, isEnded, stateText, userHome, displayOf } from "./format";
+import { tildePath, middleEllipsis, isEnded, paletteLabel, stateText, userHome, displayOf } from "./format";
 import { useStartFolder } from "./state/folder";
 
 const noop = () => undefined;
@@ -124,7 +124,7 @@ function Shell() {
   }, [palette, current?.id, current?.agent, say, agents]);
 
   const cmds: Cmd[] = [
-    ...sessions.map((s): Cmd => ({ id: `s:${s.id}`, group: "Sessions", label: `${dn(s.agent)} · ${s.label.split("·")[1]?.trim() ?? s.route}`, hint: stateText(s.status), icon: <BrandIcon kind="agent" id={s.agent} name={dn(s.agent)} size={18} />, run: () => go("sessions", s.id) })),
+    ...sessions.map((s): Cmd => ({ id: `s:${s.id}`, group: "Sessions", label: paletteLabel(dn(s.agent), s), hint: stateText(s.status), icon: <BrandIcon kind="agent" id={s.agent} name={dn(s.agent)} size={18} />, run: () => go("sessions", s.id) })),
     // every shortcut, with its hint; one that cannot act right now (no request waiting, no session) is left out
     ...shortcutCommands({
       "⌘K": noop, "⌘T": () => go("start"),
