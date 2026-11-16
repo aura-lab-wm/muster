@@ -173,3 +173,140 @@ async fn turns_on_the_switched_to_model_go_on() {
         s.close().await.unwrap();
     }
 }
+
+/// A Claude session on `haiku-5.5` after one turn, played in `mode` where claude resolves any
+/// `set_model` to `resolved`; then a switch to the concrete `claude-sonnet-5`.
+async fn switched_to_sonnet_5(
+    mode: &str,
+    resolved: &str,
+) -> (
+    Session,
+    mpsc::Receiver<Event>,
+    tempfile::TempDir,
+    Result<Option<String>, anyhow::Error>,
+) {
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("log");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/agent_claude.py");
+    let o = PlanOpts {
+        agent: "claude".into(),
+        route: Some("haiku-5.5".into()),
+        cwd: d.path().to_path_buf(),
+        argv_override: Some(vec![
+            python().into(),
+            script.to_string_lossy().into_owned(),
+            mode.into(),
+            log.to_string_lossy().into_owned(),
+            "claude-haiku-5-5".into(),
+            resolved.into(),
+        ]),
+        ..PlanOpts::default()
+    };
+    let p = plan(
+        &Registry::builtin().unwrap(),
+        &o,
+        aura_core::routes::Gateway::default,
+    )
+    .unwrap();
+    let (tx, mut rx) = mpsc::channel(4096);
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: d.path().join("home"),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    s.prompt("one").await.unwrap();
+    let seen = until(&mut rx, turn_or_exit).await;
+    assert!(
+        matches!(seen.last(), Some(Body::TurnEnd { .. })),
+        "{mode}: {seen:?}"
+    );
+    let to = SwitchTo {
+        route: "claude-sonnet-5".into(),
+        billing: "plan".into(),
+        expected_model: Some("claude-sonnet-5".into()),
+    };
+    let r = s.switch_model("claude-sonnet-5".into(), to).await;
+    (s, rx, d, r)
+}
+
+/// A switch to a concrete model that claude confirms as another version of the same family is
+/// not the model asked for: the switch fails, the session ends, and nothing more is sent.
+#[tokio::test]
+async fn a_switch_confirmed_as_another_version_ends_the_session() {
+    for other in ["claude-sonnet-5-5", "claude-sonnet-4-6"] {
+        let (mut s, mut rx, d, r) = switched_to_sonnet_5("realver", other).await;
+        let e = format!("{:#}", r.expect_err(other));
+        assert!(
+            e.contains(other) && e.contains("claude-sonnet-5") && e.contains("ended"),
+            "{other}: {e}"
+        );
+        let seen = until(&mut rx, |b| matches!(b, Body::Exited { .. })).await;
+        assert!(
+            !seen.iter().any(
+                |b| matches!(b, Body::Notice { message, .. } if message.contains("model switched"))
+            ),
+            "{other}: {seen:?}"
+        );
+        assert!(
+            s.prompt("two").await.is_err(),
+            "{other}: the ended session took a prompt"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(users(&d.path().join("log")), 1, "{other}");
+        let _ = s.close().await;
+    }
+}
+
+/// A switch to a concrete model confirmed without a model name: the next turn running another
+/// version of the family ends the session.
+#[tokio::test]
+async fn a_turn_after_a_quiet_switch_on_another_version_ends_the_session() {
+    let (mut s, mut rx, d, r) = switched_to_sonnet_5("realverquiet", "claude-sonnet-5-5").await;
+    r.expect("a confirmation naming no model is taken as given");
+    s.prompt("two").await.unwrap();
+    let seen = until(&mut rx, turn_or_exit).await;
+    assert!(
+        matches!(seen.last(), Some(Body::Exited { .. })),
+        "the session went on: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|b| matches!(b, Body::Error { message, .. }
+            if message.contains("claude-sonnet-5-5") && message.contains("claude-sonnet-5,") && message.contains("stopped"))),
+        "{seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|b| matches!(b, Body::Chunk { .. })),
+        "{seen:?}"
+    );
+    assert!(s.prompt("three").await.is_err());
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(users(&d.path().join("log")), 2);
+    let _ = s.close().await;
+}
+
+/// The control: a switch to `claude-sonnet-5` confirmed as `claude-sonnet-5` goes on.
+#[tokio::test]
+async fn a_switch_confirmed_as_the_same_version_goes_on() {
+    for mode in ["realver", "realverquiet"] {
+        let (mut s, mut rx, _d, r) = switched_to_sonnet_5(mode, "claude-sonnet-5").await;
+        r.unwrap_or_else(|e| panic!("{mode}: {e:#}"));
+        for t in ["two", "three"] {
+            s.prompt(t).await.unwrap();
+            let seen = until(&mut rx, turn_or_exit).await;
+            assert!(
+                matches!(seen.last(), Some(Body::TurnEnd { .. })),
+                "{mode} {t}: {seen:?}"
+            );
+            assert!(
+                !seen.iter().any(|b| matches!(b, Body::Error { .. })),
+                "{mode} {t}: {seen:?}"
+            );
+        }
+        s.close().await.unwrap();
+    }
+}

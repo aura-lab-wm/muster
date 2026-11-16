@@ -26,6 +26,14 @@
   realmsg   like real, but the turn's messages (message_start, assistant) name argv[4]
   realquiet      like real, but the set_model success names no model ({"response": {}})
   realquietstay  like realquiet, and the turns stay on the model they had
+  realver        like real, but any set_model is resolved to argv[4] (another version, say), confirmed
+                 with it, and the next turn runs it
+  realverquiet   like realver, but the success names no model ({"response": {}})
+  realfallback   like real, but right after each init the turn falls back: a system/model_fallback
+                 (trigger overloaded, original_model the init's, fallback_model argv[4]; the shape the
+                 installed claude 2.1.325 and the 2.1.280 tree write), and the turn's messages name argv[4]
+  realsub        like real, and the turn also carries a subagent's messages (parent_tool_use_id toolu_1:
+                 a stream_event message_start and an assistant message) that name argv[4]
 Several user frames play several turns. Like the real claude (PROVEN 2.1.325, 2026-11-16), each turn
 starts with a system/init that names the model the turn runs; after a set_model it names the new one.
 """
@@ -49,8 +57,8 @@ def out(obj):
     sys.stdout.flush()
 
 
-def ev(e):
-    out({"type": "stream_event", "event": e, "session_id": SID, "parent_tool_use_id": None})
+def ev(e, parent=None):
+    out({"type": "stream_event", "event": e, "session_id": SID, "parent_tool_use_id": parent})
 
 
 def read():
@@ -67,7 +75,8 @@ USAGE = {"input_tokens": 3, "cache_creation_input_tokens": 500, "cache_read_inpu
 started = False
 turns = 0
 model = "claude-fake-1"  # the model the next turn runs (and its init names)
-REAL = ("real", "realstay", "realflip", "realmsg", "realquiet", "realquietstay")
+REAL = ("real", "realstay", "realflip", "realmsg", "realquiet", "realquietstay", "realver", "realverquiet",
+        "realfallback", "realsub")
 if mode in REAL and len(sys.argv) > 3:
     model = sys.argv[3]
 other = sys.argv[4] if len(sys.argv) > 4 else "claude-other-1"
@@ -83,8 +92,8 @@ while True:
     CTL = ("ctlok", "ctlrefuse", "ctldelay", "ctlother", "ctldrift", "ctlnomodel", "ctlnomodelok")
     if msg.get("type") == "control_request" and req.get("subtype") == "set_model" and mode in REAL:
         asked = str(req.get("model", "x"))
-        resolved = RESOLVED.get(asked, asked.split("[")[0])
-        named = {} if mode in ("realquiet", "realquietstay") else {"model": resolved}
+        resolved = other if mode in ("realver", "realverquiet") else RESOLVED.get(asked, asked.split("[")[0])
+        named = {} if mode in ("realquiet", "realquietstay", "realverquiet") else {"model": resolved}
         out({"type": "control_response", "response": {"subtype": "success", "request_id": msg.get("request_id"),
                                                        "response": named}})
         if mode not in ("realstay", "realquietstay"):
@@ -114,10 +123,14 @@ while True:
         out({"type": "system", "subtype": "hook_started", "hook_name": "SessionStart:startup", "session_id": SID})
     turn_model = other if mode == "realflip" and turns > 1 else model
     # the model the turn's messages name: the fixed fake id, except in the real-shaped modes
-    msg_model = (other if mode == "realmsg" else turn_model) if mode in REAL else "claude-fake-1"
+    msg_model = (other if mode in ("realmsg", "realfallback") else turn_model) if mode in REAL else "claude-fake-1"
     out({"type": "system", "subtype": "init", "model": turn_model, "session_id": SID, "cwd": os.getcwd(),
          "tools": ["Bash", "Read"], "mcp_servers": [], "permissionMode": "default", "apiKeySource": "none",
          "claude_code_version": "0.0.0-fake", "slash_commands": ["help"]})
+    if mode == "realfallback":
+        out({"type": "system", "subtype": "model_fallback", "uuid": "fb-%d" % turns, "trigger": "overloaded",
+             "original_model": turn_model, "fallback_model": other,
+             "content": "%s is overloaded, switched to %s for this turn" % (turn_model, other), "session_id": SID})
     if mode == "crash":
         os._exit(9)
     ev({"type": "message_start", "message": {"id": "msg_1", "model": msg_model, "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 500, "output_tokens": 1}}})
@@ -149,6 +162,11 @@ while True:
         {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls -la", "description": "list"}}]}, "session_id": SID})
     ev({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": USAGE})
     ev({"type": "message_stop"})
+    if mode == "realsub":
+        # a subagent's own messages, on its own model
+        ev({"type": "message_start", "message": {"id": "msg_sub_1", "model": other, "usage": {"input_tokens": 2}}}, "toolu_1")
+        out({"type": "assistant", "message": {"id": "msg_sub_1", "model": other, "content": [
+            {"type": "text", "text": "sub done"}]}, "parent_tool_use_id": "toolu_1", "session_id": SID})
     if mode == "perm":
         out({"type": "control_request", "request_id": "req-1", "request": {
             "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls -la"}, "tool_use_id": "toolu_1",
