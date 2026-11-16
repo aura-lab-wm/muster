@@ -498,7 +498,7 @@ fn kill_group(pid: u32) {
         .status();
 }
 
-/// Run `command` the way Claude Code does (`sh -c` on Unix, `cmd /C` on Windows) in `cwd`, with
+/// Run `command` the way Claude Code does (`sh -c` on Unix, `cmd.exe /d /s /c "…"` on Windows) in `cwd`, with
 /// `stdin` on its standard input and `COLUMNS` set. At most `OUT_CAP` bytes of stdout come back.
 pub async fn run_command(
     command: &str,
@@ -507,10 +507,14 @@ pub async fn run_command(
     cols: u16,
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
+    // Windows: run it the way Claude Code's runtime (Node) does, `cmd.exe /d /s /c "<command>"`
+    // with the command passed verbatim. Rust's own argument quoting would escape the command's
+    // inner quotes as \", which cmd.exe does not understand: a quoted path reached the program
+    // mangled (python exited 2, "can't open file"; seen on the Windows CI runner).
     #[cfg(windows)]
     let mut c = {
-        let mut c = tokio::process::Command::new("cmd");
-        c.arg("/C").arg(command);
+        let mut c = tokio::process::Command::new("cmd.exe");
+        c.raw_arg("/d /s /c").raw_arg(format!("\"{command}\""));
         c
     };
     #[cfg(not(windows))]
