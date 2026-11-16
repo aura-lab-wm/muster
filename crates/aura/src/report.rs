@@ -294,6 +294,157 @@ pub fn cost_words(c: &Value) -> Option<String> {
 }
 
 /// `aura sessions info <id>`: `GET /api/v1/sessions/{id}` of a recorded session.
+/// `aura sessions context <id>`: the `/api/v1/sessions/{id}/context` document of a recorded
+/// session. `--refresh` asks a LIVE session for a fresh breakdown, which only the process that
+/// runs the session can do (the web UI's Refresh button or `POST .../context/refresh`); this
+/// command has no live session, so it says so and prints the recorded one.
+pub fn session_context(reg: &Registry, query: &str, json: bool, refresh: bool) -> Result<ExitCode> {
+    let home = aura_core::paths::aura_home();
+    let id = crate::sessions::resolve_session(&home, query)?;
+    let Some(d) = report::session_context(reg, &home, &id) else {
+        bail!("session {id} has no launch row in {}", home.display());
+    };
+    if refresh {
+        eprintln!("note: --refresh needs a live session; sessions run inside `aura web` or the desktop app, so use the Refresh button of the Context window. Printing the last recorded breakdown.");
+    }
+    if json {
+        print_json(&d);
+        return Ok(ExitCode::SUCCESS);
+    }
+    print!("{}", context_text(&id, &d));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn tok(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1e6)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+/// The plain output: the stack of categories with their share of the window, the deferred ones,
+/// MCP, the tool calls and what the agent does not report.
+pub fn context_text(id: &str, d: &Value) -> String {
+    use std::fmt::Write;
+    let mut o = String::new();
+    let l = &d["latest"];
+    let _ = writeln!(
+        o,
+        "session {id} · {} · {} ({})",
+        s(&d["agent"]),
+        if d["live"] == true { "live" } else { "ended" },
+        if d["origin"] == "agent" {
+            "the agent's own breakdown"
+        } else {
+            "built by aura"
+        }
+    );
+    if l.is_null() {
+        let _ = writeln!(o, "no breakdown yet: it arrives after the first turn");
+    } else {
+        let (total, max) = (
+            l["total"].as_u64().unwrap_or(0),
+            l["max"].as_u64().unwrap_or(0),
+        );
+        let pct = |n: u64| {
+            if max > 0 {
+                format!("{:5.1}%", n as f64 * 100.0 / max as f64)
+            } else {
+                "     -".into()
+            }
+        };
+        let _ = writeln!(
+            o,
+            "{} of {} tokens in context ({}) · turn {} · {}",
+            tok(total),
+            if max > 0 { tok(max) } else { "?".into() },
+            pct(total).trim(),
+            l["turn"],
+            l["model"].as_str().unwrap_or("model not named")
+        );
+        for k in l["categories"].as_array().into_iter().flatten() {
+            let kind = s(&k["kind"]);
+            let t = k["tokens"].as_u64().unwrap_or(0);
+            let tag = if kind == "used" {
+                String::new()
+            } else {
+                format!("  [{kind}]")
+            };
+            let _ = writeln!(o, "  {:<28}{:>9}  {}{tag}", s(&k["name"]), tok(t), pct(t));
+        }
+        if let Some(t) = l["autocompact_threshold"].as_u64() {
+            let _ = writeln!(o, "compacts at {} ({})", tok(t), pct(t).trim());
+        }
+        let m = &l["mcp"];
+        let servers = m["servers"].as_array().cloned().unwrap_or_default();
+        if !servers.is_empty() {
+            let mut by: std::collections::BTreeMap<String, usize> = Default::default();
+            for sv in &servers {
+                *by.entry(s(&sv["status"]).to_string()).or_default() += 1;
+            }
+            let counts: Vec<String> = by.iter().map(|(k, v)| format!("{v} {k}")).collect();
+            let _ = writeln!(o, "MCP: {} servers ({})", servers.len(), counts.join(", "));
+            let mut top: Vec<&Value> = servers.iter().collect();
+            top.sort_by_key(|x| std::cmp::Reverse(x["tokens"].as_u64().unwrap_or(0)));
+            for sv in top.into_iter().take(5) {
+                let _ = writeln!(
+                    o,
+                    "  {:<28}{:>9}  {} · {} tools",
+                    s(&sv["name"]),
+                    tok(sv["tokens"].as_u64().unwrap_or(0)),
+                    s(&sv["status"]),
+                    sv["tools"]
+                );
+            }
+            let (ld, df) = (
+                m["tokens_loaded"].as_u64().unwrap_or(0),
+                m["tokens_deferred"].as_u64().unwrap_or(0),
+            );
+            if ld + df > 0 {
+                let _ = writeln!(o, "  in context {} · deferred {}", tok(ld), tok(df));
+            }
+        }
+        let calls = l["tool_calls"].as_array().cloned().unwrap_or_default();
+        let n: u64 = calls.iter().map(|c| c["calls"].as_u64().unwrap_or(0)).sum();
+        let _ = writeln!(o, "tool calls: {n}");
+        for c in calls.iter().take(8) {
+            let _ = writeln!(o, "  {:<36}{:>6}", s(&c["name"]), c["calls"]);
+        }
+    }
+    let series = d["series"].as_array().cloned().unwrap_or_default();
+    if !series.is_empty() {
+        let trims = series.iter().filter(|p| p["trimmed"] == true).count();
+        let last = series
+            .last()
+            .map(|p| p["total"].as_u64().unwrap_or(0))
+            .unwrap_or(0);
+        let _ = writeln!(
+            o,
+            "grew over {} turns to {}{}",
+            series.len(),
+            tok(last),
+            if trims > 0 {
+                format!(" ({trims} trimmed)")
+            } else {
+                String::new()
+            }
+        );
+    }
+    let nr: Vec<&str> = d["not_reported"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !nr.is_empty() {
+        let _ = writeln!(o, "not reported by {}: {}", s(&d["agent"]), nr.join(", "));
+    }
+    o
+}
+
 pub fn session_info(query: &str, json: bool) -> Result<ExitCode> {
     let home = aura_core::paths::aura_home();
     let id = crate::sessions::resolve_session(&home, query)?;

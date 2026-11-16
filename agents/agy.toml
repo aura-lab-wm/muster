@@ -18,3 +18,12 @@ name = "default"
 description = "Antigravity {version}, as installed"
 via = "/opt/homebrew/bin/agy"
 proof = "PROVEN 2026-11-14: `agy acp --help` = Start the Agent Client Protocol (ACP) stdio server"
+
+# Read for server NAMES only. PROVEN 2026-11-16 on this Mac: the file exists and holds that table.
+[[mcp_config]]
+path = "~/.gemini/antigravity/mcp_config.json"
+format = "json-mcpServers"
+
+[[mcp_config]]
+path = "~/.gemini/settings.json"
+format = "json-mcpServers"

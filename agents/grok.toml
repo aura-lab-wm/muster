@@ -43,3 +43,8 @@ description = "No plugins, user skills or MCP servers"
 probe = false
 via = "~/.grok/bin/grok -> ~/.grok/downloads/grok-<v>-macos-aarch64, with GROK_HOME=<aura home>/grok-home and the login passed by path (GROK_AUTH_PATH=~/.grok/auth.json, never copied); plan routes only"
 proof = "PROVEN 2026-11-16 (Grok 1.0.77, fake logins in scratch homes): GROK_AUTH_PATH is the file Grok reads and saves, its refresh lock auth.json.lock is created beside that file and not in GROK_HOME, and a save renames a new file over the old one. [plugins]/[skills] disabled by name and allow_managed_mcp_servers_only drop the plugin skills and MCP servers (grok inspect)."
+
+# Read for server NAMES only. PROVEN 2026-11-16 on this Mac: the file exists and holds that table.
+[[mcp_config]]
+path = "~/.grok/config.toml"
+format = "codex-toml"

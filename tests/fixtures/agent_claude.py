@@ -34,6 +34,13 @@
                  installed claude 2.1.325 and the 2.1.280 tree write), and the turn's messages name argv[4]
   realsub        like real, and the turn also carries a subagent's messages (parent_tool_use_id toolu_1:
                  a stream_event message_start and an assistant message) that name argv[4]
+  ctx       like turn, and answers the control requests `get_context_usage` and `mcp_status` with the shapes
+            the real claude writes (PROVEN 2.1.325, 2026-11-16; see docs/design/context-window/CONTRACT.md):
+            `{"subtype":"success","request_id":..,"response":{categories,totalTokens,maxTokens,..}}` and
+            `{"mcpServers":[{name,status,config,transport,scope,source}]}`; the totals grow with each turn
+  ctxold    like turn, but an older claude: every control request that is not a set_model answers
+            `{"subtype":"error","request_id":..,"error":"Unsupported control request subtype: <it>"}`
+  ctxnomcp  like ctx, but `mcp_status` is never answered (the snapshot goes out after the 3 s wait)
 Several user frames play several turns. Like the real claude (PROVEN 2.1.325, 2026-11-16), each turn
 starts with a system/init that names the model the turn runs; after a set_model it names the new one.
 """
@@ -115,9 +122,58 @@ while True:
             if mode not in ("ctldrift", "ctlnomodel"):
                 model = resolved
         continue
+    if msg.get("type") == "control_request" and mode in ("ctx", "ctxold", "ctxnomcp") \
+            and req.get("subtype") in ("get_context_usage", "mcp_status"):
+        rid, sub = msg.get("request_id"), req.get("subtype")
+        if mode == "ctxold":
+            out({"type": "control_response", "response": {"subtype": "error", "request_id": rid,
+                                                           "error": "Unsupported control request subtype: " + sub}})
+        elif sub == "mcp_status":
+            if mode != "ctxnomcp":
+                out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+                    "mcpServers": [
+                        {"name": "claude.ai Fake Docs", "status": "connected", "config": {"type": "http", "url": "https://docs.example.test"},
+                         "transport": "http", "scope": "dynamic", "source": "claudeai"},
+                        {"name": "plugin:fake:stdio", "status": "connected", "config": {"type": "stdio", "command": "fake"},
+                         "transport": "stdio", "scope": "dynamic", "source": "plugin"},
+                        {"name": "needs-login", "status": "needs-auth", "config": {"type": "http", "url": "https://login.example.test"},
+                         "transport": "http", "scope": "user", "source": "user"}]}}})
+        else:
+            grown = 1000 * turns
+            cats = [
+                {"id": "system_prompt", "name": "System prompt", "tokens": 5000, "color": "promptBorder", "kind": "used"},
+                {"id": "mcp_tools", "name": "MCP tools", "tokens": 300, "color": "claude", "kind": "used"},
+                {"id": "mcp_instructions", "name": "MCP server instructions", "tokens": 700, "color": "claude", "kind": "used"},
+                {"id": "mcp_tools_deferred", "name": "MCP tools (deferred)", "tokens": 4000, "color": "inactive", "kind": "deferred"},
+                {"id": "memory_files", "name": "Memory files", "tokens": 9700, "color": "claude", "kind": "used"},
+                {"id": "messages", "name": "Messages", "tokens": grown, "color": "purple_FOR_SUBAGENTS_ONLY", "kind": "used"},
+                {"id": "autocompact_buffer", "name": "Autocompact buffer", "tokens": 33000, "color": "inactive", "kind": "buffer"},
+                {"id": "free_space", "name": "Free space", "tokens": 1000000 - 15700 - grown - 33000, "color": "promptBorder", "kind": "free"}]
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
+                "categories": cats, "totalTokens": 15700 + grown, "maxTokens": 1000000, "rawMaxTokens": 1000000,
+                "autocompactSource": "model-default", "percentage": 2, "gridRows": [], "model": model,
+                "memoryFiles": [{"path": os.path.expanduser("~") + "/.claude/CLAUDE.md", "type": "User", "tokens": 9700},
+                                {"path": "/work/CLAUDE.md", "type": "Project", "tokens": 120}],
+                "mcpTools": [
+                    {"name": "mcp__claude_ai_Fake_Docs__read", "serverName": "claude_ai_Fake_Docs", "tokens": 150, "isLoaded": True},
+                    {"name": "mcp__claude_ai_Fake_Docs__write", "serverName": "claude_ai_Fake_Docs", "tokens": 2500, "isLoaded": False},
+                    {"name": "mcp__plugin_fake_stdio__ping", "serverName": "plugin_fake_stdio", "tokens": 1500, "isLoaded": False}],
+                "mcpInstructions": [{"serverName": "claude.ai Fake Docs", "tokens": 700}],
+                "agents": [{"agentType": "fake-agent", "source": "plugin", "pluginId": "fake@x", "path": "/x/a.md", "tokens": 70}],
+                "slashCommands": {"totalCommands": 12, "includedCommands": 12, "tokens": 90},
+                "skills": {"totalSkills": 5, "includedSkills": 5, "tokens": 400, "skillFrontmatter": []},
+                "messageBreakdown": {"toolCallTokens": 38 * turns, "toolResultTokens": 25 * turns, "attachmentTokens": 500,
+                                     "assistantMessageTokens": 7, "userMessageTokens": 11, "redirectedContextTokens": 2,
+                                     "unattributedTokens": 3,
+                                     "toolCallsByType": [{"name": "Bash", "callTokens": 38 * turns, "resultTokens": 25 * turns}],
+                                     "attachmentsByType": [{"name": "hook_success", "tokens": 400}, {"name": "date", "tokens": 9}]},
+                "apiUsage": None}}})
+        continue
     if msg.get("type") != "user":
         continue
     turns += 1
+    # the real claude gives every tool call an id of its own; the older modes reuse one
+    TID = "toolu_%d" % turns if mode in ("ctx", "ctxold", "ctxnomcp") else "toolu_1"
     if not started:
         started = True
         out({"type": "system", "subtype": "hook_started", "hook_name": "SessionStart:startup", "session_id": SID})
@@ -155,28 +211,28 @@ while True:
     else:
         ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " now\nok"}})
     ev({"type": "content_block_stop", "index": 1})
-    ev({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}})
+    ev({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": TID, "name": "Bash", "input": {}}})
     ev({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"command\":"}})
     ev({"type": "content_block_stop", "index": 2})
     out({"type": "assistant", "message": {"id": "msg_1", "model": msg_model, "content": [
-        {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "ls -la", "description": "list"}}]}, "session_id": SID})
+        {"type": "tool_use", "id": TID, "name": "Bash", "input": {"command": "ls -la", "description": "list"}}]}, "session_id": SID})
     ev({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": USAGE})
     ev({"type": "message_stop"})
     if mode == "realsub":
         # a subagent's own messages, on its own model
-        ev({"type": "message_start", "message": {"id": "msg_sub_1", "model": other, "usage": {"input_tokens": 2}}}, "toolu_1")
+        ev({"type": "message_start", "message": {"id": "msg_sub_1", "model": other, "usage": {"input_tokens": 2}}}, TID)
         out({"type": "assistant", "message": {"id": "msg_sub_1", "model": other, "content": [
-            {"type": "text", "text": "sub done"}]}, "parent_tool_use_id": "toolu_1", "session_id": SID})
+            {"type": "text", "text": "sub done"}]}, "parent_tool_use_id": TID, "session_id": SID})
     if mode == "perm":
         out({"type": "control_request", "request_id": "req-1", "request": {
-            "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls -la"}, "tool_use_id": "toolu_1",
+            "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls -la"}, "tool_use_id": TID,
             "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash"}]}]}})
         while True:
             nxt = read()
             if nxt.get("type") == "control_response":
                 break
     out({"type": "user", "message": {"role": "user", "content": [
-        {"type": "tool_result", "tool_use_id": "toolu_1", "content": "password=hunter2\nkey sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123" if secrets else "total 0", "is_error": False}]},
+        {"type": "tool_result", "tool_use_id": TID, "content": "password=hunter2\nkey sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123" if secrets else "total 0", "is_error": False}]},
         "tool_use_result": {"filePath": "/work/a.txt", "oldString": "one", "newString": "password=hunter2" if secrets else "two"}})
     ev({"type": "message_start", "message": {"id": "msg_2", "model": msg_model, "usage": {"input_tokens": 4, "cache_read_input_tokens": 1500, "cache_creation_input_tokens": 0, "output_tokens": 1}}})
     ev({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})

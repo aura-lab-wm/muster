@@ -192,6 +192,14 @@ enum SessionsCmd {
         /// A session id, or a prefix of one that matches a single session
         session: String,
     },
+    /// What fills a session's context window: categories, MCP, tool calls (every agent)
+    Context {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
+        /// Ask a live session for a fresh breakdown (needs the running web UI; see the note)
+        #[arg(long)]
+        refresh: bool,
+    },
     /// One file's diff in one finished turn
     Diff {
         /// A session id, or a prefix of one that matches a single session
@@ -359,6 +367,10 @@ fn run() -> Result<ExitCode> {
             json,
             action: Some(SessionsCmd::Info { session }),
         }) => return report::session_info(&session, json),
+        Some(Cmd::Sessions {
+            json,
+            action: Some(SessionsCmd::Context { session, refresh }),
+        }) => return report::session_context(&reg, &session, json, refresh),
         Some(Cmd::Sessions {
             json,
             action: Some(SessionsCmd::Changes { session }),

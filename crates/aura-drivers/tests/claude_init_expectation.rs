@@ -284,7 +284,8 @@ async fn a_later_turn_on_another_model_without_a_switch_ends_the_session() {
             r,
             seen,
             &["claude-sonnet-5-5", was],
-            (2, 0),
+            // the first turn ended well, so claude was asked for its context once (two requests)
+            (2, 2),
             &format!("{route:?}"),
         )
         .await;

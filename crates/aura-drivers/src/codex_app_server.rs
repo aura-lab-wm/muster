@@ -95,6 +95,64 @@ fn window_name(mins: Option<u64>) -> String {
     }
 }
 
+/// The tool-like items of Codex's `ThreadItem` (read from the schema `codex app-server
+/// generate-json-schema` writes, codex-cli 0.167.2): `mcpToolCall {server, tool, status, ..}`,
+/// `dynamicToolCall {tool, namespace, ..}`, `collabAgentToolCall {tool, ..}`, `webSearch {query}`,
+/// `imageView {path}`, `imageGeneration`. Returns the kind, title, the tool name aura counts by
+/// (`mcp__<server>__<tool>` for an MCP tool, as Claude names them) and the locations.
+fn tool_item(ty: &str, item: &Value) -> Option<(ToolKind, String, String, Vec<String>)> {
+    let name = |k: &str| s(item, k).filter(|v| !v.is_empty());
+    Some(match ty {
+        "mcpToolCall" => {
+            let (server, tool) = (name("server")?, name("tool")?);
+            (
+                ToolKind::Other,
+                format!("{server}: {tool}"),
+                format!("mcp__{}__{tool}", crate::claude_context::mcp_key(server)),
+                vec![],
+            )
+        }
+        "dynamicToolCall" => {
+            let tool = name("tool")?;
+            let full = match name("namespace") {
+                Some(ns) => format!("{ns}__{tool}"),
+                None => tool.to_string(),
+            };
+            (ToolKind::Other, full.clone(), full, vec![])
+        }
+        "collabAgentToolCall" => {
+            let tool = name("tool").unwrap_or("agent");
+            (
+                ToolKind::Think,
+                format!("agent: {tool}"),
+                format!("collab_{tool}"),
+                vec![],
+            )
+        }
+        "webSearch" => (
+            ToolKind::Fetch,
+            format!("web search: {}", name("query").unwrap_or("")),
+            "web_search".into(),
+            vec![],
+        ),
+        "imageView" => (
+            ToolKind::Read,
+            format!("view image: {}", name("path").unwrap_or("")),
+            "image_view".into(),
+            name("path")
+                .map(|p| vec![p.to_string()])
+                .unwrap_or_default(),
+        ),
+        "imageGeneration" => (
+            ToolKind::Other,
+            "generate image".into(),
+            "image_generation".into(),
+            vec![],
+        ),
+        _ => return None,
+    })
+}
+
 impl CodexAppServer {
     /// `model/rerouted` (codex 0.167.2: `{threadId, turnId, fromModel, toModel, reason}`): the turn
     /// goes on on `toModel`. Unless that is the model this session runs (the one it sends with
@@ -289,6 +347,24 @@ impl CodexAppServer {
         }
     }
 
+    /// The `ToolCall` of a tool-like item (once per item id).
+    fn tool_item_call(&mut self, cx: &mut Ctx, ty: &str, item: &Value, status: ToolStatus) {
+        let id = s(item, "id").unwrap_or("").to_string();
+        let Some((kind, title, tool, locations)) = tool_item(ty, item) else {
+            return;
+        };
+        if self.tools.insert(id.clone()) {
+            cx.emit(Body::ToolCall {
+                id,
+                kind,
+                title,
+                status,
+                locations,
+                tool: Some(tool),
+            });
+        }
+    }
+
     fn item_started(&mut self, item: &Value, cx: &mut Ctx) {
         let id = s(item, "id").unwrap_or("").to_string();
         match s(item, "type") {
@@ -336,6 +412,10 @@ impl CodexAppServer {
                 }
             }
             Some("plan") | Some("userMessage") | Some("hookPrompt") => {}
+            Some(t) if tool_item(t, item).is_some() => {
+                self.close_run(cx);
+                self.tool_item_call(cx, t, item, ToolStatus::Running);
+            }
             other => cx.unmapped(&format!("item/started:{}", other.unwrap_or("?")), item),
         }
     }
@@ -407,6 +487,16 @@ impl CodexAppServer {
                 }
             }
             Some("plan") | Some("userMessage") | Some("hookPrompt") => {}
+            Some(t) if tool_item(t, item).is_some() => {
+                // an item that arrives only complete is announced first
+                self.tool_item_call(cx, t, item, ToolStatus::Running);
+                cx.emit(Body::ToolUpdate {
+                    id,
+                    status: status_ok(s(item, "status")),
+                    output_delta: None,
+                    diff: None,
+                });
+            }
             other => cx.unmapped(&format!("item/completed:{}", other.unwrap_or("?")), item),
         }
     }
@@ -741,7 +831,7 @@ impl Proto for CodexAppServer {
                     message: format!("model {model} applies from the next prompt"),
                 });
             }
-            Command::Close => {}
+            Command::ContextUsage | Command::Close => {}
         }
     }
 

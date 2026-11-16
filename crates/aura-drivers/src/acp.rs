@@ -1478,7 +1478,7 @@ impl Proto for Acp {
                     );
                 }
             }
-            Command::Close => {}
+            Command::ContextUsage | Command::Close => {}
         }
     }
 
