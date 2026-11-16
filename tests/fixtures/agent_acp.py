@@ -8,6 +8,7 @@
   crash     one chunk, then dies mid-turn (exit 7)
   hang      one chunk, then waits; session/cancel ends the turn with stopReason cancelled
   autherr   session/new answers an auth error
+  authreq   session/new answers "Authentication required" (a sign-in failure aura records)
   secreterr session/new answers an error that echoes fake credentials
   initerr   initialize answers an error that echoes fake credentials (header, camelCase field, array value)
   nomodel   session/new reports no model
@@ -131,6 +132,9 @@ while True:
             continue
         if mode == "autherr":
             out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "auth required: run fake login"}})
+            continue
+        if mode == "authreq":
+            out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "Authentication required"}})
             continue
         res = {"sessionId": SID}
         if mode.startswith("cfg"):
