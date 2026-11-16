@@ -123,6 +123,24 @@ const MAX_TRUST_FILE: u64 = 64 << 20;
 /// `CLAUDE_CODE_IGNORE_PERSISTED_TRUST` set also means untrusted, as for Claude Code itself.
 /// (Not mirrored: Claude Code's special handling of git worktrees, which only makes it stricter
 /// here: a linked worktree needs its own or a parent's entry.)
+/// The key Claude Code files a folder under in `~/.claude.json` `projects`: its
+/// `normalizePathForConfigKey` (2.1.325, read from the binary) is the normalised path, with every
+/// `\` turned into `/` on Windows. Rust's canonical paths on Windows carry the verbatim prefix
+/// (`\\?\C:\…`, `\\?\UNC\server\share\…`), which Claude Code never writes, so it is dropped first.
+pub fn claude_config_key(canonical: &str, windows: bool) -> String {
+    if !windows {
+        return canonical.to_string();
+    }
+    let plain = if let Some(rest) = canonical.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = canonical.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        canonical.to_string()
+    };
+    plain.replace('\\', "/")
+}
+
 pub fn folder_trusted(cwd: &FsPath, claude_home: &FsPath) -> bool {
     if std::env::var_os("CLAUDE_CODE_IGNORE_PERSISTED_TRUST").is_some_and(|v| !v.is_empty()) {
         return false;
@@ -147,7 +165,8 @@ pub fn folder_trusted(cwd: &FsPath, claude_home: &FsPath) -> bool {
     let trusted = |a: &FsPath| {
         a != home
             && a.to_str()
-                .and_then(|k| t.projects.get(k))
+                .map(|k| claude_config_key(k, cfg!(windows)))
+                .and_then(|k| t.projects.get(&k))
                 .is_some_and(|e| e.accepted == Value::Bool(true))
     };
     // Claude Code's search for a trusted folder stops at the repository root (the first folder
@@ -859,6 +878,25 @@ pub async fn handler(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_trust_key_is_claude_codes_config_key() {
+        // Unix keys are the path as is
+        assert_eq!(claude_config_key("/work/repo", false), "/work/repo");
+        // Windows: Claude Code writes forward slashes and no verbatim prefix
+        assert_eq!(
+            claude_config_key(r"\\?\C:\Users\me\repo", true),
+            "C:/Users/me/repo"
+        );
+        assert_eq!(
+            claude_config_key(r"C:\Users\me\repo", true),
+            "C:/Users/me/repo"
+        );
+        assert_eq!(
+            claude_config_key(r"\\?\UNC\server\share\repo", true),
+            "//server/share/repo"
+        );
+    }
+
     use super::*;
 
     #[test]

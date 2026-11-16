@@ -388,7 +388,9 @@ try {
   const cxUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
   fs.mkdirSync(path.join(cxUser, ".claude"), { recursive: true });
   // the status line runs only in a folder Claude Code marked trusted (~/.claude.json, the one boolean)
-  fs.writeFileSync(path.join(cxUser, ".claude.json"), JSON.stringify({ projects: { [fs.realpathSync(cxRepo)]: { hasTrustDialogAccepted: true } } }));
+  // the key Claude Code writes: the real path, with forward slashes on Windows (its normalizePathForConfigKey)
+  const ccKey = (p) => { const r = fs.realpathSync.native(p); return process.platform === "win32" ? r.replaceAll("\\", "/") : r; };
+  fs.writeFileSync(path.join(cxUser, ".claude.json"), JSON.stringify({ projects: { [ccKey(cxRepo)]: { hasTrustDialogAccepted: true } } }));
   const slCmd = `"${PY}" "${path.join(root, "tests/fixtures/statusline_cmd.py")}" echo`;
   fs.writeFileSync(path.join(cxUser, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: slCmd, refreshInterval: 1 } }));
   current = await startAura({

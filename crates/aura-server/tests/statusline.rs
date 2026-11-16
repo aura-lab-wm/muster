@@ -38,12 +38,26 @@ fn configure(repo: &Path, command: &str, refresh_secs: Option<f64>) {
 /// Mark the session folder trusted the way Claude Code does (`~/.claude.json`, which is
 /// `<claude_home>/.claude.json` here). Only the one boolean; no account data.
 fn trust(claude_home: &Path, repo: &Path) {
-    let key = std::fs::canonicalize(repo).unwrap();
+    let key = cc_key(repo);
     std::fs::write(
         claude_home.join(".claude.json"),
-        json!({"projects": {key.to_string_lossy(): {"hasTrustDialogAccepted": true}}}).to_string(),
+        json!({"projects": {key: {"hasTrustDialogAccepted": true}}}).to_string(),
     )
     .unwrap();
+}
+
+/// The key Claude Code itself writes for a folder: its real path, and on Windows without the
+/// verbatim prefix and with forward slashes (`C:/Users/me/repo`).
+fn cc_key(p: &Path) -> String {
+    let real = std::fs::canonicalize(p)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    if cfg!(windows) {
+        real.trim_start_matches(r"\\?\").replace('\\', "/")
+    } else {
+        real
+    }
 }
 
 async fn srv(claude_home: &Path) -> Srv {
@@ -480,12 +494,12 @@ async fn a_project_command_runs_only_in_a_trusted_folder() {
     assert!(!project_mark.exists());
     std::fs::remove_dir(user.path().join(".claude.json")).unwrap();
     // 3. the folder is listed but not accepted (false, or other keys only): untrusted
-    let key = std::fs::canonicalize(s.repo()).unwrap();
+    let key = cc_key(&s.repo());
     for body in [
-        json!({"projects": {key.to_string_lossy(): {"hasTrustDialogAccepted": false}}}),
-        json!({"projects": {key.to_string_lossy(): {"allowedTools": []}}}),
+        json!({"projects": {&key: {"hasTrustDialogAccepted": false}}}),
+        json!({"projects": {&key: {"allowedTools": []}}}),
         json!({"projects": {"/somewhere/else": {"hasTrustDialogAccepted": true}}}),
-        json!({"projects": {key.to_string_lossy(): {"hasTrustDialogAccepted": "true"}}}),
+        json!({"projects": {&key: {"hasTrustDialogAccepted": "true"}}}),
     ] {
         std::fs::write(user.path().join(".claude.json"), body.to_string()).unwrap();
         tokio::time::sleep(Duration::from_millis(350)).await;
@@ -532,8 +546,7 @@ async fn trusting_a_parent_folder_does_not_trust_a_repository_inside_it() {
         .to_path_buf();
     std::fs::write(
         user.path().join(".claude.json"),
-        json!({"projects": {parent.to_string_lossy(): {"hasTrustDialogAccepted": true}}})
-            .to_string(),
+        json!({"projects": {cc_key(&parent): {"hasTrustDialogAccepted": true}}}).to_string(),
     )
     .unwrap();
     let v = view(&s, &id, "").await;
