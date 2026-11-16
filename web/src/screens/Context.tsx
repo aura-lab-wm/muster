@@ -243,7 +243,7 @@ function Growth({ model }: { model: ContextModel }) {
               );
             })}
             <circle className="ld2" cx={x(s.length - 1)} cy={y(last.total)} r="4.5" />
-            <text className="tb e" x={x(s.length - 1) + 2} y={Math.min(H - pb - 4, y(last.total) + 17)}>{tokens(last.total)}</text>
+            {(() => { const lx = x(s.length - 1); const nearLeft = lx < pl + 60; return <text className={nearLeft ? "tb" : "tb e"} x={nearLeft ? lx + 9 : lx + 2} y={Math.min(H - pb - 4, y(last.total) + (nearLeft ? 4 : 17))}>{tokens(last.total)}</text>; })()}
             {xt.map((i) => <text key={i} className="t3 m" x={i === 0 ? x(i) + 6 : i === s.length - 1 ? x(i) - 8 : x(i)} y={H - 4}>{i === 0 ? `turn ${s[i].turn}` : s[i].turn}</text>)}
           </svg>
         )}
@@ -384,6 +384,10 @@ function MemoryMap({ model, who, max: givenMax, loaded }: { model: ContextModel 
   const hasLine = !!model?.compaction;
   const compactAt = model?.compactAt ?? 0.8; // where the line, or its "not reported" note, sits
   const limY = barTop + barH * (1 - compactAt);
+  // a limit near the top leaves no room above it for the buffer's two lines: they go under the limit's label
+  const tight = limY - barTop < 44;
+  const compY = limY + 16;
+  const bufY = tight ? compY + 17 : barTop + 12;
   const usedH = max > 0 ? Math.max(3, barH * (total / max)) : 0;
   const usedTop = barBot - usedH;
   const stackX = 104, stackW = 80, stackTop = 352, stackBot = H - 18, S = stackBot - stackTop;
@@ -422,12 +426,13 @@ function MemoryMap({ model, who, max: givenMax, loaded }: { model: ContextModel 
             })}
             {model && (
               <>
+                {/* a limit near the top leaves no room under the buffer's two lines: the label goes below them */}
                 {hasLine ? <>
                   <line className="lim" x1="18" x2="322" y1={limY} y2={limY} />
-                  <text className="attn e" x="322" y={limY + 16}>COMPACTS AT {Math.round(compactAt * 100)}% · {tk(model.threshold ?? 0)}</text>
-                </> : <text className="t3 e" x="322" y={limY + 16}>compaction: not reported</text>}
-                {model.buffer > 0 && <><text className="t2" x={barX + barW + 12} y={barTop + 12}>autocompact buffer · {tk(model.buffer)}</text><text className="t3" x={barX + barW + 12} y={barTop + 26}>hatched, above the limit</text></>}
-                {free > 0 && usedTop - limY > 52 && hasLine && <><text className="tb" x={barX + barW + 12} y={(limY + usedTop) / 2 - 2}>{tk(free)} free</text><text className="t2" x={barX + barW + 12} y={(limY + usedTop) / 2 + 13}>to compaction</text></>}
+                  <text className="attn e" x="322" y={compY}>COMPACTS AT {Math.round(compactAt * 100)}% · {tk(model.threshold ?? 0)}</text>
+                </> : <text className="t3 e" x="322" y={compY}>compaction: not reported</text>}
+                {model.buffer > 0 && <><text className="t2" x={barX + barW + 12} y={bufY}>autocompact buffer · {tk(model.buffer)}</text><text className="t3" x={barX + barW + 12} y={bufY + 14}>hatched, above the limit</text></>}
+                {free > 0 && usedTop - limY > (tight ? 110 : 52) && hasLine && <><text className="tb" x={barX + barW + 12} y={Math.max((limY + usedTop) / 2 - 2, tight ? bufY + 46 : 0)}>{tk(free)} free</text><text className="t2" x={barX + barW + 12} y={Math.max((limY + usedTop) / 2 + 13, tight ? bufY + 61 : 0)}>to compaction</text></>}
                 <text className="tb" x={barX + barW + 12} y={Math.min(usedTop + 10, barBot - 14)}>{tokens(total)} used</text>
                 <text className="t2" x={barX + barW + 12} y={Math.min(usedTop + 24, barBot)}>{pctText((total * 100) / max)} of the window</text>
               </>
