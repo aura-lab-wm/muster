@@ -261,31 +261,56 @@ pub fn config_endpoints(agent: &str, user_home: &Path) -> Vec<(String, String)> 
     if std::fs::metadata(&p).map_or(true, |m| m.len() > 2_000_000) {
         return vec![];
     }
-    let Some(t) = std::fs::read_to_string(&p)
+    // read into the narrow projection: every other key is skipped as the file is parsed
+    let Some(cfg) = std::fs::read_to_string(&p)
         .ok()
-        .and_then(|s| s.parse::<toml::Table>().ok())
+        .and_then(|s| toml::from_str::<GrokEndpoints>(&s).ok())
     else {
         return vec![];
     };
-    let Some(models) = t.get("model").and_then(toml::Value::as_table) else {
-        return vec![];
-    };
-    models
-        .iter()
-        .filter_map(|(id, m)| {
-            let url = m.get("base_url")?.as_str()?.trim();
-            if url.is_empty() {
-                return None;
-            }
-            if denylist::is_banned(url) {
-                // the model is the banned family's: its id is refused on its own; never kept
-                return Some((id.clone(), String::new()));
-            }
-            // a base_url that is not a plain host is still not xAI's endpoint
-            let host = endpoint_host(url).unwrap_or_else(|| UNREADABLE_ENDPOINT.into());
-            Some((id.clone(), host))
-        })
+    cfg.model
+        .0
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(id, m)| Some((id, m.0?.base_url.0?.0)))
         .collect()
+}
+
+/// All [`config_endpoints`] reads of `~/.grok/config.toml`: `[model.<id>] base_url`. Headers,
+/// keys, servers and every other key are skipped as the file is parsed, never kept in a value.
+#[derive(Debug, serde::Deserialize)]
+struct GrokEndpoints {
+    #[serde(default)]
+    model: sanitize::Lenient<std::collections::BTreeMap<String, sanitize::Lenient<GrokModel>>>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct GrokModel {
+    #[serde(default)]
+    base_url: sanitize::Lenient<EndpointOf>,
+}
+
+/// What is kept of a `base_url`, decided as it is read: its host; `""` when it names the banned
+/// family; [`UNREADABLE_ENDPOINT`] when it is not a plain host. The URL itself (user info
+/// included) is never kept. An empty one is no endpoint.
+#[derive(Debug)]
+struct EndpointOf(String);
+
+impl<'de> serde::Deserialize<'de> for EndpointOf {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let url = <String as serde::Deserialize>::deserialize(d)?;
+        let url = url.trim();
+        if url.is_empty() {
+            return Err(serde::de::Error::custom("no endpoint"));
+        }
+        Ok(EndpointOf(if denylist::is_banned(url) {
+            // the model is the banned family's: its id is refused on its own; never kept
+            String::new()
+        } else {
+            // a base_url that is not a plain host is still not xAI's endpoint
+            endpoint_host(url).unwrap_or_else(|| UNREADABLE_ENDPOINT.into())
+        }))
+    }
 }
 
 /// The catalogue with each model's endpoint filled in from the agent's own config
@@ -459,6 +484,66 @@ mod tests {
         assert_eq!(
             (q.where_.as_str(), q.billing.as_str()),
             ("Alibaba Cloud", "unknown")
+        );
+    }
+
+    /// Header tokens and keys everywhere a Grok config can hold them, and `base_url`s of the
+    /// wrong type: what is parsed holds none of the tokens, and one bad entry spoils no other.
+    const TOKEN_CONFIG: &str = r#"
+api_key = "FAKE-TOKEN-A"
+
+[model]
+scalar = "FAKE-TOKEN-J"
+
+[mcp_servers.x.headers]
+Authorization = "Bearer FAKE-TOKEN-B"
+
+[mcp_servers.y]
+env = { TOKEN = "FAKE-TOKEN-C" }
+
+[model.q]
+base_url = "https://someone:FAKE-TOKEN-D@api.example.test/v1"
+api_key = "FAKE-TOKEN-E"
+headers = { Authorization = "Bearer FAKE-TOKEN-F" }
+
+[model.q.env_http_headers]
+x-api-key = "FAKE-TOKEN-G"
+
+[model.wrongtype]
+base_url = 5
+
+[model.list]
+base_url = ["FAKE-TOKEN-H"]
+
+[model.table]
+base_url = { token = "FAKE-TOKEN-I" }
+
+[model.later]
+base_url = "http://127.0.0.1:4110/v1"
+"#;
+
+    #[test]
+    fn the_grok_endpoint_projection_keeps_no_header_token_or_key() {
+        // the projection itself: its Debug shows every field it has, and none holds a token
+        let cfg: GrokEndpoints = toml::from_str(TOKEN_CONFIG).unwrap();
+        let seen = format!("{cfg:?}");
+        assert!(!seen.contains("FAKE"), "{seen}");
+        assert!(
+            seen.contains("api.example.test") && seen.contains("127.0.0.1:4110"),
+            "{seen}"
+        );
+        // the result read from a file
+        let h = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(h.path().join(".grok")).unwrap();
+        std::fs::write(h.path().join(".grok/config.toml"), TOKEN_CONFIG).unwrap();
+        let eps = config_endpoints("grok", h.path());
+        assert!(!format!("{eps:?}").contains("FAKE"), "{eps:?}");
+        assert_eq!(
+            eps,
+            [
+                ("later".to_string(), "127.0.0.1:4110".to_string()),
+                ("q".to_string(), "api.example.test".to_string()),
+            ]
         );
     }
 

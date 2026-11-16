@@ -179,12 +179,15 @@ pub fn mask_identifier(s: &str) -> String {
     mask_words(&mask_emails(&mask_containers(&mask_headers(s))), false)
 }
 
-/// Replace every email address (`local@domain.tld`) with `[redacted]`. A `name@version` with no
-/// dotted domain (`claude-sonnet@20250514`) is not an address.
+/// Replace every email address (`local@domain.tld`, non-ASCII letters included) with
+/// `[redacted]`. A `name@version` with no dotted domain (`claude-sonnet@20250514`) is not an
+/// address.
 pub fn mask_emails(s: &str) -> String {
     let b = s.as_bytes();
-    let local = |c: u8| c.is_ascii_alphanumeric() || b"._%+-".contains(&c);
-    let domain = |c: u8| c.is_ascii_alphanumeric() || c == b'.' || c == b'-';
+    // bytes of non-ASCII characters count as letters; a scan stops only at an ASCII byte, so
+    // every cut is on a character boundary
+    let local = |c: u8| c >= 0x80 || c.is_ascii_alphanumeric() || b"._%+-".contains(&c);
+    let domain = |c: u8| c >= 0x80 || c.is_ascii_alphanumeric() || c == b'.' || c == b'-';
     let mut out = String::with_capacity(s.len());
     let (mut at, mut i) = (0, 0);
     while i < b.len() {
@@ -208,7 +211,7 @@ pub fn mask_emails(s: &str) -> String {
             && labels.iter().all(|l| !l.is_empty())
             && labels
                 .last()
-                .is_some_and(|t| t.len() >= 2 && t.chars().all(|c| c.is_ascii_alphabetic()));
+                .is_some_and(|t| t.chars().count() >= 2 && t.chars().all(char::is_alphabetic));
         if address {
             out.push_str(&s[at..start]);
             out.push_str("[redacted]");
@@ -833,6 +836,64 @@ pub fn mask_value(v: &Value) -> Value {
     }
 }
 
+/// One field of a projection of an untrusted config file (`~/.grok/config.toml`): `Some` when its
+/// value has the wanted shape, else `None`. A value of another shape is skipped and never fails
+/// the rest of the file, and keys a projection does not name are skipped by serde as they are
+/// read, so a header token or an API key elsewhere in the file is never kept in a value. Meant
+/// for tree-shaped formats (TOML), where a value that fails part-way is already its own subtree.
+#[derive(Debug)]
+pub struct Lenient<T>(pub Option<T>);
+
+impl<T> Default for Lenient<T> {
+    fn default() -> Self {
+        Lenient(None)
+    }
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Lenient<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{value, Error, MapAccess, SeqAccess, Visitor};
+        struct V<T>(std::marker::PhantomData<T>);
+        impl<'de, T: serde::Deserialize<'de>> Visitor<'de> for V<T> {
+            type Value = Option<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_bool<E: Error>(self, v: bool) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::BoolDeserializer::<E>::new(v)).ok())
+            }
+            fn visit_i64<E: Error>(self, v: i64) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::I64Deserializer::<E>::new(v)).ok())
+            }
+            fn visit_u64<E: Error>(self, v: u64) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::U64Deserializer::<E>::new(v)).ok())
+            }
+            fn visit_f64<E: Error>(self, v: f64) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::F64Deserializer::<E>::new(v)).ok())
+            }
+            fn visit_str<E: Error>(self, v: &str) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::StrDeserializer::<E>::new(v)).ok())
+            }
+            fn visit_string<E: Error>(self, v: String) -> Result<Option<T>, E> {
+                Ok(T::deserialize(value::StringDeserializer::<E>::new(v)).ok())
+            }
+            fn visit_none<E: Error>(self) -> Result<Option<T>, E> {
+                Ok(None)
+            }
+            fn visit_unit<E: Error>(self) -> Result<Option<T>, E> {
+                Ok(None)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, s: A) -> Result<Option<T>, A::Error> {
+                Ok(T::deserialize(value::SeqAccessDeserializer::new(s)).ok())
+            }
+            fn visit_map<A: MapAccess<'de>>(self, m: A) -> Result<Option<T>, A::Error> {
+                Ok(T::deserialize(value::MapAccessDeserializer::new(m)).ok())
+            }
+        }
+        d.deserialize_any(V(std::marker::PhantomData)).map(Lenient)
+    }
+}
+
 /// Clean every string (keys and values) in a JSON value.
 pub fn clean_value(v: &Value) -> Value {
     match v {
@@ -1037,6 +1098,7 @@ mod tests {
             ("Cookie: sid=FAKE-COOKIE-3", "FAKE-COOKIE-3"),
             ("sk-FAKEFAKEFAKEFAKE1234", "sk-FAKE"),
             ("by a@example.test.", "a@example.test"),
+            ("by jörg@exämple.test", "jörg"),
         ] {
             let m = mask_identifier(t);
             assert!(
