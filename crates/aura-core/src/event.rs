@@ -94,6 +94,135 @@ pub struct PlanEntry {
     pub status: PlanStatus,
 }
 
+/// What sits in a session's context window at one moment, as the agent itself accounts for it.
+/// Claude Code reports it through its `get_context_usage` control request (the numbers its `/context`
+/// prints) and its MCP state through `mcp_status`; aura adds the tool calls it counted itself. Every
+/// field the agent may omit is optional or empty, so an older agent still yields a snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextSnapshot {
+    /// aura's turn count for the session when the snapshot was taken (1 = after the first turn; 0 =
+    /// before any prompt, e.g. a refresh right after start).
+    #[serde(default)]
+    pub turn: u32,
+    /// Where the numbers come from, e.g. "claude get_context_usage".
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Tokens in context now (the agent's own total).
+    #[serde(default)]
+    pub total: u64,
+    /// The window the agent counts against (e.g. 1_000_000 for a 1M route).
+    #[serde(default)]
+    pub max: u64,
+    #[serde(default)]
+    pub autocompact_threshold: Option<u64>,
+    #[serde(default)]
+    pub autocompact_enabled: Option<bool>,
+    /// The agent's categories in its own order: id, name, tokens, kind.
+    #[serde(default)]
+    pub categories: Vec<ContextCategory>,
+    #[serde(default)]
+    pub memory_files: Vec<ContextFile>,
+    #[serde(default)]
+    pub mcp: ContextMcp,
+    #[serde(default)]
+    pub agents: Option<ContextCount>,
+    #[serde(default)]
+    pub skills: Option<ContextCount>,
+    #[serde(default)]
+    pub slash_commands: Option<ContextCount>,
+    #[serde(default)]
+    pub messages: ContextMessages,
+    /// Tool calls aura counted in this session, by tool name (MCP tools as `mcp__<server>__<tool>`).
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCallCount>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextCategory {
+    /// The agent's id (`system_prompt`, `mcp_tools_deferred`, `messages`, `free_space`, ...).
+    pub id: String,
+    pub name: String,
+    pub tokens: u64,
+    /// "used" | "deferred" | "buffer" | "free" (as the agent says; unknown kinds are kept as given).
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextFile {
+    pub path: String,
+    /// The agent's own label: "User", "Project", "Local", ...
+    #[serde(default)]
+    pub kind: String,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextCount {
+    pub count: u64,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextMcp {
+    #[serde(default)]
+    pub servers: Vec<McpServerState>,
+    /// Tokens of MCP tool schemas loaded into context and of server instructions.
+    #[serde(default)]
+    pub tokens_loaded: u64,
+    #[serde(default)]
+    pub tokens_instructions: u64,
+    /// Tokens of MCP tool schemas the agent loads only on demand (not in `total`).
+    #[serde(default)]
+    pub tokens_deferred: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct McpServerState {
+    pub name: String,
+    /// "connected" | "needs-auth" | "pending" | "failed" | "disabled" (as the agent says).
+    pub status: String,
+    #[serde(default)]
+    pub tools: u64,
+    /// Tokens of this server's tool schemas (loaded or deferred).
+    #[serde(default)]
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextMessages {
+    #[serde(default)]
+    pub tool_calls: u64,
+    #[serde(default)]
+    pub tool_results: u64,
+    #[serde(default)]
+    pub attachments: u64,
+    #[serde(default)]
+    pub assistant: u64,
+    #[serde(default)]
+    pub user: u64,
+    #[serde(default)]
+    pub other: u64,
+    /// Tokens of calls plus results per tool name, as the agent reports them.
+    #[serde(default)]
+    pub tools_by_type: Vec<NamedTokens>,
+    #[serde(default)]
+    pub attachments_by_type: Vec<NamedTokens>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NamedTokens {
+    pub name: String,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolCallCount {
+    pub name: String,
+    pub calls: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Body {
@@ -158,6 +287,10 @@ pub enum Body {
     Compaction {
         before: Option<u64>,
         after: Option<u64>,
+    },
+    /// The agent's own account of what is in its context window (see [`ContextSnapshot`]).
+    ContextUsage {
+        snapshot: ContextSnapshot,
     },
     TurnEnd {
         stop_reason: String,
@@ -294,6 +427,32 @@ impl Event {
             }
             Body::PermissionDecided { id, .. } => *id = c(id),
             Body::Compaction { .. } => {}
+            Body::ContextUsage { snapshot } => {
+                let n = |x: &mut String| *x = sanitize::mask_secrets(&c(x));
+                n(&mut snapshot.source);
+                if let Some(m) = &mut snapshot.model {
+                    n(m);
+                }
+                snapshot.categories.iter_mut().for_each(|k| {
+                    n(&mut k.id);
+                    n(&mut k.name);
+                    n(&mut k.kind);
+                });
+                snapshot.memory_files.iter_mut().for_each(|f| {
+                    n(&mut f.path);
+                    n(&mut f.kind);
+                });
+                snapshot.mcp.servers.iter_mut().for_each(|m| {
+                    n(&mut m.name);
+                    n(&mut m.status);
+                });
+                let m = &mut snapshot.messages;
+                m.tools_by_type
+                    .iter_mut()
+                    .chain(m.attachments_by_type.iter_mut())
+                    .for_each(|t| n(&mut t.name));
+                snapshot.tool_calls.iter_mut().for_each(|t| n(&mut t.name));
+            }
             Body::TurnEnd { stop_reason, .. } => *stop_reason = c(stop_reason),
             Body::Error { message, .. } => *message = sanitize::mask_secrets(&c(message)),
             Body::Exited { .. } => {}
@@ -662,6 +821,57 @@ mod tests {
             },
         );
         assert!(!crate::denylist::is_banned(&e.to_line()));
+    }
+
+    #[test]
+    fn a_context_snapshot_keeps_no_secret_and_no_banned_name() {
+        let b = crate::denylist::BANNED_FAMILY;
+        let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
+        let e = Event::new(
+            "s",
+            0,
+            Body::ContextUsage {
+                snapshot: ContextSnapshot {
+                    model: Some(format!("{b}-v9")),
+                    total: 134_000,
+                    max: 1_000_000,
+                    categories: vec![ContextCategory {
+                        id: "messages".into(),
+                        name: "Messages \u{1b}[31m".into(),
+                        tokens: 90_800,
+                        kind: "used".into(),
+                    }],
+                    memory_files: vec![ContextFile {
+                        path: format!("/tmp/{key}/CLAUDE.md"),
+                        kind: "User".into(),
+                        tokens: 9_700,
+                    }],
+                    mcp: ContextMcp {
+                        servers: vec![McpServerState {
+                            name: format!("{b}-mcp"),
+                            status: "connected".into(),
+                            tools: 3,
+                            tokens: 100,
+                        }],
+                        ..ContextMcp::default()
+                    },
+                    tool_calls: vec![ToolCallCount {
+                        name: format!("mcp__{b}__x"),
+                        calls: 1,
+                    }],
+                    ..ContextSnapshot::default()
+                },
+            },
+        )
+        .sanitized();
+        let line = e.to_line();
+        assert!(!crate::denylist::is_banned(&line), "{line}");
+        assert!(!line.contains(key), "{line}");
+        assert!(!line.contains('\u{1b}'), "{line}");
+        assert!(
+            line.contains("\"total\":134000") && line.contains("\"type\":\"context_usage\""),
+            "{line}"
+        );
     }
 
     #[test]
