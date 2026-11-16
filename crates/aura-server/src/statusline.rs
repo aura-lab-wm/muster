@@ -878,6 +878,11 @@ pub async fn handler(
 
 #[cfg(test)]
 mod tests {
+    /// The key Claude Code writes for a (canonical) folder on this OS.
+    fn cc_key(p: &FsPath) -> String {
+        claude_config_key(&p.to_string_lossy(), cfg!(windows))
+    }
+
     #[test]
     fn the_trust_key_is_claude_codes_config_key() {
         // Unix keys are the path as is
@@ -950,11 +955,10 @@ mod tests {
         std::fs::create_dir_all(cwd.join(".claude")).unwrap();
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         let w = |p: PathBuf, s: &str| std::fs::write(p, s).unwrap();
-        let key = std::fs::canonicalize(&cwd).unwrap();
+        let key = cc_key(&std::fs::canonicalize(&cwd).unwrap());
         w(
             home.join(".claude.json"),
-            &json!({"projects": {key.to_string_lossy(): {"hasTrustDialogAccepted": true}}})
-                .to_string(),
+            &json!({"projects": {key: {"hasTrustDialogAccepted": true}}}).to_string(),
         );
         assert_eq!(find_setting(&cwd, &home), Found::None);
         w(
@@ -1040,12 +1044,7 @@ mod tests {
         let set = |paths: &[&FsPath]| {
             let projects: Map<String, Value> = paths
                 .iter()
-                .map(|p| {
-                    (
-                        p.to_string_lossy().to_string(),
-                        json!({"hasTrustDialogAccepted": true}),
-                    )
-                })
+                .map(|p| (cc_key(p), json!({"hasTrustDialogAccepted": true})))
                 .collect();
             std::fs::write(&file, json!({ "projects": projects }).to_string()).unwrap();
         };
@@ -1170,7 +1169,7 @@ mod tests {
         std::fs::create_dir_all(home.join("work").join(".git")).unwrap();
         let file = home.join(".claude.json");
         let set = |v: Value| std::fs::write(&file, v.to_string()).unwrap();
-        let key = |p: &FsPath| p.to_string_lossy().to_string();
+        let key = |p: &FsPath| cc_key(p);
         // missing file
         assert!(!folder_trusted(&proj, &home));
         // malformed, a directory, wrong shapes
