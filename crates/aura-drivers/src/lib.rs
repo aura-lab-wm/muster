@@ -161,12 +161,17 @@ pub trait Driver: Send {
     fn start(&mut self, spec: &LaunchSpec) -> impl Future<Output = Result<SessionInfo>> + Send;
     /// Send one command.
     fn send(&mut self, cmd: Command) -> impl Future<Output = Result<()>> + Send;
-    /// Switch the session to another model and wait for the agent to confirm it. `Err` (a plain
-    /// reason) means the session's recorded model stands: after an explicit refusal the session
-    /// carries on, and after any uncertain outcome (no answer in time, an answer that does not
-    /// confirm the model) the session has been ended. The caller has already checked that `model` is a plan route
-    /// of this session's agent and build.
-    fn switch_model(&mut self, model: String) -> impl Future<Output = Result<()>> + Send;
+    /// Switch the session to another model and wait for the agent to confirm it. `Ok` carries the
+    /// model the agent confirmed, as it named it, when its answer names one (Claude resolves an
+    /// alias: `sonnet` -> `claude-sonnet-5-5`). `Err` (a plain reason) means the session's
+    /// recorded model stands: after an explicit refusal the session carries on, and after any
+    /// uncertain outcome (no answer in time, an answer that does not confirm the model) the
+    /// session has been ended. The caller has already checked that `model` is a plan route of
+    /// this session's agent and build.
+    fn switch_model(
+        &mut self,
+        model: String,
+    ) -> impl Future<Output = Result<Option<String>>> + Send;
     /// Graceful close, then kill the process group after the grace period; always reaps.
     fn close(&mut self) -> impl Future<Output = Result<ExitInfo>> + Send;
 }
@@ -208,7 +213,7 @@ impl Driver for AnyDriver {
             AnyDriver::CodexAppServer(d) => d.send(cmd).await,
         }
     }
-    async fn switch_model(&mut self, model: String) -> Result<()> {
+    async fn switch_model(&mut self, model: String) -> Result<Option<String>> {
         match self {
             AnyDriver::Acp(d) => d.switch_model(model).await,
             AnyDriver::ClaudeStream(d) => d.switch_model(model).await,

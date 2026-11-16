@@ -146,6 +146,12 @@ impl TurnRecorder {
         self.turn
     }
 
+    /// The session now runs `model` (a confirmed model switch): the turns that end from here are
+    /// recorded on it. A row already built (one held for late usage) keeps the model it ran.
+    pub fn set_model(&mut self, model: &str) {
+        self.model_reported = Some(model.to_string());
+    }
+
     /// How many turns have ended (the number of the turn whose `TurnEnd` came last).
     pub fn ended(&self) -> u32 {
         self.ended

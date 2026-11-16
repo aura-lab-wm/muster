@@ -136,8 +136,8 @@ enum SCmd {
     Prompt(String, oneshot::Sender<Result<Option<u32>>>),
     Steer(String, oneshot::Sender<Result<Option<u32>>>),
     Other(Command, oneshot::Sender<Result<()>>),
-    /// Switch the model and wait for the agent's confirmation.
-    Switch(String, oneshot::Sender<Result<()>>),
+    /// Switch the model and wait for the agent's confirmation (the model it named, if any).
+    Switch(String, oneshot::Sender<Result<Option<String>>>),
     Close(oneshot::Sender<Result<ExitInfo>>),
 }
 
@@ -156,6 +156,8 @@ pub struct Session {
     agent_sid: Arc<Mutex<Option<String>>>,
     /// The model the route asked for, which the reported model is compared with; follows a switch.
     expected: Arc<Mutex<Option<String>>>,
+    /// Builds each turn's row; a confirmed switch tells it the model later turns run.
+    rec: Arc<Mutex<TurnRecorder>>,
     transcript: Option<Transcript>,
     stream: Stream,
     fwd: JoinHandle<()>,
@@ -580,7 +582,7 @@ impl Session {
         let runner = Runner {
             driver,
             native_steer: p.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
-            rec,
+            rec: rec.clone(),
             snapshots: o.snapshots,
             cwd: spec.cwd.clone(),
             session: spec.session.clone(),
@@ -597,6 +599,7 @@ impl Session {
             launch,
             agent_sid,
             expected,
+            rec,
             transcript,
             stream,
             fwd,
@@ -650,29 +653,42 @@ impl Session {
     /// Switch the running session to `model` (a plan route of this session's agent and build,
     /// decided by the caller) and wait for the driver to confirm it. Only after the confirmation
     /// does the session's record follow: its launch row, the model its reports are compared with,
-    /// and a notice in the event stream. On refusal or failure nothing changes.
-    pub async fn switch_model(&mut self, model: String, to: SwitchTo) -> Result<()> {
+    /// the model the turns from here are recorded on, and a notice in the event stream. On
+    /// refusal or failure nothing changes.
+    ///
+    /// `Ok` is the model the session now runs: the one the agent confirmed when it named one
+    /// (Claude resolves `sonnet` to `claude-sonnet-5-5`), else the one the route asked for.
+    pub async fn switch_model(&mut self, model: String, to: SwitchTo) -> Result<Option<String>> {
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(SCmd::Switch(model, tx))
             .await
             .map_err(|_| anyhow::anyhow!("the session has ended"))?;
-        rx.await
+        let confirmed = rx
+            .await
             .map_err(|_| anyhow::anyhow!("the session has ended"))??;
+        let now = confirmed.or_else(|| to.expected_model.clone());
         self.launch.route = Some(to.route.clone());
         self.launch.billing = to.billing;
         *self.expected.lock().unwrap_or_else(|x| x.into_inner()) = to.expected_model;
-        self.stream
-            .notice(
-                &self.session,
-                "info",
+        if let Some(m) = &now {
+            self.rec
+                .lock()
+                .unwrap_or_else(|x| x.into_inner())
+                .set_model(m);
+        }
+        let route = aura_core::sanitize::clean_trunc(&to.route, 80);
+        let message = match &now {
+            Some(m) if *m != to.route => {
                 format!(
-                    "model switched to {}",
-                    aura_core::sanitize::clean_trunc(&to.route, 80)
-                ),
-            )
-            .await;
-        Ok(())
+                    "model switched to {route} ({})",
+                    aura_core::sanitize::clean_trunc(m, 80)
+                )
+            }
+            _ => format!("model switched to {route}"),
+        };
+        self.stream.notice(&self.session, "info", message).await;
+        Ok(now)
     }
 
     /// Close the child (graceful, then the process group), write the end launch row. The caller

@@ -7,12 +7,26 @@
 //! PROVEN by sending the installed claude only control requests, no prompt (2026-11-16):
 //! `set_model` answers `{"type":"control_response","response":{"subtype":"success",
 //! "request_id":<same>,"response":{"model":<resolved id>}}}` (haiku -> claude-haiku-5-5,
-//! claude-opus-5-5[1m] -> claude-opus-5-5, so the reply's model is not compared with the route
-//! id; the per-turn model check follows the switch), and an unknown model answers
+//! claude-opus-5-5[1m] -> claude-opus-5-5, so the reply's model is matched with the asked value
+//! by [`model_matches`], never compared as a string), and an unknown model answers
 //! `{"subtype":"error","request_id":<same>,"error":"Model '<id>' not found"}`.
+//! PROVEN through `aura web` on claude 2.1.325 (2026-11-16 UTC, real turns: haiku, then
+//! `POST /sessions/{id}/model {"model":"sonnet"}`, then a turn):
+//! - aura writes `{"type":"control_request","request_id":"aura-1","request":{"subtype":
+//!   "set_model","model":"sonnet"}}` between turns; claude answers 4 ms later with
+//!   `{"type":"control_response","response":{"subtype":"success","request_id":"aura-1",
+//!   "response":{"model":"claude-sonnet-5-5"}}}` and writes nothing else.
+//! - every turn starts with its own `system/init` that names the model the turn runs: turn 1
+//!   `"model":"claude-haiku-5-5"`, turn 2 (after the switch) `"model":"claude-sonnet-5-5"`; the
+//!   turn's `assistant` messages carry the same id in `message.model`, and its `result` has
+//!   `model_usage_since_last_result` keyed by it alone (`modelUsage` keeps every model the
+//!   session used). The first init starts the session; each later one is checked against the
+//!   model the session is known to run (the first init's, then the switch's confirmed one).
+//!
 //! INFERRED (not run): the `can_use_tool` permission exchange, taken from the Agent SDK and the
 //! strings in the binary.
 
+use crate::launch::model_matches;
 use crate::proto::{classify_error, Ctx, Proto, SwitchError};
 use crate::{Command, LaunchSpec, Policy, SessionInfo};
 use aura_core::event::*;
@@ -41,8 +55,10 @@ pub struct ClaudeStream {
     perms: HashMap<String, PendingPerm>,
     perm_order: Vec<String>,
     next_ctl: u64,
-    /// The request id of the `set_model` control request a switch waits on.
-    switching: Option<String>,
+    /// The `set_model` control request a switch waits on: its request id and the model asked for.
+    switching: Option<(String, String)>,
+    /// Set when claude reported a model that is not allowed; the host ends the session.
+    drift: Option<String>,
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -444,6 +460,67 @@ impl ClaudeStream {
     }
 }
 
+impl ClaudeStream {
+    /// A `set_model` success: claude names the model it resolved the asked value to. A name that
+    /// is not the asked model (or is not allowed) leaves the session's model unknown, so the
+    /// session is ended; a success that names no model is taken as given.
+    fn confirmed(&mut self, asked: &str, got: Option<&str>) -> Result<Option<String>, SwitchError> {
+        let Some(got) = got.filter(|g| !g.trim().is_empty()) else {
+            // which model the next turn runs is learnt from its init
+            self.info.model_reported = None;
+            return Ok(None);
+        };
+        if aura_core::denylist::is_banned(got) || !model_matches(asked, got) {
+            let shown = if aura_core::denylist::is_banned(got) {
+                aura_core::denylist::BANNED_PLACEHOLDER.to_string()
+            } else {
+                aura_core::sanitize::mask_trunc(got, 80)
+            };
+            return Err(SwitchError::Uncertain(format!(
+                "claude confirmed {shown}, not {}, so the session was ended; start a new session",
+                aura_core::sanitize::clean_trunc(asked, 80)
+            )));
+        }
+        let got = aura_core::sanitize::clean(got);
+        self.info.model_reported = Some(got.clone());
+        Ok(Some(got))
+    }
+
+    /// A later turn's `system/init`: the model it names is checked against the one the session
+    /// is known to run. Another model is flagged (as a mismatch at the start is) and becomes the
+    /// one later turns are checked against; a model that is not allowed ends the session.
+    fn turn_init(&mut self, v: &Value, cx: &mut Ctx) {
+        let Some(got) = s(v, "model").filter(|g| !g.trim().is_empty()) else {
+            return;
+        };
+        if aura_core::denylist::is_banned(got) {
+            let msg = format!(
+                "claude reports {} for this turn; the session was stopped",
+                aura_core::denylist::BANNED_PLACEHOLDER
+            );
+            cx.error(ErrorKind::Agent, &msg, false);
+            self.drift = Some(msg);
+            return;
+        }
+        let got = aura_core::sanitize::clean(got);
+        match self.info.model_reported.as_deref() {
+            Some(known) if known == got => {}
+            Some(known) => {
+                cx.emit(Body::Notice {
+                    level: "warn".into(),
+                    message: format!(
+                        "model mismatch: this session runs {}, claude reports {} for this turn",
+                        aura_core::sanitize::clean_trunc(known, 80),
+                        aura_core::sanitize::mask_trunc(&got, 80)
+                    ),
+                });
+                self.info.model_reported = Some(got);
+            }
+            None => self.info.model_reported = Some(got),
+        }
+    }
+}
+
 impl Proto for ClaudeStream {
     fn create(spec: &LaunchSpec) -> Self {
         ClaudeStream {
@@ -462,6 +539,7 @@ impl Proto for ClaudeStream {
             perm_order: Vec::new(),
             next_ctl: 0,
             switching: None,
+            drift: None,
         }
     }
 
@@ -502,6 +580,7 @@ impl Proto for ClaudeStream {
                         capabilities: self.info.capabilities.clone(),
                     });
                 }
+                Some("init") => self.turn_init(&v, cx),
                 other => cx.unmapped(&format!("system:{}", other.unwrap_or("?")), &v),
             },
             Some("stream_event") => {
@@ -530,11 +609,19 @@ impl Proto for ClaudeStream {
             Some("control_response") => {
                 let r = v.get("response").cloned().unwrap_or(Value::Null);
                 let rid = s(&r, "request_id");
-                if rid.is_some() && rid == self.switching.as_deref() {
+                let waited = self
+                    .switching
+                    .as_ref()
+                    .is_some_and(|(id, _)| rid == Some(id.as_str()));
+                if waited {
                     // the answer to the switch being waited on, and only that one
-                    self.switching = None;
+                    let (_, asked) = self.switching.take().expect("waited");
                     return match s(&r, "subtype") {
-                        Some("success") => cx.switch_done(Ok(())),
+                        Some("success") => {
+                            let got = r.pointer("/response/model").and_then(Value::as_str);
+                            let r = self.confirmed(&asked, got);
+                            cx.switch_done(r)
+                        }
                         _ => cx.switch_done(Err(SwitchError::Refused(format!(
                             "claude refused the model: {}",
                             aura_core::sanitize::mask_trunc(
@@ -611,8 +698,13 @@ impl Proto for ClaudeStream {
             )));
         }
         // The switch completes when Claude answers this request, not when it is written.
-        self.command(Command::SetModel { model }, cx);
-        self.switching = Some(format!("aura-{}", self.next_ctl));
+        self.command(
+            Command::SetModel {
+                model: model.clone(),
+            },
+            cx,
+        );
+        self.switching = Some((format!("aura-{}", self.next_ctl), model));
     }
 
     fn abandon_switch(&mut self) {
@@ -621,6 +713,10 @@ impl Proto for ClaudeStream {
 
     fn ready(&self) -> bool {
         true
+    }
+
+    fn fatal(&self) -> Option<String> {
+        self.drift.clone()
     }
 
     fn in_turn(&self) -> bool {
