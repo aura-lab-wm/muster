@@ -413,7 +413,35 @@ fn finish(
 /// An agent's own text (errors, initialize results, notices) can echo a cookie or a token; this
 /// is applied where a sheet is returned, saved and printed, to the complete sheet.
 pub fn sanitize_sheet(sheet: &Value) -> Value {
-    sanitize::mask_value(&sanitize::clean_value(sheet))
+    let mut out = sanitize::mask_value(&sanitize::clean_value(sheet));
+    // The models an agent offers are identifiers, not secrets: the credential shape rule (a long
+    // run of letters and digits) would turn `gemini-4-hydrogen-medium` into "[redacted]", a route
+    // that cannot start. An id that is a valid route id and a plain display name keep their
+    // cleaned text; one that starts like a known credential stays masked.
+    let plain_name = |s: &str| {
+        s.len() <= 120
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || " ._:/[]()-+".contains(c))
+    };
+    if let (Some(src), Some(dst)) = (
+        sheet.get("models_offered").and_then(Value::as_array),
+        out.get_mut("models_offered").and_then(Value::as_array_mut),
+    ) {
+        for (s, d) in src.iter().zip(dst.iter_mut()) {
+            for (key, ok) in [
+                ("id", &crate::routes::valid_id as &dyn Fn(&str) -> bool),
+                ("name", &plain_name),
+            ] {
+                if let Some(v) = s.get(key).and_then(Value::as_str) {
+                    let c = sanitize::clean(v);
+                    if ok(&c) && !c.split([' ', '(', ')']).any(sanitize::has_secret_prefix) {
+                        d[key] = json!(c);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Probe one agent build. Never panics on agent behaviour; every outcome is a sheet.

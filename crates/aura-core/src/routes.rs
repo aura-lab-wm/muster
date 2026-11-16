@@ -531,7 +531,9 @@ pub fn valid_id(id: &str) -> bool {
         && id.len() <= 120
         && id
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._:/[]-".contains(c))
+            // `(`/`)`: Qwen Code names its models `<id>(<provider>)`; ids only reach argv
+            // elements (no shell), JSON values and URL-encoded query values
+            .all(|c| c.is_ascii_alphanumeric() || "._:/[]()-".contains(c))
 }
 
 #[cfg(test)]
@@ -767,6 +769,11 @@ mod tests {
         assert!(parse_catalog("{}").is_err());
         assert!(valid_id(&m[0].id));
         for bad in ["x; rm -rf", "a\u{1b}b", "", &"a".repeat(121)] {
+            assert!(!valid_id(bad), "{bad:?}");
+        }
+        // Qwen Code names its models `<id>(<provider>)`
+        assert!(valid_id("qwen3-coder-plus(openai)"));
+        for bad in ["a(b) c", "a$(b)", "a`b`", "a|b"] {
             assert!(!valid_id(bad), "{bad:?}");
         }
     }

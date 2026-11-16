@@ -485,3 +485,41 @@ fn a_probe_launches_the_agent_with_its_launch_env() {
     let got = aura_core::probe::capture_models(&plain, &argv("agent_acp.py", "envecho"), &opts());
     assert!(format!("{got:?}").contains("env-unset"), "{got:?}");
 }
+
+#[test]
+fn a_saved_sheet_keeps_the_model_ids_and_names_the_agent_offers() {
+    // the credential shape rule (a long run of letters and digits) turned real model ids into
+    // "[redacted]", which then showed as a route that could not start
+    let sheet = serde_json::json!({
+        "agent": "agy",
+        "models_offered": [
+            {"id": "gemini-4-hydrogen-medium", "name": "Gemini 4 Hydrogen (Medium)", "current": true},
+            {"id": "claude-sonnet-5-5-medium", "name": "claude-sonnet-5-5-medium", "current": false},
+            {"id": "qwen3-coder-plus-2026-11(openai)", "name": "qwen3-coder-plus-2026-11(openai)", "current": false},
+            {"id": "sk-FAKEFAKEFAKEFAKE1234567890", "name": "x", "current": false}
+        ],
+        "error": "upstream said token=FAKE-TOKEN-1234567890abcdefghij"
+    });
+    let out = aura_core::probe::sanitize_sheet(&sheet);
+    let ids: Vec<_> = out["models_offered"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        &ids[..3],
+        [
+            "gemini-4-hydrogen-medium",
+            "claude-sonnet-5-5-medium",
+            "qwen3-coder-plus-2026-11(openai)"
+        ]
+    );
+    assert_eq!(
+        out["models_offered"][0]["name"],
+        "Gemini 4 Hydrogen (Medium)"
+    );
+    // a secret-shaped "id" is still masked, and so is the rest of the sheet
+    assert!(!out.to_string().contains("sk-FAKEFAKE"), "{out}");
+    assert!(!out.to_string().contains("FAKE-TOKEN-1234567890"), "{out}");
+}

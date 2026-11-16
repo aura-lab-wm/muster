@@ -255,6 +255,23 @@ mod tests {
     }
 
     #[test]
+    fn qwen_codes_provider_suffixed_ids_are_offered_and_not_all_filtered() {
+        // Qwen Code names its models `<id>(<provider>)`; with one denylisted entry beside them the
+        // catalogue read as "all filtered", leaving qwen with no route to start
+        let b = denylist::BANNED_FAMILY;
+        let r = json!({"models": {"currentModelId": "qwen3-coder-plus(openai)",
+            "availableModels": [{"modelId": "qwen3-coder-plus(openai)", "name": "qwen3-coder-plus"},
+                                {"modelId": "glm-5.2(openai)", "name": "glm-5.2"},
+                                {"modelId": format!("{b}-x(openai)"), "name": b}]}});
+        let m = parse_session_new(&r);
+        assert_eq!(
+            m.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
+            ["qwen3-coder-plus(openai)", "glm-5.2(openai)"]
+        );
+        assert!(!is_all_filtered(&m));
+    }
+
+    #[test]
     fn a_rejected_model_is_not_resurrected_by_the_current_model_id() {
         let b = denylist::BANNED_FAMILY;
         // an innocent id whose advertised display name is the banned family's

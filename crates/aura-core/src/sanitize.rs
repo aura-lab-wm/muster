@@ -75,6 +75,11 @@ fn is_uuid(t: &str) -> bool {
 
 /// Known credential prefixes: `sk-` (API keys), `ghp_`/`gho_`/`ghu_`/`ghs_`/`github_pat_` (GitHub),
 /// `xox` (Slack), `AKIA` (AWS access key ids).
+/// Does this word start like a known credential (`sk-...`, `ghp_...`, `xox...`, `AKIA...`)?
+pub fn has_secret_prefix(t: &str) -> bool {
+    has_known_prefix(t)
+}
+
 fn has_known_prefix(t: &str) -> bool {
     let known = |p: &str, min: usize| t.starts_with(p) && t.len() >= min;
     known("sk-", 12)
