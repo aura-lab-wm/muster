@@ -205,6 +205,9 @@ export interface MoneyDoc {
     by_agent: Record<string, number>;
     by_provider: Record<string, number>;
     by_billing: Record<string, number>;
+    /** Part of the period is not in the meter's ledger read: the total is a floor. */
+    incomplete?: boolean;
+    incomplete_note?: string | null;
   };
   est: { api_value_usd: number; estimate?: boolean; note?: string };
   since?: string;

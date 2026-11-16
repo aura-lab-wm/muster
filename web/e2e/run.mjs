@@ -342,6 +342,20 @@ try {
   await need4.getByRole("button", { name: "Allow once" }).click();
   await until(async () => (await api(page, `/sessions/${s4}`)).status === "idle", "the second Allow once resolved it");
   await need4.waitFor({ state: "detached" });
+  step("menu bar popover: an incomplete charged total keeps its at-least sign inside the clipped amount box");
+  await pop.route("**/api/v1/money*", async (route) => {
+    const r = await route.fetch(); const j = await r.json();
+    j.charged.incomplete = true; j.charged.incomplete_note = "Incomplete: e2e";
+    await route.fulfill({ response: r, json: j });
+  });
+  await pop.reload({ waitUntil: "networkidle" });
+  await pop.locator(".chrome .cash .chg-mark").waitFor();
+  const clip = await pop.evaluate(() => {
+    const box = document.querySelector(".chrome .cash"); const mark = box.querySelector(".chg-mark");
+    return { box: box.getBoundingClientRect().left, mark: mark.getBoundingClientRect().left, overflow: getComputedStyle(box).overflow };
+  });
+  assert.ok(clip.mark >= clip.box - 0.5, `the at-least sign lies inside the menu bar's clipping box: ${JSON.stringify(clip)}`);
+  await pop.unroute("**/api/v1/money*");
   await pop.close();
 
   step("menu bar popover in the desktop app: its buttons ask the shell for the exact /desktop/... paths");

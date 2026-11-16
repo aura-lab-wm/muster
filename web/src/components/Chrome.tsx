@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { Weekly } from "../state/weekly";
+import { Charged } from "./Charged";
 import markUrl from "../assets/aura-mark-on-chrome.svg";
 import { go, href, type Screen } from "../route";
 import type { Theme } from "../theme";
@@ -23,7 +24,7 @@ export function Chrome(p: {
   /** Shown instead of the folder, e.g. while the connection is down. */
   status?: string;
   /** "$X today · week N%": today's charged amount and the tightest weekly plan window. */
-  cash?: { today: string; week: Weekly | null };
+  cash?: { today: string; todayNote?: string | null; week: Weekly | null };
   permission?: "bypass" | "ask" | null;
   newSession?: boolean;
   extra?: ReactNode;
@@ -49,7 +50,7 @@ export function Chrome(p: {
           every screen and for every session, whatever the folder, the cash or the buttons on the right. */}
       {p.status ? <div className="crumb" role="status">{p.status}</div> : <div className="crumb" title={p.folder}>{p.folder ? <><b>{p.folder}</b>{p.branch ? ` · ${p.branch}` : ""}</> : null}</div>}
       {p.cash && (
-        <div className="cash"><b>{p.cash.today}</b> today{p.cash.week && <> · <span title={p.cash.week.notReportedFor ? `${p.cash.week.provider} plan: not reported for ${p.cash.week.notReportedFor}` : `${p.cash.week.provider} plan for ${p.cash.week.account ?? "this account"}, all models, this week`}>{p.cash.week.pct == null ? <>week <em className="nr">not reported</em></> : <>week <b>{Math.round(p.cash.week.pct)}%</b></>}{p.cash.week.stale && <em className="stale"> stale</em>}</span></>}</div>
+        <div className="cash"><b><Charged text={p.cash.today} note={p.cash.todayNote} /></b> today{p.cash.week && <> · <span title={p.cash.week.notReportedFor ? `${p.cash.week.provider} plan: not reported for ${p.cash.week.notReportedFor}` : `${p.cash.week.provider} plan for ${p.cash.week.account ?? "this account"}, all models, this week`}>{p.cash.week.pct == null ? <>week <em className="nr">not reported</em></> : <>week <b>{Math.round(p.cash.week.pct)}%</b></>}{p.cash.week.stale && <em className="stale"> stale</em>}</span></>}</div>
       )}
       {p.permission && (
         <span className={`bypass ${p.permission}`}><i aria-hidden="true" />{p.permission === "bypass" ? "Bypass" : "Ask"}</span>

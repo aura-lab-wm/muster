@@ -3,7 +3,9 @@
 .app.mb { width: 100vw; min-width: 0; grid-template-rows: 52px minmax(0, 1fr) auto; }
 .mb .chrome.mb-head { gap: 12px; padding: 0 14px; }
 /* the top bar hides these below 900px; the popover is always that narrow and keeps them */
-.mb .chrome .cash { display: block; margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mb .chrome .cash { display: block; margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  /* room for the at-least sign, which hangs left of the amount: kept in both states so the amount never moves */
+  padding-left: 1em; }
 .mb .chrome .crumb { display: block; flex: 0 1 auto; }
 .mb-body { min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
 .mb-sec { min-height: 0; display: flex; flex-direction: column; border-bottom: 1px solid var(--line); background: var(--panel); }

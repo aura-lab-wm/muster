@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Billing } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
@@ -106,10 +106,23 @@ function Balances({ d }: { d: MoneyDocX }) {
   );
 }
 
-const W = 1200, H = 250, PAD = { l: 84, r: 30, t: 20, b: 50 };
+const H = 250, MIN_W = 640, PAD = { l: 84, r: 30, t: 20, b: 50 };
 
 function History({ days, note }: { days: HistoryDay[]; note?: string }) {
   const [asTable, setAsTable] = useState(false);
+  // the chart is drawn at its real pixel width, so its text is real CSS pixels and never shrinks with the window
+  const box = useRef<HTMLDivElement>(null);
+  const [W, setW] = useState(1200);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const fit = () => setW(Math.max(MIN_W, Math.floor(el.clientWidth)));
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [asTable]);
   const pw = W - PAD.l - PAD.r, ph = H - PAD.t - PAD.b;
   const { bars, max } = barLayout(days, pw, ph);
   const ticks = [0, 0.5, 1].map((f) => f * max);
@@ -121,8 +134,8 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
       <Head right={`${span ? `${span} · ` : ""}${partly ? "at least " : ""}${money(total)} charged in 7 days`}>Last 7 days</Head>
       <div className="mn-chartwrap">
         {!asTable && (
-          <div className="mn-scroll">
-            <svg className="mn-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Charged per day for the last 7 days, ${money(total)} in total; the table has the values`}>
+          <div className="mn-scroll" ref={box}>
+            <svg className="mn-chart" width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Charged per day for the last 7 days, ${money(total)} in total; the table has the values`}>
               <g transform={`translate(${PAD.l} ${PAD.t})`}>
                 {ticks.map((t) => {
                   const y = ph - (t / max) * ph;
@@ -155,7 +168,7 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
         )}
         <div className="mn-legend">
           <span><i className="mn-sw" style={{ background: "var(--bar-live)" }} />Charged</span>
-          <span><i className="mn-sw" style={{ background: "var(--cache)" }} />~API value (estimate, not billed)</span>
+          <span><svg className="mn-sw-line" viewBox="0 0 18 10" aria-hidden="true"><path d="M0 5 H18" stroke="var(--cache)" strokeWidth={2.5} strokeDasharray="5 3" fill="none" /></svg>~API value (estimate, not billed)</span>
           <Button size="sm" aria-pressed={asTable} onClick={() => setAsTable(!asTable)}>{asTable ? "Show chart" : "Show table"}</Button>
         </div>
         <div className="mn-scroll">

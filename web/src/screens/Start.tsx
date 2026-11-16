@@ -6,7 +6,9 @@ import type { AgentInfo, Route } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { Chip, ErrorLine, Meter } from "../components/ui";
-import { billingLabel, buildText, counted, driverLabel, planNote, sizeTag, expandTilde, price, routeNote, tildePath, tokens, usd, userHome, whereName } from "../format";
+import { Charged } from "../components/Charged";
+import { chargedToday } from "../state/charged";
+import { billingLabel, buildText, counted, driverLabel, planNote, sizeTag, expandTilde, price, routeNote, tildePath, tokens, userHome, whereName } from "../format";
 import { go } from "../route";
 import { setStartFolder } from "../state/folder";
 import { useBuildRoutes, useRouteDocs } from "../state/routes";
@@ -203,7 +205,7 @@ export function StartScreen() {
         <div className="st-stats">
           <div><div className="v">{installed}</div><div className="lbl">Agents installed</div></div>
           <div><div className="v">{all.length}</div><div className="lbl">{display ? `Routes for ${display}` : "Routes"}</div></div>
-          <div><div className="v">{money ? usd(money.charged.total_usd) : "–"}</div><div className="lbl">Charged today</div></div>
+          <div><div className="v"><Charged {...chargedToday(money)} /></div><div className="lbl">Charged today</div></div>
         </div>
       </section>
 
