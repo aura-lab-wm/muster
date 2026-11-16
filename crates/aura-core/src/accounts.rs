@@ -1084,13 +1084,16 @@ impl AuthSource {
     }
 }
 
-/// The credential a launch with this route `billing` (`default`/`plan` for the agent's own plan,
-/// anything else for a gateway route) uses.
-pub fn auth_source(agent: &str, billing: &str) -> AuthSource {
-    match (billing, agent) {
-        ("default" | "plan", "dsh") => AuthSource::Hub,
-        ("default" | "plan", _) => AuthSource::PlanLogin,
-        _ => AuthSource::GatewayKey,
+impl AuthSource {
+    /// The agent's own credential: its plan login, or the hub's account for `dsh`. Which one a
+    /// launch uses is decided where its route is resolved (`launch::plan` sets `Planned::auth`),
+    /// never guessed from a billing label.
+    pub fn own(agent: &str) -> AuthSource {
+        if agent == "dsh" {
+            AuthSource::Hub
+        } else {
+            AuthSource::PlanLogin
+        }
     }
 }
 
@@ -1127,7 +1130,7 @@ pub fn failure_scope_for(l: &Launch, src: AuthSource, home: &Path, env: &Env) ->
 
 /// [`failure_scope_for`] for the agent's own login (or the hub, for `dsh`).
 pub fn failure_scope(l: &Launch, home: &Path, env: &Env) -> String {
-    failure_scope_for(l, auth_source(&l.agent, "default"), home, env)
+    failure_scope_for(l, AuthSource::own(&l.agent), home, env)
 }
 
 /// The scope of the failure of `build` of `m` as things are now, on the agent's own login.
@@ -1135,18 +1138,18 @@ pub fn current_scope(m: &Manifest, build: Option<&str>, home: &Path, env: &Env) 
     failure_scope(&resolve_named(m, build, home, env, None), home, env)
 }
 
-/// The scope of a start of `build` on a route with this `billing`: the effective credential
-/// source decides what the failure is about.
+/// The scope of a start of `build` that authenticates with `src` (the launch plan's own
+/// `Planned::auth`): the effective credential decides what the failure is about.
 pub fn current_scope_planned(
     m: &Manifest,
     build: Option<&str>,
-    billing: &str,
+    src: AuthSource,
     home: &Path,
     env: &Env,
     hub: Option<&Identity>,
 ) -> String {
-    let l = resolve_planned(m, build, billing, home, env, hub);
-    failure_scope_for(&l, auth_source(&m.name, billing), home, env)
+    let l = resolve_planned(m, build, src, home, env, hub);
+    failure_scope_for(&l, src, home, env)
 }
 
 /// The key of a saved failure: the agent and the whole scope, so a start under one build,
@@ -1253,7 +1256,7 @@ fn overlay_for(
 /// Apply the agent's last recorded start error over the local state, when it is recent and was
 /// recorded for this same build, credential source, account and login files.
 pub fn overlay_start_error(l: &mut Launch, m: &Manifest, aura_home: &Path, home: &Path, env: &Env) {
-    let src = auth_source(&l.agent, "default");
+    let src = AuthSource::own(&l.agent);
     overlay_for(l, src, m, aura_home, home, env);
 }
 
@@ -1275,41 +1278,35 @@ pub fn resolve_state(
 pub fn resolve_state_planned(
     m: &Manifest,
     build: Option<&str>,
-    billing: &str,
+    src: AuthSource,
     home: &Path,
     aura_home: &Path,
     env: &Env,
     hub: Option<&Identity>,
 ) -> Launch {
-    let mut l = resolve_planned(m, build, billing, home, env, hub);
-    overlay_for(
-        &mut l,
-        auth_source(&m.name, billing),
-        m,
-        aura_home,
-        home,
-        env,
-    );
+    let mut l = resolve_planned(m, build, src, home, env, hub);
+    overlay_for(&mut l, src, m, aura_home, home, env);
     l
 }
 
-/// The launch of the agent's named build on a route with this `billing`. A plan launch is
-/// [`resolve_named`]. A gateway launch authenticates with the gateway key: it has no plan account
-/// (its provenance is not established), so no plan window is ever matched to it.
+/// The launch of the agent's named build authenticating with `src` (the launch plan's own
+/// `Planned::auth`). A plan or hub launch is [`resolve_named`]. A gateway launch authenticates
+/// with the gateway key: it has no plan account (its provenance is not established), so no plan
+/// window is ever matched to it.
 pub fn resolve_planned(
     m: &Manifest,
     build: Option<&str>,
-    billing: &str,
+    src: AuthSource,
     home: &Path,
     env: &Env,
     hub: Option<&Identity>,
 ) -> Launch {
     let mut l = resolve_named(m, build, home, env, hub);
-    if auth_source(&m.name, billing) == AuthSource::GatewayKey {
+    if src == AuthSource::GatewayKey {
         l.kind = "api_key";
         l.identity = None;
         l.key_label = Some("Gateway key".into());
-        l.source = format!("rocco gateway key (route billing: {billing})");
+        l.source = "rocco gateway key".into();
         l.note = "a gateway route: the gateway key is used, no plan account".into();
         l.state = "signed_in";
         l.state_reason = "runs on the gateway key".into();
@@ -1913,8 +1910,16 @@ mod tests {
             r#"{"oauthAccount":{"emailAddress":"a@example.test"}}"#,
         );
         let (m, env) = (two_build_claude(), Env::default());
-        let gw = current_scope_planned(&m, Some("one"), "metered", h.path(), &env, None);
-        let plan = current_scope_planned(&m, Some("one"), "plan", h.path(), &env, None);
+        let gw = current_scope_planned(
+            &m,
+            Some("one"),
+            AuthSource::GatewayKey,
+            h.path(),
+            &env,
+            None,
+        );
+        let plan =
+            current_scope_planned(&m, Some("one"), AuthSource::PlanLogin, h.path(), &env, None);
         assert_ne!(gw, plan);
         note_start(a.path(), "claude", &gw, Err("401 unauthorized"));
         let l = resolve_state(&m, Some("one"), h.path(), a.path(), &env, None);
@@ -1927,7 +1932,15 @@ mod tests {
         let rec = std::fs::read_to_string(a.path().join("account-state.json")).unwrap();
         assert!(rec.contains("unauthorized") || rec.contains("401"), "{rec}");
         // the gateway context itself does show it
-        let l = resolve_state_planned(&m, Some("one"), "metered", h.path(), a.path(), &env, None);
+        let l = resolve_state_planned(
+            &m,
+            Some("one"),
+            AuthSource::GatewayKey,
+            h.path(),
+            a.path(),
+            &env,
+            None,
+        );
         assert_eq!(l.state, "not_signed_in");
         assert_eq!(l.kind, "api_key");
         assert!(l.identity.is_none(), "a gateway launch has no plan account");
@@ -1942,14 +1955,20 @@ mod tests {
             r#"{"oauthAccount":{"emailAddress":"a@example.test"}}"#,
         );
         let (m, env) = (two_build_claude(), Env::default());
-        let plan = resolve_planned(&m, Some("one"), "plan", h.path(), &env, None);
+        let plan = resolve_planned(&m, Some("one"), AuthSource::PlanLogin, h.path(), &env, None);
         assert_eq!(plan.key().as_deref(), Some("email:a@example.test"));
-        for billing in ["metered", "free", "cloud", "unpriced"] {
-            let l = resolve_planned(&m, Some("one"), billing, h.path(), &env, None);
-            assert_eq!((l.key(), l.kind), (None, "api_key"), "{billing}");
-        }
-        let d = resolve_planned(&m, Some("one"), "default", h.path(), &env, None);
-        assert_eq!(d.key(), plan.key());
+        let l = resolve_planned(
+            &m,
+            Some("one"),
+            AuthSource::GatewayKey,
+            h.path(),
+            &env,
+            None,
+        );
+        assert_eq!((l.key(), l.kind), (None, "api_key"));
+        // the agent's own credential is its plan login (the hub only for dsh)
+        assert_eq!(AuthSource::own("claude"), AuthSource::PlanLogin);
+        assert_eq!(AuthSource::own("dsh"), AuthSource::Hub);
     }
 
     #[test]

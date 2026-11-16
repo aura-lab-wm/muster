@@ -1,7 +1,7 @@
 //! A failed start is remembered for the credential it actually ran with: a gateway route's auth
 //! failure is the gateway key's, never the agent's own plan login. (Its own binary: it sets HOME.)
 
-use aura_core::accounts::{resolve_state, resolve_state_planned, Env};
+use aura_core::accounts::{resolve_state, resolve_state_planned, AuthSource, Env};
 use aura_core::catalogue::Offered;
 use aura_core::registry::Registry;
 use aura_core::routes::{CostPerToken, Gateway, GatewayModel};
@@ -70,7 +70,12 @@ async fn a_gateway_start_that_fails_on_auth_does_not_blame_the_plan_login() {
         ..PlanOpts::default()
     };
     let p = plan(&reg, &o, gateway).unwrap();
-    assert_eq!(p.billing, "metered", "the route runs on the gateway key");
+    assert_eq!(p.billing, "metered");
+    assert_eq!(
+        p.auth,
+        AuthSource::GatewayKey,
+        "the route runs on the gateway key"
+    );
     let build = p.spec.build.clone();
 
     let aura_home = tempfile::tempdir().unwrap();
@@ -102,7 +107,7 @@ async fn a_gateway_start_that_fails_on_auth_does_not_blame_the_plan_login() {
     let gw = resolve_state_planned(
         m,
         Some(&build),
-        "metered",
+        AuthSource::GatewayKey,
         user.path(),
         aura_home.path(),
         &env,
@@ -112,4 +117,67 @@ async fn a_gateway_start_that_fails_on_auth_does_not_blame_the_plan_login() {
         gw.state, "not_signed_in",
         "the gateway start's own context records the failure"
     );
+}
+
+#[test]
+fn every_shipped_plan_route_runs_on_the_plan_login() {
+    use aura_core::accounts::{current_scope, current_scope_planned, resolve_planned};
+    // the user's own Claude login (fake); explicit home paths, no process env
+    let user = tempfile::tempdir().unwrap();
+    std::fs::write(
+        user.path().join(".claude.json"),
+        r#"{"oauthAccount":{"emailAddress":"a@example.test"}}"#,
+    )
+    .unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let py = if cfg!(windows) { "python" } else { "python3" };
+    let reg = Registry::builtin().unwrap();
+    let claude = reg.get("claude").unwrap();
+    assert!(
+        claude
+            .plan_routes
+            .iter()
+            .any(|r| r.billing == "subscription"),
+        "Claude ships subscription-billed plan routes"
+    );
+    let env = Env::default();
+    for r in &claude.plan_routes {
+        let o = PlanOpts {
+            agent: "claude".into(),
+            route: Some(r.id.clone()),
+            cwd: d.path().to_path_buf(),
+            argv_override: Some(vec![py.into(), "-c".into(), "pass".into()]),
+            ..PlanOpts::default()
+        };
+        let p = plan(&reg, &o, Gateway::default).unwrap();
+        let l = resolve_planned(
+            &p.manifest,
+            Some(&p.spec.build),
+            p.auth,
+            user.path(),
+            &env,
+            None,
+        );
+        assert_eq!(
+            l.key().as_deref(),
+            Some("email:a@example.test"),
+            "route {} ({}) captures the plan account",
+            r.id,
+            r.billing
+        );
+        assert_eq!(
+            current_scope_planned(
+                &p.manifest,
+                Some(&p.spec.build),
+                p.auth,
+                user.path(),
+                &env,
+                None
+            ),
+            current_scope(&p.manifest, Some(&p.spec.build), user.path(), &env),
+            "a failure on route {} ({}) is the plan login's",
+            r.id,
+            r.billing
+        );
+    }
 }

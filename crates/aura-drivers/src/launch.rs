@@ -41,6 +41,10 @@ pub struct Planned {
     pub spec: LaunchSpec,
     pub manifest: Manifest,
     pub billing: String,
+    /// The credential the launch authenticates with, decided where the route is resolved: the
+    /// agent's own plan login (or the hub, for DSH) for a plan route, the gateway key for a
+    /// gateway route. Never derived from the billing label (`subscription`, `plan`... are plans).
+    pub auth: aura_core::accounts::AuthSource,
     pub version: Option<String>,
     /// What the route asked for, to compare with the model the agent reports.
     pub expected_model: Option<String>,
@@ -278,6 +282,7 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         );
     }
     let mut billing = "default".to_string();
+    let mut auth = aura_core::accounts::AuthSource::own(&m.name);
     let mut env: Vec<(String, String)> = Vec::new();
     let mut model = None;
     let mut expected = None;
@@ -355,6 +360,12 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 })?;
             // the route as the listing shows it
             let id = r.id.as_str();
+            // a gateway route runs on the gateway key; DSH's plan-billed routes are its hub's
+            auth = if m.route_required && r.billing == "plan" {
+                aura_core::accounts::AuthSource::Hub
+            } else {
+                aura_core::accounts::AuthSource::GatewayKey
+            };
             if m.route_required {
                 // The agent takes the model through its own config: a per-session overlay names
                 // the route as its default, and the driver confirms it before any prompt.
@@ -441,6 +452,7 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         spec,
         manifest: m.clone(),
         billing,
+        auth,
         version,
         expected_model: expected,
     })

@@ -367,7 +367,8 @@ mod route_tests {
 
     #[test]
     fn a_gateway_launch_captures_no_plan_account() {
-        use aura_core::accounts::Env;
+        use aura_core::accounts::{AuthSource, Env};
+        use aura_drivers::launch::{plan, PlanOpts};
         let h = tempfile::tempdir().unwrap();
         std::fs::write(
             h.path().join(".claude.json"),
@@ -375,30 +376,44 @@ mod route_tests {
         )
         .unwrap();
         let reg = aura_core::registry::Registry::builtin().unwrap();
-        let m = reg.get("claude").unwrap().clone();
-        let planned = |billing: &str| aura_drivers::launch::Planned {
-            spec: aura_drivers::LaunchSpec::new(
-                "claude",
-                "default",
-                "s1",
-                h.path().to_path_buf(),
-                vec![],
-            ),
-            manifest: m.clone(),
-            billing: billing.into(),
-            version: None,
-            expected_model: None,
-        };
-        let cap = |b: &str| super::captured_launch(&planned(b), h.path(), &Env::default(), None);
-        // a plan launch keeps the local account
-        assert_eq!(cap("plan").key().as_deref(), Some("email:a@example.test"));
-        assert_eq!(
-            cap("default").key().as_deref(),
-            Some("email:a@example.test")
-        );
-        // a gateway launch has none, so its Money panel is never matched to that account's plan
-        for b in ["metered", "free", "cloud", "unpriced"] {
-            let l = cap(b);
+        let claude = reg.get("claude").unwrap();
+        // every shipped plan route (Claude's are billed `subscription`) keeps the local account
+        for r in &claude.plan_routes {
+            let o = PlanOpts {
+                agent: "claude".into(),
+                route: Some(r.id.clone()),
+                cwd: h.path().to_path_buf(),
+                argv_override: Some(vec!["true".into()]),
+                ..PlanOpts::default()
+            };
+            let p = plan(&reg, &o, aura_core::routes::Gateway::default).unwrap();
+            let l = super::captured_launch(&p, h.path(), &Env::default(), None);
+            assert_eq!(
+                l.key().as_deref(),
+                Some("email:a@example.test"),
+                "route {} ({})",
+                r.id,
+                r.billing
+            );
+        }
+        // a gateway launch has none, whatever its billing label says, so its Money panel is never
+        // matched to that account's plan
+        let mut p = plan(
+            &reg,
+            &PlanOpts {
+                agent: "claude".into(),
+                route: Some(claude.plan_routes[0].id.clone()),
+                cwd: h.path().to_path_buf(),
+                argv_override: Some(vec!["true".into()]),
+                ..PlanOpts::default()
+            },
+            aura_core::routes::Gateway::default,
+        )
+        .unwrap();
+        p.auth = AuthSource::GatewayKey;
+        for b in ["plan", "subscription", "metered", "free"] {
+            p.billing = b.into();
+            let l = super::captured_launch(&p, h.path(), &Env::default(), None);
             assert_eq!((l.key(), l.kind), (None, "api_key"), "{b}");
         }
     }
@@ -852,14 +867,7 @@ fn captured_launch(
     env: &aura_core::accounts::Env,
     hub: Option<&aura_core::accounts::Identity>,
 ) -> aura_core::accounts::Launch {
-    aura_core::accounts::resolve_planned(
-        &p.manifest,
-        Some(&p.spec.build),
-        &p.billing,
-        home,
-        env,
-        hub,
-    )
+    aura_core::accounts::resolve_planned(&p.manifest, Some(&p.spec.build), p.auth, home, env, hub)
 }
 
 /// One of the `max_live` session slots, held while a session is being planned and started.
