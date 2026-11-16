@@ -403,8 +403,19 @@ fn finish(
     sheet
 }
 
+/// A sheet with every string and every credential-named field masked: what may be shown or kept.
+/// An agent's own text (errors, initialize results, notices) can echo a cookie or a token; this
+/// is applied where a sheet is returned, saved and printed, to the complete sheet.
+pub fn sanitize_sheet(sheet: &Value) -> Value {
+    sanitize::mask_value(&sanitize::clean_value(sheet))
+}
+
 /// Probe one agent build. Never panics on agent behaviour; every outcome is a sheet.
 pub fn probe_one(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &ProbeOpts) -> Value {
+    sanitize_sheet(&probe_one_raw(m, build, argv, opts))
+}
+
+fn probe_one_raw(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &ProbeOpts) -> Value {
     let sheet = base_sheet(m, build, argv);
     let session = match Session::spawn(argv, opts.timeout) {
         Ok(s) => s,
@@ -723,16 +734,16 @@ pub fn sheet_path(agent: &str) -> PathBuf {
 /// Write a sheet atomically: directory 0700, file 0600.
 pub fn save_sheet(agent: &str, sheet: &Value) -> std::io::Result<PathBuf> {
     let path = sheet_path(agent);
-    // An agent's error text can echo a credential: whatever the caller did, mask it on the way to disk.
-    let mut masked_sheet;
-    let sheet = match sheet.get("models_offered_error").and_then(Value::as_str) {
-        Some(e) => {
-            masked_sheet = sheet.clone();
-            masked_sheet["models_offered_error"] = json!(sanitize::mask_trunc(e, 160));
-            &masked_sheet
-        }
-        None => sheet,
-    };
+    // An agent's text can echo a credential: whatever the caller did, the complete sheet is
+    // masked on the way to disk (the carried-forward list included, below).
+    let mut masked_sheet = sanitize_sheet(sheet);
+    if let Some(e) = masked_sheet
+        .get("models_offered_error")
+        .and_then(Value::as_str)
+    {
+        masked_sheet["models_offered_error"] = json!(sanitize::mask_trunc(e, 160));
+    }
+    let sheet = &masked_sheet;
     // A probe that could not read the model list does not erase the list an earlier one saved.
     let mut carried;
     let mut sheet = sheet;
@@ -744,6 +755,7 @@ pub fn save_sheet(agent: &str, sheet: &Value) -> std::io::Result<PathBuf> {
         {
             carried = sheet.clone();
             carried["models_offered"] = old;
+            carried = sanitize_sheet(&carried);
             sheet = &carried;
         }
     }
@@ -871,7 +883,7 @@ pub fn probe_agent(reg: &Registry, name: &str, build: Option<&str>, opts: &Probe
             sheet[k] = v;
         }
     }
-    sheet
+    sanitize_sheet(&sheet)
 }
 
 pub fn summary_line(sheet: &Value) -> String {

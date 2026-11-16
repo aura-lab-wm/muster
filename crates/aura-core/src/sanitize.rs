@@ -361,6 +361,8 @@ pub const HOLD_MAX: usize = 512;
 #[derive(Debug, Default, Clone)]
 pub struct TextHold {
     held: String,
+    /// A credential header was cut out of an over-long line: the rest of that line is dropped.
+    redact_line: bool,
 }
 
 /// Start of the text that must wait: the last word, plus the lead word before it.
@@ -386,23 +388,57 @@ fn hold_from(buf: &str) -> usize {
     if !w.is_empty() && is_lead(w) {
         start = w_start;
     }
+    // A credential header (`Cookie: a=b; c=d`) is one value that runs to the end of the line, so
+    // the whole line stays back until it ends.
+    let line_start = buf.rfind(['\n', '\r']).map_or(0, |i| i + 1);
+    let line = buf[line_start..].to_ascii_lowercase();
+    if COOKIE_HEADERS
+        .iter()
+        .chain(AUTH_HEADERS.iter())
+        .any(|h| line.contains(h))
+    {
+        start = start.min(line_start);
+    }
     start
 }
 
 impl TextHold {
     /// Take the next chunk; returns the masked text that is safe to show now (possibly empty).
     pub fn push(&mut self, text: &str) -> String {
+        let text = if self.redact_line {
+            match text.find(['\n', '\r']) {
+                Some(i) => {
+                    self.redact_line = false;
+                    &text[i..]
+                }
+                None => return String::new(),
+            }
+        } else {
+            text
+        };
         self.held.push_str(text);
         let mut cut = hold_from(&self.held);
+        let mut forced = false;
         if self.held.len() - cut > HOLD_MAX {
             cut = self.held.len() - HOLD_MAX / 4;
             while !self.held.is_char_boundary(cut) {
                 cut += 1;
             }
+            forced = true;
         }
         let tail = self.held.split_off(cut);
         let safe = std::mem::replace(&mut self.held, tail);
-        mask_secrets(&safe)
+        let masked = mask_secrets(&safe);
+        if forced && mask_headers(&safe) != safe {
+            // the header's value goes on past the cut: it is not released, to its line's end
+            let tail = std::mem::take(&mut self.held);
+            self.redact_line = true;
+            if let Some(i) = tail.find(['\n', '\r']) {
+                self.redact_line = false;
+                self.held = tail[i..].to_string();
+            }
+        }
+        masked
     }
 
     /// Release everything that is held, masked.
@@ -446,8 +482,21 @@ impl TextHold {
 
 /// Is this JSON key the name of a credential (`refresh_token`, `Cookie`, `api-key`...)?
 fn credential_key(k: &str) -> bool {
-    let n = k.to_ascii_lowercase().replace('-', "_");
-    let n = n.trim();
+    // `refreshToken`, `refresh-token`, `REFRESH_TOKEN` and `Refresh Token` are one name
+    let mut n = String::with_capacity(k.len() + 4);
+    let mut prev_lower = false;
+    for c in k.trim().chars() {
+        if c.is_ascii_uppercase() && prev_lower {
+            n.push('_');
+        }
+        prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        n.push(if matches!(c, '-' | ' ') {
+            '_'
+        } else {
+            c.to_ascii_lowercase()
+        });
+    }
+    let n = n.as_str();
     ASSIGN_LEADS
         .iter()
         .chain(COOKIE_HEADERS.iter())
@@ -469,9 +518,9 @@ pub fn mask_value(v: &Value) -> Value {
             m.iter()
                 .map(|(k, v)| {
                     let masked = match v {
-                        Value::String(_) | Value::Number(_) if credential_key(k) => {
-                            Value::String("[redacted]".into())
-                        }
+                        Value::Null | Value::Bool(_) => v.clone(),
+                        // a credential-named key: the whole value goes, array or object included
+                        _ if credential_key(k) => Value::String("[redacted]".into()),
                         _ => mask_value(v),
                     };
                     (k.clone(), masked)
@@ -732,5 +781,70 @@ mod tests {
         let mut h = TextHold::default();
         h.push(&"a".repeat(5 * HOLD_MAX));
         assert!(h.len() <= HOLD_MAX);
+    }
+
+    #[test]
+    fn a_header_in_one_chunk_or_across_chunks_never_streams_out() {
+        for text in [
+            "x Cookie: session=FAKE-COOKIE-123; theme=dark\nnext line",
+            "Set-Cookie: sid=FAKE-COOKIE-123; Path=/\n",
+            "{\"Cookie\": \"session=FAKE-COOKIE-123; a=b\"} tail",
+            "Authorization: Basic RkFLRS1DT09LSUUtMTIz\nok",
+            "authorization: FAKEOPAQUE123\nok",
+        ] {
+            let secret = ["FAKE-COOKIE-123", "RkFLRS1DT09LSUUtMTIz", "FAKEOPAQUE123"];
+            let ok = |got: &str, how: &str| {
+                assert!(
+                    secret.iter().all(|s| !got.contains(s)) && got.contains("[redacted]"),
+                    "{how}: {text:?} -> {got:?}"
+                );
+            };
+            ok(&streamed(&[text]), "one chunk");
+            for i in 0..=text.len() {
+                if text.is_char_boundary(i) {
+                    ok(&streamed(&[&text[..i], &text[i..]]), &format!("split {i}"));
+                }
+            }
+            let chars: Vec<String> = text.chars().map(|c| c.to_string()).collect();
+            let refs: Vec<&str> = chars.iter().map(String::as_str).collect();
+            ok(&streamed(&refs), "char by char");
+        }
+        // a header value longer than the hold is still never released
+        let mut h = TextHold::default();
+        let mut out = h.push("Cookie: ");
+        for _ in 0..40 {
+            out.push_str(&h.push("session=FAKE-COOKIE-123; "));
+        }
+        out.push_str(&h.push("\nafter the header\n"));
+        out.push_str(&h.flush());
+        assert!(!out.contains("FAKE-COOKIE-123"), "{out}");
+        assert!(out.contains("after the header"), "{out}");
+    }
+
+    #[test]
+    fn credential_keys_match_in_every_spelling_and_redact_whole_containers() {
+        let v = mask_value(&serde_json::json!({
+            "refreshToken": "FAKE-REFRESH-456", "accessToken": "FAKE-A", "idToken": "FAKE-I",
+            "sessionId": "FAKE-S", "clientSecret": ["FAKE-C1", {"x": "FAKE-C2"}],
+            "apiKey": {"v": "FAKE-K"}, "API-KEY": "FAKE-K2", "Refresh-Token": "FAKE-R2",
+            "REFRESH_TOKEN": "FAKE-R3", "Set-Cookie": ["a=FAKE-SC"],
+            "tokenCount": 5, "model": "m", "list": ["fine"]
+        }))
+        .to_string();
+        for s in [
+            "FAKE-REFRESH",
+            "FAKE-A",
+            "FAKE-I",
+            "FAKE-S",
+            "FAKE-C1",
+            "FAKE-C2",
+            "FAKE-K",
+            "FAKE-R2",
+            "FAKE-R3",
+            "FAKE-SC",
+        ] {
+            assert!(!v.contains(s), "{s} in {v}");
+        }
+        assert!(v.contains("\"tokenCount\":5") && v.contains("fine"), "{v}");
     }
 }

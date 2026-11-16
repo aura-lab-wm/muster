@@ -9,6 +9,7 @@
   hang      one chunk, then waits; session/cancel ends the turn with stopReason cancelled
   autherr   session/new answers an auth error
   secreterr session/new answers an error that echoes fake credentials
+  initerr   initialize answers an error that echoes fake credentials (header, camelCase field, array value)
   nomodel   session/new reports no model
   permedit  like perm, and like edit: it edits a.txt and new.txt, then asks permission
   shelledit like edit, but the tool call carries no structured diff (a shell edit), so only the snapshot sees the change
@@ -42,6 +43,7 @@ Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel te
   allbanned   every advertised model (the current one included) carries argv[3] in id and name
   deadhs    dies (exit 3) when session/new arrives, after writing to stderr
   stubborn  like turn, but ignores stdin closing (sleeps), so aura must kill it
+  pfstub    like stubborn, but session/prompt answers an error (the session ends in error) and the pid is written to <argv[2]>.pid
 In the plain modes (not cfg*, plaincfg*, withbanned, bannedcur, allbanned) a non-empty argv[3] is a comma-separated
 list of extra models the agent offers, as a real agent's catalogue does (the browser E2E passes "grok-4.7", the
 plan route it starts, with an empty argv[2]: no log). Without it the agent offers only fake-model-1/2, so a route
@@ -70,7 +72,7 @@ def out(obj):
 def read():
     line = sys.stdin.readline()
     if not line:
-        if mode == "stubborn":
+        if mode in ("stubborn", "pfstub"):
             time.sleep(60)
         sys.exit(0)
     msg = json.loads(line)
@@ -86,6 +88,9 @@ def chunk(sid, kind, text):
     update(sid, {"sessionUpdate": kind, "content": {"type": "text", "text": text}})
 
 
+if mode == "pfstub" and log:
+    with open(log + ".pid", "w") as f:
+        f.write(str(os.getpid()))
 SID = "fake-session-1"
 PCFG = lambda cur: [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": cur,
                      "options": [{"value": "fake-model-1", "name": "One"}, {"value": "fake-model-2", "name": "Two"}]}]
@@ -93,6 +98,11 @@ turn = 0
 while True:
     msg = read()
     m = msg.get("method")
+    if m == "initialize" and mode == "initerr":
+        out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000,
+             "message": "init failed: Cookie: session=FAKE-COOKIE-123; theme=x",
+             "data": {"refreshToken": "FAKE-REFRESH-456", "clientSecret": ["FAKE-ARRAY-789"], "note": "Authorization: Basic RkFLRS1CQVNJQw=="}}})
+        continue
     if m == "initialize":
         out({"jsonrpc": "2.0", "id": msg["id"], "result": {
             "protocolVersion": 1, "agentInfo": {"name": "fake-acp", "version": "0.0.1"},
@@ -174,6 +184,9 @@ while True:
     elif m == "session/prompt":
         turn += 1
         pid = msg["id"]
+        if mode == "pfstub":
+            out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
+            continue
         if mode == "promptfail":
             out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
             continue
