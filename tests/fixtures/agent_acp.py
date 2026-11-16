@@ -46,6 +46,9 @@
   driftcur  like turn, but the prompt starts with a current_model_update naming fake-model-2
   plaincfgdrift  like plaincfg, but the prompt starts with a config_option_update whose model is fake-model-2
   driftbanned    like turn, but the prompt starts with a current_model_update naming an id that carries argv[3]
+  levelupd  (plain agent) like agy: the model is fake-model-1-low, and the prompt starts with a config_option_update that splits
+            it into a model option fake-model-1 and a thought_level option low
+  levelupdhigh  like levelupd, but the thought_level is high (another route)
 Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel tests).
   bannedcur   the current model has an innocent id but a display name carrying argv[3] (the denylisted family)
   allbanned   every advertised model (the current one included) carries argv[3] in id and name
@@ -99,7 +102,7 @@ SID = "fake-session-1"
 PCFG = lambda cur, two="Two": [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": cur,
                      "options": [{"value": "fake-model-1", "name": "One"}, {"value": "fake-model-2", "name": two}]}]
 LONGERR = "upstream said: " + "x" * 90 + " sk-or-v1-0123456789abcdef0123456789abcdef"
-NOEXTRA = ("withbanned", "bannedcur", "allbanned", "gwalias", "dupname", "selbanned", "driftbanned")
+NOEXTRA = ("levelupd", "levelupdhigh", "withbanned", "bannedcur", "allbanned", "gwalias", "dupname", "selbanned", "driftbanned")
 turn = 0
 while True:
     msg = read()
@@ -150,6 +153,9 @@ while True:
                 bad = sys.argv[3] if len(sys.argv) > 3 else "banned-x"
                 cur = bad + "-x"
                 av = [{"modelId": bad + "-x", "name": bad.upper()}]
+            if mode in ("levelupd", "levelupdhigh"):
+                cur = "fake-model-1-low"
+                av = [{"modelId": cur, "name": "One low"}]
             if mode == "gwalias":
                 cur = sys.argv[3]
                 av = [{"modelId": cur, "name": sys.argv[4]}]
@@ -205,6 +211,13 @@ while True:
             update(SID, {"sessionUpdate": "current_model_update", "currentModelId": "fake-model-2"})
         if mode == "plaincfgdrift":
             update(SID, {"sessionUpdate": "config_option_update", "configOptions": PCFG("fake-model-2")})
+        if mode in ("levelupd", "levelupdhigh"):
+            update(SID, {"sessionUpdate": "config_option_update", "configOptions": [
+                {"id": "model", "category": "model", "type": "select", "currentValue": "fake-model-1",
+                 "options": [{"value": "fake-model-1", "name": "One"}]},
+                {"id": "thought_level", "category": "thought_level", "type": "select",
+                 "currentValue": "high" if mode == "levelupdhigh" else "low",
+                 "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]}]})
         if mode == "driftbanned":
             update(SID, {"sessionUpdate": "current_model_update", "currentModelId": sys.argv[3] + "-x"})
         if mode == "promptfail":

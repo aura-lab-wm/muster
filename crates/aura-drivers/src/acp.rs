@@ -56,6 +56,9 @@ pub struct Acp {
     /// Set when the agent reported a model other than the one this session was verified on; the
     /// host ends the session.
     drift: Option<String>,
+    /// The agent's `thought_level` option value, when it has one. Some agents (agy) split a route
+    /// `<model>-<level>` into a model option and a level option and report them separately.
+    thought_level: Option<String>,
     /// No model was asked for (the Default route, or none): the agent's own live model is read
     /// before ready and the start fails closed when it is absent or not allowed.
     verify_default: bool,
@@ -264,13 +267,35 @@ impl Acp {
         if let Some(want) = &self.want_model {
             return Some(model_value_is(v, want));
         }
-        self.select_model.as_ref().map(|sel| plain_is(v, sel))
+        self.select_model.as_ref().map(|sel| {
+            plain_is(v, sel)
+                // the agent's own split of `<model>-<level>`: the model option plus the level option
+                || self.thought_level.as_ref().is_some_and(|l| {
+                    unprefixed(sel) == format!("{}-{l}", unprefixed(&model_label(v)))
+                })
+        })
+    }
+
+    /// Remember the agent's thought level (`thought_level` config option) from a reply or update.
+    fn note_level(&mut self, v: &Value) {
+        for o in v
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|o| o.get("category").and_then(Value::as_str) == Some("thought_level"))
+        {
+            if let Some(l) = o.get("currentValue").and_then(Value::as_str) {
+                self.thought_level = Some(l.to_string());
+            }
+        }
     }
 
     /// A model change the agent reported after ready: enforce the verified identity. A banned model,
     /// or any model but the route's, ends the session with an error.
     fn on_model_report(&mut self, cx: &mut Ctx, up: &Value) {
         self.ingest_models(up);
+        self.note_level(up);
         if !self.ready || self.drift.is_some() {
             return;
         }
@@ -538,6 +563,7 @@ impl Acp {
                     c.insert("model_ids".into(), json!(self.model_ids));
                 }
                 self.ingest_models(&r);
+                self.note_level(&r);
                 self.settle_model(cx);
             }
             Pending::Select(want) => {
@@ -1117,6 +1143,7 @@ impl Proto for Acp {
             model_names: HashMap::new(),
             rejected: HashSet::new(),
             drift: None,
+            thought_level: None,
             verify_default: spec.verify_default,
             want_model: spec.model.clone(),
             select_model: spec.select_model.clone(),

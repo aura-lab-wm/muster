@@ -85,7 +85,11 @@ fn plan_with(
         agent: agent.into(),
         route: Some(route.into()),
         cwd: dir.to_path_buf(),
-        catalogue: Some(offered(&["fake-model-1", "fake-model-2"])),
+        catalogue: Some(offered(&[
+            "fake-model-1",
+            "fake-model-2",
+            "fake-model-1-low",
+        ])),
         argv_override: Some(argv),
         ..PlanOpts::default()
     };
@@ -335,4 +339,41 @@ async fn a_long_selection_error_is_masked_before_it_is_truncated() {
             assert!(!text.contains("sk-or"), "{mode}: {text}");
         }
     }
+}
+
+#[tokio::test]
+async fn an_agent_that_splits_the_route_into_a_model_and_a_level_stays_on_its_route() {
+    // agy reports `gemini-3.8-flash` + thought level `low` for the route `gemini-3.8-flash-low`
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let log = d.path().join("l");
+    let p = plan_with("agy", "fake-model-1-low", "levelupd", &log, d.path(), &[]);
+    let (mut s, mut rx) = open(p, home.path()).await.unwrap();
+    s.prompt("ok").await.unwrap();
+    let seen = until(&mut rx, |b| {
+        matches!(b, Body::TurnEnd { .. } | Body::Exited { .. })
+    })
+    .await;
+    assert!(
+        matches!(seen.last(), Some(Body::TurnEnd { .. })),
+        "{seen:?}"
+    );
+    s.close().await.unwrap();
+
+    // another level is another route
+    let p = plan_with(
+        "agy",
+        "fake-model-1-low",
+        "levelupdhigh",
+        &log,
+        d.path(),
+        &[],
+    );
+    let (mut s, mut rx) = open(p, home.path()).await.unwrap();
+    s.prompt("ok").await.unwrap();
+    let seen = until(&mut rx, |b| matches!(b, Body::Exited { .. })).await;
+    assert!(seen.iter().any(
+        |b| matches!(b, Body::Error { message, .. } if message.contains("changed the model"))
+    ));
+    let _ = s.close().await;
 }
