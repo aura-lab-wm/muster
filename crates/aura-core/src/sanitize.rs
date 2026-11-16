@@ -481,8 +481,74 @@ pub const HOLD_MAX: usize = 512;
 #[derive(Debug, Default, Clone)]
 pub struct TextHold {
     held: String,
-    /// A credential header was cut out of an over-long line: the rest of that line is dropped.
-    redact_line: bool,
+    /// A credential value was cut at the hold limit: the rest of it is dropped until it ends.
+    dropping: Option<CutValue>,
+}
+
+/// The rest of a credential value cut at the hold limit, still to be dropped.
+#[derive(Debug, Clone)]
+enum CutValue {
+    /// A credential header's value: to the end of its line.
+    Line,
+    /// A bare assignment value or a redacted long word: to whitespace or a value terminator.
+    Word,
+    /// A quoted string, array or object after a credential field: to its matching close
+    /// (strings and escapes respected; an enclosing container's close ends it, unconsumed).
+    Container {
+        stack: Vec<u8>,
+        quote: Option<u8>,
+        escaped: bool,
+    },
+}
+
+impl CutValue {
+    /// Where the value ends in `s` (the first byte that is no longer part of it), if it does.
+    fn end_in(&mut self, s: &str) -> Option<usize> {
+        match self {
+            CutValue::Line => s.find(['\n', '\r']),
+            CutValue::Word => s.find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}')
+            }),
+            CutValue::Container {
+                stack,
+                quote,
+                escaped,
+            } => {
+                for (k, &c) in s.as_bytes().iter().enumerate() {
+                    if *escaped {
+                        *escaped = false;
+                    } else if let Some(q) = *quote {
+                        if c == b'\\' {
+                            *escaped = true;
+                        } else if c == q {
+                            *quote = None;
+                            if stack.is_empty() {
+                                return Some(k + 1);
+                            }
+                        }
+                    } else {
+                        match c {
+                            b'"' | b'\'' => *quote = Some(c),
+                            b'[' => stack.push(b']'),
+                            b'{' => stack.push(b'}'),
+                            b']' | b'}' => {
+                                if stack.last() != Some(&c) {
+                                    // an enclosing container's close: not ours, not consumed
+                                    return Some(k);
+                                }
+                                stack.pop();
+                                if stack.is_empty() {
+                                    return Some(k + 1);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
 }
 
 /// Start of the text that must wait: the last word, plus the lead word before it.
@@ -535,16 +601,15 @@ fn hold_from(buf: &str) -> usize {
 impl TextHold {
     /// Take the next chunk; returns the masked text that is safe to show now (possibly empty).
     pub fn push(&mut self, text: &str) -> String {
-        let text = if self.redact_line {
-            match text.find(['\n', '\r']) {
+        let text = match self.dropping.as_mut() {
+            Some(d) => match d.end_in(text) {
                 Some(i) => {
-                    self.redact_line = false;
+                    self.dropping = None;
                     &text[i..]
                 }
                 None => return String::new(),
-            }
-        } else {
-            text
+            },
+            None => text,
         };
         self.held.push_str(text);
         let mut cut = hold_from(&self.held);
@@ -559,13 +624,37 @@ impl TextHold {
         let tail = self.held.split_off(cut);
         let safe = std::mem::replace(&mut self.held, tail);
         let masked = mask_secrets(&safe);
-        if forced && mask_headers(&safe) != safe {
-            // the header's value goes on past the cut: it is not released, to its line's end
-            let tail = std::mem::take(&mut self.held);
-            self.redact_line = true;
-            if let Some(i) = tail.find(['\n', '\r']) {
-                self.redact_line = false;
-                self.held = tail[i..].to_string();
+        if forced {
+            // A credential value that goes on past the cut is not released: the rest of it is
+            // dropped until it ends (its line, its matching close, or the end of the word).
+            let cut_value = if mask_headers(&safe) != safe {
+                Some(CutValue::Line)
+            } else if let Some(&(_, vs, _, _)) = container_values(&safe)
+                .iter()
+                .find(|(_, _, end, closed)| !closed && *end >= safe.len())
+            {
+                let mut c = CutValue::Container {
+                    stack: Vec::new(),
+                    quote: None,
+                    escaped: false,
+                };
+                // replay the value so far to know what is open at the cut
+                c.end_in(&safe[vs..]).is_none().then_some(c)
+            } else if masked.ends_with("[redacted]")
+                && self
+                    .held
+                    .starts_with(|c: char| !c.is_whitespace() && !matches!(c, '"' | '\'' | ','))
+            {
+                Some(CutValue::Word)
+            } else {
+                None
+            };
+            if let Some(mut c) = cut_value {
+                let tail = std::mem::take(&mut self.held);
+                match c.end_in(&tail) {
+                    Some(i) => self.held = tail[i..].to_string(),
+                    None => self.dropping = Some(c),
+                }
             }
         }
         masked
@@ -1113,6 +1202,36 @@ mod tests {
         ] {
             assert_eq!(mask_secrets(keep), keep);
             assert_eq!(streamed(&[keep]), keep);
+        }
+    }
+
+    #[test]
+    fn a_credential_value_cut_at_the_hold_limit_is_dropped_to_its_end() {
+        // letters only: the shape rule alone would not catch what is left after the cut
+        let long = "q".repeat(3 * HOLD_MAX);
+        for text in [
+            format!("x {{\"refreshToken\":\"{long}\"}} done"),
+            format!("x {{\"refresh_token\":[\"{long}\",\"{long}\"]}} done"),
+            format!("x {{\"idToken\": {{\"a\": \"{long} with spaces {long}\"}}}} done"),
+            format!("x password={long} done"),
+        ] {
+            for size in [7, 50, 200, 1000] {
+                let mut h = TextHold::default();
+                let mut out = String::new();
+                let b = text.as_bytes();
+                let mut i = 0;
+                while i < b.len() {
+                    let e = (i + size).min(b.len());
+                    out.push_str(&h.push(&text[i..e]));
+                    i = e;
+                }
+                out.push_str(&h.flush());
+                assert!(!out.contains("qqqqqqqq"), "chunks of {size} leaked: {out}");
+                assert!(
+                    out.contains("done"),
+                    "chunks of {size} lost the text after the value: {out}"
+                );
+            }
         }
     }
 }
