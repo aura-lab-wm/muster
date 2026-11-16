@@ -290,6 +290,8 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     let build_name = build
         .map(|b| b.name.clone())
         .unwrap_or_else(|| "default".into());
+    // Grok's lean build: aura's own Grok home (see `grokhome`), on Grok's own plan routes only
+    let lean_grok = crate::grokhome::is_lean(&m.name, &build_name);
     let session = o.session.clone().unwrap_or_else(new_session_id);
 
     let mut argv = match (&o.argv_override, &resolved) {
@@ -375,6 +377,14 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 bail!(
                     "{} has no route {:?}",
                     m.name,
+                    sanitize::clean_trunc(id, 60)
+                );
+            }
+            if lean_grok {
+                // a gateway model is an entry of the user's ~/.grok/config.toml, which aura's
+                // Grok home does not have
+                bail!(
+                    "the lean Grok build runs only on Grok's own plan routes, and {:?} is not one; start the default build for it",
                     sanitize::clean_trunc(id, 60)
                 );
             }
@@ -464,6 +474,15 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 }
             }
         }
+    }
+
+    if lean_grok {
+        // after every route check, so a refused route writes nothing; also under the test hook,
+        // so the environment a lean launch gets is the one tests see
+        let lean = crate::grokhome::prepare().map_err(|e| {
+            anyhow!("the lean Grok build could not be prepared: {e}; nothing was started")
+        })?;
+        env.extend(lean.env);
     }
 
     let version = resolved

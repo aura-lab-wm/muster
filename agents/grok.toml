@@ -35,3 +35,11 @@ name = "default"
 description = "Grok {version}, as installed"
 via = "~/.grok/bin/grok -> ~/.grok/downloads/grok-<v>-macos-aarch64"
 proof = "PROVEN 2026-11-14: symlink read; `grok --version` = grok 1.0.77"
+
+[[builds]]
+name = "lean"
+description = "No plugins, user skills or MCP servers"
+# `aura probe` starts a build without aura's Grok home, so it would probe the default setup.
+probe = false
+via = "~/.grok/bin/grok -> ~/.grok/downloads/grok-<v>-macos-aarch64, with GROK_HOME=<aura home>/grok-home and the login passed by path (GROK_AUTH_PATH=~/.grok/auth.json, never copied); plan routes only"
+proof = "PROVEN 2026-11-16 (Grok 1.0.77, fake logins in scratch homes): GROK_AUTH_PATH is the file Grok reads and saves, its refresh lock auth.json.lock is created beside that file and not in GROK_HOME, and a save renames a new file over the old one. [plugins]/[skills] disabled by name and allow_managed_mcp_servers_only drop the plugin skills and MCP servers (grok inspect)."
