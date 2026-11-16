@@ -1,7 +1,10 @@
 //! `/money`: charged amounts from ledgers only. Estimates are flagged and kept apart.
 //!
 //! Ledgers: aura's own `turns.jsonl` rows (charged only for metered routes, and only when the
-//! row is not an estimate) and the meter (`agent-patcher quota report --json`, today only).
+//! row is not an estimate) and the meter's per-call ledger `~/.config/rocco/meter/spend.jsonl`
+//! (every day; the file `rocco-meter spend` reads). Without that file the meter's report
+//! (`agent-patcher quota report --json`) stands in for today only; with it, the report is a
+//! cross-check. "7 days" is the seven local days the chart shows.
 //! Plan windows come from the latest `rate_limit` events and, when present, `dsh-hub status
 //! --json`. Balances are read from the meter's own `balance-live.json` (a local file; no provider
 //! API is called from here). Nothing here is computed from a price table.
@@ -44,6 +47,71 @@ pub struct Tools {
     /// Codex's app-server answer for its signed-in account (`account/rateLimits/read`).
     pub codex_live: Option<plan_windows::CodexLive>,
     pub codex_live_error: Option<String>,
+    /// The meter's own per-call ledger (`spend.jsonl`), the charged amount of every day.
+    pub ledger: Option<Ledger>,
+    pub ledger_error: Option<String>,
+}
+
+/// One call the meter charged.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LedgerRow {
+    pub ts: u64,
+    /// Canonical provider id (a row with no provider is abliteration, the ledger's own rule).
+    pub provider: String,
+    pub usd: f64,
+}
+
+/// The rows of the meter's ledger from `since` on.
+#[derive(Clone, Debug, Default)]
+pub struct Ledger {
+    pub rows: Vec<LedgerRow>,
+    /// The earliest moment the read is known to cover: 0 when the whole file was read, else the
+    /// time of the first row in the tail that was read (anything before it is not known).
+    pub covers_from: u64,
+}
+
+/// The tail of `spend.jsonl` read at most (far above 7 days of rows: the operator's whole ledger,
+/// September to mid-November 2026, is ~3 MB).
+const LEDGER_CAP: u64 = 32 * 1024 * 1024;
+
+fn ledger_path() -> std::path::PathBuf {
+    paths::home().join(".config/rocco/meter/spend.jsonl")
+}
+
+/// The meter's ledger rows dated `since` or later. The file is append-only JSONL written by the
+/// meter (`rocco-meter spend` reads the same file): `ts`, `usd` and, on newer rows, `provider`.
+pub fn load_ledger_from(p: &Path, since: u64) -> Result<Ledger, String> {
+    let (bytes, whole) = crate::util::read_plain_tail(p, LEDGER_CAP)?;
+    let mut rows = Vec::new();
+    let mut first = None;
+    for line in bytes.split(|&c| c == b'\n') {
+        let Ok(r) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let Some(ts) = r["ts"].as_str().and_then(parse_rfc3339) else {
+            continue;
+        };
+        first.get_or_insert(ts);
+        let Some(usd) = r["usd"].as_f64().filter(|u| u.is_finite()) else {
+            continue;
+        };
+        if ts < since {
+            continue;
+        }
+        let provider = r["provider"]
+            .as_str()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or("abliteration");
+        rows.push(LedgerRow {
+            ts,
+            provider: providers::canonical_id(&sanitize::clean_trunc(provider, 40)),
+            usd,
+        });
+    }
+    Ok(Ledger {
+        rows,
+        covers_from: if whole { 0 } else { first.unwrap_or(u64::MAX) },
+    })
 }
 
 fn run_json(argv: Vec<String>, t: u64) -> Result<Value, String> {
@@ -99,6 +167,11 @@ fn load_other_tools() -> Tools {
     match aura_core::accounts::load_hub_accounts() {
         Ok(v) => t.hub_accounts = Some(v),
         Err(e) => t.hub_accounts_error = Some(e),
+    }
+    // eight days back covers the chart's seven local days in any zone
+    match load_ledger_from(&ledger_path(), now_secs().saturating_sub(8 * 86400)) {
+        Ok(l) => t.ledger = Some(l),
+        Err(e) => t.ledger_error = Some(e),
     }
     t
 }
@@ -191,63 +264,50 @@ pub struct Input<'a> {
 pub fn compute(i: &Input) -> Result<Value, String> {
     let (since, now) = (i.since, i.now);
     let midnight = midnight_at(now, i.offset);
-    let cutoff = match since {
-        "today" => midnight,
-        "7d" => now.saturating_sub(7 * 86400),
+    // "7 days" is the seven local days the chart shows (today and the six before it), the same
+    // days `rocco-meter spend --since <date>` counts; a rolling 168 hours would add part of an
+    // eighth day the chart does not show
+    let first_day = match since {
+        "today" => 6,
+        "7d" => 0,
         _ => return Err("since must be today or 7d".into()),
     };
     let tools = i.tools;
     let hist_start = midnight.saturating_sub(6 * 86400);
-    let (mut h_charged, mut h_est) = ([0.0f64; 7], [0.0f64; 7]);
+    let day_of =
+        |ts: u64| (ts >= hist_start).then(|| (((ts - hist_start) / 86400) as usize).min(6));
 
-    let (mut rows, mut est_total) = (0u64, 0.0);
-    // charged rows before today (aura's turn rows only) and today's (the meter may replace them)
     type Maps = (
         BTreeMap<String, f64>,
         BTreeMap<String, f64>,
         BTreeMap<String, f64>,
     );
-    let (mut earlier, mut today): (Maps, Maps) = (Default::default(), Default::default());
-    let (mut aura_earlier, mut aura_today) = (0.0, 0.0);
+    // aura's own charged turn rows (metered routes, non-estimate) and estimates, per local day
+    let mut aura: [Maps; 7] = Default::default();
+    let mut aura_sum = [0.0f64; 7];
+    let mut h_est = [0.0f64; 7];
+    let mut rows = 0u64;
     for r in i.rec.values() {
         let l = &r.launch;
         let (agent, route) = (l["agent"].as_str().unwrap_or("?"), l["route"].as_str());
         let billing = recent::billing_of(l);
         for t in &r.turns {
-            let Some(ts) = t["ts"].as_str().and_then(parse_rfc3339) else {
+            let Some(d) = t["ts"].as_str().and_then(parse_rfc3339).and_then(day_of) else {
                 continue;
             };
+            if d >= first_day {
+                rows += 1;
+            }
             let Some(c) = t["cost_usd"].as_f64() else {
-                if ts >= cutoff {
-                    rows += 1;
-                }
                 continue;
             };
-            let charged = billing == "metered" && t["est"] != json!(true);
-            if ts >= hist_start {
-                let d = (((ts - hist_start) / 86400) as usize).min(6);
-                if charged {
-                    h_charged[d] += c;
-                } else {
-                    h_est[d] += c;
-                }
-            }
-            if ts < cutoff {
-                continue;
-            }
-            rows += 1;
-            if charged {
-                let (m, sum_) = if ts >= midnight {
-                    (&mut today, &mut aura_today)
-                } else {
-                    (&mut earlier, &mut aura_earlier)
-                };
-                *sum_ += c;
-                add(&mut m.0, agent, c);
-                add(&mut m.1, &provider_of(agent, route), c);
-                add(&mut m.2, billing, c);
+            if billing == "metered" && t["est"] != json!(true) {
+                aura_sum[d] += c;
+                add(&mut aura[d].0, agent, c);
+                add(&mut aura[d].1, &provider_of(agent, route), c);
+                add(&mut aura[d].2, billing, c);
             } else {
-                est_total += c;
+                h_est[d] += c;
             }
         }
     }
@@ -257,7 +317,59 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         "note": "charged = metered routes with a non-estimate cost; every other cost is an estimate",
         "why": "Charged = metered routes with a non-estimate cost. Every other cost is an estimate.",
     })];
-    let mut outside = Value::Null;
+
+    // the meter's charged total and providers, per local day: from its ledger file for every day
+    // it covers, else (no ledger file) from its report, for today only
+    let mut meter_day: [Option<(f64, BTreeMap<String, f64>)>; 7] = Default::default();
+    let mut ledger_note = "agent-patcher meter ledger";
+    let mut ledger_today = None;
+    match &tools.ledger {
+        Some(l) => {
+            ledger_note = "meter ledger spend.jsonl";
+            for (d, slot) in meter_day.iter_mut().enumerate() {
+                // a day that ended before the read starts is not known to the ledger
+                let end = hist_start + (d as u64 + 1) * 86400;
+                if l.covers_from < end {
+                    *slot = Some((0.0, BTreeMap::new()));
+                }
+            }
+            let mut n = 0u64;
+            for r in &l.rows {
+                let Some(d) = day_of(r.ts) else { continue };
+                if let Some((t, prov)) = meter_day[d].as_mut() {
+                    *t += r.usd;
+                    if r.usd > 0.0 {
+                        add(prov, &r.provider, r.usd);
+                    }
+                    if d >= first_day {
+                        n += 1;
+                    }
+                }
+            }
+            ledger_today = meter_day[6].as_ref().map(|m| m.0);
+            let partial = l.covers_from > hist_start;
+            let from = rfc3339((l.covers_from.min(now) as i64 + i.offset).max(0) as u64);
+            sources.push(json!({
+                "name": "meter spend.jsonl", "kind": "ledger", "gives": "ledger", "used": true, "rows": n,
+                "covers": if partial { json!(format!("from {} (local)", &from[..16])) } else { json!("every day shown") },
+                "note": "the meter's own record of every per-token call; the same file `rocco-meter spend` reads",
+                "why": if partial {
+                    format!("The meter's per-call ledger, read only from {} (local); days before that count aura's own metered turns.", &from[..16])
+                } else {
+                    "The meter's per-call ledger: every day's charged total, aura sessions or not. Spend with no aura session is shown as Outside aura.".into()
+                },
+            }));
+        }
+        None => sources.push(json!({
+            "name": "meter spend.jsonl", "kind": "ledger", "gives": "ledger", "used": false,
+            "error": tools.ledger_error.as_deref().map(|e| sanitize::clean_trunc(e, 80)),
+            "why": match &tools.ledger_error {
+                Some(e) => format!("Not read ({}). Days before today count aura's own metered turns.", sanitize::clean_trunc(e, 80)),
+                None => "Not read. Days before today count aura's own metered turns.".into(),
+            },
+        })),
+    }
+
     let mut meter_meta = Value::Null;
     // The meter's report covers ONE day. It stands in for today's aura rows only when that day is
     // today in aura's own zone (the same offset that places midnight); a report for any other
@@ -267,13 +379,9 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         .meter
         .as_ref()
         .filter(|m| m["day"].as_str() == Some(today_day.as_str()));
-    let meter_today = meter.and_then(|m| m["global"]["spent_usd"].as_f64());
-    // today's block: aura's rows, or the meter (ledger of record) with the rest as "outside aura"
-    let mut total_today = aura_today;
     match meter {
         Some(m) => {
-            let spent = meter_today.unwrap_or(0.0);
-            // adding the meter and aura's rows would count the same spend twice
+            let spent = m["global"]["spent_usd"].as_f64().unwrap_or(0.0);
             let mut prov = BTreeMap::new();
             for p in m["providers"].as_array().into_iter().flatten() {
                 if let (Some(id), Some(s)) = (p["id"].as_str(), p["spent_usd"].as_f64()) {
@@ -282,30 +390,33 @@ pub fn compute(i: &Input) -> Result<Value, String> {
                     }
                 }
             }
-            total_today = spent.max(aura_today).max(sum(&prov));
-            let resid = total_today - sum(&prov);
-            if resid > 1e-9 {
-                add(&mut prov, "unattributed", resid);
-            }
-            today.1 = prov;
-            today.2.clear();
-            if total_today > 0.0 {
-                add(&mut today.2, "metered", total_today);
-            }
-            let out = total_today - aura_today;
-            if out > 1e-9 {
-                add(&mut today.0, OUTSIDE, out);
-                outside = json!({"usd": out, "ledger": "agent-patcher meter",
-                    "note": "charged by the meter to calls that belong to no aura session"});
-            }
             let at = m["generated_at"].as_str().and_then(parse_rfc3339);
+            let (why, check) = match ledger_today {
+                // one instrument for every day: the ledger; the report is its cross-check
+                Some(l) => (
+                    if (l - spent).abs() < 1e-6 {
+                        "Caps. Its today total matches spend.jsonl.".to_string()
+                    } else {
+                        format!("Caps. Its today total ${spent:.6} differs from spend.jsonl's ${l:.6} (the report may be older); spend.jsonl is used.")
+                    },
+                    json!({"report_today_usd": spent, "ledger_today_usd": l}),
+                ),
+                None => {
+                    meter_day[6] = Some((spent, prov));
+                    (
+                        if since == "today" { "Ledger of record for metered spend today. Spend with no aura session is shown as Outside aura." }
+                        else { "Ledger of record for today only; earlier days come from aura's turn rows." }
+                        .to_string(),
+                        Value::Null,
+                    )
+                }
+            };
             sources.push(json!({
                 "name": "agent-patcher quota report --json", "kind": "ledger", "gives": "ledger", "used": true,
                 "covers": "today (the meter's own day)", "day": m["day"],
                 "generated_at": m["generated_at"], "age_s": at.map(|a| now.saturating_sub(a)),
                 "note": "today's total and by_provider/by_billing come from the meter; by_agent is attributed from aura's turn rows",
-                "why": if since == "today" { "Ledger of record for metered spend today. Spend with no aura session is shown as Outside aura." }
-                       else { "Ledger of record for today only; earlier days come from aura's turn rows." },
+                "cross_check": check, "why": why,
             }));
             meter_meta = json!({
                 "day": m["day"], "spent_usd": spent, "providers": m["providers"],
@@ -330,20 +441,56 @@ pub fn compute(i: &Input) -> Result<Value, String> {
             }));
         }
     }
-    let (mut by_agent, mut by_provider, mut by_billing) = today;
-    let mut total = total_today;
-    if since == "7d" {
-        total += aura_earlier;
+
+    // each day: aura's rows, or the meter's total with what aura's rows do not explain as
+    // "outside aura" (adding the two would count the same spend twice)
+    let (mut by_agent, mut by_provider, mut by_billing) = Maps::default();
+    let (mut total, mut est_total, mut outside_usd) = (0.0, 0.0, 0.0);
+    let mut h_charged = [0.0f64; 7];
+    for d in 0..7 {
+        let (mut a, mut p, mut b) = aura[d].clone();
+        let mut t = aura_sum[d];
+        if let Some((spent, prov)) = &meter_day[d] {
+            t = spent.max(aura_sum[d]).max(sum(prov));
+            p = prov.clone();
+            let resid = t - sum(&p);
+            if resid > 1e-9 {
+                add(&mut p, "unattributed", resid);
+            }
+            b.clear();
+            if t > 0.0 {
+                add(&mut b, "metered", t);
+            }
+            let out = t - aura_sum[d];
+            if out > 1e-9 {
+                add(&mut a, OUTSIDE, out);
+                if d >= first_day {
+                    outside_usd += out;
+                }
+            }
+        }
+        h_charged[d] = t;
+        if d < first_day {
+            continue;
+        }
+        total += t;
+        est_total += h_est[d];
         for (dst, src) in [
-            (&mut by_agent, earlier.0),
-            (&mut by_provider, earlier.1),
-            (&mut by_billing, earlier.2),
+            (&mut by_agent, a),
+            (&mut by_provider, p),
+            (&mut by_billing, b),
         ] {
             for (k, v) in src {
                 add(dst, &k, v);
             }
         }
     }
+    let outside = if outside_usd > 1e-9 {
+        json!({"usd": outside_usd, "ledger": ledger_note,
+               "note": "charged by the meter to calls that belong to no aura session"})
+    } else {
+        Value::Null
+    };
 
     // plan windows: one shared collection (live events, the hub, Codex's app-server and files)
     let pw = plan_windows::collect(&plan_windows::Inputs {
@@ -393,10 +540,14 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         balances_note = json!("No provider balance is available: the meter has not written a balance reading (agent-patcher balance), so nothing can be shown without calling a provider.");
     }
 
-    // history: seven local days, charged (by billing) and the ~API value apart
-    if let Some(m) = meter_today {
-        h_charged[6] = h_charged[6].max(m);
-    }
+    // history: seven local days, charged (by billing) and the ~API value apart; each day is the
+    // same figure its breakdown sums to
+    let history_note = match &tools.ledger {
+        Some(l) if l.covers_from <= hist_start => "Every day is the meter's ledger (spend.jsonl) total, aura sessions or not; spend with no aura session is Outside aura.",
+        Some(_) => "Days the meter's ledger covers use its total; days before it count aura's own metered turns.",
+        None if meter_meta.is_null() => "No meter ledger was read: every day counts aura's own metered turns.",
+        None => "Days before today count aura's own metered turns; the meter's total is used for today.",
+    };
     let days: Vec<Value> = (0..7)
         .map(|d| {
             let day =
@@ -407,7 +558,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         .collect();
 
     // every breakdown sums to the total
-    let out_note = |k: &str| (k == OUTSIDE).then(|| "agent-patcher meter ledger".to_string());
+    let out_note = |k: &str| (k == OUTSIDE).then(|| ledger_note.to_string());
     let agent_rows = rows_of(
         &by_agent,
         |k| {
@@ -446,7 +597,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         "plan_windows_missing": missing,
         "balances": balances,
         "balances_note": balances_note,
-        "history": {"days": days, "note": "Days before today count aura's own metered turns; the meter's total is used for today."},
+        "history": {"days": days, "note": history_note},
         "meter": meter_meta,
         "sources": sources.iter().map(source_line).collect::<Vec<_>>(),
         "source_details": sources,
@@ -760,6 +911,212 @@ mod tests {
             utc_day["charged"]["total_usd"], 1.0,
             "UTC date is not today here"
         );
+    }
+
+    fn ledger_of(rows: &[(u64, &str, f64)]) -> Tools {
+        Tools {
+            ledger: Some(Ledger {
+                rows: rows
+                    .iter()
+                    .map(|(ts, p, usd)| LedgerRow {
+                        ts: *ts,
+                        provider: p.to_string(),
+                        usd: *usd,
+                    })
+                    .collect(),
+                covers_from: 0,
+            }),
+            ..Tools::default()
+        }
+    }
+
+    #[test]
+    fn the_ledger_gives_every_day_of_the_chart_and_the_seven_day_total() {
+        // the operator's ledger on 2026-11-15: $5.04 on Nov 9, $193.59 on Nov 13 and $0.95 today,
+        // none of it from an aura session; aura's chart showed $0 for every day before today
+        let midnight = midnight_at(NOW, 0);
+        let route = "claude-nearai-qwen3.8-27b-abliterated";
+        let tools = ledger_of(&[
+            (midnight - 6 * 86400 + 3600, "nearai", 5.0),
+            (midnight - 2 * 86400 + 60, "abliteration", 181.25),
+            (midnight - 2 * 86400 + 7200, "nearai", 12.25),
+            (midnight + 600, "nearai", 0.5),
+            (NOW - 60, "nearai", 0.25),
+        ]);
+        // one aura metered turn on Nov 13, inside the ledger's own total for that day
+        let rec = rec_of(&[(
+            "a",
+            "claude",
+            route,
+            midnight - 2 * 86400 + 7300,
+            2.0,
+            false,
+        )]);
+        let d = doc(&rec, &tools, "7d");
+        assert_reconciled(&d);
+        let days: Vec<f64> = d["history"]["days"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["charged_usd"].as_f64().unwrap())
+            .collect();
+        assert_eq!(days, [5.0, 0.0, 0.0, 0.0, 193.5, 0.0, 0.75]);
+        assert_eq!(d["charged"]["total_usd"], 199.25);
+        assert_eq!(d["charged"]["by_provider"]["nearai"], 18.0);
+        assert_eq!(d["charged"]["by_provider"]["abliteration"], 181.25);
+        assert_eq!(d["charged"]["by_agent"]["claude"], 2.0);
+        assert_eq!(d["charged"]["by_agent"][OUTSIDE], 197.25);
+        assert_eq!(d["charged"]["outside_aura"]["usd"], 197.25);
+        assert_eq!(d["charged"]["by_billing"]["metered"], 199.25);
+        // today alone is the ledger's today
+        let t = doc(&rec, &tools, "today");
+        assert_reconciled(&t);
+        assert_eq!(t["charged"]["total_usd"], 0.75);
+        assert_eq!(t["charged"]["by_agent"][OUTSIDE], 0.75);
+        // the ledger is named as the source of every day
+        let src = d["source_details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "meter spend.jsonl")
+            .expect("the ledger is a source");
+        assert_eq!(src["used"], true);
+        assert_eq!(src["rows"], 5);
+    }
+
+    #[test]
+    fn with_the_ledger_the_meter_report_is_a_cross_check_never_a_second_count() {
+        let midnight = midnight_at(NOW, 0);
+        for (report, says) in [
+            (0.75, "matches spend.jsonl"),
+            (1.75, "differs from spend.jsonl"),
+        ] {
+            let mut tools = ledger_of(&[(midnight + 60, "nearai", 0.5), (NOW - 5, "nearai", 0.25)]);
+            tools.meter = meter(report).meter;
+            let d = doc(&BTreeMap::new(), &tools, "today");
+            assert_reconciled(&d);
+            assert_eq!(
+                d["charged"]["total_usd"], 0.75,
+                "one instrument: the ledger"
+            );
+            assert_eq!(d["charged"]["by_provider"]["nearai"], 0.75);
+            let src = d["source_details"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["name"] == "agent-patcher quota report --json")
+                .unwrap();
+            assert!(src["why"].as_str().unwrap().contains(says), "{src}");
+            assert_eq!(src["cross_check"]["ledger_today_usd"], 0.75);
+            // the caps still come from the report
+            assert_eq!(d["meter"]["spent_usd"], report);
+        }
+    }
+
+    #[test]
+    fn seven_days_is_the_seven_local_days_the_chart_shows() {
+        // a turn 6 days and 21 hours ago is inside a rolling 168 hours but before the first day of
+        // the chart: the headline and the chart's own sum must agree
+        let route = "claude-nearai-qwen3.8-27b-abliterated";
+        let early = midnight_at(NOW, 0) - 6 * 86400 - 3600;
+        assert!(early > NOW - 7 * 86400);
+        let rec = rec_of(&[
+            ("a", "claude", route, early, 0.5, false),
+            ("a", "claude", route, early + 1, 0.25, true),
+            ("a", "claude", route, NOW - 60, 1.0, false),
+        ]);
+        for tools in [Tools::default(), ledger_of(&[(early, "nearai", 0.5)])] {
+            let d = doc(&rec, &tools, "7d");
+            let chart: f64 = d["history"]["days"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x["charged_usd"].as_f64().unwrap())
+                .sum();
+            assert_eq!(d["charged"]["total_usd"].as_f64().unwrap(), chart, "{d}");
+            assert_eq!(d["charged"]["total_usd"], 1.0);
+            assert_eq!(d["est"]["api_value_usd"], 0.0);
+            assert_reconciled(&d);
+        }
+    }
+
+    #[test]
+    fn a_ledger_tail_that_starts_inside_the_window_is_flagged_and_days_before_it_fall_back() {
+        let midnight = midnight_at(NOW, 0);
+        let mut tools = ledger_of(&[(midnight - 86400 + 60, "nearai", 3.0)]);
+        tools.ledger.as_mut().unwrap().covers_from = midnight - 86400 + 60;
+        let route = "claude-nearai-qwen3.8-27b-abliterated";
+        let rec = rec_of(&[("a", "claude", route, midnight - 3 * 86400, 1.0, false)]);
+        let d = doc(&rec, &tools, "7d");
+        assert_reconciled(&d);
+        // the day the ledger does not reach keeps aura's own row; the covered days use the ledger
+        assert_eq!(d["history"]["days"][3]["charged_usd"], 1.0);
+        assert_eq!(d["history"]["days"][5]["charged_usd"], 3.0);
+        let src = d["source_details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == "meter spend.jsonl")
+            .unwrap();
+        assert!(src["why"].as_str().unwrap().contains("only from"), "{src}");
+    }
+
+    #[test]
+    fn the_ledger_reader_reads_a_bounded_tail_regular_files_only() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("spend.jsonl");
+        let line = |ts: &str, p: Option<&str>, usd: f64| {
+            let mut v = json!({"ts": ts, "model": "m", "input_tokens": 1, "usd": usd});
+            if let Some(p) = p {
+                v["provider"] = json!(p);
+            }
+            format!("{v}\n")
+        };
+        let body = [
+            line("2026-11-01T10:00:00.000Z", None, 9.0),
+            line("2026-11-15T05:15:19.561Z", Some("nearai"), 0.25),
+            "not json\n".to_string(),
+            line("2026-11-15T06:00:00Z", None, 0.5),
+            r#"{"ts":"2026-11-15T07:00:00Z","usd":"x"}"#.to_string() + "\n",
+        ]
+        .concat();
+        std::fs::write(&f, &body).unwrap();
+        let since = parse_rfc3339("2026-11-10T00:00:00Z").unwrap();
+        let l = load_ledger_from(&f, since).unwrap();
+        assert_eq!(l.covers_from, 0, "the whole file was read");
+        assert_eq!(
+            l.rows,
+            vec![
+                LedgerRow {
+                    ts: parse_rfc3339("2026-11-15T05:15:19Z").unwrap(),
+                    provider: "nearai".into(),
+                    usd: 0.25
+                },
+                // a row with no provider is abliteration, as `rocco-meter spend` counts it
+                LedgerRow {
+                    ts: parse_rfc3339("2026-11-15T06:00:00Z").unwrap(),
+                    provider: "abliteration".into(),
+                    usd: 0.5
+                },
+            ]
+        );
+        // a tail read drops the cut first line and says where it starts
+        let (b, whole) = crate::util::read_plain_tail(&f, 60).unwrap();
+        assert!(!whole && b.len() <= 60);
+        assert!(std::str::from_utf8(&b)
+            .unwrap()
+            .lines()
+            .all(|l| !l.is_empty()));
+        assert!(load_ledger_from(&d.path().join("missing.jsonl"), 0).is_err());
+        #[cfg(unix)]
+        {
+            let link = d.path().join("link.jsonl");
+            std::os::unix::fs::symlink(&f, &link).unwrap();
+            assert!(
+                load_ledger_from(&link, 0).is_err(),
+                "a symlink is not followed"
+            );
+        }
     }
 
     #[test]
