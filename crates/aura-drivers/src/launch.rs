@@ -305,7 +305,12 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     }
     let mut billing = "default".to_string();
     let mut auth = aura_core::accounts::AuthSource::own(&m.name);
-    let mut env: Vec<(String, String)> = Vec::new();
+    // the agent's own launch environment first (DSH's pinned env, below, adds to it)
+    let mut env: Vec<(String, String)> = m
+        .launch_env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     let mut model = None;
     let mut expected = None;
     let mut select = None;

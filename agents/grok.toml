@@ -6,6 +6,16 @@ headless_args = ["agent", "stdio"]
 plan_where = "xAI plan"
 gateway = true
 
+# Grok imports Claude Code's MCP servers (~/.claude.json), skills (~/.claude/skills) and hooks
+# (~/.claude/settings.json) by default. PROVEN 2026-11-16 (`aura run grok --route grok-4.7`,
+# "say ok"): with them, 42 MCP servers start (21 fail), the prompt carries ~100k tokens and the
+# Claude Stop hooks hold the turn ~12 s after the reply (turn 21.5 s); without them 18 servers,
+# ~83k tokens, turn 6.9 s. Claude's CLAUDE.md files and rules stay on. Only aura's launches.
+[launch_env]
+GROK_CLAUDE_MCPS_ENABLED = "false"
+GROK_CLAUDE_SKILLS_ENABLED = "false"
+GROK_CLAUDE_HOOKS_ENABLED = "false"
+
 [binary]
 name = "grok"
 candidates = ["~/.grok/bin/grok"]
