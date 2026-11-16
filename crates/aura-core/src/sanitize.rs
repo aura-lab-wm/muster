@@ -75,11 +75,6 @@ fn is_uuid(t: &str) -> bool {
 
 /// Known credential prefixes: `sk-` (API keys), `ghp_`/`gho_`/`ghu_`/`ghs_`/`github_pat_` (GitHub),
 /// `xox` (Slack), `AKIA` (AWS access key ids).
-/// Does this word start like a known credential (`sk-...`, `ghp_...`, `xox...`, `AKIA...`)?
-pub fn has_secret_prefix(t: &str) -> bool {
-    has_known_prefix(t)
-}
-
 fn has_known_prefix(t: &str) -> bool {
     let known = |p: &str, min: usize| t.starts_with(p) && t.len() >= min;
     known("sk-", 12)
@@ -173,7 +168,58 @@ fn assigns(lead: &str, sep: char) -> bool {
 /// Applied to every string an agent can hand us that reaches output or records (errors, notices,
 /// raw payloads, stderr) and to the prompt text of a `user_prompt` and its turn title.
 pub fn mask_secrets(s: &str) -> String {
-    mask_words(&mask_containers(&mask_headers(s)))
+    mask_words(&mask_containers(&mask_headers(s)), true)
+}
+
+/// [`mask_secrets`] for a model's id or display name, plus email addresses. Every rule but one
+/// applies: credential headers, assignments (`token:...`), values after a lead word, known
+/// prefixes (`sk-...`). The rule left out is the generic shape (a long run mixing letters and
+/// digits), which reads real models (`claude-rocco-qwen38-flash-next-uncensored`) as keys.
+pub fn mask_identifier(s: &str) -> String {
+    mask_words(&mask_emails(&mask_containers(&mask_headers(s))), false)
+}
+
+/// Replace every email address (`local@domain.tld`) with `[redacted]`. A `name@version` with no
+/// dotted domain (`claude-sonnet@20250514`) is not an address.
+pub fn mask_emails(s: &str) -> String {
+    let b = s.as_bytes();
+    let local = |c: u8| c.is_ascii_alphanumeric() || b"._%+-".contains(&c);
+    let domain = |c: u8| c.is_ascii_alphanumeric() || c == b'.' || c == b'-';
+    let mut out = String::with_capacity(s.len());
+    let (mut at, mut i) = (0, 0);
+    while i < b.len() {
+        if b[i] != b'@' {
+            i += 1;
+            continue;
+        }
+        let mut start = i;
+        while start > at && local(b[start - 1]) {
+            start -= 1;
+        }
+        let mut end = i + 1;
+        while end < b.len() && domain(b[end]) {
+            end += 1;
+        }
+        // a sentence's full stop or a trailing hyphen is not part of the domain
+        let host = s[i + 1..end].trim_end_matches(['.', '-']);
+        let labels: Vec<&str> = host.split('.').collect();
+        let address = start < i
+            && labels.len() >= 2
+            && labels.iter().all(|l| !l.is_empty())
+            && labels
+                .last()
+                .is_some_and(|t| t.len() >= 2 && t.chars().all(|c| c.is_ascii_alphabetic()));
+        if address {
+            out.push_str(&s[at..start]);
+            out.push_str("[redacted]");
+            at = i + 1 + host.len();
+            i = at;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&s[at..]);
+    out
 }
 
 /// How far a credential value that opens a quote or a bracket is followed to find its end.
@@ -389,7 +435,8 @@ fn mask_headers(s: &str) -> String {
     out
 }
 
-fn mask_words(s: &str) -> String {
+/// The word rules of [`mask_secrets`]; `shape` turns the generic credential-shape rule on.
+fn mask_words(s: &str, shape: bool) -> String {
     const HEADER_LEADS: [&str; 2] = ["bearer", "basic"];
     #[derive(Clone, Copy, PartialEq)]
     enum Mode {
@@ -415,7 +462,7 @@ fn mask_words(s: &str) -> String {
         let letters = tok.chars().any(|c| c.is_ascii_alphabetic());
         let digits = tok.chars().any(|c| c.is_ascii_digit());
         let lower = tok.to_ascii_lowercase();
-        let looks = tok.len() >= 24 && letters && digits && !is_uuid(tok);
+        let looks = shape && tok.len() >= 24 && letters && digits && !is_uuid(tok);
         let led = match (*lead, mode) {
             (_, Mode::Assign) => true,
             (Some(_), _) if LEADS.contains(&lower.as_str()) => false,
@@ -965,6 +1012,42 @@ mod tests {
         assert_eq!(v["Cookie"], "[redacted]");
         assert_eq!(v["n"]["api_key"], "[redacted]");
         assert_eq!(v["id"], uuid);
+    }
+
+    #[test]
+    fn identifiers_skip_only_the_shape_rule_and_lose_their_emails() {
+        let long = "claude-rocco-qwen38-flash-next-uncensored";
+        // the shape rule alone would mask this model
+        assert_eq!(mask_secrets(long), "[redacted]");
+        for keep in [
+            long,
+            "gemini-4-hydrogen-medium",
+            "rocco · rocco · claude-rocco-qwen38-flash-next-uncensored",
+            "qwen3-coder-plus(openai)",
+            "Gemini 4 Hydrogen (Medium)",
+            // a version after `@` is not an email domain
+            "claude-sonnet-4@20250514",
+        ] {
+            assert_eq!(mask_identifier(keep), keep);
+        }
+        for (t, secret) in [
+            ("Authorization: Bearer FAKE-BEARER-1", "FAKE-BEARER-1"),
+            ("token:FAKEsecret123", "FAKEsecret123"),
+            ("api_key=FAKE-KEY-2", "FAKE-KEY-2"),
+            ("Cookie: sid=FAKE-COOKIE-3", "FAKE-COOKIE-3"),
+            ("sk-FAKEFAKEFAKEFAKE1234", "sk-FAKE"),
+            ("by a@example.test.", "a@example.test"),
+        ] {
+            let m = mask_identifier(t);
+            assert!(
+                m.contains("[redacted]") && !m.contains(secret),
+                "{t} -> {m}"
+            );
+        }
+        assert_eq!(
+            mask_emails("mail a.b+c@example.test. Then x@y and v@1.2"),
+            "mail [redacted]. Then x@y and v@1.2"
+        );
     }
 
     #[test]

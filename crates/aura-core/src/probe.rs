@@ -414,13 +414,15 @@ fn finish(
 /// is applied where a sheet is returned, saved and printed, to the complete sheet.
 pub fn sanitize_sheet(sheet: &Value) -> Value {
     let mut out = sanitize::mask_value(&sanitize::clean_value(sheet));
-    // The models an agent offers are identifiers, not secrets: the credential shape rule (a long
-    // run of letters and digits) would turn `gemini-4-hydrogen-medium` into "[redacted]", a route
-    // that cannot start. An id that is a valid route id and a plain display name keep their
-    // cleaned text; one that starts like a known credential stays masked.
-    // a display name is shown, never run: any text without control characters, within bounds
-    // (the gateway's own names use middle dots, "rocco · rocco · <model>")
-    let plain_name = |s: &str| s.chars().count() <= 120 && !s.chars().any(char::is_control);
+    // The models an agent offers are identifiers: the generic credential shape rule (a long run
+    // of letters and digits) would turn `gemini-4-hydrogen-medium` into "[redacted]", a route
+    // that cannot start. An id that is a valid route id and a display name within bounds skip
+    // that one rule (`mask_identifier`); credential headers, assignments, known prefixes and
+    // email addresses in them are masked all the same. Any other id or name keeps every rule,
+    // and loses its email addresses too.
+    // (a display name is shown, never run: the gateway's own names use middle dots,
+    // "rocco · rocco · <model>")
+    let plain_name = |s: &str| s.chars().count() <= 120;
     if let (Some(src), Some(dst)) = (
         sheet.get("models_offered").and_then(Value::as_array),
         out.get_mut("models_offered").and_then(Value::as_array_mut),
@@ -432,9 +434,11 @@ pub fn sanitize_sheet(sheet: &Value) -> Value {
             ] {
                 if let Some(v) = s.get(key).and_then(Value::as_str) {
                     let c = sanitize::clean(v);
-                    if ok(&c) && !c.split([' ', '(', ')']).any(sanitize::has_secret_prefix) {
-                        d[key] = json!(c);
-                    }
+                    d[key] = json!(if ok(&c) {
+                        sanitize::mask_identifier(&c)
+                    } else {
+                        sanitize::mask_emails(&sanitize::mask_secrets(&c))
+                    });
                 }
             }
         }
