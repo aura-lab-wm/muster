@@ -121,6 +121,8 @@ pub struct LState {
     pub queued: u32,
     pub seq: u64,
     pub log: VecDeque<Value>,
+    /// What the events say about the context window, independent of the bounded log.
+    pub(crate) ctx: crate::context::ContextAgg,
     log_sizes: VecDeque<usize>,
     log_bytes: usize,
     /// Open permission requests: `{id, tool, title, options}`.
@@ -154,6 +156,7 @@ impl Default for LState {
             queued: 0,
             seq: 0,
             log: VecDeque::new(),
+            ctx: Default::default(),
             log_sizes: VecDeque::new(),
             log_bytes: 0,
             pending: Vec::new(),
@@ -368,6 +371,7 @@ impl LState {
             }
             _ => {}
         }
+        self.ctx.feed(&row);
         row
     }
 

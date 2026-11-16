@@ -67,6 +67,8 @@ struct PendingContext {
     mcp: Option<Value>,
     mcp_answered: bool,
     deadline: Instant,
+    /// The turns ended when it was asked for: the snapshot's `turn`.
+    turn: u32,
 }
 
 /// The model claude names in the messages it writes itself (an API error, an interruption).
@@ -96,6 +98,8 @@ pub struct ClaudeStream {
     /// Results seen: the `turn` of a context snapshot.
     turns: u32,
     next_ctx: u64,
+    /// A turn ended while a request was pending: ask again when it is done.
+    ctx_follow_up: bool,
     pending_ctx: Option<PendingContext>,
     /// A context request was refused or never answered: no automatic one after a turn any more.
     ctx_off: bool,
@@ -473,7 +477,15 @@ impl ClaudeStream {
 
     /// Ask claude for `get_context_usage` and `mcp_status` (one request of each in flight).
     fn request_context(&mut self, cx: &mut Ctx) {
-        if self.pending_ctx.is_some() || self.drift.is_some() {
+        if self.drift.is_some() {
+            return;
+        }
+        if let Some(p) = &self.pending_ctx {
+            // one pair in flight; a later turn than the one it was asked for is asked again once
+            // it is done, so no turn goes without a snapshot and none is labelled with another's
+            if p.turn != self.turns {
+                self.ctx_follow_up = true;
+            }
             return;
         }
         self.next_ctx += 1;
@@ -500,6 +512,7 @@ impl ClaudeStream {
             mcp: None,
             mcp_answered: false,
             deadline: Instant::now() + CONTEXT_WAIT,
+            turn: self.turns,
         });
     }
 
@@ -507,6 +520,7 @@ impl ClaudeStream {
     /// that does not answer. The session goes on.
     fn context_unavailable(&mut self, why: &str, cx: &mut Ctx) {
         self.pending_ctx = None;
+        self.ctx_follow_up = false;
         self.ctx_off = true;
         if !std::mem::replace(&mut self.ctx_noted, true) {
             cx.emit(Body::Notice {
@@ -557,10 +571,17 @@ impl ClaudeStream {
         };
         let home = aura_core::paths::home().to_string_lossy().into_owned();
         // the tool calls are counted by the server, from the session's `tool_call` events
-        let snapshot = crate::claude_context::snapshot(&ctx, p.mcp.as_ref(), self.turns, &home);
+        let snapshot = crate::claude_context::snapshot(&ctx, p.mcp.as_ref(), p.turn, &home);
         cx.emit(Body::ContextUsage {
             snapshot: Box::new(snapshot),
         });
+        self.ask_again(cx);
+    }
+
+    fn ask_again(&mut self, cx: &mut Ctx) {
+        if std::mem::take(&mut self.ctx_follow_up) && !self.ctx_off {
+            self.request_context(cx);
+        }
     }
 
     fn control_request(&mut self, v: &Value, cx: &mut Ctx) {
@@ -851,6 +872,7 @@ impl Proto for ClaudeStream {
             next_ctl: 0,
             turns: 0,
             next_ctx: 0,
+            ctx_follow_up: false,
             pending_ctx: None,
             ctx_off: false,
             ctx_noted: false,
@@ -1317,5 +1339,52 @@ mod tests {
             before,
             "no automatic request after a failure"
         );
+    }
+
+    /// A snapshot keeps the turn it was asked for. When another turn ends while the request of
+    /// the one before still waits (here for `mcp_status`), that snapshot goes out as its own turn
+    /// and a follow-up request is made for the later one: neither is dropped or mislabelled.
+    #[test]
+    fn a_pending_snapshot_keeps_its_turn_and_a_later_turn_is_asked_again() {
+        let result = json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn"});
+        let inner = |total: u64| json!({"categories": [], "totalTokens": total, "maxTokens": 1000, "mcpTools": [], "messageBreakdown": {}});
+        let (mut p, mut cx) = after_init(&[]);
+        p.frame(Frame::Other(result.clone()), &mut cx); // turn 1: asks (aura-ctx-1)
+        p.frame(Frame::Other(ctx_ok("aura-ctx-1", inner(10))), &mut cx); // waits for mcp_status
+        p.frame(Frame::Other(result), &mut cx); // turn 2 ends while turn 1's request waits
+        cx.events.clear();
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-1", json!({"mcpServers": []}))),
+            &mut cx,
+        );
+        let turns = |cx: &Ctx| -> Vec<(u32, u64)> {
+            cx.events
+                .iter()
+                .filter_map(|e| match &e.body {
+                    Body::ContextUsage { snapshot } => Some((snapshot.turn, snapshot.total)),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            turns(&cx),
+            [(1, 10)],
+            "turn 1's answer is turn 1's snapshot"
+        );
+        let ids: Vec<String> = writes_of(&cx)
+            .iter()
+            .filter_map(|w| w["request_id"].as_str().map(str::to_string))
+            .collect();
+        assert!(
+            ids.contains(&"aura-ctx-2".to_string()),
+            "a follow-up for turn 2: {ids:?}"
+        );
+        cx.events.clear();
+        p.frame(Frame::Other(ctx_ok("aura-ctx-2", inner(20))), &mut cx);
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-2", json!({"mcpServers": []}))),
+            &mut cx,
+        );
+        assert_eq!(turns(&cx), [(2, 20)]);
     }
 }

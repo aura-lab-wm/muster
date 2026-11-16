@@ -327,6 +327,11 @@ fn tok(n: u64) -> String {
 
 /// The plain output: the stack of categories with their share of the window, the deferred ones,
 /// MCP, the tool calls and what the agent does not report.
+/// A name from the document, cleaned again at the output boundary (never a raw control sequence).
+fn nm(v: &Value) -> String {
+    sanitize::mask_trunc(s(v), 80)
+}
+
 pub fn context_text(id: &str, d: &Value) -> String {
     use std::fmt::Write;
     let mut o = String::new();
@@ -373,7 +378,7 @@ pub fn context_text(id: &str, d: &Value) -> String {
             } else {
                 format!("  [{kind}]")
             };
-            let _ = writeln!(o, "  {:<28}{:>9}  {}{tag}", s(&k["name"]), tok(t), pct(t));
+            let _ = writeln!(o, "  {:<28}{:>9}  {}{tag}", nm(&k["name"]), tok(t), pct(t));
         }
         if let Some(t) = l["autocompact_threshold"].as_u64() {
             let _ = writeln!(o, "compacts at {} ({})", tok(t), pct(t).trim());
@@ -393,7 +398,7 @@ pub fn context_text(id: &str, d: &Value) -> String {
                 let _ = writeln!(
                     o,
                     "  {:<28}{:>9}  {} · {} tools",
-                    s(&sv["name"]),
+                    nm(&sv["name"]),
                     tok(sv["tokens"].as_u64().unwrap_or(0)),
                     s(&sv["status"]),
                     sv["tools"]
@@ -411,7 +416,7 @@ pub fn context_text(id: &str, d: &Value) -> String {
         let n: u64 = calls.iter().map(|c| c["calls"].as_u64().unwrap_or(0)).sum();
         let _ = writeln!(o, "tool calls: {n}");
         for c in calls.iter().take(8) {
-            let _ = writeln!(o, "  {:<36}{:>6}", s(&c["name"]), c["calls"]);
+            let _ = writeln!(o, "  {:<36}{:>6}", nm(&c["name"]), c["calls"]);
         }
     }
     let series = d["series"].as_array().cloned().unwrap_or_default();
@@ -592,5 +597,22 @@ mod tests {
             "Zed"
         );
         assert_eq!(account_line(&Value::Null), "-");
+    }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    /// A name that reached the document with terminal controls still prints without them.
+    #[test]
+    fn context_text_prints_no_control_sequence() {
+        let d = serde_json::json!({"agent": "grok", "live": false, "origin": "aura", "not_reported": [], "series": [],
+            "latest": {"total": 5, "max": 10, "turn": 1, "model": "m", "categories": [{"id": "x", "name": "a\u{1b}[31mb", "tokens": 1, "kind": "used"}],
+                "mcp": {"servers": [{"name": "s\u{1b}]0;t\u{7}u", "status": "used", "tools": 1, "tokens": 0}], "tokens_loaded": 0, "tokens_deferred": 0},
+                "tool_calls": [{"name": "t\u{1b}[2Jz", "calls": 1}]}});
+        let out = context_text("id", &d);
+        assert!(!out.contains('\u{1b}') && !out.contains('\u{7}'), "{out:?}");
+        assert!(out.contains("tool calls: 1"));
     }
 }

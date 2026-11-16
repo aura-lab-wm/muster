@@ -42,79 +42,155 @@ const NOT_REPORTED: [&str; 10] = [
 /// Events read from a stored transcript (all of them: usage and turn ends are anywhere in it).
 const STORED_ROWS: usize = 5_000_000;
 
-/// What the session's own events say, in one pass.
-#[derive(Default)]
-struct Scan {
+/// Most distinct tool names kept per session; calls of any further name count under
+/// [`OTHER_TOOLS`]. (A runaway agent cannot grow the aggregate without bound.)
+const MAX_TOOLS: usize = 256;
+const OTHER_TOOLS: &str = "(other tools)";
+/// Most growth points kept per session: the oldest go first (their turn numbers stay on the rest).
+const MAX_POINTS: usize = 5_000;
+
+/// One point of the growth series: the context after a turn.
+#[derive(Clone, Debug)]
+struct Point {
+    turn: u32,
+    t: u64,
+    total: u64,
+    cache_read: Option<u64>,
+    trimmed: bool,
+    /// A compaction came between this point and the one before it.
+    compacted: bool,
+}
+
+/// What a session's events say about its context window, kept per session and folded in as each
+/// event arrives (`LState::apply`), so it does not depend on the bounded replay log: the log
+/// evicts old events, these aggregates do not. Bounded by [`MAX_TOOLS`] and [`MAX_POINTS`].
+#[derive(Default, Debug)]
+pub(crate) struct ContextAgg {
     latest: Option<Value>,
-    series: Vec<Value>,
+    series: std::collections::VecDeque<Point>,
     /// tool name -> calls, from `tool_call` events (`tool`, else the `kind`)
     calls: BTreeMap<String, u64>,
     turns: u32,
     model: Option<String>,
     used: Option<u64>,
     size: Option<u64>,
+    /// the running turn's last usage: (context_used, cache_read)
+    cur: (Option<u64>, Option<u64>),
+    compacted: bool,
+    /// an event of the running turn was seen since the last turn end
+    open: bool,
+    /// the last turn ended with no context size yet: (turn, t); a late usage gives it its point
+    pending: Option<(u32, u64)>,
 }
 
-fn scan<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Scan {
-    let mut sc = Scan::default();
-    // the turn's last usage: (context_used, cache_read)
-    let mut cur: (Option<u64>, Option<u64>) = (None, None);
-    let mut compacted = false;
-    let mut open = false;
-    let mut prev_total: Option<u64> = None;
-    for e in rows {
+impl ContextAgg {
+    fn add_point(&mut self, turn: u32, t: u64, total: u64, cache_read: Option<u64>) {
+        let trimmed = !self.compacted && self.series.back().is_some_and(|p| total < p.total);
+        self.series.push_back(Point {
+            turn,
+            t,
+            total,
+            cache_read,
+            trimmed,
+            compacted: self.compacted,
+        });
+        self.compacted = false;
+        while self.series.len() > MAX_POINTS {
+            self.series.pop_front();
+        }
+    }
+
+    /// The last point takes a corrected total; `trimmed` is recomputed against the point before.
+    fn update_last(&mut self, total: u64, cache_read: Option<u64>) {
+        let n = self.series.len();
+        let prev = n.checked_sub(2).map(|i| self.series[i].total);
+        if let Some(p) = self.series.back_mut() {
+            p.total = total;
+            p.cache_read = cache_read.or(p.cache_read);
+            p.trimmed = !p.compacted && prev.is_some_and(|q| total < q);
+        }
+    }
+
+    /// Fold one event row in.
+    pub(crate) fn feed(&mut self, e: &Value) {
         match e["type"].as_str().unwrap_or("") {
-            "context_usage" => sc.latest = Some(e["snapshot"].clone()),
-            "session_started" => sc.model = e["model_reported"].as_str().map(str::to_string),
+            "context_usage" => self.latest = Some(e["snapshot"].clone()),
+            "session_started" => {
+                self.model = e["model_reported"]
+                    .as_str()
+                    .and_then(aura_core::mcpconfig::safe_name)
+            }
             "tool_call" => {
-                open = true;
-                let name = e["tool"]
+                self.begin_turn_events();
+                let raw = e["tool"]
                     .as_str()
                     .or_else(|| e["kind"].as_str())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or("other");
-                *sc.calls.entry(name.to_string()).or_insert(0) += 1;
+                    .unwrap_or("");
+                let name = aura_core::mcpconfig::safe_name(raw).unwrap_or_else(|| "other".into());
+                let key = if self.calls.contains_key(&name) || self.calls.len() < MAX_TOOLS {
+                    name
+                } else {
+                    OTHER_TOOLS.to_string()
+                };
+                *self.calls.entry(key).or_insert(0) += 1;
             }
             // anything of a turn that follows the last turn end opens the next turn
-            "user_prompt" | "chunk" | "tool_update" | "plan" | "permission_request" => open = true,
+            "user_prompt" | "chunk" | "tool_update" | "plan" | "permission_request" => {
+                self.begin_turn_events()
+            }
             "usage" => {
                 let (used, cache) = (e["context_used"].as_u64(), e["cache_read"].as_u64());
                 if used.is_some() {
-                    sc.used = used;
+                    self.used = used;
                 }
-                if e["context_size"].as_u64().is_some() {
-                    sc.size = e["context_size"].as_u64();
+                if let Some(z) = e["context_size"].as_u64() {
+                    self.size = Some(z);
                 }
-                if !open && !sc.series.is_empty() {
-                    // usage that trails the turn end belongs to that turn
-                    if let (Some(p), Some(u)) = (sc.series.last_mut(), used) {
-                        p["total"] = json!(u);
-                        p["cache_read"] = json!(cache.or(p["cache_read"].as_u64()));
-                        prev_total = Some(u);
+                if self.open {
+                    self.cur = (used.or(self.cur.0), cache.or(self.cur.1));
+                } else if let Some(u) = used {
+                    // usage that trails a turn end belongs to that turn
+                    if let Some((turn, t)) = self.pending.take() {
+                        self.add_point(turn, t, u, cache);
+                    } else if self.series.back().is_some_and(|p| p.turn == self.turns) {
+                        self.update_last(u, cache);
+                    } else {
+                        self.cur = (used, cache);
                     }
-                } else {
-                    cur = (used.or(cur.0), cache.or(cur.1));
                 }
             }
-            "compaction" => compacted = true,
+            "compaction" => self.compacted = true,
             "turn_end" => {
-                sc.turns += 1;
-                open = false;
-                let (used, cache) = std::mem::take(&mut cur);
-                if let Some(total) = used {
-                    let trimmed = !compacted && prev_total.is_some_and(|p| total < p);
-                    sc.series.push(json!({
-                        "turn": sc.turns, "t": e["t"].as_u64().unwrap_or(0), "total": total,
-                        "cache_read": cache, "trimmed": trimmed,
-                    }));
-                    prev_total = Some(total);
-                    compacted = false;
+                self.turns += 1;
+                self.open = false;
+                let t = e["t"].as_u64().unwrap_or(0);
+                let (used, cache) = std::mem::take(&mut self.cur);
+                self.pending = None;
+                match used {
+                    Some(total) => self.add_point(self.turns, t, total, cache),
+                    None => self.pending = Some((self.turns, t)),
                 }
             }
             _ => {}
         }
     }
-    sc
+
+    fn begin_turn_events(&mut self) {
+        self.open = true;
+        self.pending = None;
+    }
+
+    fn series_json(&self) -> Vec<Value> {
+        self.series
+            .iter()
+            .map(|p| {
+                json!({
+                    "turn": p.turn, "t": p.t, "total": p.total,
+                    "cache_read": p.cache_read, "trimmed": p.trimmed,
+                })
+            })
+            .collect()
+    }
 }
 
 fn calls_json(calls: &BTreeMap<String, u64>) -> Vec<Value> {
@@ -144,7 +220,8 @@ fn mcp_of(calls: &BTreeMap<String, u64>, configured: &[String]) -> Value {
         );
     }
     for tool in calls.keys() {
-        if let Some(server) = mcp_server_of(tool) {
+        if let Some(server) = mcp_server_of(tool).and_then(aura_core::mcpconfig::safe_name) {
+            let server = server.as_str();
             let e = m
                 .entry(server.to_string())
                 .or_insert_with(|| (server.to_string(), "used", 0));
@@ -168,7 +245,7 @@ fn mcp_of(calls: &BTreeMap<String, u64>, configured: &[String]) -> Value {
 /// The snapshot aura builds for an agent that reports none: the agent's own context total and
 /// window from its latest `usage` event, the tool calls counted, and MCP from the calls and the
 /// agent's config. `None` until a usage event carries a context size.
-fn aura_snapshot(sc: &Scan, configured: &[String], config_hint: &str) -> Option<Value> {
+fn aura_snapshot(sc: &ContextAgg, configured: &[String], config_hint: &str) -> Option<Value> {
     let total = sc.used?;
     let max = sc.size.unwrap_or(0);
     let mut cats = vec![
@@ -200,14 +277,13 @@ fn aura_snapshot(sc: &Scan, configured: &[String], config_hint: &str) -> Option<
 /// tool calls and the agent's MCP config (`origin: "aura"`), and `not_reported` names what the
 /// agent does not say. The tool calls are always the server's own count, from `tool_call` events.
 /// `configured`: MCP server names from the agent's config files.
-pub(crate) fn view<'a>(
-    rows: impl IntoIterator<Item = &'a Value>,
+pub(crate) fn view(
+    sc: &ContextAgg,
     id: &str,
     agent: &str,
     live: bool,
     configured: &[String],
 ) -> Value {
-    let sc = scan(rows);
     let (origin, latest, not_reported) = if agent == CLAUDE {
         let mut l = sc.latest.clone().unwrap_or(Value::Null);
         if let Some(o) = l.as_object_mut() {
@@ -215,7 +291,7 @@ pub(crate) fn view<'a>(
         }
         ("agent", l, Vec::new())
     } else {
-        let l = aura_snapshot(&sc, configured, "its MCP config").unwrap_or(Value::Null);
+        let l = aura_snapshot(sc, configured, "its MCP config").unwrap_or(Value::Null);
         ("aura", l, NOT_REPORTED.to_vec())
     };
     json!({
@@ -227,7 +303,7 @@ pub(crate) fn view<'a>(
         "not_reported": not_reported,
         "reason": null,
         "latest": latest,
-        "series": sc.series,
+        "series": sc.series_json(),
     })
 }
 
@@ -241,7 +317,9 @@ pub(crate) fn stored(reg: &Registry, home: &std::path::Path, id: &str) -> Option
         .map(|p| p.events)
         .unwrap_or_default();
     let conf = configured(reg, &agent);
-    Some(view(rows.iter(), id, &agent, false, &conf))
+    let mut agg = ContextAgg::default();
+    rows.iter().for_each(|r| agg.feed(r));
+    Some(view(&agg, id, &agent, false, &conf))
 }
 
 /// MCP server names the agent's config files list (names only).
@@ -251,12 +329,23 @@ fn configured(reg: &Registry, agent: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+fn from_state(
+    st: &crate::live::LState,
+    id: &str,
+    agent: &str,
+    live: bool,
+    conf: &[String],
+) -> Value {
+    view(&st.ctx, id, agent, live, conf)
+}
+
 pub async fn context(State(st): St, Path(id): Path<String>) -> ApiResult {
     if let Some(l) = st.live(&id) {
         let s = lock(&l.state);
         let live = !s.closed && !s.exited;
         let conf = configured(&st.reg, &l.meta.agent);
-        return Ok(Json(view(s.log.iter(), &id, &l.meta.agent, live, &conf)));
+        return Ok(Json(view(&s.ctx, &id, &l.meta.agent, live, &conf)));
     }
     let (home, st2) = (st.home.clone(), st.clone());
     let doc = blocking(move || stored(&st2.reg, &home, &id)).await?;
@@ -297,6 +386,18 @@ pub async fn refresh(State(st): St, Path(id): Path<String>) -> Result<Response, 
 mod tests {
     use super::*;
 
+    fn tview<'a>(
+        rows: impl Iterator<Item = &'a Value>,
+        id: &str,
+        agent: &str,
+        live: bool,
+        conf: &[String],
+    ) -> Value {
+        let mut agg = ContextAgg::default();
+        rows.for_each(|r| agg.feed(r));
+        view(&agg, id, agent, live, conf)
+    }
+
     fn turn(rows: &mut Vec<Value>, used: u64, cache: u64, t: u64) {
         rows.push(json!({"type": "user_prompt", "text": "x"}));
         rows.push(json!({"type": "chunk", "text": "x"}));
@@ -313,7 +414,7 @@ mod tests {
         turn(&mut rows, 70_000, 60_000, 30); // grew
         rows.push(json!({"type": "compaction", "before": 70_000, "after": 5_000}));
         turn(&mut rows, 5_000, 0, 40); // fell, but compacted
-        let v = view(rows.iter(), "s", "claude", true, &[]);
+        let v = tview(rows.iter(), "s", "claude", true, &[]);
         let p = v["series"].as_array().unwrap();
         let flags: Vec<bool> = p.iter().map(|x| x["trimmed"].as_bool().unwrap()).collect();
         assert_eq!(flags, [false, true, false, false]);
@@ -340,7 +441,7 @@ mod tests {
             json!({"type": "usage", "context_used": 40}),
             json!({"type": "turn_end", "t": 3}),
         ];
-        let v = view(rows.iter(), "s", "grok", false, &[]);
+        let v = tview(rows.iter(), "s", "grok", false, &[]);
         let p = v["series"].as_array().unwrap();
         assert_eq!(p.len(), 2, "{v}");
         assert_eq!(
@@ -367,7 +468,7 @@ mod tests {
         assert_eq!(v["latest"]["total"], 40);
         rows.push(json!({"type": "context_usage", "snapshot": {"turn": 1}}));
         // a Claude session reports the last snapshot
-        let c = view(rows.iter(), "s", "claude", true, &[]);
+        let c = tview(rows.iter(), "s", "claude", true, &[]);
         assert_eq!(c["latest"]["turn"], 1);
         assert!(c["reason"].is_null());
     }
@@ -405,5 +506,132 @@ mod tests {
                 ("idle".into(), "configured".into(), 0)
             ]
         );
+    }
+
+    /// Usage that arrives after the first turn end (the ACP `late` order) makes that turn's point,
+    /// and a later late usage updates it with `trimmed` recomputed; it never leaks into the next turn.
+    #[test]
+    fn usage_after_the_first_turn_end_makes_its_point() {
+        let mut rows = vec![
+            json!({"type": "user_prompt"}),
+            json!({"type": "turn_end", "t": 1}),
+            json!({"type": "usage", "context_used": 100, "cache_read": 10}),
+            json!({"type": "user_prompt"}),
+            json!({"type": "turn_end", "t": 2}),
+            json!({"type": "usage", "context_used": 60, "cache_read": 5}),
+        ];
+        let v = tview(rows.iter(), "s", "grok", true, &[]);
+        let p = v["series"].as_array().unwrap();
+        assert_eq!(p.len(), 2, "{v}");
+        assert_eq!(
+            (p[0]["turn"].clone(), p[0]["total"].clone()),
+            (json!(1), json!(100))
+        );
+        assert_eq!(
+            (
+                p[1]["turn"].clone(),
+                p[1]["total"].clone(),
+                p[1]["trimmed"].clone()
+            ),
+            (json!(2), json!(60), json!(true))
+        );
+        // a corrected late usage recomputes `trimmed`
+        rows.push(json!({"type": "usage", "context_used": 150}));
+        let v = tview(rows.iter(), "s", "grok", true, &[]);
+        assert_eq!(v["series"][1]["total"], 150);
+        assert_eq!(v["series"][1]["trimmed"], false);
+    }
+
+    /// The aggregates do not come from the bounded replay log: once it evicts old events, the tool
+    /// counts, the series and the turn numbers are still the whole session's.
+    #[test]
+    fn eviction_of_the_replay_log_does_not_change_the_aggregates() {
+        use crate::live::LState;
+        use aura_core::event::{Body, Event, ToolKind, ToolStatus, UsageSource};
+        let mut st = LState::default();
+        for turn in 1..=30u64 {
+            for k in 0..5 {
+                let e = Event::new(
+                    "s",
+                    turn,
+                    Body::ToolCall {
+                        id: format!("{turn}-{k}"),
+                        kind: ToolKind::Run,
+                        title: "t".into(),
+                        status: ToolStatus::Pending,
+                        locations: vec![],
+                        tool: Some("Bash".into()),
+                    },
+                );
+                let row = st.apply(&e);
+                st.push_log_bounded(row, 10, usize::MAX); // the replay log keeps 10 rows
+            }
+            let u = Event::new(
+                "s",
+                turn,
+                Body::Usage {
+                    input: None,
+                    output: None,
+                    thought: None,
+                    cache_read: None,
+                    cache_write: None,
+                    context_used: Some(1000 * turn),
+                    context_size: Some(100_000),
+                    cost_usd: None,
+                    source: UsageSource::Stream,
+                },
+            );
+            let row = st.apply(&u);
+            st.push_log_bounded(row, 10, usize::MAX);
+            let end = Event::new(
+                "s",
+                turn,
+                Body::TurnEnd {
+                    stop_reason: "end_turn".into(),
+                    duration_ms: 1,
+                },
+            );
+            let row = st.apply(&end);
+            st.push_log_bounded(row, 10, usize::MAX);
+        }
+        assert!(st.log.len() <= 10);
+        let v = from_state(&st, "s", "grok", true, &[]);
+        assert_eq!(
+            v["series"].as_array().unwrap().len(),
+            30,
+            "the growth history stays"
+        );
+        assert_eq!(v["series"][0]["turn"], 1);
+        assert_eq!(v["latest"]["turn"], 30, "turn numbers do not restart");
+        assert_eq!(
+            v["latest"]["tool_calls"],
+            json!([{"name": "Bash", "calls": 150}])
+        );
+    }
+
+    /// Names the server builds into a snapshot (tool names, the MCP servers read from them) are
+    /// cleaned, masked and denylist-filtered, and the distinct names are bounded.
+    #[test]
+    fn names_built_into_a_snapshot_are_safe_and_bounded() {
+        let banned = format!("mcp__{}__x", aura_core::denylist::BANNED_FAMILY);
+        let mut rows = vec![
+            json!({"type": "tool_call", "tool": "mcp__a\u{1b}]0;x\u{7}b__t"}),
+            json!({"type": "tool_call", "tool": banned}),
+            json!({"type": "usage", "context_used": 5, "context_size": 10}),
+        ];
+        for i in 0..(MAX_TOOLS + 40) {
+            rows.push(json!({"type": "tool_call", "tool": format!("t{i}")}));
+        }
+        let v = tview(rows.iter(), "s", "grok", true, &[]);
+        let text = v.to_string();
+        assert!(
+            !text.contains("\\u001b") && !text.contains(aura_core::denylist::BANNED_FAMILY),
+            "{text}"
+        );
+        let calls = v["latest"]["tool_calls"].as_array().unwrap();
+        assert!(calls.len() <= MAX_TOOLS + 1, "{}", calls.len());
+        assert!(calls
+            .iter()
+            .any(|c| c["name"] == OTHER_TOOLS && c["calls"].as_u64().unwrap() >= 40));
     }
 }
