@@ -7,7 +7,7 @@ use aura_core::event::{Event, PermKind};
 use aura_core::manifest::Manifest;
 use aura_core::{doctor, plan_windows, routes, sanitize, snapshot, transcript};
 use aura_drivers::launch::{plan, PlanOpts};
-use aura_drivers::session::{Session, SessionOpts, SwitchTo};
+use aura_drivers::session::{Session, SessionOpts};
 use aura_drivers::Command;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -1246,74 +1246,40 @@ pub struct Model {
 
 /// "Switch model": move a running session to another plan route of the same agent and build.
 ///
-/// The requested id is resolved with the real launch planner (nothing is spawned) as a route of
-/// this session's agent and build, and the switch is allowed only when that plan authenticates
-/// with the same credential the session runs on and both are plan routes of an agent that can
-/// change its model in place. The agent must confirm the model before anything is recorded: only
-/// then does the session's route, billing and expected model follow. A gateway route, a route of
-/// another agent, a banned id, DSH (its route is pinned by an overlay) and the Default route are
-/// refused with a plain reason, and nothing is sent to the agent.
+/// The checks are `crate::switch::plan_switch`, the same ones `aura chat` runs. The agent must
+/// confirm the model before anything is recorded: only then does the session's route, billing and
+/// expected model follow. A refused switch sends nothing to the agent.
 pub async fn set_model(State(st): St, Path(id): Path<String>, Json(b): Json<Model>) -> ApiResult {
-    if !routes::valid_id(&b.model) || aura_core::denylist::is_banned(&b.model) {
+    use crate::switch::{plan_switch, Refusal, Running, Switch};
+    if !crate::switch::usable_id(&b.model) {
         return Err(bad("not a usable model id"));
     }
     let lv = get_live(&st, &id)?;
     open_session(&lv).await?;
     let new_id = b.model;
-    let shown = sanitize::clean_trunc(&new_id, 60);
-    let cur = lock(&lv.state).cur.clone();
-    let Some(now) = cur.route.clone() else {
-        return Err(conflict(format!(
-            "this session runs the agent's default model, which cannot be switched; start a new session on {shown}"
-        )));
+    let running = Running {
+        agent: lv.meta.agent.clone(),
+        build: lv.meta.build.clone(),
+        cwd: PathBuf::from(&lv.meta.cwd),
+        session: lv.meta.id.clone(),
+        route: lock(&lv.state).cur.route.clone(),
+        auth: lv.meta.auth,
+        argv_override: st.argv_overrides.get(&lv.meta.agent).cloned(),
     };
-    let needs_new = |why: &str| conflict(format!("{why}; start a new session on {shown}"));
-    let pinned = st.reg.get(&lv.meta.agent).is_none_or(|m| m.route_required);
-    if pinned || lv.meta.auth != aura_core::accounts::AuthSource::own(&lv.meta.agent) {
-        return Err(needs_new(
-            "this session runs on a gateway key or its model is pinned, so its model cannot change",
-        ));
-    }
-    let planned = {
-        let (st2, agent, build, cwd, sid, id2) = (
-            st.clone(),
-            lv.meta.agent.clone(),
-            lv.meta.build.clone(),
-            PathBuf::from(&lv.meta.cwd),
-            lv.meta.id.clone(),
-            new_id.clone(),
-        );
-        blocking(move || {
-            let st3 = st2.clone();
-            plan(
-                &st2.reg,
-                &PlanOpts {
-                    argv_override: st2.argv_overrides.get(&agent).cloned(),
-                    agent,
-                    build: Some(build),
-                    route: Some(id2),
-                    cwd,
-                    session: Some(sid),
-                    ..PlanOpts::default()
-                },
-                move || st3.gateway(),
-            )
-            .map_err(|e| format!("{e:#}"))
-        })
-        .await?
-        .map_err(bad)?
+    let (st2, id2) = (st.clone(), new_id.clone());
+    let checked = blocking(move || {
+        let st3 = st2.clone();
+        plan_switch(&st2.reg, running, &id2, move || st3.gateway())
+    })
+    .await?
+    .map_err(|r| match r {
+        Refusal::Bad(m) => bad(m),
+        Refusal::Conflict(m) => conflict(m),
+    })?;
+    let (value, to, planned) = match checked {
+        Switch::Same => return Ok(Json(json!({"ok": true, "route": new_id}))),
+        Switch::To { value, to, planned } => (value, to, planned),
     };
-    if planned.manifest.route_required || planned.auth != lv.meta.auth {
-        return Err(needs_new(
-            "that route is a gateway route or runs on another credential",
-        ));
-    }
-    let Some(value) = planned.switch_value() else {
-        return Err(needs_new("that route cannot be switched to in place"));
-    };
-    if cur.route.as_deref() == Some(new_id.as_str()) {
-        return Ok(Json(json!({"ok": true, "route": now})));
-    }
     let (m, route) = (planned.manifest.clone(), Some(new_id.clone()));
     let st3 = st.clone();
     let (label, group) = blocking(move || route_label(&st3, &m, route.as_deref())).await?;
@@ -1323,16 +1289,9 @@ pub async fn set_model(State(st): St, Path(id): Path<String>, Json(b): Json<Mode
         let Some(sess) = g.as_mut() else {
             return Err(conflict("the session is closed"));
         };
-        sess.switch_model(
-            value,
-            SwitchTo {
-                route: new_id.clone(),
-                billing: planned.billing.clone(),
-                expected_model: planned.expected_model.clone(),
-            },
-        )
-        .await
-        .map_err(|e| conflict(format!("{e:#}")))?;
+        sess.switch_model(value, to)
+            .await
+            .map_err(|e| conflict(format!("{e:#}")))?;
     }
     {
         let mut s = lock(&lv.state);

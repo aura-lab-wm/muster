@@ -477,3 +477,67 @@ fn sessions_info_changes_and_diff_are_the_endpoint_documents() {
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("no session matches"));
 }
+
+// ---- chat: `set_model` is the endpoint's validated switch, not a raw model for the agent ------
+
+#[test]
+fn chat_set_model_runs_the_endpoints_switch_checks() {
+    let home = tempfile::tempdir().unwrap();
+    let log = home.path().join("agent.jsonl");
+    let py = if cfg!(windows) { "python" } else { "python3" };
+    let argv = serde_json::json!([py, fixture("agent_claude.py"), "ctlok", log]).to_string();
+    let banned = format!("{}-v9", aura_core::denylist::BANNED_FAMILY);
+    let lines = [
+        serde_json::json!({"type": "set_model", "model": banned}),
+        serde_json::json!({"type": "set_model", "model": "no-such-route"}),
+        serde_json::json!({"type": "set_model", "model": "sonnet"}),
+        // already on it: nothing more is sent
+        serde_json::json!({"type": "set_model", "model": "sonnet"}),
+    ];
+    let mut child = Command::new(env!("CARGO_BIN_EXE_aura"))
+        .env("AURA_HOME", home.path())
+        .env("AURA_ROCCO_AGENTS", home.path().join("no-such-tool"))
+        .args(["chat", "claude", "--json", "--route", "haiku-5.5", "--cwd"])
+        .arg(home.path())
+        .args(["--test-argv", &argv])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for l in &lines {
+            writeln!(stdin, "{l}").unwrap();
+        }
+    } // EOF closes the session after the commands
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(!aura_core::denylist::is_banned(&out), "{out}");
+    let events: Vec<Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let errors: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "error")
+        .map(|e| e["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(errors.len(), 2, "{out}");
+    assert_eq!(errors[0], "not a usable model id");
+    assert!(errors[1].contains("no-such-route"), "{}", errors[1]);
+    // only the one valid switch reached the agent
+    let sent: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|m| m["type"] == "control_request")
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(!aura_core::denylist::is_banned(&sent[0].to_string()));
+    // and the session's record follows the confirmed route
+    let rows = std::fs::read_to_string(home.path().join("launches.jsonl")).unwrap();
+    let last: Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+    assert_eq!(last["route"], "sonnet", "{rows}");
+}

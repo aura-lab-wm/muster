@@ -8,6 +8,7 @@ use aura_core::{paths, routes, sanitize, snapshot, transcript};
 use aura_drivers::launch::{plan, PlanOpts};
 use aura_drivers::session::{Session, SessionOpts};
 use aura_drivers::{Command, ExitInfo};
+use aura_server::switch::{plan_switch, Running, Switch};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -372,6 +373,15 @@ pub fn chat(reg: &Registry, a: &HostArgs) -> Result<ExitCode> {
         bail!("aura chat speaks JSON lines for now; pass --json");
     }
     let planned = plan_for(reg, a)?;
+    let mut running = Running {
+        agent: planned.spec.agent.clone(),
+        build: planned.spec.build.clone(),
+        cwd: planned.spec.cwd.clone(),
+        session: planned.spec.session.clone(),
+        route: planned.spec.route.clone(),
+        auth: planned.auth,
+        argv_override: a.test_argv.clone(),
+    };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -400,6 +410,16 @@ pub fn chat(reg: &Registry, a: &HostArgs) -> Result<ExitCode> {
                 },
                 c = cmd_rx.recv() => match c {
                     Some(Command::Close) | None => break,
+                    Some(Command::SetModel { model }) => {
+                        // the API's switch: a refusal is an error event and the session goes on
+                        if let Err(why) = switch_route(reg, &mut running, &mut session, &model).await {
+                            p.print(&Event::new(&session.session, 0, Body::Error {
+                                kind: ErrorKind::Agent,
+                                message: why,
+                                retryable: true,
+                            }));
+                        }
+                    }
                     Some(c) => {
                         if let Err(e) = session.send(c).await {
                             eprintln!("aura: {e:#}");
@@ -419,6 +439,34 @@ pub fn chat(reg: &Registry, a: &HostArgs) -> Result<ExitCode> {
         Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
     });
     finish(rt, out)
+}
+
+/// `set_model` in `aura chat`: move the session to another plan route of its agent and build
+/// through the same checks as `POST /api/v1/sessions/{id}/model` (`aura_server::switch`), never
+/// a raw model handed to the agent. `id` is a route id (see `aura routes`). Once the agent
+/// confirms, the session's record follows (its own notice says so).
+async fn switch_route(
+    reg: &Registry,
+    running: &mut Running,
+    session: &mut Session,
+    id: &str,
+) -> std::result::Result<(), String> {
+    // planning can read the gateway catalogue (a child process): off the async workers
+    let checked =
+        tokio::task::block_in_place(|| plan_switch(reg, running.clone(), id, routes::load_gateway))
+            .map_err(|r| r.message().to_string())?;
+    match checked {
+        Switch::Same => Ok(()),
+        Switch::To { value, to, .. } => {
+            let route = to.route.clone();
+            session
+                .switch_model(value, to)
+                .await
+                .map_err(|e| sanitize::mask_trunc(&format!("{e:#}"), 200))?;
+            running.route = Some(route);
+            Ok(())
+        }
+    }
 }
 
 fn launch_rows() -> BTreeMap<String, Value> {
