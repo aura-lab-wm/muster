@@ -88,7 +88,7 @@ fn is_ctx(b: &Body) -> bool {
 fn snap(seen: &[Body]) -> ContextSnapshot {
     seen.iter()
         .find_map(|b| match b {
-            Body::ContextUsage { snapshot } => Some(snapshot.clone()),
+            Body::ContextUsage { snapshot } => Some((**snapshot).clone()),
             _ => None,
         })
         .expect("a context_usage event")

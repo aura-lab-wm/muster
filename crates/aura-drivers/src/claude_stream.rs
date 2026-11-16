@@ -558,7 +558,9 @@ impl ClaudeStream {
         let home = aura_core::paths::home().to_string_lossy().into_owned();
         // the tool calls are counted by the server, from the session's `tool_call` events
         let snapshot = crate::claude_context::snapshot(&ctx, p.mcp.as_ref(), self.turns, &home);
-        cx.emit(Body::ContextUsage { snapshot });
+        cx.emit(Body::ContextUsage {
+            snapshot: Box::new(snapshot),
+        });
     }
 
     fn control_request(&mut self, v: &Value, cx: &mut Ctx) {

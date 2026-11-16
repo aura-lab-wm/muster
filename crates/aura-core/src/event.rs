@@ -225,8 +225,6 @@ pub struct ToolCallCount {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-// `ContextUsage` carries a whole snapshot (rare: once per turn); boxing it would change the type
-#[allow(clippy::large_enum_variant)]
 pub enum Body {
     SessionStarted {
         agent: String,
