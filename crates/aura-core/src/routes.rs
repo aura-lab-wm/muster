@@ -54,6 +54,76 @@ pub struct Gateway {
     /// Gateway models the spend guard refuses (HTTP 402) until the operator confirms a price:
     /// read from `agent-patcher quota prices` (read-only; aura never sets a price).
     pub unpriced: std::collections::BTreeSet<String>,
+    /// The rates the meter charges (`agent-patcher quota prices`, the prices behind every
+    /// `spend.jsonl` row). They replace the catalogue's `cost_per_token`, which can be stale.
+    pub meter_prices: std::collections::BTreeMap<String, MeterPrice>,
+}
+
+/// One confirmed rate of the meter, per 1M tokens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeterPrice {
+    pub in_per_m: f64,
+    pub out_per_m: f64,
+    /// Cache reads cost this times the input rate.
+    pub cache_read_mult: Option<f64>,
+    /// Where the meter says the rate comes from (`meter.mjs, confirmed`).
+    pub source: String,
+}
+
+/// The confirmed rates in `agent-patcher quota prices`: `<id>  in $3  out $5 /1M  cache-read x0.1
+/// (source)`. A line that does not have this shape is skipped.
+pub fn parse_meter_prices(text: &str) -> std::collections::BTreeMap<String, MeterPrice> {
+    let num = |s: &str, p: char| {
+        s.strip_prefix(p)
+            .and_then(|x| x.parse::<f64>().ok())
+            .filter(|x| x.is_finite() && *x >= 0.0)
+    };
+    text.lines()
+        .filter_map(|l| {
+            let (head, source) = match l.find('(') {
+                Some(i) => (&l[..i], l[i + 1..].trim().strip_suffix(')').unwrap_or("")),
+                None => (l, ""),
+            };
+            let w: Vec<&str> = head.split_whitespace().collect();
+            let id = *w.first()?;
+            if !valid_id(id) || w.get(1) != Some(&"in") || w.get(3) != Some(&"out") {
+                return None;
+            }
+            let (i, o) = (num(w.get(2)?, '$')?, num(w.get(4)?, '$')?);
+            if w.get(5) != Some(&"/1M") {
+                return None;
+            }
+            let cr = w
+                .iter()
+                .position(|x| *x == "cache-read")
+                .and_then(|k| num(w.get(k + 1)?, 'x'));
+            Some((
+                id.to_string(),
+                MeterPrice {
+                    in_per_m: i,
+                    out_per_m: o,
+                    cache_read_mult: cr,
+                    source: sanitize::clean_trunc(source, 120),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The meter's rate stands in for the catalogue's on every model it prices.
+pub fn apply_meter_prices(
+    models: &mut [GatewayModel],
+    prices: &std::collections::BTreeMap<String, MeterPrice>,
+) {
+    for m in models {
+        if let Some(p) = prices.get(&m.id) {
+            m.cost_per_token = CostPerToken {
+                input: Some(p.in_per_m / 1e6),
+                out: Some(p.out_per_m / 1e6),
+                cache_read: p.cache_read_mult.map(|x| p.in_per_m * x / 1e6),
+            };
+        }
+    }
 }
 
 /// The model ids `agent-patcher quota prices` lists as `UNPRICED`: one line per model, the id first.
@@ -71,8 +141,13 @@ pub fn parse_unpriced(text: &str) -> std::collections::BTreeSet<String> {
 /// The prices the gateway's spend guard has not confirmed. Best effort: no tool, a failure or a
 /// timeout means "nothing known", never an error for the route list.
 pub fn load_unpriced() -> std::collections::BTreeSet<String> {
+    parse_unpriced(&quota_prices_text())
+}
+
+/// `agent-patcher quota prices`, or nothing when the tool is missing or fails.
+fn quota_prices_text() -> String {
     let Some(bin) = crate::patcher::locate() else {
-        return Default::default();
+        return String::new();
     };
     let argv = vec![
         bin.to_string_lossy().into_owned(),
@@ -80,8 +155,8 @@ pub fn load_unpriced() -> std::collections::BTreeSet<String> {
         "prices".into(),
     ];
     match proc::run(&argv, Duration::from_secs(10)) {
-        Ok(o) if o.success() => parse_unpriced(&o.stdout_text()),
-        _ => Default::default(),
+        Ok(o) if o.success() => o.stdout_text(),
+        _ => String::new(),
     }
 }
 
@@ -108,7 +183,10 @@ pub fn parse_catalog(text: &str) -> Result<Vec<GatewayModel>> {
 
 pub fn load_gateway() -> Gateway {
     let mut g = load_catalog();
-    g.unpriced = load_unpriced();
+    let prices = quota_prices_text();
+    g.unpriced = parse_unpriced(&prices);
+    g.meter_prices = parse_meter_prices(&prices);
+    apply_meter_prices(&mut g.models, &g.meter_prices);
     g
 }
 
@@ -578,6 +656,56 @@ mod tests {
             .unwrap();
         assert!(!denylist::is_banned(&text));
         assert!(text.contains("qwen3.8-27b") && text.contains("glm-5.2:cloud"));
+    }
+
+    #[test]
+    fn the_meters_confirmed_rate_replaces_a_stale_catalogue_price() {
+        // `agent-patcher quota prices` on 2026-11-15 (the denylisted family's line swapped for a
+        // neutral id); the catalogue then listed glm53-large at $5/$5 and base at $3/$3, while the
+        // meter charges, and docs.abliteration.ai/pricing lists, $3/$5 and $1/$3
+        let text = "claude-abliteration-glm53-large          in $3  out $5 /1M  cache-read x0.1  (meter.mjs, confirmed)\n\
+claude-abliteration-base                 in $1  out $3 /1M  cache-read x0.1  (meter.mjs, confirmed)\n\
+kimi-k2.6:cloud                          UNPRICED — llm-quota price kimi-k2.6:cloud <in $/1M> <out $/1M>\n\
+claude-nearai-other-model                in $0.3  out $1.2 /1M  cache-read x0.02  (NEAR AI /v1/models pricing 2026-11-08 (input_cache_read $0.006/1M))\n\
+claude-nearai-qwen3.8-27b-abliterated    in $0.04  out $1.35 /1M  cache-read x0.45  (NEAR AI /v1/models pricing 2026-11-08 (input_cache_read $0.018/1M))\n\
+bad id with spaces in $1 out $2 /1M\n\
+claude-x in $-1 out $2 /1M\n";
+        let p = parse_meter_prices(text);
+        assert_eq!(p.len(), 4, "{p:?}");
+        let large = &p["claude-abliteration-glm53-large"];
+        assert_eq!(
+            (large.in_per_m, large.out_per_m, large.cache_read_mult),
+            (3.0, 5.0, Some(0.1))
+        );
+        assert_eq!(large.source, "meter.mjs, confirmed");
+        assert_eq!(
+            p["claude-nearai-other-model"].source,
+            "NEAR AI /v1/models pricing 2026-11-08 (input_cache_read $0.006/1M)"
+        );
+        assert!(!p.contains_key("kimi-k2.6:cloud"));
+        // the unpriced list still reads from the same text
+        assert!(parse_unpriced(text).contains("kimi-k2.6:cloud"));
+
+        let mut stale = gm(
+            "claude-abliteration-glm53-large",
+            "abliteration",
+            "anthropic/x",
+        );
+        stale.billing = "metered".into();
+        stale.cost_per_token = CostPerToken {
+            input: Some(5e-6),
+            out: Some(5e-6),
+            cache_read: None,
+        };
+        let mut unknown = gm("claude-nearai-not-in-meter", "NEAR", "custom/y");
+        unknown.cost_per_token.input = Some(7e-6);
+        let mut models = vec![stale, unknown];
+        apply_meter_prices(&mut models, &p);
+        let c = &models[0].cost_per_token;
+        assert_eq!((c.input, c.out), (Some(3e-6), Some(5e-6)));
+        assert!((c.cache_read.unwrap() - 3e-7).abs() < 1e-15);
+        // a model the meter does not price keeps the catalogue's rate
+        assert_eq!(models[1].cost_per_token.input, Some(7e-6));
     }
 
     #[test]

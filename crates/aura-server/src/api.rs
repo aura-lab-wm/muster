@@ -256,6 +256,12 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                     ("ok", x.price_note().unwrap_or_default())
                 };
                 let price = route_price(x, billing);
+                // the meter's confirmed rate (what spend.jsonl charges) when it has one
+                let price_source = price.as_ref().map(|_| match gw.meter_prices.get(&x.id) {
+                    Some(p) if p.source.is_empty() => "meter".to_string(),
+                    Some(p) => format!("meter ({})", p.source),
+                    None => "gateway catalogue".to_string(),
+                });
                 // plan use comes from the shared plan-window code, the same as `aura routes`
                 let (plan_use, limit) = match plan_windows::route_plan_use(x, &windows, plan_windows::unix_now(), Some(&sel)) {
                     Some((t, l)) => (Some(t), l),
@@ -264,7 +270,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                 json!({
                     "id": x.id, "label": x.label, "model": x.model, "where": x.where_, "group": x.group,
                     "where_note": x.where_note, "limit": limit,
-                    "billing": billing, "price": price,
+                    "billing": billing, "price": price, "price_source": price_source,
                     "plan_use": plan_use,
                     "context": x.ctx, "health": health, "note": note,
                     "kind": x.kind, "vision": x.vision, "reasoning": x.reasoning,
