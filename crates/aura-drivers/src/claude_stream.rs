@@ -21,7 +21,10 @@
 //!   turn's `assistant` messages carry the same id in `message.model`, and its `result` has
 //!   `model_usage_since_last_result` keyed by it alone (`modelUsage` keeps every model the
 //!   session used). The first init starts the session; each later one is checked against the
-//!   model the session is known to run (the first init's, then the switch's confirmed one).
+//!   model the session is known to run: before any switch the first init's (another one is
+//!   flagged), after a confirmed switch the model the switch asked for, matched as the start
+//!   matches a route ([`model_matches`]: the alias or the id Claude resolved it to). A turn on any
+//!   other model ends the session.
 //!
 //! INFERRED (not run): the `can_use_tool` permission exchange, taken from the Agent SDK and the
 //! strings in the binary.
@@ -59,6 +62,9 @@ pub struct ClaudeStream {
     switching: Option<(String, String)>,
     /// Set when claude reported a model that is not allowed; the host ends the session.
     drift: Option<String>,
+    /// The model a confirmed switch asked for (the route's value, `sonnet`): every later turn
+    /// must run it, whether or not the confirmation named the id Claude resolved it to.
+    expect: Option<String>,
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -463,11 +469,13 @@ impl ClaudeStream {
 impl ClaudeStream {
     /// A `set_model` success: claude names the model it resolved the asked value to. A name that
     /// is not the asked model (or is not allowed) leaves the session's model unknown, so the
-    /// session is ended; a success that names no model is taken as given.
+    /// session is ended; a success that names no model is taken as given. Either way the asked
+    /// model is what every later turn must run.
     fn confirmed(&mut self, asked: &str, got: Option<&str>) -> Result<Option<String>, SwitchError> {
         let Some(got) = got.filter(|g| !g.trim().is_empty()) else {
-            // which model the next turn runs is learnt from its init
+            // the id it resolves to is learnt from the next turn's init, which must match it
             self.info.model_reported = None;
+            self.expect = Some(asked.to_string());
             return Ok(None);
         };
         if aura_core::denylist::is_banned(got) || !model_matches(asked, got) {
@@ -483,12 +491,15 @@ impl ClaudeStream {
         }
         let got = aura_core::sanitize::clean(got);
         self.info.model_reported = Some(got.clone());
+        self.expect = Some(asked.to_string());
         Ok(Some(got))
     }
 
     /// A later turn's `system/init`: the model it names is checked against the one the session
-    /// is known to run. Another model is flagged (as a mismatch at the start is) and becomes the
-    /// one later turns are checked against; a model that is not allowed ends the session.
+    /// is known to run. After a confirmed switch that is the switched-to model, and a turn on any
+    /// other ends the session with a plain error. Before any switch another model is flagged (as
+    /// a mismatch at the start is) and becomes the one later turns are checked against. A model
+    /// that is not allowed ends the session.
     fn turn_init(&mut self, v: &Value, cx: &mut Ctx) {
         let Some(got) = s(v, "model").filter(|g| !g.trim().is_empty()) else {
             return;
@@ -503,6 +514,20 @@ impl ClaudeStream {
             return;
         }
         let got = aura_core::sanitize::clean(got);
+        if let Some(asked) = &self.expect {
+            if !model_matches(asked, &got) {
+                let msg = format!(
+                    "claude reports {} for this turn, not {}, the model this session was switched to; the session was stopped",
+                    aura_core::sanitize::mask_trunc(&got, 80),
+                    aura_core::sanitize::clean_trunc(asked, 80)
+                );
+                cx.error(ErrorKind::Agent, &msg, false);
+                self.drift = Some(msg);
+                return;
+            }
+            self.info.model_reported = Some(got);
+            return;
+        }
         match self.info.model_reported.as_deref() {
             Some(known) if known == got => {}
             Some(known) => {
@@ -540,6 +565,7 @@ impl Proto for ClaudeStream {
             next_ctl: 0,
             switching: None,
             drift: None,
+            expect: None,
         }
     }
 
@@ -557,6 +583,11 @@ impl Proto for ClaudeStream {
             }
             Frame::Response { id, .. } => return cx.unmapped("response", &json!({"id": id})),
         };
+        // After a drift the session is over: whatever claude had already written on the wrong
+        // model (the rest of that turn) is dropped, so none of it reaches the consumer.
+        if self.drift.is_some() {
+            return;
+        }
         match s(&v, "type") {
             Some("system") => match s(&v, "subtype") {
                 Some("init") if !self.started => {
@@ -649,6 +680,18 @@ impl Proto for ClaudeStream {
     }
 
     fn command(&mut self, c: Command, cx: &mut Ctx) {
+        if self.drift.is_some()
+            && matches!(
+                c,
+                Command::Prompt { .. } | Command::Steer { .. } | Command::SetModel { .. }
+            )
+        {
+            return cx.error(
+                ErrorKind::Agent,
+                "the session was stopped; nothing was sent",
+                false,
+            );
+        }
         match c {
             // A second user frame is queued by Claude until the running turn ends.
             Command::Prompt { text } | Command::Steer { text } => {
