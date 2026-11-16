@@ -22,6 +22,8 @@ pub struct Ctx {
     pub(crate) events: Vec<Event>,
     pub(crate) sigint: bool,
     pub(crate) close_stdin: bool,
+    /// The agent's answer to a model switch asked for with [`Driver::switch_model`].
+    pub(crate) switch: Option<std::result::Result<(), String>>,
     pub unmapped: BTreeMap<String, u64>,
 }
 
@@ -36,8 +38,15 @@ impl Ctx {
             events: Vec::new(),
             sigint: false,
             close_stdin: false,
+            switch: None,
             unmapped: BTreeMap::new(),
         }
+    }
+
+    /// The model switch asked for is over: confirmed by the agent (`Ok`) or refused / failed
+    /// (`Err`, a plain reason).
+    pub fn switch_done(&mut self, r: std::result::Result<(), String>) {
+        self.switch = Some(r);
     }
 
     pub fn emit(&mut self, body: Body) {
@@ -87,6 +96,15 @@ pub trait Proto: Send + 'static {
     fn frame(&mut self, f: Frame, cx: &mut Ctx);
     /// Everything except `Close`.
     fn command(&mut self, c: Command, cx: &mut Ctx);
+    /// Switch the running session to `model` (already checked against the session's route by the
+    /// caller) and report the agent's answer through [`Ctx::switch_done`], now or when the agent
+    /// replies. The default applies the model as `Command::SetModel` does and reports it done.
+    fn switch_model(&mut self, model: String, cx: &mut Ctx) {
+        self.command(Command::SetModel { model }, cx);
+        cx.switch_done(Ok(()));
+    }
+    /// The caller stopped waiting for a switch: a late answer must not apply it.
+    fn abandon_switch(&mut self) {}
     /// The handshake is done and `info()` is complete.
     fn ready(&self) -> bool;
     fn in_turn(&self) -> bool;
@@ -233,9 +251,19 @@ impl std::fmt::Display for HandshakeError {
 
 impl std::error::Error for HandshakeError {}
 
+/// What the driver sends its actor.
+enum Req {
+    Cmd(Command),
+    Switch(String, oneshot::Sender<std::result::Result<(), String>>),
+    AbandonSwitch,
+}
+
+/// How long a model switch may wait for the agent's confirmation.
+const SWITCH_WAIT: Duration = Duration::from_secs(20);
+
 pub struct ProtoDriver<P: Proto> {
     tx: mpsc::Sender<Event>,
-    cmd_tx: Option<mpsc::Sender<Command>>,
+    cmd_tx: Option<mpsc::Sender<Req>>,
     join: Option<JoinHandle<ExitInfo>>,
     _p: std::marker::PhantomData<fn() -> P>,
 }
@@ -302,14 +330,33 @@ impl<P: Proto> Driver for ProtoDriver<P> {
             .cmd_tx
             .as_ref()
             .ok_or_else(|| anyhow!("session not started"))?;
-        tx.send(cmd)
+        tx.send(Req::Cmd(cmd))
             .await
             .map_err(|_| anyhow!("the session has ended"))
     }
 
+    async fn switch_model(&mut self, model: String) -> Result<()> {
+        let tx = self
+            .cmd_tx
+            .as_ref()
+            .ok_or_else(|| anyhow!("session not started"))?;
+        let (rtx, rrx) = oneshot::channel();
+        tx.send(Req::Switch(model, rtx))
+            .await
+            .map_err(|_| anyhow!("the session has ended"))?;
+        match tokio::time::timeout(SWITCH_WAIT, rrx).await {
+            Ok(Ok(r)) => r.map_err(|e| anyhow!(e)),
+            Ok(Err(_)) => bail!("the session has ended"),
+            Err(_) => {
+                let _ = tx.send(Req::AbandonSwitch).await;
+                bail!("the agent did not confirm the model in time; nothing was changed")
+            }
+        }
+    }
+
     async fn close(&mut self) -> Result<ExitInfo> {
         if let Some(tx) = self.cmd_tx.take() {
-            let _ = tx.send(Command::Close).await;
+            let _ = tx.send(Req::Cmd(Command::Close)).await;
         }
         match self.join.take() {
             Some(j) => j.await.map_err(|e| anyhow!("session task failed: {e}")),
@@ -339,7 +386,7 @@ async fn actor<P: Proto>(
     mut host: Host,
     mut cx: Ctx,
     tx: mpsc::Sender<Event>,
-    mut cmd_rx: mpsc::Receiver<Command>,
+    mut cmd_rx: mpsc::Receiver<Req>,
     ready_tx: oneshot::Sender<std::result::Result<SessionInfo, (String, u32)>>,
     handshake_timeout: Duration,
     grace: Duration,
@@ -352,6 +399,7 @@ async fn actor<P: Proto>(
     let handshake_deadline = Instant::now() + handshake_timeout;
     let mut handshake_failed: Option<String> = None;
     let mut fatal = false;
+    let mut switch_reply: Option<oneshot::Sender<std::result::Result<(), String>>> = None;
 
     p.begin(&mut cx);
     flush(&mut cx, &host, &tx).await;
@@ -359,6 +407,11 @@ async fn actor<P: Proto>(
     macro_rules! after_step {
         () => {
             flush(&mut cx, &host, &tx).await;
+            if let Some(r) = cx.switch.take() {
+                if let Some(reply) = switch_reply.take() {
+                    let _ = reply.send(r);
+                }
+            }
             if ready_tx.is_some() {
                 if let Some(msg) = p.failed() {
                     handshake_failed = Some(msg.clone());
@@ -407,13 +460,19 @@ async fn actor<P: Proto>(
                 }
             },
             c = cmd_rx.recv(), if cmds_open && closing.is_none() => match c {
-                Some(Command::Close) | None => {
+                Some(Req::Cmd(Command::Close)) | None => {
                     cmds_open = false;
                     p.on_close(&mut cx);
                     closing = Some(Instant::now() + grace);
                     after_step!();
                 }
-                Some(c) => { p.command(c, &mut cx); after_step!(); }
+                Some(Req::Cmd(c)) => { p.command(c, &mut cx); after_step!(); }
+                Some(Req::Switch(model, reply)) => {
+                    switch_reply = Some(reply);
+                    p.switch_model(model, &mut cx);
+                    after_step!();
+                }
+                Some(Req::AbandonSwitch) => { switch_reply = None; p.abandon_switch(); }
             },
             st = &mut host.exit, if status.is_none() => {
                 status = Some(st.unwrap_or(Status { code: None, signal: None }));

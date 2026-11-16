@@ -1,13 +1,13 @@
 //! The REST handlers under `/api/v1`.
 
-use crate::live::{self, detail, lock, map_billing, Live, Meta, FAILED, MAX_QUEUED, OPEN};
+use crate::live::{self, detail, lock, map_billing, Current, Live, Meta, FAILED, MAX_QUEUED, OPEN};
 use crate::util::{bad, conflict, err, not_found, now_rfc3339, now_secs, parse_rfc3339, ApiResult};
 use crate::{recent, AppState};
 use aura_core::event::{Event, PermKind};
 use aura_core::manifest::Manifest;
 use aura_core::{doctor, plan_windows, routes, sanitize, snapshot, transcript};
 use aura_drivers::launch::{plan, PlanOpts};
-use aura_drivers::session::{Session, SessionOpts};
+use aura_drivers::session::{Session, SessionOpts, SwitchTo};
 use aura_drivers::Command;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -818,17 +818,20 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         id: id.clone(),
         agent: planned.manifest.name.clone(),
         build: planned.spec.build.clone(),
-        route: planned.spec.route.clone(),
-        label,
-        billing: map_billing(&planned.billing, group.as_deref()),
         cwd: planned.spec.cwd.to_string_lossy().into_owned(),
         permission,
         started_at: now_rfc3339(),
         native_steer: planned.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
         opened: std::time::Instant::now(),
         launch: Some(launch),
+        auth: planned.auth,
     };
-    let lv = Arc::new(Live::new(meta));
+    let cur = Current {
+        route: planned.spec.route.clone(),
+        label,
+        billing: map_billing(&planned.billing, group.as_deref()),
+    };
+    let lv = Arc::new(Live::new(meta, cur));
     live::lock(&st.sessions).insert(id.clone(), lv.clone());
     drop(slot);
     let (out_tx, rx) = mpsc::channel(1024);
@@ -1140,16 +1143,109 @@ pub struct Model {
     model: String,
 }
 
+/// "Switch model": move a running session to another plan route of the same agent and build.
+///
+/// The requested id is resolved with the real launch planner (nothing is spawned) as a route of
+/// this session's agent and build, and the switch is allowed only when that plan authenticates
+/// with the same credential the session runs on and both are plan routes of an agent that can
+/// change its model in place. The agent must confirm the model before anything is recorded: only
+/// then does the session's route, billing and expected model follow. A gateway route, a route of
+/// another agent, a banned id, DSH (its route is pinned by an overlay) and the Default route are
+/// refused with a plain reason, and nothing is sent to the agent.
 pub async fn set_model(State(st): St, Path(id): Path<String>, Json(b): Json<Model>) -> ApiResult {
     if !routes::valid_id(&b.model) || aura_core::denylist::is_banned(&b.model) {
         return Err(bad("not a usable model id"));
     }
     let lv = get_live(&st, &id)?;
     open_session(&lv).await?;
-    send(&lv, Command::SetModel { model: b.model })
+    let new_id = b.model;
+    let shown = sanitize::clean_trunc(&new_id, 60);
+    let cur = lock(&lv.state).cur.clone();
+    let Some(now) = cur.route.clone() else {
+        return Err(conflict(format!(
+            "this session runs the agent's default model, which cannot be switched; start a new session on {shown}"
+        )));
+    };
+    let needs_new = |why: &str| conflict(format!("{why}; start a new session on {shown}"));
+    let pinned = st.reg.get(&lv.meta.agent).is_none_or(|m| m.route_required);
+    if pinned || lv.meta.auth != aura_core::accounts::AuthSource::own(&lv.meta.agent) {
+        return Err(needs_new(
+            "this session runs on a gateway key or its model is pinned, so its model cannot change",
+        ));
+    }
+    let planned = {
+        let (st2, agent, build, cwd, sid, id2) = (
+            st.clone(),
+            lv.meta.agent.clone(),
+            lv.meta.build.clone(),
+            PathBuf::from(&lv.meta.cwd),
+            lv.meta.id.clone(),
+            new_id.clone(),
+        );
+        blocking(move || {
+            let st3 = st2.clone();
+            plan(
+                &st2.reg,
+                &PlanOpts {
+                    argv_override: st2.argv_overrides.get(&agent).cloned(),
+                    agent,
+                    build: Some(build),
+                    route: Some(id2),
+                    cwd,
+                    session: Some(sid),
+                    ..PlanOpts::default()
+                },
+                move || st3.gateway(),
+            )
+            .map_err(|e| format!("{e:#}"))
+        })
+        .await?
+        .map_err(bad)?
+    };
+    if planned.manifest.route_required || planned.auth != lv.meta.auth {
+        return Err(needs_new(
+            "that route is a gateway route or runs on another credential",
+        ));
+    }
+    let Some(value) = planned.switch_value() else {
+        return Err(needs_new("that route cannot be switched to in place"));
+    };
+    if cur.route.as_deref() == Some(new_id.as_str()) {
+        return Ok(Json(json!({"ok": true, "route": now})));
+    }
+    let (m, route) = (planned.manifest.clone(), Some(new_id.clone()));
+    let st3 = st.clone();
+    let (label, group) = blocking(move || route_label(&st3, &m, route.as_deref())).await?;
+    let billing = map_billing(&planned.billing, group.as_deref());
+    {
+        let mut g = lv.session.lock().await;
+        let Some(sess) = g.as_mut() else {
+            return Err(conflict("the session is closed"));
+        };
+        sess.switch_model(
+            value,
+            SwitchTo {
+                route: new_id.clone(),
+                billing: planned.billing.clone(),
+                expected_model: planned.expected_model.clone(),
+            },
+        )
         .await
-        .map_err(conflict)?;
-    Ok(Json(json!({"ok": true})))
+        .map_err(|e| conflict(format!("{e:#}")))?;
+    }
+    {
+        let mut s = lock(&lv.state);
+        s.cur = Current {
+            route: Some(new_id.clone()),
+            label,
+            billing,
+        };
+        if let Some(m) = planned.expected_model.clone() {
+            s.model_reported = Some(m);
+        }
+    }
+    st.publish_sessions();
+    Ok(Json(json!({"ok": true, "route": new_id})))
 }
 
 pub async fn close(State(st): St, Path(id): Path<String>) -> ApiResult {
