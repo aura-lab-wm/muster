@@ -63,15 +63,15 @@
 .sx-hop { display: contents; white-space: nowrap; }
 .sx-hop > * { flex: none; }
 .sx-hop .nm { font-size: 15.5px; font-weight: var(--display-weight); color: var(--ink); flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sx-hop .v { font-family: var(--code); font-size: 11.5px; color: var(--ink-3); flex: 0 100000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: -2px; }
+.sx-hop .v { font-family: var(--code); font-size: 11.5px; color: var(--ink-3); flex: 0 1000000000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: -2px; }
 .sx-ring { width: 9px; height: 9px; border: 1.5px solid var(--ink-3); border-radius: 50%; display: inline-block; flex: none; }
 .sx-ring.ok { border-color: var(--accent); background: var(--accent); }
-.sx-wire { flex: 0 1000 44px; height: 1.5px; background: var(--line-2); min-width: 12px; margin: 0 4px; }
+.sx-wire { flex: 0 1000000 44px; height: 1.5px; background: var(--line-2); min-width: 12px; margin: 0 4px; }
 .sx-hop .bi { margin-left: 2px; }
 .sx-acts { padding-left: 8px; }
 /* a narrow stage (1024 wide, the readout open) drops the three health rings before it cuts a name */
 .sx-stage { container-type: inline-size; }
-@container (max-width: 680px) { .sx-routeln .sx-ring { display: none; } }
+@container (max-width: 680px) { .sx-routeln .sx-ring { display: none; } .sx-routeln { padding: 0 16px; } .sx-wire { min-width: 8px; margin: 0 2px; } }
 .sx-acts { margin-left: auto; display: flex; gap: 6px; flex: none; }
 .sx-ib { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--line-2); background: var(--panel); color: var(--ink-2); cursor: pointer; padding: 0; border-radius: var(--radius-sm); }
 .sx-ib:hover { background: var(--sunken); color: var(--ink); }

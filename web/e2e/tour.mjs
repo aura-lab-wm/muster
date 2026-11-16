@@ -3,7 +3,8 @@
 // load, clipped text, horizontal overflow, where the search box sat) for each shot. Then the empty state (a fresh
 // AURA_HOME) and the error states (the API answering 500), each screen.
 // It fails (exit 1) on a console error, a screen that shifts by more than 0.01 while it loads, a page wider than the
-// window, or a search box that is not in the same place on every screen of one window size.
+// window, a search box that is not in the same place on every screen of one window size, or an agent, model or
+// provider name cut short where it is the row's name (the session's route line, the route rack, the lists).
 // Usage: node web/e2e/tour.mjs
 //   TOUR_OUT=<dir>          where the screenshots go
 //   TOUR_CWD=<folder>       the start folder
@@ -40,9 +41,19 @@ const measure = (page) => page.evaluate(() => {
     const cutX = el.scrollWidth > el.clientWidth + 1 && cs.overflowX !== "visible" && cs.overflowX !== "auto" && cs.overflowX !== "scroll";
     if (cutX) clipped.push({ text: el.textContent.trim().slice(0, 80), cls: el.className?.toString().slice(0, 40), ellipsis: cs.textOverflow === "ellipsis", w: Math.round(el.clientWidth), need: el.scrollWidth });
   }
+  // Names that must be read whole: an agent, model or provider cut to "Antigravi…" or "gemini-4-carbo" hides which one it is.
+  const namesCut = [];
+  for (const el of document.querySelectorAll(".sx-routeln .nm, .st-rt .rn .t, .st-it .nm, .rk-nm b, .dr-nm > .bi-row, .rb-t b, .sx-msg .w")) {
+    const box = el.getBoundingClientRect();
+    if (box.width === 0 || box.bottom < 0 || box.top > innerHeight) continue;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    if (range.getBoundingClientRect().width > box.width + 0.5) namesCut.push(el.textContent.trim().slice(0, 60));
+  }
   const s = document.querySelector(".chrome .search")?.getBoundingClientRect();
   return {
     clipped,
+    namesCut,
     pageOverflowX: document.documentElement.scrollWidth > innerWidth + 1 || document.body.scrollWidth > innerWidth + 1,
     cls: Math.round((window.__cls ?? 0) * 1000) / 1000,
     search: s && s.width > 0 ? `${Math.round(s.x)}+${Math.round(s.width)}` : null,
@@ -211,6 +222,7 @@ try {
   const errs = findings.flatMap((f) => f.errors.map((e) => `${f.shot}: ${e}`));
   const shifts = findings.filter((f) => f.loadCls != null && f.loadCls > 0.01).map((f) => `${f.shot} ${f.loadCls} [${f.loadShifts.join(" | ")}]`);
   const wide = findings.filter((f) => f.pageOverflowX).map((f) => f.shot);
+  const cut = findings.filter((f) => f.namesCut.length).map((f) => `${f.shot}: ${f.namesCut.join(", ")}`);
   const moved = [];
   for (const vp of viewports) {
     const at = new Set(findings.filter((f) => f.shot.startsWith(`${vp.width}-`) && f.search && !/palette/.test(f.shot)).map((f) => f.search));
@@ -221,5 +233,6 @@ try {
   console.log("layout shift on load > 0.01:", JSON.stringify(shifts));
   console.log("page wider than the window:", JSON.stringify(wide));
   console.log("search box moved:", JSON.stringify(moved));
-  if (errs.length || shifts.length || wide.length || moved.length) { console.log("TOUR FAIL"); process.exitCode = 1; } else console.log("TOUR PASS");
+  console.log("names cut short:", JSON.stringify(cut));
+  if (errs.length || shifts.length || wide.length || moved.length || cut.length) { console.log("TOUR FAIL"); process.exitCode = 1; } else console.log("TOUR PASS");
 } finally { await browser.close(); stopAura(aura.child); stopAura(empty.child); }

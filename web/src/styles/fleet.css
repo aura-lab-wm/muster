@@ -13,7 +13,7 @@
 
 .rackwrap { flex: 1; min-height: 0; overflow: auto; padding: 4px 32px 32px; }
 .rack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.rk-row { display: grid; grid-template-columns: 16px minmax(150px, 1.1fr) minmax(150px, 1.1fr) 84px 104px minmax(140px, 1.1fr) 84px 96px minmax(150px, 1.3fr) 84px 120px; column-gap: 14px; align-items: center; min-width: 0; }
+.rk-row { display: grid; grid-template-columns: 16px minmax(150px, 1.1fr) minmax(180px, 1.4fr) 80px 100px minmax(120px, 1fr) 84px 96px minmax(140px, 1.2fr) 84px 120px; column-gap: 14px; align-items: center; min-width: 0; }
 .rk-hdr { padding: 0 18px 2px 0; }
 .rk-hdr .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mod { background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); overflow: hidden; }
