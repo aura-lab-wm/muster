@@ -431,11 +431,12 @@ fn launch_rows() -> BTreeMap<String, Value> {
     m
 }
 
-/// `aura sessions`
+/// `aura sessions`. Each row carries `summary`: the session's `GET /api/v1/sessions` element.
 pub fn sessions(json_out: bool) -> Result<ExitCode> {
     let home = paths::aura_home();
     let launches = launch_rows();
     let turns = read_jsonl(&turns_path(&home));
+    let summaries = aura_server::report::session_summaries(&home);
     let mut list: Vec<Value> = Vec::new();
     for (sid, l) in &launches {
         let cwd = PathBuf::from(l["cwd"].as_str().unwrap_or("."));
@@ -458,6 +459,7 @@ pub fn sessions(json_out: bool) -> Result<ExitCode> {
             "billing": l["billing"], "cwd": l["cwd"], "start": l["start"], "end": l["end"],
             "exit": l["exit"], "agent_session_id": l["agent_session_id"],
             "turns": t, "snapshots": refs,
+            "summary": summaries.get(sid),
         }));
     }
     list.sort_by(|a, b| a["start"].as_str().cmp(&b["start"].as_str()));
@@ -470,15 +472,23 @@ pub fn sessions(json_out: bool) -> Result<ExitCode> {
         println!("no sessions recorded in {}", home.display());
     } else {
         for s in &list {
+            let sum = &s["summary"];
             println!(
-                "{}  {:7} {}  {} turn(s), {} snapshot(s)  {}",
+                "{}  {:6} {}  {}  {} turn(s), {} snapshot(s){}  {}",
                 s["session"].as_str().unwrap_or(""),
-                s["agent"].as_str().unwrap_or(""),
+                sum["status"].as_str().unwrap_or("-"),
+                sum["label"].as_str().or(s["agent"].as_str()).unwrap_or(""),
                 s["start"].as_str().unwrap_or(""),
                 s["turns"].as_array().map(Vec::len).unwrap_or(0),
                 s["snapshots"].as_array().map(Vec::len).unwrap_or(0),
+                crate::report::cost_words(&sum["cost"])
+                    .map(|c| format!(", {c}"))
+                    .unwrap_or_default(),
                 s["cwd"].as_str().unwrap_or("")
             );
+            if let Some(t) = sum["title"].as_str() {
+                println!("    {t}");
+            }
             for r in s["snapshots"].as_array().into_iter().flatten() {
                 println!("    {}", r["ref"].as_str().unwrap_or(""));
             }
@@ -527,7 +537,7 @@ pub fn undo(
 }
 
 /// The one session whose id is `q` or starts with `q` (launch rows and transcript folders).
-fn resolve_session(home: &std::path::Path, q: &str) -> Result<String> {
+pub(crate) fn resolve_session(home: &std::path::Path, q: &str) -> Result<String> {
     let q = q.trim().to_lowercase();
     if q.is_empty() || !q.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
         bail!("`{q}` is not a session id or a prefix of one (see `aura sessions`)");

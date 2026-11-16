@@ -1,0 +1,153 @@
+//! The documents the `aura` CLI prints, built by the same functions the `/api/v1` handlers call,
+//! so a command and its endpoint cannot disagree.
+//!
+//! The CLI is its own process with no live sessions: what the server adds from live sessions (their
+//! summaries, their `rate_limit` plan windows) is absent here, and everything else is the same.
+//! The reports read the hub's status for its identity; they never call the meter.
+
+use crate::api;
+use crate::money::Tools;
+use aura_core::registry::Registry;
+use aura_core::{doctor, paths, plan_windows, routes};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// The tool documents the reports read: the hub's status (its identity). The meter is not called.
+fn hub_tools() -> Tools {
+    let mut t = Tools::default();
+    match plan_windows::load_hub() {
+        Ok(v) => t.hub = Some(v),
+        Err(e) => t.hub_error = Some(e),
+    }
+    t
+}
+
+/// `GET /api/v1/doctor`: the checks, the saved probe sheets and each agent's sign-in state.
+pub fn doctor_report(reg: &Registry, aura_home: &Path) -> Value {
+    api::doctor_doc(reg, &doctor::inventory(reg), aura_home, &hub_tools())
+}
+
+/// `GET /api/v1/fleet`: one row per agent. The gateway catalogue is read at most once, and only
+/// when a last route is not one of the agent's plan routes.
+pub fn fleet_report(reg: &Registry, aura_home: &Path) -> Value {
+    let gw = std::cell::OnceCell::new();
+    api::fleet_doc(
+        reg,
+        &doctor::inventory(reg),
+        aura_home,
+        &hub_tools(),
+        &|| gw.get_or_init(routes::load_gateway).clone(),
+    )
+}
+
+/// What `aura routes` lists: the gateway catalogue, the plan windows, and per agent the
+/// `GET /api/v1/routes?agent=<name>&build=<build>` document.
+pub struct RoutesReport {
+    pub gateway: routes::Gateway,
+    pub plan_windows: plan_windows::Collected,
+    /// One document per agent, in registry order.
+    pub agents: Vec<Value>,
+}
+
+/// `GET /api/v1/routes` for each agent (`only` = just that one). Each row is the endpoint's row;
+/// the catalogue fields the endpoint leaves out (`api_base`, `cost_per_token`, `ctx`,
+/// `price_note`, `source`, `upstream`, the raw `billing` as `billing_raw`) are added beside it,
+/// and each agent document gets its route counts.
+pub fn routes_report(
+    reg: &Registry,
+    only: Option<&str>,
+    build: Option<&str>,
+    aura_home: &Path,
+) -> RoutesReport {
+    let tools = hub_tools();
+    let home = paths::home();
+    // the windows `/money` reports, from the same collection (no live session here)
+    let pw = plan_windows::collect(&plan_windows::Inputs {
+        live: Vec::new(),
+        hub: match &tools.hub {
+            Some(h) => Ok(h),
+            None => Err(tools.hub_error.as_deref()),
+        },
+        disk_home: Some(&home),
+        now: plan_windows::unix_now(),
+    });
+    let gw = routes::load_gateway();
+    let inv = doctor::inventory(reg);
+    let none = routes::Gateway::default();
+    let agents = reg
+        .agents
+        .iter()
+        .filter(|m| only.is_none_or(|a| a == m.name))
+        .map(|m| {
+            let mut doc = api::routes_doc(m, build, aura_home, &tools, &pw.windows, &inv, &gw);
+            let live =
+                routes::routes_live(m, &(if m.gateway { &gw } else { &none }).models, aura_home);
+            let by_id: BTreeMap<&str, &routes::Route> =
+                live.routes.iter().map(|r| (r.id.as_str(), r)).collect();
+            let rows = doc["routes"]
+                .as_array_mut()
+                .map(std::mem::take)
+                .unwrap_or_default();
+            let count = |k: &str| rows.iter().filter(|r| r["kind"] == k).count();
+            doc["route_count"] = json!(rows.len());
+            doc["plan_routes"] = json!(count("plan"));
+            doc["gateway_routes"] = json!(count("gateway"));
+            doc["routes"] = Value::Array(
+                rows.into_iter()
+                    .map(|row| {
+                        let r = by_id.get(row["id"].as_str().unwrap_or("")).copied();
+                        with_catalogue(row, r)
+                    })
+                    .collect(),
+            );
+            doc
+        })
+        .collect();
+    RoutesReport {
+        gateway: gw,
+        plan_windows: pw,
+        agents,
+    }
+}
+
+/// The endpoint's row with the catalogue fields it leaves out added; the endpoint's values win.
+fn with_catalogue(row: Value, route: Option<&routes::Route>) -> Value {
+    let Some(r) = route else {
+        return row;
+    };
+    let mut out = r.to_json();
+    out["billing_raw"] = json!(r.billing);
+    if let (Some(o), Value::Object(api_row)) = (out.as_object_mut(), row) {
+        o.extend(api_row);
+    }
+    out
+}
+
+/// `GET /api/v1/sessions` for every recorded session, keyed by id (the CLI has no live sessions).
+pub fn session_summaries(aura_home: &Path) -> BTreeMap<String, Value> {
+    crate::recent::load(aura_home)
+        .iter()
+        .map(|(id, r)| (id.clone(), crate::recent::summary(aura_home, id, r)))
+        .collect()
+}
+
+/// `GET /api/v1/sessions/{id}` of a recorded session.
+pub fn session_detail(aura_home: &Path, id: &str) -> Option<Value> {
+    api::recorded_detail(aura_home, id)
+}
+
+/// `GET /api/v1/sessions/{id}/changes` of a recorded session.
+pub fn session_changes(aura_home: &Path, id: &str) -> Result<Value, String> {
+    let cwd = api::recorded_cwd(aura_home, id).ok_or("no such session")?;
+    api::changes_doc(&cwd, id)
+}
+
+/// `GET /api/v1/sessions/{id}/diff?turn=<turn>&path=<path>` of a recorded session.
+pub fn session_diff(aura_home: &Path, id: &str, turn: u32, path: &str) -> Result<Value, String> {
+    let cwd = api::recorded_cwd(aura_home, id).ok_or("no such session")?;
+    api::diff_doc(&cwd, id, turn, path).map_err(|e| match e {
+        api::DiffErr::NoTurn => "no finished turn with that number".to_string(),
+        api::DiffErr::Snapshots(e) | api::DiffErr::Path(e) => e,
+    })
+}

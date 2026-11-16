@@ -98,50 +98,65 @@ pub async fn doctor(State(st): St, Query(q): Query<DoctorQ>) -> ApiResult {
                 &aura_core::probe::ProbeOpts::default(),
             );
         }
-        let mut v = doctor::doctor_json(&st.reg, &st.inventory());
-        v["probes"] = probes(&st.home, &st.reg);
-        // each agent's sign-in state: a fix line when it is not signed in or has no licence
-        let tools = crate::money::cached_tools(&st);
-        let hub_who = tools
-            .hub
-            .as_ref()
-            .and_then(aura_core::accounts::hub_identity);
-        let env = aura_core::accounts::Env::from_process();
-        for a in v["agents"].as_array_mut().into_iter().flatten() {
-            let Some(m) = a["name"].as_str().and_then(|n| st.reg.get(n)) else {
-                continue;
-            };
-            let l = aura_core::accounts::resolve_state(
-                m,
-                None,
-                &aura_core::paths::home(),
-                &st.home,
-                &env,
-                hub_who.as_ref(),
-            );
-            a["account"] = l.to_json();
-            if a["ready"] == true && l.fix.is_some() {
-                a["headline"] = json!(if l.state == "no_licence" {
-                    "No licence"
-                } else {
-                    "Not signed in"
-                });
-                a["fix"] = json!(l.fix);
-                a["ready"] = json!(false);
-            }
-        }
-        let ready = v["agents"]
-            .as_array()
-            .map_or(0, |x| x.iter().filter(|a| a["ready"] == true).count());
-        let total = v["agents"].as_array().map_or(0, Vec::len);
-        if v["summary"].is_object() {
-            v["summary"]["ready"] = json!(ready);
-            v["summary"]["need_attention"] = json!(total - ready);
-        }
-        v
+        doctor_doc(
+            &st.reg,
+            &st.inventory(),
+            &st.home,
+            &crate::money::cached_tools(&st),
+        )
     })
     .await?;
     Ok(Json(v))
+}
+
+/// The `/doctor` document: the checks, the saved probe sheets and each agent's sign-in state.
+/// `aura doctor` prints the same document (see `report.rs`).
+pub(crate) fn doctor_doc(
+    reg: &aura_core::registry::Registry,
+    inv: &doctor::Inventory,
+    aura_home: &FsPath,
+    tools: &crate::money::Tools,
+) -> Value {
+    let mut v = doctor::doctor_json(reg, inv);
+    v["probes"] = probes(aura_home, reg);
+    // each agent's sign-in state: a fix line when it is not signed in or has no licence
+    let hub_who = tools
+        .hub
+        .as_ref()
+        .and_then(aura_core::accounts::hub_identity);
+    let env = aura_core::accounts::Env::from_process();
+    for a in v["agents"].as_array_mut().into_iter().flatten() {
+        let Some(m) = a["name"].as_str().and_then(|n| reg.get(n)) else {
+            continue;
+        };
+        let l = aura_core::accounts::resolve_state(
+            m,
+            None,
+            &aura_core::paths::home(),
+            aura_home,
+            &env,
+            hub_who.as_ref(),
+        );
+        a["account"] = l.to_json();
+        if a["ready"] == true && l.fix.is_some() {
+            a["headline"] = json!(if l.state == "no_licence" {
+                "No licence"
+            } else {
+                "Not signed in"
+            });
+            a["fix"] = json!(l.fix);
+            a["ready"] = json!(false);
+        }
+    }
+    let ready = v["agents"]
+        .as_array()
+        .map_or(0, |x| x.iter().filter(|a| a["ready"] == true).count());
+    let total = v["agents"].as_array().map_or(0, Vec::len);
+    if v["summary"].is_object() {
+        v["summary"]["ready"] = json!(ready);
+        v["summary"]["need_attention"] = json!(total - ready);
+    }
+    v
 }
 
 /// The saved probe sheets (`aura probe` writes `<home>/probe/<agent>.json`), newest first. A sheet
@@ -202,29 +217,62 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
     let build_q = q.build;
     blocking(move || {
         let m = st.reg.get(&name).ok_or_else(|| {
-            not_found(format!("unknown agent {}", sanitize::clean_trunc(&name, 40)))
+            not_found(format!(
+                "unknown agent {}",
+                sanitize::clean_trunc(&name, 40)
+            ))
         })?;
-        // the account a launch of this agent's build (else its first) would use
-        let tools = crate::money::cached_tools(&st);
-        let hub_who = tools.hub.as_ref().and_then(aura_core::accounts::hub_identity);
-        let launch = aura_core::accounts::resolve_state(
-            m,
-            build_q.as_deref(),
-            &aura_core::paths::home(),
-            &st.home,
-            &aura_core::accounts::Env::from_process(),
-            hub_who.as_ref(),
-        );
-        let sel = launch.sel();
-        let inv = st.inventory();
-        let installed = inv.infos.iter().any(|i| i.name == m.name && i.installed);
         let gw = if m.gateway {
             st.gateway()
         } else {
             Default::default()
         };
+        let tools = crate::money::cached_tools(&st);
+        Ok(Json(routes_doc(
+            m,
+            build_q.as_deref(),
+            &st.home,
+            &tools,
+            &windows,
+            &st.inventory(),
+            &gw,
+        )))
+    })
+    .await?
+}
+
+/// The `/routes` document of one agent: every route with its health, price and plan use, and the
+/// account a launch of `build` (else the agent's first build) would use. `aura routes` prints the
+/// same rows (see `report.rs`). `windows` are the plan windows `/money` reports.
+pub(crate) fn routes_doc(
+    m: &Manifest,
+    build: Option<&str>,
+    aura_home: &FsPath,
+    tools: &crate::money::Tools,
+    windows: &[Value],
+    inv: &doctor::Inventory,
+    gw: &routes::Gateway,
+) -> Value {
+    {
+        // the account a launch of this agent's build (else its first) would use
+        let hub_who = tools
+            .hub
+            .as_ref()
+            .and_then(aura_core::accounts::hub_identity);
+        let launch = aura_core::accounts::resolve_state(
+            m,
+            build,
+            &aura_core::paths::home(),
+            aura_home,
+            &aura_core::accounts::Env::from_process(),
+            hub_who.as_ref(),
+        );
+        let sel = launch.sel();
+        let installed = inv.infos.iter().any(|i| i.name == m.name && i.installed);
+        let none = routes::Gateway::default();
+        let gw = if m.gateway { gw } else { &none };
         let launcher = routes::locate_rocco_agents().is_some();
-        let r = routes::routes_live(m, &gw.models, &st.home);
+        let r = routes::routes_live(m, &gw.models, aura_home);
         let list: Vec<Value> = r
             .routes
             .iter()
@@ -257,7 +305,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                 };
                 let price = route_price(x, billing);
                 // plan use comes from the shared plan-window code, the same as `aura routes`
-                let (plan_use, limit) = match plan_windows::route_plan_use(x, &windows, plan_windows::unix_now(), Some(&sel)) {
+                let (plan_use, limit) = match plan_windows::route_plan_use(x, windows, plan_windows::unix_now(), Some(&sel)) {
                     Some((t, l)) => (Some(t), l),
                     None => (None, None),
                 };
@@ -271,14 +319,13 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                 })
             })
             .collect();
-        Ok(Json(json!({
+        json!({
             "agent": m.name, "display": m.display, "installed": installed,
             "disabled": null, "routes": list, "account": launch.to_json(),
             "gateway": {"models": gw.models.len(), "error": gw.error},
             "banned_routes_dropped": r.banned_dropped,
-        })))
-    })
-    .await?
+        })
+    }
 }
 
 /// A plan route runs on the agent's own login. After a real start of this account was refused,
@@ -607,13 +654,35 @@ pub async fn accounts(State(st): St) -> ApiResult {
 pub async fn fleet(State(st): St) -> ApiResult {
     blocking(move || {
         let tools = crate::money::cached_tools(&st);
-        let hub_who = tools.hub.as_ref().and_then(aura_core::accounts::hub_identity);
+        Json(fleet_doc(
+            &st.reg,
+            &st.inventory(),
+            &st.home,
+            &tools,
+            &|| st.gateway(),
+        ))
+    })
+    .await
+}
+
+/// The `/fleet` rows: one per agent with its account, its last route and its sessions this week.
+/// `gateway` is read only when a last route is not a plan route. `aura fleet` prints the same rows.
+pub(crate) fn fleet_doc(
+    reg: &aura_core::registry::Registry,
+    inv: &doctor::Inventory,
+    aura_home: &FsPath,
+    tools: &crate::money::Tools,
+    gateway: &dyn Fn() -> routes::Gateway,
+) -> Value {
+    {
+        let hub_who = tools
+            .hub
+            .as_ref()
+            .and_then(aura_core::accounts::hub_identity);
         let acct_env = aura_core::accounts::Env::from_process();
-        let inv = st.inventory();
-        let rec = recent::load(&st.home);
+        let rec = recent::load(aura_home);
         let week_ago = now_secs().saturating_sub(7 * 86400);
-        let rows: Vec<Value> = st
-            .reg
+        let rows: Vec<Value> = reg
             .agents
             .iter()
             .zip(&inv.infos)
@@ -643,15 +712,15 @@ pub async fn fleet(State(st): St) -> ApiResult {
                 let last_route = last.and_then(|r| r.launch["route"].as_str());
                 let last_label = last_route.map(|id| {
                     let pick = |rs: Vec<routes::Route>| rs.into_iter().find(|r| r.id == id);
-                    pick(routes::routes_live(m, &[], &st.home).routes)
-                        .or_else(|| m.gateway.then(|| pick(routes::routes_live(m, &st.gateway().models, &st.home).routes)).flatten())
+                    pick(routes::routes_live(m, &[], aura_home).routes)
+                        .or_else(|| m.gateway.then(|| pick(routes::routes_live(m, &gateway().models, aura_home).routes)).flatten())
                         .map(|r| format!("{} · {}", r.model, r.where_.strip_suffix(" plan").unwrap_or(&r.where_)))
                         .unwrap_or_else(|| sanitize::clean_trunc(id, 60))
                 });
                 let (health_label, health_short) = fleet_health(i.installed, why.as_deref());
                 json!({
                     "agent": m.name, "display": m.display, "version": i.version, "driver": i.driver,
-                    "account": aura_core::accounts::resolve_state(m, None, &aura_core::paths::home(), &st.home, &acct_env, hub_who.as_ref()).to_json(),
+                    "account": aura_core::accounts::resolve_state(m, None, &aura_core::paths::home(), aura_home, &acct_env, hub_who.as_ref()).to_json(),
                     "last_route_label": last_label, "health_label": health_label, "health_short": health_short,
                     "builds": i.builds.iter().filter_map(|b| b["name"].as_str()).collect::<Vec<_>>(), "builds_info": i.builds, "patch_state": patch.map(|p| p.state.clone()),
                     "patch_drift": patch.and_then(|p| p.drift.clone()),
@@ -661,9 +730,8 @@ pub async fn fleet(State(st): St) -> ApiResult {
                 })
             })
             .collect();
-        Ok(Json(Value::Array(rows)))
-    })
-    .await?
+        Value::Array(rows)
+    }
 }
 
 /// The short status word and one short reason for a Fleet row; the full text stays in `health_reason`.
@@ -698,18 +766,23 @@ pub async fn session_detail(State(st): St, Path(id): Path<String>) -> ApiResult 
     }
     let home = st.home.clone();
     blocking(move || {
-        recent::load(&home)
-            .get(&id)
-            .map(|r| {
-                let mut v = recent::detail(&home, &id, r);
-                if let Some(c) = v["cwd"].as_str() {
-                    v["branch"] = json!(crate::util::git_branch(FsPath::new(c)));
-                }
-                Json(v)
-            })
+        recorded_detail(&home, &id)
+            .map(Json)
             .ok_or_else(|| not_found("no such session"))
     })
     .await?
+}
+
+/// The detail of a session from an earlier process, from the records, with its folder's branch.
+/// `aura sessions info` prints the same document.
+pub(crate) fn recorded_detail(home: &FsPath, id: &str) -> Option<Value> {
+    recent::load(home).get(id).map(|r| {
+        let mut v = recent::detail(home, id, r);
+        if let Some(c) = v["cwd"].as_str() {
+            v["branch"] = json!(crate::util::git_branch(FsPath::new(c)));
+        }
+        v
+    })
 }
 
 #[derive(Deserialize)]
@@ -1308,7 +1381,12 @@ fn session_cwd(st: &AppState, id: &str) -> Option<PathBuf> {
     if let Some(l) = st.live(id) {
         return Some(PathBuf::from(&l.meta.cwd));
     }
-    recent::load(&st.home)
+    recorded_cwd(&st.home, id)
+}
+
+/// The folder a recorded session ran in, from its launch row.
+pub(crate) fn recorded_cwd(home: &FsPath, id: &str) -> Option<PathBuf> {
+    recent::load(home)
         .get(id)
         .and_then(|r| r.launch["cwd"].as_str().map(PathBuf::from))
 }
@@ -1337,10 +1415,20 @@ fn ge(e: anyhow::Error) -> Response {
 pub async fn changes(State(st): St, Path(id): Path<String>) -> ApiResult {
     blocking(move || {
         let cwd = session_cwd(&st, &id).ok_or_else(|| not_found("no such session"))?;
-        let trees = turn_trees(&cwd, &id).map_err(conflict)?;
+        changes_doc(&cwd, &id).map(Json).map_err(conflict)
+    })
+    .await?
+}
+
+/// The `/changes` document: the files each finished turn changed, from the snapshot refs, and the
+/// session's total. `aura sessions changes` prints the same document.
+pub(crate) fn changes_doc(cwd: &FsPath, id: &str) -> Result<Value, String> {
+    {
+        let ge = |e: anyhow::Error| format!("{e:#}");
+        let trees = turn_trees(cwd, id)?;
         let mut turns = Vec::new();
         for (n, a, b) in &trees {
-            let files = snapshot::diff_stat(&cwd, a, b).map_err(ge)?;
+            let files = snapshot::diff_stat(cwd, a, b).map_err(ge)?;
             turns.push(json!({
                 "n": n, "snapshot": format!("refs/aura/{id}/{n}"),
                 "files": files.iter().map(|(p, ad, rm)| json!({"path": p, "added": ad, "removed": rm})).collect::<Vec<_>>(),
@@ -1348,15 +1436,14 @@ pub async fn changes(State(st): St, Path(id): Path<String>) -> ApiResult {
         }
         let session = match (trees.first(), trees.last()) {
             (Some(f), Some(l)) => {
-                let all = snapshot::diff_stat(&cwd, &f.1, &l.2).map_err(ge)?;
+                let all = snapshot::diff_stat(cwd, &f.1, &l.2).map_err(ge)?;
                 json!({"files": all.len(), "added": all.iter().map(|x| x.1).sum::<u64>(),
                        "removed": all.iter().map(|x| x.2).sum::<u64>()})
             }
             _ => json!({"files": 0, "added": 0, "removed": 0}),
         };
-        Ok(Json(json!({"turns": turns, "session": session})))
-    })
-    .await?
+        Ok(json!({"turns": turns, "session": session}))
+    }
 }
 
 #[derive(Deserialize)]
@@ -1368,18 +1455,36 @@ pub struct DiffQ {
 pub async fn diff(State(st): St, Path(id): Path<String>, Query(q): Query<DiffQ>) -> ApiResult {
     blocking(move || {
         let cwd = session_cwd(&st, &id).ok_or_else(|| not_found("no such session"))?;
-        let trees = turn_trees(&cwd, &id).map_err(conflict)?;
-        let (_, a, b) = trees
-            .iter()
-            .find(|t| t.0 == q.turn)
-            .ok_or_else(|| not_found("no finished turn with that number"))?;
-        let unified =
-            snapshot::diff_unified(&cwd, a, b, &q.path).map_err(|e| bad(format!("{e:#}")))?;
-        Ok(Json(
-            json!({"unified": sanitize::mask_secrets(&sanitize::clean_text(&unified))}),
-        ))
+        diff_doc(&cwd, &id, q.turn, &q.path)
+            .map(Json)
+            .map_err(|e| match e {
+                DiffErr::NoTurn => not_found("no finished turn with that number"),
+                DiffErr::Snapshots(e) => conflict(e),
+                DiffErr::Path(e) => bad(e),
+            })
     })
     .await?
+}
+
+/// Why a turn's diff cannot be shown.
+#[derive(Debug)]
+pub(crate) enum DiffErr {
+    /// No finished turn with that number.
+    NoTurn,
+    /// The snapshot refs could not be read.
+    Snapshots(String),
+    /// That path has no diff in that turn (or is not a usable path).
+    Path(String),
+}
+
+/// The `/diff` document: one file's unified diff in one finished turn, cleaned and masked.
+/// `aura sessions diff` prints the same text.
+pub(crate) fn diff_doc(cwd: &FsPath, id: &str, turn: u32, path: &str) -> Result<Value, DiffErr> {
+    let trees = turn_trees(cwd, id).map_err(DiffErr::Snapshots)?;
+    let (_, a, b) = trees.iter().find(|t| t.0 == turn).ok_or(DiffErr::NoTurn)?;
+    let unified =
+        snapshot::diff_unified(cwd, a, b, path).map_err(|e| DiffErr::Path(format!("{e:#}")))?;
+    Ok(json!({"unified": sanitize::mask_secrets(&sanitize::clean_text(&unified))}))
 }
 
 #[derive(Deserialize)]

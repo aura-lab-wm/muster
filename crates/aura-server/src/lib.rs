@@ -10,6 +10,7 @@ mod assets;
 mod live;
 mod money;
 mod recent;
+pub mod report;
 mod security;
 mod util;
 mod ws;
