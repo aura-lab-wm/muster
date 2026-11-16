@@ -80,7 +80,9 @@
 .menu button:hover, .menu button:focus-visible, .menu button[aria-selected="true"] { background: var(--sunken); }
 
 /* context tape */
-.sx-tape { flex: none; padding: 12px 22px 10px; border-bottom: 1px solid var(--line); }
+.sx-tape { flex: none; padding: 12px 22px 10px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 18px; }
+.sx-tape-in { flex: 1 1 auto; min-width: 0; }
+.sx-tape .cx-open { flex: none; height: 38px; }
 .sx-tbar { position: relative; display: flex; height: 22px; background: var(--sunken); border: 1px solid var(--line-2); border-radius: 4px; overflow: visible; }
 .sx-seg { display: flex; align-items: center; padding: 0 6px; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; color: var(--ink-2); border-right: 1px solid var(--bg); overflow: hidden; min-width: 0; }
 .sx-seg.base { background: var(--line-2); }
@@ -349,3 +351,17 @@
 .sx-comp .in { flex-wrap: wrap; }
 .sx-comp textarea { min-width: 220px; }
 @media (max-width: 1279px) { .sx-rail { flex-basis: 250px; } .sx-readout { width: 300px; } }
+
+/* the Claude status line under the composer: a dark strip in both themes, a caption beside it; fixed size, nothing moves */
+.sl { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, 220px); gap: 14px; align-items: center; margin: -6px 16px 14px; }
+.sl-strip { height: 54px; padding: 8px 12px; overflow: hidden; background: var(--chrome); color: var(--on-chrome-2); border: 1px solid var(--chrome-line); border-radius: var(--radius); font-family: var(--code); font-size: 12.5px; line-height: 19px; white-space: pre; }
+.sl-row { height: 19px; overflow: hidden; }
+.sl-strip .b { font-weight: 700; }
+.sl-strip .d { opacity: .62; }
+.sl-strip .i { font-style: italic; }
+.sl-strip .u { text-decoration: underline; }
+.sl-cap { display: grid; gap: 1px; min-width: 0; font-size: 11.5px; line-height: 16px; color: var(--ink-3); }
+.sl-cap .t, .sl-cap .m { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-cap .cmd { font-family: var(--code); color: var(--ink-2); }
+.sl-cap .err { color: var(--ink-2); }
+@media (max-width: 760px) { .sl { grid-template-columns: minmax(0, 1fr); margin: -6px 12px 10px; } .sl-cap { display: none; } }

@@ -2,8 +2,8 @@
 // Same-origin cookies carry the session; every write carries `X-Aura: 1`.
 import { normalizeEvents } from "./normalize";
 import type {
-  AccountsDoc, AgentsDoc, Billing, Bootstrap, ChangesDoc, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
-  Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, WsMessage,
+  AccountsDoc, AgentsDoc, Billing, Bootstrap, ChangesDoc, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
+  Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, StatusLineView, WsMessage,
 } from "./types";
 
 const BASE = "api/v1";
@@ -34,7 +34,8 @@ async function req<T>(method: "GET" | "POST", path: string, body?: unknown): Pro
     }
     throw new ApiError(res.status, msg);
   }
-  return (await res.json()) as T;
+  // a 202 can come with no body
+  try { return (await res.json()) as T; } catch { return {} as T; }
 }
 
 const enc = encodeURIComponent;
@@ -134,6 +135,11 @@ export const api = {
   changes: (id: string) => req<ChangesDoc>("GET", `/sessions/${enc(id)}/changes`),
   diff: (id: string, turn: number, path: string) =>
     req<{ unified: string }>("GET", `/sessions/${enc(id)}/diff?turn=${turn}&path=${enc(path)}`),
+  context: (id: string) => req<ContextView>("GET", `/sessions/${enc(id)}/context`),
+  /** Ask a live Claude session for a fresh breakdown (202; the answer arrives as a context_usage event). */
+  contextRefresh: (id: string) => req<{ ok?: boolean }>("POST", `/sessions/${enc(id)}/context/refresh`),
+  /** Only the width goes to the server; the command is never sent. */
+  statusline: (id: string, cols: number) => req<StatusLineView>("GET", `/sessions/${enc(id)}/statusline?cols=${Math.trunc(cols)}`),
   undo: (id: string, turn: number) => req<{ ok: boolean; redo_ref: string; restored?: number; removed?: number }>("POST", `/sessions/${enc(id)}/undo`, { turn }),
 };
 

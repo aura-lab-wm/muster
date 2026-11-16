@@ -1,0 +1,205 @@
+// The Context window's view model: what the page draws, computed from a ContextView. Pure functions, no React.
+import type { ContextPoint, ContextSnapshot, ContextView } from "../api/types";
+
+export interface StackRow { id: string; label: string; tokens: number; pctWindow: number; group: "base" | "messages" }
+export interface ToolRow { label: string; calls: number; tokens: number }
+export interface Trim { turn: number; drop: number; total: number }
+export interface McpServer { name: string; status: string; tools: number; tokens: number }
+
+export interface ContextModel {
+  turn: number | null;
+  total: number;
+  max: number;
+  /** The agent's compaction threshold, or null when it does not report one (no line is drawn then). */
+  threshold: number | null;
+  /** Where the compaction line sits, 0..1 of the window; null with no threshold. */
+  compactAt: number | null;
+  compaction: boolean;
+  /** Section ids the agent did not report (ContextView.not_reported); each section says so in its own body. */
+  notReported: Set<string>;
+  /** Whether any tool reports tokens (Claude's tools_by_type); false: the tokens column says not reported. */
+  hasToolTokens: boolean;
+  /** Rows of the used stack, bottom to top. Empty when the agent gives no breakdown. */
+  stack: StackRow[];
+  messagesRows: StackRow[];
+  messagesTotal: number;
+  deferred: { id: string; label: string; tokens: number }[];
+  buffer: number;
+  kpis: { used: number; pctWindow: number | null; cacheRead: number | null; toCompaction: number | null; toolCalls: number | null; mcpConnected: number | null; mcpTotal: number | null };
+  tools: ToolRow[];
+  toolsTokens: number;
+  mcp: {
+    status: { connected: number; needsAuth: number; pending: number; used: number; configured: number; other: number };
+    total: number;
+    inContext: number;
+    loaded: number;
+    instructions: number;
+    deferred: number;
+    connectedTools: number;
+    /** false: no MCP token figure at all (not reported, or none loaded and none deferred): the tokens say so. */
+    hasTokens: boolean;
+    top: McpServer[];
+  };
+  memory: ContextSnapshot["memory_files"];
+  skills: ContextSnapshot["skills"];
+  agents: ContextSnapshot["agents"];
+  commands: ContextSnapshot["slash_commands"];
+  series: ContextPoint[];
+  trims: Trim[];
+}
+
+const STACK_ORDER = ["system_prompt", "system_tools", "mcp_tools", "mcp_instructions", "custom_agents", "memory_files", "skills"];
+const LABELS: Record<string, string> = { in_context: "In context", mcp_tools: "MCP tools loaded", mcp_instructions: "MCP instructions", memory_files: "Memory files" };
+
+/** "mcp__openalex__openalex_search_entities" -> "MCP · openalex"; any other tool keeps its name. */
+export function mcpToolLabel(name: string): string {
+  const m = /^mcp__(.+?)__/.exec(name);
+  return m ? `MCP · ${m[1]}` : name;
+}
+
+/** A share of the window as the design writes it: "<0.1%", "1.2%", "13%". */
+export function pctText(p: number): string {
+  if (p < 0.05) return "<0.1%";
+  if (p < 10) return `${+p.toFixed(1)}%`;
+  return `${Math.round(p)}%`;
+}
+
+/** How many times the used part is stretched in the zoomed stack: the stack's height over the used part's height on the full bar. */
+export function zoomFactor(total: number, max: number, fullH: number, stackH: number): number {
+  if (total <= 0 || max <= 0 || fullH <= 0) return 1;
+  return stackH / (fullH * (total / max));
+}
+
+/** Heights for rows of these tokens that add up to `total`; a small row keeps `min` and the others share the rest. */
+export function rowHeights(tokens: number[], total: number, min: number): number[] {
+  const fixed = new Array<boolean>(tokens.length).fill(false);
+  let k = 0;
+  for (let guard = 0; guard <= tokens.length; guard++) {
+    const free = tokens.reduce((a, t, i) => a + (fixed[i] ? 0 : t), 0);
+    const room = total - min * fixed.filter(Boolean).length;
+    k = free > 0 ? room / free : 0;
+    let changed = false;
+    tokens.forEach((t, i) => { if (!fixed[i] && t * k < min) { fixed[i] = true; changed = true; } });
+    if (!changed) break;
+  }
+  return tokens.map((t, i) => (fixed[i] ? min : t * k));
+}
+
+/** Label positions: as close to each row's centre as they can be, `gap` apart, kept inside top..bottom, in order. */
+export function layoutLabels(centers: number[], gap: number, top: number, bottom: number): number[] {
+  const y: number[] = [];
+  centers.forEach((c, i) => { y.push(i === 0 ? Math.max(c, top) : Math.max(c, y[i - 1] + gap)); });
+  const n = y.length;
+  if (n && y[n - 1] > bottom) {
+    y[n - 1] = bottom;
+    for (let i = n - 2; i >= 0; i--) y[i] = Math.min(y[i], y[i + 1] - gap);
+  }
+  return y;
+}
+
+/** Token counts as the design writes them in tables: 31.0k, 0.45k, 134k (one decimal below 100k, none above). */
+export function tk(n: number): string {
+  if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 100_000) return `${Math.round(n / 1000)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  if (n <= 0) return "0";
+  return `${+(n / 1000).toFixed(2)}k`;
+}
+
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+
+export function contextModel(v: ContextView, fallbackMax?: number | null): ContextModel | null {
+  const l = v.latest;
+  const last = v.series.length ? v.series[v.series.length - 1] : null;
+  const total = l?.total ?? last?.total;
+  const max = l?.max || fallbackMax || 0;
+  if (total == null) return null;
+  const threshold = l?.autocompact_threshold ?? null;
+  const w = (t: number) => (max > 0 ? (t * 100) / max : 0);
+
+  const cats = l?.categories ?? [];
+  const byId = new Map(cats.map((c) => [c.id, c]));
+  const row = (id: string, label: string, tokens: number, group: "base" | "messages"): StackRow => ({ id, label, tokens, pctWindow: w(tokens), group });
+  const used = cats.filter((c) => c.kind === "used");
+  const base: StackRow[] = [];
+  for (const id of STACK_ORDER) { const c = byId.get(id); if (c && c.kind === "used" && c.tokens > 0) base.push(row(id, LABELS[id] ?? c.name, c.tokens, "base")); }
+  for (const c of used) if (c.id !== "messages" && !STACK_ORDER.includes(c.id) && c.tokens > 0) base.push(row(c.id, LABELS[c.id] ?? c.name, c.tokens, "base"));
+
+  let messagesRows: StackRow[] = [];
+  const msg = l?.messages;
+  if (msg) {
+    const parts: [string, string, number][] = [
+      ["user", "User", msg.user], ["assistant", "Assistant", msg.assistant], ["tool_calls", "Tool calls", msg.tool_calls],
+      ["tool_results", "Tool results", msg.tool_results], ["attachments", "Attachments", msg.attachments], ["other", "Other", msg.other],
+    ];
+    messagesRows = parts.filter(([, , t]) => t > 0).map(([id, label, t]) => row(id, label, t, "messages"));
+  }
+  const msgCat = byId.get("messages");
+  if (messagesRows.length === 0 && msgCat && msgCat.tokens > 0) messagesRows = [row("messages", "Messages", msgCat.tokens, "messages")];
+  const stack = [...base, ...messagesRows];
+
+  const servers = l?.mcp.servers ?? [];
+  const status = { connected: 0, needsAuth: 0, pending: 0, used: 0, configured: 0, other: 0 };
+  for (const s of servers) {
+    if (s.status === "connected") status.connected++;
+    else if (s.status === "needs-auth") status.needsAuth++;
+    else if (s.status === "pending") status.pending++;
+    else if (s.status === "used") status.used++;
+    else if (s.status === "configured") status.configured++;
+    else status.other++;
+  }
+
+  const calls = l?.tool_calls ?? [];
+  const toks = l?.messages.tools_by_type ?? [];
+  const agg = new Map<string, ToolRow>();
+  const bump = (name: string, c: number, t: number) => {
+    const label = mcpToolLabel(name);
+    const r = agg.get(label) ?? { label, calls: 0, tokens: 0 };
+    r.calls += c; r.tokens += t;
+    agg.set(label, r);
+  };
+  for (const c of calls) bump(c.name, c.calls, 0);
+  for (const t of toks) bump(t.name, 0, t.tokens);
+  const tools = [...agg.values()].sort((a, b) => b.calls - a.calls || b.tokens - a.tokens || a.label.localeCompare(b.label));
+
+  const trims: Trim[] = [];
+  v.series.forEach((p, i) => { if (p.trimmed) trims.push({ turn: p.turn, total: p.total, drop: i > 0 ? Math.max(0, v.series[i - 1].total - p.total) : 0 }); });
+
+  return {
+    turn: l?.turn ?? last?.turn ?? null,
+    total, max, threshold,
+    compactAt: threshold != null && max > 0 ? threshold / max : null,
+    compaction: threshold != null,
+    notReported: new Set(v.not_reported ?? []),
+    hasToolTokens: toks.some((t) => t.tokens > 0),
+    stack,
+    messagesRows,
+    messagesTotal: sum(messagesRows.map((r) => r.tokens)),
+    deferred: cats.filter((c) => c.kind === "deferred").map((c) => ({ id: c.id, label: c.name.replace(/ \(deferred\)$/, ""), tokens: c.tokens })),
+    buffer: threshold == null ? 0 : byId.get("autocompact_buffer")?.tokens ?? Math.max(0, max - threshold),
+    kpis: {
+      used: total,
+      pctWindow: max > 0 ? w(total) : null,
+      cacheRead: last?.cache_read ?? null,
+      toCompaction: max > 0 && threshold != null ? Math.max(0, threshold - total) : null,
+      toolCalls: l ? sum(calls.map((c) => c.calls)) : null,
+      mcpConnected: l ? status.connected : null,
+      mcpTotal: l ? servers.length : null,
+    },
+    tools,
+    toolsTokens: sum(toks.map((t) => t.tokens)),
+    mcp: {
+      status, total: servers.length,
+      inContext: (l?.mcp.tokens_loaded ?? 0) + (l?.mcp.tokens_instructions ?? 0),
+      loaded: l?.mcp.tokens_loaded ?? 0, instructions: l?.mcp.tokens_instructions ?? 0,
+      deferred: l?.mcp.tokens_deferred ?? 0,
+      hasTokens: !(v.not_reported ?? []).includes("mcp_tools") && (servers.some((x) => x.tokens > 0) || (l?.mcp.tokens_loaded ?? 0) + (l?.mcp.tokens_instructions ?? 0) + (l?.mcp.tokens_deferred ?? 0) > 0),
+      connectedTools: sum(servers.filter((s) => s.status === "connected").map((s) => s.tools)),
+      top: [...servers].sort((a, b) => b.tokens - a.tokens || b.tools - a.tools || a.name.localeCompare(b.name)).slice(0, 8),
+    },
+    memory: l?.memory_files ?? [],
+    skills: l?.skills ?? null, agents: l?.agents ?? null, commands: l?.slash_commands ?? null,
+    series: v.series,
+    trims,
+  };
+}

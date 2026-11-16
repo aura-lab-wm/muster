@@ -5,6 +5,9 @@ import { api, ApiError } from "../api/client";
 import type { PermOption, Route, SessionStatus } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { Chip, Meter, Rich } from "../components/ui";
+import { StatusStrip } from "../components/StatusStrip";
+import { openContext } from "../state/contextOpen";
+import { shellKind } from "../state/menubar";
 import { ReadoutSkeleton, TranscriptSkeleton, TurnsSkeleton } from "../components/Skeletons";
 import { useEscape, useExit } from "../components/overlay";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
@@ -312,6 +315,7 @@ function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState 
       <Tape summary={summary} log={log} />
       <Transcript summary={summary} log={log} hist={hist} agentName={displayOf(agents, summary.agent).split(" ")[0]} />
       {ended ? <EndedBar summary={summary} route={route} /> : <Composer summary={summary} log={log} routes={doc?.routes ?? []} route={route} />}
+      {!ended && summary.agent === "claude" && <StatusStrip key={summary.id} session={summary.id} />}
     </main>
   );
 }
@@ -360,6 +364,7 @@ function Tape({ summary, log }: { summary: SessionRow; log: SessionState | undef
   const tape = log ? contextTape(log) : [];
   return (
     <section className="sx-tape" aria-label="Context">
+     <div className="sx-tape-in">
       <div className="sx-tbar" role="img" aria-label={`Context ${tokens(used)} of ${tokens(size)}. ${cache ? `${tokens(cache)} served from cache. ` : ""}Compacts at 80 percent.`}>
         {tape.map((seg, i) => {
           const w = (seg.tokens / size) * 100;
@@ -381,6 +386,11 @@ function Tape({ summary, log }: { summary: SessionRow; log: SessionState | undef
         {cache != null && <span className="c"><b>{tokens(cache)}</b> from cache</span>}
         <span><b>{tokens(Math.max(0, size * 0.8 - used))}</b> to compaction</span>
       </div>
+     </div>
+      <button type="button" className="btn sm cx-open" aria-label="Open the context window" title="Inspect the whole context window" onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(summary.id)}>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="1" /><rect x="2.5" y="6.5" width="11" height="3" rx="1" /><rect x="2.5" y="10.5" width="11" height="3" rx="1" /></svg>
+        Context <span aria-hidden="true">↗</span>
+      </button>
     </section>
   );
 }

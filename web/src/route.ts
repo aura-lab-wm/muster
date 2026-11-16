@@ -25,3 +25,10 @@ export function useLoc(): Loc {
 export const go = (screen: Screen, id?: string | null) => {
   window.location.hash = href(screen, id);
 };
+
+/** `#/context/<session>`: the standalone Context window (no app nav). The id, or null for any other hash. */
+export function contextId(hash: string): string | null {
+  const parts = hash.replace(/^#\/?/, "").split("?")[0].split("/").filter(Boolean);
+  if (parts[0] !== "context" || !parts[1]) return null;
+  try { return decodeURIComponent(parts[1]); } catch { return null; }
+}

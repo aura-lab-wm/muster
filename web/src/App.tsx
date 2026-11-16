@@ -4,8 +4,9 @@ import { BrandIcon } from "./components/BrandIcon";
 import { Chrome } from "./components/Chrome";
 import { Palette, type Cmd } from "./components/Palette";
 import { ToastStack } from "./components/Toasts";
-import { go } from "./route";
+import { contextId, go } from "./route";
 import { useLoc } from "./route";
+import { ContextScreen } from "./screens/Context";
 import { LazyScreen, prefetchScreens } from "./screens/lazy";
 import { SessionsScreen } from "./screens/Sessions";
 import { StartScreen } from "./screens/Start";
@@ -158,7 +159,21 @@ function Shell() {
   );
 }
 
+/** #/context/<session>: its own window, so no app nav, search or shortcuts; the same store and theme. */
+function ContextShell({ id }: { id: string }) {
+  const [theme] = useTheme();
+  const { toast } = useStore();
+  return (
+    <div className={`app cx-app t-${theme}`}>
+      <ContextScreen id={id} />
+      <ToastStack toast={toast} />
+    </div>
+  );
+}
+
 export default function App() {
-  useEffect(() => { prefetchScreens(); }, []);
-  return <StoreProvider><Shell /></StoreProvider>;
+  useLoc(); // re-render on a hash change
+  const ctx = contextId(window.location.hash);
+  useEffect(() => { if (!ctx) prefetchScreens(); }, [ctx]);
+  return <StoreProvider>{ctx ? <ContextShell id={ctx} /> : <Shell />}</StoreProvider>;
 }
