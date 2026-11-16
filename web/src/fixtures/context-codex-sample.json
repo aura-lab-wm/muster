@@ -1,0 +1,266 @@
+{
+ "session": "00000000-0000-4000-8000-0000000000bb",
+ "agent": "codex",
+ "live": true,
+ "supported": true,
+ "reason": null,
+ "latest": {
+  "turn": 24,
+  "source": "aura: usage events + tool calls + ~/.codex/config.toml",
+  "model": "gpt-6-astra",
+  "total": 61200,
+  "max": 258400,
+  "autocompact_threshold": null,
+  "autocompact_enabled": null,
+  "categories": [
+   {
+    "id": "in_context",
+    "name": "In context (agent total)",
+    "tokens": 61200,
+    "kind": "used"
+   },
+   {
+    "id": "free_space",
+    "name": "Free space",
+    "tokens": 197200,
+    "kind": "free"
+   }
+  ],
+  "memory_files": [],
+  "mcp": {
+   "servers": [
+    {
+     "name": "openalex",
+     "status": "configured",
+     "tools": 0,
+     "tokens": 0
+    },
+    {
+     "name": "github",
+     "status": "configured",
+     "tools": 0,
+     "tokens": 0
+    }
+   ],
+   "tokens_loaded": 0,
+   "tokens_instructions": 0,
+   "tokens_deferred": 0
+  },
+  "agents": null,
+  "skills": null,
+  "slash_commands": null,
+  "messages": {
+   "tool_calls": 0,
+   "tool_results": 0,
+   "attachments": 0,
+   "assistant": 0,
+   "user": 0,
+   "other": 0,
+   "tools_by_type": [],
+   "attachments_by_type": []
+  },
+  "tool_calls": [
+   {
+    "name": "shell",
+    "calls": 41
+   },
+   {
+    "name": "apply_patch",
+    "calls": 9
+   },
+   {
+    "name": "mcp__openalex__search",
+    "calls": 2
+   }
+  ]
+ },
+ "series": [
+  {
+   "turn": 0,
+   "t": 1794810000000,
+   "total": 41850,
+   "cache_read": 11600,
+   "trimmed": false
+  },
+  {
+   "turn": 1,
+   "t": 1794810090000,
+   "total": 45900,
+   "cache_read": 39600,
+   "trimmed": false
+  },
+  {
+   "turn": 2,
+   "t": 1794810180000,
+   "total": 45900,
+   "cache_read": 39600,
+   "trimmed": false
+  },
+  {
+   "turn": 3,
+   "t": 1794810270000,
+   "total": 57150,
+   "cache_read": 50400,
+   "trimmed": false
+  },
+  {
+   "turn": 4,
+   "t": 1794810360000,
+   "total": 61200,
+   "cache_read": 54000,
+   "trimmed": false
+  },
+  {
+   "turn": 5,
+   "t": 1794810450000,
+   "total": 65700,
+   "cache_read": 57600,
+   "trimmed": false
+  },
+  {
+   "turn": 6,
+   "t": 1794810540000,
+   "total": 67950,
+   "cache_read": 59600,
+   "trimmed": false
+  },
+  {
+   "turn": 7,
+   "t": 1794810630000,
+   "total": 52650,
+   "cache_read": 46400,
+   "trimmed": true
+  },
+  {
+   "turn": 8,
+   "t": 1794810720000,
+   "total": 56250,
+   "cache_read": 50000,
+   "trimmed": false
+  },
+  {
+   "turn": 9,
+   "t": 1794810810000,
+   "total": 59850,
+   "cache_read": 53200,
+   "trimmed": false
+  },
+  {
+   "turn": 10,
+   "t": 1794810900000,
+   "total": 63450,
+   "cache_read": 56000,
+   "trimmed": false
+  },
+  {
+   "turn": 11,
+   "t": 1794810990000,
+   "total": 66150,
+   "cache_read": 58400,
+   "trimmed": false
+  },
+  {
+   "turn": 12,
+   "t": 1794811080000,
+   "total": 68400,
+   "cache_read": 60800,
+   "trimmed": false
+  },
+  {
+   "turn": 13,
+   "t": 1794811170000,
+   "total": 71550,
+   "cache_read": 63200,
+   "trimmed": false
+  },
+  {
+   "turn": 14,
+   "t": 1794811260000,
+   "total": 73800,
+   "cache_read": 65600,
+   "trimmed": false
+  },
+  {
+   "turn": 15,
+   "t": 1794811350000,
+   "total": 52200,
+   "cache_read": 45600,
+   "trimmed": true
+  },
+  {
+   "turn": 16,
+   "t": 1794811440000,
+   "total": 56250,
+   "cache_read": 47600,
+   "trimmed": false
+  },
+  {
+   "turn": 17,
+   "t": 1794811530000,
+   "total": 59850,
+   "cache_read": 52800,
+   "trimmed": false
+  },
+  {
+   "turn": 18,
+   "t": 1794811620000,
+   "total": 60750,
+   "cache_read": 54000,
+   "trimmed": false
+  },
+  {
+   "turn": 19,
+   "t": 1794811710000,
+   "total": 64350,
+   "cache_read": 56800,
+   "trimmed": false
+  },
+  {
+   "turn": 20,
+   "t": 1794811800000,
+   "total": 64800,
+   "cache_read": 57600,
+   "trimmed": false
+  },
+  {
+   "turn": 21,
+   "t": 1794811890000,
+   "total": 69750,
+   "cache_read": 60000,
+   "trimmed": false
+  },
+  {
+   "turn": 22,
+   "t": 1794811980000,
+   "total": 71550,
+   "cache_read": 62800,
+   "trimmed": false
+  },
+  {
+   "turn": 23,
+   "t": 1794812070000,
+   "total": 58050,
+   "cache_read": 51600,
+   "trimmed": true
+  },
+  {
+   "turn": 24,
+   "t": 1794812160000,
+   "total": 60300,
+   "cache_read": 53600,
+   "trimmed": false
+  }
+ ],
+ "origin": "aura",
+ "not_reported": [
+  "system_prompt",
+  "system_tools",
+  "custom_agents",
+  "memory_files",
+  "skills",
+  "slash_commands",
+  "messages_split",
+  "deferred",
+  "autocompact"
+ ]
+}

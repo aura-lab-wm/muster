@@ -208,6 +208,7 @@ impl ClaudeStream {
             title: describe(name, input),
             status: ToolStatus::Pending,
             locations: tool_locations(input),
+            tool: Some(name.to_string()),
         });
         if name == "TodoWrite" {
             let entries: Vec<PlanEntry> = input

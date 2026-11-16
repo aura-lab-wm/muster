@@ -167,3 +167,52 @@ on a Claude plan route.
 4. **Design rules:** Fira Sans for text, Menlo for code; tokens only (`web/src/styles/tokens.css`),
    with no colour literals outside the status-line spans; light and dark themes; no layout shift;
    it must fit 1280×860 with no page scroll.
+
+## All agents, same UI (operator, 2026-11-16: "the context analyzer and mcp as well as tool calls, is available for all the coding agent with no change whatsoever in the UI")
+
+The window, the KPIs, the tool calls and MCP are the same for EVERY agent (Claude, Codex, Grok, agy,
+Qwen, Kimi, Copilot, Muse, DSH). The UI never branches on the agent: it renders one `ContextView`
+shape, and a section the agent does not report keeps its place and says "not reported by <Agent>".
+The status line strip stays Claude-only (it is HIS Claude status line).
+
+Seam changes (lead, this commit):
+- `Body::ToolCall` gains `tool: Option<String>`, the agent's own tool name (serde default, so old
+  logs still read). The drivers fill it: Claude with the `tool_use` name (`Bash`,
+  `mcp__<server>__<tool>`); Codex with `shell` / `apply_patch`; ACP with the tool call's `kind`.
+- `ContextView` gains `origin: "agent" | "aura"` and `not_reported: string[]`.
+  The `not_reported` ids are: system_prompt, system_tools, custom_agents, memory_files, skills,
+  slash_commands, messages_split, deferred, autocompact, mcp_tools.
+- Fixture `web/src/fixtures/context-codex-sample.json`: a Codex view that aura built.
+
+Backend (the ctx-back worker):
+- **Tool calls**, for every agent, are counted by the SERVER from the session's `tool_call` events,
+  by `tool` (falling back to the `kind` name). This replaces the driver-side count; Claude's
+  `tools_by_type` tokens stay as an extra.
+- **Codex driver:** map the `mcpToolCall` items to `ToolCall` with
+  `tool: "mcp__<server>__<tool>"`, and map `webSearch` and other tool-like item types too (read
+  the installed Codex's protocol schema: `codex app-server generate-json-schema --out <dir>`).
+  Today they are unmapped.
+- **Snapshot for agents other than Claude:** `origin:"aura"`, built from:
+  - the latest `usage` event: `total` = `context_used`, `max` = `context_size` (Codex reports
+    `modelContextWindow`);
+  - categories: `in_context` (`total`) and `free_space`;
+  - the counted tool calls;
+  - MCP servers from (a) the MCP tool calls seen, with status "used", and (b) the agent's own MCP
+    config.
+- **MCP config:** the agent manifest (`agents/*.toml`) gets an optional list of
+  `{ path, format }` with format `codex-toml` (`[mcp_servers.<name>]`) or `json-mcpServers`
+  (`{"mcpServers": {<name>: …}}`), read for server NAMES only, status "configured". Never read or
+  return values (they hold tokens). Check every installed agent's real config location read-only
+  and fill the manifests you can prove; report the ones you cannot.
+- **`not_reported`** lists what the agent did not report. Claude: `[]`, unless a request failed.
+- **CLI:** `aura sessions context` works for every agent.
+
+Frontend (the ctx-front worker):
+- Exactly ONE layout for every agent. Every section is always present; missing data shows "not
+  reported by <Agent>" in that section's own body, at the same size, with no layout shift.
+  - The memory-map column shows the agent's categories: for an aura-built view that is
+    "In context" plus free space.
+  - The compaction line shows only when `autocompact_threshold` is set. Otherwise it reads
+    "compaction: not reported" in the same place.
+- The "Context ↗" entry is on every agent's session, not only Claude's.
+- Render the Codex fixture too, at 1280×860, and check that it uses the same layout as Claude's.
