@@ -25,6 +25,7 @@ fn opts(agent: &str, route: &str, cwd: &Path, log: &Path) -> PlanOpts {
             id: route.into(),
             name: route.into(),
             current: true,
+            endpoint: None,
         }]),
         argv_override: Some(vec![
             py.into(),
