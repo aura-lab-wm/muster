@@ -9,6 +9,7 @@
   hang      one chunk, then waits; session/cancel ends the turn with stopReason cancelled
   autherr   session/new answers an auth error
   secreterr session/new answers an error that echoes fake credentials
+  initerr   initialize answers an error that echoes fake credentials (header, camelCase field, array value)
   nomodel   session/new reports no model
   permedit  like perm, and like edit: it edits a.txt and new.txt, then asks permission
   shelledit like edit, but the tool call carries no structured diff (a shell edit), so only the snapshot sees the change
@@ -93,6 +94,11 @@ turn = 0
 while True:
     msg = read()
     m = msg.get("method")
+    if m == "initialize" and mode == "initerr":
+        out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000,
+             "message": "init failed: Cookie: session=FAKE-COOKIE-123; theme=x",
+             "data": {"refreshToken": "FAKE-REFRESH-456", "clientSecret": ["FAKE-ARRAY-789"], "note": "Authorization: Basic RkFLRS1CQVNJQw=="}}})
+        continue
     if m == "initialize":
         out({"jsonrpc": "2.0", "id": msg["id"], "result": {
             "protocolVersion": 1, "agentInfo": {"name": "fake-acp", "version": "0.0.1"},
