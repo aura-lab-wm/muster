@@ -1,5 +1,6 @@
 import { useState } from "react";
-import type { Route } from "../api/types";
+import type { LaunchAccount, Route } from "../api/types";
+import { Who } from "./Who";
 import { price, tokens } from "../format";
 import { BrandIcon } from "./BrandIcon";
 import { Chip } from "./ui";
@@ -32,9 +33,11 @@ export function shownRoutes(routes: Route[], open: boolean, selectedId: string |
  * and its models (folded to the first few; "Show all" or "Expand all" opens them). Picking a model shows it in
  * the side panel.
  */
-export function RouteBoard({ groups, agentsOf, selectedId, onPick, platform, expandAll }: {
+export function RouteBoard({ groups, agentsOf, accountsOf, selectedId, onPick, platform, expandAll }: {
   groups: BoardGroup[];
   agentsOf: (routes: Route[]) => BoardAgent[];
+  /** The accounts a plan column's routes would launch with (one per distinct account). */
+  accountsOf?: (g: BoardGroup) => LaunchAccount[];
   selectedId: string | null;
   onPick: (id: string) => void;
   platform?: string;
@@ -53,6 +56,9 @@ export function RouteBoard({ groups, agentsOf, selectedId, onPick, platform, exp
             <header className="rb-h">
               <div className="rb-t"><BrandIcon kind="provider" id={g.title} name={g.title} size={22} /><b>{g.title}</b><Chip billing={g.billing} platform={platform} /></div>
               <div className="rb-meta"><b>{g.routes.length}</b> route{g.routes.length === 1 ? "" : "s"} · {up} answering</div>
+              {g.billing === "plan" && accountsOf && accountsOf(g).length > 0 && (
+                <div className="rb-acct" data-testid="board-accounts">for {accountsOf(g).map((a, i) => <span key={a.account?.key ?? a.label}>{i > 0 ? ", " : ""}<Who label={a.label} email={a.account?.email} /></span>)}</div>
+              )}
               {agents.length > 0 && (
                 <div className="rb-agents" aria-label={`Used by ${agents.map((a) => a.display).join(", ")}`}>
                   {agents.map((a) => <span key={a.name} title={a.display}><BrandIcon kind="agent" id={a.name} name={a.display} size={16} /></span>)}

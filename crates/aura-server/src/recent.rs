@@ -36,6 +36,17 @@ pub fn load(home: &Path) -> BTreeMap<String, Rec> {
     m
 }
 
+/// The folder the Start screen offers: where the most recent session ran, if that folder still
+/// exists, else the home folder. Never a folder that is gone.
+pub fn default_folder(recs: &BTreeMap<String, Rec>, home: &Path) -> std::path::PathBuf {
+    recs.values()
+        .filter_map(|r| Some((r.launch["start"].as_str()?, r.launch["cwd"].as_str()?)))
+        .max_by_key(|(start, _)| *start)
+        .map(|(_, cwd)| std::path::PathBuf::from(cwd))
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .unwrap_or_else(|| home.to_path_buf())
+}
+
 pub fn billing_of(l: &Value) -> &'static str {
     let route = l["route"].as_str();
     map_billing(
@@ -82,7 +93,7 @@ fn label_of(agent: &str, route: Option<&str>) -> String {
         return format!("{display} · default");
     };
     let plan = m.and_then(|m| {
-        routes::routes_for(m, &[])
+        routes::routes_live(m, &[], &aura_core::paths::aura_home())
             .routes
             .into_iter()
             .find(|r| r.id == route)
@@ -221,5 +232,35 @@ mod turn_count_tests {
         assert_eq!(super::turn_count(0, true), 1);
         assert_eq!(super::turn_count(0, false), 0);
         assert_eq!(super::turn_count(3, true), 3);
+    }
+}
+
+#[cfg(test)]
+mod default_folder_tests {
+    use super::*;
+
+    fn rec(start: &str, cwd: &str) -> Rec {
+        Rec {
+            launch: json!({"start": start, "cwd": cwd}),
+            turns: vec![],
+        }
+    }
+
+    #[test]
+    fn the_folder_of_the_most_recent_session_if_it_still_exists_else_home() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let home = d.path().join("home");
+        let mut m = BTreeMap::new();
+        m.insert("1".into(), rec("2026-11-15T10:00:00Z", a.to_str().unwrap()));
+        m.insert("2".into(), rec("2026-11-15T11:00:00Z", b.to_str().unwrap()));
+        assert_eq!(default_folder(&m, &home), b);
+        // the most recent folder is gone: home, never a path that no longer exists
+        std::fs::remove_dir(&b).unwrap();
+        assert_eq!(default_folder(&m, &home), home);
+        // no sessions at all
+        assert_eq!(default_folder(&BTreeMap::new(), &home), home);
     }
 }

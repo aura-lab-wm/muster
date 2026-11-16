@@ -211,3 +211,107 @@ async fn a_prompt_title_is_masked_in_the_session_detail() {
         .await;
     s.stop().await;
 }
+
+#[tokio::test]
+async fn closing_a_session_that_ended_in_error_is_a_quiet_200_not_a_409() {
+    // the agent refuses to start: the session ends in `error` and never opens
+    let s = Srv::new(&[("grok", fake("agent_acp.py", "autherr"))]).await;
+    let r = s
+        .post(
+            "/api/v1/sessions",
+            json!({"agent": "grok", "cwd": s.repo(), "permission": "bypass"}),
+        )
+        .await;
+    let id = r.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut status = String::new();
+    for _ in 0..100 {
+        let all = s.get_json("/api/v1/sessions").await;
+        status = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == id.as_str())
+            .map(|x| x["status"].as_str().unwrap_or("").to_string())
+            .unwrap_or_default();
+        if status == "error" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(status, "error");
+    for _ in 0..2 {
+        let r = s
+            .post(&format!("/api/v1/sessions/{id}/close"), json!({}))
+            .await;
+        assert_eq!(r.status(), 200, "closing an ended session");
+    }
+    s.stop().await;
+}
+
+#[cfg(unix)]
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn closing_a_session_whose_prompt_failed_terminates_the_child_that_survived_it() {
+    let log = std::env::temp_dir().join(format!("aura-pfstub-{}.log", std::process::id()));
+    let pidfile = format!("{}.pid", log.display());
+    let _ = std::fs::remove_file(&pidfile);
+    let mut argv = fake("agent_acp.py", "pfstub");
+    argv.push(log.to_string_lossy().into_owned());
+    let s = Srv::new(&[("grok", argv)]).await;
+    let id = s.start_session("grok", "bypass").await;
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "go"}),
+    )
+    .await;
+    // the prompt fails and the child survives (it ignores stdin closing, so only a kill ends it)
+    let pid = std::fs::read_to_string(&pidfile).expect("the fixture wrote its pid");
+    let pid = pid.trim().to_string();
+    let mut seen = false;
+    for _ in 0..100 {
+        let ev = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+        if ev.to_string().contains("429") {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(seen, "the prompt error reaches the session's events");
+    assert!(alive(&pid), "the child survives the prompt error");
+    let r = s
+        .post(&format!("/api/v1/sessions/{id}/close"), json!({}))
+        .await;
+    assert_eq!(r.status(), 200);
+    let mut gone = false;
+    for _ in 0..100 {
+        if !alive(&pid) {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if !gone {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid])
+            .status();
+    }
+    s.stop().await;
+    let _ = std::fs::remove_file(&log);
+    let _ = std::fs::remove_file(&pidfile);
+    assert!(
+        gone,
+        "closing the session must terminate its child (pid {pid})"
+    );
+}

@@ -3,6 +3,7 @@ display = "Kimi Code"
 driver = "acp"
 version_args = ["--version"]
 headless_args = ["acp"]
+plan_where = "Moonshot plan"
 gateway = true
 
 [binary]

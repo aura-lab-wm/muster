@@ -51,6 +51,38 @@ pub struct Gateway {
     pub error: Option<String>,
     /// Rows dropped for an id outside the route-id grammar.
     pub rejected_ids: usize,
+    /// Gateway models the spend guard refuses (HTTP 402) until the operator confirms a price:
+    /// read from `agent-patcher quota prices` (read-only; aura never sets a price).
+    pub unpriced: std::collections::BTreeSet<String>,
+}
+
+/// The model ids `agent-patcher quota prices` lists as `UNPRICED`: one line per model, the id first.
+pub fn parse_unpriced(text: &str) -> std::collections::BTreeSet<String> {
+    text.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            let id = w.next()?;
+            let rest: Vec<&str> = w.collect();
+            (rest.first() == Some(&"UNPRICED") && valid_id(id)).then(|| id.to_string())
+        })
+        .collect()
+}
+
+/// The prices the gateway's spend guard has not confirmed. Best effort: no tool, a failure or a
+/// timeout means "nothing known", never an error for the route list.
+pub fn load_unpriced() -> std::collections::BTreeSet<String> {
+    let Some(bin) = crate::patcher::locate() else {
+        return Default::default();
+    };
+    let argv = vec![
+        bin.to_string_lossy().into_owned(),
+        "quota".into(),
+        "prices".into(),
+    ];
+    match proc::run(&argv, Duration::from_secs(10)) {
+        Ok(o) if o.success() => parse_unpriced(&o.stdout_text()),
+        _ => Default::default(),
+    }
 }
 
 /// `$AURA_ROCCO_AGENTS`, `rocco-agents` on `$PATH`, then the two known checkouts.
@@ -75,6 +107,12 @@ pub fn parse_catalog(text: &str) -> Result<Vec<GatewayModel>> {
 }
 
 pub fn load_gateway() -> Gateway {
+    let mut g = load_catalog();
+    g.unpriced = load_unpriced();
+    g
+}
+
+fn load_catalog() -> Gateway {
     let Some(bin) = locate_rocco_agents() else {
         return Gateway {
             error: Some("rocco-agents not found".into()),
@@ -96,6 +134,7 @@ pub fn load_gateway() -> Gateway {
                     models,
                     source: Some(bin),
                     error: None,
+                    ..Default::default()
                 }
             }
             Err(e) => Gateway {
@@ -268,6 +307,110 @@ pub fn routes_for(m: &Manifest, gw: &[GatewayModel]) -> AgentRoutes {
     }
     order_plan_routes(&mut out.routes);
     out
+}
+
+/// The route id of "the model the agent picks itself", for an ACP agent whose catalogue is not
+/// known yet.
+pub const DEFAULT_ROUTE: &str = "default";
+
+/// Does this agent's route list grow from the models it offers over ACP? DSH never does: it is
+/// pinned to the gateway and starts only on a route the user picked.
+pub fn lists_offered_models(m: &Manifest) -> bool {
+    m.driver == crate::manifest::Driver::Acp && !m.route_required
+}
+
+/// Is a model an agent advertises really a gateway route? An agent that is wired to the rocco
+/// gateway lists the gateway's models too: those are gateway routes (billed there), never plan
+/// routes. The route listing and the launch planner both decide with this one function.
+pub fn offered_is_gateway(m: &Manifest, gw: &[GatewayModel], id: &str) -> bool {
+    let bare = id.strip_prefix("rocco/").unwrap_or(id);
+    m.gateway && (id.starts_with("rocco/") || gw.iter().any(|g| g.id == bare))
+}
+
+/// [`routes_for`] plus what the agent itself offers: the manifest's plan routes, then one plan
+/// route per offered model (deduped by id, the denylist applied again), then the gateway rows. An
+/// ACP agent with no known catalogue (`offered` is `None` or empty) still gets one
+/// "Default model" route, so it can always start.
+pub fn routes_with_catalogue(
+    m: &Manifest,
+    gw: &[GatewayModel],
+    offered: Option<&[crate::catalogue::Offered]>,
+) -> AgentRoutes {
+    let mut out = routes_for(m, gw);
+    if !lists_offered_models(m) {
+        return out;
+    }
+    let where_ = sanitize::clean(m.plan_where.as_deref().unwrap_or("your plan"));
+    let mut extra: Vec<Route> = Vec::new();
+    let mut seen: Vec<String> = out.routes.iter().map(|r| r.id.clone()).collect();
+    for o in offered.unwrap_or(&[]) {
+        if denylist::is_banned(&o.id) || denylist::is_banned(&o.name) {
+            out.banned_dropped += 1;
+            continue;
+        }
+        if !valid_id(&o.id) || seen.contains(&o.id) {
+            continue;
+        }
+        // An agent that is wired to the rocco gateway lists the gateway's models too; those are
+        // gateway routes (billed there), never plan routes.
+        if offered_is_gateway(m, gw, &o.id) {
+            continue;
+        }
+        seen.push(o.id.clone());
+        let model = sanitize::clean(&o.id);
+        extra.push(Route {
+            agent: m.name.clone(),
+            id: model.clone(),
+            kind: "plan",
+            where_: where_.clone(),
+            label: labels::compose(&m.display, &model, &where_, false),
+            where_note: labels::where_note("plan", &where_, "plan"),
+            model,
+            billing: "plan".into(),
+            group: None,
+            ctx: None,
+            vision: None,
+            reasoning: None,
+            cost_per_token: None,
+            api_base: None,
+            upstream: None,
+            source: format!("{} session/new models (probe sheet)", m.name),
+        });
+    }
+    if extra.is_empty() && offered.is_none_or(|o| o.is_empty()) {
+        let model = format!("Default model (what {} picks)", m.display);
+        extra.push(Route {
+            agent: m.name.clone(),
+            id: DEFAULT_ROUTE.into(),
+            kind: "plan",
+            where_: where_.clone(),
+            label: labels::compose(&m.display, &model, &where_, false),
+            where_note: labels::where_note("plan", &where_, "plan"),
+            model,
+            billing: "plan".into(),
+            group: None,
+            ctx: None,
+            vision: None,
+            reasoning: None,
+            cost_per_token: None,
+            api_base: None,
+            upstream: None,
+            source: "the agent's own default; its model list is not known yet".into(),
+        });
+    }
+    let at = out
+        .routes
+        .iter()
+        .position(|r| r.kind != "plan")
+        .unwrap_or(out.routes.len());
+    out.routes.splice(at..at, extra);
+    out
+}
+
+/// [`routes_with_catalogue`] with the catalogue saved under `home` by the last probe.
+pub fn routes_live(m: &Manifest, gw: &[GatewayModel], home: &std::path::Path) -> AgentRoutes {
+    let cat = crate::catalogue::load(home, &m.name);
+    routes_with_catalogue(m, gw, cat.as_deref())
 }
 
 /// A built-in alias (`Sonnet · newest alias`) follows the explicit routes of its family.
@@ -626,5 +769,168 @@ mod tests {
         for bad in ["x; rm -rf", "a\u{1b}b", "", &"a".repeat(121)] {
             assert!(!valid_id(bad), "{bad:?}");
         }
+    }
+
+    fn off(ids: &[&str]) -> Vec<crate::catalogue::Offered> {
+        ids.iter()
+            .map(|i| crate::catalogue::Offered {
+                id: (*i).into(),
+                name: (*i).into(),
+                current: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_acp_agent_lists_its_offered_models_as_plan_routes_after_the_manifest_ones() {
+        let reg = Registry::builtin().unwrap();
+        let grok = reg.get("grok").unwrap();
+        let o = off(&["grok-4.7", "grok-5-mini", "grok-5-mini", "has space"]);
+        let r = routes_with_catalogue(grok, &[], Some(&o));
+        let ids: Vec<_> = r.routes.iter().map(|x| x.id.as_str()).collect();
+        // the manifest's grok-4.7 is kept once; the offered duplicate and the bad id are not listed
+        assert_eq!(ids, ["grok-4.7", "grok-5-mini"]);
+        let x = &r.routes[1];
+        assert_eq!(
+            (x.kind, x.billing.as_str(), x.where_.as_str()),
+            ("plan", "plan", "xAI plan")
+        );
+        assert_eq!(x.where_note, "xAI \u{b7} your plan");
+        assert_eq!(x.label, "Grok \u{b7} grok-5-mini \u{b7} xAI plan");
+        // offered models come before any gateway route
+        let gw = [GatewayModel {
+            id: "claude-nearai-q".into(),
+            group: "NEAR".into(),
+            label: "q".into(),
+            ctx: 1,
+            vision: false,
+            reasoning: false,
+            cost_per_token: CostPerToken {
+                input: None,
+                out: None,
+                cache_read: None,
+            },
+            billing: "metered".into(),
+            api_base: "x".into(),
+            upstream: "y".into(),
+        }];
+        let r = routes_with_catalogue(grok, &gw, Some(&o));
+        assert_eq!(r.routes.last().unwrap().kind, "gateway");
+        assert_eq!(r.routes[1].id, "grok-5-mini");
+    }
+
+    #[test]
+    fn gateway_models_an_agent_lists_are_not_plan_routes() {
+        let reg = Registry::builtin().unwrap();
+        let o = off(&["grok-5-mini", "rocco/claude-nearai-q", "claude-nearai-q"]);
+        let gw = [GatewayModel {
+            id: "claude-nearai-q".into(),
+            group: "NEAR".into(),
+            label: "q".into(),
+            ctx: 1,
+            vision: false,
+            reasoning: false,
+            cost_per_token: CostPerToken {
+                input: None,
+                out: None,
+                cache_read: None,
+            },
+            billing: "metered".into(),
+            api_base: "x".into(),
+            upstream: "y".into(),
+        }];
+        let r = routes_with_catalogue(reg.get("grok").unwrap(), &gw, Some(&o));
+        let plan: Vec<_> = r
+            .routes
+            .iter()
+            .filter(|x| x.kind == "plan")
+            .map(|x| x.id.as_str())
+            .collect();
+        assert_eq!(plan, ["grok-4.7", "grok-5-mini"]);
+        let r = routes_with_catalogue(reg.get("grok").unwrap(), &[], Some(&o));
+        assert!(r.routes.iter().all(|x| !x.id.starts_with("rocco/")));
+    }
+
+    #[test]
+    fn an_all_filtered_list_gets_no_default_route_but_an_unknown_one_does() {
+        let reg = crate::registry::Registry::builtin().unwrap();
+        let m = reg.get("agy").unwrap();
+        let b = denylist::BANNED_FAMILY;
+        let all = crate::catalogue::parse_session_new(
+            &serde_json::json!({"models": {"availableModels": [{"modelId": format!("{b}-x")}]}}),
+        );
+        let r = routes_with_catalogue(m, &[], Some(&all));
+        assert!(
+            r.routes.iter().all(|x| x.id != DEFAULT_ROUTE),
+            "default stands in for nothing"
+        );
+        let r = routes_with_catalogue(m, &[], None);
+        assert!(r.routes.iter().any(|x| x.id == DEFAULT_ROUTE));
+    }
+
+    #[test]
+    fn a_banned_offered_model_never_becomes_a_route() {
+        let reg = Registry::builtin().unwrap();
+        let b = denylist::BANNED_FAMILY;
+        let o = vec![
+            crate::catalogue::Offered {
+                id: format!("x-{b}"),
+                name: "n".into(),
+                current: false,
+            },
+            crate::catalogue::Offered {
+                id: "fine".into(),
+                name: format!("{b} fine"),
+                current: false,
+            },
+            crate::catalogue::Offered {
+                id: "ok-1".into(),
+                name: "ok".into(),
+                current: false,
+            },
+        ];
+        let r = routes_with_catalogue(reg.get("agy").unwrap(), &[], Some(&o));
+        assert_eq!(
+            r.routes.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
+            ["ok-1"]
+        );
+        assert_eq!(r.banned_dropped, 2);
+    }
+
+    #[test]
+    fn an_acp_agent_with_no_catalogue_still_gets_one_default_route() {
+        let reg = Registry::builtin().unwrap();
+        for known in [None, Some(&[][..])] {
+            let r = routes_with_catalogue(reg.get("agy").unwrap(), &[], known);
+            assert_eq!(r.routes.len(), 1);
+            assert_eq!(r.routes[0].id, DEFAULT_ROUTE);
+            assert_eq!(r.routes[0].model, "Default model (what Antigravity picks)");
+            assert_eq!(r.routes[0].where_, "Google plan");
+        }
+        // the other agents' kinds are untouched: Claude and DSH get no default or offered route
+        for n in ["claude", "codex", "dsh"] {
+            let m = reg.get(n).unwrap();
+            let plain = routes_for(m, &[]);
+            let with = routes_with_catalogue(m, &[], Some(&off(&["zzz"])));
+            assert_eq!(plain.routes.len(), with.routes.len(), "{n}");
+        }
+    }
+
+    #[test]
+    fn routes_live_reads_the_saved_probe_sheet() {
+        let reg = Registry::builtin().unwrap();
+        let d = std::env::temp_dir().join(format!("aura-cat-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("probe")).unwrap();
+        std::fs::write(
+            d.join("probe/agy.json"),
+            r#"{"models_offered":[{"id":"gemini-3.8-flash-low","name":"Flash low","current":false},{"id":"gemini-4-carbon-medium","name":"Carbon","current":true}]}"#,
+        )
+        .unwrap();
+        let r = routes_live(reg.get("agy").unwrap(), &[], &d);
+        let ids: Vec<_> = r.routes.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["gemini-3.8-flash-low", "gemini-4-carbon-medium"]);
+        let none = routes_live(reg.get("agy").unwrap(), &[], &d.join("nowhere"));
+        assert_eq!(none.routes[0].id, DEFAULT_ROUTE);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

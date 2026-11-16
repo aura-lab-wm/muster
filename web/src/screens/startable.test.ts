@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import doctor from "../../mock/fixtures/doctor.json";
-import { agentUnavailable } from "./Start";
+import { agentUnavailable, chooseRoute } from "./Start";
 
 describe("DSH is a normal, startable agent", () => {
   const d = (doctor as { agents: { name: string; start_allowed: boolean; ready?: boolean; guard?: unknown }[] }).agents.find((a) => a.name === "dsh")!;
@@ -18,5 +18,16 @@ describe("DSH is a normal, startable agent", () => {
   it("no screen text says blocked-by-banned", () => {
     expect(JSON.stringify(d).toLowerCase()).not.toMatch(/banned|blocked|guard/);
     expect((doctor as { summary: { start_refused: string[] } }).summary.start_refused).toEqual([]);
+  });
+});
+
+describe("an agent with only its default route can start", () => {
+  const dflt = { id: "default", health: "ok", disabled: null, limit: null };
+  it("Start picks the default route with nothing chosen", () => {
+    expect(chooseRoute(null, [dflt])).toBe(dflt);
+  });
+  it("a down or limited route is not picked", () => {
+    expect(chooseRoute(null, [{ ...dflt, health: "down" }])).toBeNull();
+    expect(chooseRoute(null, [{ ...dflt, limit: { window: "5-hour" } }])).toBeNull();
   });
 });

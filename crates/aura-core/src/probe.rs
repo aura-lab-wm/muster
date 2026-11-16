@@ -1,7 +1,8 @@
 //! `aura probe`: a handshake and nothing else.
 //!
-//! No prompt is ever sent and no session is ever created (no `session/new`, no `thread/start`,
-//! no user message). aura advertises no file-system and no terminal capability, so an agent that
+//! No prompt is ever sent (no user message, no `thread/start`). The handshake itself creates no
+//! session; the separate [`capture_models`] step opens one ACP `session/new` only to read the
+//! models the agent offers, then closes it. aura advertises no file-system and no terminal capability, so an agent that
 //! asks for either gets method-not-found. Every child runs in its own process group, has a hard
 //! timeout, and is killed and reaped at the end. The environment is passed through unchanged.
 
@@ -402,15 +403,26 @@ fn finish(
     sheet
 }
 
+/// A sheet with every string and every credential-named field masked: what may be shown or kept.
+/// An agent's own text (errors, initialize results, notices) can echo a cookie or a token; this
+/// is applied where a sheet is returned, saved and printed, to the complete sheet.
+pub fn sanitize_sheet(sheet: &Value) -> Value {
+    sanitize::mask_value(&sanitize::clean_value(sheet))
+}
+
 /// Probe one agent build. Never panics on agent behaviour; every outcome is a sheet.
 pub fn probe_one(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &ProbeOpts) -> Value {
+    sanitize_sheet(&probe_one_raw(m, build, argv, opts))
+}
+
+fn probe_one_raw(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &ProbeOpts) -> Value {
     let sheet = base_sheet(m, build, argv);
     let session = match Session::spawn(argv, opts.timeout) {
         Ok(s) => s,
         Err(e) => {
             let mut sheet = sheet;
             sheet["status"] = json!("spawn_failed");
-            sheet["error"] = json!(sanitize::clean_trunc(&e.to_string(), 160));
+            sheet["error"] = json!(sanitize::mask_trunc(&e.to_string(), 160));
             return sheet;
         }
     };
@@ -423,6 +435,95 @@ pub fn probe_one(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &Pr
 
 fn response_to(id: u64) -> impl FnMut(&Frame) -> bool {
     move |f| matches!(f, Frame::Response { id: rid, .. } if rid.as_u64() == Some(id) || rid.as_str() == Some(&id.to_string()))
+}
+
+/// The models an ACP agent offers, read with `initialize` + `session/new` and nothing else: no
+/// prompt, no model switch. Returns the sheet fields to merge: `session_created` and
+/// `models_offered` (banned models dropped) on success, `models_offered_error` otherwise (the
+/// field is then absent, so an earlier catalogue is never replaced by a failure).
+pub fn capture_models(
+    m: &Manifest,
+    argv: &[String],
+    opts: &ProbeOpts,
+) -> Vec<(&'static str, Value)> {
+    let mut s = match Session::spawn(argv, opts.timeout) {
+        Ok(s) => s,
+        Err(e) => {
+            return vec![(
+                "models_offered_error",
+                json!(sanitize::mask_trunc(&e.to_string(), 160)),
+            )]
+        }
+    };
+    let _ = m;
+    let deadline = s.deadline;
+    let mut out: Vec<(&'static str, Value)> = Vec::new();
+    let err = |why: String| {
+        vec![(
+            "models_offered_error",
+            json!(sanitize::mask_trunc(&why, 160)),
+        )]
+    };
+    if !s.send(&rpc::request(1, "initialize", acp_initialize_params())) {
+        let _ = s.shutdown(opts.grace);
+        return err("the agent closed its input".into());
+    }
+    let step = |s: &mut Session, id: u64| s.read_until(deadline, response_to(id));
+    match step(&mut s, 1) {
+        Ok(Some((
+            Frame::Response {
+                result: Some(_), ..
+            },
+            _,
+        ))) => {}
+        Ok(Some((Frame::Response { error, .. }, _))) => {
+            let why = error
+                .as_ref()
+                .and_then(|e| e.get("message").and_then(Value::as_str))
+                .unwrap_or("initialize failed")
+                .to_string();
+            let _ = s.shutdown(opts.grace);
+            return err(format!("initialize: {why}"));
+        }
+        Ok(_) => {
+            let _ = s.shutdown(opts.grace);
+            return err("no answer to initialize".into());
+        }
+        Err(_) => {
+            let _ = s.shutdown(opts.grace);
+            return err("initialize timed out".into());
+        }
+    }
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let _ = s.send(&rpc::request(
+        2,
+        "session/new",
+        json!({"cwd": cwd, "mcpServers": []}),
+    ));
+    match step(&mut s, 2) {
+        Ok(Some((
+            Frame::Response {
+                result: Some(r), ..
+            },
+            _,
+        ))) => {
+            let models = crate::catalogue::parse_session_new(&r);
+            out.push(("session_created", json!(true)));
+            out.push(("models_offered", crate::catalogue::to_json(&models)));
+        }
+        Ok(Some((Frame::Response { error, .. }, _))) => {
+            let why = error
+                .as_ref()
+                .and_then(|e| e.get("message").and_then(Value::as_str))
+                .unwrap_or("session/new failed")
+                .to_string();
+            out = err(format!("session/new: {why}"));
+        }
+        Ok(_) => out = err("no answer to session/new".into()),
+        Err(_) => out = err("session/new timed out".into()),
+    }
+    let _ = s.shutdown(opts.grace);
+    out
 }
 
 fn probe_acp(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {
@@ -633,6 +734,31 @@ pub fn sheet_path(agent: &str) -> PathBuf {
 /// Write a sheet atomically: directory 0700, file 0600.
 pub fn save_sheet(agent: &str, sheet: &Value) -> std::io::Result<PathBuf> {
     let path = sheet_path(agent);
+    // An agent's text can echo a credential: whatever the caller did, the complete sheet is
+    // masked on the way to disk (the carried-forward list included, below).
+    let mut masked_sheet = sanitize_sheet(sheet);
+    if let Some(e) = masked_sheet
+        .get("models_offered_error")
+        .and_then(Value::as_str)
+    {
+        masked_sheet["models_offered_error"] = json!(sanitize::mask_trunc(e, 160));
+    }
+    let sheet = &masked_sheet;
+    // A probe that could not read the model list does not erase the list an earlier one saved.
+    let mut carried;
+    let mut sheet = sheet;
+    if sheet.get("models_offered").is_none() && sheet.get("models_offered_error").is_some() {
+        if let Some(old) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("models_offered").cloned())
+        {
+            carried = sheet.clone();
+            carried["models_offered"] = old;
+            carried = sanitize_sheet(&carried);
+            sheet = &carried;
+        }
+    }
     let dir = path.parent().expect("has parent");
     let home = paths::aura_home();
     for d in [home.as_path(), dir] {
@@ -659,6 +785,57 @@ pub fn save_sheet(agent: &str, sheet: &Value) -> std::io::Result<PathBuf> {
     // Windows: rename over an existing file replaces it (std uses MOVEFILE_REPLACE_EXISTING).
     std::fs::rename(&tmp, &path)?;
     Ok(path)
+}
+
+/// Read the model list of every installed ACP agent (or just `only`) again and save it in the
+/// agent's probe sheet. Agents are independent children, probed side by side. Returns one row
+/// per agent: its name and how many models it offered, or why it could not say.
+pub fn refresh_catalogues(
+    reg: &Registry,
+    only: Option<&str>,
+    opts: &ProbeOpts,
+) -> Vec<(String, Result<usize, String>)> {
+    let names: Vec<&str> = reg
+        .agents
+        .iter()
+        .filter(|m| m.driver == Driver::Acp && !m.route_required)
+        .filter(|m| only.is_none_or(|o| o == m.name))
+        .map(|m| m.name.as_str())
+        .collect();
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = names
+            .iter()
+            .map(|n| (*n, sc.spawn(move || probe_agent(reg, n, None, opts))))
+            .collect();
+        hs.into_iter()
+            .map(|(n, h)| {
+                let sheet = h
+                    .join()
+                    .unwrap_or_else(|_| json!({"status": "internal_error"}));
+                let st = sheet["status"].as_str().unwrap_or("?").to_string();
+                if st == "not_installed" || st == "not_probed" {
+                    return (n.to_string(), Err(format!("{n} is not installed")));
+                }
+                let r = match sheet.get("models_offered").and_then(Value::as_array) {
+                    Some(a) => Ok(a.len()),
+                    None => Err(sheet["models_offered_error"]
+                        .as_str()
+                        .map(|e| sanitize::mask_trunc(e, 160))
+                        .unwrap_or_else(|| format!("probe {st}"))),
+                };
+                let _ = save_sheet(n, &sheet);
+                if r.is_ok() {
+                    // the agent just opened a session: an old sign-in failure no longer holds
+                    let build = reg
+                        .get(n)
+                        .and_then(|m| m.builds.first())
+                        .map_or("", |b| b.name.as_str());
+                    crate::accounts::clear_start_error(&paths::aura_home(), n, build);
+                }
+                (n.to_string(), r)
+            })
+            .collect()
+    })
 }
 
 /// Probe an agent through the registry: install check, launch gate, build choice.
@@ -702,7 +879,15 @@ pub fn probe_agent(reg: &Registry, name: &str, build: Option<&str>, opts: &Probe
             return s;
         }
     }
-    probe_one(m, b, &argv, opts)
+    let mut sheet = probe_one(m, b, &argv, opts);
+    // ACP agents say which models they offer at `session/new`; DSH is pinned to the gateway and
+    // is never asked.
+    if m.driver == Driver::Acp && !m.route_required && sheet["status"] == "ok" {
+        for (k, v) in capture_models(m, &argv, opts) {
+            sheet[k] = v;
+        }
+    }
+    sanitize_sheet(&sheet)
 }
 
 pub fn summary_line(sheet: &Value) -> String {

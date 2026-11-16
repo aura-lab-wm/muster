@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAbsolutePath, readPreselect, startFolder } from "./Start";
+import { defaultFolder, isAbsolutePath, readPreselect, startFolder } from "./Start";
 
 const DEFAULT = "/home/me/work";
 /** What the field holds after following a "Start again" link. */
@@ -21,5 +21,13 @@ describe("Start again keeps the folder of the session on every platform", () => 
   });
   it("without a link it is the default", () => {
     expect(startFolder(undefined, DEFAULT)).toBe(DEFAULT);
+  });
+});
+
+describe("defaultFolder", () => {
+  it("is the folder the server found (the last session's, else home), never the server's own working folder", () => {
+    expect(defaultFolder({ default_folder: "/Users/a/proj", home: "/Users/a/.aura-ai", cwd_default: "/dev/worktree" })).toBe("/Users/a/proj");
+    expect(defaultFolder({ default_folder: "/Users/a", home: "/Users/a/.aura-ai", cwd_default: "/dev/worktree" })).toBe("/Users/a");
+    expect(defaultFolder({ home: "/Users/a/.aura-ai", cwd_default: "/dev/worktree" })).toBe("/Users/a");
   });
 });

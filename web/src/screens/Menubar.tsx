@@ -14,6 +14,7 @@ import { usePending } from "../state/pending";
 import { menubarModel, openHref, quitHref, shellKind, type MbLive, type MbRequest } from "../state/menubar";
 import { StoreProvider, useStore } from "../state/store";
 import { cashOf } from "../state/weekly";
+import { sessionAccount } from "../state/accounts";
 import { useTheme } from "../theme";
 
 const shell = shellKind(window as unknown as { __auraShell?: unknown });
@@ -86,7 +87,7 @@ function Popover() {
   // answered requests are already gone from the list
   const model = useMemo(() => (hidden.size ? { ...built, requests: built.requests.filter((r) => !hidden.has(requestKey(r.session, r.request, r.t))) } : built), [built, hidden]);
   const current = sessions.find((s) => s.needs_you) ?? sessions.find((s) => s.status === "streaming") ?? sessions[0] ?? null;
-  const cash = cashOf(money, current?.agent);
+  const cash = cashOf(money, current?.agent, sessionAccount(current));
   const quit = quitHref(shell);
   const empty = model.live.length === 0 && model.requests.length === 0;
   return (
@@ -94,7 +95,7 @@ function Popover() {
       <header className="chrome mb-head">
         <div className="brand"><img src={markUrl} alt="" /><span>aura<span className="brand-dot">·</span>ai</span></div>
         {!conn ? <div className="crumb" role="status">reconnecting…</div> : null}
-        <div className="cash"><b>{cash.today}</b> today{cash.week && <> · <span title={`${cash.week.provider} plan, all models, this week`}>week <b>{Math.round(cash.week.pct)}%</b>{cash.week.stale && <em className="stale"> stale</em>}</span></>}</div>
+        <div className="cash"><b>{cash.today}</b> today{cash.week && <> · <span title={cash.week.notReportedFor ? `${cash.week.provider} plan: not reported for ${cash.week.notReportedFor}` : `${cash.week.provider} plan, all models, this week`}>week {cash.week.pct == null ? <em>not reported</em> : <b>{Math.round(cash.week.pct)}%</b>}{cash.week.stale && <em className="stale"> stale</em>}</span></>}</div>
       </header>
       <main className="mb-body" aria-label="aura-ai sessions">
         {model.requests.length > 0 && (

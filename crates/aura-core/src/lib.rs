@@ -3,6 +3,8 @@
 //! No daemon and no network listener. aura reads no credential; it passes its environment to
 //! child processes unchanged.
 
+pub mod accounts;
+pub mod catalogue;
 pub mod clock;
 pub mod denylist;
 pub mod doctor;

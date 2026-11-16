@@ -32,6 +32,8 @@ pub struct PlanOpts {
     pub argv_override: Option<Vec<String>>,
     /// A `dsh` to compose and launch instead of the installed one (tests; the real overlay path).
     pub dsh_bin: Option<PathBuf>,
+    /// The models the agent offered, instead of the ones in its probe sheet (tests).
+    pub catalogue: Option<Vec<aura_core::catalogue::Offered>>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,9 +41,35 @@ pub struct Planned {
     pub spec: LaunchSpec,
     pub manifest: Manifest,
     pub billing: String,
+    /// The credential the launch authenticates with, decided where the route is resolved: the
+    /// agent's own plan login (or the hub, for DSH) for a plan route, the gateway key for a
+    /// gateway route. Never derived from the billing label (`subscription`, `plan`... are plans).
+    pub auth: aura_core::accounts::AuthSource,
     pub version: Option<String>,
     /// What the route asked for, to compare with the model the agent reports.
     pub expected_model: Option<String>,
+}
+
+impl Planned {
+    /// The model value a running session of this plan's driver takes to move to this route: the
+    /// id the ACP driver selects, the model Codex asks for per turn, the value of Claude's model
+    /// setting. `None` when the plan names no model of its own (the Default route) or the route
+    /// is not a plan route of the manifest (Claude), so it cannot be switched to in place.
+    pub fn switch_value(&self) -> Option<String> {
+        use aura_core::manifest::Driver as K;
+        match self.manifest.driver {
+            K::Acp => self.spec.select_model.clone(),
+            K::CodexAppServer => self.spec.model.clone(),
+            K::ClaudeStream => {
+                let id = self.spec.route.as_deref()?;
+                self.manifest
+                    .plan_routes
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.flag_value().to_string())
+            }
+        }
+    }
 }
 
 use dshpin::{GATEWAY_BASE, GATEWAY_KEY_ENV};
@@ -199,6 +227,23 @@ pub fn model_matches(expected: &str, reported: &str) -> bool {
         .any(|v| r.contains(v.as_str()) || (r.len() >= 4 && v.contains(r.as_str())))
 }
 
+/// The catalogue the agent offered: the override, or the one its last probe saved.
+fn offered_list(o: &PlanOpts, m: &Manifest) -> Vec<aura_core::catalogue::Offered> {
+    o.catalogue
+        .clone()
+        .or_else(|| aura_core::catalogue::load(&aura_core::paths::aura_home(), &m.name))
+        .unwrap_or_default()
+}
+
+/// The model ids the agent offered (the all-filtered marker names none).
+fn offered_ids(o: &PlanOpts, m: &Manifest) -> Vec<String> {
+    offered_list(o, m)
+        .into_iter()
+        .map(|x| x.id)
+        .filter(|x| !x.is_empty())
+        .collect()
+}
+
 pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> Result<Planned> {
     let m = reg.get(&o.agent).ok_or_else(|| {
         anyhow!(
@@ -249,10 +294,21 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         argv.extend(["--permission-mode".into(), "default".into()]);
     }
 
+    if routes::lists_offered_models(m)
+        && (o.route.is_none() || o.route.as_deref() == Some(routes::DEFAULT_ROUTE))
+        && aura_core::catalogue::is_all_filtered(&offered_list(o, m))
+    {
+        bail!(
+            "{} has no allowed model: every model it offers is filtered out",
+            m.display
+        );
+    }
     let mut billing = "default".to_string();
+    let mut auth = aura_core::accounts::AuthSource::own(&m.name);
     let mut env: Vec<(String, String)> = Vec::new();
     let mut model = None;
     let mut expected = None;
+    let mut select = None;
     if let Some(id) = o.route.as_deref() {
         if !routes::valid_id(id) {
             bail!("route id {:?} is not valid", sanitize::clean_trunc(id, 40));
@@ -260,12 +316,44 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         if denylist::is_banned(id) {
             bail!("{}", denylist::BANNED_PLACEHOLDER);
         }
+        // Resolve the route once, then dispatch by what it resolved to: a model the agent
+        // advertises that is also a gateway route is the gateway route, exactly as the route
+        // listing shows it ([`routes::offered_is_gateway`] is the one rule both use).
+        let manifest_hit = m.plan_routes.iter().any(|p| p.id == id);
+        let mut gw_fetched: Option<Gateway> = None;
+        let mut gateway = Some(gateway);
+        let is_plan_choice = !manifest_hit
+            && routes::lists_offered_models(m)
+            && (id == routes::DEFAULT_ROUTE
+                || (offered_ids(o, m).iter().any(|x| x == id) && {
+                    if m.gateway {
+                        gw_fetched = gateway.take().map(|f| f());
+                    }
+                    !routes::offered_is_gateway(
+                        m,
+                        gw_fetched.as_ref().map_or(&[][..], |g| &g.models[..]),
+                        id,
+                    )
+                }));
         if let Some(p) = m.plan_routes.iter().find(|p| p.id == id) {
             billing = p.billing.clone();
             model = Some(p.flag_value().to_string());
             expected = Some(p.id.clone());
+            // Whether or not a cached catalogue lists it, an ACP agent's concrete route is
+            // selected and confirmed by the driver before ready; the live agent decides.
+            if routes::lists_offered_models(m) {
+                select = Some(p.id.clone());
+            }
             if m.driver == aura_core::manifest::Driver::ClaudeStream && o.argv_override.is_none() {
                 argv.extend(["--model".into(), p.flag_value().to_string()]);
+            }
+        } else if is_plan_choice {
+            // A model the agent itself offered (or its own default): a plan route. The driver
+            // selects the model before the session is ready; `default` selects nothing.
+            billing = "plan".into();
+            if id != routes::DEFAULT_ROUTE {
+                select = Some(id.to_string());
+                expected = Some(id.to_string());
             }
         } else {
             if !m.gateway {
@@ -275,11 +363,15 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                     sanitize::clean_trunc(id, 60)
                 );
             }
-            let gw = gateway();
+            let gw = gw_fetched
+                .take()
+                .or_else(|| gateway.take().map(|f| f()))
+                .unwrap_or_default();
+            let bare = id.strip_prefix("rocco/").unwrap_or(id);
             let r = routes::routes_for(m, &gw.models)
                 .routes
                 .into_iter()
-                .find(|r| r.kind == "gateway" && r.id == id)
+                .find(|r| r.kind == "gateway" && (r.id == id || r.id == bare))
                 .ok_or_else(|| {
                     anyhow!(
                         "route {:?} is not a plan route of {} or in the gateway catalogue{}",
@@ -288,6 +380,14 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                         gw.error.map(|e| format!(" ({e})")).unwrap_or_default()
                     )
                 })?;
+            // the route as the listing shows it
+            let id = r.id.as_str();
+            // a gateway route runs on the gateway key; DSH's plan-billed routes are its hub's
+            auth = if m.route_required && r.billing == "plan" {
+                aura_core::accounts::AuthSource::Hub
+            } else {
+                aura_core::accounts::AuthSource::GatewayKey
+            };
             if m.route_required {
                 // The agent takes the model through its own config: a per-session overlay names
                 // the route as its default, and the driver confirms it before any prompt.
@@ -318,6 +418,9 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 billing = r.billing;
                 model = Some(id.to_string());
                 expected = Some(id.to_string());
+                if m.driver == aura_core::manifest::Driver::Acp {
+                    select = Some(id.to_string());
+                }
             } else {
                 let launcher = o
                     .launcher
@@ -339,6 +442,11 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 billing = r.billing;
                 model = Some(id.to_string());
                 expected = Some(id.to_string());
+                // The gateway agent's live metadata is read and the route's model confirmed by
+                // the driver before ready, exactly as for a plan route.
+                if m.driver == aura_core::manifest::Driver::Acp {
+                    select = Some(id.to_string());
+                }
             }
         }
     }
@@ -358,10 +466,15 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     } else {
         None
     };
+    // An ACP agent with no model asked for (Default, or no route) has its live model read and
+    // checked before ready; the agent's own default is never trusted unseen.
+    spec.verify_default = routes::lists_offered_models(m) && select.is_none() && expected.is_none();
+    spec.select_model = select;
     Ok(Planned {
         spec,
         manifest: m.clone(),
         billing,
+        auth,
         version,
         expected_model: expected,
     })

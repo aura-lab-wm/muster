@@ -15,13 +15,14 @@
 //! [`TAIL_CAP`] bytes of each, and no symlink below the sessions folder is followed (a link in
 //! the tree is skipped, a link as a file is refused; see `rollout_walk`).
 
+use crate::accounts::{self, AccountSel, Env, Identity};
 use crate::clock::parse_rfc3339;
 use crate::routes::{ascii_prefix_rest, plan_use, PlanWindow, Route};
 use crate::{paths, proc, providers, sanitize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// A reading older than this is flagged stale.
@@ -142,12 +143,24 @@ pub fn reconcile_windows(mut windows: Vec<Value>) -> Vec<Value> {
         let id = w["window_id"]
             .as_str()
             .unwrap_or(w["window"].as_str().unwrap_or(""));
+        // two accounts of one provider each keep their own newest reading
         seen.insert((
             providers::canonical_id(w["provider"].as_str().unwrap_or("")),
+            w["account"]["key"].as_str().unwrap_or("").to_string(),
             id.to_string(),
         ))
     });
     windows
+}
+
+/// Tie each reading to the account it was read for (`None` leaves it untied). A reading with no
+/// account is never shown as the plan use of a route whose account is known.
+pub fn tag_account(windows: &mut [Value], who: Option<&Identity>) {
+    for w in windows {
+        w["account"] = who
+            .map(|i| json!({"key": i.key(), "label": i.label()}))
+            .unwrap_or(Value::Null);
+    }
 }
 
 // ---- Codex rollout files ----
@@ -279,6 +292,14 @@ pub struct CodexRead {
     pub files_read: usize,
 }
 
+/// Where Codex keeps its rollout files: `CODEX_HOME/sessions`, else `<home>/.codex/sessions`.
+pub fn codex_sessions_dir(home: &Path, env: &Env) -> PathBuf {
+    env.codex_home
+        .clone()
+        .unwrap_or_else(|| home.join(".codex"))
+        .join("sessions")
+}
+
 /// The newest reading of each Codex window across the newest rollout files under `root`
 /// (`~/.codex/sessions`). A window whose `resets_at` has passed is flagged stale: the figure
 /// belongs to a window that has since rolled over.
@@ -384,6 +405,7 @@ pub fn hub_windows(hub: &Value, now: u64) -> (Vec<Value>, bool, Option<u64>) {
             "dsh-hub status --json",
         ));
     }
+    tag_account(&mut out, accounts::hub_identity(hub).as_ref());
     (out, five_reported, age)
 }
 
@@ -434,14 +456,20 @@ pub fn collect(i: &Inputs) -> Collected {
         ),
     }
     if let Some(home) = i.disk_home {
-        let c = read_codex(&home.join(".codex/sessions"), now);
+        // the rollouts of the CODEX_HOME that codex runs with (the one identity is read from too)
+        let c = read_codex(&codex_sessions_dir(home, &Env::from_process()), now);
         let n = c.windows.len();
         let age = c.windows.iter().filter_map(|w| w["age_s"].as_u64()).min();
         sources.push(json!({"name": "codex rollout files (~/.codex/sessions)", "kind": "plan windows",
             "gives": "plan window", "used": n > 0, "windows": n, "age_s": age, "files_read": c.files_read,
             "why": if n > 0 { "Newest rate_limits reading per window from Codex's own session files." }
                    else { "No recent Codex session file holds a rate_limits reading." }}));
-        windows.extend(c.windows);
+        // A rollout is written by whichever account was signed in when that session ran, and the
+        // file does not say which. The reading is left untied (never stamped with whoever is signed
+        // in now), so no account is shown another account's percentage.
+        let mut cw = c.windows;
+        tag_account(&mut cw, None);
+        windows.extend(cw);
     }
     let windows = reconcile_windows(windows);
     let has = |p: &str| {
@@ -502,13 +530,24 @@ pub fn collect_local(now: u64) -> Collected {
 // ---- plan use per route ----
 
 /// The windows of the provider a plan route runs on (`where` is `Anthropic plan`, `OpenAI plan`).
-pub fn windows_for_where(windows: &[Value], where_: &str, now: u64) -> Vec<PlanWindow> {
+/// With `account`, only the readings taken for that account: a reading tied to another account,
+/// or to none, is not this launch's plan use.
+pub fn windows_for_where(
+    windows: &[Value],
+    where_: &str,
+    now: u64,
+    account: Option<&AccountSel>,
+) -> Vec<PlanWindow> {
     let w = where_.trim();
     let name = w.strip_suffix(" plan").unwrap_or(w);
     let id = providers::canonical_id(name);
     windows
         .iter()
         .filter(|x| providers::canonical_id(x["provider"].as_str().unwrap_or("")) == id)
+        .filter(|x| match account {
+            None => true,
+            Some(a) => a.key.as_deref().is_some_and(|k| x["account"]["key"] == k),
+        })
         .filter_map(|x| {
             let resets_at = x["resets_at"].as_u64();
             // freshness travels with the reading: the reader's own flag, or a reset time that
@@ -533,17 +572,36 @@ pub fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// What a plan route shows: the text (`5h 5% · week 6%`, or `On your plan` when no window applies)
-/// and the window that has hit 100%. `None` for a gateway route, which has no plan.
-pub fn route_plan_use(r: &Route, windows: &[Value], now: u64) -> Option<(String, Option<Value>)> {
+/// Providers whose plan windows are read per account (the hub's identity, Codex's id_token).
+const ACCOUNT_AWARE: [&str; 2] = ["anthropic", "openai"];
+
+/// What a plan route shows: the text (`5h 5% · week 6%`, `On your plan` when no window applies,
+/// or `not reported for <account>` when the route's launch account has no reading) and the window
+/// that has hit 100%. `None` for a gateway route, which has no plan.
+///
+/// `account` is the account a launch of the route would use. A window read for another account
+/// is never shown for it.
+pub fn route_plan_use(
+    r: &Route,
+    windows: &[Value],
+    now: u64,
+    account: Option<&AccountSel>,
+) -> Option<(String, Option<Value>)> {
     if r.kind == "gateway" {
         return None;
     }
-    let used = plan_use(&r.model, &windows_for_where(windows, &r.where_, now));
-    let text = used
-        .as_ref()
-        .map(|u| u.text.clone())
-        .unwrap_or_else(|| "On your plan".to_string());
+    let provider =
+        providers::canonical_id(r.where_.trim().strip_suffix(" plan").unwrap_or(&r.where_));
+    let account = account.filter(|_| ACCOUNT_AWARE.contains(&provider.as_str()));
+    let used = plan_use(
+        &r.model,
+        &windows_for_where(windows, &r.where_, now, account),
+    );
+    let text = match (&used, account) {
+        (Some(u), _) => u.text.clone(),
+        (None, Some(a)) => format!("not reported for {}", a.label),
+        (None, None) => "On your plan".to_string(),
+    };
     let limit = used
         .and_then(|u| u.limited)
         .map(|(w, at)| json!({"window": w, "resets_at": at}));
@@ -553,7 +611,6 @@ pub fn route_plan_use(r: &Route, windows: &[Value], now: u64) -> Option<(String,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     const NOW: u64 = 1_795_000_000;
 
@@ -860,7 +917,7 @@ mod tests {
             disk_home: Some(t.path()),
             now: NOW,
         });
-        let (text, limit) = route_plan_use(r, &c.windows, NOW).unwrap();
+        let (text, limit) = route_plan_use(r, &c.windows, NOW, None).unwrap();
         assert!(
             limit.is_none(),
             "an expired reading disabled the route: {limit:?}"
@@ -873,7 +930,7 @@ mod tests {
             disk_home: Some(t.path()),
             now: NOW - 2000,
         });
-        let (_, limit) = route_plan_use(r, &before.windows, NOW - 2000).unwrap();
+        let (_, limit) = route_plan_use(r, &before.windows, NOW - 2000, None).unwrap();
         assert_eq!(limit.unwrap()["window"], "weekly");
         // a live reading with no reader flag but a passed resets_at behaves the same
         let live = vec![window_json(
@@ -884,7 +941,7 @@ mod tests {
             Some(1),
             "rate_limit event",
         )];
-        let (text, limit) = route_plan_use(r, &live, NOW).unwrap();
+        let (text, limit) = route_plan_use(r, &live, NOW, None).unwrap();
         assert!(limit.is_none() && text.contains("stale"), "{text}");
     }
 
@@ -933,6 +990,76 @@ mod tests {
         assert_eq!(
             out.iter().find(|x| x["used_pct"] == 5.0).unwrap()["source"],
             "codex rollout file"
+        );
+    }
+
+    #[test]
+    fn account_a_at_100_percent_is_never_shown_for_account_b() {
+        let t = tempfile::tempdir().unwrap();
+        // the rollout was written while account A was signed in; B is signed in now
+        rollout(
+            &t.path().join(".codex/sessions"),
+            "2026/11/15",
+            "rollout-a.jsonl",
+            &[line("2026-11-15T16:30:00Z", 100.0, 10080, NOW + 5000)],
+        );
+        let now = parse_rfc3339("2026-11-15T16:31:00Z").unwrap();
+        let c = collect(&Inputs {
+            live: vec![],
+            hub: Err(Some("x")),
+            disk_home: Some(t.path()),
+            now,
+        });
+        let w = c
+            .windows
+            .iter()
+            .find(|x| x["provider"] == "OpenAI")
+            .unwrap();
+        assert_eq!(w["used_pct"], 100.0);
+        assert!(
+            w["account"].is_null(),
+            "a rollout reading is not stamped with the current login: {w}"
+        );
+        let b = AccountSel {
+            key: Some("email:b@example.test".into()),
+            label: "B".into(),
+        };
+        let r = Route {
+            agent: "codex".into(),
+            id: "default".into(),
+            kind: "plan",
+            model: "gpt".into(),
+            where_: "OpenAI plan".into(),
+            label: "x".into(),
+            where_note: String::new(),
+            billing: "plan".into(),
+            group: None,
+            ctx: None,
+            vision: None,
+            reasoning: None,
+            cost_per_token: None,
+            api_base: None,
+            upstream: None,
+            source: "t".into(),
+        };
+        let (text, limit) = route_plan_use(&r, &c.windows, now, Some(&b)).unwrap();
+        assert_eq!(text, "not reported for B");
+        assert!(limit.is_none());
+    }
+
+    #[test]
+    fn rollouts_are_read_from_the_codex_home_identity_is_read_from() {
+        let env = Env {
+            codex_home: Some(PathBuf::from("/elsewhere/codex")),
+            ..Env::default()
+        };
+        assert_eq!(
+            codex_sessions_dir(Path::new("/home/u"), &env),
+            PathBuf::from("/elsewhere/codex/sessions")
+        );
+        assert_eq!(
+            codex_sessions_dir(Path::new("/home/u"), &Env::default()),
+            PathBuf::from("/home/u/.codex/sessions")
         );
     }
 
@@ -1034,13 +1161,13 @@ mod tests {
                 "dsh-hub status --json",
             ),
         ];
-        let pw = windows_for_where(&ws, "OpenAI plan", NOW - 100);
+        let pw = windows_for_where(&ws, "OpenAI plan", NOW - 100, None);
         assert_eq!(pw.len(), 1);
         assert_eq!(pw[0].used_pct, 5.0);
         assert_eq!(plan_use("GPT-6", &pw).unwrap().text, "week 5%");
-        assert!(windows_for_where(&ws, "Moonshot plan", NOW - 100).is_empty());
+        assert!(windows_for_where(&ws, "Moonshot plan", NOW - 100, None).is_empty());
         assert_eq!(
-            windows_for_where(&ws, "Anthropic plan", NOW - 100)[0].used_pct,
+            windows_for_where(&ws, "Anthropic plan", NOW - 100, None)[0].used_pct,
             77.0
         );
     }
@@ -1058,7 +1185,7 @@ mod tests {
         )];
         let codex = crate::routes::routes_for(reg.get("codex").unwrap(), &[]);
         let r = codex.routes.iter().find(|r| r.kind == "plan").unwrap();
-        let (text, limit) = route_plan_use(r, &ws, NOW - 100).unwrap();
+        let (text, limit) = route_plan_use(r, &ws, NOW - 100, None).unwrap();
         assert_eq!(text, "week 5%");
         assert!(limit.is_none());
         let full = vec![window_json(
@@ -1069,10 +1196,182 @@ mod tests {
             Some(1),
             "codex rollout file",
         )];
-        let (_, limit) = route_plan_use(r, &full, NOW - 100).unwrap();
+        let (_, limit) = route_plan_use(r, &full, NOW - 100, None).unwrap();
         assert_eq!(limit.unwrap()["window"], "weekly");
         let kimi = crate::routes::routes_for(reg.get("kimi").unwrap(), &[]);
         let k = kimi.routes.iter().find(|r| r.kind == "plan").unwrap();
-        assert_eq!(route_plan_use(k, &ws, NOW - 100).unwrap().0, "On your plan");
+        assert_eq!(
+            route_plan_use(k, &ws, NOW - 100, None).unwrap().0,
+            "On your plan"
+        );
+    }
+
+    fn ident(email: &str, plan: &str) -> Identity {
+        Identity::new(
+            Some(email.into()),
+            Some("Fake".into()),
+            None,
+            Some(plan.into()),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn tagged(provider: &str, window: &str, pct: f64, who: &Identity) -> Value {
+        let mut w = [window_json(
+            provider,
+            window,
+            pct,
+            json!(NOW + 9000),
+            Some(1),
+            "t",
+        )];
+        tag_account(&mut w, Some(who));
+        w[0].clone()
+    }
+
+    fn sel(i: &Identity) -> AccountSel {
+        AccountSel {
+            key: Some(i.key()),
+            label: i.label(),
+        }
+    }
+
+    #[test]
+    fn a_route_shows_the_window_of_the_account_it_would_launch_with() {
+        let hub = ident("hub@example.test", "Team");
+        let login = ident("login@example.test", "Ultra");
+        let ws = vec![tagged("Anthropic", "weekly", 6.0, &hub)];
+        let reg = crate::registry::Registry::builtin().unwrap();
+        let rs = crate::routes::routes_for(reg.get("claude").unwrap(), &[]);
+        let r = rs.routes.iter().find(|r| r.kind == "plan").unwrap();
+        // the hub's account: its own week
+        assert_eq!(
+            route_plan_use(r, &ws, NOW - 100, Some(&sel(&hub)))
+                .unwrap()
+                .0,
+            "week 6%"
+        );
+        // another account launches: the hub's 6% is NOT shown for it
+        let (text, limit) = route_plan_use(r, &ws, NOW - 100, Some(&sel(&login))).unwrap();
+        assert_eq!(text, "not reported for Fake (Ultra)");
+        assert!(limit.is_none());
+    }
+
+    #[test]
+    fn switching_the_codex_login_from_a_to_b_never_shows_a_reading_for_b() {
+        let home = tempfile::tempdir().unwrap();
+        let login = |ws: &str| {
+            let p = home.path().join(".codex/auth.json");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(
+                p,
+                format!(r#"{{"auth_mode":"chatgpt","tokens":{{"account_id":"{ws}"}}}}"#),
+            )
+            .unwrap();
+        };
+        let reg = crate::registry::Registry::builtin().unwrap();
+        let m = reg.get("codex").unwrap();
+        let who = |ws: &str| {
+            login(ws);
+            accounts::resolve_named(m, None, home.path(), &Env::default(), None)
+        };
+        // A is signed in: a reading is taken for A at 100%
+        let a = who("ws-a");
+        let mut ws = vec![window_json(
+            "OpenAI",
+            "weekly",
+            100.0,
+            json!(NOW + 9000),
+            Some(1),
+            "t",
+        )];
+        tag_account(&mut ws, a.identity.as_ref());
+        let rs = crate::routes::routes_for(m, &[]);
+        let r = rs.routes.iter().find(|r| r.kind == "plan").unwrap();
+        let (text, limit) = route_plan_use(r, &ws, NOW - 100, Some(&a.sel())).unwrap();
+        assert_eq!(text, "week 100%");
+        assert!(limit.is_some(), "A's own reading is shown for A");
+        // the login switches to B (a different workspace)
+        let b = who("ws-b");
+        assert_ne!(a.key(), b.key());
+        let (text, limit) = route_plan_use(r, &ws, NOW - 100, Some(&b.sel())).unwrap();
+        assert_eq!(text, format!("not reported for {}", b.label()));
+        assert!(limit.is_none(), "A's 100% must not block B");
+        assert!(!text.contains("100"), "{text}");
+    }
+
+    #[test]
+    fn a_limit_read_for_another_account_does_not_block_this_one() {
+        let hub = ident("hub@example.test", "Team");
+        let login = ident("login@example.test", "Ultra");
+        let ws = vec![tagged("Anthropic", "weekly", 100.0, &hub)];
+        let reg = crate::registry::Registry::builtin().unwrap();
+        let rs = crate::routes::routes_for(reg.get("claude").unwrap(), &[]);
+        let r = rs.routes.iter().find(|r| r.kind == "plan").unwrap();
+        assert!(route_plan_use(r, &ws, NOW - 100, Some(&sel(&hub)))
+            .unwrap()
+            .1
+            .is_some());
+        assert!(route_plan_use(r, &ws, NOW - 100, Some(&sel(&login)))
+            .unwrap()
+            .1
+            .is_none());
+    }
+
+    #[test]
+    fn an_api_key_launch_has_no_account_so_no_plan_window_applies() {
+        let hub = ident("hub@example.test", "Team");
+        let ws = vec![tagged("Anthropic", "weekly", 6.0, &hub)];
+        let reg = crate::registry::Registry::builtin().unwrap();
+        let rs = crate::routes::routes_for(reg.get("claude").unwrap(), &[]);
+        let r = rs.routes.iter().find(|r| r.kind == "plan").unwrap();
+        let key = AccountSel {
+            key: None,
+            label: "API key".into(),
+        };
+        assert_eq!(
+            route_plan_use(r, &ws, NOW - 100, Some(&key)).unwrap().0,
+            "not reported for API key"
+        );
+    }
+
+    #[test]
+    fn untied_windows_never_match_a_known_account() {
+        let who = ident("a@example.test", "Pro");
+        let ws = vec![window_json(
+            "Anthropic",
+            "weekly",
+            9.0,
+            json!(NOW + 9000),
+            Some(1),
+            "t",
+        )];
+        assert!(windows_for_where(&ws, "Anthropic plan", NOW - 100, Some(&sel(&who))).is_empty());
+        assert_eq!(
+            windows_for_where(&ws, "Anthropic plan", NOW - 100, None).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn two_accounts_of_one_provider_keep_their_own_newest_reading() {
+        let a = ident("a@example.test", "Team");
+        let b = ident("b@example.test", "Ultra");
+        let ws = reconcile_windows(vec![
+            tagged("Anthropic", "weekly", 6.0, &a),
+            tagged("Anthropic", "weekly", 40.0, &b),
+        ]);
+        assert_eq!(ws.len(), 2);
+    }
+
+    #[test]
+    fn hub_windows_are_tied_to_the_hubs_signed_in_account() {
+        let hub = json!({"identity": {"email": "Hub@Example.test", "org": "Lab", "plan": "Team"},
+            "plan": {"fetchedAt": (NOW - 5) * 1000, "sevenDay": {"percent": 6, "resetsAt": "2026-11-20T04:00:00+00:00"}}});
+        let (ws, _, _) = hub_windows(&hub, NOW);
+        let who = accounts::hub_identity(&hub).unwrap();
+        assert_eq!(ws[0]["account"]["key"], who.key());
+        assert_eq!(ws[0]["account"]["label"], "Lab (Team)");
     }
 }

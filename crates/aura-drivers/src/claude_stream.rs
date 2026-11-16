@@ -4,11 +4,16 @@
 //! PROVEN by running claude 2.1.325 (2026-11-14): `system/init` arrives only after the first
 //! user frame; `stream_event`s carry the text deltas; `result` carries usage and
 //! `total_cost_usd`; closing stdin after the frame ends the turn and the child exits 0.
-//! INFERRED (not run; the plan's live prompt is text only): the `control_request` /
-//! `control_response` permission exchange and `set_model`, taken from the Agent SDK and the
-//! `can_use_tool` strings in the binary.
+//! PROVEN by sending the installed claude only control requests, no prompt (2026-11-16):
+//! `set_model` answers `{"type":"control_response","response":{"subtype":"success",
+//! "request_id":<same>,"response":{"model":<resolved id>}}}` (haiku -> claude-haiku-5-5,
+//! claude-opus-5-5[1m] -> claude-opus-5-5, so the reply's model is not compared with the route
+//! id; the per-turn model check follows the switch), and an unknown model answers
+//! `{"subtype":"error","request_id":<same>,"error":"Model '<id>' not found"}`.
+//! INFERRED (not run): the `can_use_tool` permission exchange, taken from the Agent SDK and the
+//! strings in the binary.
 
-use crate::proto::{classify_error, Ctx, Proto};
+use crate::proto::{classify_error, Ctx, Proto, SwitchError};
 use crate::{Command, LaunchSpec, Policy, SessionInfo};
 use aura_core::event::*;
 use aura_core::rpc::Frame;
@@ -36,6 +41,8 @@ pub struct ClaudeStream {
     perms: HashMap<String, PendingPerm>,
     perm_order: Vec<String>,
     next_ctl: u64,
+    /// The request id of the `set_model` control request a switch waits on.
+    switching: Option<String>,
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -454,6 +461,7 @@ impl Proto for ClaudeStream {
             perms: HashMap::new(),
             perm_order: Vec::new(),
             next_ctl: 0,
+            switching: None,
         }
     }
 
@@ -521,6 +529,21 @@ impl Proto for ClaudeStream {
             Some("control_request") => self.control_request(&v, cx),
             Some("control_response") => {
                 let r = v.get("response").cloned().unwrap_or(Value::Null);
+                let rid = s(&r, "request_id");
+                if rid.is_some() && rid == self.switching.as_deref() {
+                    // the answer to the switch being waited on, and only that one
+                    self.switching = None;
+                    return match s(&r, "subtype") {
+                        Some("success") => cx.switch_done(Ok(())),
+                        _ => cx.switch_done(Err(SwitchError::Refused(format!(
+                            "claude refused the model: {}",
+                            aura_core::sanitize::mask_trunc(
+                                s(&r, "error").unwrap_or("rejected"),
+                                120
+                            )
+                        )))),
+                    };
+                }
                 if s(&r, "subtype") == Some("error") {
                     cx.error(
                         ErrorKind::Agent,
@@ -579,6 +602,21 @@ impl Proto for ClaudeStream {
             }
             Command::Close => {}
         }
+    }
+
+    fn switch_model(&mut self, model: String, cx: &mut Ctx) {
+        if self.switching.is_some() {
+            return cx.switch_done(Err(SwitchError::Refused(
+                "a model switch is already in progress".into(),
+            )));
+        }
+        // The switch completes when Claude answers this request, not when it is written.
+        self.command(Command::SetModel { model }, cx);
+        self.switching = Some(format!("aura-{}", self.next_ctl));
+    }
+
+    fn abandon_switch(&mut self) {
+        self.switching = None;
     }
 
     fn ready(&self) -> bool {

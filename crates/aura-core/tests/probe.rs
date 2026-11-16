@@ -72,8 +72,7 @@ fn logged(log: &Path) -> Vec<Value> {
         .collect()
 }
 
-// Only the AURA_HOME test touches the process environment; it is the sole user of this lock.
-#[cfg(unix)]
+// Every test that sets AURA_HOME (on every platform) holds this lock while it does.
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
@@ -308,4 +307,164 @@ fn sheets_are_saved_0700_dir_0600_file() {
             & 0o777,
         0o700
     );
+}
+
+#[test]
+fn capture_models_reads_session_new_and_sends_no_prompt() {
+    let log = log_path("models");
+    // argv[2] is the log, argv[3] the name the fixture offers a model under
+    let mut args = argv("agent_acp.py", "withbanned");
+    args.push(log.to_string_lossy().into_owned());
+    args.push(denylist::BANNED_FAMILY.into());
+    let got = aura_core::probe::capture_models(&manifest("acp"), &args, &opts());
+    let get = |k: &str| got.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+    assert_eq!(
+        get("session_created"),
+        Some(serde_json::json!(true)),
+        "{got:?}"
+    );
+    let models = get("models_offered").unwrap();
+    let ids: Vec<_> = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        ids,
+        ["fake-model-1", "fake-model-2"],
+        "the banned model is dropped"
+    );
+    assert_eq!(models[0]["current"], true);
+    assert!(!denylist::is_banned(&models.to_string()));
+    let sent: Vec<String> = logged(&log)
+        .iter()
+        .filter_map(|m| m["method"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        sent,
+        ["initialize", "session/new"],
+        "no prompt, no model switch"
+    );
+}
+
+#[test]
+fn capture_models_reads_the_config_option_shape_and_reports_a_refusal() {
+    let got = aura_core::probe::capture_models(
+        &manifest("acp"),
+        &argv("agent_acp.py", "plaincfg"),
+        &opts(),
+    );
+    let models = got
+        .iter()
+        .find(|(n, _)| *n == "models_offered")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(models.as_array().unwrap().len(), 2);
+    let got = aura_core::probe::capture_models(
+        &manifest("acp"),
+        &argv("agent_acp.py", "autherr"),
+        &opts(),
+    );
+    assert!(got.iter().all(|(n, _)| *n != "models_offered"));
+    let why = got
+        .iter()
+        .find(|(n, _)| *n == "models_offered_error")
+        .unwrap()
+        .1
+        .clone();
+    assert!(why.as_str().unwrap().contains("auth required"), "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_read_keeps_the_list_an_earlier_probe_saved() {
+    let d = std::env::temp_dir().join(format!("aura-keep-{}", std::process::id()));
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("AURA_HOME", &d);
+    let ok = serde_json::json!({"agent": "k", "models_offered": [{"id": "a", "name": "a", "current": true}]});
+    aura_core::probe::save_sheet("k", &ok).unwrap();
+    let bad =
+        serde_json::json!({"agent": "k", "models_offered_error": "session/new: auth required"});
+    aura_core::probe::save_sheet("k", &bad).unwrap();
+    let text = std::fs::read_to_string(aura_core::probe::sheet_path("k")).unwrap();
+    std::env::remove_var("AURA_HOME");
+    let _ = std::fs::remove_dir_all(&d);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["models_offered"][0]["id"], "a");
+    assert!(v["models_offered_error"].is_string());
+}
+
+#[test]
+fn a_credential_in_a_session_new_error_is_masked_in_the_result_and_in_the_saved_sheet() {
+    let got = aura_core::probe::capture_models(
+        &manifest("acp"),
+        &argv("agent_acp.py", "secreterr"),
+        &opts(),
+    );
+    let why = got
+        .iter()
+        .find(|(n, _)| *n == "models_offered_error")
+        .unwrap()
+        .1
+        .clone();
+    let why = why.as_str().unwrap();
+    assert!(why.contains("auth required"), "{why}");
+    for secret in ["00000000-1111-2222-3333-444444444444", "fakecookievalue1"] {
+        assert!(!why.contains(secret), "{why}");
+    }
+    // whatever a caller hands save_sheet, the file never carries the secret
+    let d = std::env::temp_dir().join(format!("aura-mask-{}", std::process::id()));
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("AURA_HOME", &d);
+    let raw = serde_json::json!({"agent": "m", "models_offered_error":
+        "session/new: refresh_token=00000000-1111-2222-3333-444444444444 Cookie: session=fakecookievalue1"});
+    aura_core::probe::save_sheet("m", &raw).unwrap();
+    let text = std::fs::read_to_string(aura_core::probe::sheet_path("m")).unwrap();
+    std::env::remove_var("AURA_HOME");
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(
+        !text.contains("00000000-1111") && !text.contains("fakecookievalue1"),
+        "{text}"
+    );
+    assert!(text.contains("[redacted]"), "{text}");
+}
+
+#[test]
+fn an_initialize_error_is_masked_in_the_result_and_in_the_saved_sheet() {
+    let sheet = probe_one(
+        &manifest("acp"),
+        None,
+        &argv("agent_acp.py", "initerr"),
+        &opts(),
+    );
+    assert_eq!(sheet["status"], "error_response", "{sheet}");
+    let d = std::env::temp_dir().join(format!("aura-initerr-{}", std::process::id()));
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("AURA_HOME", &d);
+    aura_core::probe::save_sheet("ie", &sheet).unwrap();
+    // a sheet from another source with the same hole: every string is masked on the way to disk
+    let raw = serde_json::json!({"agent": "ie2", "reason": "x Cookie: session=FAKE-COOKIE-123",
+        "carried": {"refreshToken": "FAKE-REFRESH-456"}});
+    aura_core::probe::save_sheet("ie2", &raw).unwrap();
+    let t1 = std::fs::read_to_string(aura_core::probe::sheet_path("ie")).unwrap();
+    let t2 = std::fs::read_to_string(aura_core::probe::sheet_path("ie2")).unwrap();
+    std::env::remove_var("AURA_HOME");
+    let _ = std::fs::remove_dir_all(&d);
+    for (what, text) in [
+        ("returned", sheet.to_string()),
+        ("saved", t1),
+        ("saved raw", t2),
+    ] {
+        for secret in [
+            "FAKE-COOKIE-123",
+            "FAKE-REFRESH-456",
+            "FAKE-ARRAY-789",
+            "RkFLRS1CQVNJQw",
+        ] {
+            assert!(!text.contains(secret), "{what} leaks {secret}: {text}");
+        }
+        assert!(text.contains("[redacted]"), "{what}: {text}");
+    }
 }

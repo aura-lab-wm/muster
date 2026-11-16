@@ -2,7 +2,7 @@
 // Same-origin cookies carry the session; every write carries `X-Aura: 1`.
 import { normalizeEvents } from "./normalize";
 import type {
-  AgentsDoc, Billing, Bootstrap, ChangesDoc, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
+  AccountsDoc, AgentsDoc, Billing, Bootstrap, ChangesDoc, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
   Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, WsMessage,
 } from "./types";
 
@@ -102,17 +102,19 @@ export function normalizeRoute(r: RawRoute): Route {
   };
 }
 
-type RawRoutesDoc = { agent: string; routes: RawRoute[]; installed?: boolean; display?: string; gateway?: { models: number; error: string | null } | null };
+type RawRoutesDoc = { agent: string; account?: RoutesDoc["account"]; routes: RawRoute[]; installed?: boolean; display?: string; gateway?: { models: number; error: string | null } | null };
 
 export function normalizeRoutes(d: RawRoutesDoc): RoutesDoc {
-  return { agent: d.agent, routes: d.routes.map(normalizeRoute), installed: d.installed, display: d.display, gateway: d.gateway };
+  return { agent: d.agent, account: d.account ?? null, routes: d.routes.map(normalizeRoute), installed: d.installed, display: d.display, gateway: d.gateway };
 }
 
 export const api = {
   bootstrap: () => req<Bootstrap>("GET", "/bootstrap"),
   agents: () => req<AgentsDoc | AgentsDoc["agents"]>("GET", "/agents").then((d) => (Array.isArray(d) ? d : d.agents)),
-  routes: (agent: string) => req<RawRoutesDoc>("GET", `/routes?agent=${enc(agent)}`).then(normalizeRoutes),
-  doctor: () => req<DoctorDoc>("GET", "/doctor"),
+  routes: (agent: string, build?: string | null) => req<RawRoutesDoc>("GET", `/routes?agent=${enc(agent)}${build ? `&build=${enc(build)}` : ""}`).then(normalizeRoutes),
+  accounts: () => req<AccountsDoc>("GET", "/accounts"),
+  // `refresh`: read each agent's model list again first ("Run the check again")
+  doctor: (refresh = false) => req<DoctorDoc>("GET", refresh ? "/doctor?refresh=true" : "/doctor"),
   fleet: () => req<FleetRow[]>("GET", "/fleet"),
   money: (since: "today" | "7d") => req<MoneyDoc>("GET", `/money?since=${since}`),
   sessions: () => req<SessionSummary[]>("GET", "/sessions"),

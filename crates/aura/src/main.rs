@@ -6,6 +6,7 @@ use aura_core::doctor;
 use aura_core::probe::{self, ProbeOpts};
 use aura_core::registry::Registry;
 use aura_core::routes;
+mod accounts;
 mod money;
 mod sessions;
 mod web;
@@ -39,6 +40,17 @@ enum Cmd {
         json: bool,
         /// Only this agent
         agent: Option<String>,
+        /// Ask each ACP agent for the models it offers first (no prompt) and save them
+        #[arg(long)]
+        refresh: bool,
+    },
+    /// Which account a launch of each agent build would use (identity fields only), the hub's accounts, and each plan window's account
+    Accounts {
+        #[arg(long)]
+        json: bool,
+        /// Show full emails (masked to the first letter and the domain by default)
+        #[arg(long)]
+        reveal: bool,
     },
     /// Check each agent, the hub, the meter front door and agent-patcher drift
     Doctor {
@@ -170,6 +182,18 @@ fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
+/// One `aura routes --refresh` row. The reason can come from an agent's own error text, so it is
+/// masked here again, at the output boundary.
+fn refresh_line(n: &str, r: &Result<usize, String>) -> String {
+    match r {
+        Ok(k) => format!("{n}: {k} models offered"),
+        Err(e) => format!(
+            "{n}: could not read the model list ({})",
+            aura_core::sanitize::mask_trunc(e, 160)
+        ),
+    }
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
@@ -243,8 +267,31 @@ fn run() -> Result<ExitCode> {
                 }
             }
         }
-        Some(Cmd::Routes { json, agent }) => {
+        Some(Cmd::Accounts { json, reveal }) => return accounts::accounts(&reg, json, reveal),
+        Some(Cmd::Routes {
+            json,
+            agent,
+            refresh,
+        }) => {
+            if refresh {
+                // read each ACP agent's model list again (no prompt), then list from the fresh sheets
+                let rows = probe::refresh_catalogues(&reg, agent.as_deref(), &ProbeOpts::default());
+                if !json {
+                    for (n, r) in &rows {
+                        eprintln!("{}", refresh_line(n, r));
+                    }
+                }
+            }
             let gw = routes::load_gateway();
+            // the account a launch of each agent's first build would use: plan use is read for it
+            let hub_who = aura_core::plan_windows::load_hub()
+                .ok()
+                .and_then(|h| aura_core::accounts::hub_identity(&h));
+            let home = aura_core::paths::home();
+            let acct_env = aura_core::accounts::Env::from_process();
+            let launch_of = |m: &aura_core::manifest::Manifest| {
+                aura_core::accounts::resolve_named(m, None, &home, &acct_env, hub_who.as_ref())
+            };
             // the same plan windows `aura money` and the web app show, from the shared code
             let pw = aura_core::plan_windows::collect_local(
                 std::time::SystemTime::now()
@@ -259,7 +306,7 @@ fn run() -> Result<ExitCode> {
                 .iter()
                 .filter(|m| agent.as_deref().is_none_or(|a| a == m.name))
             {
-                let r = routes::routes_for(m, &gw.models);
+                let r = routes::routes_live(m, &gw.models, &aura_core::paths::aura_home());
                 dropped += r.banned_dropped;
                 out.push((m.name.clone(), r));
             }
@@ -268,20 +315,24 @@ fn run() -> Result<ExitCode> {
                     "source": gw.source.as_ref().map(|p| p.to_string_lossy().into_owned()),
                     "models": gw.models.len(), "error": gw.error, "rejected_ids": gw.rejected_ids,
                 },
-                "agents": out.iter().map(|(n, r)| json!({
+                "agents": out.iter().map(|(n, r)| {
+                    let launch = reg.get(n).map(&launch_of);
+                    let sel = launch.as_ref().map(|l| l.sel());
+                    json!({
+                    "account": launch.as_ref().map(|l| l.to_json()),
                     "agent": n, "route_count": r.routes.len(),
                     "plan_routes": r.routes.iter().filter(|x| x.kind == "plan").count(),
                     "gateway_routes": r.routes.iter().filter(|x| x.kind == "gateway").count(),
                     "banned_routes_dropped": r.banned_dropped,
                     "routes": r.routes.iter().map(|x| {
                         let mut j = x.to_json();
-                        if let Some((text, limit)) = aura_core::plan_windows::route_plan_use(x, &pw.windows, aura_core::plan_windows::unix_now()) {
+                        if let Some((text, limit)) = aura_core::plan_windows::route_plan_use(x, &pw.windows, aura_core::plan_windows::unix_now(), sel.as_ref()) {
                             j["plan_use"] = json!(text);
                             j["limit"] = limit.unwrap_or(serde_json::Value::Null);
                         }
                         j
                     }).collect::<Vec<_>>(),
-                })).collect::<Vec<_>>(),
+                })}).collect::<Vec<_>>(),
                 "plan_windows": pw.windows,
                 "plan_windows_missing": pw.missing,
                 "banned_routes_dropped": dropped,
@@ -300,6 +351,7 @@ fn run() -> Result<ExitCode> {
                     ),
                 }
                 for (n, r) in &out {
+                    let sel = reg.get(n).map(|m| launch_of(m).sel());
                     println!(
                         "\n{n}: {} routes ({} plan, {} gateway)",
                         r.routes.len(),
@@ -318,6 +370,7 @@ fn run() -> Result<ExitCode> {
                             x,
                             &pw.windows,
                             aura_core::plan_windows::unix_now(),
+                            sel.as_ref(),
                         ) {
                             let at = limit
                                 .as_ref()
@@ -506,8 +559,11 @@ fn run() -> Result<ExitCode> {
                     .collect();
                 hs.into_iter()
                     .map(|h| {
-                        h.join()
-                            .unwrap_or_else(|_| json!({"status": "internal_error"}))
+                        // masked again at the output boundary: a sheet carries an agent's own text
+                        probe::sanitize_sheet(
+                            &h.join()
+                                .unwrap_or_else(|_| json!({"status": "internal_error"})),
+                        )
                     })
                     .collect()
             });
@@ -539,4 +595,19 @@ fn run() -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refresh_line;
+
+    #[test]
+    fn the_refresh_row_masks_a_credential_in_the_reason() {
+        let line = refresh_line(
+            "k",
+            &Err("session/new: refresh_token=00000000-1111-2222-3333-444444444444".into()),
+        );
+        assert!(!line.contains("00000000-1111"), "{line}");
+        assert!(line.contains("[redacted]"), "{line}");
+    }
 }

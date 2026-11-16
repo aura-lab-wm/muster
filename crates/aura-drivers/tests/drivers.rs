@@ -1000,6 +1000,56 @@ async fn acp_prompt_failure_ends_the_turn_with_a_retryable_error() {
 }
 
 #[tokio::test]
+async fn acp_generic_internal_error_shows_the_real_reason_from_the_error_data() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "refused");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let evs = r.until(is_end).await;
+    let msg = evs
+        .iter()
+        .find_map(|e| match &e.body {
+            Body::Error { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .expect("an error event");
+    assert!(msg.contains("402 spend guard"), "{msg}");
+    assert!(msg.contains("no confirmed price"), "{msg}");
+    assert!(
+        !msg.contains("sk-or-v1-0123456789abcdef"),
+        "secret leaked: {msg}"
+    );
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn acp_reply_is_done_when_the_agent_says_so_not_when_the_held_prompt_result_arrives() {
+    let mut r = rig(Kind::Acp);
+    let spec = r.spec(Kind::Acp, "holdend");
+    r.driver.start(&spec).await.unwrap();
+    r.driver
+        .send(Command::Prompt { text: "x".into() })
+        .await
+        .unwrap();
+    let evs = r.until(is_end).await;
+    let end = evs.len() - 1;
+    let last_agent_end = evs
+        .iter()
+        .rposition(|e| matches!(&e.body, Body::MessageEnd { role: Role::Agent }))
+        .expect("a message_end for the reply");
+    assert!(last_agent_end < end, "{:?}", types(&evs));
+    assert!(
+        evs[end].t - evs[last_agent_end].t >= 1000,
+        "the reply closed {} ms before the turn, expected the 1.5 s hold",
+        evs[end].t - evs[last_agent_end].t
+    );
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn acp_cumulative_cost_that_trails_a_turn_is_charged_to_that_turn() {
     let mut r = rig(Kind::Acp);
     let spec = r.spec(Kind::Acp, "latecost");
@@ -1048,4 +1098,33 @@ async fn a_credential_in_a_protocol_error_never_reaches_an_event() {
     let all: String = evs.iter().map(Event::to_line).collect();
     assert!(!all.contains("0123456789abcdef"), "{all}");
     assert!(all.contains("401 from upstream") && all.contains("[redacted]"));
+}
+
+#[test]
+fn rpc_error_details_with_cookies_and_refresh_tokens_are_masked_at_the_source() {
+    use serde_json::json;
+    let uuid = "00000000-1111-2222-3333-444444444444";
+    for (details, secret) in [
+        (
+            "Cookie: session=fakecookie1; theme=x".to_string(),
+            "fakecookie1",
+        ),
+        ("Set-Cookie: sid=fakesid22; Path=/".to_string(), "fakesid22"),
+        (
+            "Authorization: Bearer fake-bearer-abc".to_string(),
+            "fake-bearer-abc",
+        ),
+        (format!("refresh_token={uuid}"), uuid),
+        ("access_token=fakeaccess".to_string(), "fakeaccess"),
+        ("api_key=fakeapikey".to_string(), "fakeapikey"),
+        ("password=fakepass".to_string(), "fakepass"),
+        ("client_secret=fakeclient".to_string(), "fakeclient"),
+    ] {
+        let e = json!({"code": -32603, "message": "Internal error", "data": {"details": details}});
+        let t = aura_drivers::proto::rpc_error_text(&e, "x");
+        assert!(
+            !t.contains(secret) && t.contains("[redacted]"),
+            "{details} -> {t}"
+        );
+    }
 }

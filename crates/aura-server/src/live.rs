@@ -56,14 +56,37 @@ pub struct Meta {
     pub id: String,
     pub agent: String,
     pub build: String,
-    pub route: Option<String>,
-    pub label: String,
-    pub billing: &'static str,
     pub cwd: String,
     pub permission: String,
     pub started_at: String,
     pub native_steer: bool,
     pub opened: Instant,
+    /// The account this session launched with, resolved ONCE when it started. Plan readings of the
+    /// session belong to it; it is never looked up again, so signing in as someone else while the
+    /// session runs does not change whose it is.
+    pub launch: Option<aura_core::accounts::Launch>,
+    /// The credential the session authenticates with, fixed for its life: a model switch is only
+    /// allowed between routes that use the same one.
+    pub auth: aura_core::accounts::AuthSource,
+}
+
+/// The route a session runs now. A verified model switch replaces it; everything the UI shows
+/// about the route (the summary, the readout, the money panel) reads it from here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Current {
+    pub route: Option<String>,
+    pub label: String,
+    pub billing: &'static str,
+}
+
+impl Default for Current {
+    fn default() -> Self {
+        Current {
+            route: None,
+            label: String::new(),
+            billing: "plan",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -89,6 +112,7 @@ pub const OPEN: u8 = 1;
 pub const FAILED: u8 = 2;
 
 pub struct LState {
+    pub cur: Current,
     pub opened: u8,
     pub closed: bool,
     pub exited: bool,
@@ -121,6 +145,7 @@ pub struct LState {
 impl Default for LState {
     fn default() -> Self {
         LState {
+            cur: Current::default(),
             opened: STARTING,
             closed: false,
             exited: false,
@@ -417,13 +442,14 @@ pub fn tray_counts<'a>(states: impl IntoIterator<Item = &'a LState>) -> (usize, 
 
 pub fn summary(m: &Meta, s: &LState) -> Value {
     json!({
-        "id": m.id, "agent": m.agent, "build": m.build, "route": m.route.as_deref().unwrap_or("default"), "label": m.label,
-        "billing": m.billing, "status": s.status(), "needs_you": !s.pending.is_empty(),
+        "id": m.id, "agent": m.agent, "build": m.build, "route": s.cur.route.as_deref().unwrap_or("default"), "label": s.cur.label,
+        "billing": s.cur.billing, "status": s.status(), "needs_you": !s.pending.is_empty(),
         "context": s.context.map(|(u, z)| json!({"used": u, "size": z})),
-        "cost": cost_json(s.cost(m.billing)),
+        "cost": cost_json(s.cost(s.cur.billing)),
         "started_at": m.started_at,
         "turns": s.turns.len() + usize::from(s.active),
         "ended_at": s.ended_at, "cwd": m.cwd, "title": s.first_title,
+        "account": m.launch.as_ref().map(aura_core::accounts::Launch::to_json),
     })
 }
 
@@ -450,7 +476,7 @@ pub fn detail(m: &Meta, s: &LState) -> Value {
     v["turns"] = json!(s
         .turns
         .iter()
-        .map(|t| turn_json(t, m.billing))
+        .map(|t| turn_json(t, s.cur.billing))
         .collect::<Vec<_>>());
     v
 }
@@ -464,10 +490,13 @@ pub struct Live {
 }
 
 impl Live {
-    pub fn new(meta: Meta) -> Live {
+    pub fn new(meta: Meta, cur: Current) -> Live {
         Live {
             meta,
-            state: Mutex::new(LState::default()),
+            state: Mutex::new(LState {
+                cur,
+                ..LState::default()
+            }),
             session: tokio::sync::Mutex::new(None),
             ready: watch::channel(STARTING).0,
         }

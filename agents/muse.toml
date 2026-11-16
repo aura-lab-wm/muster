@@ -3,6 +3,7 @@ display = "Muse"
 driver = "acp"
 version_args = ["--version"]
 headless_args = ["acp"]
+plan_where = "Meta plan"
 
 [binary]
 name = "muse"

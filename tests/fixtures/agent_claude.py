@@ -8,6 +8,10 @@
   hang   init and one delta, then waits for SIGINT and ends the turn with an error result
   error  the result is an error (rate limited)
   secrets like turn, but the text, the tool output and the edit carry credentials, one split across deltas
+  ctlok     like turn, and answers a set_model control_request with a success control_response (same request_id)
+  ctlrefuse like ctlok, but the control_response is an error ("model not available on this plan")
+  ctldelay  like ctlok, but the success arrives 0.6 s late
+  ctlnever  like turn: a set_model control_request is never answered
 Several user frames play several turns.
 """
 import json, os, signal, sys, time
@@ -53,6 +57,17 @@ for _sig in ("SIGINT", "SIGBREAK"):  # Windows delivers aura's interrupt as Ctrl
         signal.signal(getattr(signal, _sig), lambda *a: cancelled.append(1))
 while True:
     msg = read()
+    req = msg.get("request") or {}
+    if msg.get("type") == "control_request" and req.get("subtype") == "set_model" and mode in ("ctlok", "ctlrefuse", "ctldelay"):
+        rid = msg.get("request_id")
+        if mode == "ctldelay":
+            time.sleep(0.6)
+        if mode == "ctlrefuse":
+            out({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "model not available on this plan"}})
+        else:
+            # the real reply (claude, 2026-11-16) names the resolved model: haiku -> claude-haiku-5-5
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {"model": "claude-" + str(req.get("model", "x")).split("[")[0] + "-resolved"}}})
+        continue
     if msg.get("type") != "user":
         continue
     turns += 1

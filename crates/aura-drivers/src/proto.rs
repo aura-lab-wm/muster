@@ -12,6 +12,25 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+/// How a model switch ended when it did not succeed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchError {
+    /// The agent said no (or the request was refused before it was sent), and it stays on the
+    /// model it had: the session carries on.
+    Refused(String),
+    /// Nobody can say which model the agent runs now (no answer in time, an answer that does not
+    /// confirm the model, a late answer): the session is ended, never left accepting prompts.
+    Uncertain(String),
+}
+
+impl SwitchError {
+    pub fn message(&self) -> &str {
+        match self {
+            SwitchError::Refused(m) | SwitchError::Uncertain(m) => m,
+        }
+    }
+}
+
 /// What a state machine writes into while it handles one frame or command.
 pub struct Ctx {
     session: String,
@@ -22,6 +41,8 @@ pub struct Ctx {
     pub(crate) events: Vec<Event>,
     pub(crate) sigint: bool,
     pub(crate) close_stdin: bool,
+    /// The agent's answer to a model switch asked for with [`Driver::switch_model`].
+    pub(crate) switch: Option<std::result::Result<(), SwitchError>>,
     pub unmapped: BTreeMap<String, u64>,
 }
 
@@ -36,8 +57,15 @@ impl Ctx {
             events: Vec::new(),
             sigint: false,
             close_stdin: false,
+            switch: None,
             unmapped: BTreeMap::new(),
         }
+    }
+
+    /// The model switch asked for is over: confirmed by the agent (`Ok`), refused (`Refused`, the
+    /// agent stays on its model) or left uncertain (`Uncertain`, the session is ended).
+    pub fn switch_done(&mut self, r: std::result::Result<(), SwitchError>) {
+        self.switch = Some(r);
     }
 
     pub fn emit(&mut self, body: Body) {
@@ -87,12 +115,27 @@ pub trait Proto: Send + 'static {
     fn frame(&mut self, f: Frame, cx: &mut Ctx);
     /// Everything except `Close`.
     fn command(&mut self, c: Command, cx: &mut Ctx);
+    /// Switch the running session to `model` (already checked against the session's route by the
+    /// caller) and report the agent's answer through [`Ctx::switch_done`], now or when the agent
+    /// replies. The default applies the model as `Command::SetModel` does and reports it done:
+    /// for a protocol whose model is named by each request (Codex), applying is the whole switch.
+    fn switch_model(&mut self, model: String, cx: &mut Ctx) {
+        self.command(Command::SetModel { model }, cx);
+        cx.switch_done(Ok(()));
+    }
+    /// The caller stopped waiting for a switch: a late answer must not apply it.
+    fn abandon_switch(&mut self) {}
     /// The handshake is done and `info()` is complete.
     fn ready(&self) -> bool;
     fn in_turn(&self) -> bool;
     /// The handshake failed for a reason the protocol itself reported (already emitted as an
     /// `Error` event).
     fn failed(&self) -> Option<String> {
+        None
+    }
+    /// After ready: the protocol saw something that ends the session (already emitted as an
+    /// `Error` event); the host kills the agent.
+    fn fatal(&self) -> Option<String> {
         None
     }
     fn info(&self) -> SessionInfo;
@@ -102,6 +145,47 @@ pub trait Proto: Send + 'static {
     }
     /// The child is gone; flush anything half-open (a message run, a pending tool).
     fn on_exit(&mut self, _cx: &mut Ctx) {}
+}
+
+/// The text of a JSON-RPC error. Some agents (qwen) answer every upstream failure with the generic
+/// "Internal error" and put the real reason in `error.data.details` (or `data` as a string, or
+/// `data.message`); show that reason, never the generic word alone. Masking happens when the event
+/// is emitted, and the text is masked here too (before any truncation downstream), so the
+/// secrets a gateway echoes back never reach output or records.
+pub fn rpc_error_text(e: &Value, fallback: &str) -> String {
+    aura_core::sanitize::mask_secrets(&rpc_error_raw(e, fallback))
+}
+
+fn rpc_error_raw(e: &Value, fallback: &str) -> String {
+    let msg = e
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(fallback);
+    let data = e.get("data");
+    let detail = data
+        .and_then(|d| {
+            d.as_str()
+                .or_else(|| d.get("details").and_then(Value::as_str))
+                .or_else(|| d.get("message").and_then(Value::as_str))
+                .or_else(|| d.get("error").and_then(Value::as_str))
+        })
+        .map(str::trim)
+        .filter(|d| !d.is_empty());
+    match detail {
+        None => msg.to_string(),
+        Some(d) if d.contains(msg) => d.to_string(),
+        Some(d)
+            if matches!(
+                msg.to_lowercase().as_str(),
+                "internal error" | "error" | "server error"
+            ) =>
+        {
+            d.to_string()
+        }
+        Some(d) => format!("{msg}: {d}"),
+    }
 }
 
 /// Map an error message to the event vocabulary.
@@ -123,6 +207,8 @@ pub fn classify_error(code: Option<i64>, message: &str) -> (ErrorKind, bool) {
         "cap reached",
         "cap exceeded",
         "credit",
+        "spend guard",
+        "no confirmed price",
     ]) {
         (ErrorKind::Cap, false)
     } else if has(&[
@@ -185,9 +271,42 @@ impl std::fmt::Display for HandshakeError {
 
 impl std::error::Error for HandshakeError {}
 
+/// What the driver sends its actor.
+enum Req {
+    Cmd(Command),
+    Switch(
+        String,
+        oneshot::Sender<std::result::Result<(), SwitchError>>,
+    ),
+    AbandonSwitch,
+}
+
+/// How long a model switch may wait for the agent's confirmation.
+const SWITCH_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a switch waits for the agent's confirmation. `AURA_SWITCH_WAIT_MS` shortens it for
+/// tests with fixture agents.
+fn switch_wait() -> Duration {
+    std::env::var("AURA_SWITCH_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(SWITCH_WAIT)
+}
+
+/// Test hook: how long a caller that stopped waiting holds its abandonment back (0 normally), so
+/// a test can make the agent's late confirmation arrive first.
+fn abandon_delay() -> Duration {
+    std::env::var("AURA_SWITCH_ABANDON_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::ZERO)
+}
+
 pub struct ProtoDriver<P: Proto> {
     tx: mpsc::Sender<Event>,
-    cmd_tx: Option<mpsc::Sender<Command>>,
+    cmd_tx: Option<mpsc::Sender<Req>>,
     join: Option<JoinHandle<ExitInfo>>,
     _p: std::marker::PhantomData<fn() -> P>,
 }
@@ -254,14 +373,39 @@ impl<P: Proto> Driver for ProtoDriver<P> {
             .cmd_tx
             .as_ref()
             .ok_or_else(|| anyhow!("session not started"))?;
-        tx.send(cmd)
+        tx.send(Req::Cmd(cmd))
             .await
             .map_err(|_| anyhow!("the session has ended"))
     }
 
+    async fn switch_model(&mut self, model: String) -> Result<()> {
+        let tx = self
+            .cmd_tx
+            .as_ref()
+            .ok_or_else(|| anyhow!("session not started"))?;
+        let (rtx, rrx) = oneshot::channel();
+        tx.send(Req::Switch(model, rtx))
+            .await
+            .map_err(|_| anyhow!("the session has ended"))?;
+        match tokio::time::timeout(switch_wait(), rrx).await {
+            Ok(Ok(r)) => r.map_err(|e| anyhow!(e.message().to_string())),
+            Ok(Err(_)) => bail!("the session has ended"),
+            Err(_) => {
+                // The agent may already run the new model: the session ends, it is not left
+                // accepting prompts on a model nothing records.
+                let delay = abandon_delay();
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                let _ = tx.send(Req::AbandonSwitch).await;
+                bail!(UNCERTAIN_TIMEOUT)
+            }
+        }
+    }
+
     async fn close(&mut self) -> Result<ExitInfo> {
         if let Some(tx) = self.cmd_tx.take() {
-            let _ = tx.send(Command::Close).await;
+            let _ = tx.send(Req::Cmd(Command::Close)).await;
         }
         match self.join.take() {
             Some(j) => j.await.map_err(|e| anyhow!("session task failed: {e}")),
@@ -269,6 +413,9 @@ impl<P: Proto> Driver for ProtoDriver<P> {
         }
     }
 }
+
+const UNCERTAIN_TIMEOUT: &str =
+    "the agent did not confirm the model in time, so the session was ended; start a new session";
 
 async fn flush(cx: &mut Ctx, host: &Host, tx: &mpsc::Sender<Event>) {
     for e in cx.events.drain(..) {
@@ -291,7 +438,7 @@ async fn actor<P: Proto>(
     mut host: Host,
     mut cx: Ctx,
     tx: mpsc::Sender<Event>,
-    mut cmd_rx: mpsc::Receiver<Command>,
+    mut cmd_rx: mpsc::Receiver<Req>,
     ready_tx: oneshot::Sender<std::result::Result<SessionInfo, (String, u32)>>,
     handshake_timeout: Duration,
     grace: Duration,
@@ -303,13 +450,45 @@ async fn actor<P: Proto>(
     let mut cmds_open = true;
     let handshake_deadline = Instant::now() + handshake_timeout;
     let mut handshake_failed: Option<String> = None;
+    let mut fatal = false;
+    let mut switch_reply: Option<oneshot::Sender<std::result::Result<(), SwitchError>>> = None;
 
     p.begin(&mut cx);
     flush(&mut cx, &host, &tx).await;
 
+    // The agent may run a model nothing records: the session ends with a plain error.
+    macro_rules! end_uncertain {
+        ($m:expr) => {
+            if !fatal {
+                cx.error(ErrorKind::Agent, &$m, false);
+                flush(&mut cx, &host, &tx).await;
+                fatal = true;
+            }
+        };
+    }
+
     macro_rules! after_step {
         () => {
             flush(&mut cx, &host, &tx).await;
+            if let Some(r) = cx.switch.take() {
+                let mut uncertain = match &r {
+                    Err(SwitchError::Uncertain(m)) => Some(m.clone()),
+                    // an answer nobody is waiting for any more: the agent may run the model
+                    Ok(()) if switch_reply.is_none() => Some(UNCERTAIN_TIMEOUT.to_string()),
+                    _ => None,
+                };
+                if let Some(reply) = switch_reply.take() {
+                    let applied = r.is_ok();
+                    // the caller stopped waiting just before this answer: a success it never
+                    // receives leaves the agent on a model nothing records
+                    if reply.send(r).is_err() && applied {
+                        uncertain.get_or_insert_with(|| UNCERTAIN_TIMEOUT.to_string());
+                    }
+                }
+                if let Some(m) = uncertain {
+                    end_uncertain!(m);
+                }
+            }
             if ready_tx.is_some() {
                 if let Some(msg) = p.failed() {
                     handshake_failed = Some(msg.clone());
@@ -319,6 +498,8 @@ async fn actor<P: Proto>(
                     info.pid = Some(host.pid);
                     let _ = ready_tx.take().expect("some").send(Ok(info));
                 }
+            } else if p.fatal().is_some() {
+                fatal = true;
             }
         };
     }
@@ -326,7 +507,7 @@ async fn actor<P: Proto>(
 
     let mut stdout_open = true;
     loop {
-        if handshake_failed.is_some() {
+        if handshake_failed.is_some() || fatal {
             host.kill_group();
             killed = true;
             break;
@@ -356,13 +537,27 @@ async fn actor<P: Proto>(
                 }
             },
             c = cmd_rx.recv(), if cmds_open && closing.is_none() => match c {
-                Some(Command::Close) | None => {
+                Some(Req::Cmd(Command::Close)) | None => {
                     cmds_open = false;
                     p.on_close(&mut cx);
                     closing = Some(Instant::now() + grace);
                     after_step!();
                 }
-                Some(c) => { p.command(c, &mut cx); after_step!(); }
+                Some(Req::Cmd(c)) => { p.command(c, &mut cx); after_step!(); }
+                Some(Req::Switch(model, reply)) => {
+                    switch_reply = Some(reply);
+                    p.switch_model(model, &mut cx);
+                    after_step!();
+                }
+                Some(Req::AbandonSwitch) => {
+                    // The caller stopped waiting and told the user the switch is uncertain: the
+                    // session ends whatever was processed in between (an answer that arrived
+                    // after the caller gave up was never recorded either).
+                    if switch_reply.take().is_some() {
+                        p.abandon_switch();
+                    }
+                    end_uncertain!(UNCERTAIN_TIMEOUT);
+                }
             },
             st = &mut host.exit, if status.is_none() => {
                 status = Some(st.unwrap_or(Status { code: None, signal: None }));
@@ -431,7 +626,10 @@ async fn actor<P: Proto>(
         };
         cx.error(error_kind_for_handshake(&msg), &msg, false);
         let _ = ready.send(Err((msg, host.pid)));
-    } else if handshake_failed.is_none() && (p.in_turn() || (!was_closing && st.code != Some(0))) {
+    } else if handshake_failed.is_none()
+        && !fatal
+        && (p.in_turn() || (!was_closing && st.code != Some(0)))
+    {
         let tail = host.stderr_tail();
         let mut msg = format!(
             "the agent exited{} ({})",

@@ -1,13 +1,13 @@
 //! The REST handlers under `/api/v1`.
 
-use crate::live::{self, detail, lock, map_billing, Live, Meta, FAILED, MAX_QUEUED, OPEN};
+use crate::live::{self, detail, lock, map_billing, Current, Live, Meta, FAILED, MAX_QUEUED, OPEN};
 use crate::util::{bad, conflict, err, not_found, now_rfc3339, now_secs, parse_rfc3339, ApiResult};
 use crate::{recent, AppState};
 use aura_core::event::{Event, PermKind};
 use aura_core::manifest::Manifest;
 use aura_core::{doctor, plan_windows, routes, sanitize, snapshot, transcript};
 use aura_drivers::launch::{plan, PlanOpts};
-use aura_drivers::session::{Session, SessionOpts};
+use aura_drivers::session::{Session, SessionOpts, SwitchTo};
 use aura_drivers::Command;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -33,13 +33,21 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 pub async fn bootstrap(State(st): St) -> ApiResult {
     let cwd = st.cwd_default.clone();
-    let branch = blocking(move || crate::util::git_branch(&cwd)).await?;
+    let aura_home = st.home.clone();
+    let (branch, folder) = blocking(move || {
+        (
+            crate::util::git_branch(&cwd),
+            recent::default_folder(&recent::load(&aura_home), &aura_core::paths::home()),
+        )
+    })
+    .await?;
     Ok(Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "platform": std::env::consts::OS,
         "port": st.port,
         "home": st.home.to_string_lossy(),
         "cwd_default": st.cwd_default.to_string_lossy(),
+        "default_folder": folder.to_string_lossy(),
         "branch": branch,
         "theme": "system",
     })))
@@ -63,10 +71,73 @@ pub async fn agents(State(st): St) -> ApiResult {
     Ok(Json(v["agents"].clone()))
 }
 
-pub async fn doctor(State(st): St) -> ApiResult {
+#[derive(Deserialize)]
+pub struct DoctorQ {
+    /// "Run the check again": read each ACP agent's model list again before answering.
+    #[serde(default, deserialize_with = "flag")]
+    refresh: bool,
+}
+
+/// A query flag: `true`/`1` and `false`/`0` (the page used to send `1`).
+fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    match String::deserialize(d)?.as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" | "" => Ok(false),
+        other => Err(serde::de::Error::custom(format!(
+            "expected true or false, got {other:?}"
+        ))),
+    }
+}
+
+pub async fn doctor(State(st): St, Query(q): Query<DoctorQ>) -> ApiResult {
     let v = blocking(move || {
+        if q.refresh {
+            let _ = aura_core::probe::refresh_catalogues(
+                &st.reg,
+                None,
+                &aura_core::probe::ProbeOpts::default(),
+            );
+        }
         let mut v = doctor::doctor_json(&st.reg, &st.inventory());
         v["probes"] = probes(&st.home);
+        // each agent's sign-in state: a fix line when it is not signed in or has no licence
+        let tools = crate::money::cached_tools(&st);
+        let hub_who = tools
+            .hub
+            .as_ref()
+            .and_then(aura_core::accounts::hub_identity);
+        let env = aura_core::accounts::Env::from_process();
+        for a in v["agents"].as_array_mut().into_iter().flatten() {
+            let Some(m) = a["name"].as_str().and_then(|n| st.reg.get(n)) else {
+                continue;
+            };
+            let l = aura_core::accounts::resolve_state(
+                m,
+                None,
+                &aura_core::paths::home(),
+                &st.home,
+                &env,
+                hub_who.as_ref(),
+            );
+            a["account"] = l.to_json();
+            if a["ready"] == true && l.fix.is_some() {
+                a["headline"] = json!(if l.state == "no_licence" {
+                    "No licence"
+                } else {
+                    "Not signed in"
+                });
+                a["fix"] = json!(l.fix);
+                a["ready"] = json!(false);
+            }
+        }
+        let ready = v["agents"]
+            .as_array()
+            .map_or(0, |x| x.iter().filter(|a| a["ready"] == true).count());
+        let total = v["agents"].as_array().map_or(0, Vec::len);
+        if v["summary"].is_object() {
+            v["summary"]["ready"] = json!(ready);
+            v["summary"]["need_attention"] = json!(total - ready);
+        }
         v
     })
     .await?;
@@ -102,7 +173,7 @@ fn probes(home: &FsPath) -> Value {
             .metadata()
             .and_then(|m| m.modified())
             .unwrap_or(std::time::UNIX_EPOCH);
-        let sheet = sanitize::mask_value(&sanitize::clean_value(&sheet));
+        let sheet = aura_core::probe::sanitize_sheet(&sheet);
         out.push((
             mtime,
             json!({"agent": sheet["agent"].as_str().unwrap_or(&stem), "at": sheet["probed_at"], "sheet": sheet}),
@@ -115,6 +186,8 @@ fn probes(home: &FsPath) -> Value {
 #[derive(Deserialize)]
 pub struct RoutesQ {
     agent: Option<String>,
+    /// The build whose account the plan use is read for; the agent's first build when absent.
+    build: Option<String>,
 }
 
 pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
@@ -122,10 +195,23 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
         return Err(bad("agent is required"));
     };
     let windows = money_windows(&st).await;
+    let build_q = q.build;
     blocking(move || {
         let m = st.reg.get(&name).ok_or_else(|| {
             not_found(format!("unknown agent {}", sanitize::clean_trunc(&name, 40)))
         })?;
+        // the account a launch of this agent's build (else its first) would use
+        let tools = crate::money::cached_tools(&st);
+        let hub_who = tools.hub.as_ref().and_then(aura_core::accounts::hub_identity);
+        let launch = aura_core::accounts::resolve_state(
+            m,
+            build_q.as_deref(),
+            &aura_core::paths::home(),
+            &st.home,
+            &aura_core::accounts::Env::from_process(),
+            hub_who.as_ref(),
+        );
+        let sel = launch.sel();
         let inv = st.inventory();
         let installed = inv.infos.iter().any(|i| i.name == m.name && i.installed);
         let gw = if m.gateway {
@@ -134,7 +220,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
             Default::default()
         };
         let launcher = routes::locate_rocco_agents().is_some();
-        let r = routes::routes_for(m, &gw.models);
+        let r = routes::routes_live(m, &gw.models, &st.home);
         let list: Vec<Value> = r
             .routes
             .iter()
@@ -156,6 +242,10 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                         "down",
                         format!("rocco-agents exec cannot launch {} on a gateway route", m.name),
                     )
+                } else if let Some(why) = gateway_refusal(&x.id, gateway, &gw.unpriced) {
+                    ("down", why)
+                } else if let (false, Some(h)) = (gateway, plan_login_health(&launch)) {
+                    h
                 } else if matches!(billing, "gpu" | "local") {
                     ("cold", "not probed; a local model may need loading".into())
                 } else {
@@ -163,7 +253,7 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
                 };
                 let price = route_price(x, billing);
                 // plan use comes from the shared plan-window code, the same as `aura routes`
-                let (plan_use, limit) = match plan_windows::route_plan_use(x, &windows, plan_windows::unix_now()) {
+                let (plan_use, limit) = match plan_windows::route_plan_use(x, &windows, plan_windows::unix_now(), Some(&sel)) {
                     Some((t, l)) => (Some(t), l),
                     None => (None, None),
                 };
@@ -179,12 +269,55 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
             .collect();
         Ok(Json(json!({
             "agent": m.name, "display": m.display, "installed": installed,
-            "disabled": null, "routes": list,
+            "disabled": null, "routes": list, "account": launch.to_json(),
             "gateway": {"models": gw.models.len(), "error": gw.error},
             "banned_routes_dropped": r.banned_dropped,
         })))
     })
     .await?
+}
+
+/// A plan route runs on the agent's own login. After a real start of this account was refused,
+/// the route is not answering (until the check is run again, or the login changes); before that
+/// the fix line is only a warning. `None` when the login raises nothing.
+pub(crate) fn plan_login_health(
+    launch: &aura_core::accounts::Launch,
+) -> Option<(&'static str, String)> {
+    let fix = launch.fix.as_deref()?;
+    Some(if launch.confirmed_failure {
+        // The Doctor check re-reads ACP agents without a prompt. These three are not re-read
+        // (that would spend plan use), so their failure ends when their login files change.
+        if matches!(launch.agent.as_str(), "claude" | "codex" | "dsh") {
+            (
+                "down",
+                format!("{fix}. Sign in again; this clears when its login changes."),
+            )
+        } else {
+            ("down", retry_note(fix))
+        }
+    } else {
+        ("ok", fix.to_string())
+    })
+}
+
+/// The plain reason of an unavailable route, and the way back: Doctor's "Run the check again".
+pub(crate) fn retry_note(fix: &str) -> String {
+    format!("{fix}. After you fix it, use Run the check again in Doctor.")
+}
+
+/// Why the operator's gateway will refuse a route, when it is known ahead of the first message:
+/// its spend guard answers HTTP 402 to a model without a confirmed price. `None` for a route the
+/// gateway will serve. Read-only: aura never sets a price.
+pub(crate) fn gateway_refusal(
+    id: &str,
+    gateway: bool,
+    unpriced: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    (gateway && unpriced.contains(id)).then(|| {
+        format!(
+            "Your gateway refuses it: no confirmed price; set one with llm-quota price {id} <in $/1M> <out $/1M>"
+        )
+    })
 }
 
 /// The price a route shows: a rate only for a route that has one. An unpriced route (Ollama
@@ -198,6 +331,180 @@ fn route_price(x: &routes::Route, billing: &str) -> Option<Value> {
 
 #[cfg(test)]
 mod route_tests {
+    use aura_core::accounts::Launch;
+
+    #[test]
+    fn a_saved_sheet_from_older_code_is_masked_when_it_is_read() {
+        // a sheet written before the persistence boundary masked everything: its errors echo credentials
+        let h = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(h.path().join("probe")).unwrap();
+        std::fs::write(
+            h.path().join("probe/fake.json"),
+            serde_json::json!({
+                "agent": "fake",
+                "error": "initialize failed: Cookie: session=FAKE-COOKIE-123; Authorization: Bearer FAKE-BEARER-456",
+                "models_offered_error": "{\"refreshToken\": \"FAKE-REFRESH-789\"}",
+                "detail": {"refresh_token": "FAKE-REFRESH-000", "list": ["x-api-key: FAKE-KEY-111"]}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let out = super::probes(h.path()).to_string();
+        assert!(
+            out.contains("\"agent\":\"fake\""),
+            "the sheet is listed: {out}"
+        );
+        for s in [
+            "FAKE-COOKIE-123",
+            "FAKE-BEARER-456",
+            "FAKE-REFRESH-789",
+            "FAKE-REFRESH-000",
+            "FAKE-KEY-111",
+        ] {
+            assert!(!out.contains(s), "{s} reached the API: {out}");
+        }
+    }
+
+    #[test]
+    fn a_gateway_launch_captures_no_plan_account() {
+        use aura_core::accounts::{AuthSource, Env};
+        use aura_drivers::launch::{plan, PlanOpts};
+        let h = tempfile::tempdir().unwrap();
+        std::fs::write(
+            h.path().join(".claude.json"),
+            r#"{"oauthAccount":{"emailAddress":"a@example.test"}}"#,
+        )
+        .unwrap();
+        let reg = aura_core::registry::Registry::builtin().unwrap();
+        let claude = reg.get("claude").unwrap();
+        // every shipped plan route (Claude's are billed `subscription`) keeps the local account
+        for r in &claude.plan_routes {
+            let o = PlanOpts {
+                agent: "claude".into(),
+                route: Some(r.id.clone()),
+                cwd: h.path().to_path_buf(),
+                argv_override: Some(vec!["true".into()]),
+                ..PlanOpts::default()
+            };
+            let p = plan(&reg, &o, aura_core::routes::Gateway::default).unwrap();
+            let l = super::captured_launch(&p, h.path(), &Env::default(), None);
+            assert_eq!(
+                l.key().as_deref(),
+                Some("email:a@example.test"),
+                "route {} ({})",
+                r.id,
+                r.billing
+            );
+        }
+        // a gateway launch has none, whatever its billing label says, so its Money panel is never
+        // matched to that account's plan
+        let mut p = plan(
+            &reg,
+            &PlanOpts {
+                agent: "claude".into(),
+                route: Some(claude.plan_routes[0].id.clone()),
+                cwd: h.path().to_path_buf(),
+                argv_override: Some(vec!["true".into()]),
+                ..PlanOpts::default()
+            },
+            aura_core::routes::Gateway::default,
+        )
+        .unwrap();
+        p.auth = AuthSource::GatewayKey;
+        for b in ["plan", "subscription", "metered", "free"] {
+            p.billing = b.into();
+            let l = super::captured_launch(&p, h.path(), &Env::default(), None);
+            assert_eq!((l.key(), l.kind), (None, "api_key"), "{b}");
+        }
+    }
+
+    #[test]
+    fn the_doctor_query_the_page_sends_parses() {
+        let q = |u: &str| {
+            axum::extract::Query::<super::DoctorQ>::try_from_uri(&u.parse().unwrap())
+                .map(|q| q.0.refresh)
+        };
+        assert_eq!(q("/api/v1/doctor?refresh=true").ok(), Some(true));
+        assert_eq!(q("/api/v1/doctor?refresh=1").ok(), Some(true));
+        assert_eq!(q("/api/v1/doctor?refresh=false").ok(), Some(false));
+        assert_eq!(q("/api/v1/doctor?refresh=0").ok(), Some(false));
+        assert_eq!(q("/api/v1/doctor").ok(), Some(false));
+        assert!(q("/api/v1/doctor?refresh=maybe").is_err());
+    }
+
+    fn launch(confirmed: bool, fix: Option<&str>) -> Launch {
+        Launch {
+            agent: "k".into(),
+            build: "b".into(),
+            provider: "p".into(),
+            kind: "account",
+            identity: None,
+            key_label: None,
+            source: String::new(),
+            note: String::new(),
+            state: "not_signed_in",
+            state_reason: String::new(),
+            fix: fix.map(str::to_string),
+            confirmed_failure: confirmed,
+        }
+    }
+
+    #[test]
+    fn a_confirmed_login_failure_makes_the_plan_route_unavailable_with_a_retry_path() {
+        let fix = "Kimi Code is not signed in: run `kimi login`";
+        let (h, note) = super::plan_login_health(&launch(true, Some(fix))).unwrap();
+        assert_eq!(h, "down");
+        assert!(
+            note.starts_with(fix) && note.contains("Run the check again"),
+            "{note}"
+        );
+        // a guess from local files is only a warning
+        assert_eq!(
+            super::plan_login_health(&launch(false, Some(fix)))
+                .unwrap()
+                .0,
+            "ok"
+        );
+        assert!(super::plan_login_health(&launch(true, None)).is_none());
+    }
+
+    #[test]
+    fn a_login_failure_the_doctor_check_cannot_clear_does_not_point_at_the_doctor() {
+        // Claude, Codex and DSH are not re-read by "Run the check again" (that would send a
+        // prompt); their failure clears when the login files change
+        for agent in ["claude", "codex", "dsh"] {
+            let mut l = launch(true, Some("X is not signed in: run `x login`"));
+            l.agent = agent.into();
+            let (h, note) = super::plan_login_health(&l).unwrap();
+            assert_eq!(h, "down");
+            assert!(!note.contains("Run the check again"), "{agent}: {note}");
+            assert!(
+                note.contains("Sign in") && note.contains("login changes"),
+                "{agent}: {note}"
+            );
+        }
+        // every other agent is re-read by the Doctor check, and says so
+        let (_, note) = super::plan_login_health(&launch(true, Some("K"))).unwrap();
+        assert!(note.contains("Run the check again"), "{note}");
+    }
+
+    #[test]
+    fn a_gateway_route_the_spend_guard_refuses_is_not_answering() {
+        let un = aura_core::routes::parse_unpriced(
+            "claude-abliteration-base   in $1  out $3 /1M  cache-read x0.1  (meter.mjs, confirmed)\n\
+             glm-5.2:cloud              UNPRICED — llm-quota price glm-5.2:cloud <in $/1M> <out $/1M>\n",
+        );
+        assert_eq!(un.len(), 1);
+        let why = super::gateway_refusal("glm-5.2:cloud", true, &un).expect("refused");
+        assert!(
+            why.starts_with("Your gateway refuses it: no confirmed price"),
+            "{why}"
+        );
+        assert!(why.contains("llm-quota price glm-5.2:cloud"), "{why}");
+        assert!(super::gateway_refusal("claude-abliteration-base", true, &un).is_none());
+        assert!(super::gateway_refusal("glm-5.2:cloud", false, &un).is_none());
+    }
+
     use super::*;
     use aura_core::routes::{CostPerToken, GatewayModel};
 
@@ -244,8 +551,36 @@ mod route_tests {
     }
 }
 
+/// `GET /api/v1/accounts`: which account a launch of every agent build would use, and the hub's
+/// accounts. Identity fields only; see `aura_core::accounts`.
+pub async fn accounts(State(st): St) -> ApiResult {
+    blocking(move || {
+        let t = crate::money::cached_tools(&st);
+        let status = t
+            .hub
+            .as_ref()
+            .ok_or(t.hub_error.as_deref().unwrap_or("not read"));
+        let list = t
+            .hub_accounts
+            .as_ref()
+            .ok_or(t.hub_accounts_error.as_deref().unwrap_or("not read"));
+        Json(aura_core::accounts::document(
+            &st.reg.agents,
+            &aura_core::paths::home(),
+            &st.home,
+            &aura_core::accounts::Env::from_process(),
+            status,
+            list,
+        ))
+    })
+    .await
+}
+
 pub async fn fleet(State(st): St) -> ApiResult {
     blocking(move || {
+        let tools = crate::money::cached_tools(&st);
+        let hub_who = tools.hub.as_ref().and_then(aura_core::accounts::hub_identity);
+        let acct_env = aura_core::accounts::Env::from_process();
         let inv = st.inventory();
         let rec = recent::load(&st.home);
         let week_ago = now_secs().saturating_sub(7 * 86400);
@@ -280,14 +615,15 @@ pub async fn fleet(State(st): St) -> ApiResult {
                 let last_route = last.and_then(|r| r.launch["route"].as_str());
                 let last_label = last_route.map(|id| {
                     let pick = |rs: Vec<routes::Route>| rs.into_iter().find(|r| r.id == id);
-                    pick(routes::routes_for(m, &[]).routes)
-                        .or_else(|| m.gateway.then(|| pick(routes::routes_for(m, &st.gateway().models).routes)).flatten())
+                    pick(routes::routes_live(m, &[], &st.home).routes)
+                        .or_else(|| m.gateway.then(|| pick(routes::routes_live(m, &st.gateway().models, &st.home).routes)).flatten())
                         .map(|r| format!("{} · {}", r.model, r.where_.strip_suffix(" plan").unwrap_or(&r.where_)))
                         .unwrap_or_else(|| sanitize::clean_trunc(id, 60))
                 });
                 let (health_label, health_short) = fleet_health(i.installed, why.as_deref());
                 json!({
                     "agent": m.name, "display": m.display, "version": i.version, "driver": i.driver,
+                    "account": aura_core::accounts::resolve_state(m, None, &aura_core::paths::home(), &st.home, &acct_env, hub_who.as_ref()).to_json(),
                     "last_route_label": last_label, "health_label": health_label, "health_short": health_short,
                     "builds": i.builds.iter().filter_map(|b| b["name"].as_str()).collect::<Vec<_>>(), "builds_info": i.builds, "patch_state": patch.map(|p| p.state.clone()),
                     "patch_drift": patch.and_then(|p| p.drift.clone()),
@@ -460,20 +796,42 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     let st3 = st.clone();
     let (label, group) = blocking(move || route_label(&st3, &m, route.as_deref())).await?;
     let id = planned.spec.session.clone();
+    // who this launch runs as, taken now and kept with the session
+    let launch = {
+        let (st5, planned5) = (st.clone(), planned.clone());
+        blocking(move || {
+            let tools = crate::money::cached_tools(&st5);
+            let hub_who = tools
+                .hub
+                .as_ref()
+                .and_then(aura_core::accounts::hub_identity);
+            captured_launch(
+                &planned5,
+                &aura_core::paths::home(),
+                &aura_core::accounts::Env::from_process(),
+                hub_who.as_ref(),
+            )
+        })
+        .await?
+    };
     let meta = Meta {
         id: id.clone(),
         agent: planned.manifest.name.clone(),
         build: planned.spec.build.clone(),
-        route: planned.spec.route.clone(),
-        label,
-        billing: map_billing(&planned.billing, group.as_deref()),
         cwd: planned.spec.cwd.to_string_lossy().into_owned(),
         permission,
         started_at: now_rfc3339(),
         native_steer: planned.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
         opened: std::time::Instant::now(),
+        launch: Some(launch),
+        auth: planned.auth,
     };
-    let lv = Arc::new(Live::new(meta));
+    let cur = Current {
+        route: planned.spec.route.clone(),
+        label,
+        billing: map_billing(&planned.billing, group.as_deref()),
+    };
+    let lv = Arc::new(Live::new(meta, cur));
     live::lock(&st.sessions).insert(id.clone(), lv.clone());
     drop(slot);
     let (out_tx, rx) = mpsc::channel(1024);
@@ -502,6 +860,17 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     });
     st.publish_sessions();
     Ok(Json(json!({"id": id})))
+}
+
+/// The launch a session is captured with: the credential its planned route authenticates with,
+/// not just its agent and build. A gateway route has no plan account.
+fn captured_launch(
+    p: &aura_drivers::launch::Planned,
+    home: &FsPath,
+    env: &aura_core::accounts::Env,
+    hub: Option<&aura_core::accounts::Identity>,
+) -> aura_core::accounts::Launch {
+    aura_core::accounts::resolve_planned(&p.manifest, Some(&p.spec.build), p.auth, home, env, hub)
 }
 
 /// One of the `max_live` session slots, held while a session is being planned and started.
@@ -553,9 +922,9 @@ fn route_label(st: &AppState, m: &Manifest, route: Option<&str>) -> (String, Opt
         return (format!("{} · default", m.display), None);
     };
     let pick = |rs: Vec<routes::Route>| rs.into_iter().find(|r| r.id == id);
-    let found = pick(routes::routes_for(m, &[]).routes).or_else(|| {
+    let found = pick(routes::routes_live(m, &[], &st.home).routes).or_else(|| {
         m.gateway
-            .then(|| pick(routes::routes_for(m, &st.gateway().models).routes))
+            .then(|| pick(routes::routes_live(m, &st.gateway().models, &st.home).routes))
             .flatten()
     });
     match found {
@@ -774,24 +1143,122 @@ pub struct Model {
     model: String,
 }
 
+/// "Switch model": move a running session to another plan route of the same agent and build.
+///
+/// The requested id is resolved with the real launch planner (nothing is spawned) as a route of
+/// this session's agent and build, and the switch is allowed only when that plan authenticates
+/// with the same credential the session runs on and both are plan routes of an agent that can
+/// change its model in place. The agent must confirm the model before anything is recorded: only
+/// then does the session's route, billing and expected model follow. A gateway route, a route of
+/// another agent, a banned id, DSH (its route is pinned by an overlay) and the Default route are
+/// refused with a plain reason, and nothing is sent to the agent.
 pub async fn set_model(State(st): St, Path(id): Path<String>, Json(b): Json<Model>) -> ApiResult {
     if !routes::valid_id(&b.model) || aura_core::denylist::is_banned(&b.model) {
         return Err(bad("not a usable model id"));
     }
     let lv = get_live(&st, &id)?;
     open_session(&lv).await?;
-    send(&lv, Command::SetModel { model: b.model })
+    let new_id = b.model;
+    let shown = sanitize::clean_trunc(&new_id, 60);
+    let cur = lock(&lv.state).cur.clone();
+    let Some(now) = cur.route.clone() else {
+        return Err(conflict(format!(
+            "this session runs the agent's default model, which cannot be switched; start a new session on {shown}"
+        )));
+    };
+    let needs_new = |why: &str| conflict(format!("{why}; start a new session on {shown}"));
+    let pinned = st.reg.get(&lv.meta.agent).is_none_or(|m| m.route_required);
+    if pinned || lv.meta.auth != aura_core::accounts::AuthSource::own(&lv.meta.agent) {
+        return Err(needs_new(
+            "this session runs on a gateway key or its model is pinned, so its model cannot change",
+        ));
+    }
+    let planned = {
+        let (st2, agent, build, cwd, sid, id2) = (
+            st.clone(),
+            lv.meta.agent.clone(),
+            lv.meta.build.clone(),
+            PathBuf::from(&lv.meta.cwd),
+            lv.meta.id.clone(),
+            new_id.clone(),
+        );
+        blocking(move || {
+            let st3 = st2.clone();
+            plan(
+                &st2.reg,
+                &PlanOpts {
+                    argv_override: st2.argv_overrides.get(&agent).cloned(),
+                    agent,
+                    build: Some(build),
+                    route: Some(id2),
+                    cwd,
+                    session: Some(sid),
+                    ..PlanOpts::default()
+                },
+                move || st3.gateway(),
+            )
+            .map_err(|e| format!("{e:#}"))
+        })
+        .await?
+        .map_err(bad)?
+    };
+    if planned.manifest.route_required || planned.auth != lv.meta.auth {
+        return Err(needs_new(
+            "that route is a gateway route or runs on another credential",
+        ));
+    }
+    let Some(value) = planned.switch_value() else {
+        return Err(needs_new("that route cannot be switched to in place"));
+    };
+    if cur.route.as_deref() == Some(new_id.as_str()) {
+        return Ok(Json(json!({"ok": true, "route": now})));
+    }
+    let (m, route) = (planned.manifest.clone(), Some(new_id.clone()));
+    let st3 = st.clone();
+    let (label, group) = blocking(move || route_label(&st3, &m, route.as_deref())).await?;
+    let billing = map_billing(&planned.billing, group.as_deref());
+    {
+        let mut g = lv.session.lock().await;
+        let Some(sess) = g.as_mut() else {
+            return Err(conflict("the session is closed"));
+        };
+        sess.switch_model(
+            value,
+            SwitchTo {
+                route: new_id.clone(),
+                billing: planned.billing.clone(),
+                expected_model: planned.expected_model.clone(),
+            },
+        )
         .await
-        .map_err(conflict)?;
-    Ok(Json(json!({"ok": true})))
+        .map_err(|e| conflict(format!("{e:#}")))?;
+    }
+    {
+        let mut s = lock(&lv.state);
+        s.cur = Current {
+            route: Some(new_id.clone()),
+            label,
+            billing,
+        };
+        if let Some(m) = planned.expected_model.clone() {
+            s.model_reported = Some(m);
+        }
+    }
+    st.publish_sessions();
+    Ok(Json(json!({"ok": true, "route": new_id})))
 }
 
 pub async fn close(State(st): St, Path(id): Path<String>) -> ApiResult {
     let lv = get_live(&st, &id)?;
     let taken = lv.session.lock().await.take();
     let Some(s) = taken else {
-        let closed = lock(&lv.state).closed;
-        return if closed {
+        // Nothing to close once the session has ended: closed already, the agent exited, or it
+        // never opened (a failed start). A quiet 200, so a client that closes twice never errors.
+        let ended = {
+            let g = lock(&lv.state);
+            g.closed || g.exited || g.opened == crate::live::FAILED
+        };
+        return if ended {
             Ok(Json(json!({"ok": true})))
         } else {
             Err(conflict("the session is not open"))

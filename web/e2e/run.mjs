@@ -10,6 +10,7 @@ import { launch, startAura, stopAura, closeSession, shot, api, until, git, root,
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-"));
+const userHome = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-")); // no session yet: the folder to offer
 git(repo, "init", "-q", "-b", "main");
 fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
 git(repo, "add", "-A");
@@ -19,8 +20,8 @@ const fixture = path.join(root, "tests/fixtures/agent_acp.py");
 const startArgs = {
   cwd: repo,
   stub: ["grok"], // a runner with no agent installed still gets an enabled Grok card
-  env: { AURA_HOME: home },
-  args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, "permedit"])}`],
+  env: { AURA_HOME: home, HOME: userHome, USERPROFILE: userHome },
+  args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, "permedit", "", "grok-4.7"])}`],
 };
 const aura = await startAura(startArgs);
 let current = aura;
@@ -40,6 +41,10 @@ try {
   await page.getByRole("radio", { name: "Ask first" }).click();
   await page.getByRole("button", { name: /grok-4\.7/ }).first().click();
   // Windows: the server shows the canonical `\\?\C:\...` long path; compare without the prefix
+  // no session has run yet, so the folder offered is the user's home, never the server's own working folder
+  const offered = (await page.locator("#cwd").inputValue()).replace(/^\\\\\?\\/, "");
+  assert.ok(offered === "~" || offered === userHome || offered === fs.realpathSync.native(userHome), `offered folder ${offered}`);
+  await page.locator("#cwd").fill(fs.realpathSync.native(repo));
   assert.equal((await page.locator("#cwd").inputValue()).replace(/^\\\\\?\\/, ""), fs.realpathSync.native(repo));
   await shot(page, "01-start.png");
   await page.getByRole("button", { name: /Start session/ }).click();
@@ -145,7 +150,7 @@ try {
     fs.writeFileSync(path.join(r, "a.txt"), "one\n");
     git(r, "add", "-A");
     git(r, "commit", "-q", "-m", "init");
-    return { cwd: r, stub: ["grok"], env: { AURA_HOME: h }, args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, mode])}`] };
+    return { cwd: r, stub: ["grok"], env: { AURA_HOME: h }, args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, mode, "", "grok-4.7"])}`] };
   };
   const startGrok = async (prompt) => {
     await page.getByRole("button", { name: /New session/ }).first().click();
@@ -154,6 +159,7 @@ try {
     await page.getByRole("radiogroup", { name: "Build" }).getByRole("radio", { name: /default/ }).click();
     await page.getByRole("radio", { name: "Ask first" }).click();
     await page.getByRole("button", { name: /grok-4\.7/ }).first().click();
+    await page.locator("#cwd").fill(fs.realpathSync.native(current.cwd)); // the offered folder is the last session's or home
     await page.getByRole("button", { name: /Start session/ }).click();
     await page.waitForURL(/#\/sessions\/[0-9a-f-]{36}/);
     const id = page.url().split("/").pop();

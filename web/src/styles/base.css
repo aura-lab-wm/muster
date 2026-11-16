@@ -104,3 +104,14 @@ code.c { font-size: 12.5px; padding: 1px 6px; background: var(--sunken); color: 
 .btn[aria-busy="true"] { cursor: progress; }
 .btn[aria-busy="true"]:disabled { opacity: .7; }
 @media (max-width: 1100px) { .cols { grid-template-columns: minmax(0, 1fr) !important; } .side { display: none !important; } }
+
+/* An account's email: masked until hovered or focused */
+.em { display: inline-block; font-family: var(--code); font-size: .92em; color: var(--ink-3); border-radius: var(--radius-sm); cursor: default; }
+.em .em-f { display: none; }
+.em:hover .em-m, .em:focus .em-m, .em:focus-visible .em-m { display: none; }
+.em:hover .em-f, .em:focus .em-f, .em:focus-visible .em-f { display: inline; color: var(--ink); }
+.chrome .em { color: var(--on-chrome-3); }
+.chrome .em:hover .em-f, .chrome .em:focus .em-f { color: var(--on-chrome); }
+.who-a { white-space: nowrap; }
+.em { text-transform: none; letter-spacing: 0; }
+.st .kv b .who-a { white-space: normal; }

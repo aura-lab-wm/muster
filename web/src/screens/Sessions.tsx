@@ -16,10 +16,11 @@ import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
 import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
 import { useRoutes } from "../state/routes";
-import { windowsFor } from "../state/weekly";
+import { sessionWindows } from "../state/weekly";
 import { useAsync, useStore, type History, type SessionRow } from "../state/store";
 import { answerRequest, answeringSessions, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
 import { usePending } from "../state/pending";
+import { closeSession } from "../state/closing";
 
 const EARLIER_CAP = 30;
 
@@ -327,7 +328,7 @@ function RouteLine({ summary, log, route, agentName, version }: { summary: Sessi
       </div>
       {menu && (
         <div className="menu" role="menu" style={{ right: 20, top: 34 }}>
-          <button role="menuitem" disabled={pending.busy("close")} aria-busy={pending.busy("close") || undefined} onClick={() => void pending.run("close", async () => { try { await api.close(summary.id); say("Session closed"); } catch (e) { say(errText(e)); } finally { setMenu(false); } })}>{pending.busy("close") ? "Closing…" : "Close session"}</button>
+          <button role="menuitem" disabled={pending.busy("close")} aria-busy={pending.busy("close") || undefined} onClick={() => void pending.run("close", async () => { try { say((await closeSession(api.close, summary)) === "closed" ? "Session closed" : "Session already ended"); } catch (e) { say(errText(e)); } finally { setMenu(false); } })}>{pending.busy("close") ? "Closing…" : "Close session"}</button>
           <button role="menuitem" onClick={() => { setMenu(false); void (navigator.clipboard?.writeText(summary.id) ?? Promise.reject(new Error("no clipboard"))).then(() => say(`Copied ${summary.id}`), () => say("Could not copy the session id")); }}>Copy session id</button>
         </div>
       )}
@@ -865,7 +866,7 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
   const rec = det?.turns[det.turns.length - 1];
   const turnApi = turn?.costUsd ?? (rec?.cost ? (summary.billing === "metered" ? rec.cost.charged_usd : rec.cost.est_usd) : null);
   const sessionEst = summary.cost?.est_usd ?? log.turns.reduce((a, t) => a + (t.costUsd ?? 0), 0);
-  const wins = windowsFor(money?.plan_windows ?? [], summary.agent);
+  const wins = sessionWindows(money?.plan_windows ?? [], summary.agent, summary.account);
   const has5 = wins.some((w) => /^5-hour/i.test(w.window));
   const resets = (iso: string | number | null | undefined) => {
     const d = resetDate(iso);

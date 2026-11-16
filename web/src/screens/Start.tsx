@@ -9,7 +9,9 @@ import { Chip, ErrorLine, Meter } from "../components/ui";
 import { billingLabel, buildText, driverLabel, expandTilde, price, routeNote, tildePath, tokens, usd, userHome, whereName } from "../format";
 import { go } from "../route";
 import { setStartFolder } from "../state/folder";
-import { useRouteDocs } from "../state/routes";
+import { useBuildRoutes, useRouteDocs } from "../state/routes";
+import { launchOf } from "../state/accounts";
+import { Who } from "../components/Who";
 import { useAsync, useStore } from "../state/store";
 
 const buildKind = (n: string): { tag: string } => {
@@ -19,11 +21,19 @@ const buildKind = (n: string): { tag: string } => {
   return { tag: "Launcher" };
 };
 
-/** The percentage a plan route reports ("5h 12% · week 6%"): the highest window, for the LED meter. Null when none is quoted. */
+/** The percentage a plan route reports ("5h 12% · week 6%"): the all-models week when there is one, else the highest
+ *  window, for the LED meter. Null when none is quoted ("not reported for <account>" quotes none). */
 export function planPct(r: Pick<Route, "plan_use" | "billing">): number | null {
   if (r.billing !== "plan" || !r.plan_use) return null;
+  const wk = /(?:^|\u00b7 )week (\d+(?:\.\d+)?)%/.exec(r.plan_use);
+  if (wk) return Number(wk[1]);
   const v = [...r.plan_use.matchAll(/(\d+(?:\.\d+)?)%/g)].map((m) => Number(m[1]));
   return v.length ? Math.max(...v) : null;
+}
+
+/** The short word for an agent whose account cannot start right now; null when it is signed in or unknown. */
+export function stateWord(l: { state?: string } | null | undefined): string | null {
+  return l?.state === "not_signed_in" ? "Not signed in" : l?.state === "no_licence" ? "No licence" : null;
 }
 
 const HEALTH_WORD: Record<Route["health"], string> = { ok: "Answering", cold: "Cold", down: "Not answering" };
@@ -53,6 +63,11 @@ export function isAbsolutePath(p: string): boolean {
 
 /** Why an agent cannot be started right now, or null when it can. An agent is only unavailable
  * for a real reason: the model is always chosen by the route. */
+/** The route Start will use: the one picked, else the first that can start. An agent whose only route is its own default can start. */
+export function chooseRoute<R extends { health: string; disabled?: string | null; limit?: unknown }>(picked: R | null, visible: R[]): R | null {
+  return picked && !picked.disabled ? picked : (visible.find((r) => r.health !== "down" && !r.disabled && !r.limit) ?? null);
+}
+
 export function agentUnavailable(a: { installed: boolean }, d?: { start_allowed: boolean }): string | null {
   if (!a.installed) return "Not installed";
   if (d && !d.start_allowed) return "No headless command found";
@@ -60,6 +75,11 @@ export function agentUnavailable(a: { installed: boolean }, d?: { start_allowed:
 }
 
 /** The folder the field starts with: the linked one when it is an absolute path, else the default. */
+/** The folder the Start screen offers when the link names none: the last session's folder, else home, else the server's. */
+export function defaultFolder(boot: { default_folder?: string; home?: string; cwd_default: string }): string {
+  return boot.default_folder || userHome(boot.home) || boot.cwd_default;
+}
+
 export function startFolder(linked: string | undefined, fallback: string): string {
   return linked && isAbsolutePath(linked) ? linked : fallback;
 }
@@ -76,9 +96,8 @@ export function readPreselect(hash: string): { agent?: string; build?: string; r
 }
 
 export function StartScreen() {
-  const { agents, boot, money, say } = useStore();
+  const { agents, boot, money, accounts, say } = useStore();
   const doctor = useAsync(() => api.doctor(), []);
-  const docs = useRouteDocs(agents.map((a) => a.name));
   const [agent, setAgent] = useState<string | null>(null);
   const [build, setBuild] = useState<string | null>(null);
   const [routeId, setRouteId] = useState<string | null>(null);
@@ -96,7 +115,7 @@ export function StartScreen() {
   useEffect(() => {
     if (!boot || cwd) return;
     const c = pre.current.cwd;
-    setCwd(startFolder(c, boot.cwd_default));
+    setCwd(startFolder(c, defaultFolder(boot)));
   }, [boot, cwd]);
   useEffect(() => {
     setStartFolder(cwd || null);
@@ -116,7 +135,10 @@ export function StartScreen() {
   }, [agents, doctor.data]);
   const selected = agents.find((a) => a.name === agent) ?? agents.find((a) => a.installed && !guard(a)) ?? null;
   const buildName = selected?.builds.find((b) => b.name === build)?.name ?? selected?.builds[0]?.name ?? null;
-  const doc = selected ? docs[selected.name] : undefined;
+  const docs = useRouteDocs(agents.map((a) => a.name), selected?.name);
+  const buildDoc = useBuildRoutes(selected?.name, buildName);
+  const doc = (buildDoc ?? (selected ? docs[selected.name] : undefined)) || undefined;
+  const launch = launchOf(accounts, selected?.name, buildName);
   const all = doc?.routes ?? [];
 
   const hiddenGroups = useMemo(() => {
@@ -128,7 +150,7 @@ export function StartScreen() {
   const hiddenCount = all.length - visible.length;
   const groups = groupRoutes(visible);
   const picked = all.find((r) => r.id === routeId) ?? null;
-  const route = picked && !picked.disabled ? picked : (visible.find((r) => r.health !== "down" && !r.disabled && !r.limit) ?? null);
+  const route = chooseRoute(picked, visible);
   // The linked route, once this agent's routes have loaded.
   useEffect(() => {
     const want = pre.current.route;
@@ -148,7 +170,7 @@ export function StartScreen() {
     await pending.run("start", async () => {
       setError(null);
       try {
-        const r = await api.createSession({ agent: selected.name, build: buildName, route: route.id, cwd: cwd || boot?.cwd_default || ".", permission });
+        const r = await api.createSession({ agent: selected.name, build: buildName, route: route.id, cwd: cwd || (boot ? defaultFolder(boot) : "."), permission });
         go("sessions", r.id);
       } catch (e) {
         setError((e as Error).message);
@@ -201,7 +223,7 @@ export function StartScreen() {
                   <span className="ver code">{a.version}</span>
                   {why
                     ? <span className="sub"><span className="chip blk">Blocked</span> {why}</span>
-                    : <span className="sub">{driverLabel(a.driver)}{n ? <> · <b>{n} routes</b></> : null}</span>}
+                    : <span className="sub">{driverLabel(a.driver)}{n ? <> · <b>{n} routes</b></> : null}{stateWord(launchOf(accounts, a.name)) && <> · <span className="acct-state">{stateWord(launchOf(accounts, a.name))}</span></>}</span>}
                 </button>
               );
             })}
@@ -230,6 +252,8 @@ export function StartScreen() {
             <div className="kv"><span>Version</span><b>{selected?.version ?? "–"}</b></div>
             <div className="kv"><span>Driver</span><b>{selected ? driverLabel(selected.driver) : "–"}</b></div>
             <div className="kv"><span>Routes</span><b>{all.length}</b></div>
+            <div className="kv"><span>Account</span><b data-testid="start-account">{launch ? <Who label={launch.label} email={launch.account?.email} /> : "–"}</b></div>
+            {launch?.fix && <div className="fine acct-warn" role="note">{launch.fix}</div>}
             <div className="fine">Footer patches are not used here: aura draws its own stats. Prompt patches, hooks and egress still apply.</div>
           </div>
           <div className="st-side">
@@ -255,6 +279,7 @@ export function StartScreen() {
           </div>
           <div className="st-rack">
             {!doc && <RoutesSkeleton />}
+            {doc && launch?.fix && all.some((r) => r.billing === "plan") && <div className="st-more acct-warn" role="note">Plan routes may not start. {launch.fix}</div>}
             {doc && all.length === 0 && <div className="st-empty">{display} has no routes in the catalogue; it runs with its own default.</div>}
             {doc && view === "map" && all.length > 0 && <div className="st-map"><RouteMap display={display} groups={groups} selectedId={route?.id ?? null} onPick={setRouteId} platform={boot?.platform} /></div>}
             {doc && view === "list" && all.length > 0 && (
@@ -264,6 +289,7 @@ export function StartScreen() {
                   <div key={g.key} role="group" aria-label={g.title}>
                     <div className="st-grp">
                       <span className="gt bi-row"><BrandIcon kind="provider" id={g.title} size={18} />{g.routes[0]?.where_note ?? g.title}</span><Chip billing={g.billing} platform={boot?.platform} />
+                      {g.billing === "plan" && launch && launch.provider_label.toLowerCase() === g.title.toLowerCase() && <span className="gn acct-gn">for <Who label={launch.label} email={launch.account?.email} /></span>}
                       {g.billing === "unpriced" && <span className="gn">Bills per token; its rate isn’t in the catalogue</span>}
                     </div>
                     {g.routes.map((r) => {
@@ -302,7 +328,7 @@ export function StartScreen() {
             <Arrow />
             <span className="hop"><BrandIcon kind="model" id={route.model} size={20} />{route.model}{route.context ? <span className="d"> · {tokens(route.context)}</span> : null}</span>
             <Arrow />
-            <span className="hop"><BrandIcon kind="provider" id={whereName(route)} size={20} />{whereName(route)} <Chip billing={route.billing} platform={boot?.platform} /></span>
+            <span className="hop"><BrandIcon kind="provider" id={whereName(route)} size={20} />{whereName(route)} <Chip billing={route.billing} platform={boot?.platform} />{launch && launch.provider_label.toLowerCase() === whereName(route).toLowerCase() && route.billing === "plan" && <span className="d" data-testid="path-account"> · <Who label={launch.label} email={launch.account?.email} /></span>}</span>
             <span className={`pnote${route.limit ? " lim" : ""}`}>{summaryText(route, boot?.platform)}</span>
           </div>
         ) : <div className="pnote">Pick an agent with an answering route.</div>}
