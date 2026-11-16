@@ -657,9 +657,64 @@ fn read_launcher(path: &Path) -> Option<String> {
     String::from_utf8(v).ok()
 }
 
+/// The words of one launcher line with their quotes removed: a quoted path with a space in it
+/// (`"C:\Program Files\OpenAI\codex.exe"`, `'/opt/My Tools/codex'`) is one word.
+fn launcher_words(line: &str) -> Vec<String> {
+    let (mut out, mut cur) = (Vec::new(), String::new());
+    let (mut quote, mut quoted) = (None, false);
+    for c in line.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => cur.push(c),
+            None if c == '"' || c == '\'' => (quote, quoted) = (Some(c), true),
+            None if c.is_whitespace() => {
+                if quoted || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                    quoted = false;
+                }
+            }
+            None => cur.push(c),
+        }
+    }
+    if quoted || !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// A comment line of a shell script (`# ...`) or a batch file (`rem ...`, `@rem ...`, `:: ...`).
+fn launcher_comment(line: &str) -> bool {
+    let t = line.trim_start();
+    let w = t.strip_prefix('@').unwrap_or(t);
+    t.starts_with('#')
+        || t.starts_with("::")
+        || (w.get(..3).is_some_and(|r| r.eq_ignore_ascii_case("rem"))
+            && w[3..].chars().next().is_none_or(char::is_whitespace))
+}
+
+/// Whether a launcher word runs Codex: `codex` by a `/` or `\` path, a Windows `codex.exe`,
+/// `codex.cmd` or `codex.bat` (any case), a batch `%~dp0codex.exe` or `@codex.exe`.
+fn runs_codex(word: &str) -> bool {
+    let w = word.strip_prefix('@').unwrap_or(word);
+    let w = w.strip_prefix("%~dp0").unwrap_or(w);
+    let base = w.rsplit(['/', '\\']).next().unwrap_or(w);
+    let (stem, windows) = match base.rsplit_once('.') {
+        Some((s, e))
+            if ["exe", "cmd", "bat"]
+                .iter()
+                .any(|x| e.eq_ignore_ascii_case(x)) =>
+        {
+            (s, true)
+        }
+        _ => (base, w.contains('\\')),
+    };
+    // Windows file names ignore case; elsewhere `codex` is the name
+    stem == "codex" || (windows && stem.eq_ignore_ascii_case("codex"))
+}
+
 /// The Codex profile a build runs with: on its own argv, else on the line of the launcher script
-/// it starts (see [`codex_launcher`]) that runs `codex` (a small text file; only the profile name
-/// is kept).
+/// it starts (see [`codex_launcher`]) that runs `codex` (a small text file: a shell script, or a
+/// batch file on Windows; only the profile name is kept, and only when it is a plain name).
 fn codex_profile(exec: &[String], home: &Path) -> Option<String> {
     if let Some(p) = profile_flag(exec.iter().skip(1).map(String::as_str)) {
         return Some(p);
@@ -670,18 +725,11 @@ fn codex_profile(exec: &[String], home: &Path) -> Option<String> {
         None => PathBuf::from(first),
     };
     let text = read_launcher(&path)?;
-    text.lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .find_map(|l| {
-            let toks: Vec<&str> = l
-                .split_whitespace()
-                .map(|t| t.trim_matches(|c| c == '"' || c == '\''))
-                .collect();
-            let at = toks
-                .iter()
-                .position(|t| t.rsplit('/').next() == Some("codex"))?;
-            profile_flag(toks[at + 1..].iter().copied())
-        })
+    text.lines().filter(|l| !launcher_comment(l)).find_map(|l| {
+        let words = launcher_words(l);
+        let at = words.iter().position(|w| runs_codex(w))?;
+        profile_flag(words[at + 1..].iter().map(String::as_str))
+    })
 }
 
 fn codex_dir(home: &Path, env: &Env) -> PathBuf {
@@ -2681,7 +2729,26 @@ mod tests {
         .unwrap();
         assert!(m.builds[0].exec.is_empty());
         let run = || resolve_named(&m, None, d.path(), &env, None);
-        write(b"#!/bin/sh\n# a wrapper\nexec \"$HOME/.local/libexec/x/bin/codex\" --profile paid \"$@\"\n");
+        // the wrapper in the platform's own syntax: a shell script, or a batch file on Windows
+        // (`call` the real binary by its Windows path, pass the arguments on with `%*`)
+        let (with_profile, without, bad_name, plain): (&[u8], &[u8], &[u8], &[u8]) = if cfg!(
+            windows
+        ) {
+            (
+                b"@echo off\r\nrem a wrapper\r\ncall C:\\tools\\codex.exe --profile paid %*\r\n",
+                b"@echo off\r\ncall C:\\tools\\codex.exe %*\r\n",
+                b"@echo off\r\ncall C:\\tools\\codex.exe --profile ..\\paid %*\r\n",
+                b"@echo off\r\ncall codex.exe --profile paid %*\r\n",
+            )
+        } else {
+            (
+                    b"#!/bin/sh\n# a wrapper\nexec \"$HOME/.local/libexec/x/bin/codex\" --profile paid \"$@\"\n",
+                    b"#!/bin/sh\nexec \"$HOME/.local/libexec/x/bin/codex\" \"$@\"\n",
+                    b"#!/bin/sh\nexec codex --profile ../paid \"$@\"\n",
+                    b"#!/bin/sh\nexec codex --profile paid \"$@\"\n",
+                )
+        };
+        write(with_profile);
         let l = run();
         assert_eq!(
             (l.kind, l.label().as_str(), l.key()),
@@ -2692,24 +2759,72 @@ mod tests {
         assert!(l.source.contains("paid.config.toml"), "{}", l.source);
         assert!(!l.to_json().to_string().contains(FAKE_SECRET));
         // without a profile the wrapper runs on the ChatGPT login
-        write(b"#!/bin/sh\nexec \"$HOME/.local/libexec/x/bin/codex\" \"$@\"\n");
+        write(without);
         assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
         // only a small text file is read: a launcher over the cap, or a binary, is not parsed
-        let mut big = b"#!/bin/sh\nexec codex --profile paid \"$@\"\n".to_vec();
-        big.resize(LAUNCHER_CAP as usize + 1, b'#');
+        let mut big = plain.to_vec();
+        big.resize(LAUNCHER_CAP as usize + 1, b' ');
         write(&big);
         assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
         write(b"\xcf\xfa\xed\xfe\x00codex --profile paid\n");
         assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
         // a profile name that is not a plain name is never used as a path
-        write(b"#!/bin/sh\nexec codex --profile ../paid \"$@\"\n");
+        write(bad_name);
         assert_eq!(run().key().as_deref(), Some("openai:acct-1"));
         // a build's own exec still wins over the resolved launcher
-        write(b"#!/bin/sh\nexec codex --profile paid \"$@\"\n");
+        write(plain);
         let mut own = m.clone();
         own.builds[0].exec = vec!["codex".into(), "--profile".into(), "none-here".into()];
         let l = resolve_named(&own, None, d.path(), &env, None);
         assert_eq!(l.key().as_deref(), Some("openai:acct-1"), "{l:?}");
+    }
+
+    #[test]
+    fn a_batch_launcher_names_its_profile_with_windows_paths_and_quoting() {
+        // a resolved Windows wrapper runs `codex.exe` by a `\` path, often quoted for a space in
+        // `Program Files`; the parser split on `/` only and never found `codex` there
+        let d = tempfile::tempdir().unwrap();
+        let cmd = d.path().join("codex.cmd");
+        let profile = |body: &str| {
+            fs::write(&cmd, body).unwrap();
+            codex_profile(&[cmd.to_string_lossy().into_owned()], d.path())
+        };
+        for body in [
+            "@echo off\r\ncall C:\\tools\\codex.exe --profile paid %*\r\n",
+            "@echo off\r\nrem a wrapper\r\n\"C:\\Program Files\\OpenAI\\Codex\\codex.exe\" --profile paid %*\r\n",
+            "@\"C:\\Program Files\\OpenAI\\Codex\\codex.exe\" --profile=paid %*\r\n",
+            "@echo off\r\n\"%~dp0codex.exe\" -p paid %*\r\n",
+            "@echo off\r\ncall \"%LOCALAPPDATA%\\OpenAI\\CODEX.EXE\" --profile \"paid\" %*\r\n",
+            "@echo off\r\ncall C:\\tools\\codex.cmd --profile paid %*\r\n",
+            "@echo off\r\nC:/tools/codex.bat --profile paid %*\r\n",
+        ] {
+            assert_eq!(profile(body).as_deref(), Some("paid"), "{body:?}");
+        }
+        for body in [
+            // comments are not commands
+            "@echo off\r\nrem call codex.exe --profile paid %*\r\ncall codex.exe %*\r\n",
+            "@echo off\r\n:: codex.exe --profile paid\r\n@REM codex.exe --profile paid\r\n",
+            // another program, or a name that only contains `codex`
+            "@echo off\r\ncall C:\\tools\\codex-helper.exe --profile paid %*\r\n",
+            "@echo off\r\ncall C:\\tools\\mycodex.exe --profile paid %*\r\n",
+            // a profile that is not a plain name is never used as a path
+            "@echo off\r\ncall C:\\tools\\codex.exe --profile ..\\paid %*\r\n",
+            "@echo off\r\ncall C:\\tools\\codex.exe --profile C:\\paid %*\r\n",
+            "@echo off\r\ncall C:\\tools\\codex.exe --profile %PROFILE% %*\r\n",
+        ] {
+            assert_eq!(profile(body), None, "{body:?}");
+        }
+        // the POSIX forms still read
+        for body in [
+            "#!/bin/sh\nexec \"$HOME/.local/libexec/x/bin/codex\" --profile paid \"$@\"\n",
+            "#!/bin/sh\nexec '/opt/My Tools/codex' --profile=paid \"$@\"\n",
+        ] {
+            assert_eq!(profile(body).as_deref(), Some("paid"), "{body:?}");
+        }
+        assert_eq!(
+            profile("#!/bin/sh\n# codex --profile paid\nexec codex \"$@\"\n"),
+            None
+        );
     }
 
     #[test]
