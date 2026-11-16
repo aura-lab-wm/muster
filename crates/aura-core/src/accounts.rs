@@ -33,8 +33,11 @@ pub struct Identity {
     pub name: Option<String>,
     pub org: Option<String>,
     pub plan: Option<String>,
-    /// A provider's account id, used only as the match key when there is no email. Never output.
+    /// A provider's account or workspace id. Never output; see [`Identity::key`].
     id: Option<String>,
+    /// The provider scopes accounts by this id (two Codex workspaces can share one email), so the
+    /// id, not the email, is the match key. Email is display only for these.
+    id_scoped: Option<&'static str>,
 }
 
 fn clean(s: Option<String>) -> Option<String> {
@@ -69,13 +72,25 @@ impl Identity {
             org,
             plan: clean(plan),
             id: clean(id),
+            id_scoped: None,
         };
         (i.email.is_some() || i.name.is_some() || i.org.is_some() || i.id.is_some()).then_some(i)
     }
 
-    /// What two readings of the same account share: the lower-cased email, else the account id.
+    /// Match by `provider` + account/workspace id rather than by email.
+    fn scoped_by_id(mut self, provider: &'static str) -> Identity {
+        self.id_scoped = Some(provider);
+        self
+    }
+
+    /// What two readings of the same account share. A provider that scopes accounts by id
+    /// (Codex workspaces) keys on `provider:id`, never on the email; otherwise the lower-cased
+    /// email, else the account id. An identity with nothing to tell it apart keys on its name and
+    /// so matches nothing it was not read from.
     pub fn key(&self) -> String {
-        if let Some(e) = &self.email {
+        if let (Some(p), Some(i)) = (self.id_scoped, &self.id) {
+            format!("{p}:{i}")
+        } else if let Some(e) = &self.email {
             format!("email:{}", e.to_lowercase())
         } else if let Some(i) = &self.id {
             format!("id:{i}")
@@ -117,6 +132,7 @@ impl Identity {
 /// "Is there a non-empty value here?" without keeping the value: the deserializer looks at the
 /// value and drops it, so a key or token never lands in memory as a `String` or `Value`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub(crate) struct Present(pub bool);
 
 impl<'de> Deserialize<'de> for Present {
@@ -327,6 +343,7 @@ pub fn claude_login(home: &Path, env: &Env) -> Login {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub(crate) struct CodexAuth {
     auth_mode: Option<String>,
     /// Whether an API key is set; the key itself is dropped while parsing.
@@ -334,15 +351,23 @@ pub(crate) struct CodexAuth {
     has_api_key: Option<Present>,
     tokens: Option<CodexTokens>,
 }
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 struct CodexTokens {
-    id_token: Option<String>,
+    /// The `id_token` is decoded while parsing and only its identity claims are kept.
+    id_token: Option<IdClaims>,
     account_id: Option<String>,
 }
-impl std::fmt::Debug for CodexTokens {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("CodexTokens { .. }")
-    }
+
+/// The identity claims of an `id_token`. Deserializing reads the JWT payload and drops the token
+/// in the same call, so no struct of this module ever holds one.
+#[derive(Debug, Default)]
+#[cfg_attr(test, derive(serde::Serialize))]
+struct IdClaims {
+    email: Option<String>,
+    name: Option<String>,
+    plan: Option<String>,
+    account_id: Option<String>,
 }
 #[derive(Deserialize)]
 struct CodexClaims {
@@ -354,6 +379,82 @@ struct CodexClaims {
 #[derive(Deserialize)]
 struct CodexAuthClaims {
     chatgpt_plan_type: Option<String>,
+    chatgpt_account_id: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for IdClaims {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{IgnoredAny, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = IdClaims;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JWT string")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<IdClaims, E> {
+                let c = v
+                    .split('.')
+                    .nth(1)
+                    .and_then(b64url)
+                    .and_then(|b| serde_json::from_slice::<CodexClaims>(&b).ok());
+                Ok(match c {
+                    Some(c) => {
+                        let (plan, account_id) = match c.auth {
+                            Some(a) => (a.chatgpt_plan_type, a.chatgpt_account_id),
+                            None => (None, None),
+                        };
+                        IdClaims {
+                            email: c.email,
+                            name: c.name,
+                            plan: plan.map(|p| title_case(&p)),
+                            account_id,
+                        }
+                    }
+                    None => IdClaims::default(),
+                })
+            }
+            // any other shape is not a token: no claims
+            fn visit_unit<E: serde::de::Error>(self) -> Result<IdClaims, E> {
+                Ok(IdClaims::default())
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<IdClaims, E> {
+                Ok(IdClaims::default())
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(
+                self,
+                d: D2,
+            ) -> Result<IdClaims, D2::Error> {
+                d.deserialize_any(V)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> Result<IdClaims, A::Error> {
+                while a.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(IdClaims::default())
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> Result<IdClaims, A::Error> {
+                while a.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(IdClaims::default())
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<IdClaims, E> {
+                Ok(IdClaims::default())
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<IdClaims, E> {
+                Ok(IdClaims::default())
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<IdClaims, E> {
+                Ok(IdClaims::default())
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<IdClaims, E> {
+                Ok(IdClaims::default())
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 fn title_case(s: &str) -> String {
@@ -381,24 +482,10 @@ pub fn codex_login(home: &Path, env: &Env) -> Login {
     let Some(t) = a.tokens else {
         return if key_set { Login::ApiKey } else { Login::None };
     };
-    let claims = t
-        .id_token
-        .as_deref()
-        .and_then(|j| j.split('.').nth(1))
-        .and_then(b64url)
-        .and_then(|b| serde_json::from_slice::<CodexClaims>(&b).ok());
-    let (email, name, plan) = match claims {
-        Some(c) => (
-            c.email,
-            c.name,
-            c.auth
-                .and_then(|a| a.chatgpt_plan_type)
-                .map(|p| title_case(&p)),
-        ),
-        None => (None, None, None),
-    };
-    match Identity::new(email, name, None, plan, t.account_id) {
-        Some(i) => Login::Account(i),
+    let c = t.id_token.unwrap_or_default();
+    let id = t.account_id.or(c.account_id);
+    match Identity::new(c.email, c.name, None, c.plan, id) {
+        Some(i) => Login::Account(i.scoped_by_id("openai")),
         None => Login::SignedIn,
     }
 }
@@ -975,55 +1062,124 @@ fn login_files(agent: &str, home: &Path, env: &Env) -> Vec<PathBuf> {
     }
 }
 
-/// What a recorded start failure is about: the build, the account identity that was in use, and a
-/// fingerprint of the login files (path, size, mtime; never content). Signing in as someone else,
-/// or signing in again, changes it and the old failure stops counting.
-pub fn failure_scope(l: &Launch, home: &Path, env: &Env) -> String {
-    let files: Vec<String> = login_files(&l.agent, home, env)
-        .iter()
-        .map(|p| match std::fs::metadata(p) {
-            Ok(md) => {
-                let t = md
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos());
-                format!("{}:{}:{t}", p.display(), md.len())
-            }
-            Err(_) => format!("{}:absent", p.display()),
-        })
-        .collect();
-    // the hub's account is not known where a start is recorded, so `dsh` is scoped by its build
-    let who = if l.agent == "dsh" {
-        String::new()
-    } else {
-        l.key().unwrap_or_else(|| l.kind.to_string())
-    };
-    format!("{}|{}|{}", l.build, who, files.join(","))
+/// Which credential a launch authenticates with. A failure is only ever about one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthSource {
+    /// The agent's own plan login (an account in its local login files, or a key it was built
+    /// with).
+    PlanLogin,
+    /// The rocco gateway key of a gateway route: no plan account is involved.
+    GatewayKey,
+    /// The DSH hub's signed-in account.
+    Hub,
 }
 
-/// The scope of the failure of `build` of `m` as things are now.
+impl AuthSource {
+    fn tag(self) -> &'static str {
+        match self {
+            AuthSource::PlanLogin => "plan",
+            AuthSource::GatewayKey => "gateway",
+            AuthSource::Hub => "hub",
+        }
+    }
+}
+
+/// The credential a launch with this route `billing` (`default`/`plan` for the agent's own plan,
+/// anything else for a gateway route) uses.
+pub fn auth_source(agent: &str, billing: &str) -> AuthSource {
+    match (billing, agent) {
+        ("default" | "plan", "dsh") => AuthSource::Hub,
+        ("default" | "plan", _) => AuthSource::PlanLogin,
+        _ => AuthSource::GatewayKey,
+    }
+}
+
+/// What a recorded start failure is about: the build, the credential source, the account identity
+/// that was in use, and a fingerprint of the login files (path, size, mtime; never content).
+/// Signing in as someone else, or signing in again, changes it and the old failure stops counting.
+pub fn failure_scope_for(l: &Launch, src: AuthSource, home: &Path, env: &Env) -> String {
+    let (who, files) = match src {
+        // a gateway key failure is about the key, not about any login file or account
+        AuthSource::GatewayKey => (String::new(), String::new()),
+        // the hub's account is not known where a start is recorded
+        AuthSource::Hub => (String::new(), String::new()),
+        AuthSource::PlanLogin => (
+            l.key().unwrap_or_else(|| l.kind.to_string()),
+            login_files(&l.agent, home, env)
+                .iter()
+                .map(|p| match std::fs::metadata(p) {
+                    Ok(md) => {
+                        let t = md
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map_or(0, |d| d.as_nanos());
+                        format!("{}:{}:{t}", p.display(), md.len())
+                    }
+                    Err(_) => format!("{}:absent", p.display()),
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+    };
+    format!("{}|{}|{}|{}", l.build, src.tag(), who, files)
+}
+
+/// [`failure_scope_for`] for the agent's own login (or the hub, for `dsh`).
+pub fn failure_scope(l: &Launch, home: &Path, env: &Env) -> String {
+    failure_scope_for(l, auth_source(&l.agent, "default"), home, env)
+}
+
+/// The scope of the failure of `build` of `m` as things are now, on the agent's own login.
 pub fn current_scope(m: &Manifest, build: Option<&str>, home: &Path, env: &Env) -> String {
     failure_scope(&resolve_named(m, build, home, env, None), home, env)
 }
 
+/// The scope of a start of `build` on a route with this `billing`: the effective credential
+/// source decides what the failure is about.
+pub fn current_scope_planned(
+    m: &Manifest,
+    build: Option<&str>,
+    billing: &str,
+    home: &Path,
+    env: &Env,
+    hub: Option<&Identity>,
+) -> String {
+    let l = resolve_planned(m, build, billing, home, env, hub);
+    failure_scope_for(&l, auth_source(&m.name, billing), home, env)
+}
+
+/// The key of a saved failure: the agent and the whole scope, so a start under one build,
+/// credential source or account never reads, replaces or clears another's record.
+fn entry_key(agent: &str, scope: &str) -> String {
+    format!("{agent}|{scope}")
+}
+
 /// Record the outcome of a real start: an auth or licence error is stored (state, plain reason,
-/// time, scope) for that agent; a successful start clears it; any other error leaves it alone.
-/// Only the masked, cut reason is stored, never the raw error.
+/// time, scope) under that agent AND scope; a successful start clears only the record of the same
+/// scope; any other error leaves everything alone. Only the masked, cut reason is stored, never
+/// the raw error.
 pub fn note_start(aura_home: &Path, agent: &str, scope: &str, result: Result<(), &str>) {
     let p = state_path(aura_home);
     let mut m: BTreeMap<String, Value> = read_json(&p).unwrap_or_default();
+    let key = entry_key(agent, scope);
     match result {
         Ok(()) => {
-            if m.remove(agent).is_none() {
+            if m.remove(&key).is_none() {
                 return;
             }
         }
         Err(e) => match classify_start_error(e) {
             Some((state, reason)) => {
+                let now = now_s();
+                m.retain(|_, r| {
+                    r["at"]
+                        .as_u64()
+                        .is_some_and(|t| now.saturating_sub(t) <= START_ERROR_TTL_S)
+                });
                 m.insert(
-                    agent.to_string(),
-                    json!({"state": state, "reason": reason, "at": now_s(), "scope": scope}),
+                    key,
+                    json!({"state": state, "reason": reason, "at": now, "scope": scope}),
                 );
             }
             None => return,
@@ -1042,25 +1198,30 @@ fn write_state(p: &Path, m: &BTreeMap<String, Value>) {
     }
 }
 
-/// Forget the recorded start failure of an agent (a catalogue refresh just reached its session).
+/// Forget every recorded start failure of an agent (a catalogue refresh just reached its session).
 pub fn clear_start_error(aura_home: &Path, agent: &str) {
     let p = state_path(aura_home);
     let mut m: BTreeMap<String, Value> = read_json(&p).unwrap_or_default();
-    if m.remove(agent).is_some() {
+    let prefix = format!("{agent}|");
+    let before = m.len();
+    m.retain(|k, _| !k.starts_with(&prefix));
+    if m.len() != before {
         write_state(&p, &m);
     }
 }
 
-/// The agent's recorded start failure for THIS account and credential generation, when it is
-/// recent. `None` once the build, account or login files have changed since.
+/// The agent's recorded start failure for THIS build, credential source, account and credential
+/// generation, when it is recent. `None` once any of them has changed since.
 fn current_failure(
     l: &Launch,
+    src: AuthSource,
     aura_home: &Path,
     home: &Path,
     env: &Env,
 ) -> Option<(&'static str, String)> {
     let rec: Option<BTreeMap<String, Value>> = read_json(&state_path(aura_home));
-    let r = rec.and_then(|mut x| x.remove(&l.agent))?;
+    let scope = failure_scope_for(l, src, home, env);
+    let r = rec.and_then(|mut x| x.remove(&entry_key(&l.agent, &scope)))?;
     let fresh = r["at"]
         .as_u64()
         .is_some_and(|t| now_s().saturating_sub(t) <= START_ERROR_TTL_S);
@@ -1069,19 +1230,31 @@ fn current_failure(
         Some("not_signed_in") => "not_signed_in",
         _ => return None,
     };
-    let same = r["scope"].as_str() == Some(failure_scope(l, home, env).as_str());
+    let same = r["scope"].as_str() == Some(scope.as_str());
     (fresh && same).then(|| (state, r["reason"].as_str().unwrap_or("").to_string()))
 }
 
-/// Apply the agent's last recorded start error over the local state, when it is recent and was
-/// recorded for this same build, account and login files.
-pub fn overlay_start_error(l: &mut Launch, m: &Manifest, aura_home: &Path, home: &Path, env: &Env) {
-    if let Some((state, reason)) = current_failure(l, aura_home, home, env) {
+fn overlay_for(
+    l: &mut Launch,
+    src: AuthSource,
+    m: &Manifest,
+    aura_home: &Path,
+    home: &Path,
+    env: &Env,
+) {
+    if let Some((state, reason)) = current_failure(l, src, aura_home, home, env) {
         l.state = state;
         l.state_reason = reason;
         l.fix = fix_line(m, state);
         l.confirmed_failure = true;
     }
+}
+
+/// Apply the agent's last recorded start error over the local state, when it is recent and was
+/// recorded for this same build, credential source, account and login files.
+pub fn overlay_start_error(l: &mut Launch, m: &Manifest, aura_home: &Path, home: &Path, env: &Env) {
+    let src = auth_source(&l.agent, "default");
+    overlay_for(l, src, m, aura_home, home, env);
 }
 
 /// [`resolve_named`] with the last recorded start error applied.
@@ -1095,6 +1268,53 @@ pub fn resolve_state(
 ) -> Launch {
     let mut l = resolve_named(m, build, home, env, hub);
     overlay_start_error(&mut l, m, aura_home, home, env);
+    l
+}
+
+/// [`resolve_planned`] with the last recorded start error of that credential source applied.
+pub fn resolve_state_planned(
+    m: &Manifest,
+    build: Option<&str>,
+    billing: &str,
+    home: &Path,
+    aura_home: &Path,
+    env: &Env,
+    hub: Option<&Identity>,
+) -> Launch {
+    let mut l = resolve_planned(m, build, billing, home, env, hub);
+    overlay_for(
+        &mut l,
+        auth_source(&m.name, billing),
+        m,
+        aura_home,
+        home,
+        env,
+    );
+    l
+}
+
+/// The launch of the agent's named build on a route with this `billing`. A plan launch is
+/// [`resolve_named`]. A gateway launch authenticates with the gateway key: it has no plan account
+/// (its provenance is not established), so no plan window is ever matched to it.
+pub fn resolve_planned(
+    m: &Manifest,
+    build: Option<&str>,
+    billing: &str,
+    home: &Path,
+    env: &Env,
+    hub: Option<&Identity>,
+) -> Launch {
+    let mut l = resolve_named(m, build, home, env, hub);
+    if auth_source(&m.name, billing) == AuthSource::GatewayKey {
+        l.kind = "api_key";
+        l.identity = None;
+        l.key_label = Some("Gateway key".into());
+        l.source = format!("rocco gateway key (route billing: {billing})");
+        l.note = "a gateway route: the gateway key is used, no plan account".into();
+        l.state = "signed_in";
+        l.state_reason = "runs on the gateway key".into();
+        l.fix = None;
+    }
     l
 }
 
@@ -1578,6 +1798,158 @@ mod tests {
         ))
         .unwrap();
         assert!(!format!("{s:?}").contains(FAKE), "{s:?}");
+    }
+
+    // ---- round 2: identity and failure scope ------------------------------------------------
+
+    #[test]
+    fn a_parsed_codex_login_holds_no_token_anywhere() {
+        let tok = jwt(
+            r#"{"email":"a@example.test","https://api.openai.com/auth":{"chatgpt_plan_type":"team"}}"#,
+        );
+        let payload = tok.split('.').nth(1).unwrap().to_string();
+        for mode in ["chatgpt", "apikey"] {
+            let a: CodexAuth = serde_json::from_str(&format!(
+                r#"{{"auth_mode":"{mode}","OPENAI_API_KEY":"{FAKE_SECRET}","tokens":{{"id_token":"{tok}","access_token":"{FAKE_SECRET}","refresh_token":"{FAKE_SECRET}","account_id":"acct-1"}}}}"#
+            ))
+            .unwrap();
+            // every field of the parsed value, serialized: a token would show up whole or in part
+            let all = serde_json::to_string(&a).unwrap();
+            assert!(!all.contains(&tok), "{mode}: the id_token is held: {all}");
+            assert!(
+                !all.contains(&payload),
+                "{mode}: its payload is held: {all}"
+            );
+            assert!(!all.contains(FAKE_SECRET), "{mode}: {all}");
+            assert!(!all.contains(".sig"), "{mode}: {all}");
+        }
+        // the identity still comes out of it
+        let d = tempfile::tempdir().unwrap();
+        put(
+            d.path(),
+            ".codex/auth.json",
+            &format!(
+                r#"{{"auth_mode":"chatgpt","tokens":{{"id_token":"{tok}","account_id":"acct-1"}}}}"#
+            ),
+        );
+        let Login::Account(i) = codex_login(d.path(), &Env::default()) else {
+            panic!()
+        };
+        assert_eq!(i.email.as_deref(), Some("a@example.test"));
+        assert_eq!(i.plan.as_deref(), Some("Team"));
+    }
+
+    #[test]
+    fn two_codex_workspaces_with_one_email_are_two_accounts() {
+        let tok = jwt(
+            r#"{"email":"a@example.test","https://api.openai.com/auth":{"chatgpt_plan_type":"team"}}"#,
+        );
+        let login = |acct: &str| {
+            let d = tempfile::tempdir().unwrap();
+            put(
+                d.path(),
+                ".codex/auth.json",
+                &format!(
+                    r#"{{"auth_mode":"chatgpt","tokens":{{"id_token":"{tok}","account_id":"{acct}"}}}}"#
+                ),
+            );
+            let Login::Account(i) = codex_login(d.path(), &Env::default()) else {
+                panic!()
+            };
+            i
+        };
+        let (w1, w2) = (login("ws-1"), login("ws-2"));
+        assert_eq!(w1.email, w2.email);
+        assert_ne!(
+            w1.key(),
+            w2.key(),
+            "one workspace's reading must not match the other"
+        );
+        assert_eq!(
+            w1.key(),
+            login("ws-1").key(),
+            "the same workspace keeps its key"
+        );
+        // the key carries no email
+        assert!(!w1.key().contains('@'), "{}", w1.key());
+    }
+
+    fn two_build_claude() -> Manifest {
+        let t = "name = \"claude\"\ndisplay = \"X\"\ndriver = \"acp\"\nversion_args = [\"--version\"]\nheadless_args = []\n[binary]\nname = \"claude\"\n[[builds]]\nname = \"one\"\nexec = []\n[[builds]]\nname = \"two\"\nexec = []\n";
+        toml::from_str(t).unwrap()
+    }
+
+    #[test]
+    fn a_success_clears_only_the_failure_of_its_own_build() {
+        let (a, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        put(
+            h.path(),
+            ".claude.json",
+            r#"{"oauthAccount":{"emailAddress":"a@example.test"}}"#,
+        );
+        let (m, env) = (two_build_claude(), Env::default());
+        let s1 = current_scope(&m, Some("one"), h.path(), &env);
+        let s2 = current_scope(&m, Some("two"), h.path(), &env);
+        note_start(a.path(), "claude", &s1, Err("Authentication required"));
+        note_start(a.path(), "claude", &s2, Ok(()));
+        let one = resolve_state(&m, Some("one"), h.path(), a.path(), &env, None);
+        assert_eq!(
+            one.state, "not_signed_in",
+            "build two's success must not clear build one"
+        );
+        let two = resolve_state(&m, Some("two"), h.path(), a.path(), &env, None);
+        assert_eq!(
+            two.state, "signed_in",
+            "build one's failure is not build two's"
+        );
+    }
+
+    #[test]
+    fn a_gateway_key_failure_does_not_blame_the_plan_login() {
+        let (a, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        put(
+            h.path(),
+            ".claude.json",
+            r#"{"oauthAccount":{"emailAddress":"a@example.test"}}"#,
+        );
+        let (m, env) = (two_build_claude(), Env::default());
+        let gw = current_scope_planned(&m, Some("one"), "metered", h.path(), &env, None);
+        let plan = current_scope_planned(&m, Some("one"), "plan", h.path(), &env, None);
+        assert_ne!(gw, plan);
+        note_start(a.path(), "claude", &gw, Err("401 unauthorized"));
+        let l = resolve_state(&m, Some("one"), h.path(), a.path(), &env, None);
+        assert_eq!(
+            l.state, "signed_in",
+            "the plan login is not blamed for the gateway key"
+        );
+        // the plan launch of the same build succeeding does not clear the gateway failure
+        note_start(a.path(), "claude", &plan, Ok(()));
+        let rec = std::fs::read_to_string(a.path().join("account-state.json")).unwrap();
+        assert!(rec.contains("unauthorized") || rec.contains("401"), "{rec}");
+        // the gateway context itself does show it
+        let l = resolve_state_planned(&m, Some("one"), "metered", h.path(), a.path(), &env, None);
+        assert_eq!(l.state, "not_signed_in");
+        assert_eq!(l.kind, "api_key");
+        assert!(l.identity.is_none(), "a gateway launch has no plan account");
+    }
+
+    #[test]
+    fn a_gateway_launch_has_no_plan_account() {
+        let h = tempfile::tempdir().unwrap();
+        put(
+            h.path(),
+            ".claude.json",
+            r#"{"oauthAccount":{"emailAddress":"a@example.test"}}"#,
+        );
+        let (m, env) = (two_build_claude(), Env::default());
+        let plan = resolve_planned(&m, Some("one"), "plan", h.path(), &env, None);
+        assert_eq!(plan.key().as_deref(), Some("email:a@example.test"));
+        for billing in ["metered", "free", "cloud", "unpriced"] {
+            let l = resolve_planned(&m, Some("one"), billing, h.path(), &env, None);
+            assert_eq!((l.key(), l.kind), (None, "api_key"), "{billing}");
+        }
+        let d = resolve_planned(&m, Some("one"), "default", h.path(), &env, None);
+        assert_eq!(d.key(), plan.key());
     }
 
     #[test]
