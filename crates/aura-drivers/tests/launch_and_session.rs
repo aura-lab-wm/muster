@@ -190,9 +190,10 @@ fn a_model_the_agent_advertises_that_is_a_gateway_route_launches_as_the_gateway_
             assert_eq!(p.billing, row.billing, "{agent} {route}: billing");
             let through_launcher = p.spec.argv[1] == "exec";
             assert_eq!(through_launcher, kind == "gateway", "{agent} {route}");
+            // every ACP route is selected and verified by the driver, a gateway route included
             assert_eq!(
-                p.spec.select_model.is_some(),
-                kind == "plan",
+                p.spec.select_model.as_deref(),
+                Some(route),
                 "{agent} {route}"
             );
         }

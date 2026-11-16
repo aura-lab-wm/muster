@@ -2,6 +2,18 @@
 //! `aura.turn.v1` row per turn, the work tree snapshot at each prompt and at each turn end).
 
 use crate::launch::{model_matches, Planned};
+
+/// An ACP agent runs the route's model when it reports exactly the route's id, or that id under
+/// the gateway's `rocco/` provider prefix. Never a substring, and never a banned model.
+fn acp_route_is(want: &str, got: &str) -> bool {
+    let canon = |s: &str| {
+        s.trim()
+            .strip_prefix("rocco/")
+            .unwrap_or(s.trim())
+            .to_string()
+    };
+    !want.trim().is_empty() && !aura_core::denylist::is_banned(got) && canon(want) == canon(got)
+}
 use crate::{AnyDriver, Command, Driver, ExitInfo, SessionInfo};
 use anyhow::{bail, Result};
 use aura_core::event::{Body, ErrorKind, Event, EventMasker};
@@ -450,7 +462,7 @@ impl Session {
             p.expected_model.as_deref(),
         ) {
             let why = match info.model_reported.as_deref() {
-                Some(got) if model_matches(want, got) => None,
+                Some(got) if acp_route_is(want, got) => None,
                 Some(got) => Some(format!(
                     "model mismatch: the route asked for {want}, the agent reports {got}"
                 )),

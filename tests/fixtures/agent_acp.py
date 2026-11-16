@@ -37,6 +37,15 @@
   plaincfgstick  like plaincfg, but set_config_option answers ok while the model stays fake-model-1
   plaincfgempty  like plaincfg, but set_config_option answers {} (no state)
   withbanned  session/new also offers a model whose id and name carry argv[3] (the test passes the denylisted family)
+  gwalias   the only model is argv[3] (current), its display name is argv[4]: a gateway agent's live metadata
+  dupname   the current model alias-1 is advertised twice: first with a name carrying argv[3] (the denylisted family), then with an innocent one
+  selbanned (plain agent) session/set_model answers ok and names the selected model with a display name carrying argv[3]
+  setsecret (plain agent) session/set_model answers an error whose long text carries a fake credential across the 120-character mark
+  plaincfgsecret   like plaincfg, but set_config_option answers the same long error
+  plaincfgselbanned like plaincfg, but set_config_option's reply names the selected model with a display name carrying argv[3]
+  driftcur  like turn, but the prompt starts with a current_model_update naming fake-model-2
+  plaincfgdrift  like plaincfg, but the prompt starts with a config_option_update whose model is fake-model-2
+  driftbanned    like turn, but the prompt starts with a current_model_update naming an id that carries argv[3]
 Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel tests).
   bannedcur   the current model has an innocent id but a display name carrying argv[3] (the denylisted family)
   allbanned   every advertised model (the current one included) carries argv[3] in id and name
@@ -87,8 +96,10 @@ def chunk(sid, kind, text):
 
 
 SID = "fake-session-1"
-PCFG = lambda cur: [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": cur,
-                     "options": [{"value": "fake-model-1", "name": "One"}, {"value": "fake-model-2", "name": "Two"}]}]
+PCFG = lambda cur, two="Two": [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": cur,
+                     "options": [{"value": "fake-model-1", "name": "One"}, {"value": "fake-model-2", "name": two}]}]
+LONGERR = "upstream said: " + "x" * 90 + " sk-or-v1-0123456789abcdef0123456789abcdef"
+NOEXTRA = ("withbanned", "bannedcur", "allbanned", "gwalias", "dupname", "selbanned", "driftbanned")
 turn = 0
 while True:
     msg = read()
@@ -123,7 +134,7 @@ while True:
             res["configOptions"] = PCFG("fake-model-1")
         elif mode != "nomodel":
             av = [{"modelId": "fake-model-1"}, {"modelId": "fake-model-2"}]
-            if mode not in ("withbanned", "bannedcur", "allbanned") and len(sys.argv) > 3 and sys.argv[3]:
+            if mode not in NOEXTRA and len(sys.argv) > 3 and sys.argv[3]:
                 # like a real agent's catalogue: it also offers these (the current model stays fake-model-1,
                 # so a route among them is selected with session/set_model)
                 av += [{"modelId": x} for x in sys.argv[3].split(",") if x]
@@ -139,12 +150,23 @@ while True:
                 bad = sys.argv[3] if len(sys.argv) > 3 else "banned-x"
                 cur = bad + "-x"
                 av = [{"modelId": bad + "-x", "name": bad.upper()}]
+            if mode == "gwalias":
+                cur = sys.argv[3]
+                av = [{"modelId": cur, "name": sys.argv[4]}]
+            if mode == "dupname":
+                bad = sys.argv[3]
+                cur = "alias-1"
+                av = [{"modelId": "alias-1", "name": bad.upper()}, {"modelId": "alias-1", "name": "Innocent"}] + av
             res["models"] = {"currentModelId": cur, "availableModels": av}
         out({"jsonrpc": "2.0", "id": msg["id"], "result": res})
     elif m == "session/set_config_option" and mode.startswith("plaincfg"):
         want = msg["params"]["value"]
         if mode == "plaincfgempty":
             out({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+        elif mode == "plaincfgsecret":
+            out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32602, "message": LONGERR}})
+        elif mode == "plaincfgselbanned":
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": PCFG(want, sys.argv[3].upper())}})
         else:
             out({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": PCFG("fake-model-1" if mode == "plaincfgstick" else want)}})
     elif m == "session/set_config_option":
@@ -167,6 +189,11 @@ while True:
     elif m == "session/set_model":
         if mode == "setdeny":
             out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32602, "message": "model not available on this plan"}})
+        elif mode == "setsecret":
+            out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32602, "message": LONGERR}})
+        elif mode == "selbanned":
+            mid = msg["params"]["modelId"]
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"models": {"currentModelId": mid, "availableModels": [{"modelId": mid, "name": sys.argv[3].upper()}]}}})
         elif mode == "setwrong":
             out({"jsonrpc": "2.0", "id": msg["id"], "result": {"models": {"currentModelId": "fake-model-1"}}})
         else:
@@ -174,6 +201,12 @@ while True:
     elif m == "session/prompt":
         turn += 1
         pid = msg["id"]
+        if mode == "driftcur":
+            update(SID, {"sessionUpdate": "current_model_update", "currentModelId": "fake-model-2"})
+        if mode == "plaincfgdrift":
+            update(SID, {"sessionUpdate": "config_option_update", "configOptions": PCFG("fake-model-2")})
+        if mode == "driftbanned":
+            update(SID, {"sessionUpdate": "current_model_update", "currentModelId": sys.argv[3] + "-x"})
         if mode == "promptfail":
             out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
             continue

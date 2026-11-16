@@ -95,6 +95,11 @@ pub trait Proto: Send + 'static {
     fn failed(&self) -> Option<String> {
         None
     }
+    /// After ready: the protocol saw something that ends the session (already emitted as an
+    /// `Error` event); the host kills the agent.
+    fn fatal(&self) -> Option<String> {
+        None
+    }
     fn info(&self) -> SessionInfo;
     /// `Close` was requested: ask the agent to finish (default: close its stdin).
     fn on_close(&mut self, cx: &mut Ctx) {
@@ -346,6 +351,7 @@ async fn actor<P: Proto>(
     let mut cmds_open = true;
     let handshake_deadline = Instant::now() + handshake_timeout;
     let mut handshake_failed: Option<String> = None;
+    let mut fatal = false;
 
     p.begin(&mut cx);
     flush(&mut cx, &host, &tx).await;
@@ -362,6 +368,8 @@ async fn actor<P: Proto>(
                     info.pid = Some(host.pid);
                     let _ = ready_tx.take().expect("some").send(Ok(info));
                 }
+            } else if p.fatal().is_some() {
+                fatal = true;
             }
         };
     }
@@ -369,7 +377,7 @@ async fn actor<P: Proto>(
 
     let mut stdout_open = true;
     loop {
-        if handshake_failed.is_some() {
+        if handshake_failed.is_some() || fatal {
             host.kill_group();
             killed = true;
             break;
@@ -474,7 +482,10 @@ async fn actor<P: Proto>(
         };
         cx.error(error_kind_for_handshake(&msg), &msg, false);
         let _ = ready.send(Err((msg, host.pid)));
-    } else if handshake_failed.is_none() && (p.in_turn() || (!was_closing && st.code != Some(0))) {
+    } else if handshake_failed.is_none()
+        && !fatal
+        && (p.in_turn() || (!was_closing && st.code != Some(0)))
+    {
         let tail = host.stderr_tail();
         let mut msg = format!(
             "the agent exited{} ({})",
