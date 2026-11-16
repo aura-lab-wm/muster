@@ -53,8 +53,8 @@ export function useRoutes(agent: string | null | undefined): RoutesDoc | null {
  * the agent in front of the operator as soon as its routes arrive instead of after every agent's.
  * Every request goes through [`loadRoutes`], so an agent is never asked for twice at once.
  */
-export function pullRoutes(names: string[], first: string | null | undefined, onDoc: (name: string, d: RoutesDoc) => void): Promise<void> {
-  const one = (n: string) => loadRoutes(n).then((d) => onDoc(n, d), () => undefined);
+export function pullRoutes(names: string[], first: string | null | undefined, onDoc: (name: string, d: RoutesDoc) => void, onFail?: (name: string) => void): Promise<void> {
+  const one = (n: string) => loadRoutes(n).then((d) => onDoc(n, d), () => onFail?.(n));
   const lead = first && names.includes(first) ? first : null;
   const rest = names.filter((n) => n !== lead);
   const others = () => Promise.all(rest.map(one)).then(() => undefined);
@@ -90,4 +90,28 @@ export function useBuildRoutes(agent: string | null | undefined, build: string |
     return () => { live = false; clearInterval(t); };
   }, [agent, build]);
   return doc;
+}
+
+/** True once every agent's routes have been answered (a document, or a failure): before that a screen that lays
+ *  out all of them shows its loading state, so columns and filters land once instead of moving as each arrives. */
+export function routesSettled(names: string[], have: (name: string) => boolean): boolean {
+  return names.length > 0 && names.every(have);
+}
+
+/** Like `useRouteDocs`, with `settled`: every agent has answered, with its routes or a failure. */
+export function useRouteDocsSettled(names: string[]): { docs: Record<string, RoutesDoc>; settled: boolean } {
+  const [docs, setDocs] = useState<Record<string, RoutesDoc>>({});
+  const [failed, setFailed] = useState<Record<string, true>>({});
+  const key = names.join("\n");
+  useEffect(() => {
+    let live = true;
+    const pull = () => void pullRoutes(names, null,
+      (n, d) => { if (!live) return; setDocs((x) => (x[n] === d ? x : { ...x, [n]: d })); setFailed((f) => { if (!f[n]) return f; const g = { ...f }; delete g[n]; return g; }); },
+      (n) => live && setFailed((f) => (f[n] ? f : { ...f, [n]: true })));
+    pull();
+    const t = setInterval(pull, ROUTES_REFRESH_MS);
+    return () => { live = false; clearInterval(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return { docs, settled: routesSettled(names, (n) => !!docs[n] || !!failed[n]) };
 }
