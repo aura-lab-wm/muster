@@ -311,6 +311,7 @@ impl CodexAppServer {
                         locations: s(item, "cwd")
                             .map(|c| vec![c.to_string()])
                             .unwrap_or_default(),
+                        tool: Some("shell".into()),
                     });
                 }
             }
@@ -330,6 +331,7 @@ impl CodexAppServer {
                         title: format!("apply patch: {}", paths.join(", ")),
                         status: ToolStatus::Running,
                         locations: paths,
+                        tool: Some("apply_patch".into()),
                     });
                 }
             }

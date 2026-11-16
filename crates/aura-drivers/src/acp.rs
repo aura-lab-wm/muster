@@ -946,6 +946,8 @@ impl Acp {
                         .to_string(),
                     status,
                     locations: locations(&up),
+                    // ACP names a tool only by its kind (read, edit, execute, fetch, ...)
+                    tool: up.get("kind").and_then(Value::as_str).map(str::to_string),
                 });
                 if has_output(&up) {
                     self.tool_update(cx, &id, status, &up);
