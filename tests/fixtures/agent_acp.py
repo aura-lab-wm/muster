@@ -54,6 +54,10 @@
   cfgbannedname like cfgmodel with the current model argv[3]; the option's display name carries argv[4] (the denylisted family)
   initmeta  like turn, but initialize's agentCapabilities carries _meta.refreshToken = FAKE-RT-1
   metaban   like turn, but the prompt starts with an available_models_update (no current id) naming fake-model-1 with a display name carrying argv[3]
+  metaban2  like turn, but the prompt starts with a current_model_update naming fake-model-2 (allowed), then an
+            available_models_update (no current id) naming fake-model-2 with a display name carrying argv[3]
+  setlate   (plain agent) session/set_model answers ok, but 3 s late (the agent applies it; aura has stopped waiting)
+  setother  (plain agent) session/set_model answers ok but its reply names fake-model-9 as the current model
 Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel tests).
   bannedcur   the current model has an innocent id but a display name carrying argv[3] (the denylisted family)
   allbanned   every advertised model (the current one included) carries argv[3] in id and name
@@ -218,6 +222,11 @@ while True:
         elif mode == "selbanned":
             mid = msg["params"]["modelId"]
             out({"jsonrpc": "2.0", "id": msg["id"], "result": {"models": {"currentModelId": mid, "availableModels": [{"modelId": mid, "name": sys.argv[3].upper()}]}}})
+        elif mode == "setlate":
+            time.sleep(3)
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+        elif mode == "setother":
+            out({"jsonrpc": "2.0", "id": msg["id"], "result": {"models": {"currentModelId": "fake-model-9"}}})
         elif mode == "setwrong":
             out({"jsonrpc": "2.0", "id": msg["id"], "result": {"models": {"currentModelId": "fake-model-1"}}})
         else:
@@ -230,6 +239,9 @@ while True:
             continue
         if mode == "metaban":
             update(SID, {"sessionUpdate": "available_models_update", "availableModels": [{"modelId": "fake-model-1", "name": sys.argv[3].upper()}]})
+        if mode == "metaban2":
+            update(SID, {"sessionUpdate": "current_model_update", "currentModelId": "fake-model-2"})
+            update(SID, {"sessionUpdate": "available_models_update", "availableModels": [{"modelId": "fake-model-2", "name": sys.argv[3].upper()}]})
         if mode == "driftcur":
             update(SID, {"sessionUpdate": "current_model_update", "currentModelId": "fake-model-2"})
         if mode == "plaincfgdrift":

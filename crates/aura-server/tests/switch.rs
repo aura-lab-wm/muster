@@ -37,6 +37,8 @@ fn logs() -> tempfile::TempDir {
 fn env() -> Env {
     let aura_home = tempfile::tempdir().unwrap();
     std::env::set_var("AURA_HOME", aura_home.path());
+    // how long a switch waits for the agent's confirmation (20 s by default)
+    std::env::set_var("AURA_SWITCH_WAIT_MS", "2000");
     std::fs::create_dir_all(aura_home.path().join("probe")).unwrap();
     let sheet = json!({"models_offered": [
         {"id": "grok-4.7", "name": "grok-4.7", "current": false},
@@ -185,7 +187,7 @@ async fn server(overrides: &[(&str, Vec<String>)]) -> Srv {
 async fn claude_follows_a_switch_to_another_plan_route_and_refuses_the_rest() {
     let d = logs();
     let log = d.path().join("claude.log");
-    let s = server(&[("claude", argv("agent_claude.py", "turn", &log, &[]))]).await;
+    let s = server(&[("claude", argv("agent_claude.py", "ctlok", &log, &[]))]).await;
     let id = start(&s, "claude", Some("haiku-5.5")).await;
     assert_eq!(route_of(&s, &id).await, "haiku-5.5");
     let (code, body) = switch(&s, &id, "sonnet").await;
@@ -244,6 +246,83 @@ async fn claude_follows_a_switch_to_another_plan_route_and_refuses_the_rest() {
     assert!(code >= 400, "a Default session was switched");
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(sent(&log, claude_set_model), 1);
+    s.stop().await;
+}
+
+async fn status_of(s: &Srv, id: &str) -> String {
+    let d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
+    d["status"].as_str().unwrap_or("?").to_string()
+}
+
+#[tokio::test]
+async fn claude_switch_the_agent_refuses_records_nothing_and_keeps_the_session() {
+    let d = logs();
+    let log = d.path().join("claude.log");
+    let s = server(&[("claude", argv("agent_claude.py", "ctlrefuse", &log, &[]))]).await;
+    let id = start(&s, "claude", Some("haiku-5.5")).await;
+    let (code, body) = switch(&s, &id, "sonnet").await;
+    assert!(code >= 400, "a refused switch was accepted ({code} {body})");
+    assert!(
+        body["error"].as_str().unwrap().contains("refused"),
+        "{body}"
+    );
+    assert_eq!(route_of(&s, &id).await, "haiku-5.5", "the route changed");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!["exited", "error"].contains(&status_of(&s, &id).await.as_str()));
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn claude_switch_completes_only_when_the_agent_confirms() {
+    let d = logs();
+    let log = d.path().join("claude.log");
+    let s = server(&[("claude", argv("agent_claude.py", "ctldelay", &log, &[]))]).await;
+    let id = start(&s, "claude", Some("haiku-5.5")).await;
+    let t = std::time::Instant::now();
+    let (code, body) = switch(&s, &id, "sonnet").await;
+    assert_eq!(code, 200, "{body}");
+    assert!(
+        t.elapsed() >= Duration::from_millis(500),
+        "the switch was reported before the agent answered: {:?}",
+        t.elapsed()
+    );
+    assert_eq!(route_of(&s, &id).await, "sonnet");
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn claude_switch_never_acknowledged_ends_the_session_and_records_nothing() {
+    let d = logs();
+    let log = d.path().join("claude.log");
+    let s = server(&[("claude", argv("agent_claude.py", "ctlnever", &log, &[]))]).await;
+    let id = start(&s, "claude", Some("haiku-5.5")).await;
+    let (code, body) = switch(&s, &id, "sonnet").await;
+    assert!(
+        code >= 400,
+        "an unconfirmed switch was accepted ({code} {body})"
+    );
+    assert_eq!(route_of(&s, &id).await, "haiku-5.5", "the route changed");
+    let mut st = String::new();
+    for _ in 0..100 {
+        st = status_of(&s, &id).await;
+        if ["exited", "error"].contains(&st.as_str()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(["exited", "error"].contains(&st.as_str()), "still {st}");
+    let ev = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+    assert!(!ev.to_string().contains("model switched"), "{ev}");
+    let r = s
+        .post(
+            &format!("/api/v1/sessions/{id}/prompt"),
+            json!({"text": "hi"}),
+        )
+        .await;
+    assert!(
+        r.status().as_u16() >= 400,
+        "the ended session took a prompt"
+    );
     s.stop().await;
 }
 
