@@ -178,7 +178,8 @@ fn load_catalog() -> Gateway {
 pub struct Route {
     pub agent: String,
     pub id: String,
-    /// "plan" (the agent's own plan or default) or "gateway"
+    /// "plan" (the agent's own route: its manifest, a model it offers, or its default; started
+    /// on its own login and config, `billing` says whether its plan pays) or "gateway"
     pub kind: &'static str,
     pub model: String,
     pub where_: String,
@@ -358,15 +359,32 @@ pub fn routes_with_catalogue(
         }
         seen.push(o.id.clone());
         let model = sanitize::clean(&o.id);
+        // the agent's plan covers only what runs on its own service: a model it sends to
+        // another endpoint runs there, billed in a way the agent does not say
+        let billing = offered_billing(std::slice::from_ref(o), &o.id);
+        let (at, source) = match &o.endpoint {
+            Some(h) => (
+                labels::where_of_endpoint(h),
+                format!(
+                    "{} session/new models (probe sheet); the agent sends it to {}",
+                    m.name,
+                    sanitize::clean_trunc(h, 100)
+                ),
+            ),
+            None => (
+                where_.clone(),
+                format!("{} session/new models (probe sheet)", m.name),
+            ),
+        };
         extra.push(Route {
             agent: m.name.clone(),
             id: model.clone(),
             kind: "plan",
-            where_: where_.clone(),
-            label: labels::compose(&m.display, &model, &where_, false),
-            where_note: labels::where_note("plan", &where_, "plan"),
+            label: labels::compose(&m.display, &model, &at, false),
+            where_note: labels::where_note("plan", &at, billing),
+            where_: at,
             model,
-            billing: "plan".into(),
+            billing: billing.into(),
             group: None,
             ctx: None,
             vision: None,
@@ -374,7 +392,7 @@ pub fn routes_with_catalogue(
             cost_per_token: None,
             api_base: None,
             upstream: None,
-            source: format!("{} session/new models (probe sheet)", m.name),
+            source,
         });
     }
     if extra.is_empty() && offered.is_none_or(|o| o.is_empty()) {
@@ -405,6 +423,16 @@ pub fn routes_with_catalogue(
         .unwrap_or(out.routes.len());
     out.routes.splice(at..at, extra);
     out
+}
+
+/// How a model the agent offers is billed: `plan` when it runs on the agent's own service,
+/// `unknown` when the agent sends it to another endpoint (its own config names one: aura knows
+/// where it runs, not who pays). The route listing and the launch planner both use this.
+pub fn offered_billing(offered: &[crate::catalogue::Offered], id: &str) -> &'static str {
+    match offered.iter().find(|o| o.id == id) {
+        Some(o) if o.endpoint.is_some() => "unknown",
+        _ => "plan",
+    }
 }
 
 /// [`routes_with_catalogue`] with the catalogue saved under `home` by the last probe.
@@ -784,6 +812,7 @@ mod tests {
                 id: (*i).into(),
                 name: (*i).into(),
                 current: false,
+                endpoint: None,
             })
             .collect()
     }
@@ -884,16 +913,19 @@ mod tests {
                 id: format!("x-{b}"),
                 name: "n".into(),
                 current: false,
+                endpoint: None,
             },
             crate::catalogue::Offered {
                 id: "fine".into(),
                 name: format!("{b} fine"),
                 current: false,
+                endpoint: None,
             },
             crate::catalogue::Offered {
                 id: "ok-1".into(),
                 name: "ok".into(),
                 current: false,
+                endpoint: None,
             },
         ];
         let r = routes_with_catalogue(reg.get("agy").unwrap(), &[], Some(&o));
@@ -921,6 +953,50 @@ mod tests {
             let with = routes_with_catalogue(m, &[], Some(&off(&["zzz"])));
             assert_eq!(plain.routes.len(), with.routes.len(), "{n}");
         }
+    }
+
+    /// The sheet a refresh saved for Grok on 2026-11-16: its xAI models name no endpoint; the
+    /// `qwen3.8-max` it lists is a `[model."qwen3.8-max"]` entry of its own config whose
+    /// `base_url` is Alibaba's token-plan endpoint (the host below; other values fake).
+    fn grok_sheet() -> Value {
+        json!({"models_offered": [
+            {"id": "grok-4.7", "name": "Grok 4.7", "current": true},
+            {"id": "grok-4.6", "name": "Grok 4.6", "current": false},
+            {"id": "qwen3.8-max", "name": "Qwen 3.8 Max", "current": false,
+             "endpoint": "token-plan.ap-southeast-1.maas.aliyuncs.com"},
+        ]})
+    }
+
+    #[test]
+    fn a_model_the_agent_sends_to_another_endpoint_is_not_on_its_plan() {
+        let reg = Registry::builtin().unwrap();
+        let grok = reg.get("grok").unwrap();
+        let cat = crate::catalogue::from_sheet(&grok_sheet()).unwrap();
+        let r = routes_with_catalogue(grok, &[], Some(&cat));
+        let get = |id: &str| r.routes.iter().find(|x| x.id == id).unwrap();
+        // Grok's own model stays on the xAI plan
+        let own = get("grok-4.6");
+        assert_eq!(
+            (own.where_.as_str(), own.billing.as_str()),
+            ("xAI plan", "plan")
+        );
+        // the model Grok sends to Alibaba is neither on the xAI plan nor called plan-billed
+        let q = get("qwen3.8-max");
+        assert_eq!(q.where_, "Alibaba Cloud");
+        assert_eq!(q.billing, "unknown");
+        assert_eq!(q.billing_class(), "unknown");
+        assert_eq!(q.label, "Grok \u{b7} qwen3.8-max \u{b7} Alibaba Cloud");
+        assert_eq!(q.where_note, "Alibaba Cloud \u{b7} billing unknown");
+        assert!(!q.to_json().to_string().contains("xAI"));
+        // and no plan window is put on it
+        assert_eq!(
+            crate::plan_windows::route_plan_use(q, &[], 1_795_000_000, None),
+            None
+        );
+        assert!(crate::plan_windows::route_plan_use(own, &[], 1_795_000_000, None).is_some());
+        // the launch planner and the listing decide billing with the same rule
+        assert_eq!(offered_billing(&cat, "qwen3.8-max"), "unknown");
+        assert_eq!(offered_billing(&cat, "grok-4.6"), "plan");
     }
 
     #[test]

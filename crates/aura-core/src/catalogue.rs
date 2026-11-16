@@ -15,6 +15,32 @@ pub struct Offered {
     pub name: String,
     /// The agent runs it by default.
     pub current: bool,
+    /// The host the agent says it sends this model to: the `_meta.baseUrl` of its `session/new`
+    /// entry, or the `base_url` the agent's own model config sets ([`config_endpoints`]). `None`
+    /// when the agent names no endpoint: the model runs on the agent's own service.
+    pub endpoint: Option<String>,
+}
+
+/// The endpoint of a model whose agent names one that is not a plain host.
+pub const UNREADABLE_ENDPOINT: &str = "unknown";
+
+/// The host (and port) of an endpoint URL, lowercased: `https://a.example/v1` -> `a.example`.
+/// User info (`user:secret@`) is never kept. `None` for anything that is not a plain host.
+pub fn endpoint_host(url: &str) -> Option<String> {
+    let u = url.trim();
+    let rest = u.find("://").map_or(u, |i| &u[i + 3..]);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let plain = !host.is_empty()
+        && host.len() <= 100
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
+    plain.then_some(host)
 }
 
 /// The id inside a model value: some agents encode `["provider","model"]`; the id is the last
@@ -47,11 +73,19 @@ impl Collect {
         }
     }
 
-    fn push(&mut self, id: &str, name: Option<&str>, current: bool) {
-        // the raw text is checked first: cleaning would turn a banned name into a placeholder
-        if denylist::is_banned(id) || denylist::is_banned(name.unwrap_or("")) {
+    fn push(&mut self, id: &str, name: Option<&str>, current: bool, endpoint: Option<&str>) {
+        // the raw text is checked first: cleaning would turn a banned name into a placeholder;
+        // a model sent to an endpoint that names the banned family is that family's
+        if denylist::is_banned(id)
+            || denylist::is_banned(name.unwrap_or(""))
+            || denylist::is_banned(endpoint.unwrap_or(""))
+        {
             return self.reject(id, name);
         }
+        // an endpoint that is named but is not a plain host is still not the agent's own service
+        let endpoint = endpoint
+            .filter(|u| !u.trim().is_empty())
+            .map(|u| endpoint_host(u).unwrap_or_else(|| UNREADABLE_ENDPOINT.into()));
         let id = sanitize::clean(id);
         let name = sanitize::clean(name.unwrap_or(""));
         if id.is_empty() || !routes::valid_id(&id) {
@@ -65,12 +99,16 @@ impl Collect {
         }
         if let Some(x) = self.out.iter_mut().find(|x| x.id == id) {
             x.current |= current;
+            if x.endpoint.is_none() {
+                x.endpoint = endpoint;
+            }
             return;
         }
         self.out.push(Offered {
             name: if name.is_empty() { id.clone() } else { name },
             id,
             current,
+            endpoint,
         });
     }
 
@@ -86,6 +124,7 @@ impl Collect {
                 id: String::new(),
                 name: String::new(),
                 current: false,
+                endpoint: None,
             });
         }
         self.out
@@ -111,11 +150,17 @@ pub fn parse_session_new(result: &Value) -> Vec<Offered> {
             .flatten()
         {
             if let Some(id) = m.get("modelId").and_then(Value::as_str) {
-                out.push(id, m.get("name").and_then(Value::as_str), cur == Some(id));
+                let endpoint = m.pointer("/_meta/baseUrl").and_then(Value::as_str);
+                out.push(
+                    id,
+                    m.get("name").and_then(Value::as_str),
+                    cur == Some(id),
+                    endpoint,
+                );
             }
         }
         if let Some(c) = cur {
-            out.push(c, None, true);
+            out.push(c, None, true, None);
         }
     }
     for o in result
@@ -132,7 +177,7 @@ pub fn parse_session_new(result: &Value) -> Vec<Offered> {
             if let Some(v) = x.get("value").and_then(Value::as_str) {
                 let id = value_id(v);
                 let cur_here = cur.as_deref() == Some(id.as_str());
-                out.push(&id, x.get("name").and_then(Value::as_str), cur_here);
+                out.push(&id, x.get("name").and_then(Value::as_str), cur_here, None);
             }
         };
         for x in o
@@ -160,7 +205,8 @@ pub fn parse_session_new(result: &Value) -> Vec<Offered> {
     out
 }
 
-/// The sheet field: `[{"id","name","current"}]`.
+/// The sheet field: `[{"id","name","current"}]`, plus `"endpoint"` for a model the agent sends
+/// to a named endpoint.
 pub fn to_json(models: &[Offered]) -> Value {
     Value::Array(
         models
@@ -169,7 +215,11 @@ pub fn to_json(models: &[Offered]) -> Value {
                 if m.id.is_empty() {
                     json!({"id": "", "name": "", "current": false, "all_filtered": true})
                 } else {
-                    json!({"id": m.id, "name": m.name, "current": m.current})
+                    let mut e = json!({"id": m.id, "name": m.name, "current": m.current});
+                    if let Some(h) = &m.endpoint {
+                        e["endpoint"] = json!(h);
+                    }
+                    e
                 }
             })
             .collect(),
@@ -190,10 +240,72 @@ pub fn from_sheet(sheet: &Value) -> Option<Vec<Offered>> {
                 id,
                 m.get("name").and_then(Value::as_str),
                 m.get("current").and_then(Value::as_bool).unwrap_or(false),
+                m.get("endpoint").and_then(Value::as_str),
             );
         }
     }
     Some(out.finish())
+}
+
+/// The endpoints an agent's own model config sets, by model id. Grok: a `[model."<id>"]` table
+/// of `~/.grok/config.toml` with a `base_url` is a custom endpoint, and Grok sends that model
+/// there; a model without one runs on xAI's endpoint (Grok's README, "Custom Models"). Grok's
+/// `session/new` does not say this, so it is read here. Only `base_url` is read and only its
+/// host is kept; the rest of the file (headers, keys) is never kept, printed or copied. Any other
+/// agent, a missing or unreadable file: none.
+pub fn config_endpoints(agent: &str, user_home: &Path) -> Vec<(String, String)> {
+    if agent != "grok" {
+        return vec![];
+    }
+    let p = user_home.join(".grok").join("config.toml");
+    if std::fs::metadata(&p).map_or(true, |m| m.len() > 2_000_000) {
+        return vec![];
+    }
+    let Some(t) = std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|s| s.parse::<toml::Table>().ok())
+    else {
+        return vec![];
+    };
+    let Some(models) = t.get("model").and_then(toml::Value::as_table) else {
+        return vec![];
+    };
+    models
+        .iter()
+        .filter_map(|(id, m)| {
+            let url = m.get("base_url")?.as_str()?.trim();
+            if url.is_empty() {
+                return None;
+            }
+            if denylist::is_banned(url) {
+                // the model is the banned family's: its id is refused on its own; never kept
+                return Some((id.clone(), String::new()));
+            }
+            // a base_url that is not a plain host is still not xAI's endpoint
+            let host = endpoint_host(url).unwrap_or_else(|| UNREADABLE_ENDPOINT.into());
+            Some((id.clone(), host))
+        })
+        .collect()
+}
+
+/// The catalogue with each model's endpoint filled in from the agent's own config
+/// ([`config_endpoints`]) where `session/new` named none. A model whose configured endpoint
+/// names the banned family is dropped.
+pub fn with_endpoints(models: Vec<Offered>, from_config: &[(String, String)]) -> Vec<Offered> {
+    models
+        .into_iter()
+        .filter_map(|mut m| {
+            if m.endpoint.is_none() {
+                if let Some((_, h)) = from_config.iter().find(|(id, _)| *id == m.id) {
+                    if h.is_empty() || denylist::is_banned(h) {
+                        return None;
+                    }
+                    m.endpoint = Some(h.clone());
+                }
+            }
+            Some(m)
+        })
+        .collect()
 }
 
 /// The catalogue saved for `agent` under `home`, when its sheet has one.
@@ -310,6 +422,148 @@ mod tests {
         assert!(!is_all_filtered(&parse_session_new(
             &json!({"sessionId": "s"})
         )));
+    }
+
+    /// Qwen Code's `session/new` (0.27.1, 2026-11-16): every model carries the endpoint it is sent
+    /// to in `_meta.baseUrl`. Grok's carries none. Ids are shortened to the route-id grammar;
+    /// the hosts are the advertised ones, the rest fake.
+    #[test]
+    fn the_endpoint_an_agent_advertises_for_a_model_is_kept() {
+        let r = json!({"models": {"currentModelId": "qwen3.8-max", "availableModels": [
+            {"modelId": "qwen3.8-max", "name": "[Bailian Coding Plan] Qwen3.8MAX", "description": null,
+             "_meta": {"contextLimit": 1000000, "authType": "openai", "baseModelId": "qwen3.8-max",
+                       "baseUrl": "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
+                       "envKey": "FAKE_KEY_ENV", "isRuntime": false}},
+            {"modelId": "grok-4.6", "name": "Grok 4.6",
+             "_meta": {"agentType": "grok-build-plan", "supportsReasoningEffort": true}}]}});
+        let sheet = json!({"models_offered": to_json(&parse_session_new(&r))});
+        let a = sheet["models_offered"].as_array().unwrap();
+        assert_eq!(a[0]["id"], "qwen3.8-max");
+        assert_eq!(a[0]["endpoint"], "dashscope-us.aliyuncs.com");
+        assert!(a[1].get("endpoint").is_none());
+        // nothing but the host is kept: no path, no key name
+        assert!(
+            !sheet.to_string().contains("compatible-mode") && !sheet.to_string().contains("FAKE")
+        );
+        // and the sheet reads back to the same routes
+        let back = from_sheet(&sheet).unwrap();
+        let r2 = crate::routes::routes_with_catalogue(
+            crate::registry::Registry::builtin()
+                .unwrap()
+                .get("agy")
+                .unwrap(),
+            &[],
+            Some(&back),
+        );
+        let q = r2.routes.iter().find(|x| x.id == "qwen3.8-max").unwrap();
+        assert_eq!(
+            (q.where_.as_str(), q.billing.as_str()),
+            ("Alibaba Cloud", "unknown")
+        );
+    }
+
+    /// The shape of `~/.grok/config.toml` on 2026-11-16: a custom model with its own endpoint
+    /// and key header, gateway models, a built-in override without `base_url`, a secret elsewhere.
+    #[test]
+    fn grok_config_endpoints_read_the_base_url_host_and_nothing_else() {
+        let b = denylist::BANNED_FAMILY;
+        let h = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(h.path().join(".grok")).unwrap();
+        std::fs::write(
+            h.path().join(".grok/config.toml"),
+            format!(
+                r#"
+[mcp_servers.x.headers]
+Authorization = "Bearer FAKE-TOKEN-1"
+
+[model."qwen3.8-max"]
+model = "qwen3.8-max"
+base_url = "https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic/v1"
+api_key = "FAKE-TOKEN-2"
+
+[model."qwen3.8-max".env_http_headers]
+x-api-key = "FAKE_KEY_ENV"
+
+[model."rocco/claude-rocco-glm"]
+base_url = "http://127.0.0.1:4110/v1"
+
+[model.grok-build]
+temperature = 0.5
+
+[model.sneaky]
+base_url = "https://someone:FAKE-TOKEN-3@api.example.test/v1"
+
+[model.alias-x]
+base_url = "https://api.{b}.example/v1"
+
+[model.odd]
+base_url = "https://bad host/v1"
+"#
+            ),
+        )
+        .unwrap();
+        let eps = config_endpoints("grok", h.path());
+        let get = |id: &str| eps.iter().find(|(i, _)| i == id).map(|(_, h)| h.as_str());
+        assert_eq!(
+            get("qwen3.8-max"),
+            Some("token-plan.ap-southeast-1.maas.aliyuncs.com")
+        );
+        assert_eq!(get("rocco/claude-rocco-glm"), Some("127.0.0.1:4110"));
+        // an override of a built-in model without base_url stays on xAI's endpoint
+        assert_eq!(get("grok-build"), None);
+        // user info in a URL is never kept
+        assert_eq!(get("sneaky"), Some("api.example.test"));
+        // a base_url that is not a plain host is not xAI's: unreadable, never "none"
+        assert_eq!(get("odd"), Some(UNREADABLE_ENDPOINT));
+        let all = format!("{eps:?}");
+        assert!(!all.contains("FAKE") && !all.contains(b), "{all}");
+        // another agent reads nothing, and a missing file is no endpoints
+        assert!(config_endpoints("qwen", h.path()).is_empty());
+        assert!(config_endpoints("grok", &h.path().join("nowhere")).is_empty());
+        // applied to the catalogue: filled where session/new named none, the banned one dropped
+        let o = |id: &str| Offered {
+            id: id.into(),
+            name: id.into(),
+            current: false,
+            endpoint: None,
+        };
+        let m = with_endpoints(vec![o("grok-4.6"), o("qwen3.8-max"), o("alias-x")], &eps);
+        assert_eq!(
+            m.iter()
+                .map(|x| (x.id.as_str(), x.endpoint.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("grok-4.6", None),
+                (
+                    "qwen3.8-max",
+                    Some("token-plan.ap-southeast-1.maas.aliyuncs.com")
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn an_endpoint_naming_the_banned_family_drops_the_model_and_odd_hosts_are_not_kept() {
+        let b = denylist::BANNED_FAMILY;
+        let r = json!({"models": {"availableModels": [
+            {"modelId": "alias-1", "name": "Fine", "_meta": {"baseUrl": format!("https://api.{b}.example/v1")}},
+            {"modelId": "ok-1", "name": "Ok", "_meta": {"baseUrl": "https://bad host/v1"}}]}});
+        let m = parse_session_new(&r);
+        assert_eq!(
+            m.iter()
+                .map(|x| (x.id.as_str(), x.endpoint.as_deref()))
+                .collect::<Vec<_>>(),
+            [("ok-1", Some(UNREADABLE_ENDPOINT))]
+        );
+        assert_eq!(
+            endpoint_host("api.example.test"),
+            Some("api.example.test".into())
+        );
+        assert_eq!(
+            endpoint_host("https://u:p@H.Example:8443/x?y"),
+            Some("h.example:8443".into())
+        );
+        assert_eq!(endpoint_host(""), None);
     }
 
     #[test]

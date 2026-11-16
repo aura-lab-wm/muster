@@ -34,6 +34,7 @@ fn offered(ids: &[&str]) -> Vec<Offered> {
             id: (*i).into(),
             name: (*i).into(),
             current: false,
+            endpoint: None,
         })
         .collect()
 }

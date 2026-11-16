@@ -60,6 +60,7 @@ async fn a_gateway_start_that_fails_on_auth_does_not_blame_the_plan_login() {
             id: "fake-model-1".into(),
             name: "fake-model-1".into(),
             current: true,
+            endpoint: None,
         }]),
         argv_override: Some(vec![
             py.into(),
