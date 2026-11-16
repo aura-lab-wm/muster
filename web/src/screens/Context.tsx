@@ -6,7 +6,7 @@ import { api } from "../api/client";
 import type { ContextView } from "../api/types";
 import { Chip } from "../components/ui";
 import { displayOf, sizeTag, tokens, whereName } from "../format";
-import { contextModel, layoutLabels, pctText, rowHeights, tk, zoomFactor, type ContextModel, type StackRow } from "../state/contextModel";
+import { contextModel, layoutLabels, niceTicks, pctText, rowHeights, tk, zoomFactor, type ContextModel, type StackRow } from "../state/contextModel";
 import { useRoutes } from "../state/routes";
 import { useAsync, useStore } from "../state/store";
 import { tildePath, middleEllipsis, userHome } from "../format";
@@ -191,27 +191,19 @@ function Kpis({ model }: { model: ContextModel }) {
 
 // ---- growth ----------------------------------------------------------------------------------------
 
-function niceStep(max: number): number {
-  const steps = [5e3, 1e4, 2e4, 25e3, 5e4, 1e5, 2e5, 25e4, 5e5, 1e6, 2e6];
-  return steps.find((s) => max / s <= 4) ?? 1e6;
-}
-
 function Growth({ model }: { model: ContextModel }) {
   const [ref, { w }] = useSize<HTMLDivElement>();
   const H = 112, pl = 46, pr = 18, pt = 24, pb = 18;
   const s = model.series;
   const W = Math.max(w, 320);
-  const max = Math.max(1, ...s.map((p) => p.total));
-  const step = niceStep(max);
-  const top = Math.ceil(max / step) * step;
+  const ticks = niceTicks(s.reduce((a, p) => Math.max(a, p.total), 1));
+  const top = ticks[ticks.length - 1];
   const x = (i: number) => pl + (s.length <= 1 ? 0 : (i / (s.length - 1)) * (W - pl - pr));
   const y = (v: number) => pt + (1 - v / top) * (H - pt - pb);
   const line = s.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.total).toFixed(1)}`).join(" ");
   const area = s.length ? `${line} L${x(s.length - 1).toFixed(1)},${y(0)} L${x(0).toFixed(1)},${y(0)} Z` : "";
   const cache = s.map((p, i) => (p.cache_read == null ? null : `${x(i).toFixed(1)},${y(Math.min(p.cache_read, top)).toFixed(1)}`));
   const cachePath = cache.reduce<string>((d, pt2, i) => (pt2 == null ? d : `${d}${cache[i - 1] == null || i === 0 ? "M" : "L"}${pt2} `), "");
-  const ticks: number[] = [];
-  for (let v = 0; v <= top; v += step) ticks.push(v);
   const xt = s.length ? [0, 1, 2, 3, 4].map((k) => Math.round((k * (s.length - 1)) / 4)).filter((v, i, a) => a.indexOf(v) === i) : [];
   const first = s[0], last = s[s.length - 1];
   const clampX = (v: number) => Math.max(pl + 30, Math.min(W - pr - 30, v));
