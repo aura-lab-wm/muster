@@ -329,12 +329,15 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     // the meter's charged total and providers, per local day: from its ledger file for every day
     // it covers, else (no ledger file) from its report, for today only
     let mut meter_day: [Option<(f64, BTreeMap<String, f64>)>; 7] = Default::default();
-    // a day the ledger's read does not reach from its start: spend outside aura before the read
-    // starts is not known, so that day's charged amount is a floor
-    let mut incomplete = [false; 7];
+    // A day is complete only when a source covers all of it: the meter's ledger read from before
+    // the day starts or, for today alone, a current meter report standing in for the ledger.
+    // Every other day (no ledger, a ledger read that starts after the day does, no current
+    // report) counts aura's own metered turns only: spend outside aura on it is not known, so
+    // its charged amount is a floor.
+    let mut incomplete = [true; 7];
     let mut ledger_note = "agent-patcher meter ledger";
     let mut ledger_today = None;
-    let mut incomplete_note = Value::Null;
+    let mut ledger_from = None;
     match &tools.ledger {
         Some(l) => {
             ledger_note = "meter ledger spend.jsonl";
@@ -363,12 +366,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
             ledger_today = meter_day[6].as_ref().map(|m| m.0);
             let partial = l.covers_from > hist_start;
             let from = rfc3339((l.covers_from.min(now) as i64 + i.offset).max(0) as u64);
-            if incomplete[first_day..].contains(&true) {
-                incomplete_note = json!(format!(
-                    "Incomplete: the meter's ledger was read only from {} (local). Spend outside aura before then is not known, so this total may be low.",
-                    &from[..16]
-                ));
-            }
+            ledger_from = Some(from[..16].to_string());
             sources.push(json!({
                 "name": "meter spend.jsonl", "kind": "ledger", "gives": "ledger", "used": true, "rows": n,
                 "covers": if partial { json!(format!("from {} (local)", &from[..16])) } else { json!("every day shown") },
@@ -384,13 +382,15 @@ pub fn compute(i: &Input) -> Result<Value, String> {
             "name": "meter spend.jsonl", "kind": "ledger", "gives": "ledger", "used": false,
             "error": tools.ledger_error.as_deref().map(|e| sanitize::clean_trunc(e, 80)),
             "why": match &tools.ledger_error {
-                Some(e) => format!("Not read ({}). Days before today count aura's own metered turns.", sanitize::clean_trunc(e, 80)),
-                None => "Not read. Days before today count aura's own metered turns.".into(),
+                Some(e) => format!("Not read ({}). The days it would cover count only aura's own metered turns and are marked incomplete; today uses the meter's report when it is current.", sanitize::clean_trunc(e, 80)),
+                None => "Not read. The days it would cover count only aura's own metered turns and are marked incomplete; today uses the meter's report when it is current.".into(),
             },
         })),
     }
 
     let mut meter_meta = Value::Null;
+    // why today is not covered when the ledger does not reach it: no current report stands in
+    let mut report_gap: Option<String> = None;
     // The meter's report covers ONE day. It stands in for today's aura rows only when that day is
     // today in aura's own zone (the same offset that places midnight); a report for any other
     // day, or one that names none, would count that day's spend again beside aura's earlier rows.
@@ -423,12 +423,23 @@ pub fn compute(i: &Input) -> Result<Value, String> {
                 ),
                 None => {
                     meter_day[6] = Some((spent, prov));
-                    (
-                        if since == "today" { "Ledger of record for metered spend today. Spend with no aura session is shown as Outside aura." }
+                    // the report covers today up to the moment it was made; one made long ago
+                    // (or that does not say when) can miss spend since
+                    let age = at.map(|a| now.saturating_sub(a));
+                    let current = age.is_some_and(|a| a <= STALE_S);
+                    incomplete[6] = !current;
+                    let mut why = if since == "today" { "Ledger of record for metered spend today. Spend with no aura session is shown as Outside aura." }
                         else { "Ledger of record for today only; earlier days come from aura's turn rows." }
-                        .to_string(),
-                        Value::Null,
-                    )
+                        .to_string();
+                    if !current {
+                        let gap = match age {
+                            Some(a) => format!("The meter's report for today was made {} min ago, so spend since then is not in it.", a / 60),
+                            None => "The meter's report for today does not say when it was made, so later spend may not be in it.".to_string(),
+                        };
+                        why = format!("{why} {gap}");
+                        report_gap = Some(gap);
+                    }
+                    (why, Value::Null)
                 }
             };
             sources.push(json!({
@@ -454,6 +465,15 @@ pub fn compute(i: &Input) -> Result<Value, String> {
                 )),
                 None => tools.meter_error.clone(),
             };
+            if ledger_today.is_none() {
+                report_gap = Some(match &error {
+                    Some(e) => format!(
+                        "No current meter report covers today: {}.",
+                        sanitize::clean_trunc(e, 80)
+                    ),
+                    None => "No meter report covers today.".to_string(),
+                });
+            }
             sources.push(json!({
                 "name": "agent-patcher quota report --json", "kind": "ledger", "gives": "ledger", "used": false,
                 "error": error,
@@ -461,6 +481,37 @@ pub fn compute(i: &Input) -> Result<Value, String> {
             }));
         }
     }
+
+    // the period is incomplete when any of its days is; the note says which source is missing
+    let incomplete_note = if incomplete[first_day..].contains(&true) {
+        let mut n = match (&tools.ledger, &ledger_from) {
+            (Some(_), Some(from)) => {
+                format!("Incomplete: the meter's ledger was read only from {from} (local).")
+            }
+            _ => match &tools.ledger_error {
+                Some(e) => format!(
+                    "Incomplete: the meter's ledger (spend.jsonl) could not be read ({}).",
+                    sanitize::clean_trunc(e, 80)
+                ),
+                None => "Incomplete: the meter's ledger (spend.jsonl) was not read.".to_string(),
+            },
+        };
+        if incomplete[6] {
+            if let Some(g) = &report_gap {
+                n = format!("{n} {g}");
+            }
+        }
+        n += if tools.ledger.is_some() {
+            " Spend outside aura before then is not known, so this total may be low."
+        } else if !incomplete[6] {
+            " Today is the meter's own report; the days before count only aura's own metered turns, so spend outside aura on them is not known and this total may be low."
+        } else {
+            " Spend outside aura that no meter record covers is not known, so this total may be low."
+        };
+        json!(n)
+    } else {
+        Value::Null
+    };
 
     // each day: aura's rows, or the meter's total with what aura's rows do not explain as
     // "outside aura" (adding the two would count the same spend twice). On a day the ledger's
@@ -583,8 +634,8 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     let history_note = match &tools.ledger {
         Some(l) if l.covers_from <= hist_start => "Every day is the meter's ledger (spend.jsonl) total, aura sessions or not; spend with no aura session is Outside aura.",
         Some(_) => "Days the meter's ledger covers use its total. Before its read starts only aura's own metered turns are counted, so those days are marked incomplete.",
-        None if meter_meta.is_null() => "No meter ledger was read: every day counts aura's own metered turns.",
-        None => "Days before today count aura's own metered turns; the meter's total is used for today.",
+        None if meter_meta.is_null() => "No meter ledger was read: every day counts only aura's own metered turns, so every day is marked incomplete.",
+        None => "No meter ledger was read: the meter's report is used for today; the days before count only aura's own metered turns and are marked incomplete.",
     };
     let days: Vec<Value> = (0..7)
         .map(|d| {
@@ -1154,6 +1205,142 @@ mod tests {
         let d = doc(&rec, &ledger_of(&[(noon5, "nearai", 6.0)]), "7d");
         assert_eq!(d["charged"]["incomplete"], false);
         assert_eq!(d["history"]["days"][5]["charged_usd"], 6.0);
+    }
+
+    /// The tools as `load_other_tools` leaves them when the ledger read failed with `err` and
+    /// agent-patcher is absent.
+    fn without_ledger(err: &str) -> Tools {
+        Tools {
+            ledger_error: Some(err.to_string()),
+            meter_error: Some("agent-patcher not found".into()),
+            ..Tools::default()
+        }
+    }
+
+    fn days_incomplete(d: &Value) -> Vec<bool> {
+        d["history"]["days"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["incomplete"].as_bool().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_ledger_that_cannot_be_read_leaves_the_total_incomplete() {
+        // $4 recorded by aura today and $6 spent outside it, which only the meter's ledger
+        // records: with the ledger unread the headline is $4, and it must say it may be low
+        let dir = tempfile::tempdir().unwrap();
+        let route = "claude-nearai-qwen3.8-27b-abliterated";
+        let rec = rec_of(&[("a", "claude", route, NOW - 600, 4.0, false)]);
+        let missing = load_ledger_from(&dir.path().join("spend.jsonl"), 0).unwrap_err();
+        std::fs::create_dir(dir.path().join("folder.jsonl")).unwrap();
+        let mut errors = vec![
+            ("missing", missing),
+            (
+                "unreadable",
+                load_ledger_from(&dir.path().join("folder.jsonl"), 0).unwrap_err(),
+            ),
+        ];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let f = dir.path().join("locked.jsonl");
+            std::fs::write(&f, "{\"ts\":\"2026-01-15T08:00:00Z\",\"usd\":6.0}\n").unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if let Err(e) = load_ledger_from(&f, 0) {
+                errors.push(("unreadable", e));
+            }
+        }
+        for (what, err) in errors {
+            let tools = without_ledger(&err);
+            for since in ["today", "7d"] {
+                let d = doc(&rec, &tools, since);
+                assert_reconciled(&d);
+                assert_eq!(d["charged"]["total_usd"], 4.0);
+                assert_eq!(d["charged"]["incomplete"], true, "{what} {since}: {d}");
+                let note = d["charged"]["incomplete_note"].as_str().unwrap();
+                for says in ["spend.jsonl", err.as_str(), "not known", "may be low"] {
+                    assert!(note.contains(says), "{what} {since}: {note}");
+                }
+                assert_eq!(days_incomplete(&d), [true; 7], "{what} {since}");
+            }
+        }
+        // the same with nothing read at all (no tools)
+        let d = doc(&rec, &Tools::default(), "today");
+        assert_eq!(d["charged"]["incomplete"], true, "{d}");
+        assert!(d["history"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("incomplete"));
+    }
+
+    #[test]
+    fn without_the_ledger_only_a_current_meter_report_completes_today() {
+        let route = "claude-nearai-qwen3.8-27b-abliterated";
+        let rec = rec_of(&[
+            ("a", "claude", route, NOW - 600, 4.0, false),
+            ("b", "grok", route, NOW - 2 * 86400, 1.0, false),
+        ]);
+        let with = |m: Tools| Tools {
+            ledger_error: Some("entity not found".into()),
+            ..m
+        };
+        // today's report covers the whole of today: $4 of aura plus $6 outside it, complete
+        let tools = with(meter(10.0));
+        let t = doc(&rec, &tools, "today");
+        assert_eq!(t["charged"]["total_usd"], 10.0);
+        assert_eq!(t["charged"]["incomplete"], false, "{t}");
+        assert!(t["charged"]["incomplete_note"].is_null());
+        // the days before today have only aura's rows: not known in full
+        let w = doc(&rec, &tools, "7d");
+        assert_reconciled(&w);
+        assert_eq!(w["charged"]["total_usd"], 11.0);
+        assert_eq!(w["charged"]["incomplete"], true, "{w}");
+        assert_eq!(
+            days_incomplete(&w),
+            [true, true, true, true, true, true, false]
+        );
+        let note = w["charged"]["incomplete_note"].as_str().unwrap();
+        assert!(
+            note.contains("spend.jsonl") && note.contains("days before"),
+            "{note}"
+        );
+        // today's report is missing: today is aura's $4, and incomplete
+        let t = doc(&rec, &without_ledger("entity not found"), "today");
+        assert_eq!(t["charged"]["total_usd"], 4.0);
+        assert_eq!(t["charged"]["incomplete"], true, "{t}");
+        let note = t["charged"]["incomplete_note"].as_str().unwrap();
+        assert!(note.contains("agent-patcher not found"), "{note}");
+        // a report for yesterday is not today's
+        let t = doc(
+            &rec,
+            &with(meter_on(&rfc3339(NOW - 86400)[..10], 10.0)),
+            "today",
+        );
+        assert_eq!(t["charged"]["total_usd"], 4.0);
+        assert_eq!(t["charged"]["incomplete"], true, "{t}");
+        assert!(t["charged"]["incomplete_note"]
+            .as_str()
+            .unwrap()
+            .contains("not today"));
+        // a report made long ago is used, but spend since it was made is not in it
+        let mut old = with(meter(10.0));
+        old.meter.as_mut().unwrap()["generated_at"] = json!(rfc3339(NOW - STALE_S - 120));
+        let t = doc(&rec, &old, "today");
+        assert_eq!(t["charged"]["total_usd"], 10.0);
+        assert_eq!(t["charged"]["incomplete"], true, "{t}");
+        assert!(days_incomplete(&t)[6]);
+        assert!(t["charged"]["incomplete_note"]
+            .as_str()
+            .unwrap()
+            .contains("17 min ago"));
+        // with the whole ledger read, a missing report changes nothing: the ledger is the record
+        let mut whole = ledger_of(&[(NOW - 60, "nearai", 6.0)]);
+        whole.meter_error = Some("agent-patcher not found".into());
+        let t = doc(&rec, &whole, "7d");
+        assert_eq!(t["charged"]["incomplete"], false, "{t}");
+        assert_eq!(days_incomplete(&t), [false; 7]);
     }
 
     #[test]
