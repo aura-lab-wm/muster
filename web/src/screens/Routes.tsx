@@ -9,7 +9,7 @@ import { Chip, Meter, Skeleton, SkeletonGroup, StatusGlyph } from "../components
 import { BILLING_LABEL, HEALTH_LABEL, pct, price, routeNote, tokens, usd, whereName } from "../format";
 import { useRouteDocs } from "../state/routes";
 import { planFigures } from "../state/weekly";
-import { accountsFor, launchOf } from "../state/accounts";
+import { accountsFor, sessionAccount } from "../state/accounts";
 import { Who } from "../components/Who";
 import { turnTokensPerSec } from "../state/events";
 import { useStore } from "../state/store";
@@ -130,8 +130,9 @@ export function RoutesScreen() {
 
   const providers = new Set(liveSessions.map((s) => { const r = routeOf(s); return r ? whereName(r) : s.label.split("·")[2]?.trim() ?? s.agent; })).size;
   const waiting = sessions.filter((s) => s.needs_you).length;
-  const selLaunch = sel ? launchOf(accounts, sel.agent, sel.build) : null;
-  const wins = sel ? planFigures(money?.plan_windows ?? [], sel.agent, accounts ? selLaunch : undefined) : [];
+  // the account the selected session launched with, not what a launch of its agent would use now
+  const selLaunch = sessionAccount(sel) ?? null;
+  const wins = sel ? planFigures(money?.plan_windows ?? [], sel.agent, selLaunch) : [];
   const sameRoute = sel ? liveSessions.filter((s) => s.route === sel.route) : [];
   const log = sel ? logs[sel.id] : undefined;
   const chosen = alternatives.find((a) => a.id === alt) ?? null;

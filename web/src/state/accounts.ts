@@ -18,6 +18,15 @@ export function launchOf(doc: AccountsDoc | null | undefined, agent: string | nu
   return a.builds.find((b) => b.build === build) ?? a.builds.find((b) => b.build === a.default_build) ?? a.builds[0] ?? null;
 }
 
+/**
+ * The account an EXISTING session's plan use is read for: the one it launched with (the summary's captured
+ * `account`), never what a launch of its agent would use now. `undefined` when there is no session; `null` when the
+ * session carries none, which shows no percentage.
+ */
+export function sessionAccount<T extends { account?: LaunchAccount | null }>(s: T | null | undefined): LaunchAccount | null | undefined {
+  return s ? s.account ?? null : undefined;
+}
+
 /** `Anthropic · AuraLAB (Team)`: where it runs and the account that launch would use. */
 export function accountText(l: Pick<LaunchAccount, "provider_label" | "label">): string {
   return `${l.provider_label} · ${l.label}`;
