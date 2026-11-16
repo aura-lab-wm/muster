@@ -462,7 +462,7 @@ async fn read_endpoints_have_the_contracts_fields() {
     assert_eq!(doc["probes"][0]["agent"], "grok");
     assert_eq!(doc["probes"][0]["sheet"]["status"], "ok");
     // the flag spellings the page may send are all accepted by the real server (refresh=true and
-    // refresh=1 would probe installed agents, so only the no-refresh spellings run here)
+    // refresh=true and refresh=1 run against a fixture registry in tests/refresh.rs)
     for q in ["refresh=false", "refresh=0"] {
         let r = s.get(&format!("/api/v1/doctor?{q}")).await;
         assert!(r.status().is_success(), "{q}: {}", r.status());
@@ -619,4 +619,29 @@ async fn dsh_cannot_start_without_a_route_and_says_so_plainly() {
         !t.to_lowercase().contains("blocked") && !t.to_lowercase().contains("banned"),
         "{t}"
     );
+}
+
+/// Claude and Codex are not re-read by Doctor's "Run the check again" (it would send a prompt), so
+/// their route reason says the failure clears when the login changes. This proves that it does.
+#[test]
+fn a_recorded_login_failure_of_claude_and_codex_ends_when_their_login_changes() {
+    use aura_core::accounts::{current_scope, note_start, resolve_state, Env};
+    let reg = aura_core::registry::Registry::builtin().unwrap();
+    for (agent, rel) in [("claude", ".claude.json"), ("codex", ".codex/auth.json")] {
+        let d = tempfile::tempdir().unwrap();
+        let (home, state) = (d.path().join("h"), d.path().join("s"));
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let login = home.join(rel);
+        std::fs::write(&login, "{}").unwrap();
+        let (m, env) = (reg.get(agent).unwrap(), Env::default());
+        let scope = current_scope(m, None, &home, &env);
+        note_start(&state, agent, &scope, Err("authentication required: not logged in"));
+        let l = resolve_state(m, None, &home, &state, &env, None);
+        assert!(l.confirmed_failure, "{agent}: {}", l.state);
+        // signing in again rewrites the login file
+        std::fs::write(&login, "{\"signed\": \"in again\"}").unwrap();
+        let l = resolve_state(m, None, &home, &state, &env, None);
+        assert!(!l.confirmed_failure, "{agent}: the failure outlived the login change");
+    }
 }

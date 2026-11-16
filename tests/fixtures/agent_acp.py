@@ -43,6 +43,7 @@ Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel te
   allbanned   every advertised model (the current one included) carries argv[3] in id and name
   deadhs    dies (exit 3) when session/new arrives, after writing to stderr
   stubborn  like turn, but ignores stdin closing (sleeps), so aura must kill it
+  pfstub    like stubborn, but session/prompt answers an error (the session ends in error) and the pid is written to <argv[2]>.pid
 In the plain modes (not cfg*, plaincfg*, withbanned, bannedcur, allbanned) a non-empty argv[3] is a comma-separated
 list of extra models the agent offers, as a real agent's catalogue does (the browser E2E passes "grok-4.7", the
 plan route it starts, with an empty argv[2]: no log). Without it the agent offers only fake-model-1/2, so a route
@@ -71,7 +72,7 @@ def out(obj):
 def read():
     line = sys.stdin.readline()
     if not line:
-        if mode == "stubborn":
+        if mode in ("stubborn", "pfstub"):
             time.sleep(60)
         sys.exit(0)
     msg = json.loads(line)
@@ -87,6 +88,9 @@ def chunk(sid, kind, text):
     update(sid, {"sessionUpdate": kind, "content": {"type": "text", "text": text}})
 
 
+if mode == "pfstub" and log:
+    with open(log + ".pid", "w") as f:
+        f.write(str(os.getpid()))
 SID = "fake-session-1"
 PCFG = lambda cur: [{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": cur,
                      "options": [{"value": "fake-model-1", "name": "One"}, {"value": "fake-model-2", "name": "Two"}]}]
@@ -180,6 +184,9 @@ while True:
     elif m == "session/prompt":
         turn += 1
         pid = msg["id"]
+        if mode == "pfstub":
+            out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
+            continue
         if mode == "promptfail":
             out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
             continue

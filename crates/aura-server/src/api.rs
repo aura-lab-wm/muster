@@ -285,7 +285,13 @@ pub(crate) fn plan_login_health(
 ) -> Option<(&'static str, String)> {
     let fix = launch.fix.as_deref()?;
     Some(if launch.confirmed_failure {
-        ("down", retry_note(fix))
+        // The Doctor check re-reads ACP agents without a prompt. These three are not re-read
+        // (that would spend plan use), so their failure ends when their login files change.
+        if matches!(launch.agent.as_str(), "claude" | "codex" | "dsh") {
+            ("down", format!("{fix}. Sign in again; this clears when its login changes."))
+        } else {
+            ("down", retry_note(fix))
+        }
     } else {
         ("ok", fix.to_string())
     })
@@ -372,6 +378,26 @@ mod route_tests {
             "ok"
         );
         assert!(super::plan_login_health(&launch(true, None)).is_none());
+    }
+
+    #[test]
+    fn a_login_failure_the_doctor_check_cannot_clear_does_not_point_at_the_doctor() {
+        // Claude, Codex and DSH are not re-read by "Run the check again" (that would send a
+        // prompt); their failure clears when the login files change
+        for agent in ["claude", "codex", "dsh"] {
+            let mut l = launch(true, Some("X is not signed in: run `x login`"));
+            l.agent = agent.into();
+            let (h, note) = super::plan_login_health(&l).unwrap();
+            assert_eq!(h, "down");
+            assert!(!note.contains("Run the check again"), "{agent}: {note}");
+            assert!(
+                note.contains("Sign in") && note.contains("login changes"),
+                "{agent}: {note}"
+            );
+        }
+        // every other agent is re-read by the Doctor check, and says so
+        let (_, note) = super::plan_login_health(&launch(true, Some("K"))).unwrap();
+        assert!(note.contains("Run the check again"), "{note}");
     }
 
     #[test]
