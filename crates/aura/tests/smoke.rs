@@ -10,7 +10,7 @@ fn aura(home: &std::path::Path) -> Command {
 }
 
 #[test]
-fn agents_json_lists_the_ten_agents_on_every_os() {
+fn agents_json_lists_the_nine_agents_on_every_os() {
     let home = tempfile::tempdir().unwrap();
     let o = aura(home.path())
         .args(["agents", "--json"])
@@ -22,7 +22,7 @@ fn agents_json_lists_the_ten_agents_on_every_os() {
         String::from_utf8_lossy(&o.stderr)
     );
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(v["agents"].as_array().map(Vec::len), Some(10), "{v}");
+    assert_eq!(v["agents"].as_array().map(Vec::len), Some(9), "{v}");
 }
 
 #[test]

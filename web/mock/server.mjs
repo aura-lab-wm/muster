@@ -274,8 +274,8 @@ const ACCT = {
 const launchFor = (agent, build) => {
   const a = ACCT[agent] ?? null;
   const prov = { claude: "Anthropic", codex: "OpenAI" }[agent] ?? agent;
-  const bad = agent === "kimi" ? "not_signed_in" : agent === "gemini" ? "no_licence" : "signed_in";
-  const fix = bad === "not_signed_in" ? "Kimi Code is not signed in: run `kimi login`" : bad === "no_licence" ? "Gemini CLI's Google account has no Code Assist licence" : null;
+  const bad = agent === "kimi" ? "not_signed_in" : "signed_in";
+  const fix = bad === "not_signed_in" ? "Kimi Code is not signed in: run `kimi login`" : null;
   return { agent, build, provider: prov.toLowerCase(), provider_label: prov, kind: a ? "account" : "signed_in", label: a?.label ?? "signed in (identity not stored)", account: a, source: "mock", note: "", state: bad, state_reason: fix ?? "", fix };
 };
 const accountsDoc = () => ({

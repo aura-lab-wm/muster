@@ -13,7 +13,6 @@ describe("agentBrand", () => {
     expect(key(agentBrand("kimi"))).toBe("kimi-color");
     expect(agentBrand("copilot")).toEqual({ key: "githubcopilot", mono: true });
     expect(key(agentBrand("muse"))).toBe("metaai-color");
-    expect(key(agentBrand("gemini"))).toBe("gemini-color");
   });
   it("has no logo for dsh or unknown ids", () => {
     expect(agentBrand("dsh")).toBeNull();

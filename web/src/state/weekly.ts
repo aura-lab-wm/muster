@@ -11,7 +11,7 @@ export const STALE_AFTER_S = 15 * 60;
 
 const PROVIDER_ID: Record<string, string> = {
   claude: "anthropic", dsh: "anthropic", codex: "openai", grok: "xai", kimi: "moonshot", copilot: "github", qwen: "alibaba",
-  agy: "google", gemini: "google", muse: "meta",
+  agy: "google", muse: "meta",
 };
 const norm = (s: string | undefined) => (s ?? "").trim().toLowerCase();
 

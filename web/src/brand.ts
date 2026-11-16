@@ -23,7 +23,6 @@ const AGENTS: Record<string, string> = {
   kimi: "kimi-color",
   copilot: "githubcopilot",
   muse: "metaai-color",
-  gemini: "gemini-color",
 };
 
 /** An agent by its id (`claude`, `codex`, ...). `dsh` and unknown ids have no official logo. */
