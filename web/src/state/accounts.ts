@@ -1,14 +1,12 @@
 import type { AccountId, AccountsDoc, LaunchAccount } from "../api/types";
 
-/** `a***@domain`: the first letter and the domain. Emails are shown masked until hovered or focused. */
+/**
+ * `a***@domain`: the first letter and the domain. The API already sends every email masked this way (it never sends
+ * a full address); this keeps any value shown in the same form, and is idempotent on a masked one.
+ */
 export function maskEmail(e: string): string {
   const at = e.indexOf("@");
   return at > 0 && at < e.length - 1 ? `${e[0]}***${e.slice(at)}` : "***";
-}
-
-/** The email inside a plan window's account key (`email:<lower-cased address>`), or null for an id-keyed account. */
-export function emailOfKey(key: string | null | undefined): string | null {
-  return key && key.startsWith("email:") ? key.slice(6) : null;
 }
 
 /** The launch account of an agent's build (its default build when none is named). Null when the document has none. */

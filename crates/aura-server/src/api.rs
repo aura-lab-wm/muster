@@ -469,13 +469,15 @@ mod route_tests {
             };
             let p = plan(&reg, &o, aura_core::routes::Gateway::default).unwrap();
             let l = super::captured_launch(&p, h.path(), &Env::default(), None);
-            assert_eq!(
-                l.key().as_deref(),
-                Some("email:a@example.test"),
-                "route {} ({})",
-                r.id,
-                r.billing
-            );
+            let a = aura_core::accounts::Identity::new(
+                Some("a@example.test".into()),
+                None,
+                None,
+                None,
+                None,
+            )
+            .map(|i| i.key());
+            assert_eq!(l.key(), a, "route {} ({})", r.id, r.billing);
         }
         // a gateway launch has none, whatever its billing label says, so its Money panel is never
         // matched to that account's plan

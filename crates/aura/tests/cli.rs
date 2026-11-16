@@ -175,17 +175,29 @@ fn accounts_json_reads_identity_fields_from_a_fake_home_and_never_a_secret() {
         r#"{"active":"g@example.test","old":[]}"#,
     )
     .unwrap();
-    let o = aura()
-        .env("HOME", d.path())
-        .env("PATH", "/usr/bin:/bin")
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .env_remove("CODEX_HOME")
-        .args(["accounts", "--json"])
-        .output()
-        .unwrap();
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let text = String::from_utf8(o.stdout).unwrap();
+    let run = |extra: &[&str]| {
+        let o = aura()
+            .env("HOME", d.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .args(["accounts", "--json"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    // masked by default, the JSON too: no full address, no key made of one
+    let text = run(&[]);
     assert!(!text.contains(secret));
+    for full in ["zed@example.test", "g@example.test\""] {
+        assert!(!text.contains(full), "{full} in the default output");
+    }
+    // --reveal shows the addresses; the keys stay the same
+    let shown = run(&["--reveal"]);
+    assert!(!shown.contains(secret));
+    let full: serde_json::Value = serde_json::from_str(&shown).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     let claude = v["agents"]
         .as_array()
@@ -200,8 +212,18 @@ fn accounts_json_reads_identity_fields_from_a_fake_home_and_never_a_secret() {
         .find(|b| b["build"] == "max")
         .unwrap();
     assert_eq!(max["kind"], "account");
-    assert_eq!(max["account"]["email"], "zed@example.test");
+    assert_eq!(max["account"]["email"], "z***@example.test");
     assert_eq!(max["account"]["label"], "Zed (Max)");
+    let max_full = full["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["agent"] == "claude")
+        .and_then(|a| a["builds"].as_array()?.iter().find(|b| b["build"] == "max"))
+        .unwrap();
+    assert_eq!(max_full["account"]["email"], "zed@example.test");
+    assert_eq!(max_full["account"]["key"], max["account"]["key"]);
+    assert!(!max["account"]["key"].as_str().unwrap().contains('@'));
     let mut keys: Vec<&str> = max["account"]
         .as_object()
         .unwrap()
@@ -217,7 +239,7 @@ fn accounts_json_reads_identity_fields_from_a_fake_home_and_never_a_secret() {
         .find(|a| a["agent"] == "agy")
         .unwrap();
     // Antigravity has no token file of its own here: the shared Google account is its account
-    assert_eq!(gem["builds"][0]["account"]["email"], "g@example.test");
+    assert_eq!(gem["builds"][0]["account"]["email"], "g***@example.test");
     // the hub is not installed in this fake home: reported, not invented
     assert_eq!(v["hub"]["accounts"].as_array().unwrap().len(), 0);
 }

@@ -266,10 +266,11 @@ function seedDemo() {
 }
 
 // ---- accounts (invented, fake addresses) ---------------------------------------------------------
-const acct = (email, name, org, plan) => ({ key: `email:${email}`, label: `${org ?? name} (${plan})`, email, name, org, plan });
+// The API's shape: the email masked, the key a digest that never holds the address.
+const acct = (key, email, name, org, plan) => ({ key, label: `${org ?? name} (${plan})`, email, name, org, plan });
 const ACCT = {
-  claude: acct("demo@example.test", "Demo", "Demo Lab", "Team"),
-  codex: acct("codex@example.test", "Codex Demo", null, "Pro"),
+  claude: acct("email-sha256:0000000000000d01", "d***@example.test", "Demo", "Demo Lab", "Team"),
+  codex: acct("openai:fake-workspace-1", "c***@example.test", "Codex Demo", null, "Pro"),
 };
 const launchFor = (agent, build) => {
   const a = ACCT[agent] ?? null;
