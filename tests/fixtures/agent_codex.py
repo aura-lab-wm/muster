@@ -6,6 +6,9 @@
   approval  asks item/commandExecution/requestApproval first and reports the decision
   crash     starts the turn and dies (exit 5)
   failed    turn/completed with status failed
+  reroute   like turn, but right after the turn starts codex reroutes it (model/rerouted, as codex
+            0.167.2 sends it) from the thread's model to argv[3] (default gpt-fake-rerouted)
+  reroutesame  like reroute, but toModel is the thread's own model
 Several turns work; the token totals are cumulative across them, as Codex's are.
 """
 import json, os, sys
@@ -41,6 +44,7 @@ def read():
     return msg
 
 
+thread_model = "gpt-fake"
 total = {"inputTokens": 0, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": 0}
 turns = 0
 while True:
@@ -49,6 +53,7 @@ while True:
     if m == "initialize":
         out({"id": msg["id"], "result": {"userAgent": "fake-codex/0.0.1", "codexHome": "/x", "platformFamily": "unix", "platformOs": "macos"}})
     elif m == "thread/start":
+        thread_model = msg["params"].get("model") or "gpt-fake"
         out({"id": msg["id"], "result": {"thread": {"id": TID}, "model": msg["params"].get("model") or "gpt-fake", "modelProvider": "openai",
                                          "approvalPolicy": "on-request", "sandbox": {"type": "workspaceWrite"}, "cwd": "/work", "reasoningEffort": "high"}})
         note("thread/started", {"thread": {"id": TID}})
@@ -60,6 +65,10 @@ while True:
         note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "userMessage", "id": "u1"}})
         if mode == "crash":
             os._exit(5)
+        if mode in ("reroute", "reroutesame"):
+            to = thread_model if mode == "reroutesame" else (sys.argv[3] if len(sys.argv) > 3 else "gpt-fake-rerouted")
+            note("model/rerouted", {"threadId": TID, "turnId": turn_id, "fromModel": thread_model, "toModel": to,
+                                    "reason": "highRiskCyberActivity"})
         note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "reasoning", "id": "r1", "content": [], "summary": []}})
         note("item/reasoning/summaryTextDelta", {"threadId": TID, "turnId": turn_id, "itemId": "r1", "summaryIndex": 0, "delta": "thinking"})
         note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "reasoning", "id": "r1", "content": [], "summary": ["thinking"]}})
