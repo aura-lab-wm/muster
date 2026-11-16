@@ -418,11 +418,9 @@ pub fn sanitize_sheet(sheet: &Value) -> Value {
     // run of letters and digits) would turn `gemini-4-hydrogen-medium` into "[redacted]", a route
     // that cannot start. An id that is a valid route id and a plain display name keep their
     // cleaned text; one that starts like a known credential stays masked.
-    let plain_name = |s: &str| {
-        s.len() <= 120
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || " ._:/[]()-+".contains(c))
-    };
+    // a display name is shown, never run: any text without control characters, within bounds
+    // (the gateway's own names use middle dots, "rocco · rocco · <model>")
+    let plain_name = |s: &str| s.chars().count() <= 120 && !s.chars().any(char::is_control);
     if let (Some(src), Some(dst)) = (
         sheet.get("models_offered").and_then(Value::as_array),
         out.get_mut("models_offered").and_then(Value::as_array_mut),

@@ -540,6 +540,8 @@ fn a_saved_sheet_keeps_the_model_ids_and_names_the_agent_offers() {
             {"id": "gemini-4-hydrogen-medium", "name": "Gemini 4 Hydrogen (Medium)", "current": true},
             {"id": "claude-sonnet-5-5-medium", "name": "claude-sonnet-5-5-medium", "current": false},
             {"id": "qwen3-coder-plus-2026-11(openai)", "name": "qwen3-coder-plus-2026-11(openai)", "current": false},
+            {"id": "rocco/claude-rocco-qwen38-flash-next-uncensored", "name": "rocco · rocco · claude-rocco-qwen38-flash-next-uncensored", "current": false},
+            {"id": "rocco/whiterabbitneo-70b-tools", "name": "rocco · Mac Ollama · whiterabbitneo-70b-tools", "current": false},
             {"id": "sk-FAKEFAKEFAKEFAKE1234567890", "name": "x", "current": false}
         ],
         "error": "upstream said token=FAKE-TOKEN-1234567890abcdefghij"
@@ -564,6 +566,15 @@ fn a_saved_sheet_keeps_the_model_ids_and_names_the_agent_offers() {
         "Gemini 4 Hydrogen (Medium)"
     );
     // a secret-shaped "id" is still masked, and so is the rest of the sheet
+    // a display name with the gateway's middle dots keeps its text too
+    assert_eq!(
+        out["models_offered"][3]["name"],
+        "rocco · rocco · claude-rocco-qwen38-flash-next-uncensored"
+    );
+    assert_eq!(
+        out["models_offered"][4]["name"],
+        "rocco · Mac Ollama · whiterabbitneo-70b-tools"
+    );
     assert!(!out.to_string().contains("sk-FAKEFAKE"), "{out}");
     assert!(!out.to_string().contains("FAKE-TOKEN-1234567890"), "{out}");
 }
