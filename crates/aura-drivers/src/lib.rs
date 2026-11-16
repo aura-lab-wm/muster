@@ -85,6 +85,11 @@ pub struct LaunchSpec {
     /// No model is asked for (the Default route): the ACP driver reads the agent's live model
     /// before ready and fails the start when it is missing or not allowed.
     pub verify_default: bool,
+    /// Model ids the ACP driver refuses for the whole session, whatever the agent advertises: the
+    /// agent's own config sends them to an endpoint of the denylisted family (Grok's `base_url`,
+    /// see `catalogue::config_endpoints`). The Default the agent picks, a selected model and a
+    /// later switch are all checked against them.
+    pub rejected_ids: Vec<String>,
     /// Emit unmapped agent payloads as `Raw` events.
     pub raw: bool,
     pub handshake_timeout: Duration,
@@ -107,6 +112,7 @@ impl std::fmt::Debug for LaunchSpec {
             .field("model", &self.model)
             .field("select_model", &self.select_model)
             .field("verify_default", &self.verify_default)
+            .field("rejected_ids (count)", &self.rejected_ids.len())
             .field("raw", &self.raw)
             .field("handshake_timeout", &self.handshake_timeout)
             .field("grace", &self.grace)
@@ -128,6 +134,7 @@ impl LaunchSpec {
             model: None,
             select_model: None,
             verify_default: false,
+            rejected_ids: Vec::new(),
             raw: false,
             handshake_timeout: Duration::from_secs(30),
             grace: Duration::from_secs(3),

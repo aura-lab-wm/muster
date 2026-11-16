@@ -427,7 +427,27 @@ pub fn routes_with_catalogue(
             out.banned_dropped += 1;
             continue;
         }
-        if !valid_id(&o.id) || seen.contains(&o.id) {
+        if !valid_id(&o.id) {
+            continue;
+        }
+        if let Some(h) = &o.endpoint {
+            // a route the manifest lists that the agent's own config sends to another endpoint
+            // runs there: placed and billed as that endpoint, as the launch bills it
+            if let Some(r) = out
+                .routes
+                .iter_mut()
+                .find(|r| r.kind == "plan" && r.id == o.id)
+            {
+                let at = labels::where_of_endpoint(h);
+                r.billing = offered_billing(std::slice::from_ref(o), &o.id).into();
+                r.label = labels::compose(&m.display, &r.model, &at, false);
+                r.where_note = labels::where_note("plan", &at, &r.billing);
+                r.where_ = at;
+                r.source = format!("{}; {}", r.source, endpoint_source(h));
+                continue;
+            }
+        }
+        if seen.contains(&o.id) {
             continue;
         }
         // An agent that is wired to the rocco gateway lists the gateway's models too; those are
@@ -444,9 +464,9 @@ pub fn routes_with_catalogue(
             Some(h) => (
                 labels::where_of_endpoint(h),
                 format!(
-                    "{} session/new models (probe sheet); the agent sends it to {}",
+                    "{} session/new models (probe sheet); {}",
                     m.name,
-                    sanitize::clean_trunc(h, 100)
+                    endpoint_source(h)
                 ),
             ),
             None => (
@@ -503,13 +523,26 @@ pub fn routes_with_catalogue(
     out
 }
 
+/// Where a route's source says the agent sends it.
+fn endpoint_source(host: &str) -> String {
+    format!("the agent sends it to {}", sanitize::clean_trunc(host, 100))
+}
+
+/// The endpoint the agent says it sends a model to, when the catalogue names one.
+pub fn offered_endpoint<'a>(offered: &'a [crate::catalogue::Offered], id: &str) -> Option<&'a str> {
+    offered
+        .iter()
+        .find(|o| o.id == id)
+        .and_then(|o| o.endpoint.as_deref())
+}
+
 /// How a model the agent offers is billed: `plan` when it runs on the agent's own service,
 /// `unknown` when the agent sends it to another endpoint (its own config names one: aura knows
 /// where it runs, not who pays). The route listing and the launch planner both use this.
 pub fn offered_billing(offered: &[crate::catalogue::Offered], id: &str) -> &'static str {
-    match offered.iter().find(|o| o.id == id) {
-        Some(o) if o.endpoint.is_some() => "unknown",
-        _ => "plan",
+    match offered_endpoint(offered, id) {
+        Some(_) => "unknown",
+        None => "plan",
     }
 }
 

@@ -313,6 +313,12 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
             m.display
         );
     }
+    // The models the agent's own config sends to an endpoint of the denylisted family (Grok's
+    // `base_url`): refused by id before anything starts and, through the driver, for the whole
+    // session (the live Default, a selection, a switch), whatever a saved catalogue still lists.
+    let rejected_ids = aura_core::catalogue::endpoint_rejected_ids(
+        &aura_core::catalogue::config_endpoints(&m.name, &aura_core::paths::home()),
+    );
     let mut billing = "default".to_string();
     let mut auth = aura_core::accounts::AuthSource::own(&m.name);
     // the agent's own launch environment first (DSH's pinned env, below, adds to it)
@@ -330,6 +336,14 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         }
         if denylist::is_banned(id) {
             bail!("{}", denylist::BANNED_PLACEHOLDER);
+        }
+        let unprefixed = |x: &str| x.strip_prefix("rocco/").unwrap_or(x).to_string();
+        if rejected_ids.iter().any(|r| unprefixed(r) == unprefixed(id)) {
+            bail!(
+                "{} sends {:?} to an endpoint that is not allowed; nothing was started",
+                m.display,
+                sanitize::clean_trunc(id, 60)
+            );
         }
         // Resolve the route once, then dispatch by what it resolved to: a model the agent
         // advertises that is also a gateway route is the gateway route, exactly as the route
@@ -352,6 +366,14 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 }));
         if let Some(p) = m.plan_routes.iter().find(|p| p.id == id) {
             billing = p.billing.clone();
+            if routes::lists_offered_models(m) {
+                // a route the agent's own config sends to another endpoint is billed as the
+                // listing shows it ([`routes::routes_with_catalogue`]), not as the plan
+                let list = offered_list(o, m);
+                if routes::offered_endpoint(&list, id).is_some() {
+                    billing = routes::offered_billing(&list, id).into();
+                }
+            }
             model = Some(p.flag_value().to_string());
             expected = Some(p.id.clone());
             // Whether or not a cached catalogue lists it, an ACP agent's concrete route is
@@ -504,6 +526,7 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     // checked before ready; the agent's own default is never trusted unseen.
     spec.verify_default = routes::lists_offered_models(m) && select.is_none() && expected.is_none();
     spec.select_model = select;
+    spec.rejected_ids = rejected_ids;
     Ok(Planned {
         spec,
         manifest: m.clone(),
