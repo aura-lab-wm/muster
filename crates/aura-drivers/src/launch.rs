@@ -361,9 +361,11 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
                 argv.extend(["--model".into(), p.flag_value().to_string()]);
             }
         } else if is_plan_choice {
-            // A model the agent itself offered (or its own default): a plan route. The driver
-            // selects the model before the session is ready; `default` selects nothing.
-            billing = "plan".into();
+            // A model the agent itself offered (or its own default): the agent's own route,
+            // billed as the listing says (its plan, or `unknown` for a model it sends to another
+            // endpoint). The driver selects the model before the session is ready; `default`
+            // selects nothing.
+            billing = routes::offered_billing(&offered_list(o, m), id).into();
             if id != routes::DEFAULT_ROUTE {
                 select = Some(id.to_string());
                 expected = Some(id.to_string());

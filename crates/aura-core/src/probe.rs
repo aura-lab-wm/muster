@@ -461,7 +461,6 @@ pub fn capture_models(
             )]
         }
     };
-    let _ = m;
     let deadline = s.deadline;
     let mut out: Vec<(&'static str, Value)> = Vec::new();
     let err = |why: String| {
@@ -513,7 +512,12 @@ pub fn capture_models(
             },
             _,
         ))) => {
-            let models = crate::catalogue::parse_session_new(&r);
+            // where each model runs: what session/new says, else what the agent's own model
+            // config says (Grok's `base_url`; read for that field only)
+            let models = crate::catalogue::with_endpoints(
+                crate::catalogue::parse_session_new(&r),
+                &crate::catalogue::config_endpoints(&m.name, &paths::home()),
+            );
             out.push(("session_created", json!(true)));
             out.push(("models_offered", crate::catalogue::to_json(&models)));
         }

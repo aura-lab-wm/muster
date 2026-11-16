@@ -587,7 +587,8 @@ pub fn route_plan_use(
     now: u64,
     account: Option<&AccountSel>,
 ) -> Option<(String, Option<Value>)> {
-    if r.kind == "gateway" {
+    // a gateway route, or a model the agent sends to another endpoint: no plan window is its
+    if r.kind == "gateway" || r.billing == "unknown" {
         return None;
     }
     let provider =

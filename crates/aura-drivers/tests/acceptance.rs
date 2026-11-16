@@ -73,6 +73,7 @@ fn plan_acp(agent: &str, route: &str, mode: &str, dir: &Path, extra: &[&str]) ->
                     id: (*i).into(),
                     name: (*i).into(),
                     current: false,
+                    endpoint: None,
                 })
                 .collect(),
         ),
