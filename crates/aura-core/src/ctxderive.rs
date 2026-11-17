@@ -13,14 +13,19 @@
 //! - only regular files count, and a file's size comes from its metadata; the only bytes ever read
 //!   are the first 4 KiB of a skill, agent or command file, for the length of its name and
 //!   description (never returned);
-//! - every walk and listing is bounded (folder levels, entries per folder, files, depth).
+//! - every walk and listing is bounded (folder levels, entries per folder, files, depth);
+//! - a walk lists a folder once (by its identity on disk), again only with more levels left below
+//!   it, so links back to a folder or many links to one folder do not multiply the work;
+//! - one derivation lists at most [`MAX_DIRS`] folders and looks at [`MAX_ENTRIES`] entries in
+//!   all its walks (a [`Budget`]); once spent, the walks stop with what they found.
 //!
 //! What leaves this module: instruction file paths (`~/` for the home, as Claude Code shows them),
 //! counts and token estimates.
 
 use crate::event::{ContextCount, ContextFile};
 use crate::manifest::{ContextConv, McpConfig, Walk};
-use std::collections::BTreeSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -38,6 +43,10 @@ const HEAD_BYTES: u64 = 4096;
 const GLOB_DEPTH: usize = 6;
 /// Folder levels of a commands folder (namespaced commands such as `git/commit.toml`).
 const COMMAND_DEPTH: usize = 3;
+/// Folder listings one derivation makes at most, in all its walks.
+const MAX_DIRS: usize = 2_000;
+/// Folder entries one derivation looks at most, in all its listings.
+const MAX_ENTRIES: usize = 20_000;
 
 /// Tokens in `n` bytes or characters of text: one per four, rounded up (the rule Qwen Code's own
 /// estimator uses, `TOKEN_TO_CHAR_RATIO = 4`, and Claude Code's rough count). An estimate.
@@ -224,17 +233,20 @@ fn regular_file(p: &Path, base: &Path) -> Option<(PathBuf, u64)> {
 }
 
 /// The file's name as the folder lists it: on a case-insensitive disk `Agents.md` finds
-/// `AGENTS.md`, and the page shows the file's own name.
-fn on_disk_name(c: PathBuf) -> PathBuf {
+/// `AGENTS.md`, and the page shows the file's own name. A folder is listed once per derivation.
+fn on_disk_name(c: PathBuf, w: &Budget) -> PathBuf {
     let (Some(dir), Some(name)) = (c.parent(), c.file_name().and_then(|n| n.to_str())) else {
         return c;
     };
-    let names = list(dir);
-    if names.iter().any(|(n, _)| n == name) {
+    let mut memo = w.names.borrow_mut();
+    let names = memo
+        .entry(dir.to_path_buf())
+        .or_insert_with(|| w.list(dir).into_iter().map(|(n, _)| n).collect());
+    if names.iter().any(|n| n == name) {
         return c;
     }
-    match names.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
-        Some((n, _)) => dir.join(n),
+    match names.iter().find(|n| n.eq_ignore_ascii_case(name)) {
+        Some(n) => dir.join(n),
         None => c,
     }
 }
@@ -256,35 +268,81 @@ fn folder(p: &Path, base: &Path) -> Option<PathBuf> {
     inside(p, base).filter(|c| c.is_dir())
 }
 
-/// The entries of a folder, sorted by name, at most [`MAX_LIST`].
-fn list(dir: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut v: Vec<(String, PathBuf)> = rd
-        .take(MAX_LIST)
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let name = e.file_name().to_str()?.to_string();
-            Some((name, e.path()))
-        })
-        .collect();
-    v.sort();
-    v
+/// The file-system work one derivation may do, shared by all its walks: a repo can hold a wide
+/// tree, so every folder listed and every entry looked at counts, and once either is spent no
+/// folder is listed any more (the walks keep what they found).
+struct Budget {
+    dirs: Cell<usize>,
+    entries: Cell<usize>,
+    /// Folder -> its names, for [`on_disk_name`] (a folder of many instruction files is listed
+    /// once, not once per file).
+    names: RefCell<HashMap<PathBuf, Vec<String>>>,
+}
+
+impl Budget {
+    fn new(dirs: usize, entries: usize) -> Budget {
+        Budget {
+            dirs: Cell::new(dirs),
+            entries: Cell::new(entries),
+            names: RefCell::default(),
+        }
+    }
+
+    /// The entries of a folder, sorted by name: at most [`MAX_LIST`] and what is left of the
+    /// budget; none once the budget is spent.
+    fn list(&self, dir: &Path) -> Vec<(String, PathBuf)> {
+        let (dirs, left) = (self.dirs.get(), self.entries.get());
+        if dirs == 0 || left == 0 {
+            return Vec::new();
+        }
+        self.dirs.set(dirs - 1);
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut seen = 0usize;
+        let mut v: Vec<(String, PathBuf)> = Vec::new();
+        for e in rd.take(MAX_LIST.min(left)) {
+            seen += 1;
+            let Ok(e) = e else {
+                continue;
+            };
+            if let Some(name) = e.file_name().to_str() {
+                v.push((name.to_string(), e.path()));
+            }
+        }
+        self.entries.set(left - seen);
+        v.sort();
+        v
+    }
+}
+
+/// The folders one walk listed, by identity on disk, with the levels the walk had left below
+/// each: a folder reached again (a link back to it, many links to it) is listed again only with
+/// more levels left, so each folder is listed at most once per level whatever the links.
+type Visited = HashMap<String, usize>;
+
+/// `true` the first time a walk reaches `dir` with `depth` levels left below it.
+fn first_visit(visited: &mut Visited, dir: &Path, depth: usize) -> bool {
+    let id = identity(dir);
+    if visited.get(&id).is_some_and(|d| *d >= depth) {
+        return false;
+    }
+    visited.insert(id, depth);
+    true
 }
 
 /// Files an entry names under `base` (each confined to `confine`), in order.
-fn files_of(base: &Path, rest: &str, confine: &Path, out: &mut Vec<(PathBuf, u64)>) {
+fn files_of(base: &Path, rest: &str, confine: &Path, w: &Budget, out: &mut Vec<(PathBuf, u64)>) {
     for alt in rest.split('|') {
         let before = out.len();
-        expand(base, alt, confine, out);
+        expand(base, alt, confine, w, out);
         if out.len() > before {
             return;
         }
     }
 }
 
-fn expand(base: &Path, alt: &str, confine: &Path, out: &mut Vec<(PathBuf, u64)>) {
+fn expand(base: &Path, alt: &str, confine: &Path, w: &Budget, out: &mut Vec<(PathBuf, u64)>) {
     let parts: Vec<&str> = alt.split(['/', '\\']).collect();
     let Some((last, dirs)) = parts.split_last() else {
         return;
@@ -303,32 +361,46 @@ fn expand(base: &Path, alt: &str, confine: &Path, out: &mut Vec<(PathBuf, u64)>)
     let Some(dir) = folder(&dir, confine) else {
         return;
     };
-    glob(
-        &dir,
+    let mut walk = Glob {
         suffix,
-        if deep { GLOB_DEPTH } else { 0 },
         confine,
-        out,
-    );
+        w,
+        visited: Visited::new(),
+    };
+    walk.glob(&dir, if deep { GLOB_DEPTH } else { 0 }, out);
 }
 
-fn glob(dir: &Path, suffix: &str, depth: usize, confine: &Path, out: &mut Vec<(PathBuf, u64)>) {
-    for (name, p) in list(dir) {
-        if out.len() >= MAX_FILES {
+/// One `*<suffix>` walk below a folder.
+struct Glob<'a> {
+    suffix: &'a str,
+    confine: &'a Path,
+    w: &'a Budget,
+    visited: Visited,
+}
+
+impl Glob<'_> {
+    fn glob(&mut self, dir: &Path, depth: usize, out: &mut Vec<(PathBuf, u64)>) {
+        if !first_visit(&mut self.visited, dir, depth) {
             return;
         }
-        if name.starts_with('.') {
-            continue;
-        }
-        if name.ends_with(suffix) {
-            if let Some(f) = regular_file(&p, confine) {
-                out.push(f);
+        let (suffix, confine) = (self.suffix, self.confine);
+        for (name, p) in self.w.list(dir) {
+            if out.len() >= MAX_FILES {
+                return;
+            }
+            if name.starts_with('.') {
                 continue;
             }
-        }
-        if depth > 0 {
-            if let Some(d) = folder(&p, confine) {
-                glob(&d, suffix, depth - 1, confine, out);
+            if name.ends_with(suffix) {
+                if let Some(f) = regular_file(&p, confine) {
+                    out.push(f);
+                    continue;
+                }
+            }
+            if depth > 0 {
+                if let Some(d) = folder(&p, confine) {
+                    self.glob(&d, depth - 1, out);
+                }
             }
         }
     }
@@ -450,7 +522,7 @@ enum Kind {
 
 /// Items (skills, agents, commands) in the folders a list of entries names, by name (the first
 /// folder with a name wins, as the agents do).
-fn items(entries: &[String], kind: Kind, b: &Bases) -> Option<ContextCount> {
+fn items(entries: &[String], kind: Kind, b: &Bases, w: &Budget) -> Option<ContextCount> {
     if entries.is_empty() {
         return None;
     }
@@ -460,7 +532,7 @@ fn items(entries: &[String], kind: Kind, b: &Bases) -> Option<ContextCount> {
         for (dir, confine) in b.folders(e) {
             match kind {
                 Kind::Skills => {
-                    for (name, p) in list(&dir) {
+                    for (name, p) in w.list(&dir) {
                         if seen.len() >= MAX_ITEMS {
                             break;
                         }
@@ -487,7 +559,15 @@ fn items(entries: &[String], kind: Kind, b: &Bases) -> Option<ContextCount> {
                     } else {
                         COMMAND_DEPTH
                     };
-                    files_in(&dir, "", exts, depth, &confine, &mut seen, &mut tokens);
+                    let mut walk = Files {
+                        exts,
+                        confine: &confine,
+                        w,
+                        visited: Visited::new(),
+                        seen: &mut seen,
+                        tokens: &mut tokens,
+                    };
+                    walk.files_in(&dir, "", depth);
                 }
             }
         }
@@ -498,46 +578,46 @@ fn items(entries: &[String], kind: Kind, b: &Bases) -> Option<ContextCount> {
     })
 }
 
-fn files_in(
-    dir: &Path,
-    prefix: &str,
-    exts: &[&str],
-    depth: usize,
-    confine: &Path,
-    seen: &mut BTreeSet<String>,
-    tokens: &mut u64,
-) {
-    for (name, p) in list(dir) {
-        if seen.len() >= MAX_ITEMS {
+/// One walk of an agents or commands folder: files with one of `exts`, by name (`git:commit` for
+/// `git/commit.toml`).
+struct Files<'a> {
+    exts: &'a [&'a str],
+    confine: &'a Path,
+    w: &'a Budget,
+    visited: Visited,
+    seen: &'a mut BTreeSet<String>,
+    tokens: &'a mut u64,
+}
+
+impl Files<'_> {
+    fn files_in(&mut self, dir: &Path, prefix: &str, depth: usize) {
+        if !first_visit(&mut self.visited, dir, depth) {
             return;
         }
-        if name.starts_with('.') {
-            continue;
-        }
-        let stem = exts.iter().find_map(|x| {
-            name.strip_suffix(x)
-                .and_then(|s| s.strip_suffix('.'))
-                .filter(|s| !s.is_empty())
-        });
-        if let Some(stem) = stem {
-            let key = format!("{prefix}{}", stem.trim_end_matches(".agent"));
-            if !seen.contains(&key) {
-                if let Some((f, _)) = regular_file(&p, confine) {
-                    *tokens += listing_tokens(&f, &key);
-                    seen.insert(key);
-                }
+        for (name, p) in self.w.list(dir) {
+            if self.seen.len() >= MAX_ITEMS {
+                return;
             }
-        } else if depth > 0 {
-            if let Some(d) = folder(&p, confine) {
-                files_in(
-                    &d,
-                    &format!("{prefix}{name}:"),
-                    exts,
-                    depth - 1,
-                    confine,
-                    seen,
-                    tokens,
-                );
+            if name.starts_with('.') {
+                continue;
+            }
+            let stem = self.exts.iter().find_map(|x| {
+                name.strip_suffix(x)
+                    .and_then(|s| s.strip_suffix('.'))
+                    .filter(|s| !s.is_empty())
+            });
+            if let Some(stem) = stem {
+                let key = format!("{prefix}{}", stem.trim_end_matches(".agent"));
+                if !self.seen.contains(&key) {
+                    if let Some((f, _)) = regular_file(&p, self.confine) {
+                        *self.tokens += listing_tokens(&f, &key);
+                        self.seen.insert(key);
+                    }
+                }
+            } else if depth > 0 {
+                if let Some(d) = folder(&p, self.confine) {
+                    self.files_in(&d, &format!("{prefix}{name}:"), depth - 1);
+                }
             }
         }
     }
@@ -607,8 +687,19 @@ impl Bases {
     }
 }
 
-/// Everything aura can tell about what the agent loads by itself, for one session.
+/// Everything aura can tell about what the agent loads by itself, for one session. Its work on
+/// the file system is bounded whatever the folders hold (see the module doc).
 pub fn derive(conv: Option<&ContextConv>, mcp: &[McpConfig], build: &str, at: &Places) -> Derived {
+    derive_with(conv, mcp, build, at, &Budget::new(MAX_DIRS, MAX_ENTRIES))
+}
+
+fn derive_with(
+    conv: Option<&ContextConv>,
+    mcp: &[McpConfig],
+    build: &str,
+    at: &Places,
+    w: &Budget,
+) -> Derived {
     if conv.is_some_and(|c| c.skip_builds.iter().any(|b| b == build)) {
         return Derived::default();
     }
@@ -622,23 +713,23 @@ pub fn derive(conv: Option<&ContextConv>, mcp: &[McpConfig], build: &str, at: &P
         home,
     };
     let mut d = Derived {
-        mcp: (!mcp.is_empty()).then(|| mcp_names(mcp, &b)),
+        mcp: (!mcp.is_empty()).then(|| mcp_names(mcp, &b, w)),
         ..Derived::default()
     };
     let Some(c) = conv else {
         return d;
     };
     if !c.memory_user.is_empty() || !c.memory_project.is_empty() {
-        d.memory = Some(memory(c, &b));
+        d.memory = Some(memory(c, &b, w));
     }
-    d.skills = items(&c.skills, Kind::Skills, &b);
-    d.agents = items(&c.agents, Kind::Agents, &b);
-    d.commands = items(&c.commands, Kind::Commands, &b);
+    d.skills = items(&c.skills, Kind::Skills, &b, w);
+    d.agents = items(&c.agents, Kind::Agents, &b, w);
+    d.commands = items(&c.commands, Kind::Commands, &b, w);
     d.compaction = c.compaction_ratio.map(|r| (r, c.compaction_reserve));
     d
 }
 
-fn memory(c: &ContextConv, b: &Bases) -> Vec<ContextFile> {
+fn memory(c: &ContextConv, b: &Bases, w: &Budget) -> Vec<ContextFile> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out: Vec<ContextFile> = Vec::new();
     let file_cap = c.memory_file_max_bytes.unwrap_or(u64::MAX);
@@ -671,7 +762,7 @@ fn memory(c: &ContextConv, b: &Bases) -> Vec<ContextFile> {
         }
         for (base, confine, rest) in by_base {
             let mut found = Vec::new();
-            files_of(&base, rest, &confine, &mut found);
+            files_of(&base, rest, &confine, w, &mut found);
             for (path, size) in found {
                 // an empty file adds nothing (Codex skips an empty AGENTS.md)
                 if size == 0 || out.len() >= MAX_FILES || !seen.insert(identity(&path)) {
@@ -684,7 +775,7 @@ fn memory(c: &ContextConv, b: &Bases) -> Vec<ContextFile> {
                 }
                 // a folder or file name from a repo is untrusted text: control sequences and
                 // secrets are cleaned, and a path naming the denylisted family is not shown
-                let raw = shown(&on_disk_name(path), b.home.as_deref());
+                let raw = shown(&on_disk_name(path, w), b.home.as_deref());
                 if crate::denylist::is_banned(&raw) {
                     continue;
                 }
@@ -702,7 +793,7 @@ fn memory(c: &ContextConv, b: &Bases) -> Vec<ContextFile> {
     out
 }
 
-fn mcp_names(files: &[McpConfig], b: &Bases) -> Vec<String> {
+fn mcp_names(files: &[McpConfig], b: &Bases, w: &Budget) -> Vec<String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     for f in files {
         let (scope, rest) = scope_of(&f.path);
@@ -713,7 +804,7 @@ fn mcp_names(files: &[McpConfig], b: &Bases) -> Vec<String> {
         };
         for (base, confine) in bases {
             let mut found = Vec::new();
-            files_of(&base, rest, &confine, &mut found);
+            files_of(&base, rest, &confine, w, &mut found);
             for (path, _) in found {
                 names.extend(crate::mcpconfig::names_in_path(&path, &f.format));
             }
@@ -1036,6 +1127,165 @@ mod tests {
         );
         assert_eq!(derive(Some(&c), &mcp, "lean", &at(&f)), Derived::default());
         assert!(derive(Some(&c), &mcp, "default", &at(&f)).memory.is_some());
+    }
+
+    /// `derive` on its own thread: `None` when it did not end within `secs` (the thread is left).
+    #[cfg(unix)]
+    fn derive_within(c: ContextConv, f: &Fx, secs: u64) -> Option<Derived> {
+        let (home, aura, cwd) = (f.home.clone(), f.aura.clone(), f.sub.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let at = Places {
+                user_home: &home,
+                aura_home: &aura,
+                cwd: &cwd,
+            };
+            let _ = tx.send(derive(Some(&c), &[], "default", &at));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(secs)).ok()
+    }
+
+    /// A repo can plant symlink loops. Astra's case: 32 links to `.` in `.github/instructions/` and
+    /// no matching file made the `**` glob list that folder 32^6 (over a billion) times; the cap on
+    /// files found never fired. Each folder is listed once per walk now: the derivation ends at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_loop_of_links_with_no_match_ends_at_once() {
+        let f = fx();
+        let inst = f.repo.join(".github/instructions");
+        std::fs::create_dir_all(&inst).unwrap();
+        for i in 0..32 {
+            std::os::unix::fs::symlink(".", inst.join(format!("l{i:02}"))).unwrap();
+        }
+        let c = conv(r#"memory_project = [".github/instructions/**/*.instructions.md"]"#);
+        let t0 = std::time::Instant::now();
+        let d = derive_within(c, &f, 20).expect("the derivation ends: no folder is walked twice");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(d.memory, Some(vec![]));
+    }
+
+    /// The same links in a commands folder: every path through them was walked (32^3 listings) and
+    /// counted as another command (`l00:l01:git:commit`, ...). One folder, one walk, one command.
+    #[cfg(unix)]
+    #[test]
+    fn commands_behind_a_loop_of_links_count_once() {
+        let f = fx();
+        let cmds = f.repo.join(".qwen/commands");
+        write(&cmds.join("git/commit.toml"), "description = \"c\"\n");
+        for i in 0..32 {
+            std::os::unix::fs::symlink(".", cmds.join(format!("l{i:02}"))).unwrap();
+        }
+        let c = conv(r#"commands = [".qwen/commands"]"#);
+        let t0 = std::time::Instant::now();
+        let d = derive_within(c, &f, 20).expect("the derivation ends");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(d.commands.unwrap().count, 1, "git:commit, once");
+    }
+
+    /// Links that make no loop still multiply paths: folders each holding 32 links to the next are
+    /// 32^6 paths to the last one. Visited folders stop that too (no match here either, so no cap
+    /// on files found can cut the walk short).
+    #[cfg(unix)]
+    #[test]
+    fn a_fan_of_links_is_walked_once() {
+        let f = fx();
+        let inst = f.repo.join(".github/instructions");
+        std::fs::create_dir_all(&inst).unwrap();
+        let mut prev = inst.clone();
+        for level in 0..7 {
+            let next = f.repo.join(format!(".chain/d{level}"));
+            std::fs::create_dir_all(&next).unwrap();
+            for i in 0..32 {
+                std::os::unix::fs::symlink(&next, prev.join(format!("x{i:02}"))).unwrap();
+            }
+            prev = next;
+        }
+        let c = conv(r#"memory_project = [".github/instructions/**/*.instructions.md"]"#);
+        let t0 = std::time::Instant::now();
+        let d = derive_within(c, &f, 20).expect("the derivation ends");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(d.memory, Some(vec![]));
+    }
+
+    /// What the walk still finds: a link to a real subfolder (its file once), a folder reached
+    /// first through a deeper path and then with more levels left (walked again for those levels),
+    /// and a namespaced command.
+    #[cfg(unix)]
+    #[test]
+    fn visited_folders_keep_every_file_the_walk_reaches() {
+        let f = fx();
+        let inst = f.repo.join(".github/instructions");
+        write(&inst.join("real/b.instructions.md"), "y");
+        std::os::unix::fs::symlink(inst.join("real"), inst.join("alias")).unwrap();
+        // `a/1/2/3/4` is reached first 5 levels down through `a`, then 1 level down through
+        // `zlink` (listed after `a`): its file 2 levels further is within the 6 levels only by
+        // the short way, so a folder seen with fewer levels left is walked again
+        let deep = inst.join("a/1/2/3/4");
+        write(&deep.join("5/6/c.instructions.md"), "z");
+        std::os::unix::fs::symlink(&deep, inst.join("zlink")).unwrap();
+        let c = conv(
+            r#"memory_project = [".github/instructions/**/*.instructions.md"]
+               commands = [".qwen/commands"]"#,
+        );
+        write(
+            &f.repo.join(".qwen/commands/git/commit.toml"),
+            "description = \"c\"\n",
+        );
+        let d = derive_within(c, &f, 20).expect("the derivation ends");
+        let mem: Vec<String> = d.memory.unwrap().into_iter().map(|m| m.path).collect();
+        assert_eq!(mem.len(), 2, "{mem:?}");
+        assert!(
+            mem.iter().any(|p| p.ends_with("b.instructions.md")),
+            "{mem:?}"
+        );
+        assert!(
+            mem.iter().any(|p| p.ends_with("c.instructions.md")),
+            "{mem:?}"
+        );
+        assert_eq!(d.commands.unwrap().count, 1);
+    }
+
+    /// A wide tree of real folders (no links) is bounded by the derivation's budget: once its
+    /// listings are spent nothing more is listed, and what was found before stays. The default
+    /// budget walks the same tree whole.
+    #[test]
+    fn the_budget_bounds_a_wide_tree() {
+        let f = fx();
+        let inst = f.repo.join(".github/instructions");
+        for a in 0..6 {
+            for b in 0..6 {
+                std::fs::create_dir_all(inst.join(format!("a{a}/b{b}"))).unwrap();
+            }
+        }
+        write(&inst.join("a0/first.instructions.md"), "x");
+        write(&inst.join("z/last.instructions.md"), "y");
+        let c = conv(r#"memory_project = [".github/instructions/**/*.instructions.md"]"#);
+        let names = |w: &Budget| -> Vec<String> {
+            derive_with(Some(&c), &[], "default", &at(&f), w)
+                .memory
+                .unwrap()
+                .into_iter()
+                .map(|m| m.path.rsplit('/').next().unwrap().to_string())
+                .collect()
+        };
+        // instructions, a0 and its b0..b5: 8 listings, then the budget is spent
+        let small = Budget::new(8, MAX_ENTRIES);
+        assert_eq!(names(&small), ["first.instructions.md"]);
+        assert_eq!(small.dirs.get(), 0);
+        let few = Budget::new(MAX_DIRS, 5);
+        assert!(
+            names(&few).is_empty(),
+            "5 entries of one listing, then none"
+        );
+        assert_eq!(few.entries.get(), 0);
+        let all = Budget::new(MAX_DIRS, MAX_ENTRIES);
+        assert_eq!(
+            names(&all),
+            ["first.instructions.md", "last.instructions.md"]
+        );
+        // the walk: 1 + 6 + 36 + z; then once more each folder holding a file found (for the
+        // file's on-disk spelling)
+        assert_eq!(MAX_DIRS - all.dirs.get(), 1 + 6 + 36 + 1 + 2);
     }
 
     #[test]
