@@ -564,7 +564,8 @@ async fn actor<P: Proto>(
             },
             m = host.rx.recv(), if stdout_open => match m {
                 Some(In::Frame(f)) => {
-                    if timing::enabled() {
+                    // bounded: an agent that invents a new kind per frame cannot grow it
+                    if timing::enabled() && seen.len() < timing::MAX_KINDS {
                         let k = timing::frame_kind(&f);
                         if seen.insert(k.clone()) {
                             timing::mark(&cx.session, &format!("frame:{k}"));

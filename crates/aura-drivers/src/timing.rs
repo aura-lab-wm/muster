@@ -8,6 +8,9 @@ use aura_core::rpc::Frame;
 use serde_json::Value;
 use std::sync::OnceLock;
 
+/// The most distinct frame kinds one session marks (the first of each kind is marked).
+pub const MAX_KINDS: usize = 256;
+
 /// Whether marks are written (read once per process).
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
