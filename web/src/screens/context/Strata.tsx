@@ -187,6 +187,11 @@ const PerCall = memo(function PerCall({ model, threshold, versions }: { model: C
   const g = growthGeometry(s, model?.trims ?? [], W, H, threshold);
   // the versions as horizons: a dashed line where each took effect, its number at the top
   const vx = versions?.length ? versionXs(s, versions, g.plot) : [];
+  // a tag only where it does not touch the one before it (a version's line always shows; its title names it)
+  let lastTag = -Infinity;
+  const tags = new Set<number>();
+  for (const v of [...vx].sort((a, b) => a.x - b.x)) { if (v.x - lastTag >= 26) { tags.add(v.n); lastTag = v.x; } }
+  const tagX = (x: number) => Math.min(Math.max(x, g.plot.l + 11), W - 12);
   return (
     <div ref={ref} className="cs-time">
       {h >= 44 && <svg width={W} height={H} role="img" aria-label={s.length ? `Context per API call over ${plural(model?.turns ?? 0, "turn")}` : "No API call measured yet"}>
@@ -203,8 +208,8 @@ const PerCall = memo(function PerCall({ model, threshold, versions }: { model: C
           <g key={`v${v.n}`} className="ot-v" data-version={v.n} {...(opener ? opener({ kind: "versions", n: v.n }) : {})}>
             <title>{`v${v.n}: ${v.summary}`}</title>
             <line className="ot-vl" x1={v.x} x2={v.x} y1={g.plot.t - 14} y2={g.plot.b} />
-            <rect className="ot-vt" x={v.x - 11} y={g.plot.t - 21} width={22} height={13} rx={2} />
-            <text className="ot-vn" textAnchor="middle" x={v.x} y={g.plot.t - 11}>{`v${v.n}`}</text>
+            {tags.has(v.n) && <rect className="ot-vt" x={tagX(v.x) - 11} y={g.plot.t - 21} width={22} height={13} rx={2} />}
+            {tags.has(v.n) && <text className="ot-vn" textAnchor="middle" x={tagX(v.x)} y={g.plot.t - 11}>{`v${v.n}`}</text>}
           </g>
         ))}
         {g.texts.map((t) => <Txt key={t.id} t={t} />)}

@@ -126,13 +126,16 @@ export function EditBar({ e, who, live, running }: { e: EditApi; who: string; li
 
 function useItem(id: string, kind: string | null, name: string, deps: unknown): { item: ContextItemDoc | null; err: string | null } {
   const [st, setSt] = useState<{ item: ContextItemDoc | null; err: string | null }>({ item: null, err: null });
+  const key = `${kind}\u0000${name}`;
+  const shown = useRef(key);
   useEffect(() => {
     if (!kind) return;
     let gone = false;
-    setSt({ item: null, err: null });
+    // a new layer starts empty; the same layer read again (the context moved) keeps what it shows until the answer
+    if (shown.current !== key) { shown.current = key; setSt({ item: null, err: null }); }
     api.contextItem(id, kind, name).then((item) => { if (!gone) setSt({ item, err: null }); }, (e) => { if (!gone) setSt({ item: null, err: errText(e) }); });
     return () => { gone = true; };
-  }, [id, kind, name, deps]);
+  }, [id, kind, name, key, deps]);
   return st;
 }
 

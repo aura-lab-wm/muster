@@ -594,6 +594,101 @@ try {
       assert.equal(rects.claude.core[1], rects.claude.side[1], `the core and the side start on one line at ${size.join("x")}`);
     }
   }
+  step("context edits with versions (fake Claude): open a layer, switch an MCP server off, preview, apply (v2); add a prompt line (v3, restart on the same conversation); bring v1 back (v4)");
+  const ccKeyNow = () => { try { return JSON.parse(fs.readFileSync(path.join(cxUser, ".claude.json"), "utf8")).projects[ccKey(cxRepo)].disabledMcpServers ?? null; } catch { return null; } };
+  await cx.setViewportSize({ width: 1280, height: 860 });
+  await cx.goto(`${cxOrigin}/#/context/${cid}`, { waitUntil: "networkidle" });
+  await cx.evaluate(() => { try { localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+  await cx.reload({ waitUntil: "networkidle" });
+  const bar = cx.getByTestId("edit-bar");
+  await bar.waitFor();
+  await until(async () => /Nothing pending · v1 in force/.test(await bar.innerText()), "the bar: nothing pending, v1 in force");
+  // the same bar for an agent that cannot change anything yet
+  await cx.goto(`${cxOrigin}/#/context/${gid}`, { waitUntil: "networkidle" });
+  await until(async () => /Not changeable for Grok yet/.test(await cx.getByTestId("edit-bar").innerText()), "Grok: not changeable yet, in place");
+  await cx.goto(`${cxOrigin}/#/context/${cid}`, { waitUntil: "networkidle" });
+  await bar.waitFor();
+  // an MCP row opens its drawer: its tools with their tokens
+  await cx.getByTestId("ledger-mcp").locator("[data-open=mcp]").filter({ hasText: "claude.ai Fake Docs" }).click();
+  const drawer = cx.getByTestId("layer-drawer");
+  await drawer.waitFor();
+  await drawer.getByText("read", { exact: true }).waitFor();
+  assert.match(await drawer.innerText(), /write[\s\S]*deferred[\s\S]*2\.5k/, "the server's tools: names, loaded or deferred, tokens");
+  await drawer.getByRole("button", { name: "Switch off" }).click();
+  await drawer.getByRole("button", { name: /Pending: switch off/ }).waitFor();
+  await cx.waitForTimeout(300);
+  await shot(cx, "22-context-drawer-mcp.png");
+  await cx.keyboard.press("Escape");
+  await drawer.waitFor({ state: "detached" });
+  assert.match(await bar.innerText(), /Pending −1 MCP/, "the bar shows what is pending");
+  await bar.getByRole("button", { name: "Preview" }).click();
+  await until(async () => /→/.test(await bar.innerText()) && /without cache/.test(await bar.innerText()), "the preview: the agent's own numbers and the cache warning");
+  assert.equal(ccKeyNow(), null, "a preview switches nothing");
+  await shot(cx, "23-context-pending.png");
+  await bar.getByRole("button", { name: "Apply" }).click();
+  await until(async () => (await bar.getByRole("button", { name: "v2" }).count()) === 1 && /v2 in force/.test(await bar.innerText()), "v2 in force");
+  assert.deepEqual(ccKeyNow(), ["claude.ai Fake Docs"], "Claude (the fake) persisted the folder's key through mcp_toggle");
+  await post(`/api/v1/sessions/${cid}/prompt`, { text: "after v2" });
+  await until(async () => (await api(page, `/sessions/${cid}`)).status === "idle" && (await api(page, `/sessions/${cid}`)).turns.length === 2, "a turn after v2, same session");
+  // the system prompt row opens the prompt drawer; a line is added and applied (a restart on the same conversation)
+  await cx.getByTestId("ledger-start").locator("[data-open=system_prompt]").first().click();
+  await drawer.waitFor();
+  await drawer.getByLabel("System prompt text").fill("Answer in French.");
+  await drawer.getByRole("button", { name: "Add to pending" }).click();
+  await cx.keyboard.press("Escape");
+  await until(async () => /prompt \+1 line/.test(await bar.innerText()), "the prompt line is pending");
+  await bar.getByRole("button", { name: "Apply" }).click();
+  await until(async () => /v3 in force/.test(await bar.innerText()), "v3 in force");
+  await post(`/api/v1/sessions/${cid}/prompt`, { text: "after v3" });
+  await until(async () => (await api(page, `/sessions/${cid}`)).status === "idle" && (await api(page, `/sessions/${cid}`)).turns.length === 3, "a turn after v3, same session");
+  await until(async () => (await cx.locator(".ot-v").count()) === 2, "two version horizons on the over-time chart");
+  const sp = (v) => v.latest.categories.find((c) => c.id === "system_prompt").tokens;
+  assert.ok(sp(await api(page, `/sessions/${cid}/context`)) > 5000, "the system prompt category grew");
+  // the audits again with the bar and the horizons in place: nothing overlaps, nothing leaves its card, no grey
+  let ea = await cx.evaluate(cxAudit);
+  assert.deepEqual(ea.overlaps, [], "no two labels overlap with the versions in place");
+  assert.deepEqual(ea.outside, [], "no text leaves its card with the versions in place");
+  assert.deepEqual(ea.greys, [], "no grey fills with the versions in place");
+  assert.deepEqual(ea.scrollers, [], "nothing scrolls with the versions in place");
+  await shot(cx, "24-context-versions-marks.png");
+  await bar.getByRole("button", { name: "All versions" }).click();
+  await drawer.waitFor();
+  assert.match(await drawer.innerText(), /How the session started[\s\S]*disabledMcpServers/, "the versions list with the folder's key");
+  await cx.waitForTimeout(300);
+  await shot(cx, "25-context-versions.png");
+  await drawer.locator("li").filter({ hasText: "How the session started" }).getByRole("button", { name: "Bring back" }).click();
+  await until(async () => /v4 in force/.test(await bar.innerText()), "v1 brought back as v4");
+  assert.deepEqual(ccKeyNow(), [], "the folder's key is back to v1's servers (none off)");
+  assert.equal(sp(await api(page, `/sessions/${cid}/context`)), 5000, "the system prompt is the agent's own again");
+  await cx.keyboard.press("Escape");
+  await drawer.waitFor({ state: "detached" });
+  // light and dark at both sizes: the bar, the drawer and the horizons
+  for (const [w, h, theme, name] of [[1280, 860, "dark", "26-context-drawer-dark-1280.png"], [1512, 900, "light", "27-context-drawer-1512.png"], [1512, 900, "dark", "28-context-versions-dark-1512.png"]]) {
+    await cx.setViewportSize({ width: w, height: h });
+    await cx.evaluate((t) => { try { localStorage.setItem("aura-theme", t); } catch { /* none */ } }, theme);
+    await cx.reload({ waitUntil: "networkidle" });
+    await bar.waitFor();
+    await until(async () => (await cx.locator(".ot-v").count()) === 3, `three horizons at ${w}x${h} ${theme}`);
+    ea = await cx.evaluate(cxAudit);
+    assert.deepEqual([ea.overlaps, ea.outside, ea.greys, ea.scrollers], [[], [], [], []], `audit at ${w}x${h} ${theme}`);
+    if (name.includes("versions")) await bar.getByRole("button", { name: "All versions" }).click();
+    else await cx.getByTestId("ledger-mcp").locator("[data-open=mcp]").first().click();
+    await drawer.waitFor();
+    await cx.waitForTimeout(250);
+    const clipped = await cx.evaluate(() => [...document.querySelectorAll("[data-testid=layer-drawer] .dr-row .nm, [data-testid=layer-drawer] .vt b")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).textOverflow !== "ellipsis").map((e) => e.textContent));
+    assert.deepEqual(clipped, [], `nothing cut in the drawer at ${w}x${h} ${theme}`);
+    await shot(cx, name);
+    await cx.keyboard.press("Escape");
+    await drawer.waitFor({ state: "detached" });
+  }
+  // the transcript carries each version as a horizon
+  await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, cid);
+  const cvEvents = (await api(page, `/sessions/${cid}/events`)).events.filter((e) => e.type === "context_version");
+  assert.deepEqual(cvEvents.map((e) => e.n), [2, 3, 4], "the transcript carries v2, v3, v4");
+  assert.ok(!JSON.stringify(cvEvents).includes("French"), "no prompt text in the transcript");
+  // the transcript renders what is in view: the newest version, v1 brought back, as a horizon above the composer
+  await until(async () => /Context v4[\s\S]*v1 brought back/.test((await page.locator(".sx-ver").last().innerText().catch(() => "")) || ""), "the v4 horizon in the transcript");
+  await shot(page, "29-transcript-versions.png");
   await cx.close();
   assert.deepEqual(cxErrors, [], "no console errors in the context window");
 

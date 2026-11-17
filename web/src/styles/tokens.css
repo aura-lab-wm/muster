@@ -64,7 +64,7 @@
   --strata-ink: #3d2e14;
   --core-fill: #2fa37c;
   /* a context version: a key bed (a thin marker horizon) across the core, the chart and the transcript */
-  --horizon: #5b4b9a; --horizon-soft: #efecf8;
+  --horizon: #5b4b9a; --horizon-soft: #ebe5fb;
 }
 
 :root.t-dark, .app.t-dark {
