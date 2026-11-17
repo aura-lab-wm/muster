@@ -1,19 +1,17 @@
-//! Finding 2: an `mcp_toggle` Claude never answers is an uncertain outcome. The apply fails,
-//! edits stop until the state is reconciled, and reconciling records what is really active.
-//! Its own binary: it sets `AURA_CONTROL_WAIT_MS` and `CLAUDE_CONFIG_DIR` for the process.
+//! An `mcp_toggle` Claude never answers is an uncertain outcome: the agent is killed and reaped,
+//! brought back on the last durable version and checked. While the bringing back cannot be
+//! verified (the new agent does not answer either) the session stays stopped: no edit, no turn.
+//! Reconcile kills and restarts it again; once the agent's state is the durable version's, that
+//! version waits for Claude's next init. Its own binary: it sets `AURA_CONTROL_WAIT_MS`.
 
 mod common;
 use common::*;
-use serde_json::{json, Value};
+use serde_json::json;
 
 #[tokio::test]
-async fn an_unanswered_switch_blocks_edits_until_reconciled() {
-    let cfg = tempfile::tempdir().unwrap();
-    std::env::set_var("CLAUDE_CONFIG_DIR", cfg.path());
+async fn an_agent_that_never_answers_keeps_edits_and_turns_stopped() {
     std::env::set_var("AURA_CONTROL_WAIT_MS", "500");
-    let mut argv = fake("agent_claude.py", "ctxtogglenever");
-    argv.push(String::new());
-    let s = Srv::new(&[("claude", argv)]).await;
+    let (s, _cfg) = claude_srv("ctxtogglenever").await;
     let mut ws = s.ws().await;
     let _ = ws.next().await;
     let id = s.start_session("claude", "bypass").await;
@@ -32,25 +30,30 @@ async fn an_unanswered_switch_blocks_edits_until_reconciled() {
         .await;
     assert_eq!(r.status(), 409);
     let e = s.get_json(&format!("{base}/edit")).await;
-    assert!(e["blocked"].is_string(), "{e}");
+    assert_eq!(e["gate"], "blocked", "{e}");
     let r = s
         .post(
             &format!("{base}/apply"),
             json!({"mcp_off": ["plugin:fake:stdio"]}),
         )
         .await;
-    assert_eq!(r.status(), 409, "no edit while blocked");
-    // what is really active: the fake applied both switches (off, then the take-back on)
-    let v = s.post_json(&format!("{base}/reconcile"), json!({})).await;
-    assert_eq!(v["version"]["reason"], "reconcile", "{v}");
-    let real: Value =
-        serde_json::from_str(&std::fs::read_to_string(cfg.path().join(".claude.json")).unwrap())
-            .unwrap();
-    assert_eq!(
-        v["version"]["claude_folder_key"]["disabledMcpServers"],
-        real["projects"][claude_folder_key(&s.repo()).as_str()]["disabledMcpServers"]
-    );
+    assert_eq!(r.status(), 409, "no edit while stopped");
+    let r = s
+        .post(
+            &format!("/api/v1/sessions/{id}/prompt"),
+            json!({"text": "two"}),
+        )
+        .await;
+    assert_eq!(r.status(), 409, "no turn while the context is uncertain");
+    // the switch nobody answered was applied after all: a fresh agent finds the durable state,
+    // needs no switch, and is verified
+    let r = s.post(&format!("{base}/reconcile"), json!({})).await;
+    assert_eq!(r.status(), 200);
     let e = s.get_json(&format!("{base}/edit")).await;
-    assert!(e["blocked"].is_null(), "{e}");
+    assert_eq!(e["gate"], "confirming", "{e}");
+    assert!(
+        folder_key_in(_cfg.path(), &s.repo()) == json!([]),
+        "the durable version's servers"
+    );
     s.stop().await;
 }

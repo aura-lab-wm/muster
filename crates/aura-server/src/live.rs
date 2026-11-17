@@ -510,10 +510,27 @@ pub struct Live {
     pub start_key: Mutex<Option<Result<aura_core::ctxversion::FolderKey, String>>>,
     /// The config file the agent's child uses (Claude: see `ctxversion::claude_config_path`).
     pub claude_config: std::sync::OnceLock<std::path::PathBuf>,
-    /// Context edits are stopped until the real state is reconciled: why.
-    pub edit_blocked: Mutex<Option<String>>,
-    /// The context settings the running agent was last restarted with (none: as started).
-    pub running: Mutex<Option<aura_core::ctxversion::Changes>>,
+    /// Whether context edits (and, when blocked, turns) may run: see [`EditGate`].
+    pub edit_gate: Mutex<EditGate>,
+    /// The conversation's size (Claude's `messages` tokens) before the last edit: a restarted
+    /// agent must hold at least half of it.
+    pub history: Mutex<Option<u64>>,
+}
+
+/// Context edits of a live session.
+pub enum EditGate {
+    Ready,
+    /// The agent was restarted with a version's settings and checked; the version is committed
+    /// when Claude's first init names the conversation it resumed.
+    Confirming(Box<Confirming>),
+    /// The context is uncertain: edits and turns wait until it is reconciled. Why.
+    Blocked(String),
+}
+
+pub struct Confirming {
+    pub sid: String,
+    pub version: aura_core::ctxversion::ContextVersion,
+    pub stream: aura_drivers::session::Stream,
 }
 
 impl Live {
@@ -528,8 +545,8 @@ impl Live {
             ready: watch::channel(STARTING).0,
             start_key: Mutex::new(None),
             claude_config: std::sync::OnceLock::new(),
-            edit_blocked: Mutex::new(None),
-            running: Mutex::new(None),
+            edit_gate: Mutex::new(EditGate::Ready),
+            history: Mutex::new(None),
         }
     }
 

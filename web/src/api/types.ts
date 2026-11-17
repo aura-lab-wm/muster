@@ -378,8 +378,13 @@ export interface ContextEditDoc {
   current?: number | null;
   versions: ContextVersionRow[];
   folder_key?: { path: string; disabledMcpServers: string[] | null } | { error: string } | null;
-  /** Edits are stopped until the real state is reconciled: why (an edit whose outcome is not known). */
+  /** "ready", "confirming" (a version waits for Claude's next init to name the conversation it
+   *  resumed) or "blocked" (the context is uncertain: edits and turns wait for Reconcile). */
+  gate?: "ready" | "confirming" | "blocked";
+  /** Edits and turns are stopped until the context is reconciled: why. */
   blocked?: string | null;
+  /** The version waiting for Claude to confirm the conversation. */
+  confirming?: number | null;
 }
 
 /** A pending change set (POST .../context/preview and .../context/apply). */

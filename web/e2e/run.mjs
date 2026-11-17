@@ -638,9 +638,11 @@ try {
   await cx.keyboard.press("Escape");
   await until(async () => /prompt \+1 line/.test(await bar.innerText()), "the prompt line is pending");
   await bar.getByRole("button", { name: "Apply" }).click();
-  await until(async () => /v3 in force/.test(await bar.innerText()), "v3 in force");
+  // a restart is committed when Claude's next init names the conversation it resumed
+  await until(async () => /Waiting for Claude to confirm the conversation · v3/.test(await bar.innerText()), "v3 waits for the next prompt");
   await post(`/api/v1/sessions/${cid}/prompt`, { text: "after v3" });
   await until(async () => (await api(page, `/sessions/${cid}`)).status === "idle" && (await api(page, `/sessions/${cid}`)).turns.length === 3, "a turn after v3, same session");
+  await until(async () => /v3 in force/.test(await bar.innerText()), "v3 in force once confirmed");
   await until(async () => (await cx.locator(".ot-v").count()) === 2, "two version horizons on the over-time chart");
   const sp = (v) => v.latest.categories.find((c) => c.id === "system_prompt").tokens;
   assert.ok(sp(await api(page, `/sessions/${cid}/context`)) > 5000, "the system prompt category grew");
@@ -657,11 +659,13 @@ try {
   await cx.waitForTimeout(300);
   await shot(cx, "25-context-versions.png");
   await drawer.locator("li").filter({ hasText: "How the session started" }).getByRole("button", { name: "Bring back" }).click();
-  await until(async () => /v4 in force/.test(await bar.innerText()), "v1 brought back as v4");
+  await until(async () => /Waiting for Claude to confirm the conversation · v4/.test(await bar.innerText()), "v4 waits for the next prompt");
   assert.deepEqual(ccKeyNow(), [], "the folder's key is back to v1's servers (none off)");
   assert.equal(sp(await api(page, `/sessions/${cid}/context`)), 5000, "the system prompt is the agent's own again");
   await cx.keyboard.press("Escape");
   await drawer.waitFor({ state: "detached" });
+  await post(`/api/v1/sessions/${cid}/prompt`, { text: "after v4" });
+  await until(async () => /v4 in force/.test(await bar.innerText()), "v1 brought back as v4, confirmed");
   // light and dark at both sizes: the bar, the drawer and the horizons
   for (const [w, h, theme, name] of [[1280, 860, "dark", "26-context-drawer-dark-1280.png"], [1512, 900, "light", "27-context-drawer-1512.png"], [1512, 900, "dark", "28-context-versions-dark-1512.png"]]) {
     await cx.setViewportSize({ width: w, height: h });
@@ -689,7 +693,7 @@ try {
   // the transcript renders what is in view: the newest version, v1 brought back, as a horizon above the composer
   await until(async () => /Context v4[\s\S]*v1 brought back/.test((await page.locator(".sx-ver").last().innerText().catch(() => "")) || ""), "the v4 horizon in the transcript");
   await shot(page, "29-transcript-versions.png");
-  step("an edit whose restart loses the conversation stops edits until reconciled (fake Claude that ignores --resume)");
+  step("an edit whose restart (and its recovery) lose the conversation stops edits and turns; Reconcile brings the original conversation back and turns go on (fake Claude that ignores its first two --resume)");
   await cx.goto("about:blank");
   await stopCurrent();
   const nrUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
@@ -697,7 +701,7 @@ try {
     cwd: cxRepo,
     stub: ["claude"],
     env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-")), HOME: nrUser, USERPROFILE: nrUser },
-    args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctxnoresume", ""])}`],
+    args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctxnoresume2", ""])}`],
   });
   await page.goto(current.url, { waitUntil: "networkidle" });
   const nrOrigin = new URL(current.url).origin;
@@ -716,10 +720,24 @@ try {
   await until(async () => /Stopped: .*does not hold the conversation/.test(await nbar.innerText()), "the bar says edits are stopped and why");
   assert.equal(await nbar.getByRole("button", { name: "Apply" }).isDisabled(), true, "nothing applies while stopped");
   await shot(cx, "30-context-stopped.png");
+  // no turn while the context is uncertain
+  const noTurn = await post(`/api/v1/sessions/${nid}/prompt`, { text: "no" });
+  assert.equal(noTurn.status, 409, "a prompt is refused while stopped");
+  assert.match(noTurn.json.error, /uncertain/);
+  const e409b = errors.findIndex((m) => /status of 409/.test(m));
+  if (e409b >= 0) errors.splice(e409b, 1);
   await nbar.getByRole("button", { name: "Reconcile" }).click();
-  await until(async () => /Nothing pending · v2 in force/.test(await nbar.innerText()), "reconciled: what runs is v2");
+  await until(async () => /Waiting for Claude to confirm the conversation · v2/.test(await nbar.innerText()), "reconciled: v1 is back, waiting for the next prompt");
+  const sid0 = (await api(page, `/sessions/${nid}/events`)).events.find((e) => e.type === "session_started").agent_session_id;
+  await post(`/api/v1/sessions/${nid}/prompt`, { text: "after reconcile" });
+  await until(async () => /Nothing pending · v2 in force/.test(await nbar.innerText()), "confirmed: v2 (v1 brought back) in force");
+  const starts = (await api(page, `/sessions/${nid}/events`)).events.filter((e) => e.type === "session_started").map((e) => e.agent_session_id);
+  assert.deepEqual([...new Set(starts)], [sid0], "the original conversation, before and after");
   const nver = (await api(page, `/sessions/${nid}/context/edit`)).versions.at(-1);
-  assert.equal(nver.reason, "reconcile");
+  assert.equal(nver.reason, "recover");
+  // and the session goes on: another real prompt on the original conversation
+  await post(`/api/v1/sessions/${nid}/prompt`, { text: "and on" });
+  await until(async () => (await api(page, `/sessions/${nid}`)).status === "idle" && (await api(page, `/sessions/${nid}`)).turns.length === 3, "the turns go on");
   await shot(cx, "31-context-reconciled.png");
   await cx.close();
   assert.deepEqual(cxErrors, [], "no console errors in the context window");

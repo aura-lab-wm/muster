@@ -65,9 +65,12 @@ def record(obj):
             f.write(json.dumps(obj) + "\n")
 
 
+import threading as _th
+_OUT = _th.Lock()
 def out(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
+    with _OUT:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
 
 
 def ev(e, parent=None):
@@ -125,10 +128,16 @@ def flag(name):
 #   ctxbadprompt   like ctx, but a start with a system prompt file exits 1 at once (claude refusing a flag)
 #   ctxnoresume    like ctx, but --resume is ignored: a new conversation with a new id and no history
 #   ctxtogglenever like ctx, but an mcp_toggle is applied and never answered
-#   ctxtoggleslow  like ctx, but an mcp_toggle is answered 1 s late
+#   ctxtoggleslow  like ctx, but an mcp_toggle is applied and answered 1 s late (on its own thread: later
+#                  requests are handled meanwhile)
+#   ctxtogglelate  like ctx, but this process's FIRST mcp_toggle is applied and answered 1 s late (on its own
+#                  thread), the later ones at once: a late mutation landing after its inverse
+#   ctxnoresume2   like ctx, but the first two --resume starts in this folder ignore it (ctxnoresume's), later
+#                  ones resume
 # In every ctx mode a --resume <id> continues that conversation: its turns are kept in the config folder.
 import tempfile
-CTXM = ("ctx", "ctxmcp", "ctxbadprompt", "ctxnoresume", "ctxtogglenever", "ctxtoggleslow")
+CTXM = ("ctx", "ctxmcp", "ctxbadprompt", "ctxnoresume", "ctxtogglenever", "ctxtoggleslow", "ctxtogglelate",
+        "ctxnoresume2")
 CFG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
 CFG = os.path.join(CFG_DIR, ".claude.json")
 CFG_OK = os.path.realpath(CFG).startswith(os.path.realpath(tempfile.gettempdir()))
@@ -147,8 +156,22 @@ def HIST():
 if mode == "ctxbadprompt" and (flag("--append-system-prompt-file") or flag("--system-prompt-file")):
     sys.stderr.write("Error: the system prompt file was refused\n")
     sys.exit(1)
-if mode in CTXM and flag("--resume"):
+def ignore_resume():
     if mode == "ctxnoresume":
+        return True
+    if mode != "ctxnoresume2":
+        return False
+    marker = os.path.join(CFG_DIR, ".fake-noresume-%s" % hashlib.sha1(FOLDER.encode()).hexdigest()[:12])
+    try:
+        with open(marker) as f:
+            n = int(f.read() or "0")
+    except Exception:
+        n = 0
+    with open(marker, "w") as f:
+        f.write(str(n + 1))
+    return n < 2
+if mode in CTXM and flag("--resume"):
+    if ignore_resume():
         SID = "99999999-8888-7777-6666-555555555555"
     else:
         SID = flag("--resume")
@@ -169,30 +192,54 @@ def prompt_extra():
         return 0
     with open(p) as f:
         return max(1, len(f.read()) // 4)
+import threading
+LOCK = threading.Lock()
+TOGGLES = [0]
+def write_cfg():
+    """Write the folder's key the way the real claude persists it, atomically (a temp file renamed over)."""
+    if not CFG_OK:
+        return
+    try:
+        with open(CFG) as f:
+            cfg = json.load(f)
+    except Exception:
+        cfg = {}
+    cfg.setdefault("projects", {}).setdefault(FOLDER, {})["disabledMcpServers"] = sorted(DISABLED)
+    tmp = CFG + ".tmp-%d-%d" % (os.getpid(), threading.get_ident())
+    with open(tmp, "w") as f:
+        json.dump(cfg, f)
+    os.replace(tmp, CFG)
+def apply_toggle(name, enabled, rid):
+    with LOCK:
+        if enabled:
+            DISABLED.discard(name)
+        else:
+            DISABLED.add(name)
+        write_cfg()
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}})
 def toggle(msg):
     req = msg.get("request") or {}
     rid, name = msg.get("request_id"), req.get("serverName")
     if name not in SERVERS:
         out({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "Server not found: %s" % name}})
         return
-    if req.get("enabled"):
-        DISABLED.discard(name)
-    else:
-        DISABLED.add(name)
-    if CFG_OK:
-        try:
-            with open(CFG) as f:
-                cfg = json.load(f)
-        except Exception:
-            cfg = {}
-        cfg.setdefault("projects", {}).setdefault(FOLDER, {})["disabledMcpServers"] = sorted(DISABLED)
-        with open(CFG, "w") as f:
-            json.dump(cfg, f)
+    TOGGLES[0] += 1
+    late = mode == "ctxtoggleslow" or (mode == "ctxtogglelate" and TOGGLES[0] == 1)
     if mode == "ctxtogglenever":
+        with LOCK:
+            if req.get("enabled"):
+                DISABLED.discard(name)
+            else:
+                DISABLED.add(name)
+            write_cfg()
         return
-    if mode == "ctxtoggleslow":
-        time.sleep(1.0)
-    out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}})
+    if late:
+        def later():
+            time.sleep(1.0)
+            apply_toggle(name, req.get("enabled"), rid)
+        threading.Thread(target=later, daemon=True).start()
+        return
+    apply_toggle(name, req.get("enabled"), rid)
 
 
 def ctx_answer(msg):

@@ -213,7 +213,11 @@ enum SCmd {
     /// Stop the agent gracefully and start it again with this spec (`--resume` and a context
     /// version's flags), between turns only. The same session, stream and transcript go on. The
     /// new agent is on probation until [`SCmd::ConfirmRestart`].
-    Restart(Box<crate::LaunchSpec>, oneshot::Sender<Result<SessionInfo>>),
+    Restart(
+        Box<crate::LaunchSpec>,
+        bool,
+        oneshot::Sender<Result<SessionInfo>>,
+    ),
     /// The restarted agent is the session's: its exit, held back so far, is the session's end.
     ConfirmRestart(oneshot::Sender<()>),
 }
@@ -410,10 +414,16 @@ impl Runner {
 
     /// Graceful stop of the running agent (its stdin closed, then the group after the grace
     /// period), then the same agent started again with `spec`. Its exit is not the session's.
-    async fn restart(&mut self, spec: &crate::LaunchSpec) -> Result<SessionInfo> {
+    async fn restart(&mut self, spec: &crate::LaunchSpec, hard: bool) -> Result<SessionInfo> {
         self.recorded().await;
         self.gen.lock().unwrap_or_else(|x| x.into_inner()).retired = true;
-        let _ = self.driver.close().await;
+        // hard: the agent may still be applying something nobody confirmed; it is killed and
+        // reaped before anything else, so nothing it does can land afterwards
+        let _ = if hard {
+            self.driver.kill().await
+        } else {
+            self.driver.close().await
+        };
         let (d, g) = driver_gen(self.kind, &self.drv_tx, true);
         self.driver = d;
         self.gen = g;
@@ -467,11 +477,11 @@ impl Runner {
                         self.confirm().await;
                         let _ = reply.send(());
                     }
-                    Some(SCmd::Restart(spec, reply)) => {
+                    Some(SCmd::Restart(spec, hard, reply)) => {
                         let r = if self.active || !self.queue.is_empty() {
                             Err(anyhow::anyhow!("a turn is running; changes apply between turns"))
                         } else {
-                            self.restart(&spec).await
+                            self.restart(&spec, hard).await
                         };
                         let _ = reply.send(r);
                     }
@@ -1005,6 +1015,12 @@ impl Session {
     /// stream, transcript and turn numbering go on; the agent's own exit is not recorded as the
     /// session's end.
     pub async fn restart(&mut self, extra: Vec<String>) -> Result<SessionInfo> {
+        self.restart_how(extra, false).await
+    }
+
+    /// [`Session::restart`], with `hard`: the running agent is killed and reaped at once instead
+    /// of stopped gracefully (its outcome is uncertain; nothing it still does may land).
+    pub async fn restart_how(&mut self, extra: Vec<String>, hard: bool) -> Result<SessionInfo> {
         let Some(sid) = self.agent_session_id() else {
             bail!("the agent has not started its conversation yet; send a first prompt");
         };
@@ -1021,7 +1037,7 @@ impl Session {
         spec.resume_id = Some(sid.clone());
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
-            .send(SCmd::Restart(Box::new(spec), tx))
+            .send(SCmd::Restart(Box::new(spec), hard, tx))
             .await
             .map_err(|_| anyhow::anyhow!("the session has ended"))?;
         let info = rx

@@ -267,6 +267,15 @@ enum ContextCmd {
         #[arg(long)]
         skills: bool,
     },
+    /// After a change whose outcome is not known: bring the last version back, checked (the
+    /// agent is restarted on its conversation); needs its `aura web`
+    Reconcile {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
+        /// The `aura web` link (default: $AURA_WEB_URL)
+        #[arg(long)]
+        server: Option<String>,
+    },
     /// Bring version N back (a new version with N's settings); needs its `aura web`
     Restore {
         /// A session id, or a prefix of one that matches a single session
@@ -471,6 +480,9 @@ fn run() -> Result<ExitCode> {
                 ),
                 Some(ContextCmd::Restore { session, n, server }) => {
                     ctxedit::restore(&session, n, server, json)
+                }
+                Some(ContextCmd::Reconcile { session, server }) => {
+                    ctxedit::reconcile(&session, server, json)
                 }
                 None => report::session_context(
                     &reg,

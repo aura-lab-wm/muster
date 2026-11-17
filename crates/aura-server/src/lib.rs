@@ -74,6 +74,8 @@ pub struct ServerConfig {
     /// WebSocket connections at once (further ones get 429).
     pub max_ws: usize,
     /// The folder that holds the user's `.claude/` (where the status line setting is read).
+    /// Test hook: more environment for every agent child (a test's own CLAUDE_CONFIG_DIR).
+    pub child_env: Vec<(String, String)>,
     pub claude_home: PathBuf,
     /// Read the inventory (and, with `external_tools`, the tools and the gateway catalogue) as
     /// the server starts, before the first request asks. On for `aura web` and the desktop app.
@@ -93,6 +95,7 @@ impl ServerConfig {
             max_live: 32,
             max_ws: 16,
             claude_home: aura_core::paths::home(),
+            child_env: Vec::new(),
             warm: true,
         }
     }
@@ -124,6 +127,7 @@ pub struct AppState {
     pub external_tools: bool,
     pub max_live: usize,
     pub max_ws: usize,
+    pub child_env: Vec<(String, String)>,
     pub claude_home: PathBuf,
     pub(crate) statusline: statusline::Runner,
     /// Session slots taken by `POST /sessions` that are still planning (not in `sessions` yet).
@@ -359,6 +363,7 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
         max_live: cfg.max_live.max(1),
         max_ws: cfg.max_ws.max(1),
         claude_home: cfg.claude_home,
+        child_env: cfg.child_env,
         statusline: statusline::Runner::default(),
         reserved: std::sync::atomic::AtomicUsize::new(0),
         ws_conns: std::sync::atomic::AtomicUsize::new(0),

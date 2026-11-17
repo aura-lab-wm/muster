@@ -46,7 +46,7 @@ export function useContextEdit(id: string, view: ContextView | null, say: (t: st
     let gone = false;
     api.contextEdit(id).then((d) => { if (!gone) setDoc(d); }, () => { if (!gone) setDoc(null); });
     return () => { gone = true; };
-  }, [id, nVersions, live, running]);
+  }, [id, nVersions, live, running, view?.latest?.turn]);
   useEffect(() => { setPendingRaw(emptyPending()); setPreview(null); setError(null); setDrawer(null); }, [id]);
   const setPending = useCallback((p: ContextPending) => { setPendingRaw(p); setPreview(null); setError(null); }, []);
   const reload = () => api.contextEdit(id).then(setDoc, () => undefined);
@@ -60,7 +60,7 @@ export function useContextEdit(id: string, view: ContextView | null, say: (t: st
     setBusy("apply");
     api.contextApply(id, pending).then((r) => {
       setPendingRaw(emptyPending()); setPreview(null); setError(null);
-      say(`Context v${r.version.n} in force: ${r.version.summary}`);
+      say(r.confirming ? `v${r.version.n} is set: Claude confirms the conversation at the next prompt` : `Context v${r.version.n} in force: ${r.version.summary}`);
       void reload();
     }, (e) => setError(errText(e))).finally(() => setBusy(null));
   };
@@ -78,7 +78,7 @@ export function useContextEdit(id: string, view: ContextView | null, say: (t: st
     setBusy("reconcile");
     api.contextReconcile(id).then((r) => {
       setError(null);
-      say(`What runs is recorded as v${r.version.n}`);
+      say(`v${r.version.restored_from ?? r.version.n} is back, checked: Claude confirms the conversation at the next prompt`);
       void reload();
     }, (e) => setError(errText(e))).finally(() => setBusy(null));
   };
@@ -97,6 +97,7 @@ function barText(e: EditApi, who: string, live: boolean, running: boolean): { te
   const caps = e.doc?.caps;
   const anyCap = !!caps && Object.values(caps).some((c) => c.ok);
   const cur = e.doc?.versions.find((v) => v.n === e.doc?.current) ?? e.doc?.versions[e.doc.versions.length - 1] ?? null;
+  if (e.doc?.gate === "confirming") return { text: <>Waiting for Claude to confirm the conversation · <b>v{e.doc.confirming}</b> is committed at the next prompt</>, can: false };
   if (e.doc?.blocked) return { text: <span className="err" title={`Stopped: ${e.doc.blocked}`}>Stopped: {e.doc.blocked}</span>, can: false };
   if (e.error) return { text: <span className="err">{e.error}</span>, can: anyCap && live };
   if (!live) return { text: "The session has ended: its layers and versions open read-only", can: false };

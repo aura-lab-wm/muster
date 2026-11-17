@@ -27,7 +27,7 @@
 //! edits stop until `reconcile` has recorded what is really active. The version in force is
 //! always what runs.
 
-use crate::live::{lock, Live, OPEN};
+use crate::live::{lock, Confirming, EditGate, Live, OPEN};
 use crate::util::{bad, conflict, not_found, now_rfc3339, ApiResult};
 use crate::AppState;
 use aura_core::ctxversion::{self as cv, Changes, ContextVersion, FolderKey, Pending};
@@ -153,7 +153,11 @@ pub async fn edit_state(State(st): St, Path(id): Path<String>) -> ApiResult {
         (vs, key)
     })
     .await?;
-    let blocked = lock(&lv.edit_blocked).clone();
+    let (gate, blocked, confirming) = match gate_now(&st, &lv) {
+        GateNow::Ready => ("ready", None, None),
+        GateNow::Confirming(n) => ("confirming", None, Some(n)),
+        GateNow::Blocked(w) => ("blocked", Some(w), None),
+    };
     let s = lock(&lv.state);
     let live = s.opened == OPEN && !s.closed && !s.exited;
     Ok(Json(json!({
@@ -170,7 +174,9 @@ pub async fn edit_state(State(st): St, Path(id): Path<String>) -> ApiResult {
             Some(Err(e)) => json!({"error": e}),
             None => Value::Null,
         },
+        "gate": gate,
         "blocked": blocked,
+        "confirming": confirming,
     })))
 }
 
@@ -336,9 +342,6 @@ async fn fresh_snapshot(lv: &Live, sess: &mut Session) -> Option<Value> {
     while tokio::time::Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(100)).await;
         let s = lock(&lv.state);
-        if s.exited {
-            return None;
-        }
         if s.ctx.snapshots > before {
             return s.ctx.latest().cloned();
         }
@@ -354,93 +357,329 @@ fn category(v: &Value, id: &str) -> Option<u64> {
         .and_then(|c| c["tokens"].as_u64())
 }
 
-/// A switch is `Uncertain` when Claude did not answer in time: it may still have applied it.
-enum ToggleErr {
-    Refused(String),
-    Uncertain(String),
-}
-
-impl ToggleErr {
-    fn text(&self) -> &str {
-        match self {
-            ToggleErr::Refused(t) | ToggleErr::Uncertain(t) => t,
-        }
-    }
-}
-
-async fn toggle(sess: &mut Session, name: &str, enabled: bool) -> Result<(), ToggleErr> {
+async fn toggle(sess: &mut Session, name: &str, enabled: bool) -> Result<(), String> {
     sess.control(json!({"subtype": "mcp_toggle", "serverName": name, "enabled": enabled}))
         .await
         .map(|_| ())
         .map_err(|e| {
-            let t = format!("{name}: {e:#}");
             if e.downcast_ref::<aura_drivers::proto::ControlUncertain>()
                 .is_some()
             {
-                ToggleErr::Uncertain(t)
+                format!(
+                    "{name}: Claude did not answer the switch in time (its outcome is uncertain)"
+                )
             } else {
-                ToggleErr::Refused(t)
+                format!("{name}: {e:#}")
             }
         })
 }
 
-/// Restart the agent on its conversation with `flags`, and prove it resumed: it answers with a
-/// breakdown whose conversation (the `messages` category) is the one it had (at least half of
-/// it: Claude may count a little differently after a restart). Not confirmed here.
-async fn restart_resumed(
-    lv: &Live,
-    sess: &mut Session,
-    flags: (Vec<String>, Changes),
-    messages_before: Option<u64>,
-) -> Result<Value, String> {
-    sess.restart(flags.0)
-        .await
-        .map_err(|e| format!("the agent could not be restarted: {e:#}"))?;
-    *lock(&lv.running) = Some(flags.1);
-    let snap = fresh_snapshot(lv, sess)
-        .await
-        .ok_or("the restarted agent did not answer (it may have refused its flags or exited)")?;
-    let now = category(&snap, "messages").unwrap_or(0);
-    if let Some(b) = messages_before.filter(|b| *b > 0) {
-        if now * 2 < b {
-            return Err(format!(
-                "the restarted agent does not hold the conversation ({now} tokens of messages, {b} before)"
-            ));
+/// Every MCP server the running agent reports agrees with the version: switched off exactly when
+/// the version has it off. A server the version names but the agent does not list cannot run.
+pub(crate) fn mcp_agrees(latest: &Value, want_off: &[String]) -> Result<(), String> {
+    let servers = latest["mcp"]["servers"]
+        .as_array()
+        .ok_or("the agent reported no MCP state")?;
+    let mut wrong = Vec::new();
+    for s in servers {
+        let name = s["name"].as_str().unwrap_or("");
+        let off = s["status"] == "disabled";
+        if off != want_off.iter().any(|w| w == name) {
+            wrong.push(format!("{name} is {}", if off { "off" } else { "on" }));
         }
     }
-    Ok(snap)
-}
-
-/// The operation in flight, written before the first change (`context-op.json`, 0600).
-fn op_path(st: &AppState, id: &str) -> Option<PathBuf> {
-    aura_core::transcript::dir_of(&st.home, id).map(|d| d.join("context-op.json"))
-}
-
-fn write_op(st: &AppState, id: &str, op: &Value) -> Result<(), String> {
-    let p = op_path(st, id).ok_or("not a session id")?;
-    if p.exists() {
-        return Err("an earlier change did not finish; reconcile first".into());
-    }
-    if let Some(d) = p.parent() {
-        aura_core::fsx::create_private_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    let mut f = aura_core::fsx::create_new_private_file(&p).map_err(|e| e.to_string())?;
-    std::io::Write::write_all(&mut f, op.to_string().as_bytes()).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())
-}
-
-fn clear_op(st: &AppState, id: &str) {
-    if let Some(p) = op_path(st, id) {
-        let _ = std::fs::remove_file(p);
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the running agent does not match the version: {}",
+            wrong.join(", ")
+        ))
     }
 }
 
-/// Stop edits until reconciled (the agent's exit, held back during a restart, goes out: a dead
-/// agent is shown as the session's end).
-async fn block(st: &AppState, lv: &Live, sess: &mut Session, why: String) {
-    *lock(&lv.edit_blocked) = Some(why);
+/// What edits may do now: the gate in memory, and the durable operation record (a record left
+/// behind, or a partial one, stops edits as surely as the gate does).
+pub(crate) enum GateNow {
+    Ready,
+    Confirming(u32),
+    Blocked(String),
+}
+
+pub(crate) fn gate_now(st: &AppState, lv: &Live) -> GateNow {
+    match &*lock(&lv.edit_gate) {
+        EditGate::Blocked(w) => return GateNow::Blocked(w.clone()),
+        EditGate::Confirming(c) => return GateNow::Confirming(c.version.n),
+        EditGate::Ready => {}
+    }
+    match cv::read_op(&st.home, &lv.meta.id) {
+        cv::OpRecord::None => GateNow::Ready,
+        cv::OpRecord::Some(_) => {
+            GateNow::Blocked("an earlier change did not finish (its record is still there)".into())
+        }
+        cv::OpRecord::Partial(e) => {
+            GateNow::Blocked(format!("an earlier change left a partial record ({e})"))
+        }
+    }
+}
+
+/// Why a prompt or a steer is refused now: the context is uncertain (not what the version in
+/// force says), so no turn may run on it until it is reconciled.
+pub(crate) fn prompt_refusal(st: &AppState, lv: &Live) -> Option<String> {
+    if lv.meta.agent != CLAUDE {
+        return None;
+    }
+    match gate_now(st, lv) {
+        GateNow::Blocked(w) => Some(format!(
+            "the context is uncertain ({w}); reconcile it first (the Reconcile button, or `aura sessions context reconcile`)"
+        )),
+        _ => None,
+    }
+}
+
+/// Stop edits and turns until reconciled. The agent's exit, held back during a restart, goes
+/// out (a dead agent shows as the session's end).
+async fn block(lv: &Live, sess: &mut Session, why: String) -> String {
+    *lock(&lv.edit_gate) = EditGate::Blocked(why.clone());
     sess.confirm_restart().await;
+    why
+}
+
+/// Bring the running agent to `want_off` (and, with `restart`, start it again with the flags
+/// first: `hard` kills and reaps the running one), then verify it: a restarted agent answers with
+/// the conversation it had (its history, the `messages` category, at least half the floor; its
+/// conversation id is confirmed at its first init), every MCP server it reports agrees, and the
+/// folder's key is `want_off`. The agent's breakdown and the key, or why not.
+async fn establish(
+    lv: &Live,
+    sess: &mut Session,
+    restart: Option<(Vec<String>, bool)>,
+    want_off: &[String],
+) -> Result<(Value, FolderKey), String> {
+    let restarted = restart.is_some();
+    if let Some((flags, hard)) = restart {
+        sess.restart_how(flags, hard)
+            .await
+            .map_err(|e| format!("the agent could not be restarted: {e:#}"))?;
+    }
+    let mut snap = fresh_snapshot(lv, sess).await.ok_or(
+        "the agent did not answer with its breakdown (it may have refused its flags or exited)",
+    )?;
+    if restarted {
+        let now = category(&snap, "messages").unwrap_or(0);
+        if let Some(floor) = (*lock(&lv.history)).filter(|f| *f > 0) {
+            if now * 2 < floor {
+                return Err(format!(
+                    "the restarted agent does not hold the conversation ({now} tokens of messages, {floor} before)"
+                ));
+            }
+        }
+    }
+    let mut switched = false;
+    for s in snap["mcp"]["servers"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        let name = s["name"].as_str().unwrap_or("").to_string();
+        let off = s["status"] == "disabled";
+        let want = want_off.contains(&name);
+        if off != want {
+            toggle(sess, &name, !want).await?;
+            switched = true;
+        }
+    }
+    if switched {
+        snap = fresh_snapshot(lv, sess)
+            .await
+            .ok_or("the agent gave no breakdown after the MCP switches")?;
+    }
+    mcp_agrees(&snap, want_off)?;
+    let key = read_key(lv).map_err(|e| format!("Claude's config could not be read: {e}"))?;
+    if key.disabled() != want_off {
+        return Err(format!(
+            "the folder's switched-off servers are {:?}, not {:?}",
+            key.disabled(),
+            want_off
+        ));
+    }
+    Ok((snap, key))
+}
+
+/// The settings to wait for at the next init, durably: the operation record says so too.
+async fn await_confirmation(
+    st: &Arc<AppState>,
+    lv: &Arc<Live>,
+    sess: &mut Session,
+    v: ContextVersion,
+) -> Result<(), String> {
+    let sid = sess
+        .agent_session_id()
+        .ok_or("the agent's conversation id is not known")?;
+    let op = json!({"state": "confirming", "sid": sid, "version": v});
+    let (home, id) = (st.home.clone(), lv.meta.id.clone());
+    crate::api::blocking(move || cv::write_op(&home, &id, &op))
+        .await
+        .map_err(|_| "the record could not be written".to_string())?
+        .map_err(|e| format!("the record could not be written: {e}"))?;
+    *lock(&lv.edit_gate) = EditGate::Confirming(Box::new(Confirming {
+        sid,
+        version: v,
+        stream: sess.stream(),
+    }));
+    Ok(())
+}
+
+/// Whatever went wrong after a change: kill and reap the agent (nothing it still does can land),
+/// start it again on its conversation with the LAST DURABLE version's settings, set its MCP
+/// servers to that version's (through Claude's own switch) and verify it. Verified: that version
+/// is in force again, committed (as a "recover" version) once Claude confirms the conversation at
+/// its next init. Not verified, or that version's MCP state was never observed: edits and turns
+/// stop until reconciled. Returns what to tell the caller.
+async fn recover(st: &Arc<AppState>, lv: &Arc<Live>, sess: &mut Session, why: String) -> String {
+    let (st2, lv2) = (st.clone(), lv.clone());
+    let Ok(durable) =
+        crate::api::blocking(move || versions_or_start(&st2, &lv2).last().cloned()).await
+    else {
+        return block(lv, sess, format!("{why}; the versions could not be read")).await;
+    };
+    let durable = durable.unwrap_or_else(|| start_version(lv));
+    let Some(want) = durable.claude_folder_key.as_ref().map(FolderKey::disabled) else {
+        return block(
+            lv,
+            sess,
+            format!(
+                "{why}; v{}'s MCP servers were never observed, so it cannot be brought back",
+                durable.n
+            ),
+        )
+        .await;
+    };
+    let (home, sid, c) = (st.home.clone(), lv.meta.id.clone(), durable.changes.clone());
+    let flags = match crate::api::blocking(move || cv::claude_flags(&home, &sid, &c)).await {
+        Ok(Ok(f)) => f,
+        Ok(Err(e)) => return block(lv, sess, format!("{why}; v{}: {e}", durable.n)).await,
+        Err(_) => return block(lv, sess, format!("{why}; the flags could not be read")).await,
+    };
+    let op = json!({"state": "recovering", "to": durable.n, "why": why});
+    let (home, id) = (st.home.clone(), lv.meta.id.clone());
+    match crate::api::blocking(move || cv::write_op(&home, &id, &op)).await {
+        Ok(Ok(())) => {}
+        _ => return block(lv, sess, format!("{why}; the record could not be written")).await,
+    }
+    match establish(lv, sess, Some((flags, true)), &want).await {
+        Ok((snap, key)) => {
+            let v = ContextVersion {
+                n: durable.n + 1,
+                at_turn: lock(&lv.state).turns.len() as u32,
+                created_at: now_rfc3339(),
+                reason: "recover".into(),
+                restored_from: Some(durable.n),
+                changes: durable.changes.clone(),
+                applied_via: "resume".into(),
+                claude_folder_key: Some(key),
+                key_error: None,
+                total_before: None,
+                total_after: snap["total"].as_u64(),
+            };
+            match await_confirmation(st, lv, sess, v).await {
+                Ok(()) => format!(
+                    "{why}; nothing of the change is in force: the agent was restarted with v{}'s settings, checked, and Claude confirms the conversation at the next turn",
+                    durable.n
+                ),
+                Err(e) => block(lv, sess, format!("{why}; {e}")).await,
+            }
+        }
+        Err(e) => {
+            block(
+                lv,
+                sess,
+                format!("{why}; bringing v{} back: {e}", durable.n),
+            )
+            .await
+        }
+    }
+}
+
+/// Commit a version and announce it (the versions file written as a whole, then the record
+/// removed: a removal that fails keeps edits stopped).
+async fn commit(
+    st: &Arc<AppState>,
+    lv: &Arc<Live>,
+    stream: &aura_drivers::session::Stream,
+    v: &ContextVersion,
+) -> Result<(), String> {
+    let (home, sid, v2, v1) = (
+        st.home.clone(),
+        lv.meta.id.clone(),
+        v.clone(),
+        start_version(lv),
+    );
+    crate::api::blocking(move || {
+        // the history starts with how the session began
+        if cv::load(&home, &sid).is_empty() && v2.n > 1 {
+            cv::append(&home, &sid, &v1).map_err(|e| format!("the versions file: {e}"))?;
+        }
+        cv::append(&home, &sid, &v2).map_err(|e| format!("the versions file: {e}"))?;
+        cv::clear_op(&home, &sid).map_err(|e| format!("the record could not be removed: {e}"))
+    })
+    .await
+    .map_err(|_| "the versions file could not be written".to_string())??;
+    stream
+        .aura_event(
+            &lv.meta.id,
+            Body::ContextVersion {
+                n: v.n,
+                reason: v.reason.clone(),
+                restored_from: v.restored_from,
+                summary: v.changes.summary(),
+                applied_via: v.applied_via.clone(),
+                total_before: v.total_before,
+                total_after: v.total_after,
+            },
+        )
+        .await;
     st.publish_sessions();
+    Ok(())
+}
+
+/// An event of a live session, after it is folded in: the first init after a restart confirms
+/// (or refutes) the conversation the restart resumed, and a version waiting for it is committed.
+pub(crate) fn on_event(st: &Arc<AppState>, lv: &Arc<Live>, ev: &aura_core::event::Event) {
+    let Body::SessionStarted {
+        agent_session_id, ..
+    } = &ev.body
+    else {
+        return;
+    };
+    let c = {
+        let mut g = lock(&lv.edit_gate);
+        match std::mem::replace(&mut *g, EditGate::Ready) {
+            EditGate::Confirming(c) => c,
+            other => {
+                *g = other;
+                return;
+            }
+        }
+    };
+    let (st, lv) = (st.clone(), lv.clone());
+    let got = agent_session_id.clone();
+    tokio::spawn(async move {
+        if got.as_deref() != Some(c.sid.as_str()) {
+            *lock(&lv.edit_gate) = EditGate::Blocked(format!(
+                "Claude started conversation {} instead of resuming {}",
+                got.as_deref().unwrap_or("?"),
+                c.sid
+            ));
+        } else if let Err(e) = commit(&st, &lv, &c.stream, &c.version).await {
+            *lock(&lv.edit_gate) = EditGate::Blocked(e);
+        }
+        // the restarted agent is the session's from here (its exit is the session's end)
+        if let Some(sess) = lv.session.lock().await.as_mut() {
+            sess.confirm_restart().await;
+        }
+        st.publish_sessions();
+    });
 }
 
 async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
@@ -456,10 +695,18 @@ async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
     let Some(sess) = g.as_mut() else {
         return Err(conflict("the session is closed"));
     };
-    if let Some(why) = lock(&lv.edit_blocked).clone() {
-        return Err(conflict(format!(
-            "edits are stopped until the session is reconciled: {why}"
-        )));
+    match gate_now(st, lv) {
+        GateNow::Ready => {}
+        GateNow::Confirming(n) => {
+            return Err(conflict(format!(
+                "v{n} waits for Claude to confirm the conversation: send a prompt first"
+            )))
+        }
+        GateNow::Blocked(why) => {
+            return Err(conflict(format!(
+                "edits are stopped until the session is reconciled: {why}"
+            )))
+        }
     }
     let turns = {
         let s = lock(&lv.state);
@@ -485,8 +732,7 @@ async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
     // v1 (when not yet written) and the new version must both fit
     if written + if written == 0 { 2 } else { 1 } > cv::MAX_VERSIONS {
         return Err(conflict(format!(
-            "this session has {} versions, the most it keeps; nothing was changed",
-            written
+            "this session has {written} versions, the most it keeps; nothing was changed"
         )));
     }
     let cur = versions
@@ -570,32 +816,21 @@ async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
             "nothing changes: the session already runs with these settings",
         ));
     }
-    let (flags, prev_flags) = {
-        let (home, sid, c, p) = (
-            st.home.clone(),
-            lv.meta.id.clone(),
-            changes.clone(),
-            cur.changes.clone(),
-        );
-        crate::api::blocking(move || {
-            (
-                cv::claude_flags(&home, &sid, &c),
-                cv::claude_flags(&home, &sid, &p),
-            )
-        })
-        .await?
+    let flags = {
+        let (home, sid, c) = (st.home.clone(), lv.meta.id.clone(), changes.clone());
+        crate::api::blocking(move || cv::claude_flags(&home, &sid, &c))
+            .await?
+            .map_err(conflict)?
     };
-    let flags = flags.map_err(conflict)?;
-    let prev_flags = (prev_flags.map_err(conflict)?, cur.changes.clone());
     // the key the change must leave
-    let mut want_disabled: Vec<String> = disabled_now
+    let mut want_off: Vec<String> = disabled_now
         .iter()
         .filter(|s| !on.contains(s))
         .cloned()
         .chain(off.iter().cloned())
         .collect();
-    want_disabled.sort();
-    want_disabled.dedup();
+    want_off.sort();
+    want_off.dedup();
     // v1 is written before the first change, so the history starts with how the session began
     if written == 0 {
         let (home, sid, v1) = (st.home.clone(), lv.meta.id.clone(), start_version(lv));
@@ -603,13 +838,17 @@ async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
             .await?
             .map_err(|e| conflict(format!("the versions file: {e}; nothing was changed")))?;
     }
-    let op = json!({"n": n, "from": cur.n, "reason": reason, "off": off, "on": on,
-                    "restart": restart, "started_at": now_rfc3339()});
+    let op = json!({"state": "applying", "n": n, "from": cur.n, "reason": reason,
+                    "off": off, "on": on, "restart": restart, "started_at": now_rfc3339()});
     {
-        let (st3, id3) = (st.clone(), lv.meta.id.clone());
-        crate::api::blocking(move || write_op(&st3, &id3, &op))
+        let (home, id) = (st.home.clone(), lv.meta.id.clone());
+        crate::api::blocking(move || cv::write_op(&home, &id, &op))
             .await?
-            .map_err(|e| conflict(format!("{e}; nothing was changed")))?;
+            .map_err(|e| {
+                conflict(format!(
+                    "the record could not be written ({e}); nothing was changed"
+                ))
+            })?;
     }
 
     // ---- the change ----
@@ -618,81 +857,14 @@ async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
         .as_ref()
         .or(Some(&latest))
         .and_then(|v| v["total"].as_u64());
-    let messages_before = before
+    *lock(&lv.history) = before
         .as_ref()
         .or(Some(&latest))
         .and_then(|v| category(v, "messages"));
-    let mut done: Vec<(String, bool)> = Vec::new();
-    let mut restarted = false;
-    let outcome: Result<Value, (String, bool)> = async {
-        for (name, enabled) in off
-            .iter()
-            .map(|n| (n, false))
-            .chain(on.iter().map(|n| (n, true)))
-        {
-            // an unanswered switch may still be applied: it is taken back with the others
-            done.push((name.clone(), enabled));
-            if let Err(e) = toggle(sess, name, enabled).await {
-                let unsure = matches!(e, ToggleErr::Uncertain(_));
-                return Err((
-                    format!("Claude did not confirm the MCP switch: {}", e.text()),
-                    unsure,
-                ));
-            }
-        }
-        let after = if restart {
-            restarted = true;
-            restart_resumed(lv, sess, (flags.clone(), changes.clone()), messages_before)
-                .await
-                .map_err(|e| (e, false))?
-        } else {
-            fresh_snapshot(lv, sess).await.ok_or((
-                "the agent gave no breakdown after the change".to_string(),
-                false,
-            ))?
-        };
-        Ok(after)
-    }
-    .await;
-    // the key the change left, observed (an unreadable config is a failure, not "none")
-    let key_after = match &outcome {
-        Ok(_) => {
-            let lv3 = lv.clone();
-            Some(crate::api::blocking(move || read_key(&lv3)).await?)
-        }
-        Err(_) => None,
-    };
-    let checked: Result<(Value, FolderKey), (String, bool)> = match (outcome, key_after) {
-        (Ok(after), Some(Ok(k))) if k.disabled() == want_disabled => Ok((after, k)),
-        (Ok(_), Some(Ok(k))) => Err((
-            format!(
-                "the folder's switched-off servers are {:?}, not {:?}",
-                k.disabled(),
-                want_disabled
-            ),
-            false,
-        )),
-        (Ok(_), Some(Err(e))) => Err((format!("Claude's config could not be read: {e}"), false)),
-        (Err(e), _) => Err(e),
-        (Ok(_), None) => Err(("internal: no key read".into(), false)),
-    };
-    let (after, key_after) = match checked {
+    let done = establish(lv, sess, restart.then_some((flags, false)), &want_off).await;
+    let (after, key_after) = match done {
         Ok(x) => x,
-        Err((why, unsure)) => {
-            return Err(roll_back(
-                st,
-                lv,
-                sess,
-                &done,
-                restarted,
-                prev_flags,
-                messages_before,
-                &disabled_now,
-                why,
-                unsure,
-            )
-            .await)
-        }
+        Err(why) => return Err(conflict(recover(st, lv, sess, why).await)),
     };
     let v = ContextVersion {
         n,
@@ -701,7 +873,7 @@ async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
         reason: reason.into(),
         restored_from,
         changes,
-        applied_via: match (done.is_empty(), restart) {
+        applied_via: match (off.is_empty() && on.is_empty(), restart) {
             (false, true) => "live+resume",
             (true, true) => "resume",
             _ => "live",
@@ -712,115 +884,24 @@ async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
         total_before,
         total_after: after["total"].as_u64(),
     };
-    let appended = {
-        let (home, sid, v2) = (st.home.clone(), lv.meta.id.clone(), v.clone());
-        crate::api::blocking(move || cv::append(&home, &sid, &v2)).await?
-    };
-    if let Err(e) = appended {
-        return Err(roll_back(
-            st,
-            lv,
-            sess,
-            &done,
-            restarted,
-            prev_flags,
-            messages_before,
-            &disabled_now,
-            format!("the versions file: {e}"),
-            false,
-        )
-        .await);
+    if restart {
+        // committed when Claude confirms the conversation at its next init
+        if let Err(e) = await_confirmation(st, lv, sess, v.clone()).await {
+            return Err(conflict(recover(st, lv, sess, e).await));
+        }
+        return Ok(Json(
+            json!({"ok": true, "confirming": true, "version": version_json(&v)}),
+        ));
     }
-    if restarted {
-        sess.confirm_restart().await;
+    if let Err(e) = commit(st, lv, &sess.stream(), &v).await {
+        return Err(conflict(recover(st, lv, sess, e).await));
     }
-    {
-        let (st3, id3) = (st.clone(), lv.meta.id.clone());
-        let _ = crate::api::blocking(move || clear_op(&st3, &id3)).await;
-    }
-    sess.stream()
-        .aura_event(
-            &lv.meta.id,
-            Body::ContextVersion {
-                n,
-                reason: reason.into(),
-                restored_from,
-                summary: v.changes.summary(),
-                applied_via: v.applied_via.clone(),
-                total_before: v.total_before,
-                total_after: v.total_after,
-            },
-        )
-        .await;
-    st.publish_sessions();
     Ok(Json(json!({"ok": true, "version": version_json(&v)})))
 }
 
-/// Take every change back: the switches in reverse, the previous flags (a restart verified like
-/// any other), then check the folder's key is what it was. Confirmed: the error says nothing
-/// changed. Not confirmed (or a switch's outcome was unknown and the key differs): edits stop
-/// until reconciled. Returns the reply.
-#[allow(clippy::too_many_arguments)]
-async fn roll_back(
-    st: &Arc<AppState>,
-    lv: &Arc<Live>,
-    sess: &mut Session,
-    done: &[(String, bool)],
-    restarted: bool,
-    prev_flags: (Vec<String>, Changes),
-    messages_before: Option<u64>,
-    disabled_before: &[String],
-    why: String,
-    unsure: bool,
-) -> Response {
-    let mut problems: Vec<String> = Vec::new();
-    if unsure {
-        problems.push("a switch's outcome is unknown".into());
-    }
-    if restarted {
-        match restart_resumed(lv, sess, prev_flags, messages_before).await {
-            Ok(_) => sess.confirm_restart().await,
-            Err(e) => problems.push(format!("restarting with the previous settings: {e}")),
-        }
-    }
-    for (name, enabled) in done.iter().rev() {
-        if let Err(e) = toggle(sess, name, !enabled).await {
-            problems.push(format!("taking back {}", e.text()));
-        }
-    }
-    let lv3 = lv.clone();
-    let key = crate::api::blocking(move || read_key(&lv3))
-        .await
-        .map_err(|_| "the read did not finish".to_string())
-        .and_then(|r| r);
-    match &key {
-        Ok(k) if k.disabled() == disabled_before => {
-            // the switches are back; an unknown outcome is settled by what Claude persisted
-            problems.retain(|p| p != "a switch's outcome is unknown");
-        }
-        Ok(k) => problems.push(format!(
-            "the folder's switched-off servers are {:?}, not {:?} as before",
-            k.disabled(),
-            disabled_before
-        )),
-        Err(e) => problems.push(format!("Claude's config could not be read: {e}")),
-    }
-    if problems.is_empty() {
-        let (st3, id3) = (st.clone(), lv.meta.id.clone());
-        let _ = crate::api::blocking(move || clear_op(&st3, &id3)).await;
-        return conflict(format!(
-            "{why}; nothing changed, every change was taken back"
-        ));
-    }
-    let blocked = format!("{why}; {}", problems.join("; "));
-    block(st, lv, sess, blocked.clone()).await;
-    conflict(format!(
-        "{blocked}. Edits are stopped until the session is reconciled (Reconcile)"
-    ))
-}
-
-/// Record what is really active (the folder's key as Claude persisted it, the settings the
-/// running agent was started with) as a new version, and allow edits again.
+/// After an edit whose outcome is not known: bring the last durable version back, verified
+/// ([`recover`]), between turns. It is committed when Claude confirms the conversation at the
+/// next init; until then turns may run (that confirms it) and edits wait.
 pub async fn reconcile(State(st): St, Path(id): Path<String>) -> ApiResult {
     let lv = get_live(&st, &id)?;
     lv.wait_open().await.map_err(conflict)?;
@@ -828,102 +909,41 @@ pub async fn reconcile(State(st): St, Path(id): Path<String>) -> ApiResult {
     let Some(sess) = g.as_mut() else {
         return Err(conflict("the session is closed"));
     };
-    if lock(&lv.edit_blocked).is_none() {
-        return Err(bad(
-            "nothing to reconcile: the version in force is what runs",
-        ));
-    }
+    let why = match gate_now(&st, &lv) {
+        GateNow::Blocked(w) => w,
+        GateNow::Confirming(n) => {
+            return Err(conflict(format!(
+                "v{n} waits for Claude to confirm the conversation: send a prompt"
+            )))
+        }
+        GateNow::Ready => {
+            return Err(bad(
+                "nothing to reconcile: the version in force is what runs",
+            ))
+        }
+    };
     {
         let s = lock(&lv.state);
         if s.closed || s.exited {
-            return Err(conflict("the session is not live: its agent has ended"));
+            return Err(conflict(
+                "the session's agent has ended; start a new session",
+            ));
+        }
+        if s.active || s.queued > 0 {
+            return Err(conflict("a turn is running; reconcile between turns"));
         }
     }
-    let snap = fresh_snapshot(&lv, sess)
-        .await
-        .ok_or_else(|| conflict("the agent gave no breakdown; still stopped"))?;
-    let lv3 = lv.clone();
-    let key = crate::api::blocking(move || read_key(&lv3))
-        .await?
-        .map_err(|e| {
-            conflict(format!(
-                "Claude's config could not be read ({e}); still stopped"
-            ))
-        })?;
-    let (st2, lv2) = (st.clone(), lv.clone());
-    let versions = crate::api::blocking(move || versions_or_start(&st2, &lv2)).await?;
-    let cur = versions
-        .last()
-        .cloned()
-        .unwrap_or_else(|| start_version(&lv));
-    // the servers switched off now that were not at the start (when the start is known)
-    let base = versions
-        .first()
-        .and_then(|v| v.claude_folder_key.as_ref())
-        .map(FolderKey::disabled);
-    // the flags the running agent was started with (a restart that was not confirmed included)
-    let mut changes = cur.changes.clone();
-    if let Some(run) = lock(&lv.running).clone() {
-        changes.skills_off = run.skills_off;
-        changes.system_prompt = run.system_prompt;
-    }
-    if let Some(b) = base {
-        changes.mcp_off = key
-            .disabled()
-            .into_iter()
-            .filter(|s| !b.contains(s))
-            .collect();
-    }
-    let turns = lock(&lv.state).turns.len() as u32;
-    let v = ContextVersion {
-        n: cur.n + 1,
-        at_turn: turns,
-        created_at: now_rfc3339(),
-        reason: "reconcile".into(),
-        restored_from: None,
-        changes,
-        applied_via: "observed".into(),
-        claude_folder_key: Some(key),
-        key_error: None,
-        total_before: None,
-        total_after: snap["total"].as_u64(),
+    let msg = recover(&st, &lv, sess, format!("reconciling ({why})")).await;
+    let waiting = match &*lock(&lv.edit_gate) {
+        EditGate::Confirming(c) => Some(version_json(&c.version)),
+        _ => None,
     };
-    let (home, sid, v2, need_v1) = (
-        st.home.clone(),
-        lv.meta.id.clone(),
-        v.clone(),
-        cv::load(&st.home, &lv.meta.id).is_empty(),
-    );
-    let v1 = start_version(&lv);
-    crate::api::blocking(move || {
-        if need_v1 {
-            cv::append(&home, &sid, &v1)?;
-        }
-        cv::append(&home, &sid, &v2)
-    })
-    .await?
-    .map_err(|e| conflict(format!("the versions file: {e}; still stopped")))?;
-    {
-        let (st3, id3) = (st.clone(), lv.meta.id.clone());
-        let _ = crate::api::blocking(move || clear_op(&st3, &id3)).await;
+    match waiting {
+        Some(v) => Ok(Json(
+            json!({"ok": true, "confirming": true, "version": v, "message": msg}),
+        )),
+        None => Err(conflict(msg)),
     }
-    *lock(&lv.edit_blocked) = None;
-    sess.stream()
-        .aura_event(
-            &lv.meta.id,
-            Body::ContextVersion {
-                n: v.n,
-                reason: "reconcile".into(),
-                restored_from: None,
-                summary: v.changes.summary(),
-                applied_via: v.applied_via.clone(),
-                total_before: None,
-                total_after: v.total_after,
-            },
-        )
-        .await;
-    st.publish_sessions();
-    Ok(Json(json!({"ok": true, "version": version_json(&v)})))
 }
 
 #[derive(Deserialize)]
@@ -940,18 +960,6 @@ const MAX_LINES: usize = 2000;
 /// A transcript line longer than this is skipped; the scan stops after `MAX_SCAN` bytes.
 const MAX_LINE: usize = 4 << 20;
 const MAX_SCAN: u64 = 256 << 20;
-
-/// Open `path` for reading without following a link at its end and without waiting on a FIFO.
-fn open_nofollow(path: &FsPath) -> std::io::Result<std::fs::File> {
-    let mut o = std::fs::OpenOptions::new();
-    o.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    o.open(path)
-}
 
 /// A drawer's text: what fits the budget (bytes and lines), with a note when cut.
 fn budget(text: &str) -> String {
@@ -997,29 +1005,33 @@ fn read_markdown(path: &FsPath, roots: &[PathBuf]) -> Result<String, String> {
     if DENY.iter().any(|d| name.contains(d)) {
         return no("a credential file by its name");
     }
-    let inside = roots
+    // the root the file is under, and the names down to it from there
+    let Some((root, names)) = roots
         .iter()
         .filter_map(|r| std::fs::canonicalize(r).ok())
-        .any(|r| real.starts_with(r));
-    if !inside {
+        .find_map(|r| {
+            let rest = real.strip_prefix(&r).ok()?;
+            let names: Vec<String> = rest
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            (!names.is_empty()).then_some((r, names))
+        })
+    else {
         return no("outside your home and the session's folder");
-    }
-    let f = open_nofollow(&real).map_err(|_| "the file could not be opened".to_string())?;
+    };
+    // opened by going down from the root one folder at a time, never through a link: a folder
+    // replaced after the checks above cannot redirect the open (Unix openat + O_NOFOLLOW;
+    // Windows: each folder opened as itself and pinned)
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let f = aura_core::fsx::open_read_beneath(&root, &names)
+        .map_err(|e| format!("the file could not be opened safely ({e})"))?;
     let meta = f.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return no("not a regular file");
     }
     if meta.len() > MAX_READ {
         return no("larger than 256 KB");
-    }
-    #[cfg(unix)]
-    {
-        // the handle is the file the checks were made on (not one swapped in since)
-        use std::os::unix::fs::MetadataExt;
-        let now = std::fs::symlink_metadata(&real).map_err(|e| e.to_string())?;
-        if (now.dev(), now.ino()) != (meta.dev(), meta.ino()) {
-            return no("the file changed while it was opened");
-        }
     }
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut std::io::Read::take(f, MAX_READ + 1), &mut bytes)
@@ -1102,10 +1114,10 @@ fn recorded_system_prompt(
     agent_sid: &str,
 ) -> Option<(String, String)> {
     let p = crate::statusline::transcript_path(claude_home, cwd, agent_sid)?;
-    let f = open_nofollow(&p).ok()?;
-    if !f.metadata().ok()?.is_file() {
-        return None;
-    }
+    let projects = std::fs::canonicalize(claude_home.join(".claude").join("projects")).ok()?;
+    let dir = p.parent()?.file_name()?.to_string_lossy().into_owned();
+    let file = p.file_name()?.to_string_lossy().into_owned();
+    let f = aura_core::fsx::open_read_beneath(&projects, &[&dir, &file]).ok()?;
     let mut last: Option<String> = None;
     let _ = scan_lines(f, |line| {
         if !line.windows(19).any(|w| w == b"\"api-request-shape\"") {
@@ -1316,6 +1328,22 @@ mod tests {
             assert!(read_markdown(&fifo, std::slice::from_ref(&root)).is_err());
             assert!(t0.elapsed() < std::time::Duration::from_secs(1));
         }
+    }
+
+    #[test]
+    fn the_running_agent_must_agree_with_the_version_server_by_server() {
+        let v = json!({"mcp": {"servers": [
+            {"name": "a", "status": "connected"}, {"name": "b", "status": "disabled"},
+            {"name": "c", "status": "needs-auth"}]}});
+        assert!(mcp_agrees(&v, &["b".into()]).is_ok());
+        let e = mcp_agrees(&v, &[]).unwrap_err();
+        assert!(e.contains("b is off"), "{e}");
+        let e = mcp_agrees(&v, &["a".into(), "b".into()]).unwrap_err();
+        assert!(e.contains("a is on"), "{e}");
+        assert!(
+            mcp_agrees(&json!({}), &[]).is_err(),
+            "no MCP state: not agreed"
+        );
     }
 
     #[test]

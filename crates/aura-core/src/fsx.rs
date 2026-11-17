@@ -185,3 +185,64 @@ mod tests {
         }
     }
 }
+
+/// Open the regular file `root/<names...>` for reading by going down from `root` one directory
+/// at a time, each opened relative to the one above and never through a link, junction or
+/// reparse point (Unix: `openat` with `O_NOFOLLOW`; Windows: each directory opened as itself and
+/// pinned): replacing a folder on the way after a check cannot redirect the open. The last name
+/// must be a regular file (a FIFO is refused at once, never waited on).
+pub fn open_read_beneath(root: &Path, names: &[&str]) -> io::Result<File> {
+    let (dirs, file) = names
+        .split_last()
+        .map(|(f, d)| (d, *f))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    if names
+        .iter()
+        .any(|n| n.is_empty() || *n == "." || *n == ".." || n.contains(['/', '\\']))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a plain name",
+        ));
+    }
+    let chain = crate::snapshot::fsops::open_chain(root, dirs, false)
+        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "a folder on the way is missing"))?;
+    chain.open_file(file, crate::snapshot::fsops::Open::Read)
+}
+
+#[cfg(test)]
+mod beneath_tests {
+    use super::open_read_beneath;
+
+    #[test]
+    fn a_folder_on_the_way_that_is_a_link_is_never_followed() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("sub").join("a.md"), "in").unwrap();
+        std::fs::write(outside.join("a.md"), "out").unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let mut s = String::new();
+        std::io::Read::read_to_string(
+            &mut open_read_beneath(&root, &["sub", "a.md"]).unwrap(),
+            &mut s,
+        )
+        .unwrap();
+        assert_eq!(s, "in");
+        assert!(open_read_beneath(&root, &["..", "outside", "a.md"]).is_err());
+        assert!(open_read_beneath(&root, &["sub/../..", "a.md"]).is_err());
+        #[cfg(unix)]
+        {
+            // the folder is replaced by a link to elsewhere after it was checked
+            std::fs::rename(root.join("sub"), d.path().join("moved")).unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("sub")).unwrap();
+            assert!(
+                open_read_beneath(&root, &["sub", "a.md"]).is_err(),
+                "no link on the way"
+            );
+        }
+    }
+}

@@ -909,6 +909,8 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     })
     .await?
     .map_err(bad)?;
+    let mut planned = planned;
+    planned.spec.env.extend(st.child_env.iter().cloned());
     aura_drivers::timing::mark(&sid, "create.planned");
 
     let m = planned.manifest.clone();
@@ -963,6 +965,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
             &planned.spec.env,
             std::env::var_os("CLAUDE_CONFIG_DIR"),
             &st.claude_home,
+            &planned.spec.cwd,
         ));
     live::lock(&st.sessions).insert(id.clone(), lv.clone());
     drop(slot);
@@ -1114,6 +1117,8 @@ async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
             ev = rx.recv() => match ev {
                 Some(ev) => {
                     ingest(&st, &lv, &ev);
+                    // a restart's first init confirms the conversation it resumed
+                    crate::ctxedit::on_event(&st, &lv, &ev);
                     ctx.note(&st, &lv);
                 }
                 None => break,
@@ -1210,6 +1215,10 @@ pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) 
     let Some(sess) = g.as_mut() else {
         return Err(conflict("the session is closed"));
     };
+    // no turn on a context nobody can vouch for (checked under the lock an edit holds)
+    if let Some(why) = crate::ctxedit::prompt_refusal(&st, &lv) {
+        return Err(conflict(why));
+    }
     let started = {
         let mut s = lock(&lv.state);
         if let Some(r) = refuse_prompt(&s) {
@@ -1256,6 +1265,9 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
     let Some(sess) = g.as_mut() else {
         return Err(conflict("the session is closed"));
     };
+    if let Some(why) = crate::ctxedit::prompt_refusal(&st, &lv) {
+        return Err(conflict(why));
+    }
     let noted = {
         let mut s = lock(&lv.state);
         if let Some(r) = refuse_prompt(&s) {

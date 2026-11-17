@@ -312,6 +312,8 @@ enum Req {
     AbandonSwitch,
     Control(Value, oneshot::Sender<std::result::Result<Value, String>>),
     AbandonControl,
+    /// End the agent at once: its process group is killed (no grace) and reaped.
+    Kill,
 }
 
 /// How long a control request waits for the agent's answer.
@@ -491,6 +493,16 @@ impl<P: Proto> Driver for ProtoDriver<P> {
         }
     }
 
+    async fn kill(&mut self) -> Result<ExitInfo> {
+        if let Some(tx) = self.cmd_tx.take() {
+            let _ = tx.send(Req::Kill).await;
+        }
+        match self.join.take() {
+            Some(j) => j.await.map_err(|e| anyhow!("session task failed: {e}")),
+            None => bail!("session not started"),
+        }
+    }
+
     async fn close(&mut self) -> Result<ExitInfo> {
         if let Some(tx) = self.cmd_tx.take() {
             let _ = tx.send(Req::Cmd(Command::Close)).await;
@@ -665,6 +677,16 @@ async fn actor<P: Proto>(
                     p.on_close(&mut cx);
                     closing = Some(Instant::now() + grace);
                     after_step!();
+                }
+                Some(Req::Kill) => {
+                    // nothing more from this agent: its whole group dies now, then it is reaped
+                    cmds_open = false;
+                    host.kill_group();
+                    killed = true;
+                    if status.is_none() {
+                        let st = (&mut host.exit).await;
+                        status = Some(st.unwrap_or(Status { code: None, signal: None }));
+                    }
                 }
                 Some(Req::Cmd(c)) => { p.command(c, &mut cx); after_step!(); }
                 Some(Req::Switch(model, expect, reply)) => {

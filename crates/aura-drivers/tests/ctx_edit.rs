@@ -179,3 +179,60 @@ async fn a_restarted_agent_keeps_the_session_clock() {
     s.close().await.unwrap();
     drain.await.unwrap();
 }
+
+/// A hard restart kills the agent's process at once and reaps it before the new one starts:
+/// nothing the old one still does can land afterwards.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_hard_restart_kills_and_reaps_the_old_agent_first() {
+    use aura_drivers::launch::{plan, PlanOpts};
+    use aura_drivers::session::{Session, SessionOpts};
+    let d = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let reg = aura_core::registry::Registry::builtin().unwrap();
+    let argv = vec![
+        python().to_string(),
+        fixture("agent_claude.py"),
+        "ctx".to_string(),
+        String::new(),
+    ];
+    let p = plan(
+        &reg,
+        &PlanOpts {
+            agent: "claude".into(),
+            cwd: d.path().to_path_buf(),
+            argv_override: Some(argv),
+            ..PlanOpts::default()
+        },
+        aura_core::routes::Gateway::default,
+    )
+    .unwrap();
+    let (tx, mut rx) = mpsc::channel(4096);
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let mut s = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    s.prompt("one").await.unwrap();
+    for _ in 0..100 {
+        if s.agent_session_id().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let old = s.info.pid.unwrap() as i32;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let info = s.restart_how(vec![], true).await.unwrap();
+    // the old pid is gone (killed and reaped: not even a zombie)
+    let alive = unsafe { libc::kill(old, 0) } == 0;
+    assert!(!alive, "the old agent {old} still exists");
+    assert_ne!(info.pid, Some(old as u32));
+    s.close().await.unwrap();
+    drain.await.unwrap();
+}

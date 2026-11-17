@@ -8,30 +8,16 @@
 mod common;
 use common::*;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::path::Path;
 
-static CFG: LazyLock<tempfile::TempDir> = LazyLock::new(|| {
-    let d = tempfile::tempdir().unwrap();
-    std::env::set_var("CLAUDE_CONFIG_DIR", d.path());
-    d
-});
-
-fn cfg() -> PathBuf {
-    CFG.path().to_path_buf()
-}
-
-async fn claude(mode: &str) -> (Srv, String, Ws) {
-    let _ = cfg();
-    let mut argv = fake("agent_claude.py", mode);
-    argv.push(String::new());
-    let s = Srv::new(&[("claude", argv)]).await;
+async fn claude(mode: &str) -> (Srv, String, Ws, tempfile::TempDir) {
+    let (s, cfg) = claude_srv(mode).await;
     let mut ws = s.ws().await;
     let _ = ws.next().await;
     let id = s.start_session("claude", "bypass").await;
     turn(&s, &mut ws, &id, "one").await;
     ws.until(|m| is_event(m, &id, "context_usage")).await;
-    (s, id, ws)
+    (s, id, ws, cfg)
 }
 
 async fn turn(s: &Srv, ws: &mut Ws, id: &str, text: &str) {
@@ -43,12 +29,8 @@ async fn turn(s: &Srv, ws: &mut Ws, id: &str, text: &str) {
     ws.until(|m| is_event(m, id, "turn_end")).await;
 }
 
-fn key(repo: &Path) -> Value {
-    let c: Value = serde_json::from_str(
-        &std::fs::read_to_string(cfg().join(".claude.json")).unwrap_or_default(),
-    )
-    .unwrap_or(Value::Null);
-    c["projects"][claude_folder_key(repo).as_str()]["disabledMcpServers"].clone()
+fn key(cfg: &tempfile::TempDir, repo: &Path) -> Value {
+    folder_key_in(cfg.path(), repo)
 }
 
 fn category(v: &Value, id: &str) -> u64 {
@@ -73,10 +55,10 @@ async fn apply(s: &Srv, id: &str, body: Value) -> (u16, Value) {
 /// server's own idea of the home folder.
 #[tokio::test]
 async fn the_key_is_read_where_the_child_keeps_its_config() {
-    let (s, id, _ws) = claude("ctx").await;
+    let (s, id, _ws, cfg) = claude("ctx").await;
     let (st, v) = apply(&s, &id, json!({"mcp_off": ["claude.ai Fake Docs"]})).await;
     assert_eq!(st, 200, "{v}");
-    assert_eq!(key(&s.repo()), json!(["claude.ai Fake Docs"]));
+    assert_eq!(key(&cfg, &s.repo()), json!(["claude.ai Fake Docs"]));
     assert_eq!(
         v["version"]["claude_folder_key"]["disabledMcpServers"],
         json!(["claude.ai Fake Docs"]),
@@ -95,7 +77,7 @@ async fn the_key_is_read_where_the_child_keeps_its_config() {
 /// Finding 1: the versions limit is checked before anything is switched.
 #[tokio::test]
 async fn the_versions_limit_is_checked_before_anything_changes() {
-    let (s, id, _ws) = claude("ctx").await;
+    let (s, id, _ws, cfg) = claude("ctx").await;
     let f = s
         .home
         .path()
@@ -108,7 +90,7 @@ async fn the_versions_limit_is_checked_before_anything_changes() {
     std::fs::write(&f, rows).unwrap();
     let (st, v) = apply(&s, &id, json!({"mcp_off": ["claude.ai Fake Docs"]})).await;
     assert_eq!(st, 409, "{v}");
-    assert_eq!(key(&s.repo()), Value::Null, "nothing was switched");
+    assert_eq!(key(&cfg, &s.repo()), Value::Null, "nothing was switched");
     s.stop().await;
 }
 
@@ -116,7 +98,7 @@ async fn the_versions_limit_is_checked_before_anything_changes() {
 /// previous flags; no version is written, the conversation goes on as before.
 #[tokio::test]
 async fn a_restart_the_agent_refuses_is_rolled_back() {
-    let (s, id, mut ws) = claude("ctxbadprompt").await;
+    let (s, id, mut ws, cfg) = claude("ctxbadprompt").await;
     let (st, v) = apply(
         &s,
         &id,
@@ -128,10 +110,14 @@ async fn a_restart_the_agent_refuses_is_rolled_back() {
         v["error"]
             .as_str()
             .unwrap_or("")
-            .contains("nothing changed"),
+            .contains("nothing of the change is in force"),
         "{v}"
     );
-    assert_eq!(key(&s.repo()), json!([]), "the MCP switch was taken back");
+    assert_eq!(
+        key(&cfg, &s.repo()),
+        Value::Null,
+        "the MCP switch never happened: the agent was brought back first"
+    );
     let e = s
         .get_json(&format!("/api/v1/sessions/{id}/context/edit"))
         .await;
@@ -155,7 +141,7 @@ async fn a_restart_the_agent_refuses_is_rolled_back() {
 /// restart; edits stop until the state is reconciled.
 #[tokio::test]
 async fn a_restart_that_loses_the_conversation_blocks_edits() {
-    let (s, id, _ws) = claude("ctxnoresume").await;
+    let (s, id, _ws, _cfg) = claude("ctxnoresume").await;
     let (st, v) = apply(&s, &id, json!({"append_prompt": "x"})).await;
     assert_eq!(st, 409, "{v}");
     let e = s
@@ -175,7 +161,7 @@ async fn a_restart_that_loses_the_conversation_blocks_edits() {
 /// history before it.
 #[tokio::test]
 async fn a_restart_keeps_the_conversation() {
-    let (s, id, _ws) = claude("ctx").await;
+    let (s, id, _ws, _cfg) = claude("ctx").await;
     let before = category(
         &s.get_json(&format!("/api/v1/sessions/{id}/context")).await,
         "messages",
@@ -194,7 +180,7 @@ async fn a_restart_keeps_the_conversation() {
 /// and a server named twice is refused.
 #[tokio::test]
 async fn the_preview_never_invents_a_total_and_refuses_repeats() {
-    let (s, id, _ws) = claude("ctx").await;
+    let (s, id, _ws, _cfg) = claude("ctx").await;
     let (st, _) = apply(&s, &id, json!({"mcp_off": ["claude.ai Fake Docs"]})).await;
     assert_eq!(st, 200);
     let p = s
@@ -217,7 +203,7 @@ async fn the_preview_never_invents_a_total_and_refuses_repeats() {
 /// Finding 10: the MCP drawer counts the session's calls of the server's tools.
 #[tokio::test]
 async fn the_mcp_drawer_counts_the_session_s_calls() {
-    let (s, id, _ws) = claude("ctxmcp").await;
+    let (s, id, _ws, _cfg) = claude("ctxmcp").await;
     let m = s
         .get_json(&format!(
             "/api/v1/sessions/{id}/context/item?kind=mcp&name=claude.ai%20Fake%20Docs"

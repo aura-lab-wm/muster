@@ -268,3 +268,28 @@ pub fn claude_folder_key(p: &Path) -> String {
     };
     plain.replace('\\', "/")
 }
+
+/// A server whose Claude is the fake in `mode`, with its OWN config folder (the child's
+/// CLAUDE_CONFIG_DIR: no test shares a config file with another).
+#[allow(dead_code)]
+pub async fn claude_srv(mode: &str) -> (Srv, tempfile::TempDir) {
+    let cfg = tempfile::tempdir().unwrap();
+    let dir = cfg.path().to_string_lossy().into_owned();
+    let mut argv = fake("agent_claude.py", mode);
+    argv.push(String::new());
+    let s = Srv::with(&[("claude", argv)], move |c| {
+        c.child_env = vec![("CLAUDE_CONFIG_DIR".into(), dir)];
+    })
+    .await;
+    (s, cfg)
+}
+
+/// The folder's `disabledMcpServers` in a config folder (`null` when not there).
+#[allow(dead_code)]
+pub fn folder_key_in(cfg: &Path, repo: &Path) -> Value {
+    let c: Value = serde_json::from_str(
+        &std::fs::read_to_string(cfg.join(".claude.json")).unwrap_or_default(),
+    )
+    .unwrap_or(Value::Null);
+    c["projects"][claude_folder_key(repo).as_str()]["disabledMcpServers"].clone()
+}

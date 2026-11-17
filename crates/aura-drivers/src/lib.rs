@@ -213,6 +213,8 @@ pub trait Driver: Send {
     /// One control request of aura's context edits (Claude's `mcp_toggle`), waited for: `Ok` is
     /// the agent's response object. Agents with no such request refuse it.
     fn control(&mut self, req: Value) -> impl Future<Output = Result<Value>> + Send;
+    /// Kill the agent's process group at once (no grace) and reap it.
+    fn kill(&mut self) -> impl Future<Output = Result<ExitInfo>> + Send;
     /// Graceful close, then kill the process group after the grace period; always reaps.
     fn close(&mut self) -> impl Future<Output = Result<ExitInfo>> + Send;
 }
@@ -270,6 +272,13 @@ impl Driver for AnyDriver {
             AnyDriver::Acp(d) => d.control(req).await,
             AnyDriver::ClaudeStream(d) => d.control(req).await,
             AnyDriver::CodexAppServer(d) => d.control(req).await,
+        }
+    }
+    async fn kill(&mut self) -> Result<ExitInfo> {
+        match self {
+            AnyDriver::Acp(d) => d.kill().await,
+            AnyDriver::ClaudeStream(d) => d.kill().await,
+            AnyDriver::CodexAppServer(d) => d.kill().await,
         }
     }
     async fn close(&mut self) -> Result<ExitInfo> {

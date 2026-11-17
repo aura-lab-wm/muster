@@ -8,23 +8,12 @@ use serde_json::{json, Value};
 
 const SECRET_LINE: &str = "Answer in French. FAKE-TOKEN-1";
 
-/// The fake Claude keeps its config where the real one does: `$CLAUDE_CONFIG_DIR` (this binary's
-/// own, for the whole process), and the server reads the key there.
-static CFG: std::sync::LazyLock<tempfile::TempDir> = std::sync::LazyLock::new(|| {
-    let d = tempfile::tempdir().unwrap();
-    std::env::set_var("CLAUDE_CONFIG_DIR", d.path());
-    d
-});
-
-async fn claude() -> (Srv, String, Ws, std::path::PathBuf) {
-    let user = CFG.path().to_path_buf();
-    let mut argv = fake("agent_claude.py", "ctx");
-    argv.push(String::new());
-    let s = Srv::new(&[("claude", argv)]).await;
+async fn claude() -> (Srv, String, Ws, tempfile::TempDir) {
+    let (s, cfg) = claude_srv("ctx").await;
     let mut ws = s.ws().await;
     let _ = ws.next().await;
     let id = s.start_session("claude", "bypass").await;
-    (s, id, ws, user)
+    (s, id, ws, cfg)
 }
 
 async fn turn(s: &Srv, ws: &mut Ws, id: &str, text: &str) {
@@ -37,11 +26,7 @@ async fn turn(s: &Srv, ws: &mut Ws, id: &str, text: &str) {
 }
 
 fn key(user: &std::path::Path, repo: &std::path::Path) -> Value {
-    let cfg: Value = serde_json::from_str(
-        &std::fs::read_to_string(user.join(".claude.json")).unwrap_or_default(),
-    )
-    .unwrap_or(Value::Null);
-    cfg["projects"][claude_folder_key(repo).as_str()]["disabledMcpServers"].clone()
+    folder_key_in(user, repo)
 }
 
 fn category(v: &Value, id: &str) -> u64 {
@@ -56,7 +41,8 @@ fn category(v: &Value, id: &str) -> u64 {
 
 #[tokio::test]
 async fn versions_switch_mcp_live_restart_for_the_prompt_and_bring_v1_back() {
-    let (s, id, mut ws, user) = claude().await;
+    let (s, id, mut ws, cfgdir) = claude().await;
+    let user = cfgdir.path();
     turn(&s, &mut ws, &id, "one").await;
     ws.until(|m| is_event(m, &id, "context_usage")).await;
     let base = format!("/api/v1/sessions/{id}/context");
@@ -98,7 +84,7 @@ async fn versions_switch_mcp_live_restart_for_the_prompt_and_bring_v1_back() {
     assert_eq!(p["restart"], false);
     assert!(p["cache_warning"]["tokens"].is_u64());
     assert_eq!(
-        key(&user, &s.repo()),
+        key(user, &s.repo()),
         Value::Null,
         "a preview switches nothing"
     );
@@ -118,7 +104,7 @@ async fn versions_switch_mcp_live_restart_for_the_prompt_and_bring_v1_back() {
         .await;
     assert_eq!(v2["version"]["n"], 2);
     assert_eq!(v2["version"]["applied_via"], "live");
-    assert_eq!(key(&user, &s.repo()), json!(["claude.ai Fake Docs"]));
+    assert_eq!(key(user, &s.repo()), json!(["claude.ai Fake Docs"]));
     assert!(
         v2["version"]["total_after"].as_u64() < v2["version"]["total_before"].as_u64(),
         "{v2}"
@@ -138,6 +124,20 @@ async fn versions_switch_mcp_live_restart_for_the_prompt_and_bring_v1_back() {
         .await;
     assert_eq!(v3["version"]["applied_via"], "resume");
     assert_eq!(v3["version"]["changes"]["system_prompt"]["lines"], 1);
+    // committed only when Claude's next init names the conversation it resumed
+    assert_eq!(v3["confirming"], true, "{v3}");
+    let e = s.get_json(&format!("{base}/edit")).await;
+    assert_eq!(e["gate"], "confirming", "{e}");
+    let v = s.get_json(&base).await;
+    assert!(
+        category(&v, "system_prompt") > 5000,
+        "the prompt category grew"
+    );
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "three"}),
+    )
+    .await;
     let seen = ws
         .until(|m| is_event(m, &id, "context_version") && m["event"]["n"] == 3)
         .await;
@@ -145,12 +145,7 @@ async fn versions_switch_mcp_live_restart_for_the_prompt_and_bring_v1_back() {
         !seen.iter().any(|m| is_event(m, &id, "exited")),
         "the agent aura restarted is not the session's end"
     );
-    let v = s.get_json(&base).await;
-    assert!(
-        category(&v, "system_prompt") > 5000,
-        "the prompt category grew"
-    );
-    turn(&s, &mut ws, &id, "three").await;
+    ws.until(|m| is_event(m, &id, "turn_end")).await;
     let d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
     assert_eq!(d["turns"].as_array().unwrap().len(), 3, "{d}");
 
@@ -180,7 +175,8 @@ async fn versions_switch_mcp_live_restart_for_the_prompt_and_bring_v1_back() {
     assert_eq!(v4["version"]["n"], 4);
     assert_eq!(v4["version"]["restored_from"], 1);
     assert_eq!(v4["version"]["applied_via"], "live+resume");
-    assert_eq!(key(&user, &s.repo()), json!([]));
+    assert_eq!(v4["confirming"], true);
+    assert_eq!(key(user, &s.repo()), json!([]));
     let v = s.get_json(&base).await;
     assert_eq!(category(&v, "system_prompt"), 5000);
     let docs = v["latest"]["mcp"]["servers"]
@@ -191,8 +187,16 @@ async fn versions_switch_mcp_live_restart_for_the_prompt_and_bring_v1_back() {
         .cloned()
         .unwrap();
     assert_eq!(docs["status"], "connected");
-    turn(&s, &mut ws, &id, "four").await;
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "four"}),
+    )
+    .await;
+    ws.until(|m| is_event(m, &id, "context_version") && m["event"]["n"] == 4)
+        .await;
+    ws.until(|m| is_event(m, &id, "turn_end")).await;
     // the view carries the versions for the markers
+    let v = s.get_json(&base).await;
     let marks = v["versions"].as_array().unwrap();
     assert_eq!(marks.len(), 3, "v2..v4 announced in the events: {marks:?}");
     let e = s.get_json(&format!("{base}/edit")).await;
@@ -210,7 +214,7 @@ async fn versions_switch_mcp_live_restart_for_the_prompt_and_bring_v1_back() {
         .await
         .unwrap();
     assert_eq!(r.status(), 403);
-    assert_eq!(key(&user, &s.repo()), json!([]));
+    assert_eq!(key(user, &s.repo()), json!([]));
     s.stop().await;
 }
 

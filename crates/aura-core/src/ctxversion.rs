@@ -128,27 +128,142 @@ pub fn path_of(home: &Path, id: &str) -> Option<PathBuf> {
     crate::transcript::dir_of(home, id).map(|d| d.join("context-versions.jsonl"))
 }
 
-/// Every version of the session, in order (none when there is no file).
+/// Every version of the session, in order (none when there is no file). Only whole rows count:
+/// a final line without its newline (a torn write of an older build) is not a version.
 pub fn load(home: &Path, id: &str) -> Vec<ContextVersion> {
     let Some(p) = path_of(home, id) else {
         return Vec::new();
     };
-    crate::record::read_jsonl(&p)
-        .into_iter()
-        .filter_map(|v| serde_json::from_value(v).ok())
+    let Ok(bytes) = std::fs::read(&p) else {
+        return Vec::new();
+    };
+    let whole = match bytes.iter().rposition(|b| *b == b'\n') {
+        Some(i) => &bytes[..=i],
+        None => &bytes[..0],
+    };
+    String::from_utf8_lossy(whole)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
         .take(MAX_VERSIONS)
         .collect()
 }
 
-/// Append one version (the file and its folder are created private).
+/// Replace `<dir>/<name>` as a whole: the bytes go to a new private temporary file in the same
+/// folder, are synced, and the file is renamed over the old one (then the folder is synced), so a
+/// reader sees the old file or the new one, never a torn one. `write` writes the bytes (a test
+/// injects a short write or a full disk); on any failure the old file is left as it was and the
+/// temporary file is removed.
+pub fn write_atomic(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    write: &mut dyn FnMut(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    crate::fsx::create_private_dir_all(dir)?;
+    let tmp = dir.join(format!(
+        ".{name}.tmp-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let done = (|| {
+        let mut f = crate::fsx::create_new_private_file(&tmp)?;
+        write(&mut f, bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, dir.join(name))?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// Append one version: the whole file is written anew ([`write_atomic`]).
 pub fn append(home: &Path, id: &str, v: &ContextVersion) -> std::io::Result<()> {
+    append_with(home, id, v, &mut |f, b| f.write_all(b))
+}
+
+/// [`append`] with the bytes written by `write` (fault injection in tests).
+pub fn append_with(
+    home: &Path,
+    id: &str,
+    v: &ContextVersion,
+    write: &mut dyn FnMut(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let p = path_of(home, id)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a session id"))?;
-    if load(home, id).len() >= MAX_VERSIONS {
+    let mut rows = load(home, id);
+    if rows.len() >= MAX_VERSIONS {
         return Err(std::io::Error::other("too many context versions"));
     }
-    let row = serde_json::to_value(v).map_err(std::io::Error::other)?;
-    crate::record::append_jsonl(&p, &row)
+    rows.push(v.clone());
+    let mut text = String::new();
+    for r in &rows {
+        text.push_str(&serde_json::to_string(r).map_err(std::io::Error::other)?);
+        text.push('\n');
+    }
+    let dir = p
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no folder"))?;
+    write_atomic(dir, "context-versions.jsonl", text.as_bytes(), write)
+}
+
+/// The operation in flight (`context-op.json`): written before the first change, removed when
+/// the change is committed or every change was taken back and confirmed.
+pub fn op_path(home: &Path, id: &str) -> Option<PathBuf> {
+    crate::transcript::dir_of(home, id).map(|d| d.join("context-op.json"))
+}
+
+/// What the operation record says.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OpRecord {
+    None,
+    Some(Value),
+    /// There, but unreadable or not JSON (a partial record): the outcome is unknown.
+    Partial(String),
+}
+
+pub fn read_op(home: &Path, id: &str) -> OpRecord {
+    let Some(p) = op_path(home, id) else {
+        return OpRecord::Partial("not a session id".into());
+    };
+    match std::fs::read(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => OpRecord::None,
+        Err(e) => OpRecord::Partial(e.to_string()),
+        Ok(b) => match serde_json::from_slice::<Value>(&b) {
+            Ok(v) if v.is_object() => OpRecord::Some(v),
+            _ => OpRecord::Partial("the record is not whole".into()),
+        },
+    }
+}
+
+/// Write the operation record as a whole ([`write_atomic`]).
+pub fn write_op(home: &Path, id: &str, op: &Value) -> std::io::Result<()> {
+    let p = op_path(home, id).ok_or_else(|| std::io::Error::other("not a session id"))?;
+    let dir = p
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no folder"))?;
+    write_atomic(
+        dir,
+        "context-op.json",
+        op.to_string().as_bytes(),
+        &mut |f, b| f.write_all(b),
+    )
+}
+
+/// Remove the operation record; a failure is returned (a record left behind keeps edits stopped).
+pub fn clear_op(home: &Path, id: &str) -> std::io::Result<()> {
+    let p = op_path(home, id).ok_or_else(|| std::io::Error::other("not a session id"))?;
+    match std::fs::remove_file(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
 }
 
 /// Check a system prompt text before it is stored: not empty, bounded, no NUL.
@@ -236,6 +351,7 @@ pub fn claude_config_path(
     child_env: &[(String, String)],
     inherited_dir: Option<std::ffi::OsString>,
     home: &Path,
+    child_cwd: &Path,
 ) -> PathBuf {
     let own = child_env
         .iter()
@@ -243,7 +359,8 @@ pub fn claude_config_path(
         .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
         .map(|(_, v)| std::ffi::OsString::from(v));
     match own.or(inherited_dir).filter(|v| !v.is_empty()) {
-        Some(d) => PathBuf::from(d).join(".claude.json"),
+        // a relative folder is the child's: it runs in its own working directory
+        Some(d) => child_cwd.join(PathBuf::from(d)).join(".claude.json"),
         None => home.join(".claude.json"),
     }
 }
@@ -430,22 +547,104 @@ mod tests {
     fn the_config_is_the_child_s() {
         let h = Path::new("/h");
         assert_eq!(
-            claude_config_path(&[], None, h),
+            claude_config_path(&[], None, h, Path::new("/work")),
             Path::new("/h/.claude.json")
         );
         assert_eq!(
-            claude_config_path(&[], Some("/inh".into()), h),
+            claude_config_path(&[], Some("/inh".into()), h, Path::new("/work")),
             Path::new("/inh/.claude.json")
         );
         let own = [("CLAUDE_CONFIG_DIR".to_string(), "/own".to_string())];
         assert_eq!(
-            claude_config_path(&own, Some("/inh".into()), h),
+            claude_config_path(&own, Some("/inh".into()), h, Path::new("/work")),
             Path::new("/own/.claude.json")
         );
         assert_eq!(
-            claude_config_path(&[], Some("".into()), h),
+            claude_config_path(&[], Some("".into()), h, Path::new("/work")),
             Path::new("/h/.claude.json")
         );
+    }
+
+    #[test]
+    fn a_relative_config_folder_is_the_child_s_working_directory_s() {
+        let rel = [("CLAUDE_CONFIG_DIR".to_string(), "cfg".to_string())];
+        let got = claude_config_path(&rel, None, Path::new("/h"), Path::new("/work"));
+        assert!(got.is_absolute(), "{got:?}");
+        assert_eq!(got, Path::new("/work/cfg/.claude.json"));
+    }
+
+    #[test]
+    fn a_torn_final_row_is_not_a_version() {
+        let d = tempfile::tempdir().unwrap();
+        let p = path_of(d.path(), ID).unwrap();
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let row = |n: u32| {
+            serde_json::to_string(&ContextVersion {
+                n,
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        std::fs::write(&p, format!("{}\n{}", row(1), row(2))).unwrap();
+        assert_eq!(
+            load(d.path(), ID).iter().map(|v| v.n).collect::<Vec<_>>(),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_versions_file_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        append(
+            d.path(),
+            ID,
+            &ContextVersion {
+                n: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let p = path_of(d.path(), ID).unwrap();
+        let before = std::fs::read(&p).unwrap();
+        let v2 = ContextVersion {
+            n: 2,
+            ..Default::default()
+        };
+        // a short write that then fails, and a full disk
+        let short = append_with(d.path(), ID, &v2, &mut |f, b| {
+            f.write_all(&b[..b.len() - 3])?;
+            Err(std::io::Error::other("short write"))
+        });
+        assert!(short.is_err());
+        let full = append_with(d.path(), ID, &v2, &mut |_, _| {
+            Err(std::io::Error::other(
+                "No space left on device (os error 28)",
+            ))
+        });
+        assert!(full.is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), before, "never a torn tail");
+        assert_eq!(load(d.path(), ID).len(), 1);
+        let leftovers: Vec<_> = std::fs::read_dir(p.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "no temporary file left");
+        append(d.path(), ID, &v2).unwrap();
+        assert_eq!(load(d.path(), ID).len(), 2);
+    }
+
+    #[test]
+    fn a_partial_operation_record_is_unknown_not_absent() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(read_op(d.path(), ID), OpRecord::None);
+        write_op(d.path(), ID, &serde_json::json!({"n": 2})).unwrap();
+        assert!(matches!(read_op(d.path(), ID), OpRecord::Some(_)));
+        std::fs::write(op_path(d.path(), ID).unwrap(), "{\"n\": 2").unwrap();
+        assert!(matches!(read_op(d.path(), ID), OpRecord::Partial(_)));
+        clear_op(d.path(), ID).unwrap();
+        assert_eq!(read_op(d.path(), ID), OpRecord::None);
+        clear_op(d.path(), ID).unwrap();
     }
 
     #[test]

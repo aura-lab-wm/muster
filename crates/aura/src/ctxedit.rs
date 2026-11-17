@@ -218,6 +218,9 @@ fn report(status: u16, v: &Value, json_out: bool) -> Result<ExitCode> {
     let ver = parse_version(v)?;
     if !json_out {
         println!("{}", version_line(&ver));
+        if v["confirming"] == true {
+            println!("  committed when Claude confirms the conversation at the next turn");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -258,6 +261,20 @@ pub fn apply(
         &token,
         &format!("/api/v1/sessions/{id}/context/apply"),
         &serde_json::to_value(&p)?,
+    )?;
+    report(status, &v, json_out)
+}
+
+/// `aura sessions context reconcile <id>`.
+pub fn reconcile(query: &str, server: Option<String>, json_out: bool) -> Result<ExitCode> {
+    let home = aura_core::paths::aura_home();
+    let id = crate::sessions::resolve_session(&home, query)?;
+    let (port, token) = server_of(server)?;
+    let (status, v) = post(
+        port,
+        &token,
+        &format!("/api/v1/sessions/{id}/context/reconcile"),
+        &json!({}),
     )?;
     report(status, &v, json_out)
 }

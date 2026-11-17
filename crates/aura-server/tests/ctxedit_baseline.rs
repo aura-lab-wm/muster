@@ -8,12 +8,15 @@ use serde_json::json;
 #[tokio::test]
 async fn an_unobserved_baseline_is_never_brought_back() {
     let cfg = tempfile::tempdir().unwrap();
-    std::env::set_var("CLAUDE_CONFIG_DIR", cfg.path());
     let file = cfg.path().join(".claude.json");
     std::fs::write(&file, "{ not json").unwrap();
     let mut argv = fake("agent_claude.py", "ctx");
     argv.push(String::new());
-    let s = Srv::new(&[("claude", argv)]).await;
+    let dir = cfg.path().to_string_lossy().into_owned();
+    let s = Srv::with(&[("claude", argv)], move |c| {
+        c.child_env = vec![("CLAUDE_CONFIG_DIR".into(), dir)];
+    })
+    .await;
     let mut ws = s.ws().await;
     let _ = ws.next().await;
     let id = s.start_session("claude", "bypass").await;
