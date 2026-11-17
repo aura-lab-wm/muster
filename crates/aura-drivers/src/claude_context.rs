@@ -161,6 +161,49 @@ pub(crate) fn snapshot(ctx: &Value, mcp: Option<&Value>, turn: u32, home: &str) 
         memory_files,
         messages,
         tool_calls: Vec::new(),
+        details: Some(details(ctx, home)),
+    }
+}
+
+/// The itemised lists of a `get_context_usage` answer: every MCP tool (server, tokens, loaded or
+/// deferred), the server instructions, the skills (`skills.skillFrontmatter[{name, source, path,
+/// tokens}]`, PROVEN 2.1.326, 2026-11-17: no description in it) and the custom agents
+/// (`agents[{agentType, source, path, tokens}]`).
+fn details(ctx: &Value, home: &str) -> ContextDetails {
+    let item = |name: &str, x: &Value| ContextItem {
+        name: name.to_string(),
+        source: s(x, "source").unwrap_or("").to_string(),
+        path: tilde(s(x, "path").unwrap_or(""), home),
+        tokens: n(x, "tokens"),
+    };
+    ContextDetails {
+        mcp_tools: arr(ctx, "mcpTools")
+            .iter()
+            .map(|t| McpToolTokens {
+                server: s(t, "serverName").unwrap_or("").to_string(),
+                name: s(t, "name").unwrap_or("").to_string(),
+                tokens: n(t, "tokens"),
+                loaded: t.get("isLoaded").and_then(Value::as_bool).unwrap_or(false),
+            })
+            .collect(),
+        mcp_instructions: arr(ctx, "mcpInstructions")
+            .iter()
+            .map(|i| NamedTokens {
+                name: s(i, "serverName").unwrap_or("").to_string(),
+                tokens: n(i, "tokens"),
+            })
+            .collect(),
+        skills: ctx
+            .get("skills")
+            .map(|k| arr(k, "skillFrontmatter"))
+            .unwrap_or(&[])
+            .iter()
+            .map(|x| item(s(x, "name").unwrap_or(""), x))
+            .collect(),
+        agents: arr(ctx, "agents")
+            .iter()
+            .map(|x| item(s(x, "agentType").unwrap_or(""), x))
+            .collect(),
     }
 }
 

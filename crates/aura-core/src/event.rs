@@ -137,6 +137,46 @@ pub struct ContextSnapshot {
     /// Tool calls aura counted in this session, by tool name (MCP tools as `mcp__<server>__<tool>`).
     #[serde(default)]
     pub tool_calls: Vec<ToolCallCount>,
+    /// The itemised lists behind the counts (each MCP tool, skill, custom agent), for the layer
+    /// drawers. Large, so a driver sends them only when they changed since its last snapshot; the
+    /// server keeps the last ones apart from the breakdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ContextDetails>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextDetails {
+    #[serde(default)]
+    pub mcp_tools: Vec<McpToolTokens>,
+    /// Server instructions: the server's name and their tokens.
+    #[serde(default)]
+    pub mcp_instructions: Vec<NamedTokens>,
+    #[serde(default)]
+    pub skills: Vec<ContextItem>,
+    #[serde(default)]
+    pub agents: Vec<ContextItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct McpToolTokens {
+    /// The server as the tool names write it (`claude_ai_Gmail`).
+    pub server: String,
+    pub name: String,
+    pub tokens: u64,
+    /// In context now (`true`) or loaded only on demand (deferred).
+    pub loaded: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextItem {
+    pub name: String,
+    /// Where the agent loads it from ("userSettings", "plugin", ...).
+    #[serde(default)]
+    pub source: String,
+    /// Its file, `~/` for the home folder.
+    #[serde(default)]
+    pub path: String,
+    pub tokens: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -323,6 +363,23 @@ pub enum Body {
         code: Option<i32>,
         signal: Option<i32>,
     },
+    /// aura changed what the agent's context holds (see `ctxversion`): version `n` is in force
+    /// from here. No prompt text, only what changed.
+    ContextVersion {
+        n: u32,
+        /// "start", "apply" or "restore".
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restored_from: Option<u32>,
+        /// "−1 MCP · prompt +1 line".
+        summary: String,
+        /// "live", "resume" or "live+resume".
+        applied_via: String,
+        #[serde(default)]
+        total_before: Option<u64>,
+        #[serde(default)]
+        total_after: Option<u64>,
+    },
     /// Not in the step-2 table: a non-fatal banner (a model mismatch, a launch warning).
     Notice {
         level: String,
@@ -475,6 +532,31 @@ impl Event {
                     .chain(m.attachments_by_type.iter_mut())
                     .for_each(|t| n(&mut t.name));
                 snapshot.tool_calls.iter_mut().for_each(|t| n(&mut t.name));
+                if let Some(d) = &mut snapshot.details {
+                    d.mcp_tools.iter_mut().for_each(|t| {
+                        n(&mut t.server);
+                        n(&mut t.name);
+                    });
+                    d.mcp_instructions.iter_mut().for_each(|t| n(&mut t.name));
+                    d.skills
+                        .iter_mut()
+                        .chain(d.agents.iter_mut())
+                        .for_each(|i| {
+                            n(&mut i.name);
+                            n(&mut i.source);
+                            n(&mut i.path);
+                        });
+                }
+            }
+            Body::ContextVersion {
+                reason,
+                summary,
+                applied_via,
+                ..
+            } => {
+                *reason = c(reason);
+                *summary = sanitize::mask_secrets(&c(summary));
+                *applied_via = c(applied_via);
             }
             Body::TurnEnd { stop_reason, .. } => *stop_reason = c(stop_reason),
             Body::Error { message, .. } => *message = sanitize::mask_secrets(&c(message)),
@@ -598,6 +680,7 @@ impl EventMasker {
                     | Body::Plan { .. }
                     | Body::Compaction { .. }
                     | Body::SessionStarted { .. }
+                    | Body::ContextVersion { .. }
                     | Body::Notice { .. }
             );
             if !passive {

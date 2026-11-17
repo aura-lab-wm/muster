@@ -138,6 +138,8 @@ pub struct ClaudeStream {
     expect: Option<(String, Expect)>,
     /// The id of aura's control request (`aura-ctl-N`, an `mcp_toggle`) waiting for its answer.
     ctl_waiting: Option<String>,
+    /// The itemised lists last sent (a snapshot carries them only when they changed).
+    sent_details: Option<aura_core::event::ContextDetails>,
 }
 
 /// The control requests aura may send for a context edit: `mcp_toggle` only (PROVEN 2.1.326,
@@ -732,7 +734,14 @@ impl ClaudeStream {
         };
         let home = aura_core::paths::home().to_string_lossy().into_owned();
         // the tool calls are counted by the server, from the session's `tool_call` events
-        let snapshot = crate::claude_context::snapshot(&ctx, p.mcp.as_ref(), p.turn, &home);
+        let mut snapshot = crate::claude_context::snapshot(&ctx, p.mcp.as_ref(), p.turn, &home);
+        // the lists behind the counts go out only when they changed (they are large: hundreds of
+        // skills and agents) — normally once a session and after an MCP switch
+        if snapshot.details.is_some() && snapshot.details == self.sent_details {
+            snapshot.details = None;
+        } else if snapshot.details.is_some() {
+            self.sent_details = snapshot.details.clone();
+        }
         cx.emit(Body::ContextUsage {
             snapshot: Box::new(snapshot),
         });
@@ -1054,6 +1063,7 @@ impl Proto for ClaudeStream {
                 .filter(|m| !m.trim().is_empty())
                 .map(|m| (m, Expect::Route)),
             ctl_waiting: None,
+            sent_details: None,
         }
     }
 
@@ -1126,7 +1136,10 @@ impl Proto for ClaudeStream {
                         Some("success") => Ok(r.get("response").cloned().unwrap_or(Value::Null)),
                         _ => Err(format!(
                             "claude refused: {}",
-                            aura_core::sanitize::mask_trunc(s(&r, "error").unwrap_or("rejected"), 160)
+                            aura_core::sanitize::mask_trunc(
+                                s(&r, "error").unwrap_or("rejected"),
+                                160
+                            )
                         )),
                     });
                 }
@@ -1444,6 +1457,63 @@ mod tests {
             .iter()
             .map(|w| serde_json::from_str(w).unwrap())
             .collect()
+    }
+
+    /// aura's control requests: only `mcp_toggle {serverName, enabled}` is written; its answer (and
+    /// only its own) resolves it; a refusal is a plain error and never fails the session.
+    #[test]
+    fn only_mcp_toggle_is_sent_and_its_own_answer_resolves_it() {
+        let (mut p, mut cx) = after_init(&[]);
+        for bad in [
+            json!({"subtype": "set_permission_mode", "mode": "bypassPermissions"}),
+            json!({"subtype": "mcp_toggle", "serverName": "openalex"}),
+            json!({"subtype": "mcp_toggle", "serverName": "openalex", "enabled": true, "x": 1}),
+            json!({"subtype": "mcp_toggle", "serverName": " ", "enabled": true}),
+        ] {
+            cx.writes.clear();
+            p.control(bad.clone(), &mut cx);
+            assert!(cx.writes.is_empty(), "{bad}");
+            assert!(cx.control.take().is_some_and(|r| r.is_err()), "{bad}");
+        }
+        p.control(
+            json!({"subtype": "mcp_toggle", "serverName": "openalex", "enabled": false}),
+            &mut cx,
+        );
+        let w = writes_of(&cx);
+        let id = w[0]["request_id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("aura-ctl-"));
+        assert_eq!(w[0]["request"]["serverName"], "openalex");
+        assert!(cx.control.is_none(), "waits for the answer");
+        // another id's answer does not resolve it
+        p.frame(Frame::Other(ctx_ok("aura-99", json!({}))), &mut cx);
+        assert!(cx.control.is_none());
+        p.frame(Frame::Other(ctx_ok(&id, json!({}))), &mut cx);
+        assert_eq!(cx.control.take(), Some(Ok(json!({}))));
+        p.control(
+            json!({"subtype": "mcp_toggle", "serverName": "nope", "enabled": true}),
+            &mut cx,
+        );
+        let id2 = writes_of(&cx).last().unwrap()["request_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let refused = json!({"type": "control_response", "response": {"subtype": "error",
+            "request_id": id2, "error": "Server not found: nope"}});
+        p.frame(Frame::Other(refused), &mut cx);
+        assert!(cx
+            .control
+            .take()
+            .is_some_and(|r| r.unwrap_err().contains("not found")));
+        assert!(p.fatal().is_none());
+    }
+
+    /// A restarted process numbers its snapshots after the turns the session already ran.
+    #[test]
+    fn a_restart_numbers_snapshots_after_earlier_turns() {
+        let mut s = spec(Some("haiku-5.5"));
+        s.turns_before = 4;
+        let p = ClaudeStream::create(&s);
+        assert_eq!(p.turns, 4);
     }
 
     /// A context request never shares an id with a `set_model` switch being waited on: its

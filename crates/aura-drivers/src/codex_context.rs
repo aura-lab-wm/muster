@@ -324,6 +324,7 @@ impl CodexContext {
             })
             .collect();
         ContextSnapshot {
+            details: None,
             turn,
             source: self.source(),
             model: model.map(str::to_string).or_else(|| self.model.clone()),

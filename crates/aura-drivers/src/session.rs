@@ -117,6 +117,12 @@ impl Stream {
         self.emit(e).await;
     }
 
+    /// An event of aura's own (a context version), in order with the agent's events.
+    pub async fn aura_event(&self, session: &str, body: Body) -> bool {
+        let t = self.0.lock().await.opened.elapsed().as_millis() as u64;
+        self.emit(Event::new(session, t, body)).await
+    }
+
     /// The "You" line of a prompt, in order with the agent's events.
     pub async fn user_prompt(&self, session: &str, text: &str, steer: bool) {
         let t = self.0.lock().await.opened.elapsed().as_millis() as u64;
@@ -145,7 +151,10 @@ enum SCmd {
     ),
     Close(oneshot::Sender<Result<ExitInfo>>),
     /// One control request (a context edit), waited for.
-    Control(serde_json::Value, oneshot::Sender<Result<serde_json::Value>>),
+    Control(
+        serde_json::Value,
+        oneshot::Sender<Result<serde_json::Value>>,
+    ),
     /// Stop the agent gracefully and start it again with this spec (`--resume` and a context
     /// version's flags), between turns only. The same session, stream and transcript go on.
     Restart(Box<crate::LaunchSpec>, oneshot::Sender<Result<SessionInfo>>),

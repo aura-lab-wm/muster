@@ -10,6 +10,7 @@ mod assets;
 mod compact;
 mod context;
 mod context_derive;
+mod ctxedit;
 mod live;
 mod money;
 mod recent;
@@ -292,6 +293,20 @@ fn router(st: Arc<AppState>) -> Router {
         .route(
             "/api/v1/sessions/{id}/context/refresh",
             post(context::refresh),
+        )
+        .route(
+            "/api/v1/sessions/{id}/context/edit",
+            get(ctxedit::edit_state),
+        )
+        .route("/api/v1/sessions/{id}/context/item", get(ctxedit::item))
+        .route(
+            "/api/v1/sessions/{id}/context/preview",
+            post(ctxedit::preview),
+        )
+        .route("/api/v1/sessions/{id}/context/apply", post(ctxedit::apply))
+        .route(
+            "/api/v1/sessions/{id}/context/restore",
+            post(ctxedit::restore),
         )
         .route("/api/v1/sessions/{id}/close", post(close))
         .route("/api/v1/sessions/{id}/changes", get(changes))

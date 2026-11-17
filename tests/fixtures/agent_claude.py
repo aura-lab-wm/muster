@@ -111,6 +111,57 @@ if mode in REAL and len(sys.argv) > 3:
 other = sys.argv[4] if len(sys.argv) > 4 else "claude-other-1"
 # what the real claude resolves a set_model value to (PROVEN 2.1.325, 2026-11-16: haiku, sonnet, opus, <id>[1m])
 RESOLVED = {"sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "opus": "claude-opus-5-5"}
+# ctx: context edits as the real claude 2.1.326 does them (PROVEN 2026-11-17): `mcp_toggle {serverName, enabled}`
+# switches a server and persists it as ~/.claude.json projects[<cwd>].disabledMcpServers (only that key);
+# a restart passes --resume <id>, --append-system-prompt-file / --system-prompt-file <path> and
+# --disable-slash-commands, which the breakdown shows (the prompt's size in tokens ~ chars / 4).
+FLAGS = sys.argv[3:]
+def flag(name):
+    return FLAGS[FLAGS.index(name) + 1] if name in FLAGS and FLAGS.index(name) + 1 < len(FLAGS) else None
+# the fake's own ~/.claude.json: `--fake-home <dir>` (server tests), else $HOME (the e2e's temporary user). It is
+# written ONLY inside the temporary folder, never a real home.
+import tempfile
+CFG = os.path.join(flag("--fake-home") or os.path.expanduser("~"), ".claude.json")
+CFG_OK = os.path.realpath(CFG).startswith(os.path.realpath(tempfile.gettempdir()))
+FOLDER = os.path.realpath(os.getcwd()).replace("\\", "/") if os.name == "nt" else os.path.realpath(os.getcwd())
+SERVERS = ["claude.ai Fake Docs", "plugin:fake:stdio", "needs-login"]
+def read_disabled():
+    try:
+        with open(CFG) as f:
+            return set(((json.load(f).get("projects") or {}).get(FOLDER) or {}).get("disabledMcpServers") or [])
+    except Exception:
+        return set()
+DISABLED = read_disabled() if mode == "ctx" else set()
+def key_of(name):
+    return "".join(c if c.isalnum() or c in "_-" else "_" for c in name)
+def prompt_extra():
+    p = flag("--append-system-prompt-file") or flag("--system-prompt-file")
+    if not p:
+        return 0
+    with open(p) as f:
+        return max(1, len(f.read()) // 4)
+def toggle(msg):
+    req = msg.get("request") or {}
+    rid, name = msg.get("request_id"), req.get("serverName")
+    if name not in SERVERS:
+        out({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "Server not found: %s" % name}})
+        return
+    if req.get("enabled"):
+        DISABLED.discard(name)
+    else:
+        DISABLED.add(name)
+    if CFG_OK:
+        try:
+            with open(CFG) as f:
+                cfg = json.load(f)
+        except Exception:
+            cfg = {}
+        cfg.setdefault("projects", {}).setdefault(FOLDER, {})["disabledMcpServers"] = sorted(DISABLED)
+        with open(CFG, "w") as f:
+            json.dump(cfg, f)
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}})
+
+
 def ctx_answer(msg):
     """Answer a get_context_usage or mcp_status control request (modes ctx, ctxold, ctxnomcp, ctxlive)."""
     req = msg.get("request") or {}
@@ -122,36 +173,46 @@ def ctx_answer(msg):
     elif sub == "mcp_status":
         if mode != "ctxnomcp":
             out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
-                "mcpServers": [
+                "mcpServers": [dict(s, status="disabled") if s["name"] in DISABLED else s for s in [
                     {"name": "claude.ai Fake Docs", "status": "connected", "config": {"type": "http", "url": "https://docs.example.test"},
                      "transport": "http", "scope": "dynamic", "source": "claudeai"},
                     {"name": "plugin:fake:stdio", "status": "connected", "config": {"type": "stdio", "command": "fake"},
                      "transport": "stdio", "scope": "dynamic", "source": "plugin"},
                     {"name": "needs-login", "status": "needs-auth", "config": {"type": "http", "url": "https://login.example.test"},
-                     "transport": "http", "scope": "user", "source": "user"}]}}})
+                     "transport": "http", "scope": "user", "source": "user"}]]}}})
     else:
+        tools = [t for t in [
+                {"name": "mcp__claude_ai_Fake_Docs__read", "serverName": "claude_ai_Fake_Docs", "tokens": 150, "isLoaded": True},
+                {"name": "mcp__claude_ai_Fake_Docs__write", "serverName": "claude_ai_Fake_Docs", "tokens": 2500, "isLoaded": False},
+                {"name": "mcp__plugin_fake_stdio__ping", "serverName": "plugin_fake_stdio", "tokens": 1500, "isLoaded": False}]
+                 if t["serverName"] not in {key_of(d) for d in DISABLED}]
+        docs_off = "claude.ai Fake Docs" in DISABLED
+        sp = 5000 + prompt_extra()
+        noskills = "--disable-slash-commands" in FLAGS
+        mcp_used = 0 if docs_off else 300 + 700
         cats = [
-            {"id": "system_prompt", "name": "System prompt", "tokens": 5000, "color": "promptBorder", "kind": "used"},
-            {"id": "mcp_tools", "name": "MCP tools", "tokens": 300, "color": "claude", "kind": "used"},
-            {"id": "mcp_instructions", "name": "MCP server instructions", "tokens": 700, "color": "claude", "kind": "used"},
-            {"id": "mcp_tools_deferred", "name": "MCP tools (deferred)", "tokens": 4000, "color": "inactive", "kind": "deferred"},
+            {"id": "system_prompt", "name": "System prompt", "tokens": sp, "color": "promptBorder", "kind": "used"},
+            {"id": "mcp_tools", "name": "MCP tools", "tokens": 0 if docs_off else 300, "color": "claude", "kind": "used"},
+            {"id": "mcp_instructions", "name": "MCP server instructions", "tokens": 0 if docs_off else 700, "color": "claude", "kind": "used"},
+            {"id": "mcp_tools_deferred", "name": "MCP tools (deferred)", "tokens": sum(t["tokens"] for t in tools if not t["isLoaded"]), "color": "inactive", "kind": "deferred"},
             {"id": "memory_files", "name": "Memory files", "tokens": 9700, "color": "claude", "kind": "used"},
             {"id": "messages", "name": "Messages", "tokens": grown, "color": "purple_FOR_SUBAGENTS_ONLY", "kind": "used"},
             {"id": "autocompact_buffer", "name": "Autocompact buffer", "tokens": 33000, "color": "inactive", "kind": "buffer"},
             {"id": "free_space", "name": "Free space", "tokens": 1000000 - 15700 - grown - 33000, "color": "promptBorder", "kind": "free"}]
+        total = 15700 + grown + (sp - 5000) - (1000 - mcp_used)
         out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
-            "categories": cats, "totalTokens": 15700 + grown, "maxTokens": 1000000, "rawMaxTokens": 1000000,
+            "categories": cats, "totalTokens": total, "maxTokens": 1000000, "rawMaxTokens": 1000000,
             "autocompactSource": "model-default", "percentage": 2, "gridRows": [], "model": model,
             "memoryFiles": [{"path": os.path.expanduser("~") + "/.claude/CLAUDE.md", "type": "User", "tokens": 9700},
                             {"path": "/work/CLAUDE.md", "type": "Project", "tokens": 120}],
-            "mcpTools": [
-                {"name": "mcp__claude_ai_Fake_Docs__read", "serverName": "claude_ai_Fake_Docs", "tokens": 150, "isLoaded": True},
-                {"name": "mcp__claude_ai_Fake_Docs__write", "serverName": "claude_ai_Fake_Docs", "tokens": 2500, "isLoaded": False},
-                {"name": "mcp__plugin_fake_stdio__ping", "serverName": "plugin_fake_stdio", "tokens": 1500, "isLoaded": False}],
-            "mcpInstructions": [{"serverName": "claude.ai Fake Docs", "tokens": 700}],
+            "mcpTools": tools,
+            "mcpInstructions": [] if docs_off else [{"serverName": "claude.ai Fake Docs", "tokens": 700}],
             "agents": [{"agentType": "fake-agent", "source": "plugin", "pluginId": "fake@x", "path": "/x/a.md", "tokens": 70}],
-            "slashCommands": {"totalCommands": 12, "includedCommands": 12, "tokens": 90},
-            "skills": {"totalSkills": 5, "includedSkills": 5, "tokens": 400, "skillFrontmatter": []},
+            "slashCommands": {"totalCommands": 0 if noskills else 12, "includedCommands": 0 if noskills else 12, "tokens": 0 if noskills else 90},
+            "skills": {"totalSkills": 0 if noskills else 5, "includedSkills": 0 if noskills else 5, "tokens": 0 if noskills else 400,
+                       "skillFrontmatter": [] if noskills else [
+                           {"name": "commit", "source": "userSettings", "path": os.path.expanduser("~") + "/.claude/skills/commit/SKILL.md", "tokens": 3},
+                           {"name": "review", "source": "plugin", "path": "/nowhere/review/SKILL.md", "tokens": 4}]},
             "messageBreakdown": {"toolCallTokens": 38 * turns, "toolResultTokens": 25 * turns, "attachmentTokens": 500,
                                  "assistantMessageTokens": 7, "userMessageTokens": 11, "redirectedContextTokens": 2,
                                  "unattributedTokens": 3,
@@ -260,6 +321,9 @@ while True:
             out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": said}})
             if mode not in ("ctldrift", "ctlnomodel"):
                 model = resolved
+        continue
+    if msg.get("type") == "control_request" and mode == "ctx" and req.get("subtype") == "mcp_toggle":
+        toggle(msg)
         continue
     if msg.get("type") == "control_request" and mode in ("ctx", "ctxold", "ctxnomcp", "ctxlive") \
             and req.get("subtype") in ("get_context_usage", "mcp_status"):

@@ -973,6 +973,14 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         let state = match r {
             Ok(s) => {
                 *lv.session.lock().await = Some(s);
+                if lv.meta.agent == "claude" {
+                    // context v1: the folder's switched-off MCP servers as the session began
+                    let (st5, cwd) = (st4.clone(), lv.meta.cwd.clone());
+                    if let Ok(Ok(k)) = blocking(move || crate::ctxedit::read_key(&st5, &cwd)).await
+                    {
+                        *lock(&lv.start_key) = Some(k);
+                    }
+                }
                 OPEN
             }
             Err(_) => FAILED,

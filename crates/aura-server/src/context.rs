@@ -114,6 +114,15 @@ struct ToolAcc {
 #[derive(Default, Debug)]
 pub(crate) struct ContextAgg {
     latest: Option<Value>,
+    /// The itemised lists behind the latest breakdown (MCP tools, skills, agents), kept apart from
+    /// it: a driver sends them only when they changed, and the view never carries them (the layer
+    /// drawers ask for one item at a time).
+    pub(crate) details: Option<Value>,
+    /// Breakdowns received (a context edit waits for the next one).
+    pub(crate) snapshots: u64,
+    /// The context versions the session's events announced: `{n, reason, summary, applied_via,
+    /// turn, at_point, total_before, total_after, restored_from}`.
+    versions: Vec<Value>,
     /// The latest snapshot arrived while a turn ran.
     latest_in_turn: bool,
     series: VecDeque<Point>,
@@ -184,6 +193,11 @@ fn mcp_in_title(title: &str) -> Option<(String, String)> {
 }
 
 impl ContextAgg {
+    /// The agent's latest breakdown (without its itemised lists).
+    pub(crate) fn latest(&self) -> Option<&Value> {
+        self.latest.as_ref()
+    }
+
     /// What the agent last reported about compaction (its latest snapshot), if anything.
     pub(crate) fn reported(&self) -> Option<crate::compact::Reported> {
         self.latest.as_ref().and_then(crate::compact::reported_of)
@@ -255,8 +269,26 @@ impl ContextAgg {
         let t = e["t"].as_u64().unwrap_or(0);
         let changed = match e["type"].as_str().unwrap_or("") {
             "context_usage" => {
-                self.latest = Some(e["snapshot"].clone());
+                let mut snap = e["snapshot"].clone();
+                if let Some(d) = snap.as_object_mut().and_then(|o| o.remove("details")) {
+                    if !d.is_null() {
+                        self.details = Some(d);
+                    }
+                }
+                self.snapshots += 1;
+                self.latest = Some(snap);
                 self.latest_in_turn = self.open;
+                true
+            }
+            "context_version" => {
+                if self.versions.len() < aura_core::ctxversion::MAX_VERSIONS {
+                    self.versions.push(json!({
+                        "n": e["n"], "reason": e["reason"], "summary": e["summary"],
+                        "applied_via": e["applied_via"], "restored_from": e["restored_from"],
+                        "total_before": e["total_before"], "total_after": e["total_after"],
+                        "turn": self.turns, "at_point": self.next_n, "t": t,
+                    }));
+                }
                 true
             }
             "session_started" => {
@@ -610,6 +642,7 @@ fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Valu
         "latest_in_turn": sc.latest.is_some() && sc.latest_in_turn,
         "running": running,
         "turn_tools": sc.per_turn.iter().map(|(t, c, m)| json!({"turn": t, "calls": c, "mcp_calls": m})).collect::<Vec<_>>(),
+        "versions": sc.versions,
         "rev": sc.rev,
         "changed_at": sc.changed_at,
     })

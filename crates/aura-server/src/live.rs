@@ -505,6 +505,8 @@ pub struct Live {
     /// The driver session; `None` before the handshake ends and after `close`.
     pub session: tokio::sync::Mutex<Option<Session>>,
     pub ready: watch::Sender<u8>,
+    /// Claude's `projects[<folder>].disabledMcpServers` when the session opened (context v1).
+    pub start_key: Mutex<Option<aura_core::ctxversion::FolderKey>>,
 }
 
 impl Live {
@@ -517,6 +519,7 @@ impl Live {
             }),
             session: tokio::sync::Mutex::new(None),
             ready: watch::channel(STARTING).0,
+            start_key: Mutex::new(None),
         }
     }
 
