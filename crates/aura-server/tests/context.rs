@@ -376,6 +376,16 @@ async fn the_view_grows_during_a_turn_and_is_pushed_over_the_websocket() {
         pushes.iter().all(|m| m["view"]["series"].is_null()),
         "the series travels as points, not whole"
     );
+    // the breakdown travels only when it changed: the first push carries it, a push of a new
+    // point alone does not
+    assert!(pushes[0]["view"].get("latest").is_some());
+    assert!(
+        pushes
+            .iter()
+            .any(|m| m["view"].get("latest").is_none()
+                && !m["points"].as_array().unwrap().is_empty()),
+        "a point-only push leaves the breakdown out"
+    );
     // the pushes rebuild the series the document has (points numbered `from` and up replace)
     let after = ws
         .until(|m| is_event(m, &id, "context_usage") && m["event"]["snapshot"]["total"] == 17_600)
@@ -384,6 +394,7 @@ async fn the_view_grows_during_a_turn_and_is_pushed_over_the_websocket() {
     let mut series: Vec<Value> = first["series"].as_array().unwrap().clone();
     let mut rev = first["rev"].as_u64().unwrap();
     let mut more = vec![];
+    let mut latest = first["latest"].clone();
     while let Ok(Ok(Some(Ok(m)))) = tokio::time::timeout(
         std::time::Duration::from_millis(300),
         futures_util::StreamExt::next(&mut ws.0),
@@ -409,6 +420,9 @@ async fn the_view_grows_during_a_turn_and_is_pushed_over_the_websocket() {
         );
         series.retain(|p| p["n"].as_u64().unwrap() < from);
         series.extend(m["points"].as_array().unwrap().iter().cloned());
+        if let Some(l) = m["view"].get("latest") {
+            latest = l.clone();
+        }
     }
     let v = s.get_json(&path).await;
     assert_eq!(
@@ -416,6 +430,7 @@ async fn the_view_grows_during_a_turn_and_is_pushed_over_the_websocket() {
         v["series"],
         "the pushes rebuild the document"
     );
+    assert_eq!(latest, v["latest"], "and its breakdown");
     let pts = v["series"].as_array().unwrap();
     assert_eq!(pts.len(), 3, "one point per API call: {v}");
     assert_eq!(pts[2]["end"], true);
@@ -426,5 +441,25 @@ async fn the_view_grows_during_a_turn_and_is_pushed_over_the_websocket() {
         v["turn_tools"],
         json!([{"turn": 1, "calls": 2, "mcp_calls": 0}])
     );
+    // the session's end is pushed (`live` turns false), and only once
+    s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
+        .await;
+    ws.until(|m| {
+        m["type"] == "context" && m["session"] == id.as_str() && m["view"]["live"] == false
+    })
+    .await;
+    let mut again = 0;
+    while let Ok(Some(Ok(m))) = tokio::time::timeout(
+        std::time::Duration::from_millis(800),
+        futures_util::StreamExt::next(&mut ws.0),
+    )
+    .await
+    {
+        if let tokio_tungstenite::tungstenite::Message::Text(t) = m {
+            let m: Value = serde_json::from_str(t.as_str()).unwrap();
+            again += usize::from(m["type"] == "context" && m["session"] == id.as_str());
+        }
+    }
+    assert_eq!(again, 0, "no second push of the same end");
     s.stop().await;
 }

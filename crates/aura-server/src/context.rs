@@ -6,8 +6,9 @@
 //!
 //! Live push: while a session runs, every change of its view goes to the WebSocket as one
 //! `{"type":"context","session","rev","from","view","points"}` message (at most one per
-//! [`PUSH_GAP`] per session, see [`Pusher`]): `view` is the document without its series, `points`
-//! the series points numbered `from` and up (new or changed since the last push). A page that holds
+//! [`PUSH_GAP`] per session, see [`Pusher`]): `view` is the document without its series (and
+//! without `latest` or `turn_tools` when unchanged since the previous push: keep the ones held),
+//! `points` the series points numbered `from` and up (new or changed since the last push). A page that holds
 //! the series up to `from - 1` applies it; one that misses points (`from` beyond its last + 1) reads
 //! the document again.
 
@@ -204,7 +205,6 @@ impl ContextAgg {
         self.dirty_from = Some(self.dirty_from.map_or(n, |d| d.min(n)));
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn add_point(
         &mut self,
         turn: u32,
@@ -647,12 +647,20 @@ fn push_doc(
     })
 }
 
+/// The parts of a pushed view left out when unchanged since the previous push: the breakdown (with
+/// Claude and many MCP servers most of the bytes) and the per-turn tool counts (up to
+/// [`MAX_TURN_ROWS`] rows; they change only when a turn ends).
+const HEAVY: [&str; 2] = ["latest", "turn_tools"];
+
 /// Pushes one live session's context view to the WebSocket as it changes: at once when the last
 /// push is [`PUSH_GAP`] old, else once the gap is over (changes in between go out together). Run by
 /// the session's event pump; nothing is pushed while nothing changes.
 #[derive(Default)]
 pub(crate) struct Pusher {
     sent: u64,
+    /// `live`, and hashes of the [`HEAVY`] parts, as the last push carried them.
+    sent_live: Option<bool>,
+    sent_heavy: [Option<u64>; 2],
     last: Option<Instant>,
     due: Option<Instant>,
     /// The agent's configured MCP servers, read once: the agent loads its servers when it starts.
@@ -674,26 +682,41 @@ impl Pusher {
             Some(l) if l.elapsed() < PUSH_GAP => {
                 self.due.get_or_insert(l + PUSH_GAP);
             }
-            _ => self.fire(st, lv, false),
+            _ => self.fire(st, lv),
         }
     }
 
-    /// Push now if the view changed since the last push (`always`: push anyway, e.g. the session
-    /// ended and only `live` changed).
-    pub(crate) fn fire(&mut self, st: &AppState, lv: &Live, always: bool) {
+    /// Push now if the view changed since the last push (its revision, or only `live`: the
+    /// session ended). A [`HEAVY`] part is left out of the push when it is the one the last push
+    /// carried (with Claude and many MCP servers `latest` is most of the bytes, and most changes are
+    /// a point or a count); a page keeps the one it holds then.
+    pub(crate) fn fire(&mut self, st: &AppState, lv: &Live) {
+        use std::hash::{Hash, Hasher};
         self.due = None;
         let conf = self
             .conf
             .get_or_insert_with(|| configured(&st.reg, &lv.meta.agent));
-        let msg = {
+        let mut msg = {
             let mut s = lock(&lv.state);
-            if s.ctx.rev() == self.sent && !always {
+            let live = !s.closed && !s.exited;
+            if s.ctx.rev() == self.sent && self.sent_live == Some(live) {
                 return;
             }
-            let live = !s.closed && !s.exited;
             self.sent = s.ctx.rev();
+            self.sent_live = Some(live);
             push_doc(&mut s.ctx, &lv.meta.id, &lv.meta.agent, live, conf)
         };
+        for (k, sent) in HEAVY.iter().zip(self.sent_heavy.iter_mut()) {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            msg["view"][*k].to_string().hash(&mut h);
+            let now = Some(h.finish());
+            if now == *sent {
+                if let Some(v) = msg["view"].as_object_mut() {
+                    v.remove(*k);
+                }
+            }
+            *sent = now;
+        }
         self.last = Some(Instant::now());
         st.broadcast(&msg);
     }
@@ -1096,6 +1119,10 @@ mod tests {
         let mut rows = vec![
             json!({"type": "tool_call", "tool": "mcp__a\u{1b}]0;x\u{7}b__t"}),
             json!({"type": "tool_call", "tool": banned}),
+            json!({"type": "tool_call", "tool": "execute",
+                "title": format!("MCPTool({}__x)", aura_core::denylist::BANNED_FAMILY)}),
+            json!({"type": "tool_call", "tool": "other",
+                "title": format!("x ({} MCP Server)", aura_core::denylist::BANNED_FAMILY)}),
             json!({"type": "usage", "context_used": 5, "context_size": 10}),
         ];
         for i in 0..(MAX_TOOLS + 40) {
@@ -1124,7 +1151,7 @@ mod tests {
     /// `call` 1..3 inside its turn; the turn's last point carries `end`, the others do not.
     #[test]
     fn each_api_call_is_a_point_with_its_turn_boundary() {
-        let rows = vec![
+        let rows = [
             json!({"type": "user_prompt", "text": "x"}),
             usage(16_000, 15_000, 10),
             json!({"type": "tool_call", "id": "a", "tool": "Bash", "title": "Bash: ls", "kind": "run"}),
@@ -1168,7 +1195,7 @@ mod tests {
     /// cache read is its own call's, never more than the context it is part of.
     #[test]
     fn a_points_cache_read_is_its_calls_own() {
-        let rows = vec![
+        let rows = [
             json!({"type": "user_prompt", "text": "x"}),
             usage(17_805, 17_600, 10),
             // the result: same context, the turn's aggregate cache read, the window
@@ -1181,7 +1208,7 @@ mod tests {
         assert_eq!(p[0]["total"], 17_805);
         assert_eq!(p[0]["cache_read"], 17_600, "{v}");
         // an agent whose only cache figure is larger than the context gives the point none
-        let rows = vec![
+        let rows = [
             json!({"type": "user_prompt", "text": "x"}),
             usage(10_000, 30_000, 10),
             json!({"type": "turn_end", "t": 12}),
@@ -1249,7 +1276,7 @@ mod tests {
     /// `t (s MCP Server)`. Servers carry their call counts; each turn its tool and MCP call counts.
     #[test]
     fn mcp_calls_are_attributed_for_every_naming_and_counted_per_turn() {
-        let rows = vec![
+        let rows = [
             json!({"type": "user_prompt", "text": "x"}),
             json!({"type": "tool_call", "id": "1", "tool": "mcp__openalex__search", "title": "openalex: search", "kind": "other"}),
             json!({"type": "tool_call", "id": "2", "tool": "other", "title": "search_docs (docs MCP Server)", "kind": "other"}),

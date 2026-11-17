@@ -23,6 +23,13 @@ describe("a context push", () => {
     expect(nv.rev).toBe(4);
     expect(nv.latest?.total).toBe(200);
   });
+  it("keeps the breakdown it holds when the push leaves it out (unchanged)", () => {
+    const m = push(4, 2, [pt(2, 20)]);
+    delete m.view.latest;
+    const r = applyPush(doc(3, [pt(1, 10)], 123), m) as ContextView;
+    expect(r.latest?.total).toBe(123);
+    expect(r.series.length).toBe(2);
+  });
   it("is old when its revision is not above the view's", () => {
     expect(applyPush(doc(5, [pt(1, 10)]), push(5, 2, [pt(2, 20)]))).toBe("stale");
     expect(applyPush(doc(5, [pt(1, 10)]), push(4, 2, [pt(2, 20)]))).toBe("stale");

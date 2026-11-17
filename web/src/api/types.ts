@@ -318,14 +318,15 @@ export interface ContextView {
   changed_at?: number | null;
 }
 
-/** WS `context`: a live session's view changed. `view` is the document without its series; `points` are the series
- *  points numbered `from` and up (new or changed since the last push). */
+/** WS `context`: a live session's view changed. `view` is the document without its series, and without `latest` or
+ *  `turn_tools` when unchanged since the previous push (keep the ones held); `points` are the series points numbered
+ *  `from` and up (new or changed since the last push). */
 export interface ContextPush {
   type: "context";
   session: string;
   rev: number;
   from: number;
-  view: Omit<ContextView, "series">;
+  view: Omit<ContextView, "series" | "latest" | "turn_tools"> & { latest?: ContextView["latest"]; turn_tools?: ContextView["turn_tools"] };
   points: ContextPoint[];
 }
 

@@ -40,6 +40,13 @@
 //! the same way, and so does a message of the main agent (no `parent_tool_use_id`) on another
 //! model; a subagent's messages are checked for the denylisted family only.
 //!
+//! The context breakdown (`get_context_usage` + `mcp_status`, see `claude_context`) is asked for
+//! after every turn's `result` and, while a turn runs, after each main-agent API call that goes on
+//! to a tool and after each tool result: one request in flight, at most one per [`MID_TURN_GAP`],
+//! written to stdin only (the turn never waits for it). PROVEN through `aura web` on claude 2.1.325
+//! (2026-11-16, a real Haiku 5.5 turn with two Bash calls): mid-turn answers came 0.3-0.5 s after
+//! each call's `message_stop`, the turn ran on.
+//!
 //! INFERRED (not run): the `can_use_tool` permission exchange, taken from the Agent SDK and the
 //! strings in the binary.
 

@@ -1088,7 +1088,7 @@ async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
                     Some(d) => tokio::time::sleep_until(d.into()).await,
                     None => std::future::pending::<()>().await,
                 }
-            } => ctx.fire(&st, &lv, false),
+            } => ctx.fire(&st, &lv),
         }
     }
     {
@@ -1098,7 +1098,8 @@ async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
             s.active = false;
         }
     }
-    ctx.fire(&st, &lv, true);
+    // the session ended: `live` changed
+    ctx.fire(&st, &lv);
     let st2 = st.clone();
     let _ = blocking(move || st2.refresh_recent()).await;
     st.publish_sessions();

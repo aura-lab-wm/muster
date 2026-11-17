@@ -223,7 +223,7 @@ async fn a_snapshot_follows_every_turn() {
     // calls a tool, so the context is also asked for DURING a turn (this fixture answers only between
     // turns), at most once per 2 s: turn 1 asks during and after it, turn 2 (inside the 2 s) after it
     let reqs = control_requests(&r.log);
-    assert!(reqs.len() >= 6 && reqs.len() % 2 == 0, "{reqs:?}");
+    assert!(reqs.len() >= 6 && reqs.len().is_multiple_of(2), "{reqs:?}");
     for (id, sub) in &reqs {
         match sub.as_str() {
             "get_context_usage" => assert!(id.starts_with("aura-ctx-"), "{id}"),
