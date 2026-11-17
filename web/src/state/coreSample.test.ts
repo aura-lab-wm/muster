@@ -4,7 +4,7 @@ import sample from "../fixtures/context-sample.json";
 import codexSample from "../fixtures/context-codex-sample.json";
 import smallSample from "../fixtures/context-claude-small.json";
 import { contextModel } from "./contextModel";
-import { barFigures, compactShare, coreSample, forecast, headline, mcpLedger, notVisible, provOf, rowProv, stripSessions, tapeLayers, type Core } from "./coreSample";
+import { barFigures, compactShare, coreSample, sessionCompactShare, forecast, headline, mcpLedger, notVisible, provOf, rowProv, stripSessions, tapeLayers, type Core } from "./coreSample";
 import type { SessionRow } from "./store";
 
 const view = sample as unknown as ContextView;
@@ -264,5 +264,17 @@ describe("the collapsed bar's figures", () => {
   });
   it("a cache read above the context is never shown (seen: 169k from cache at 88k of 1M)", () => {
     expect(barFigures(88_000, 1_000_000, 169_000, null).cache).toBeNull();
+  });
+});
+
+describe("one compaction point everywhere", () => {
+  it("the folded bar and the side panel read the session summary's compact_at (Codex reports none in its events)", () => {
+    expect(sessionCompactShare({ used: 24_993, size: 258_400, compact_at: 244_800, compact_origin: "aura" }, null)).toBeCloseTo(244_800 / 258_400, 6);
+    expect(sessionCompactShare({ used: 76_938, size: 1_000_000, compact_at: 967_000, compact_origin: "agent" }, 0.8)).toBeCloseTo(0.967, 6);
+  });
+  it("an older server (no field) falls back to the agent's own report in the events; nothing known: null", () => {
+    expect(sessionCompactShare({ used: 1, size: 1_000_000 }, 0.967)).toBeCloseTo(0.967, 6);
+    expect(sessionCompactShare({ used: 1, size: 1_000_000, compact_at: null }, null)).toBeNull();
+    expect(sessionCompactShare(null, null)).toBeNull();
   });
 });

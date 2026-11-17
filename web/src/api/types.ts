@@ -164,7 +164,10 @@ export interface SessionSummary {
   billing: Billing;
   status: SessionStatus;
   needs_you: boolean;
-  context: { used: number; size: number } | null;
+  /** `compact_at`: where the session compacts (tokens), the same value the context view uses; `compact_origin`: who
+   *  says so ("agent" = its own report, "aura" = its documented rule on the window). Absent from older servers; null when
+   *  nobody knows. */
+  context: { used: number; size: number; compact_at?: number | null; compact_origin?: "agent" | "aura" | null } | null;
   cost: { charged_usd: number; est_usd: number } | null;
   started_at: string;
   turns: number;

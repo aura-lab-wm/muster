@@ -7,7 +7,7 @@ import { BrandIcon } from "../components/BrandIcon";
 import { Chip, Meter, Rich } from "../components/ui";
 import { StatusStrip } from "../components/StatusStrip";
 import { openContext } from "../state/contextOpen";
-import { barFigures, compactShare, tapeLayers } from "../state/coreSample";
+import { barFigures, compactShare, sessionCompactShare, tapeLayers } from "../state/coreSample";
 import { readMode, readOpen, writeMode, writeOpen, type PanelMode } from "../state/ctxPanel";
 import { CorePanel, type PanelView } from "./context/CorePanel";
 import { CoreTape, type TapeSeg } from "./context/Strata";
@@ -437,7 +437,8 @@ const Tape = memo(function Tape({ summary, log, agentName }: { summary: SessionR
   const size = pv && pv.max > 0 ? pv.max : size0;
   const used = pv ? pv.total : used0;
   if (!size) return null;
-  const compactAt = compactShare(pv?.threshold, size, log?.compactAt);
+  // one compaction point everywhere: the open panel's view, else the summary's (the same value), else the events'
+  const compactAt = pv ? compactShare(pv.threshold, size, null) : sessionCompactShare(summary.context, log?.compactAt);
   const f = barFigures(used, size, log?.cacheRead ?? null, compactAt);
   const layers = tapeLayers(log ? contextTape(log) : [], used);
   let turnIx = 0;
@@ -960,6 +961,8 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
   const p = pct(used, size);
   const cache = log.cacheRead;
   const startMs = Date.parse(summary.started_at);
+  // the same compaction point as the context bar and the Context window (never a guess)
+  const compactAt = sessionCompactShare(summary.context, log.compactAt);
   return (
     <div className="sx-sec">
       <div className="sx-sh"><span className="lbl">Context</span><CacheMark agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
@@ -971,7 +974,7 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
         </div>
       </div>
       <div className="sx-kv"><span>Cache expires</span><CacheLeft agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
-      <div className="sx-kv"><span>Compacts at</span><b>{log.compactAt != null ? `${Math.round(log.compactAt * 100)}%` : "–"}</b></div>
+      <div className="sx-kv"><span>Compacts at</span><b>{compactAt != null ? `${Math.round(compactAt * 100)}%` : "–"}</b></div>
     </div>
   );
 }, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT && a.log.compactAt === b.log.compactAt);

@@ -317,3 +317,10 @@ export function barFigures(used: number, size: number, cache: number | null, com
     label: compactAt != null ? `compacts at ${Math.round(compactAt * 100)}%` : null,
   };
 }
+
+/** Where this session compacts, as a share of its window: the session summary's `compact_at` (the agent's report or
+ *  its documented rule: the very value the context view uses), else the agent's own report in the events (an older
+ *  server); null = nobody knows. The folded bar and the session panel both read this. */
+export function sessionCompactShare(ctx: { used?: number; size: number; compact_at?: number | null; compact_origin?: string | null } | null | undefined, logShare: number | null | undefined): number | null {
+  return compactShare(ctx?.compact_at ?? null, ctx?.size ?? null, logShare);
+}
