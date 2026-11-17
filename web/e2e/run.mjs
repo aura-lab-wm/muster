@@ -622,7 +622,7 @@ try {
   await drawer.waitFor({ state: "detached" });
   assert.match(await bar.innerText(), /Pending −1 MCP/, "the bar shows what is pending");
   await bar.getByRole("button", { name: "Preview" }).click();
-  await until(async () => /→/.test(await bar.innerText()) && /without cache/.test(await bar.innerText()), "the preview: the agent's own numbers and the cache warning");
+  await until(async () => /−0\.85k in context, −2\.5k on demand/.test(await bar.innerText()) && /without cache/.test(await bar.innerText()), "the preview: the agent's own numbers and the cache warning");
   assert.equal(ccKeyNow(), null, "a preview switches nothing");
   await shot(cx, "23-context-pending.png");
   await bar.getByRole("button", { name: "Apply" }).click();

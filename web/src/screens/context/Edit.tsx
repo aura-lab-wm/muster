@@ -92,7 +92,12 @@ function barText(e: EditApi, who: string, live: boolean, running: boolean): { te
   const p = e.preview;
   const after = p?.after_next_turn.length ? ` · ${p.after_next_turn.join(" and ")}: shows after the next turn` : "";
   const cache = p?.cache_warning?.tokens != null ? ` · the next turn re-reads ~${tk(p.cache_warning.tokens)} without cache` : "";
-  const delta = p && p.total_now != null && p.total_after != null && p.mcp.some((m) => m.to === "off") ? ` · ${tk(p.total_now)} → ${tk(p.total_after)} in context` : "";
+  // the agent's own per-server figures; its context total moves with its next API call (PROVEN on claude 2.1.326: the
+  // breakdown after mcp_toggle drops the server's instructions and deferred tools, the total stays until a turn)
+  const off = p ? p.mcp.filter((m) => m.to === "off") : [];
+  const inCtx = off.reduce((a, m) => a + m.tokens_loaded + m.tokens_instructions, 0);
+  const onDemand = off.reduce((a, m) => a + m.tokens_deferred, 0);
+  const delta = off.length ? ` · −${tk(inCtx)} in context, −${tk(onDemand)} on demand (from ${who}'s breakdown)` : "";
   return { text: <>Pending <b>{pendingSummary(e.pending)}</b>{p ? <span className="pv">{delta}{after}{cache}{p.restart ? ` · ${who} restarts on the same conversation` : ""}</span> : null}{running ? " · applies between turns" : ""}</>, can: true };
 }
 
@@ -307,7 +312,7 @@ function Versions({ e, who, live, running, focus }: { e: EditApi; who: string; l
       {vs.map((v) => (
         <li key={v.n} className={`${v.n === cur ? "cur" : ""}${v.n === focus ? " focus" : ""}`}>
           <span className="vn">v{v.n}</span>
-          <span className="vt"><b>{v.reason === "start" ? "How the session started" : v.summary}</b><small>{clock(v.created_at)} · after turn {v.at_turn}{v.restored_from ? ` · v${v.restored_from} brought back` : ""}{v.applied_via && v.applied_via !== "start" ? ` · ${v.applied_via}` : ""}{v.total_before != null || v.total_after != null ? ` · ${v.total_before != null ? tk(v.total_before) : "–"} → ${v.total_after != null ? tk(v.total_after) : "–"}` : ""}</small>
+          <span className="vt"><b>{v.reason === "start" ? "How the session started" : v.restored_from ? `v${v.restored_from} brought back (${v.summary})` : v.summary}</b><small>{clock(v.created_at)} · after turn {v.at_turn}{v.restored_from ? ` · v${v.restored_from} brought back` : ""}{v.applied_via && v.applied_via !== "start" ? ` · ${v.applied_via}` : ""}{v.total_before != null || v.total_after != null ? ` · ${v.total_before != null ? tk(v.total_before) : "–"} → ${v.total_after != null ? tk(v.total_after) : "–"}` : ""}</small>
             {v.claude_folder_key && <small className="code">disabledMcpServers: {v.claude_folder_key.disabledMcpServers == null ? "(not set)" : JSON.stringify(v.claude_folder_key.disabledMcpServers)}</small>}
           </span>
           {v.n === cur ? <span className="now">in force</span> : <button type="button" className="cx-btn" disabled={!can || running || !!e.busy} title={!can ? `Not changeable for ${who} yet` : running ? "Applies between turns" : undefined} onClick={() => e.restore(v.n)}>{e.busy === "restore" ? "Bringing back…" : "Bring back"}</button>}

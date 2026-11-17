@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 /// The most versions one session keeps (a guard on the file, not a limit anyone should meet).
 pub const MAX_VERSIONS: usize = 500;
+/// The largest Claude config aura reads the one key from (bytes).
+const MAX_CONFIG: u64 = 64 << 20;
 /// The longest system prompt text aura passes on (bytes).
 pub const MAX_PROMPT: usize = 32 * 1024;
 
@@ -234,6 +236,9 @@ pub fn claude_config_path(home: &Path) -> PathBuf {
 /// Read ONLY `projects[<folder>].disabledMcpServers` from Claude's config. Nothing else of the
 /// file leaves this function (it also holds the login).
 pub fn read_folder_key(config: &Path, folder: &str) -> Result<FolderKey, String> {
+    if std::fs::metadata(config).is_ok_and(|m| !m.is_file() || m.len() > MAX_CONFIG) {
+        return Err("Claude's config is not a file aura reads (too large or not a file)".into());
+    }
     let text = match std::fs::read_to_string(config) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
