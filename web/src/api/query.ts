@@ -71,16 +71,26 @@ export function createQueryCache(clock: () => number = () => Date.now()): QueryC
       }
       refetch.set(key, fn);
       const gen = ++e.gen;
+      // A request that a newer one (or an answer stored with `set`) replaced settles as what replaced it: its caller
+      // gets the key's newest outcome, never the answer the entry refused (a screen would paint turn 1 over turn 2).
+      // A dropped entry has nothing newer: its own outcome stands.
+      const replaced = (own: () => T): T | Promise<T> => {
+        if (e.p !== undefined && e.p !== p) return e.p as Promise<T>; // the newer request, still on its way
+        if (m.get(key) !== e) return own();
+        if (e.error !== undefined) throw new Error(e.error); // the newer request failed
+        return e.value !== undefined ? (e.value as T) : own();
+      };
       const p: Promise<T> = fn().then(
         (v) => {
-          if (e.gen !== gen) return v; // a newer request owns the entry
+          if (e.gen !== gen) return replaced(() => v); // a newer request owns the entry
           e.value = keepSame(e.value, v);
           e.at = clock();
           e.error = undefined;
           return e.value as T;
         },
         (err: unknown) => {
-          if (e.gen === gen) e.error = err instanceof Error ? err.message : String(err);
+          if (e.gen !== gen) return replaced(() => { throw err; });
+          e.error = err instanceof Error ? err.message : String(err);
           throw err;
         },
       );
@@ -178,22 +188,34 @@ export function useQuery<T>(key: string | null, fn: () => Promise<T>, opts: { st
     if (key === null) { setData(null); setError(null); setFresh(false); return undefined; }
     let live = true;
     setData(cache.peek<T>(key) ?? null);
+    // What the screen shows is what the cache holds for the key (its newest answer, and its error once no newer request
+    // is on its way), never the answer of one request: a request an invalidation replaced can finish last, and the
+    // cache keeps the newer answer while that request's own one would have put turn 1 back on screen.
+    const show = (failed?: string) => {
+      const v = cache.peek<T>(key);
+      const busy = cache.loading(key);
+      if (v !== undefined) { setData(v); setFresh(!busy); }
+      const err = cache.error(key) || failed;
+      if (err && !busy) setError(err);
+      else if (v !== undefined) setError(null);
+    };
+    // only this screen's latest ask reports (an older one's outcome is the cache's, which `show` already has)
+    let last = 0;
     const ask = (force: boolean, s = staleMs) => {
       if (!cache.fresh(key, s) || force) setFresh(false);
+      const mine = ++last;
+      const done = (failed?: string) => {
+        if (!live || mine !== last) return;
+        show(failed);
+        setAnswers((x) => x + 1);
+      };
       cache.fetch(key, () => fnRef.current(), { staleMs: s, force }).then(
-        (d) => { if (live) { setData(d); setError(null); setFresh(true); setAnswers((x) => x + 1); } },
-        (e: Error) => { if (live) { setError(e.message || "The request failed."); setAnswers((x) => x + 1); } },
+        () => done(),
+        (e: Error) => done(e.message || "The request failed."),
       );
     };
     // another screen (or an invalidation) brought a newer answer for this key
-    const off = cache.subscribe(key, () => {
-      if (!live) return;
-      const v = cache.peek<T>(key);
-      if (v !== undefined) { setData(v); setFresh(!cache.loading(key)); }
-      const err = cache.error(key);
-      if (err && !cache.loading(key)) setError(err);
-      else if (v !== undefined) setError(null);
-    });
+    const off = cache.subscribe(key, () => { if (live) show(); });
     // a reload always asks; a mount or a new key shares a request in flight and a fresh answer
     ask(n !== asked.current);
     asked.current = n;

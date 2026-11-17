@@ -414,7 +414,8 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], key?: string)
     const force = n !== asked.current;
     asked.current = n;
     (key !== undefined ? queries.fetch(key, fn, { force }) : fn()).then((d) => {
-      if (live) { setData(d); setError(null); setFresh(true); }
+      // with a key, the cache's newest answer (a request another reader replaced settles as the newer one, see query.ts)
+      if (live) { setData(key !== undefined ? queries.peek<T>(key) ?? d : d); setError(null); setFresh(true); }
     }).catch((e: Error) => live && setError(e.message));
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
