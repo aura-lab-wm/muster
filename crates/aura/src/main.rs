@@ -8,6 +8,7 @@ use aura_core::doctor;
 use aura_core::probe::{self, ProbeOpts};
 use aura_core::registry::Registry;
 mod accounts;
+mod ctxedit;
 mod live;
 mod money;
 mod report;
@@ -194,10 +195,15 @@ enum SessionsCmd {
         /// A session id, or a prefix of one that matches a single session
         session: String,
     },
-    /// What fills a session's context window: categories, MCP, tool calls (every agent)
+    /// What fills a session's context window: categories, MCP, tool calls (every agent); with
+    /// `versions`, `apply`, `restore`: its context versions
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Context {
         /// A session id, or a prefix of one that matches a single session
-        session: String,
+        #[arg(required = true)]
+        session: Option<String>,
+        #[command(subcommand)]
+        edit: Option<ContextCmd>,
         /// Ask a live session for a fresh breakdown (needs the running web UI; see the note)
         #[arg(long)]
         refresh: bool,
@@ -222,6 +228,54 @@ enum SessionsCmd {
         turn: u32,
         /// The file's path, as `aura sessions changes` lists it
         path: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ContextCmd {
+    /// The session's context versions: v1 (how it started), then each change and restore
+    Versions {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
+    },
+    /// Change a live session's context between turns (a new version); needs its `aura web`
+    Apply {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
+        /// The `aura web` link (default: $AURA_WEB_URL)
+        #[arg(long)]
+        server: Option<String>,
+        /// Switch an MCP server off (its name as the Context window lists it); repeatable
+        #[arg(long = "mcp-off")]
+        mcp_off: Vec<String>,
+        /// Switch an MCP server back on; repeatable
+        #[arg(long = "mcp-on")]
+        mcp_on: Vec<String>,
+        /// Add this text after the agent's own system prompt
+        #[arg(long = "append-prompt")]
+        append_prompt: Option<String>,
+        /// Use this text instead of the agent's own system prompt
+        #[arg(long = "replace-prompt")]
+        replace_prompt: Option<String>,
+        /// Back to the agent's own system prompt
+        #[arg(long = "clear-prompt")]
+        clear_prompt: bool,
+        /// Every skill and command off
+        #[arg(long = "no-skills", conflicts_with = "skills")]
+        no_skills: bool,
+        /// Skills and commands back on
+        #[arg(long)]
+        skills: bool,
+    },
+    /// Bring version N back (a new version with N's settings); needs its `aura web`
+    Restore {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
+        /// The version to bring back
+        n: u32,
+        /// The `aura web` link (default: $AURA_WEB_URL)
+        #[arg(long)]
+        server: Option<String>,
     },
 }
 
@@ -386,10 +440,47 @@ fn run() -> Result<ExitCode> {
             action:
                 Some(SessionsCmd::Context {
                     session,
+                    edit,
                     refresh,
                     watch,
                 }),
-        }) => return report::session_context(&reg, &session, json, refresh, watch),
+        }) => {
+            return match edit {
+                Some(ContextCmd::Versions { session }) => ctxedit::versions(&session, json),
+                Some(ContextCmd::Apply {
+                    session,
+                    server,
+                    mcp_off,
+                    mcp_on,
+                    append_prompt,
+                    replace_prompt,
+                    clear_prompt,
+                    no_skills,
+                    skills,
+                }) => ctxedit::apply(
+                    &session,
+                    server,
+                    mcp_off,
+                    mcp_on,
+                    append_prompt,
+                    replace_prompt,
+                    clear_prompt,
+                    no_skills,
+                    skills,
+                    json,
+                ),
+                Some(ContextCmd::Restore { session, n, server }) => {
+                    ctxedit::restore(&session, n, server, json)
+                }
+                None => report::session_context(
+                    &reg,
+                    session.as_deref().unwrap_or_default(),
+                    json,
+                    refresh,
+                    watch,
+                ),
+            }
+        }
         Some(Cmd::Sessions {
             json,
             action: Some(SessionsCmd::Changes { session }),
