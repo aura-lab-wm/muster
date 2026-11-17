@@ -454,63 +454,195 @@ try {
   assert.match(await slStrip.getAttribute("aria-label"), /sid=/, "the command got the session's id on stdin");
   await shot(page, "14-session-statusline.png");
 
-  // the session's context bar: the core sample sideways; a click expands it in place (pushing the transcript down), or
-  // floating over the transcript (which does not move); Esc folds it and gives the focus back to the bar
+  // the session's context bar: the core sample sideways, the full width of the stage (no button beside it); a click (or
+  // Enter/Space) opens the right panel's Context tab and focuses it; the transcript never moves and is never covered
   const tapeBar = page.locator(".sx-tape-in");
   await tapeBar.waitFor();
   const barFit = await page.evaluate(() => [...document.querySelectorAll(".sx-tape, .sx-tape *")].filter((e) => e.scrollHeight > e.clientHeight + 1 && ["auto", "scroll"].includes(getComputedStyle(e).overflowY)).map((e) => e.className));
-  assert.deepEqual(barFit, [], "nothing scrolls inside the collapsed context bar");
+  assert.deepEqual(barFit, [], "nothing scrolls inside the context bar");
   assert.doesNotMatch(await page.locator(".sx-rl").innerText(), /80%/, "the bar never shows a guessed 80% compaction point");
-  // the Context button lines up with the bar: its top with the bar's top, its bottom with the scale's bottom, and the
-  // figures row ends on the bar's right edge (the operator: "the button context never aligns")
+  assert.equal(await page.locator(".sx-tape button, .sx-tape .cx-open").count(), 0, "no button in the bar's row");
+  // the Context window button sits in the header beside split and More: their top and bottom, the same 6 px rhythm; the
+  // bar spans the stage and its figures row ends on the bar's right edge (the operator: "the contextbutton is not aligned")
   const ctxAlign = () => page.evaluate(() => {
     const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-    const btn = r(".sx-tape .cx-open"), tape = r(".sx-tape .cs-tape"), rl = r(".sx-tape .sx-rl"), more = r(".sx-tape .sx-more");
-    return { top: Math.abs(btn.top - tape.top), bottom: Math.abs(btn.bottom - rl.bottom), right: Math.abs(more.right - tape.right) };
+    const btn = r(".sx-acts .sx-ctxbtn"), split = r(".sx-acts .sx-ib[aria-label='Split view']"), more = r(".sx-acts .sx-ib[aria-label='More']");
+    const tape = r(".sx-tape .cs-tape"), det = r(".sx-tape .sx-det"), sec = r(".sx-tape");
+    const pad = parseFloat(getComputedStyle(document.querySelector(".sx-tape")).paddingRight);
+    return { top: Math.abs(btn.top - split.top), bottom: Math.abs(btn.bottom - split.bottom), h: Math.abs(btn.height - split.height), gap: Math.abs((split.left - btn.right) - (more.left - split.right)), det: Math.abs(det.right - tape.right), span: Math.abs(sec.right - pad - tape.right) };
   });
   const checkAlign = async (at) => {
     const a = await ctxAlign();
-    assert.ok(a.top <= 1 && a.bottom <= 1 && a.right <= 1, `${at}: the Context button and the bar line up (off by ${JSON.stringify(a)} px)`);
+    assert.ok(Object.values(a).every((v) => v <= 1), `${at}: the Context button lines up with split and More, the bar spans the stage (off by ${JSON.stringify(a)} px)`);
+    return a;
   };
-  await checkAlign("folded");
+  const tabSel = (name) => page.locator("[data-testid=readout] [role=tab]").filter({ hasText: name });
+  const ctxPanel = page.getByTestId("context-panel");
   const scrollTop = () => page.evaluate(() => Math.round(document.querySelector(".sx-scroll").getBoundingClientRect().top));
-  const top0 = await scrollTop();
-  await page.evaluate(() => { try { localStorage.removeItem("aura-ctx-mode"); } catch { /* none */ } });
-  await tapeBar.click();
-  const panel = page.getByTestId("context-panel");
-  await panel.waitFor();
-  assert.equal(await tapeBar.getAttribute("aria-expanded"), "true", "the bar says it is expanded");
-  await page.waitForTimeout(300);
-  assert.ok((await scrollTop()) > top0 + 100, "in place, the panel pushes the transcript down");
-  await checkAlign("docked open");
-  let pa = await page.evaluate(cpAudit);
-  assert.deepEqual(pa.overlaps, [], "no two texts overlap in the panel (docked)");
-  assert.deepEqual(pa.outside, [], "no text leaves the panel (docked)");
-  await shot(page, "20-session-context-docked.png");
-  await page.keyboard.press("Escape");
-  await panel.waitFor({ state: "detached" });
-  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("sx-tape-in")), true, "Esc gives the focus back to the bar");
-  assert.equal(await scrollTop(), top0, "folded, the transcript is back where it was");
-  // the keyboard opens it too, then float it over the transcript: the transcript does not move
-  await tapeBar.press("Enter");
-  await panel.waitFor();
-  await page.getByRole("button", { name: "Float over transcript" }).click();
-  await page.waitForTimeout(300);
-  assert.equal(await scrollTop(), top0, "floating, the transcript does not move");
-  pa = await page.evaluate(cpAudit);
-  assert.deepEqual(pa.overlaps, [], "no two texts overlap in the panel (floating)");
-  assert.deepEqual(pa.outside, [], "no text leaves the panel (floating)");
-  assert.ok(pa.bottom <= pa.composerTop + 1, `the floating panel stays above the composer (${pa.bottom} <= ${pa.composerTop})`);
-  await shot(page, "21-session-context-floating.png");
-  // the mode is remembered: fold with a click outside, open again: it floats
-  await page.locator(".sx-scroll").click({ position: { x: 4, y: 40 } });
-  await panel.waitFor({ state: "detached" });
-  await tapeBar.click();
-  await panel.waitFor();
-  assert.equal(await page.getByRole("button", { name: "Float over transcript" }).getAttribute("aria-pressed"), "true", "the mode is remembered");
-  await page.keyboard.press("Escape");
-  await panel.waitFor({ state: "detached" });
-  await page.evaluate(() => { try { localStorage.removeItem("aura-ctx-mode"); } catch { /* none */ } });
+  const setTheme = async (t) => { await page.evaluate((x) => { try { localStorage.setItem("aura-theme", x); } catch { /* none */ } }, t); await page.reload({ waitUntil: "networkidle" }); await tapeBar.waitFor(); };
+  const measured = [];
+  for (const [w, h] of [[1280, 860], [1512, 900]]) {
+    for (const theme of ["light", "dark"]) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); } catch { /* none */ } });
+      await setTheme(theme);
+      const at = `${w}x${h} ${theme}`;
+      const folded = await checkAlign(`${at}, Session tab`);
+      const top0 = await scrollTop();
+      assert.equal(await tabSel("Session").getAttribute("aria-selected"), "true", `${at}: the Session tab by default`);
+      if (w === 1280) await tapeBar.focus().then(() => tapeBar.press("Enter")); else await tapeBar.click();
+      await ctxPanel.waitFor();
+      await page.waitForTimeout(250);
+      assert.equal(await tabSel("Context").getAttribute("aria-selected"), "true", `${at}: the bar opens the Context tab`);
+      assert.equal(await tapeBar.getAttribute("aria-expanded"), "true", `${at}: the bar says the Context tab is open`);
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "sx-tab-context", `${at}: the Context tab has the focus`);
+      assert.equal(await scrollTop(), top0, `${at}: the transcript's top does not move`);
+      const open = await checkAlign(`${at}, Context tab`);
+      const [barPct, tabPct] = await page.evaluate(() => [document.querySelector(".sx-tf span b:nth-of-type(2)")?.textContent, document.querySelector("#sx-tab-context .pc")?.textContent]);
+      assert.equal(tabPct, barPct, `${at}: the Context tab's figure is the bar's`);
+      const ra = await page.evaluate(rpAudit);
+      assert.deepEqual(ra.overlaps, [], `${at}: no two texts overlap in the Context tab`);
+      assert.deepEqual(ra.outside, [], `${at}: no text leaves the panel`);
+      assert.deepEqual(ra.greys, [], `${at}: no grey fill in the panel`);
+      assert.deepEqual(ra.hscroll, [], `${at}: nothing scrolls sideways`);
+      assert.ok(ra.panes.top <= 1 && ra.panes.bottom <= 1, `${at}: the panel and the transcript column align top and bottom (${JSON.stringify(ra.panes)})`);
+      assert.ok(ra.coverComposer === false, `${at}: nothing covers the transcript or the composer`);
+      assert.ok(ra.emptyBottom <= 24, `${at}: no empty band at the panel's bottom (${ra.emptyBottom} px)`);
+      assert.equal(ra.scrolls, 0, `${at}: the Context tab fits its panel (nothing cut at its bottom)`);
+      assert.ok(ra.stageW >= 640, `${at}: the transcript keeps its room beside the wide panel (${ra.stageW} px)`);
+      measured.push({ at, folded, open, width: ra.width, stageW: ra.stageW, rail: ra.rail, panes: ra.panes, emptyBottom: ra.emptyBottom, scrolls: ra.scrolls });
+      if (w === 1512 && theme === "light") await shot(page, "20-session-context-tab.png");
+      if (w === 1512 && theme === "dark") await shot(page, "21-session-context-tab-dark.png");
+      // the tab is remembered; Esc in the Context tab goes back to Session (and the focus to its tab)
+      await page.reload({ waitUntil: "networkidle" });
+      await ctxPanel.waitFor();
+      assert.equal(await tabSel("Context").getAttribute("aria-selected"), "true", `${at}: the tab choice is remembered`);
+      await tabSel("Context").focus();
+      await page.keyboard.press("Escape");
+      await ctxPanel.waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "sx-tab-session", `${at}: Esc returns to Session`);
+      assert.equal(await scrollTop(), top0, `${at}: back on Session, the transcript is where it was`);
+      // a proper tablist: arrows and End/Home move between the tabs
+      await page.keyboard.press("ArrowRight");
+      await ctxPanel.waitFor();
+      await page.keyboard.press("Home");
+      await ctxPanel.waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "sx-tab-session", `${at}: Home goes to the first tab`);
+    }
+  }
+  console.log("context tab measurements:", JSON.stringify(measured));
+
+  // a long streamed reply (fake ACP agent web/e2e/perf-agent.py, text chunks only) and an ended session for the rail, on a
+  // server of its own: the reader pinned at the latest message stays there when the Context tab narrows the transcript;
+  // the Context tab does not render again for streamed text; the rail's automatic fold and unfold keep the keyboard focus;
+  // below 901 px the stacked Context panel is the full width
+  step("Context tab on a long streamed reply: the latest message stays in view, no render per chunk, the rail keeps focus, full width when stacked");
+  {
+    // every check of this block is collected, so a failing run names all of them
+    const failed = [];
+    const check = (ok, what) => { if (!ok) failed.push(what); };
+    const rRepo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-rail-repo-"));
+    git(rRepo, "init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(rRepo, "a.txt"), "one\n");
+    git(rRepo, "add", "-A");
+    git(rRepo, "commit", "-q", "-m", "init");
+    const rUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-rail-user-"));
+    const rAura = await startAura({
+      cwd: rRepo, stub: ["grok"], env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-rail-home-")), HOME: rUser, USERPROFILE: rUser },
+      args: ["--test-argv", `grok=${JSON.stringify([PY, path.join(root, "web/e2e/perf-agent.py"), "perf"])}`],
+    });
+    const rCtx = await browser.newContext({ viewport: { width: 1920, height: 900 } });
+    const rErrors = [];
+    try {
+      // which commits rendered the Context tab's panel: a stand-in for the React devtools hook walks each committed tree and
+      // finds the component whose own element is [data-testid=context-panel] (names are minified in the build)
+      await rCtx.addInitScript(() => {
+        const R = window.__railRenders = { on: false, panel: 0, commits: 0, pushes: 0 };
+        // the server's context pushes (a real change of the view: each may render the panel, at most twice with a re-read)
+        const WS = window.WebSocket;
+        window.WebSocket = class extends WS { constructor(...a) { super(...a); this.addEventListener("message", (e) => { if (R.on && typeof e.data === "string" && e.data.includes('"type":"context"')) R.pushes++; }); } };
+        const ran = (f) => f.alternate === null || (f.flags & 1) === 1;
+        const visit = (f) => {
+          if ([0, 1, 11, 14, 15].includes(f.tag) && ran(f) && f.child && f.child.stateNode instanceof Element && f.child.stateNode.getAttribute("data-testid") === "context-panel") R.panel++;
+          if (f.alternate && f.child === f.alternate.child) return;
+          for (let c = f.child; c; c = c.sibling) visit(c);
+        };
+        window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = { supportsFiber: true, renderers: new Map(), inject() { return 1; }, checkDCE() {}, isDisabled: false,
+          onCommitFiberRoot(id, root) { if (R.on) { R.commits++; visit(root.current); } }, onCommitFiberUnmount() {}, onPostCommitFiberRoot() {} };
+      });
+      const rp = await rCtx.newPage();
+      rp.on("pageerror", (e) => rErrors.push(String(e)));
+      await rp.goto(rAura.url, { waitUntil: "networkidle" });
+      const rPost = (p, body) => rp.evaluate(([p, body]) => fetch(p, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()), [p, body]);
+      const rStart = async () => (await rPost("/api/v1/sessions", { agent: "grok", cwd: fs.realpathSync.native(rRepo), permission: "bypass" })).id;
+      const idle = (id, turns) => until(async () => { const d = await api(rp, `/sessions/${id}`); return d.status === "idle" && d.turns.length === turns; }, `${id} idle after turn ${turns}`);
+      // one finished session: the earlier-sessions rail
+      const old = await rStart();
+      await rPost(`/api/v1/sessions/${old}/prompt`, { text: "SHORT" });
+      await idle(old, 1);
+      await closeSession(rp, old);
+      const sid2 = await rStart();
+      await rPost(`/api/v1/sessions/${sid2}/prompt`, { text: "STREAM 600 a long reply" });
+      await idle(sid2, 1);
+      await rp.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+      await rp.evaluate((id) => { location.hash = `#/sessions/${id}`; }, sid2);
+      await rp.reload({ waitUntil: "networkidle" });
+      await rp.getByText("END-OF-STREAM").waitFor();
+      await rp.waitForTimeout(400);
+      // the latest message's bottom vs the transcript's visible bottom (0: pinned at the latest message)
+      const tail = () => rp.evaluate(() => {
+        const sc = document.querySelector(".sx-scroll"), last = [...sc.querySelectorAll(".sx-msg")].pop();
+        return { gap: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight), lastBelow: Math.round(last.getBoundingClientRect().bottom - sc.getBoundingClientRect().bottom), width: Math.round(sc.clientWidth), height: sc.scrollHeight };
+      });
+      const t0 = await tail();
+      assert.ok(t0.gap <= 1 && t0.height > t0.width, `the long reply fills the transcript, which is at its end (${JSON.stringify(t0)})`);
+      await rp.locator(".sx-tape-in").click();
+      await rp.getByTestId("context-panel").waitFor();
+      await rp.waitForTimeout(400);
+      const t1 = await tail();
+      assert.ok(t1.width < t0.width - 200 && t1.height > t0.height, `the Context tab narrows the transcript and its reply wraps longer (${JSON.stringify([t0, t1])})`);
+      check(t1.gap <= 1 && t1.lastBelow <= 1, `the reader at the latest message stays there when the transcript narrows (${JSON.stringify(t1)})`);
+      await rp.keyboard.press("Escape");
+      await rp.getByTestId("context-panel").waitFor({ state: "detached" });
+      await rp.waitForTimeout(400);
+      const t2 = await tail();
+      check(t2.gap <= 1 && t2.lastBelow <= 1, `and when it widens again (${JSON.stringify(t2)})`);
+      // streamed text does not render the Context tab again (its view does not change): under 100 chunks the fake agent sends text only
+      await rp.locator(".sx-tape-in").click();
+      await rp.getByTestId("context-panel").waitFor();
+      await rp.waitForTimeout(600);
+      await rp.evaluate(() => { window.__railRenders.on = true; });
+      await rPost(`/api/v1/sessions/${sid2}/prompt`, { text: "STREAM 95 more" });
+      await idle(sid2, 2);
+      await rp.waitForTimeout(500);
+      const rr = await rp.evaluate(() => { const R = window.__railRenders; R.on = false; return { panel: R.panel, commits: R.commits, pushes: R.pushes }; });
+      console.log("Context tab renders during a 95-chunk text-only stream (no tool call):", JSON.stringify(rr));
+      assert.ok(rr.commits >= 20, `the stream committed (${rr.commits})`);
+      check(rr.panel <= 2 * rr.pushes + 1, `the Context tab rendered ${rr.panel} times in ${rr.commits} streamed commits, for ${rr.pushes} context pushes (budget: two per push, one more)`);
+      // the rail folds when the wide Context tab needs the room and unfolds when it is back; the keyboard focus goes along
+      await rp.setViewportSize({ width: 1600, height: 900 });
+      await rp.locator(".sx-rail .sx-ch").first().focus();
+      await rp.setViewportSize({ width: 1563, height: 900 });
+      await rp.locator(".sx-rail-tab").waitFor();
+      check(await rp.evaluate(() => document.activeElement?.classList.contains("sx-rail-tab")), "the rail folds: the focus moves to its fold button");
+      await rp.setViewportSize({ width: 1600, height: 900 });
+      await rp.locator(".sx-rail").waitFor();
+      check(await rp.evaluate(() => !!document.activeElement?.closest(".sx-rail")), "the rail unfolds: the focus goes back into it");
+      // stacked below 901 px: the Context panel is the full width of the column
+      await rp.setViewportSize({ width: 880, height: 900 });
+      await rp.waitForTimeout(300);
+      const stack = await rp.evaluate(() => { const r = document.querySelector("[data-testid=readout]").getBoundingClientRect(), s = document.querySelector(".sx-stage").getBoundingClientRect(); return { readout: Math.round(r.width), stage: Math.round(s.width), below: r.top >= s.bottom - 1 }; });
+      check(stack.below && Math.abs(stack.readout - stack.stage) <= 1, `stacked, the Context panel is the column's full width (${JSON.stringify(stack)})`);
+      await rp.screenshot({ path: path.join(root, "web/e2e/screenshots/20c-session-context-stacked-880.png"), fullPage: true });
+    } finally {
+      await rCtx.close();
+      stopAura(rAura.child);
+    }
+    assert.deepEqual(rErrors, [], "no page errors");
+    assert.deepEqual(failed, [], "the Context tab on a long streamed reply");
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await setTheme("light");
   await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, gid);
   await page.getByRole("button", { name: "Open the context window" }).waitFor();
   assert.equal(await page.getByTestId("status-strip").count(), 0, "the status line is Claude's only");
@@ -698,13 +830,14 @@ function cxAudit() {
   return { scrollers, overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], sec, texts: vis.length, empty: cxEmpty() };
 }
 
-/** Runs in the session screen with the context panel open: overlapping texts, text outside the panel, its bottom and
- *  the composer's top. */
-function cpAudit() {
-  const panel = document.querySelector("[data-testid=context-panel]");
-  const pr = panel.getBoundingClientRect();
+/** Runs in the session screen with the Context tab open: overlapping texts, text outside the panel, grey fills, sideways
+ *  scrollers, the panel vs the transcript column (top, bottom), whether the panel covers the stage, the empty band at
+ *  the panel's bottom, the widths. */
+function rpAudit() {
+  const ro = document.querySelector("[data-testid=readout]"), st = document.querySelector(".sx-stage");
+  const pr = ro.getBoundingClientRect(), sr = st.getBoundingClientRect();
   const items = [];
-  const w = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
+  const w = document.createTreeWalker(ro, NodeFilter.SHOW_TEXT);
   for (let n = w.nextNode(); n; n = w.nextNode()) {
     const s = (n.nodeValue || "").trim();
     if (!s) continue;
@@ -712,10 +845,9 @@ function cpAudit() {
     r.selectNodeContents(n);
     for (const b of r.getClientRects()) if (b.width >= 1) items.push({ s, el: n.parentElement, b });
   }
-  // clipped by an ellipsis or an overflow box: only the visible part counts
   const vis = items.map((it) => {
     let b = { x: it.b.left, y: it.b.top, r: it.b.right, bt: it.b.bottom };
-    for (let e = it.el; e && e !== panel.parentElement; e = e.parentElement) {
+    for (let e = it.el; e && e !== ro.parentElement; e = e.parentElement) {
       if (e instanceof SVGElement && e.tagName !== "svg") continue;
       const cs = getComputedStyle(e);
       if (cs.overflowX !== "visible" || cs.overflowY !== "visible") { const c = e.getBoundingClientRect(); b = { x: Math.max(b.x, c.left), y: Math.max(b.y, c.top), r: Math.min(b.r, c.right), bt: Math.min(b.bt, c.bottom) }; }
@@ -724,12 +856,34 @@ function cpAudit() {
   }).filter((it) => it.v.r - it.v.x >= 1 && it.v.bt - it.v.y >= 1);
   const overlaps = [];
   for (let i = 0; i < vis.length; i++) for (let j = i + 1; j < vis.length; j++) {
-    if (vis[i].el === vis[j].el) continue;
+    if (vis[i].el === vis[j].el || vis[i].el.contains(vis[j].el) || vis[j].el.contains(vis[i].el)) continue;
     const a = vis[i].v, c = vis[j].v;
     if (Math.min(a.r, c.r) - Math.max(a.x, c.x) > 1 && Math.min(a.bt, c.bt) - Math.max(a.y, c.y) > 1) overlaps.push(`${vis[i].s} × ${vis[j].s}`);
   }
   const outside = vis.filter((it) => it.v.x < pr.left - 1 || it.v.r > pr.right + 1 || it.v.y < pr.top - 1 || it.v.bt > pr.bottom + 1).map((it) => it.s);
-  const composer = document.querySelector(".sx-scroll")?.nextElementSibling;
-  return { overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], bottom: Math.round(pr.bottom), composerTop: Math.round(composer ? composer.getBoundingClientRect().top : innerHeight) };
+  const hscroll = [document.documentElement, ...document.querySelectorAll(".sx *")].filter((e) => e.scrollWidth > e.clientWidth + 1 && (e === document.documentElement || ["auto", "scroll"].includes(getComputedStyle(e).overflowX))).map((e) => `${e.className || e.tagName}`);
+  const cv = document.createElement("canvas"); cv.width = cv.height = 1;
+  const g = cv.getContext("2d", { willReadFrequently: true });
+  const rgba = (col) => { g.clearRect(0, 0, 1, 1); g.fillStyle = "#000"; g.fillStyle = col; g.fillRect(0, 0, 1, 1); return g.getImageData(0, 0, 1, 1).data; };
+  const bg = rgba(getComputedStyle(ro).backgroundColor);
+  const grey = (col) => { if (!col || col === "none" || col.startsWith("url(")) return false; const [r, gg, b, a] = rgba(col); return a >= 13 && Math.max(r, gg, b) - Math.min(r, gg, b) < 18 && Math.abs(r - bg[0]) + Math.abs(gg - bg[1]) + Math.abs(b - bg[2]) > 30; };
+  const greys = [];
+  for (const e of ro.querySelectorAll("*")) {
+    if (e.closest(".chip, .bi")) continue;
+    const b = e.getBoundingClientRect();
+    if (b.width * b.height <= 300) continue;
+    const cs = getComputedStyle(e);
+    if (e instanceof SVGElement ? ["rect", "polygon", "path"].includes(e.tagName) && grey(cs.fill) : grey(cs.backgroundColor)) greys.push(e.getAttribute("class") || e.tagName);
+  }
+  const tp = ro.querySelector("[role=tabpanel]"), tr = tp.getBoundingClientRect();
+  let bottom = tr.top;
+  for (const e of tp.querySelectorAll("*")) { const b = e.getBoundingClientRect(); if (b.width >= 1 && b.height >= 1 && (e.childElementCount === 0 || e.tagName === "svg")) bottom = Math.max(bottom, Math.min(b.bottom, tr.bottom)); }
+  return {
+    overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], hscroll,
+    panes: { top: Math.abs(pr.top - sr.top), bottom: Math.abs(pr.bottom - sr.bottom) },
+    coverComposer: pr.left < sr.right - 1 && pr.right > sr.left + 1,
+    emptyBottom: Math.round(tr.bottom - bottom), width: Math.round(pr.width), stageW: Math.round(sr.width), scrolls: tp.scrollHeight - tp.clientHeight,
+    rail: document.querySelector(".sx-rail") ? "open" : document.querySelector(".sx-rail-tab") ? "folded" : "none",
+  };
 }
 
