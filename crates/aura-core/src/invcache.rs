@@ -452,36 +452,197 @@ mod tests {
         assert_eq!(read(&reg, Some(home.path()), Reuse::Nothing).ran, ["fa"]);
     }
 
-    #[test]
-    fn an_unchanged_native_binary_is_not_run_again() {
-        // The test binary itself is a native executable. It is never run here: the saved answer
-        // is written with its real key, and Exact must take it without asking the binary.
-        let exe = std::env::current_exe().unwrap();
-        assert!(is_native(&exe));
-        let home = tempfile::tempdir().unwrap();
-        let m = manifest("nat", &exe);
-        let r = registry::resolve(&m).unwrap();
-        let (key, native) = version_key(&m, &r).unwrap();
-        assert!(native);
-        let mut s = Saved {
+    /// Save `version` as the answer of `m`'s binary as it is now, under its real key: what an
+    /// earlier read would have saved, or what anyone who can write the file can plant.
+    fn plant(home: &Path, m: &Manifest, version: &str) {
+        let r = registry::resolve(m).unwrap();
+        let (key, native) = version_key(m, &r).unwrap();
+        let mut s = load(&path(home)).unwrap_or_else(|| Saved {
             v: FORMAT,
             ..Saved::default()
-        };
+        });
         s.versions.insert(
-            "nat".into(),
+            m.name.clone(),
             SavedVersion {
                 key,
                 native,
-                parsed: Some("4.5.6".into()),
+                parsed: Some(version.into()),
                 error: None,
             },
         );
-        save(&path(home.path()), &s);
+        save(&path(home), &s);
+    }
+
+    /// `cat <file>` stands in for a native agent answering `--version`: the binary (and so
+    /// everything its saved answer is keyed on) stays the same while the test sets the answer.
+    #[cfg(unix)]
+    fn cat_agent(dir: &Path, name: &str, version: &str) -> (Manifest, PathBuf) {
+        let answer = dir.join(format!("{name}-answer"));
+        std::fs::write(&answer, format!("Cat {version}\n")).unwrap();
+        let m = Manifest::parse(&format!(
+            "name=\"{name}\"\ndisplay=\"{name}\"\ndriver=\"acp\"\nversion_args=['{}']\nheadless_args=[\"acp\"]\n[binary]\nname=\"definitely-not-on-path-{name}\"\ncandidates=['/bin/cat']\n",
+            answer.display()
+        ))
+        .unwrap();
+        (m, answer)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_native_answer_is_exact_only_once_this_process_has_run_the_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        assert!(is_native(Path::new("/bin/cat")));
+        let (m, answer) = cat_agent(dir.path(), "cat1", "1.2.3");
+        // a valid answer under the binary's real key, that no run of this process gave
+        plant(home.path(), &m, "9.9.9");
         let reg = Registry::from_manifests(vec![m]);
+        let exact = read(&reg, Some(home.path()), Reuse::Exact);
+        assert_eq!(exact.ran, ["cat1"], "a saved answer was taken as exact");
+        assert_eq!(exact.inventory.infos[0].version.as_deref(), Some("1.2.3"));
+        // run once here, it is exact: the periodic re-read does not run the unchanged binary again
+        std::fs::write(&answer, "Cat 1.2.4\n").unwrap();
         let again = read(&reg, Some(home.path()), Reuse::Exact);
-        assert!(again.ran.is_empty(), "{:?}", again.ran);
-        assert!(!again.provisional);
-        assert_eq!(again.inventory.infos[0].version.as_deref(), Some("4.5.6"));
+        assert!(
+            again.ran.is_empty() && !again.provisional,
+            "{:?}",
+            again.ran
+        );
+        assert_eq!(again.inventory.infos[0].version.as_deref(), Some("1.2.3"));
+        // an explicit re-read (Doctor's "Run the check again") runs every binary
+        let fresh = read(&reg, Some(home.path()), Reuse::Nothing);
+        assert_eq!(fresh.ran, ["cat1"]);
+        assert_eq!(fresh.inventory.infos[0].version.as_deref(), Some("1.2.4"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_saved_answer_is_served_at_once_as_provisional() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let (m, _) = cat_agent(dir.path(), "cat2", "1.2.3");
+        plant(home.path(), &m, "9.9.9");
+        let reg = Registry::from_manifests(vec![m]);
+        let first = read(&reg, Some(home.path()), Reuse::Provisional);
+        assert!(first.ran.is_empty());
+        assert!(
+            first.provisional,
+            "a saved answer must be read again behind the start"
+        );
+        assert_eq!(first.inventory.infos[0].version.as_deref(), Some("9.9.9"));
+    }
+
+    /// A file with an ELF header that is no program: running it fails at once (exec format
+    /// error), so a test sees whether it ran without anything running.
+    #[cfg(unix)]
+    fn not_a_program(p: &Path, fill: u8) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut bytes = b"\x7fELF".to_vec();
+        bytes.extend([fill; 60]);
+        std::fs::write(p, bytes).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_binary_rewritten_with_the_same_size_and_times_is_read_again() {
+        let bins = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let bin = bins.path().join("nb");
+        not_a_program(&bin, b'A');
+        let m = manifest("nb", &bin);
+        plant(home.path(), &m, "1.0.0");
+        let reg = Registry::from_manifests(vec![m]);
+        let before = read(&reg, Some(home.path()), Reuse::Provisional);
+        assert!(before.ran.is_empty());
+        assert_eq!(before.inventory.infos[0].version.as_deref(), Some("1.0.0"));
+        // other bytes in the same file: same path, same size, modification time set back
+        let meta = std::fs::metadata(&bin).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        not_a_program(&bin, b'B');
+        std::fs::File::options()
+            .write(true)
+            .open(&bin)
+            .unwrap()
+            .set_modified(meta.modified().unwrap())
+            .unwrap();
+        let now = std::fs::metadata(&bin).unwrap();
+        assert_eq!(now.len(), meta.len());
+        assert_eq!(now.modified().unwrap(), meta.modified().unwrap());
+        let after = read(&reg, Some(home.path()), Reuse::Provisional);
+        assert_eq!(
+            after.ran,
+            ["nb"],
+            "the replaced binary's saved version was taken"
+        );
+        assert_eq!(after.inventory.infos[0].version, None);
+        // a new file renamed over it, size and time set back, the same
+        let tmp = bins.path().join("nb.new");
+        not_a_program(&tmp, b'C');
+        std::fs::File::options()
+            .write(true)
+            .open(&tmp)
+            .unwrap()
+            .set_modified(meta.modified().unwrap())
+            .unwrap();
+        plant(home.path(), &reg.agents[0], "1.0.0");
+        std::fs::rename(&tmp, &bin).unwrap();
+        let renamed = read(&reg, Some(home.path()), Reuse::Provisional);
+        assert_eq!(
+            renamed.ran,
+            ["nb"],
+            "the renamed-over binary's saved version was taken"
+        );
+    }
+
+    /// A FIFO nobody writes to: opening it to read waits for a writer, unless the open does not.
+    #[cfg(unix)]
+    fn fifo(p: &Path) {
+        let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: mkfifo on a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o755) }, 0);
+    }
+
+    /// `f`'s answer, or `None` when it has not returned within `secs`. A reader stuck on `fifo`
+    /// is then let go (writers open it until it is gone), so the test fails instead of hanging.
+    #[cfg(unix)]
+    fn within<T: Send + 'static>(
+        secs: u64,
+        fifo: &Path,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(secs)).ok();
+        if got.is_none() {
+            let p = fifo.to_path_buf();
+            std::thread::spawn(
+                move || {
+                    while std::fs::OpenOptions::new().write(true).open(&p).is_ok() {}
+                },
+            );
+        }
+        got
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_never_waited_on_nor_keyed() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("agent-patcher");
+        fifo(&p);
+        let q = p.clone();
+        let key = within(5, &p, move || file_key("agent-patcher", &q, &[]));
+        assert!(key.is_some(), "fingerprinting a FIFO waited for a writer");
+        assert_eq!(
+            key.unwrap(),
+            None,
+            "a FIFO is no binary: nothing is saved for it"
+        );
+        let q = p.clone();
+        assert_eq!(within(5, &p, move || is_native(&q)), Some(false));
     }
 
     #[cfg(unix)]

@@ -161,6 +161,89 @@ async fn a_restart_answers_agents_from_what_the_last_run_saved() {
     second.stop().await;
 }
 
+/// A native agent: `/bin/cat <file>` answers what the test writes in `file`, while the binary
+/// (and so everything aura keys a saved answer on) stays the same.
+fn native_fake(dir: &Path, version: &str) -> (Registry, PathBuf) {
+    fake_patcher();
+    let answer = dir.join("answer");
+    std::fs::write(&answer, format!("Cat {version}\n")).unwrap();
+    let text = format!(
+        "name=\"cat0\"\ndisplay=\"Cat\"\ndriver=\"codex-app-server\"\nversion_args=['{}']\nheadless_args=[\"app-server\"]\n[binary]\nname=\"definitely-not-on-path-cat0\"\ncandidates=['/bin/cat']\n",
+        answer.display()
+    );
+    (
+        Registry::from_manifests(vec![Manifest::parse(&text).unwrap()]),
+        answer,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_saved_answer_is_shown_at_once_then_read_again_behind_it() {
+    // What the last run saved is served the moment the server starts, and then really asked: a
+    // saved version that is wrong (planted, or the binary changed without its size and time
+    // showing it) does not stay.
+    let bins = tempfile::tempdir().unwrap();
+    let (reg, _) = native_fake(bins.path(), "1.2.3");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path().to_path_buf();
+    let reg2 = reg.clone();
+    let first = Srv::with(&[], |c| {
+        c.registry = Some(reg);
+        c.home = h.clone();
+        c.warm = true;
+    })
+    .await;
+    assert_eq!(
+        first.get_json("/api/v1/agents").await[0]["version"],
+        "1.2.3"
+    );
+    first.stop().await;
+    // a valid answer planted under the binary's own key
+    let file = h.join("cache").join("inventory.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    saved["versions"]["cat0"]["parsed"] = "9.9.9".into();
+    std::fs::write(&file, serde_json::to_string(&saved).unwrap()).unwrap();
+
+    let second = Srv::with(&[], |c| {
+        c.registry = Some(reg2);
+        c.home = h.clone();
+        c.warm = true;
+    })
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let v = second.get_json("/api/v1/agents").await;
+        if v[0]["version"] == "1.2.3" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the saved {} was never read again",
+            v[0]["version"]
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    second.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn run_the_check_again_asks_every_binary_again() {
+    let bins = tempfile::tempdir().unwrap();
+    let (reg, answer) = native_fake(bins.path(), "1.2.3");
+    let s = Srv::with(&[], |c| {
+        c.registry = Some(reg);
+        c.warm = true;
+    })
+    .await;
+    assert_eq!(s.get_json("/api/v1/agents").await[0]["version"], "1.2.3");
+    // the same binary answers something else now (nothing aura keys on changed)
+    std::fs::write(&answer, "Cat 1.2.4\n").unwrap();
+    let d = s.get_json("/api/v1/doctor?refresh=true").await;
+    assert!(d["agents"][0]["binary_found"] == true, "{}", d["agents"][0]);
+    assert_eq!(s.get_json("/api/v1/agents").await[0]["version"], "1.2.4");
+    s.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn run_the_check_again_sees_an_agent_installed_after_the_start() {
     let bins = tempfile::tempdir().unwrap();

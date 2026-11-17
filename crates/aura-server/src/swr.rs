@@ -172,6 +172,56 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_background_read_does_not_replace_a_newer_reload() {
+        let s: Arc<Swr<u32>> = Swr::new(Duration::from_millis(30));
+        s.fill(|| 1);
+        std::thread::sleep(Duration::from_millis(50));
+        // expired: served at once, and a slow read starts behind it (it reads the old state)
+        let slow = s.get(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            2
+        });
+        assert_eq!(slow, 1);
+        // meanwhile "Run the check again" reads the new state
+        assert_eq!(s.reload(|| 3), 3);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while s.refreshing.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (_, v) = s.current().unwrap();
+        assert_eq!(
+            v, 3,
+            "the older background read replaced the reload's answer"
+        );
+    }
+
+    #[test]
+    fn a_background_read_started_after_a_reload_still_lands() {
+        let s: Arc<Swr<u32>> = Swr::new(Duration::from_millis(30));
+        s.fill(|| 1);
+        let reloading = {
+            let s = s.clone();
+            std::thread::spawn(move || {
+                s.reload(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    2
+                })
+            })
+        };
+        std::thread::sleep(Duration::from_millis(60));
+        // started after the reload, so it read a state at least as new: its answer stands
+        assert_eq!(s.get(|| 3), 1);
+        assert_eq!(reloading.join().unwrap(), 2);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while s.refreshing.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(s.current().unwrap().1, 3);
+    }
+
+    #[test]
     fn a_background_read_that_panics_does_not_stop_later_ones() {
         let s: Arc<Swr<u32>> = Swr::new(Duration::from_secs(60));
         s.fill(|| 1);
