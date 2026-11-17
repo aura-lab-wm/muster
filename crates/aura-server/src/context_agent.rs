@@ -19,11 +19,11 @@ fn empty(v: &Value) -> bool {
     }
 }
 
+/// The agent's breakdown has this category (a 0 it reports is a figure too: qwen's "MCP tools 0").
 fn has_cat(l: &Value, id: &str) -> bool {
-    l["categories"].as_array().is_some_and(|c| {
-        c.iter()
-            .any(|k| k["id"] == id && k["tokens"].as_u64() > Some(0))
-    })
+    l["categories"]
+        .as_array()
+        .is_some_and(|c| c.iter().any(|k| k["id"] == id))
 }
 
 /// The view's snapshot and origin when the agent sent one: `agent` is its last `context_usage`
@@ -185,10 +185,11 @@ mod tests {
         let snap = json!({"turn": 0, "source": "acp: qwen/status/session/context_usage", "model": "m",
             "total": 20930, "max": 1000000, "autocompact_threshold": 850000,
             "categories": [{"id": "system_prompt", "name": "System prompt", "tokens": 4000, "kind": "used"},
+                           {"id": "mcp_tools", "name": "MCP tools", "tokens": 0, "kind": "used"},
                            {"id": "system_tools", "name": "System tools", "tokens": 6000, "kind": "used"},
                            {"id": "memory_files", "name": "Memory files", "tokens": 1600, "kind": "used"}],
             "memory_files": [{"path": "~/w/QWEN.md", "kind": "Instructions", "tokens": 200}],
-            "mcp": {"servers": [], "tokens_loaded": 30, "tokens_instructions": 0, "tokens_deferred": 0},
+            "mcp": {"servers": [], "tokens_loaded": 0, "tokens_instructions": 0, "tokens_deferred": 0},
             "agents": null, "skills": {"count": 2, "tokens": 8300}, "slash_commands": {"count": 4, "tokens": 0},
             "messages": {}, "tool_calls": []});
         let usage = json!({"type": "usage", "context_used": 5, "context_size": 256000});
