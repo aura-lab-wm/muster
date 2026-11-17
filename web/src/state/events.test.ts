@@ -207,6 +207,23 @@ describe("usage semantics", () => {
     expect(s.cacheRead).toBeNull();
   });
 
+  it("never keeps a cache read larger than the context it belongs to (seen: 169k from cache next to 88k of 1M)", () => {
+    // an older row: no per-call field, cache_read is the turn's running sum, larger than the context
+    const old = usage(1, { context_used: 88_000, context_size: 1_000_000, cache_read: 169_000 } as never);
+    const s = reduceAll("s", [{ seq: 1, event: user(0) }, { seq: 2, event: old }]);
+    expect(s.cacheRead).toBeNull();
+    // a per-call figure above its own row's context is not the context's either
+    const bad = usage(1, { context_used: 5_000, cache_read: 9_000, context_cache_read: 9_000 } as never);
+    expect(reduceAll("s", [{ seq: 1, event: user(0) }, { seq: 2, event: bad }]).cacheRead).toBeNull();
+    // a row with no context_used is checked against the context held
+    const a = usage(1, { context_used: 5_000, cache_read: 1_000, context_cache_read: 1_000 } as never);
+    const b = usage(2, { cache_read: 7_000 } as never);
+    expect(reduceAll("s", [{ seq: 1, event: user(0) }, { seq: 2, event: a }, { seq: 3, event: b }]).cacheRead).toBeNull();
+    // equal is fine
+    const eq = usage(1, { context_used: 5_000, cache_read: 5_000, context_cache_read: 5_000 } as never);
+    expect(reduceAll("s", [{ seq: 1, event: user(0) }, { seq: 2, event: eq }]).cacheRead).toBe(5_000);
+  });
+
   it("a new call with no per-call cache figure does not keep the previous call's", () => {
     const a = usage(1, { context_used: 93_000, cache_read: 40_000, context_cache_read: 40_000 } as never);
     const b = usage(2, { context_used: 1_000, cache_read: 41_000, context_cache_read: null } as never);

@@ -350,6 +350,10 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       if (ev.context_cache_read != null) { s.cacheRead = ev.context_cache_read; s.cacheTurn = turn.n; }
       else if (ev.context_cache_read === undefined && ev.cache_read != null) { s.cacheRead = ev.cache_read; s.cacheTurn = turn.n; }
       else if (ev.context_cache_read === null && ev.context_used != null && (ev.context_used !== prevUsedBefore || s.cacheTurn !== turn.n)) s.cacheRead = null;
+      // a cache read is part of the context it was read into: one larger than that context is a sum of several calls
+      // (or another call's), never this context's figure (the server filters the same way: cache <= used)
+      const ctxUsed = ev.context_used ?? s.context?.used ?? null;
+      if (s.cacheRead != null && ctxUsed != null && s.cacheRead > ctxUsed) s.cacheRead = null;
       if ((ev.cache_read ?? 0) > 0 || (ev.cache_write ?? 0) > 0) s.cacheT = Math.max(s.cacheT ?? 0, ev.t);
       break;
     }
