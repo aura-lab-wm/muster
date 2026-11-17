@@ -825,6 +825,37 @@ try {
   // the transcript renders what is in view: the newest version, v1 brought back, as a horizon above the composer
   await until(async () => /Context v4[\s\S]*v1 brought back/.test((await page.locator(".sx-ver").last().innerText().catch(() => "")) || ""), "the v4 horizon in the transcript");
   await shot(page, "29-transcript-versions.png");
+  step("the same Changes bar, drawers and versions in the session's right-panel Context tab, 1512 light and dark");
+  await page.setViewportSize({ width: 1512, height: 900 });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, cid);
+    await page.evaluate((t) => { try { localStorage.setItem("aura-theme", t); localStorage.setItem("aura-right-tab", "context"); } catch { /* none */ } }, theme);
+    await page.reload({ waitUntil: "networkidle" });
+    const tpanel = page.getByTestId("context-panel");
+    await tpanel.waitFor();
+    const tbar = tpanel.getByTestId("edit-bar");
+    await until(async () => /v4 in force/.test(await tbar.innerText()), `${theme}: the tab's bar says what is in force`);
+    await until(async () => (await tpanel.locator(".ot-v").count()) === 3, `${theme}: three version horizons in the tab`);
+    await page.waitForTimeout(250);
+    await shot(page, `32-tab-changes-1512-${theme}.png`);
+    await tpanel.locator(".cp-fr[data-open=mcp_all]").click();
+    const tdrawer = page.getByTestId("layer-drawer");
+    await tdrawer.waitFor();
+    assert.match(await tdrawer.innerText(), /claude\.ai Fake Docs[\s\S]*plugin:fake:stdio/, `${theme}: the tab opens the MCP drawer`);
+    await page.waitForTimeout(300);
+    await shot(page, `33-tab-drawer-1512-${theme}.png`);
+    await page.keyboard.press("Escape");
+    await tdrawer.waitFor({ state: "detached" });
+    await tbar.getByRole("button", { name: "v2" }).click();
+    await tdrawer.waitFor();
+    assert.match(await tdrawer.innerText(), /How the session started/);
+    await page.waitForTimeout(300);
+    await shot(page, `34-tab-versions-1512-${theme}.png`);
+    await page.keyboard.press("Escape");
+    await tdrawer.waitFor({ state: "detached" });
+  }
+  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+
   step("an edit whose restart (and its recovery) lose the conversation stops edits and turns; Reconcile brings the original conversation back and turns go on (fake Claude that ignores its first two --resume)");
   await cx.goto("about:blank");
   await stopCurrent();

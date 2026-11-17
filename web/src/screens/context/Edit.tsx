@@ -93,7 +93,7 @@ export function EditProvider({ value, children }: { value: EditApi; children: Re
 }
 
 /** What the bar's middle says: why nothing can change, what is pending (with the preview), or what is in force. */
-function barText(e: EditApi, who: string, live: boolean, running: boolean): { text: ReactNode; can: boolean } {
+function barText(e: EditApi, who: string, live: boolean, running: boolean, compact = false): { text: ReactNode; can: boolean } {
   const caps = e.doc?.caps;
   const anyCap = !!caps && Object.values(caps).some((c) => c.ok);
   const cur = e.doc?.versions.find((v) => v.n === e.doc?.current) ?? e.doc?.versions[e.doc.versions.length - 1] ?? null;
@@ -102,7 +102,7 @@ function barText(e: EditApi, who: string, live: boolean, running: boolean): { te
   if (e.error) return { text: <span className="err">{e.error}</span>, can: anyCap && live };
   if (!live) return { text: "The session has ended: its layers and versions open read-only", can: false };
   if (!anyCap) return { text: <>Not changeable for {who} yet · every layer opens read-only</>, can: false };
-  if (isEmpty(e.pending)) return { text: <>Nothing pending · <b>v{cur?.n ?? 1}</b> in force{cur && cur.n > 1 ? ` (${cur.summary})` : ""} · open any layer to change it</>, can: true };
+  if (isEmpty(e.pending)) return { text: <>Nothing pending · <b>v{cur?.n ?? 1}</b> in force{cur && cur.n > 1 ? ` (${cur.summary})` : ""}{compact ? "" : " · open any layer to change it"}</>, can: true };
   const p = e.preview;
   const after = p?.after_next_turn.length ? ` · ${p.after_next_turn.join(" and ")}: shows after the next turn` : "";
   const cache = p?.cache_warning?.tokens != null ? ` · the next turn re-reads ~${tk(p.cache_warning.tokens)} without cache` : "";
@@ -116,29 +116,30 @@ function barText(e: EditApi, who: string, live: boolean, running: boolean): { te
 }
 
 /** The CHANGES bar: one line, fixed height, the same for every agent. */
-export function EditBar({ e, who, live, running }: { e: EditApi; who: string; live: boolean; running: boolean }) {
-  const { text, can } = barText(e, who, live, running);
+export function EditBar({ e, who, live, running, compact = false }: { e: EditApi; who: string; live: boolean; running: boolean; /** a narrow panel: the line of text above, the buttons and versions below */ compact?: boolean }) {
+  const { text, can } = barText(e, who, live, running, compact);
   const vs = e.doc?.versions ?? [];
   const cur = e.doc?.current ?? (vs.length ? vs[vs.length - 1].n : 1);
-  const shown = vs.length > 7 ? vs.slice(-7) : vs;
+  const keep = compact ? 3 : 7;
+  const shown = vs.length > keep ? vs.slice(-keep) : vs;
   const has = !isEmpty(e.pending);
   return (
-    <div className="cx-edit" role="region" aria-label="Context changes" data-testid="edit-bar">
+    <div className={`cx-edit${compact ? " compact" : ""}`} role="region" aria-label="Context changes" data-testid="edit-bar">
       <span className="lab">Changes</span>
-      <span className="tx" role="status">{text}</span>
+      <span className="tx" role="status" title={typeof text === "string" ? text : undefined}>{text}</span>
       {e.doc?.blocked
         ? <button type="button" className="cx-btn go" disabled={!!e.busy} onClick={e.reconcile} aria-busy={e.busy === "reconcile" || undefined} title="Record what really runs as a new version and allow edits again">{e.busy === "reconcile" ? "Reconciling…" : "Reconcile"}</button>
         : <button type="button" className="cx-btn" disabled={!can || !has || !!e.busy} onClick={e.doPreview} aria-busy={e.busy === "preview" || undefined}>{e.busy === "preview" ? "Previewing…" : "Preview"}</button>}
       <button type="button" className="cx-btn go" disabled={!can || !has || running || !!e.busy} onClick={e.apply} aria-busy={e.busy === "apply" || undefined} title={running ? "Applies between turns" : undefined}>{e.busy === "apply" ? "Applying…" : "Apply"}</button>
       <button type="button" className="cx-btn" disabled={!has || !!e.busy} onClick={e.discard}>Discard</button>
       <span className="sep" aria-hidden="true" />
-      <span className="lab">Versions</span>
+      {!compact && <span className="lab">Versions</span>}
       <span className="vs" role="group" aria-label="Versions">
         {(shown.length ? shown : [{ n: 1, summary: "as started" }]).map((v) => (
           <button type="button" key={v.n} className={`cx-v${v.n === cur ? " on" : ""}`} aria-pressed={v.n === cur} title={`v${v.n}: ${v.summary}`} onClick={() => e.open({ kind: "versions", n: v.n })}>v{v.n}</button>
         ))}
       </span>
-      <button type="button" className="cx-btn" onClick={() => e.open({ kind: "versions" })}>All versions</button>
+      {!compact && <button type="button" className="cx-btn" onClick={() => e.open({ kind: "versions" })}>All versions</button>}
     </div>
   );
 }

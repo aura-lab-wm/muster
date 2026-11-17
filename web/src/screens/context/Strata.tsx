@@ -13,7 +13,7 @@ import { coreSample, headline, mcpLedger, notVisible, provOf, type Core, type La
 import { useSize } from "./useSize";
 
 /** A row that opens its layer's drawer (in the Context window; plain elsewhere). */
-function useOpener(): ((r: LayerRef) => { role: "button"; tabIndex: 0; onClick: () => void; onKeyDown: (e: KeyboardEvent) => void; "data-open": string }) | null {
+export function useOpener(): ((r: LayerRef) => { role: "button"; tabIndex: 0; onClick: () => void; onKeyDown: (e: KeyboardEvent) => void; "data-open": string }) | null {
   const open = useContext(LayerOpen);
   return useMemo(() => open && ((r: LayerRef) => ({
     role: "button" as const, tabIndex: 0 as const, "data-open": r.kind,

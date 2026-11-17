@@ -265,3 +265,12 @@
 .dr-vers .vt b { font-size: 13px; font-weight: 600; }
 .dr-vers .vt small { font-size: 11.5px; color: var(--ink-3); overflow-wrap: anywhere; }
 .dr-vers .now { font-size: 11.5px; font-weight: 600; color: var(--horizon); }
+
+/* the Changes bar in the right panel's Context tab: one line (the last versions only; one of them opens all) */
+.cx-edit.compact { flex: 1 1 100%; height: 26px; gap: 6px; padding: 0; border-bottom: 0; }
+.cx-edit.compact .cx-btn { padding: 0 8px; }
+.cx-edit.compact .tx { min-width: 60px; }
+.cp-lr.act, .cp-fr.act { cursor: pointer; border-radius: 3px; }
+.cp-lr.act:hover, .cp-fr.act:hover { box-shadow: inset 0 0 0 1px var(--line-2); }
+.cp-lr.act:focus-visible, .cp-fr.act:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.cp-fr.one .v { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
