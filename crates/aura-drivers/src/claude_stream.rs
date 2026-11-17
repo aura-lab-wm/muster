@@ -136,6 +136,28 @@ pub struct ClaudeStream {
     /// or not the confirmation named the id Claude resolved it to), or, with no route, the model
     /// the first turn ran. `None` only before the first turn of a session with no route.
     expect: Option<(String, Expect)>,
+    /// The id of aura's control request (`aura-ctl-N`, an `mcp_toggle`) waiting for its answer.
+    ctl_waiting: Option<String>,
+}
+
+/// The control requests aura may send for a context edit: `mcp_toggle` only (PROVEN 2.1.326,
+/// 2026-11-17: `{"subtype":"mcp_toggle","serverName":<mcp_status name>,"enabled":bool}` switches
+/// the server in the running process and Claude persists it as the folder's
+/// `disabledMcpServers`). Anything else is refused before it is written.
+pub fn allowed_control(req: &Value) -> Result<(), String> {
+    let keys: Vec<&str> = req
+        .as_object()
+        .map(|o| o.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let ok = s(req, "subtype") == Some("mcp_toggle")
+        && s(req, "serverName").is_some_and(|n| !n.trim().is_empty() && n.len() <= 200)
+        && req.get("enabled").is_some_and(Value::is_boolean)
+        && keys.len() == 3;
+    if ok {
+        Ok(())
+    } else {
+        Err("only mcp_toggle {serverName, enabled} is sent to claude".into())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1015,7 +1037,7 @@ impl Proto for ClaudeStream {
             perms: HashMap::new(),
             perm_order: Vec::new(),
             next_ctl: 0,
-            turns: 0,
+            turns: spec.turns_before,
             next_ctx: 0,
             ctx_follow_up: false,
             pending_ctx: None,
@@ -1031,6 +1053,7 @@ impl Proto for ClaudeStream {
                 .clone()
                 .filter(|m| !m.trim().is_empty())
                 .map(|m| (m, Expect::Route)),
+            ctl_waiting: None,
         }
     }
 
@@ -1096,6 +1119,16 @@ impl Proto for ClaudeStream {
                     rid.filter(|i| i.starts_with("aura-ctx-") || i.starts_with("aura-mcp-"))
                 {
                     return self.context_answer(rid, &r, cx);
+                }
+                if rid.is_some() && rid == self.ctl_waiting.as_deref() {
+                    self.ctl_waiting = None;
+                    return cx.control_done(match s(&r, "subtype") {
+                        Some("success") => Ok(r.get("response").cloned().unwrap_or(Value::Null)),
+                        _ => Err(format!(
+                            "claude refused: {}",
+                            aura_core::sanitize::mask_trunc(s(&r, "error").unwrap_or("rejected"), 160)
+                        )),
+                    });
                 }
                 let waited = self
                     .switching
@@ -1213,6 +1246,21 @@ impl Proto for ClaudeStream {
 
     fn abandon_switch(&mut self) {
         self.switching = None;
+    }
+
+    fn control(&mut self, req: Value, cx: &mut Ctx) {
+        if self.drift.is_some() {
+            return cx.control_done(Err("the session was stopped; nothing was sent".into()));
+        }
+        if let Err(e) = allowed_control(&req) {
+            return cx.control_done(Err(e));
+        }
+        self.next_ctl += 1;
+        let id = format!("aura-ctl-{}", self.next_ctl);
+        cx.write(
+            json!({"type": "control_request", "request_id": id, "request": req}).to_string() + "\n",
+        );
+        self.ctl_waiting = Some(id);
     }
 
     fn ready(&self) -> bool {

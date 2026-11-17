@@ -45,6 +45,8 @@ pub struct Ctx {
     /// The agent's answer to a model switch asked for with [`Driver::switch_model`]: on success,
     /// the model the agent confirmed, as it named it (when its answer names one).
     pub(crate) switch: Option<std::result::Result<Option<String>, SwitchError>>,
+    /// The agent's answer to a control request asked for with [`Driver::control`].
+    pub(crate) control: Option<std::result::Result<Value, String>>,
     pub unmapped: BTreeMap<String, u64>,
 }
 
@@ -60,6 +62,7 @@ impl Ctx {
             sigint: false,
             close_stdin: false,
             switch: None,
+            control: None,
             unmapped: BTreeMap::new(),
         }
     }
@@ -69,6 +72,12 @@ impl Ctx {
     /// (`Uncertain`, the session is ended).
     pub fn switch_done(&mut self, r: std::result::Result<Option<String>, SwitchError>) {
         self.switch = Some(r);
+    }
+
+    /// The control request asked for with [`Driver::control`] is answered: the agent's response
+    /// object, or its refusal (plain text).
+    pub fn control_done(&mut self, r: std::result::Result<Value, String>) {
+        self.control = Some(r);
     }
 
     pub fn emit(&mut self, body: Body) {
@@ -131,6 +140,13 @@ pub trait Proto: Send + 'static {
     }
     /// The caller stopped waiting for a switch: a late answer must not apply it.
     fn abandon_switch(&mut self) {}
+    /// Send the agent one control request of aura's context edits (Claude's `mcp_toggle`) and
+    /// report its answer through [`Ctx::control_done`], now or when the agent replies. The default
+    /// refuses: the protocol has no such request.
+    fn control(&mut self, req: Value, cx: &mut Ctx) {
+        let _ = req;
+        cx.control_done(Err("this agent takes no control requests".into()));
+    }
     /// The handshake is done and `info()` is complete.
     fn ready(&self) -> bool;
     fn in_turn(&self) -> bool;
@@ -292,7 +308,11 @@ enum Req {
         oneshot::Sender<std::result::Result<Option<String>, SwitchError>>,
     ),
     AbandonSwitch,
+    Control(Value, oneshot::Sender<std::result::Result<Value, String>>),
 }
+
+/// How long a control request waits for the agent's answer.
+const CONTROL_WAIT: Duration = Duration::from_secs(20);
 
 /// How long a model switch may wait for the agent's confirmation.
 const SWITCH_WAIT: Duration = Duration::from_secs(20);
@@ -422,6 +442,22 @@ impl<P: Proto> Driver for ProtoDriver<P> {
         }
     }
 
+    async fn control(&mut self, req: Value) -> Result<Value> {
+        let tx = self
+            .cmd_tx
+            .as_ref()
+            .ok_or_else(|| anyhow!("session not started"))?;
+        let (rtx, rrx) = oneshot::channel();
+        tx.send(Req::Control(req, rtx))
+            .await
+            .map_err(|_| anyhow!("the session has ended"))?;
+        match tokio::time::timeout(CONTROL_WAIT, rrx).await {
+            Ok(Ok(r)) => r.map_err(|e| anyhow!(e)),
+            Ok(Err(_)) => bail!("the session has ended"),
+            Err(_) => bail!("the agent did not answer the control request in time"),
+        }
+    }
+
     async fn close(&mut self) -> Result<ExitInfo> {
         if let Some(tx) = self.cmd_tx.take() {
             let _ = tx.send(Req::Cmd(Command::Close)).await;
@@ -476,6 +512,7 @@ async fn actor<P: Proto>(
     let mut switch_reply: Option<
         oneshot::Sender<std::result::Result<Option<String>, SwitchError>>,
     > = None;
+    let mut control_reply: Option<oneshot::Sender<std::result::Result<Value, String>>> = None;
     // frame kinds already marked (timing only marks the first of each)
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
@@ -496,6 +533,11 @@ async fn actor<P: Proto>(
     macro_rules! after_step {
         () => {
             flush(&mut cx, &host, &tx).await;
+            if let Some(r) = cx.control.take() {
+                if let Some(reply) = control_reply.take() {
+                    let _ = reply.send(r);
+                }
+            }
             if let Some(r) = cx.switch.take() {
                 let mut uncertain = match &r {
                     Err(SwitchError::Uncertain(m)) => Some(m.clone()),
@@ -596,6 +638,15 @@ async fn actor<P: Proto>(
                     switch_reply = Some(reply);
                     p.switch_model(model, expect, &mut cx);
                     after_step!();
+                }
+                Some(Req::Control(req, reply)) => {
+                    if control_reply.is_some() {
+                        let _ = reply.send(Err("a control request is already waiting".into()));
+                    } else {
+                        control_reply = Some(reply);
+                        p.control(req, &mut cx);
+                        after_step!();
+                    }
                 }
                 Some(Req::AbandonSwitch) => {
                     // The caller stopped waiting and told the user the switch is uncertain: the

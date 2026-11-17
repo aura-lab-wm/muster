@@ -108,6 +108,9 @@ pub struct LaunchSpec {
     pub handshake_timeout: Duration,
     /// After `Close`, how long the child gets to exit before its process group is killed.
     pub grace: Duration,
+    /// Turns the session already ran before this process (a restart with `--resume`): the
+    /// driver numbers its context snapshots after them.
+    pub turns_before: u32,
 }
 
 impl std::fmt::Debug for LaunchSpec {
@@ -130,6 +133,7 @@ impl std::fmt::Debug for LaunchSpec {
             .field("raw", &self.raw)
             .field("handshake_timeout", &self.handshake_timeout)
             .field("grace", &self.grace)
+            .field("turns_before", &self.turns_before)
             .finish()
     }
 }
@@ -153,6 +157,7 @@ impl LaunchSpec {
             raw: false,
             handshake_timeout: Duration::from_secs(30),
             grace: Duration::from_secs(3),
+            turns_before: 0,
         }
     }
 }
@@ -196,6 +201,9 @@ pub trait Driver: Send {
         model: String,
         expect: Option<String>,
     ) -> impl Future<Output = Result<Option<String>>> + Send;
+    /// One control request of aura's context edits (Claude's `mcp_toggle`), waited for: `Ok` is
+    /// the agent's response object. Agents with no such request refuse it.
+    fn control(&mut self, req: Value) -> impl Future<Output = Result<Value>> + Send;
     /// Graceful close, then kill the process group after the grace period; always reaps.
     fn close(&mut self) -> impl Future<Output = Result<ExitInfo>> + Send;
 }
@@ -246,6 +254,13 @@ impl Driver for AnyDriver {
             AnyDriver::Acp(d) => d.switch_model(model, expect).await,
             AnyDriver::ClaudeStream(d) => d.switch_model(model, expect).await,
             AnyDriver::CodexAppServer(d) => d.switch_model(model, expect).await,
+        }
+    }
+    async fn control(&mut self, req: Value) -> Result<Value> {
+        match self {
+            AnyDriver::Acp(d) => d.control(req).await,
+            AnyDriver::ClaudeStream(d) => d.control(req).await,
+            AnyDriver::CodexAppServer(d) => d.control(req).await,
         }
     }
     async fn close(&mut self) -> Result<ExitInfo> {

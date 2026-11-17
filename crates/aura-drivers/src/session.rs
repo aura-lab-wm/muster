@@ -144,6 +144,11 @@ enum SCmd {
         oneshot::Sender<Result<Option<String>>>,
     ),
     Close(oneshot::Sender<Result<ExitInfo>>),
+    /// One control request (a context edit), waited for.
+    Control(serde_json::Value, oneshot::Sender<Result<serde_json::Value>>),
+    /// Stop the agent gracefully and start it again with this spec (`--resume` and a context
+    /// version's flags), between turns only. The same session, stream and transcript go on.
+    Restart(Box<crate::LaunchSpec>, oneshot::Sender<Result<SessionInfo>>),
 }
 
 /// What the forwarder tells the session task about the agent's turns.
@@ -169,6 +174,10 @@ pub struct Session {
     stream: Stream,
     fwd: JoinHandle<()>,
     task: JoinHandle<()>,
+    /// The spec the session started with, the base of a restart.
+    base: crate::LaunchSpec,
+    /// The model value a confirmed switch sent (Claude's `--model` on a restart).
+    model_arg: Option<String>,
 }
 
 /// What a confirmed model switch makes the session's record: the route it now runs, how that is
@@ -191,6 +200,12 @@ pub struct SwitchTo {
 /// after the prompt has gone out, under [`SnapLock`], which the turn-end snapshot also takes.
 struct Runner {
     driver: AnyDriver,
+    /// The driver kind and the sender a restarted driver writes its events to.
+    kind: aura_core::manifest::Driver,
+    drv_tx: mpsc::Sender<Event>,
+    /// Exits of agents aura stopped to restart: the forwarder drops that many `Exited` events, so
+    /// the session is not taken for ended.
+    swallow: Arc<std::sync::atomic::AtomicU32>,
     native_steer: bool,
     rec: Arc<Mutex<TurnRecorder>>,
     snapshots: bool,
@@ -327,6 +342,17 @@ impl Runner {
         }
     }
 
+    /// Graceful stop of the running agent (its stdin closed, then the group after the grace
+    /// period), then the same agent started again with `spec`. Its exit is not the session's.
+    async fn restart(&mut self, spec: &crate::LaunchSpec) -> Result<SessionInfo> {
+        self.recorded().await;
+        self.swallow
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.driver.close().await;
+        self.driver = AnyDriver::new(self.kind, self.drv_tx.clone());
+        self.driver.start(spec).await
+    }
+
     async fn run(
         mut self,
         mut cmd_rx: mpsc::Receiver<SCmd>,
@@ -354,6 +380,17 @@ impl Runner {
                     }
                     Some(SCmd::Switch(model, expect, reply)) => {
                         let _ = reply.send(self.driver.switch_model(model, expect).await);
+                    }
+                    Some(SCmd::Control(req, reply)) => {
+                        let _ = reply.send(self.driver.control(req).await);
+                    }
+                    Some(SCmd::Restart(spec, reply)) => {
+                        let r = if self.active || !self.queue.is_empty() {
+                            Err(anyhow::anyhow!("a turn is running; changes apply between turns"))
+                        } else {
+                            self.restart(&spec).await
+                        };
+                        let _ = reply.send(r);
                     }
                     Some(SCmd::Close(reply)) => {
                         self.recorded().await;
@@ -440,8 +477,10 @@ impl Session {
             GitCheck::Known(false)
         };
         let snap_lock: SnapLock = Arc::new(tokio::sync::Mutex::new(()));
+        let swallow = Arc::new(std::sync::atomic::AtomicU32::new(0));
 
         let fwd = {
+            let swallow = swallow.clone();
             let (rec, sid_slot) = (rec.clone(), agent_sid.clone());
             let stream = stream.clone();
             let (home, cwd, session) = (o.home.clone(), spec.cwd.clone(), spec.session.clone());
@@ -481,6 +520,18 @@ impl Session {
                         drv_rx.recv().await
                     };
                     let Some(e) = e else { break };
+                    if matches!(e.body, Body::Exited { .. })
+                        && swallow
+                            .fetch_update(
+                                std::sync::atomic::Ordering::SeqCst,
+                                std::sync::atomic::Ordering::SeqCst,
+                                |n| n.checked_sub(1),
+                            )
+                            .is_ok()
+                    {
+                        // an agent aura stopped to restart it: the session goes on
+                        continue;
+                    }
                     if timing::enabled() {
                         match &e.body {
                             Body::Chunk { .. } if !chunked => {
@@ -595,7 +646,7 @@ impl Session {
             })
         };
 
-        let mut driver = AnyDriver::new(p.manifest.driver, drv_tx);
+        let mut driver = AnyDriver::new(p.manifest.driver, drv_tx.clone());
         let started = record::now();
         // The agent's `--version` runs next to its start, for the launch rows, instead of before it.
         let version = tokio::task::spawn_blocking(p.version_reader());
@@ -638,6 +689,7 @@ impl Session {
                     let _ = record::append_jsonl(&record::launches_path(&o.home), &l.row("end"));
                 }
                 drop(driver);
+                drop(drv_tx);
                 let _ = fwd.await;
                 // after the agent's own error: what to run, in the session's events (the web
                 // transcript shows them; the HTTP start has already answered)
@@ -680,6 +732,7 @@ impl Session {
                     ))
                     .await;
                 drop(driver); // ends the agent's process group
+                drop(drv_tx);
                 let _ = fwd.await;
                 if let Some(t) = transcript {
                     let _ = tokio::task::spawn_blocking(move || t.finish()).await;
@@ -717,6 +770,9 @@ impl Session {
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let runner = Runner {
             driver,
+            kind: p.manifest.driver,
+            drv_tx,
+            swallow,
             native_steer: p.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
             rec: rec.clone(),
             snapshots: o.snapshots,
@@ -744,6 +800,8 @@ impl Session {
             stream,
             fwd,
             task,
+            base: spec,
+            model_arg: None,
         })
     }
 
@@ -799,6 +857,7 @@ impl Session {
     /// `Ok` is the model the session now runs: the one the agent confirmed when it named one
     /// (Claude resolves `sonnet` to `claude-sonnet-5-5`), else the one the route asked for.
     pub async fn switch_model(&mut self, model: String, to: SwitchTo) -> Result<Option<String>> {
+        let sent = model.clone();
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(SCmd::Switch(model, to.expected_model.clone(), tx))
@@ -808,6 +867,7 @@ impl Session {
             .await
             .map_err(|_| anyhow::anyhow!("the session has ended"))??;
         let now = confirmed.or_else(|| to.expected_model.clone());
+        self.model_arg = Some(sent);
         self.launch.route = Some(to.route.clone());
         self.launch.billing = to.billing;
         *self.expected.lock().unwrap_or_else(|x| x.into_inner()) = to.expected_model;
@@ -829,6 +889,71 @@ impl Session {
         };
         self.stream.notice(&self.session, "info", message).await;
         Ok(now)
+    }
+
+    /// The agent's own id of the conversation (Claude's session id), once it has named it.
+    pub fn agent_session_id(&self) -> Option<String> {
+        self.agent_sid
+            .lock()
+            .unwrap_or_else(|x| x.into_inner())
+            .clone()
+            .or_else(|| self.info.agent_session_id.clone())
+    }
+
+    /// One control request of a context edit (Claude's `mcp_toggle`), waited for.
+    pub async fn control(&mut self, req: serde_json::Value) -> Result<serde_json::Value> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SCmd::Control(req, tx))
+            .await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?;
+        rx.await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?
+    }
+
+    /// The argv a restart runs: the start's, on the model the session runs now (a confirmed
+    /// switch replaces the `--model` value), resuming the agent's conversation, plus `extra`.
+    pub fn restart_argv(&self, resume: &str, extra: &[String]) -> Vec<String> {
+        let mut argv = self.base.argv.clone();
+        if let Some(m) = &self.model_arg {
+            if let Some(i) = argv.iter().rposition(|a| a == "--model") {
+                if i + 1 < argv.len() {
+                    argv[i + 1] = m.clone();
+                }
+            }
+        }
+        argv.extend(["--resume".to_string(), resume.to_string()]);
+        argv.extend(extra.iter().cloned());
+        argv
+    }
+
+    /// Stop the agent gracefully and start it again on the same conversation (Claude's `--resume
+    /// <agent session id>`) with `extra` flags, between turns only. The same aura session, event
+    /// stream, transcript and turn numbering go on; the agent's own exit is not recorded as the
+    /// session's end.
+    pub async fn restart(&mut self, extra: Vec<String>) -> Result<SessionInfo> {
+        let Some(sid) = self.agent_session_id() else {
+            bail!("the agent has not started its conversation yet; send a first prompt");
+        };
+        let mut spec = self.base.clone();
+        spec.argv = self.restart_argv(&sid, &extra);
+        spec.expect_model = self
+            .expected
+            .lock()
+            .unwrap_or_else(|x| x.into_inner())
+            .clone()
+            .or(spec.expect_model);
+        spec.turns_before = self.rec.lock().unwrap_or_else(|x| x.into_inner()).ended();
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SCmd::Restart(Box::new(spec), tx))
+            .await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?;
+        let info = rx
+            .await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))??;
+        self.info.pid = info.pid;
+        Ok(info)
     }
 
     /// Close the child (graceful, then the process group), write the end launch row. The caller
