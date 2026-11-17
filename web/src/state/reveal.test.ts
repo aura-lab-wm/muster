@@ -3,7 +3,7 @@ import { firstReveal, nextReveal, REVEAL_STEP, revealFrames } from "./reveal";
 import { isFolded } from "./fold";
 
 describe("unfolding a long history newest first", () => {
-  it("the click's frame shows the latest turns only; the rest follow a step a frame", () => {
+  it("the click's frame shows the latest turns only; the rest follow a step at a time", () => {
     expect(firstReveal(300)).toBe(300 - 1 - REVEAL_STEP);
     // the newest turns are the ones shown first
     const left = firstReveal(300);
@@ -12,7 +12,7 @@ describe("unfolding a long history newest first", () => {
     expect(isFolded(left, left)).toBe(true);
     expect(nextReveal(left)).toBe(left - REVEAL_STEP);
   });
-  it("ends with nothing folded, in a bounded number of frames", () => {
+  it("ends with nothing folded, in a bounded number of steps", () => {
     expect(revealFrames(300)).toBe(Math.ceil(299 / REVEAL_STEP));
     let r = firstReveal(300);
     let frames = 1;

@@ -290,7 +290,10 @@ try {
         };
         t();
       });
-      return { ms: performance.now() - t0, first, heads: document.querySelectorAll(".sx-thead").length, dom: document.getElementsByTagName("*").length };
+      await new Promise((r) => setTimeout(r, 100)); // the long-task observer reports a moment late
+      // every task that ran into the expansion (the click's own task began before t0)
+      const lt = window.__perf.lt.filter((x) => x[0] + x[1] >= t0).map((x) => x[1]);
+      return { ms: performance.now() - t0, first, lt: lt.length ? Math.round(Math.max(...lt)) : 0, heads: document.querySelectorAll(".sx-thead").length, dom: document.getElementsByTagName("*").length };
     }, turnsOf);
     await page.waitForTimeout(500);
     const sc = await page.evaluate(async () => {
@@ -305,7 +308,7 @@ try {
       const w = P.stop();
       return { ...w, deltas: P.deltas, lt: P.lt.filter((x) => x[0] >= w.t0), commits: P.commits, scrollHeight: el.scrollHeight, h0 };
     });
-    result.scroll = { expandMs: Math.round(exp.ms), expandFirstPaintMs: exp.first == null ? null : Math.round(exp.first), turnsRendered: exp.heads, domNodes: exp.dom, scrollHeightPx: sc.h0, scrollHeightEndPx: sc.scrollHeight, ...summarize(sc.deltas, sc.lt, sc.commits, sc.t1 - sc.t0) };
+    result.scroll = { expandMs: Math.round(exp.ms), expandFirstPaintMs: exp.first == null ? null : Math.round(exp.first), expandLongTaskMaxMs: exp.lt, turnsRendered: exp.heads, domNodes: exp.dom, scrollHeightPx: sc.h0, scrollHeightEndPx: sc.scrollHeight, ...summarize(sc.deltas, sc.lt, sc.commits, sc.t1 - sc.t0) };
     await ctx.close();
   }
 
@@ -533,7 +536,8 @@ function med(rows) {
 /**
  * PERF_BUDGET=1: the targets as a gate (exit 1 when one is missed). The idle page commits at most once a second, and
  * those commits are small (median ≤ 5 components, ≤ 300 component renders a minute); a key costs under a frame of
- * main-thread work; no long task over 50 ms while a reply streams; unfolding a long history answers within 100 ms;
+ * main-thread work; no long task over 50 ms while a reply streams; unfolding a long history answers within 100 ms
+ * with no task over 50 ms;
  * every screen's frame paints within 100 ms.
  */
 function budget(r) {
@@ -548,6 +552,7 @@ function budget(r) {
   if (r.type) check(r.type.workP95Ms < 16, `type: p95 work per key ${r.type.workP95Ms} ms (budget 16)`);
   for (const [k, v] of [["stream", r.stream], ["typeStream", r.typeStream]]) if (v) check(v.longTaskMaxMs <= 50, `${k}: long task ${v.longTaskMaxMs} ms (budget 50)`);
   if (r.scroll && r.scroll.expandFirstPaintMs != null) check(r.scroll.expandFirstPaintMs < 100, `scroll: unfolding the history paints after ${r.scroll.expandFirstPaintMs} ms (budget 100)`);
+  if (r.scroll) check(r.scroll.expandLongTaskMaxMs <= 50, `scroll: unfolding the history ran a ${r.scroll.expandLongTaskMaxMs} ms task (budget 50)`);
   if (r.open) for (const k of ["longMedianMs", "otherMedianMs"]) check(r.open[k] != null && r.open[k] < 100, `open: ${k} ${r.open[k]} ms (budget 100)`);
   if (r.switch) for (const [visit, m] of Object.entries({ first: r.switch.firstVisit, second: r.switch.secondVisit })) for (const [n, t] of Object.entries(m)) check(t.frame != null && t.frame < 100, `switch ${visit} ${n}: frame ${t.frame} ms (budget 100)`);
   return miss;

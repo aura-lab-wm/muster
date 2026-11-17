@@ -470,14 +470,15 @@ const AgentBlock = memo(
 
 const Transcript = memo(function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined; agentName: string }) {
   const [expanded, setExpanded] = useState(false);
-  // Unfolding a long history is drawn newest first, REVEAL_STEP turns a frame (state/reveal.ts): the latest turns paint at once and the
-  // older ones are added above them over the next frames (the view is held at the bottom), so the click never waits
-  // for hundreds of turns to render in one go. `reveal` is how many of the earliest turns are still to come.
+  // Unfolding a long history is drawn newest first, REVEAL_STEP turns a task (state/reveal.ts): the latest turns paint at
+  // once and the older ones are added above them in the tasks after (the view is held at the bottom; a frame can paint
+  // between any two), so the click never waits for hundreds of turns to render in one go, and no task runs long.
+  // `reveal` is how many of the earliest turns are still to come.
   const [reveal, setReveal] = useState(0);
   useEffect(() => {
     if (!expanded || reveal === 0) return;
-    const f = requestAnimationFrame(() => setReveal(nextReveal));
-    return () => cancelAnimationFrame(f);
+    const t = setTimeout(() => setReveal(nextReveal), 0);
+    return () => clearTimeout(t);
   }, [expanded, reveal]);
   const scroller = useRef<HTMLElement>(null);
   const stick = useRef<Stick>(initialStick());
@@ -526,20 +527,25 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
   // (what their "0.1 s" times show), not on every streamed chunk: a busy turn holds dozens of them.
   const liveT = Math.ceil(L.lastT / LIVE_STEP_MS) * LIVE_STEP_MS;
   let lastTurn = -1;
+  // A block's key is its turn and its place in that turn, not its place in the list: when earlier turns unfold above,
+  // the blocks already on screen keep their keys and are left alone instead of all being drawn again.
+  let inTurn = 0;
   const out: React.ReactNode[] = [];
-  blocks.forEach((b, bi) => {
+  blocks.forEach((b) => {
     const turnN = b.k === "user" ? b.item.turn : b.items[0].turn;
     const turn = turns[turnN - 1];
     const fin = !!turn && turn.endT != null;
     if (turnN !== lastTurn) {
       lastTurn = turnN;
+      inTurn = 0;
       out.push(<TurnHead key={`h${turnN}`} n={turnN} ts={turn ? clock(startMs + turn.startT) : null} />);
     }
-    if (b.k === "user") out.push(<UserMsg key={`b${bi}`} item={b.item} agentName={agentName} agentId={summary.agent} />);
+    const key = `b${turnN}.${inTurn++}`;
+    if (b.k === "user") out.push(<UserMsg key={key} item={b.item} agentName={agentName} agentId={summary.agent} />);
     else {
       out.push(
         <AgentBlock
-          key={`b${bi}`} items={b.items} turn={turn} lastT={fin ? 0 : liveT} session={summary.id} agentName={agentName} agentId={summary.agent} over={isEnded(summary)}
+          key={key} items={b.items} turn={turn} lastT={fin ? 0 : liveT} session={summary.id} agentName={agentName} agentId={summary.agent} over={isEnded(summary)}
           cursor={cursor && b.items.includes(cursor) ? cursor : null}
         />,
       );
