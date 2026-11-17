@@ -421,7 +421,7 @@ async fn aura_fills_what_grok_does_not_report_from_its_own_conventions() {
     assert_eq!(mem.len(), 2, "{mem:?}");
     assert_eq!(mem[0], ("~/.grok/AGENTS.md", 200));
     assert!(
-        mem[1].0.ends_with("/AGENTS.md") && mem[1].1 == 100,
+        (mem[1].0.ends_with("/AGENTS.md") || mem[1].0.ends_with("\\AGENTS.md")) && mem[1].1 == 100,
         "{mem:?}"
     );
     assert!(
@@ -641,9 +641,7 @@ fn a_link_loop_in_the_repo_does_not_stop_the_session() {
                         .as_array()
                         .is_some_and(|f| {
                             f.iter().any(|x| {
-                                x["path"]
-                                    .as_str()
-                                    .is_some_and(|p| p.ends_with("/AGENTS.md"))
+                                x["path"].as_str().is_some_and(|p| p.ends_with("AGENTS.md"))
                             })
                         })
             };
