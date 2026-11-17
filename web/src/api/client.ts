@@ -90,9 +90,14 @@ const markRead = (id: string) => { read = [id, ...read.filter((x) => x !== id)].
  * Fetch a session's first page of events ahead of its opening (the pointer is on its row). Skipped when that session
  * was read lately (its log is most likely still held) or a prefetch is already waiting.
  */
+/** Drop prefetched pages nobody used in time (a page can hold thousands of events). */
+function pruneAhead(now: number): void {
+  for (const [k, v] of prefetched) if (now - v.at >= PREFETCH_MS) prefetched.delete(k);
+}
+
 export function prefetchEvents(id: string): void {
   const now = Date.now();
-  for (const [k, v] of prefetched) if (now - v.at >= PREFETCH_MS) prefetched.delete(k);
+  pruneAhead(now);
   const have = prefetched.get(id);
   if (read.includes(id) || (have && Date.now() - have.at < PREFETCH_MS)) return;
   const p = eventsPage(id, 0);
@@ -190,6 +195,7 @@ export const api = {
   events: (id: string, since: number): Promise<EventsPage> => {
     const pre = prefetched.get(id);
     if (pre) prefetched.delete(id);
+    pruneAhead(Date.now());
     if (since === 0) markRead(id);
     return pre && since === 0 && Date.now() - pre.at < PREFETCH_MS ? pre.p : eventsPage(id, since);
   },
