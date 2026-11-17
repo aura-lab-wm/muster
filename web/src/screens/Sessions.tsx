@@ -56,6 +56,9 @@ function Ago({ iso }: { iso: string }) {
 const sameList = <T,>(a: readonly T[], b: readonly T[]) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
 const sameReqs = (a: Req[], b: Req[]) => a === b || (a.length === b.length && a.every((x, i) => x.session === b[i].session && x.perm === b[i].perm));
 const NO_ROUTES: Route[] = [];
+/** How often the live turn's step tables move (see Transcript). */
+const LIVE_STEP_MS = 100;
+const COUNT = new Intl.NumberFormat("en-US");
 const lowerFirst = (s: string) => (s ? s[0].toLowerCase() + s.slice(1) : s);
 
 /** Output speed over a turn as polyline points in a w x h box, or null with fewer than two samples. */
@@ -509,6 +512,9 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
   for (let i = L.items.length - 1; i >= 0; i--) if (L.items[i].k !== "user") { lastAgentItem = L.items[i]; break; }
   const cursor = L.open !== null && lastAgentItem?.k === "agent" && !lastAgentItem.done ? lastAgentItem : null;
 
+  // The live turn's step tables run their bars and times to the last event. They are drawn to the next tenth of a second
+  // (what their "0.1 s" times show), not on every streamed chunk: a busy turn holds dozens of them.
+  const liveT = Math.ceil(L.lastT / LIVE_STEP_MS) * LIVE_STEP_MS;
   let lastTurn = -1;
   const out: React.ReactNode[] = [];
   blocks.forEach((b, bi) => {
@@ -523,7 +529,7 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
     else {
       out.push(
         <AgentBlock
-          key={`b${bi}`} items={b.items} turn={turn} lastT={fin ? 0 : L.lastT} session={summary.id} agentName={agentName} agentId={summary.agent} over={isEnded(summary)}
+          key={`b${bi}`} items={b.items} turn={turn} lastT={fin ? 0 : liveT} session={summary.id} agentName={agentName} agentId={summary.agent} over={isEnded(summary)}
           cursor={cursor && b.items.includes(cursor) ? cursor : null}
         />,
       );
@@ -871,7 +877,8 @@ function CacheLeft({ agent, startMs, cacheT, ended }: { agent: string; startMs: 
   return <b className="g">{useCacheText(agent, startMs, cacheT, ended, (left) => (left == null ? "–" : left > 0 ? `hot · ~${mmss(left / 1000)}` : "expired"))}</b>;
 }
 
-function ContextSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
+/** Memoised on what it reads: the context, the cache and the summary (a streamed chunk changes none of them). */
+const ContextSec = memo(function ContextSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const size = log.context?.size ?? summary.context?.size ?? null;
   const used = log.context?.used ?? summary.context?.used ?? 0;
   const ended = isEnded(summary);
@@ -892,7 +899,7 @@ function ContextSec({ summary, log }: { summary: SessionRow; log: SessionState }
       <div className="sx-kv"><span>Compacts at</span><b>80%</b></div>
     </div>
   );
-}
+}, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT);
 
 function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const det = useAsync(() => api.session(summary.id), [summary.id]).data;
@@ -929,7 +936,8 @@ function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   );
 }
 
-function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) {
+/** Memoised: of the log it reads only the turns. */
+const MoneySec = memo(function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const money = useStoreSel((c) => c.money);
   const det = useAsync(() => api.session(summary.id), [summary.id]).data;
   const turn = log.turns[log.turns.length - 1];
@@ -970,9 +978,10 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
       <div className="sx-fine">~ estimate from the price table · charged amounts come from the ledger</div>
     </div>
   );
-}
+}, (a, b) => a.summary === b.summary && a.log.turns === b.log.turns);
 
-function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
+/** Memoised: of the log it reads only the turns and the open turn. */
+const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const { say } = useStoreActions();
   const pendingUndo = usePending();
   // Refetch when a turn completes or a file diff arrives; the end-of-turn snapshot can land a moment after turn_end,
@@ -1022,7 +1031,7 @@ function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }
       {open && <DiffDialog session={summary.id} turn={open.turn} path={open.path} onClose={() => setOpen(null)} />}
     </div>
   );
-}
+}, (a, b) => a.summary === b.summary && a.log.turns === b.log.turns && a.log.open === b.log.open);
 
 function PlanSec({ log }: { log: SessionState }) {
   const done = log.plan.filter((p) => p.status === "done").length;
@@ -1044,12 +1053,15 @@ function PlanSec({ log }: { log: SessionState }) {
 }
 
 function EventsSec({ log, summary, recorded }: { log: SessionState; summary: SessionRow; recorded: boolean }) {
-  const rows = Object.entries(log.counts).sort((a, b) => b[1] - a[1]);
+  // The counts move with every streamed event; while the section is folded only its total is drawn.
+  const [open, setOpen] = useState(false);
+  const counts = Object.entries(log.counts);
+  const total = counts.reduce((a, r) => a + r[1], 0);
   return (
-    <details className="sx-sec sx-ev">
-      <summary className="sx-sh"><span className="lbl">Events</span><span className="lbl">{rows.reduce((a, r) => a + r[1], 0).toLocaleString("en-US")}</span></summary>
+    <details className="sx-sec sx-ev" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="sx-sh"><span className="lbl">Events</span><span className="lbl">{COUNT.format(total)}</span></summary>
       {!recorded && <div className="sx-fine">No events were recorded for this session.</div>}
-      {rows.map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11.5 }}>{k}</span><b>{n.toLocaleString("en-US")}</b></div>)}
+      {open && counts.sort((a, b) => b[1] - a[1]).map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11.5 }}>{k}</span><b>{COUNT.format(n)}</b></div>)}
       <div className="sx-fine">Nothing an agent sends is dropped; unknown events are counted here.</div>
       {recorded && isEnded(summary) && <div className="code sx-fine" style={{ overflowWrap: "anywhere" }}>aura sessions show {summary.id.slice(0, 8)}</div>}
     </details>
