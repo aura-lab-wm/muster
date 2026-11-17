@@ -38,12 +38,18 @@ export function collisions(items: TextItem[], pad = 0.5): string[] {
   return out;
 }
 
-/** `text` cut with an ellipsis to fit `maxW` px. */
+/** `text` cut with an ellipsis to fit `maxW` px. A name of any length costs the same: no glyph is narrower than
+ *  0.2 em, so nothing past maxW / (0.2 × size) characters can show; the cut is then found by bisection. */
 export function fit(text: string, maxW: number, size: number, weight = 400): string {
-  if (textWidth(text, size, weight) <= maxW) return text;
-  let s = text;
-  while (s.length > 1 && textWidth(`${s}…`, size, weight) > maxW) s = s.slice(0, -1);
-  return `${s.trimEnd()}…`;
+  const cap = Math.max(1, Math.ceil(maxW / (0.2 * size)) + 1);
+  const t = text.length > cap ? text.slice(0, cap) : text;
+  if (t === text && textWidth(text, size, weight) <= maxW) return text;
+  let lo = 0, hi = t.length; // the longest prefix whose "prefix…" fits
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (textWidth(`${t.slice(0, mid)}…`, size, weight) <= maxW) lo = mid; else hi = mid - 1;
+  }
+  return `${t.slice(0, Math.max(lo, 1)).trimEnd()}…`;
 }
 
 /**

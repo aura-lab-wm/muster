@@ -3,7 +3,8 @@ import type { ContextView } from "../api/types";
 import sample from "../fixtures/context-sample.json";
 import codexSample from "../fixtures/context-codex-sample.json";
 import smallSample from "../fixtures/context-claude-small.json";
-import { collisions, fillColumns, growthGeometry, mapGeometry, textBox } from "./contextGeometry";
+import { collisions, fillColumns, fit, growthGeometry, mapGeometry, textBox } from "./contextGeometry";
+import { textWidth } from "./textWidth";
 import { contextModel, layoutLabels, MAX_POINTS, MAX_TOKENS, mcpToolLabel, niceTicks, pctText, rowHeights, sourceNote, tk, zoomFactor, type ContextModel } from "./contextModel";
 
 const view = sample as unknown as ContextView;
@@ -334,5 +335,34 @@ describe("figures and notes", () => {
     expect(sourceNote("aura", "Codex")).toBe("aura estimate");
     expect(sourceNote("none", "Codex")).toBe("not reported by Codex");
     expect(sourceNote(undefined, "Codex")).toBeNull();
+  });
+});
+
+describe("hostile names", () => {
+  it("a name of 200 000 characters is cut to its column at once (no quadratic loop)", () => {
+    const t0 = performance.now();
+    const out = fit("x".repeat(200_000), 120, 12, 600);
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(textWidth(out, 12, 600)).toBeLessThanOrEqual(120);
+    expect(out.endsWith("…")).toBe(true);
+  });
+  it("a category with a huge name still lays out without collisions", () => {
+    const l = view.latest!;
+    const v: ContextView = { ...view, latest: { ...l, categories: [...l.categories, { id: "huge", name: "y".repeat(100_000), tokens: 4000, kind: "used" }] } };
+    const t0 = performance.now();
+    const g = mapGeometry(contextModel(v), 860);
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(collisions(g.texts)).toEqual([]);
+  });
+});
+
+describe("hostile series", () => {
+  it("a thousand trimmed points (the most the page keeps) lay out at once", () => {
+    const many = Array.from({ length: MAX_POINTS }, (_, i) => ({ turn: i + 1, t: i, total: 5000 + (i % 2) * 3000, cache_read: null, trimmed: i % 2 === 0 }));
+    const m = contextModel({ ...view, series: many })!;
+    const t0 = performance.now();
+    const g = growthGeometry(m.series, m.trims, 900, 150);
+    expect(performance.now() - t0).toBeLessThan(300);
+    expect(collisions(g.texts)).toEqual([]);
   });
 });
