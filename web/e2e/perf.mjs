@@ -1,11 +1,18 @@
 // Rendering smoothness, headless: the REAL `aura web` with a fake ACP agent (e2e/perf-agent.py), a seeded
-// session of 200 short turns, then five measurements in headless Chromium (playwright-core), each in a
-// fresh context (cold cache) with the CPU throttled (PERF_CPU, default 4x) so the numbers have room to move.
+// session of PERF_TURNS (default 300) short turns, then these measurements in headless Chromium (playwright-core), each
+// in a fresh context (cold cache) with the CPU throttled (PERF_CPU, default 6x) so the numbers have room to move.
 //   load       first contentful paint, the Sessions screen interactive (composer + transcript), JS bytes, layout shift
 //   stream     a CHUNKS-chunk reply with tool cards: long tasks, slow frames, React commits, time until the last chunk shows
-//   scroll     the expanded 200-turn transcript scrolled top to bottom: slow frames, expand time
+//   scroll     the expanded transcript scrolled top to bottom: slow frames, expand time
 //   switch     click each nav item: time until its main content has painted (first visit and second visit)
 //   palette    Cmd-K to the dialog painted
+//   idle       the open session with nothing happening for PERF_IDLE_MS (default 60 s): React commits, and per commit how
+//              many components rendered and which (the fiber tree is walked only in this section)
+//   type       PERF_KEYS keystrokes into the composer, one every 70 ms: keydown to the next painted frame, per key
+//   typestream the same while a CHUNKS-chunk reply streams in (the reader types the next message as the model writes)
+// PERF_ONLY=a,b runs only those sections. PERF_HOME=<a COPY of an aura home> measures real history instead of the
+// seeded session: the longest session there (or PERF_SESSION) is the one opened, and a small live fake session
+// (PERF_LIVE_TURNS turns) is started beside it for the typing sections; stream and typestream are skipped.
 // Usage: cargo build -p aura && (cd web && npm ci && npm run build) && cargo build -p aura &&
 //        PERF_OUT=/abs/out.json node web/e2e/perf.mjs      (AURA_BIN=<binary> picks another build)
 import fs from "node:fs";
@@ -18,12 +25,17 @@ const OUT = process.env.PERF_OUT;
 const CPU = Number(process.env.PERF_CPU || 6);
 const TURNS = Number(process.env.PERF_TURNS || 300);
 const CHUNKS = Number(process.env.PERF_CHUNKS || 4000);
-const ONLY = process.env.PERF_ONLY || ""; // load | stream | scroll | switch: run one section (load is the one worth repeating with PERF_RUNS)
-const want = (n) => !ONLY || ONLY === n;
+// load | stream | scroll | switch | idle | type | typestream, comma separated (load is the one worth repeating with PERF_RUNS)
+const ONLY = (process.env.PERF_ONLY || "").split(",").map((x) => x.trim()).filter(Boolean);
+const REAL = process.env.PERF_HOME || "";
+const want = (n) => (!ONLY.length || ONLY.includes(n)) && !(REAL && (n === "stream" || n === "typestream"));
+const IDLE_MS = Number(process.env.PERF_IDLE_MS || 60000);
+const KEYS = Number(process.env.PERF_KEYS || 60);
+const LIVE_TURNS = Number(process.env.PERF_LIVE_TURNS || 30);
 const RUNS = Number(process.env.PERF_RUNS || 1);
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-perf-repo-"));
-const home = fs.mkdtempSync(path.join(os.tmpdir(), "aura-perf-home-"));
+const home = REAL || fs.mkdtempSync(path.join(os.tmpdir(), "aura-perf-home-"));
 git(repo, "init", "-q", "-b", "main");
 fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
 git(repo, "add", "-A");
@@ -45,7 +57,37 @@ const PROBE = `(() => {
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) P.lt.push([e.startTime, e.duration]); }).observe({ type: "longtask", buffered: true }); } catch {}
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) P.cls += e.value; }).observe({ type: "layout-shift", buffered: true }); } catch {}
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.name === "first-contentful-paint") P.fcp = e.startTime; }).observe({ type: "paint", buffered: true }); } catch {}
-  P.start = () => { P.on = true; P.deltas = []; P.last = 0; P.commits = 0; P.t0 = performance.now(); P.lt = P.lt.filter((x) => false); };
+  // idle: per commit, the components that rendered. A fiber ran in this commit when it is new or did work (PerformedWork,
+  // flag 1); below a fiber whose child list is the one it already had (a bailed-out subtree) nothing ran at all.
+  P.walk = false; P.commitLog = [];
+  const nameOf = (f) => { const t = f.type && (f.type.type || f.type.render || f.type); return (t && (t.displayName || t.name)) || "anon"; };
+  const rendered = (root) => {
+    const names = [];
+    const visit = (f) => {
+      if ((f.tag === 0 || f.tag === 1 || f.tag === 11 || f.tag === 15) && (f.alternate === null || (f.flags & 1) === 1)) names.push(nameOf(f));
+      if (f.alternate && f.child === f.alternate.child) return;
+      for (let c = f.child; c; c = c.sibling) visit(c);
+    };
+    visit(root.current);
+    return names;
+  };
+  hook.onCommitFiberRoot = (id, root) => { P.commits++; if (P.walk) P.commitLog.push({ t: performance.now(), names: rendered(root) }); };
+  // type, per key while P.keyOn:
+  //   lat   keydown to the end of the frame that shows the character (includes the wait for that frame's vsync: a key that
+  //         lands just after a frame waits up to 16.7 ms however little work it causes)
+  //   work  the main-thread time the key costs: input delay, the handlers and React's render and commit (React flushes a
+  //         discrete update in the microtask after its own listener, so it is done before a window bubble listener runs),
+  //         plus that frame's style, layout and paint (rAF callback to the task after the frame)
+  P.keyOn = false; P.kd = null; P.keyLat = []; P.keyWork = []; P.evt = [];
+  document.addEventListener("keydown", (e) => { if (P.keyOn) P.kd = e.timeStamp; }, true);
+  window.addEventListener("input", () => {
+    if (!P.keyOn || P.kd == null) return;
+    const t0 = P.kd; P.kd = null;
+    const proc = performance.now() - t0;
+    requestAnimationFrame(() => { const tr = performance.now(); const ch = new MessageChannel(); ch.port1.onmessage = () => { const tn = performance.now(); P.keyLat.push(tn - t0); P.keyWork.push(proc + (tn - tr)); }; ch.port2.postMessage(0); });
+  });
+  try { new PerformanceObserver((l) => { for (const e of l.getEntries()) if (P.keyOn) P.evt.push([e.name, e.duration, e.interactionId || 0]); }).observe({ type: "event", durationThreshold: 16, buffered: false }); } catch {}
+  P.start = () => { P.on = true; P.deltas = []; P.last = 0; P.commits = 0; P.commitLog = []; P.t0 = performance.now(); P.lt = P.lt.filter((x) => false); };
   P.stop = () => { P.on = false; const t1 = performance.now(); return { t0: P.t0, t1 }; };
   P.raf2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   P.until = (sel, ms = 20000) => new Promise((res) => {
@@ -104,24 +146,46 @@ const browser = await chromium.launch({ headless: true, executablePath: chromePa
 const result = { cpuThrottle: CPU, turns: TURNS, chunks: CHUNKS, runs: RUNS, when: new Date().toISOString(), commit: git(root, "rev-parse", "--short", "HEAD").trim() };
 try {
   // ---- seed (not measured, no throttle): one session, TURNS short turns, then a second small one -------------------------------
+  // With PERF_HOME (real history) the longest stored session is the one measured, and a small live fake session is added.
   const seed = await fresh(browser, aura.url, { throttle: false });
   await seed.page.waitForLoadState("networkidle");
-  const origin = new URL(aura.url).origin;
   const mk = async () => (await post(seed.page, "/sessions", { agent: "grok", build: "default", route: "grok-4.7", cwd: repo, permission: "bypass" })).id;
-  const sid = await mk();
-  for (let n = 1; n <= TURNS; n++) {
-    await post(seed.page, `/sessions/${sid}/prompt`, { text: `SHORT ${n}: read the file and report` });
-    await idle(seed.page, sid, n);
-    if (n % 50 === 0) log(`seeded ${n} turns`);
+  const fill = async (id, turns) => {
+    for (let n = 1; n <= turns; n++) {
+      await post(seed.page, `/sessions/${id}/prompt`, { text: `SHORT ${n}: read the file and report` });
+      await idle(seed.page, id, n);
+      if (n % 50 === 0) log(`seeded ${n} turns`);
+    }
+  };
+  let sid, liveSid, turnsOf = TURNS;
+  if (REAL) {
+    const list = await get(seed.page, "/sessions");
+    const sizes = [];
+    for (const s of list) sizes.push([s.id, (await get(seed.page, `/sessions/${s.id}/events`)).events.length, s.turns]);
+    sizes.sort((a, b) => b[1] - a[1]);
+    const pick = sizes.find((x) => x[0] === process.env.PERF_SESSION) ?? sizes[0];
+    sid = pick[0];
+    turnsOf = (await get(seed.page, `/sessions/${sid}`)).turns.length;
+    result.real = { sessions: list.length, session: sid, events: pick[1], turns: turnsOf, liveTurns: LIVE_TURNS };
+    liveSid = await mk();
+    await fill(liveSid, LIVE_TURNS);
+    console.log("real history:", list.length, "sessions; measuring", sid, "with", pick[1], "events and", turnsOf, "turns; live", liveSid);
+  } else {
+    sid = await mk();
+    await fill(sid, TURNS);
+    for (let i = 0; i < 4; i++) await mk();
+    liveSid = sid;
+    console.log("seeded session", sid, "with", TURNS, "turns");
   }
-  const extra = [];
-  for (let i = 0; i < 4; i++) extra.push(await mk());
   await seed.ctx.close();
-  console.log("seeded session", sid, "with", TURNS, "turns");
+  let liveTurns = REAL ? LIVE_TURNS : TURNS; // turns the live session has run so far
   const sessionUrl = `${aura.url}#/sessions/${sid}`;
+  const liveUrl = `${aura.url}#/sessions/${liveSid}`;
   // Fleet's content is painted when a DATA row exists. ".rk-row" alone also matches the always-present header and the loading skeleton.
   const FLEET_DATA = '.rk-row[role="row"]:not(.rk-hdr) .rk-nm';
   const COMPOSER = '[aria-label="Message to the agent"]';
+  // the session pane is ready: a live one has the composer, an ended one the "Start again" bar in its place
+  const READY = `${COMPOSER}, .sx-endbar`;
 
   log("load");
   // ---- load ------------------------------------------------------------------------------------------------------------------
@@ -131,7 +195,7 @@ try {
     await page.evaluate(([c]) => new Promise((res) => {
       const t = () => { if (document.querySelector(c) && document.querySelector(".sx-msg")) requestAnimationFrame(() => { window.__perf.interactive = performance.now(); res(); }); else requestAnimationFrame(t); };
       t();
-    }), [COMPOSER]);
+    }), [READY]);
     if (process.env.PERF_PROFILE_LOAD) result.loadProfile = await topFunctions((await cdp.send("Profiler.stop")).profile);
     const early = await page.evaluate(() => performance.getEntriesByType("resource").filter((e) => /\.js(\?|$)/.test(e.name)).reduce((a, e) => a + (e.transferSize || e.encodedBodySize || 0), 0));
     await page.waitForTimeout(2500); // idle prefetches, late shifts
@@ -154,12 +218,20 @@ try {
     await page.waitForTimeout(800);
     const trace = process.env.PERF_TRACE ? await startTrace(browser) : null;
     if (process.env.PERF_PROFILE) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 400 }); await cdp.send("Profiler.start"); }
-    await page.evaluate(() => window.__perf.start());
+    // PERF_WALK=1 (diagnosis only: the walk costs time): which components rendered in the stream's commits
+    await page.evaluate((walk) => { window.__perf.walk = walk; window.__perf.start(); }, !!process.env.PERF_WALK);
     const t0 = Date.now();
     await post(page, `/sessions/${sid}/prompt`, { text: `STREAM ${CHUNKS} a long reply` });
     await page.waitForFunction(() => document.body.innerText.includes("END-OF-STREAM"), null, { timeout: 180000, polling: 100 });
     const shownMs = Date.now() - t0;
-    const w = await page.evaluate(() => { const w = window.__perf.stop(); const P = window.__perf; return { ...w, deltas: P.deltas, lt: P.lt.filter((x) => x[0] >= w.t0), commits: P.commits, dom: document.getElementsByTagName("*").length }; });
+    const w = await page.evaluate(() => { const w = window.__perf.stop(); const P = window.__perf; P.walk = false; return { ...w, deltas: P.deltas, lt: P.lt.filter((x) => x[0] >= w.t0), commits: P.commits, dom: document.getElementsByTagName("*").length, log: P.commitLog }; });
+    if (process.env.PERF_WALK) {
+      const by = {};
+      for (const c of w.log) for (const n of c.names) by[n] = (by[n] || 0) + 1;
+      const sizes = w.log.map((c) => c.names.length).sort((a, b) => a - b);
+      result.streamWalk = { commits: w.log.length, perCommitMedian: sizes[Math.floor(sizes.length / 2)] ?? 0, perCommitMax: sizes[sizes.length - 1] ?? 0, top: Object.fromEntries(Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 30)) };
+    }
+    delete w.log;
     if (trace) result.streamTrace = await trace.stop();
     if (process.env.PERF_PROFILE) result.streamProfile = await topFunctions((await cdp.send("Profiler.stop")).profile);
     await page.waitForTimeout(500);
@@ -167,7 +239,7 @@ try {
     w.atBottom = w.gap !== null && w.gap < 60;
     w.jump = await page.evaluate(() => !!document.querySelector(".sx-jump"));
     result.stream = { ...summarize(w.deltas, w.lt, w.commits, w.t1 - w.t0), lastChunkShownMs: shownMs, atBottomAtEnd: w.atBottom, bottomGapPx: w.gap, jumpButtonShown: w.jump, domNodes: w.dom, pageErrors: errors.length };
-    await idle(page, sid, TURNS + 1);
+    await idle(page, sid, ++liveTurns);
     // ---- follow: a reader who scrolls up during a stream is left alone; "Jump to latest" brings the following back ----
     await post(page, `/sessions/${sid}/prompt`, { text: "STREAM 1500 follow check" });
     await page.waitForFunction(() => document.body.innerText.includes("follow check") && document.querySelector(".sx-cur"), null, { timeout: 60000 });
@@ -188,7 +260,7 @@ try {
       resumed = await page.evaluate(() => { const el = document.querySelector(".sx-scroll"); return { gap: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight), jump: !!document.querySelector(".sx-jump") }; });
     }
     result.follow = { heldWhileScrolledUp: Math.abs(away.top - top1) <= 2, driftPx: Math.round(away.top - top1), gapWhileAwayPx: Math.round(away.gap), jumpButtonShown: away.jump, afterJump: resumed };
-    await idle(page, sid, TURNS + 2);
+    await idle(page, sid, ++liveTurns);
     await ctx.close();
   }
 
@@ -196,15 +268,16 @@ try {
   // ---- scroll: the whole transcript expanded, scrolled top to bottom ----------------------------------------------------
   if (want("scroll")) {
     const { ctx, page } = await fresh(browser, sessionUrl);
-    await page.waitForSelector(".sx-collapsed");
+    // a one-turn session (real history) has nothing folded: its transcript is scrolled as it is
+    await page.waitForSelector(turnsOf > 1 ? ".sx-collapsed" : ".sx-msg");
     await page.waitForTimeout(500);
     const exp = await page.evaluate(async (want) => {
       const b = document.querySelector(".sx-collapsed");
       const t0 = performance.now();
-      b.click();
+      b?.click();
       await new Promise((r) => { const t = () => (document.querySelectorAll(".sx-thead").length >= want ? requestAnimationFrame(() => requestAnimationFrame(r)) : requestAnimationFrame(t)); t(); });
       return { ms: performance.now() - t0, heads: document.querySelectorAll(".sx-thead").length, dom: document.getElementsByTagName("*").length };
-    }, TURNS);
+    }, turnsOf);
     await page.waitForTimeout(500);
     const sc = await page.evaluate(async () => {
       const el = document.querySelector(".sx-scroll");
@@ -226,7 +299,7 @@ try {
   // ---- screen switches ---------------------------------------------------------------------------------------------------------
   if (want("switch")) {
     const { ctx, page } = await fresh(browser, sessionUrl);
-    await page.waitForSelector(COMPOSER);
+    await page.waitForSelector(READY);
     await page.waitForTimeout(1500);
     const screens = [["Routes", ".rtx-pane"], ["Fleet", FLEET_DATA], ["Money", ".mn-sec"], ["Doctor", ".dr-rw"], ["Sessions", ".sx-scroll"]];
     const go = (name, sel) => page.evaluate(async ([name, sel]) => {
@@ -252,7 +325,7 @@ try {
       const held = await fresh(browser, null);
       await held.page.route("**/api/v1/fleet", () => new Promise(() => undefined));
       await held.page.goto(sessionUrl, { waitUntil: "commit" });
-      await held.page.waitForSelector(COMPOSER);
+      await held.page.waitForSelector(READY);
       await held.page.evaluate(() => [...document.querySelectorAll('nav[aria-label="Screens"] a')].find((x) => x.textContent === "Fleet").click());
       await held.page.waitForSelector(".rk-row", { timeout: 20000 });
       await held.page.waitForTimeout(3000);
@@ -277,6 +350,84 @@ try {
       await page.waitForTimeout(150);
     }
     result.palette = { openMs: pal, medianMs: pal.slice().sort((a, b) => a - b)[2] };
+    await ctx.close();
+  }
+  log("idle");
+  // ---- idle: nothing happens; what does the page render anyway? -------------------------------------------------------------
+  const idleRun = async (url) => {
+    const { ctx, page, errors } = await fresh(browser, url);
+    await page.waitForSelector(READY);
+    await page.waitForTimeout(3000); // first reads, prefetches
+    await page.evaluate(() => { window.__perf.walk = true; window.__perf.start(); });
+    await page.waitForTimeout(IDLE_MS);
+    const w = await page.evaluate(() => { const P = window.__perf; const w = P.stop(); P.walk = false; return { ...w, commits: P.commits, log: P.commitLog, lt: P.lt.filter((x) => x[0] >= w.t0) }; });
+    await ctx.close();
+    const sizes = w.log.map((c) => c.names.length).sort((a, b) => a - b);
+    const by = {};
+    for (const c of w.log) for (const n of c.names) by[n] = (by[n] || 0) + 1;
+    const min = (w.t1 - w.t0) / 60000;
+    return {
+      windowMs: Math.round(w.t1 - w.t0),
+      commits: w.commits,
+      commitsPerSec: +(w.commits / ((w.t1 - w.t0) / 1000)).toFixed(2),
+      componentsRendered: sizes.reduce((a, x) => a + x, 0),
+      componentsPerMin: Math.round(sizes.reduce((a, x) => a + x, 0) / min),
+      perCommitMedian: sizes.length ? sizes[Math.floor(sizes.length / 2)] : 0,
+      perCommitMax: sizes.length ? sizes[sizes.length - 1] : 0,
+      bigCommits: sizes.filter((x) => x > 25).length,
+      longTasks: w.lt.length,
+      top: Object.fromEntries(Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 15)),
+      pageErrors: errors.length,
+    };
+  };
+  if (want("idle")) {
+    result.idle = await idleRun(sessionUrl);
+    if (REAL) result.idleLive = await idleRun(liveUrl);
+  }
+
+  // ---- typing: keydown to the painted frame, per key -------------------------------------------------------------------------
+  const typeInto = async (page, n) => {
+    await page.click(COMPOSER);
+    await page.evaluate(() => { const P = window.__perf; P.keyLat = []; P.keyWork = []; P.evt = []; P.lt = []; P.t0k = performance.now(); P.keyOn = true; });
+    const text = "make the parser stream tokens as they arrive and keep the tests green ".repeat(4);
+    for (let i = 0; i < n; i++) { await page.keyboard.press(text[i] === " " ? "Space" : text[i]); await page.waitForTimeout(70); }
+    await page.waitForTimeout(300);
+    const r = await page.evaluate(() => { const P = window.__perf; P.keyOn = false; return { lat: P.keyLat, work: P.keyWork, evt: P.evt, lt: P.lt.filter((x) => x[0] >= P.t0k) }; });
+    const d = r.lat.slice().sort((a, b) => a - b);
+    const wk = r.work.slice().sort((a, b) => a - b);
+    const q = (p, a = d) => (a.length ? +a[Math.min(a.length - 1, Math.floor(p * a.length))].toFixed(1) : null);
+    const inter = {};
+    for (const [, dur, id] of r.evt) inter[id] = Math.max(inter[id] || 0, dur);
+    return {
+      keys: d.length, p50Ms: q(0.5), p95Ms: q(0.95), maxMs: d.length ? +d[d.length - 1].toFixed(1) : null, over16: d.filter((x) => x > 16).length,
+      workP50Ms: q(0.5, wk), workP95Ms: q(0.95, wk), workMaxMs: wk.length ? +wk[wk.length - 1].toFixed(1) : null, workOver16: wk.filter((x) => x > 16).length,
+      eventTimingOver16: Object.keys(inter).length, eventTimingMaxMs: Math.max(0, ...Object.values(inter)),
+      longTasks: r.lt.length, longTaskMaxMs: r.lt.length ? Math.round(Math.max(...r.lt.map((x) => x[1]))) : 0,
+    };
+  };
+  log("type");
+  if (want("type")) {
+    const { ctx, page, cdp } = await fresh(browser, liveUrl);
+    await page.waitForSelector(COMPOSER);
+    await page.waitForTimeout(1500);
+    // PERF_PROFILE_TYPE=1 (with SOURCEMAP_DIR): self time per source function while typing
+    if (process.env.PERF_PROFILE_TYPE) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 200 }); await cdp.send("Profiler.start"); }
+    result.type = await typeInto(page, KEYS);
+    if (process.env.PERF_PROFILE_TYPE) result.typeProfile = await topFunctions((await cdp.send("Profiler.stop")).profile);
+    await ctx.close();
+  }
+  log("typestream");
+  if (want("typestream")) {
+    const { ctx, page } = await fresh(browser, liveUrl);
+    await page.waitForSelector(COMPOSER);
+    await page.waitForTimeout(1500);
+    await post(page, `/sessions/${liveSid}/prompt`, { text: `STREAM ${CHUNKS} typed over` });
+    await page.waitForFunction(() => document.body.innerText.includes("typed over") && document.querySelector(".sx-cur"), null, { timeout: 60000 });
+    await page.waitForTimeout(300);
+    result.typeStream = await typeInto(page, Math.min(KEYS, 40));
+    result.typeStream.streamStillRunning = await page.evaluate(() => !document.body.innerText.includes("END-OF-STREAM"));
+    await page.waitForFunction(() => document.body.innerText.includes("END-OF-STREAM"), null, { timeout: 180000, polling: 250 });
+    await idle(page, liveSid, ++liveTurns);
     await ctx.close();
   }
 } finally {
@@ -334,6 +485,31 @@ function med(rows) {
   for (const k of Object.keys(rows[0])) { const v = rows.map((r) => r[k]).sort((a, b) => a - b); out[k] = v[Math.floor(v.length / 2)]; }
   return out;
 }
+/**
+ * PERF_BUDGET=1: the targets as a gate (exit 1 when one is missed). The idle page commits at most once a second, and
+ * those commits are small (median ≤ 5 components, ≤ 300 component renders a minute); a key costs under a frame of
+ * main-thread work; no long task over 50 ms while a reply streams;
+ * every screen's frame paints within 100 ms.
+ */
+function budget(r) {
+  const miss = [];
+  const check = (ok, what) => { if (!ok) miss.push(what); };
+  for (const [k, v] of [["idle", r.idle], ["idleLive", r.idleLive]]) {
+    if (!v) continue;
+    check(v.commitsPerSec <= 1, `${k}: ${v.commitsPerSec} commits/s (budget 1)`);
+    check(v.perCommitMedian <= 5, `${k}: median commit renders ${v.perCommitMedian} components (budget 5)`);
+    check(v.componentsPerMin <= 300, `${k}: ${v.componentsPerMin} component renders a minute (budget 300)`);
+  }
+  if (r.type) check(r.type.workP95Ms < 16, `type: p95 work per key ${r.type.workP95Ms} ms (budget 16)`);
+  for (const [k, v] of [["stream", r.stream], ["typeStream", r.typeStream]]) if (v) check(v.longTaskMaxMs <= 50, `${k}: long task ${v.longTaskMaxMs} ms (budget 50)`);
+  if (r.switch) for (const [visit, m] of Object.entries({ first: r.switch.firstVisit, second: r.switch.secondVisit })) for (const [n, t] of Object.entries(m)) check(t.frame != null && t.frame < 100, `switch ${visit} ${n}: frame ${t.frame} ms (budget 100)`);
+  return miss;
+}
 const text = JSON.stringify(result, null, 2);
 console.log(text);
 if (OUT) fs.writeFileSync(OUT, text + "\n");
+if (process.env.PERF_BUDGET) {
+  const miss = budget(result);
+  console.error(miss.length ? `PERF BUDGET MISSED:\n  ${miss.join("\n  ")}` : "PERF BUDGET MET");
+  if (miss.length) process.exitCode = 1;
+}
