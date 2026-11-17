@@ -27,6 +27,9 @@ use std::time::{Duration, Instant};
 /// least [`CTX_GAP`] apart. The turn end's snapshot goes out at once.
 const CTX_SETTLE: Duration = Duration::from_millis(300);
 const CTX_GAP: Duration = Duration::from_secs(1);
+/// How long a turn end's snapshot waits for MCP status, skills or config answers still in flight
+/// (they are asked with no model call and answer in milliseconds; a turn can end before them).
+const TURN_CTX_WAIT: Duration = Duration::from_millis(1500);
 
 enum Pending {
     Initialize,
@@ -89,6 +92,8 @@ pub struct CodexAppServer {
     ctx_last: Option<Instant>,
     /// Inventory requests in flight (a snapshot waits until none is).
     asking: Asking,
+    /// The turn end's snapshot waits for the answers in flight (see [`TURN_CTX_WAIT`]).
+    turn_ctx_waiting: bool,
 }
 
 #[derive(Default)]
@@ -302,7 +307,12 @@ impl CodexAppServer {
             _ => return,
         }
         if !self.asking.any() {
-            self.ctx_changed();
+            if std::mem::take(&mut self.turn_ctx_waiting) {
+                // the turn end's snapshot, now complete
+                self.emit_ctx(cx);
+            } else {
+                self.ctx_changed();
+            }
         }
     }
 
@@ -317,6 +327,7 @@ impl CodexAppServer {
 
     fn emit_ctx(&mut self, cx: &mut Ctx) {
         self.ctx_due = None;
+        self.turn_ctx_waiting = false;
         if !self.ctx.any() {
             return;
         }
@@ -337,7 +348,14 @@ impl CodexAppServer {
             duration_ms,
         });
         self.ctx_turns += 1;
-        self.emit_ctx(cx);
+        if self.asking.any() {
+            // MCP status, skills or config answers are still in flight: the snapshot follows them
+            // (at most TURN_CTX_WAIT later; on the agent's exit at once)
+            self.turn_ctx_waiting = true;
+            self.ctx_due = Some(Instant::now() + TURN_CTX_WAIT);
+        } else {
+            self.emit_ctx(cx);
+        }
     }
 
     fn close_run(&mut self, cx: &mut Ctx) {
@@ -887,6 +905,7 @@ impl Proto for CodexAppServer {
             ctx_due: None,
             ctx_last: None,
             asking: Asking::default(),
+            turn_ctx_waiting: false,
         }
     }
 

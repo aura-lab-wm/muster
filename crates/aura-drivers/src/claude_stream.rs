@@ -105,6 +105,8 @@ pub struct ClaudeStream {
     ctx_used: Option<u64>,
     /// The usage object of the current API call's `message_start`: its input and cache numbers.
     call_usage: Option<Value>,
+    /// Tool-input bytes streamed (`input_json_delta`) and not yet reported as `ToolInput`.
+    tool_bytes: u64,
     prev_total_cost: f64,
     perms: HashMap<String, PendingPerm>,
     perm_order: Vec<String>,
@@ -256,7 +258,19 @@ fn context_used(u: &Value) -> Option<u64> {
         .then(|| parts.iter().flatten().sum())
 }
 
+/// Report streamed tool input every this many bytes (about 26 tokens), so a long input moves
+/// the live count a few times a second without an event per delta.
+const TOOL_INPUT_STEP: u64 = 64;
+
 impl ClaudeStream {
+    fn flush_tool_input(&mut self, cx: &mut Ctx) {
+        if self.tool_bytes > 0 {
+            cx.emit(Body::ToolInput {
+                bytes: std::mem::take(&mut self.tool_bytes),
+            });
+        }
+    }
+
     fn close_block(&mut self, cx: &mut Ctx, index: u64) {
         if let Some(role) = self.open.remove(&index) {
             cx.emit(Body::MessageEnd { role });
@@ -345,20 +359,34 @@ impl ClaudeStream {
                             });
                         }
                     }
-                    // Consumed elsewhere (the complete tool_use block) or opaque.
-                    Some("input_json_delta") | Some("signature_delta") => {}
+                    // A tool call's input streaming (a file being written can take minutes): only
+                    // its size, for the live token estimate; the complete block becomes the call.
+                    Some("input_json_delta") => {
+                        let n = s(&d, "partial_json").map_or(0, str::len) as u64;
+                        self.tool_bytes += n;
+                        if self.tool_bytes >= TOOL_INPUT_STEP {
+                            self.flush_tool_input(cx);
+                        }
+                    }
+                    // Opaque.
+                    Some("signature_delta") => {}
                     other => {
                         cx.unmapped(&format!("stream_event:delta:{}", other.unwrap_or("?")), ev)
                     }
                 }
             }
-            "content_block_stop" => self.close_block(cx, index),
+            "content_block_stop" => {
+                self.flush_tool_input(cx);
+                self.close_block(cx, index)
+            }
             "message_delta" => {
                 if parent.is_none() {
                     if let Some(r) = ev.pointer("/delta/stop_reason").and_then(Value::as_str) {
                         self.call_stop = Some(r.to_string());
                     }
                 }
+                // what streamed is counted before the call's real usage replaces the estimate
+                self.flush_tool_input(cx);
                 if let Some(u) = ev.get("usage") {
                     // One complete record per API call: Claude's `message_delta` usage may hold only
                     // the output tokens, so the call's input and cache numbers come from its
@@ -970,6 +998,7 @@ impl Proto for ClaudeStream {
             tools: HashSet::new(),
             ctx_used: None,
             call_usage: None,
+            tool_bytes: 0,
             prev_total_cost: 0.0,
             perms: HashMap::new(),
             perm_order: Vec::new(),
@@ -1624,5 +1653,69 @@ mod tests {
             &mut cx,
         );
         assert_eq!(ctx_asks(&cx).len(), 3, "no mid-turn request outside a turn");
+    }
+
+    /// A tool call's input streams (a file being written): its size reaches the live token count
+    /// as `ToolInput` (every 64 bytes, the rest at the block's end), never as text, and all of it
+    /// before the call's real usage replaces the estimate.
+    #[test]
+    fn streamed_tool_input_is_counted_in_bytes_before_the_call_usage() {
+        let se =
+            |ev: Value| json!({"type": "stream_event", "parent_tool_use_id": null, "event": ev});
+        let parts = [
+            "{\"file_path\": \"/w/a.rs\", ",
+            "\"content\": \"",
+            &"x".repeat(100),
+            "\"}",
+        ];
+        let mut frames = vec![
+            se(
+                json!({"type": "message_start", "message": {"id": "m1", "model": "claude-haiku-5-5", "usage": {"input_tokens": 3, "output_tokens": 1}}}),
+            ),
+            se(
+                json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Write", "input": {}}}),
+            ),
+        ];
+        for p in parts {
+            frames.push(se(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": p}})));
+        }
+        frames.push(se(json!({"type": "content_block_stop", "index": 0})));
+        frames.push(json!({"type": "assistant", "message": {"id": "m1", "model": "claude-haiku-5-5",
+            "content": [{"type": "tool_use", "id": "toolu_1", "name": "Write", "input": {"file_path": "/w/a.rs", "content": "x"}}]}}));
+        frames.push(se(json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 61}})));
+        let (_, cx) = after_init(&frames);
+        let total: usize = parts.iter().map(|p| p.len()).sum();
+        let sizes: Vec<u64> = cx
+            .events
+            .iter()
+            .filter_map(|e| match e.body {
+                Body::ToolInput { bytes } => Some(bytes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sizes.iter().sum::<u64>(), total as u64, "{sizes:?}");
+        assert!(sizes.len() >= 2 && sizes[0] >= TOOL_INPUT_STEP, "{sizes:?}");
+        let pos = |f: &dyn Fn(&Body) -> bool| cx.events.iter().position(|e| f(&e.body));
+        let last_input = cx
+            .events
+            .iter()
+            .rposition(|e| matches!(e.body, Body::ToolInput { .. }))
+            .unwrap();
+        assert!(last_input < pos(&|b| matches!(b, Body::ToolCall { .. })).unwrap());
+        assert!(
+            last_input
+                < pos(&|b| matches!(
+                    b,
+                    Body::Usage {
+                        output: Some(61),
+                        ..
+                    }
+                ))
+                .unwrap()
+        );
+        assert!(!cx
+            .events
+            .iter()
+            .any(|e| matches!(&e.body, Body::Chunk { text, .. } if text.contains("file_path"))));
     }
 }

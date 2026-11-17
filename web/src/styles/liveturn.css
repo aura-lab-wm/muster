@@ -1,0 +1,23 @@
+/* The composer's working line (screens/LiveTurn.tsx). One fixed height in every state and a reserved width per
+   segment (tabular figures), so nothing moves when a turn starts, streams or ends. Colour only for meaning:
+   green = live, orange = needs you. Class names are all sx-work-*: start.css owns the bare .st. */
+.sx-work { display: flex; align-items: center; gap: 20px; height: 34px; padding: 0 12px; border-top: 1px solid var(--line);
+  font-size: 13px; line-height: 1; color: var(--ink-2); white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
+.sx-work-st { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 12ch; max-width: 40%;
+  color: var(--ink); font-weight: 600; overflow: hidden; background: transparent; }
+.sx-work-w { overflow: hidden; text-overflow: ellipsis; }
+.sx-work[data-open] .sx-work-st { color: var(--accent); }
+.sx-work[data-state="needs_you"] .sx-work-st, .sx-work[data-state="error"] .sx-work-st { color: var(--attn); }
+.sx-work-n { flex: none; }
+.sx-work-n b { color: var(--ink); font-weight: 600; }
+.sx-work-n[data-k="elapsed"] { min-width: 7ch; color: var(--ink); font-weight: 600; }
+.sx-work-n[data-k="out"] { min-width: 15ch; }
+.sx-work-n[data-k="think"] { min-width: 14ch; }
+.sx-work-n[data-k="rate"] { min-width: 10ch; }
+.sx-work-keys { margin-left: auto; flex: none; color: var(--ink-3); }
+.sx-work-keys kbd { font-family: var(--code); font-size: 11px; }
+.sx-tri { display: inline-block; flex: none; width: 10px; height: 10px; background: currentColor; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+@media (max-width: 720px) {
+  .sx-work { gap: 12px; padding: 0 10px; }
+  .sx-work-n[data-k="think"], .sx-work-keys { display: none; }
+}

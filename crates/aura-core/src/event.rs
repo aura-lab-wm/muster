@@ -258,6 +258,12 @@ pub enum Body {
         output_delta: Option<String>,
         diff: Option<Diff>,
     },
+    /// Bytes of a tool call's input the model streamed since the last such event (Claude's
+    /// `input_json_delta`, coalesced by the driver). No text: the call itself follows complete as
+    /// `ToolCall`. Only the live token estimate (`tokest`) reads it.
+    ToolInput {
+        bytes: u64,
+    },
     Plan {
         entries: Vec<PlanEntry>,
     },
@@ -422,6 +428,7 @@ impl Event {
                     mask_diff(d);
                 }
             }
+            Body::ToolInput { .. } => {}
             Body::Plan { entries } => entries
                 .iter_mut()
                 .for_each(|e| e.text = sanitize::mask_secrets(&c(&e.text))),

@@ -8,6 +8,7 @@ use aura_core::doctor;
 use aura_core::probe::{self, ProbeOpts};
 use aura_core::registry::Registry;
 mod accounts;
+mod live;
 mod money;
 mod report;
 mod sessions;

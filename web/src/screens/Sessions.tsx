@@ -13,7 +13,8 @@ import { useEscape, useExit } from "../components/overlay";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
 import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, sizeTag, messageText, startAgainHref, tokens, usd, whereName, displayOf } from "../format";
 import { go, href } from "../route";
-import { contextTape, ganttOf, initSession, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { contextTape, ganttOf, initSession, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { liveRate, liveTokens, WorkingLine } from "./LiveTurn";
 import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
@@ -51,7 +52,8 @@ function sparkPoints(turn: Turn | undefined, w: number, h: number): string | nul
   const samples = turn?.samples ?? [];
   if (samples.length < 2) return null;
   const rates: number[] = [];
-  for (let i = 1; i < samples.length; i++) rates.push((samples[i].out - samples[i - 1].out) / (Math.max(1, samples[i].t - samples[i - 1].t) / 1000));
+  // a real report can land a little under the estimate it replaces: the trend never dips below zero
+  for (let i = 1; i < samples.length; i++) rates.push(Math.max(0, samples[i].out - samples[i - 1].out) / (Math.max(1, samples[i].t - samples[i - 1].t) / 1000));
   const max = Math.max(...rates, 1);
   const pad = 2;
   return rates.map((r, i) => `${(1 + (i / Math.max(1, rates.length - 1)) * (w - 2)).toFixed(1)},${(h - pad - (r / max) * (h - 2 * pad)).toFixed(1)}`).join(" ");
@@ -199,7 +201,8 @@ function Channel({ s, n, sel, name, now, log, answering = false }: { s: SessionR
   const turnsShown = Math.max(s.turns, log?.turns.length ?? 0);
   const waited = perm ? Math.max(0, Math.round((now - startMs - perm.t) / 1000)) : 0;
   const turn = log?.turns[log.turns.length - 1];
-  const rate = s.status === "streaming" && log && turn ? turnTokensPerSec(turn, log.lastT) : null;
+  const rate = s.status === "streaming" && log && turn ? turnTokensPerSec(turn, log.lastT, log) : null;
+  const rateEst = !!(log && turn && liveOf(log, turn).estimated);
   const spark = s.status === "streaming" ? sparkPoints(turn, 64, 16) : null;
   const metered = s.billing === "metered";
   const status = answering ? "Answering…" : STATUS_WORD[s.status];
@@ -235,7 +238,7 @@ function Channel({ s, n, sel, name, now, log, answering = false }: { s: SessionR
             {s.status === "waiting" && perm ? <span className="cmd" title={perm.title}>{perm.title}</span>
               : s.status === "streaming" || s.status === "starting" ? (
                 <>
-                  {rate != null && <span><b>{Math.round(rate)}</b> tok/s</span>}
+                  {rate != null && <span data-testid="row-rate"><b>{rateEst ? "≈" : ""}{Math.round(rate)}</b> tok/s</span>}
                   {s.cost && (metered ? <span><b>{usd(s.cost.charged_usd)}</b> charged</span> : <b>{usd(s.cost.est_usd, true)}</b>)}
                   {spark && <svg width="64" height="16" viewBox="0 0 64 16" role="img" aria-label="throughput trend"><polyline points={spark} fill="none" stroke="var(--bar)" strokeWidth="1.5" /></svg>}
                 </>
@@ -762,6 +765,7 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
     try { await api.setModel(summary.id, r.id); say(`Switched to ${r.model}`); } catch (e) { say(errText(e)); } finally { setMenu(false); }
   });
   const choices = routes.filter((r) => r.health !== "down" && !r.disabled).slice(0, 14);
+  const working = useMemo(() => (log ? workingOf(log) : null), [log]);
 
   return (
     <section className="sx-comp" aria-label="Message">
@@ -795,6 +799,7 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
           <button type="button" className="btn fill" onClick={() => void send(false)} disabled={!text.trim() || pending.busy("send") || pending.busy("steer")} aria-busy={pending.busy("send") || undefined}>{pending.busy("send") ? (streaming ? "Queueing…" : "Sending…") : streaming ? "Queue" : "Send"} <kbd>⏎</kbd></button>
         </div>
       </div>
+      <WorkingLine startedAt={summary.started_at} lastT={log?.lastT ?? 0} view={working} streaming={summary.status === "streaming" || summary.status === "starting"} />
     </section>
   );
 }
@@ -862,9 +867,13 @@ function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   // With no stored events (an older session) the last recorded turn stands in for the live one.
   const rec = det?.turns[det.turns.length - 1];
   const inTok = turn?.usage.input ?? rec?.usage?.input ?? 0;
-  const outTok = turn?.usage.output ?? rec?.usage?.output ?? 0;
-  const thinkTok = turn?.usage.thought ?? rec?.usage?.thought ?? 0;
-  const rate = turn ? turnTokensPerSec(turn, log.lastT) : null;
+  // Out and Think count while the model writes (≈, an estimate) and take the agent's own numbers when it reports
+  const lv = turn ? liveOf(log, turn) : null;
+  const outTok = lv?.out ?? rec?.usage?.output ?? 0;
+  const thinkTok = lv?.think ?? rec?.usage?.thought ?? 0;
+  const est = !!lv?.estimated;
+  const thinkEst = !!lv?.thinkEstimated;
+  const rate = turn ? turnTokensPerSec(turn, log.lastT, log) : null;
   const first = turn && turn.firstChunkT != null ? Math.max(0, turn.firstChunkT - turn.startT) / 1000 : null;
   const spark = useMemo(() => sparkPoints(turn, 84, 18), [turn]);
   return (
@@ -875,13 +884,13 @@ function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
       </div>
       <div className="sx-cells">
         <div><div className="v">{tokens(inTok)}</div><div className="lbl">In</div></div>
-        <div><div className="v">{tokens(outTok)}</div><div className="lbl">Out</div></div>
-        <div><div className="v">{tokens(thinkTok)}</div><div className="lbl">Think</div></div>
+        <div><div className="v" data-testid="turn-out" title={est ? "Estimated from what streamed; the agent's own count replaces it when it reports" : undefined}>{liveTokens(outTok, est)}</div><div className="lbl">Out</div></div>
+        <div><div className="v" data-testid="turn-think">{liveTokens(thinkTok, thinkEst)}</div><div className="lbl">Think</div></div>
       </div>
       <div className="sx-kv"><span>Speed</span>
         <span className="sx-spark">
           <svg width="84" height="18" viewBox="0 0 84 18" role="img" aria-label="Output speed over the turn">{spark ? <polyline points={spark} fill="none" stroke="currentColor" strokeWidth="1.5" /> : <path d="M0 15 L84 15" stroke="var(--line-2)" strokeWidth="1.5" />}</svg>
-          <b>{rate != null ? `${Math.round(rate)} tok/s` : "–"}</b>
+          <b data-testid="turn-rate">{liveRate(rate, est)}</b>
         </span>
       </div>
       <div className="sx-kv"><span>First token</span><b>{first != null ? `${first.toFixed(1)} s` : "–"}</b></div>

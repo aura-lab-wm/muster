@@ -48,7 +48,10 @@ fn run_json_streams_codex_s_own_context_reports() {
     );
     assert_eq!(last["mcp"]["servers"][0]["name"], "fake docs");
     assert_eq!(last["mcp"]["servers"][0]["tools"], 2);
-    assert_eq!(last["skills"]["count"], 2);
+    // 2 enabled skills; 3 when the `skills/changed` the fake sends after the turn was answered
+    // before the turn's snapshot went out (that snapshot waits for answers in flight)
+    let skills = last["skills"]["count"].as_u64().unwrap();
+    assert!(skills == 2 || skills == 3, "{skills}");
     assert_eq!(last["autocompact_threshold"], 200_000);
     assert_eq!(last["memory_files"].as_array().unwrap().len(), 2);
     // the turn's snapshot follows its turn end
