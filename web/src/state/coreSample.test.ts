@@ -4,8 +4,9 @@ import sample from "../fixtures/context-sample.json";
 import codexSample from "../fixtures/context-codex-sample.json";
 import smallSample from "../fixtures/context-claude-small.json";
 import { contextModel } from "./contextModel";
-import { barFigures, compactShare, coreSample, paceOf, sessionCompactShare, forecast, headline, mcpLedger, notVisible, provOf, rowProv, stripSessions, tapeLayers, type Core } from "./coreSample";
+import { barFigures, compactShare, coreSample, fitCache, paceOf, sessionCompactShare, forecast, headline, mcpLedger, notVisible, provOf, rowProv, stripSessions, tapeLayers, type Core } from "./coreSample";
 import type { SessionRow } from "./store";
+import { coreGeometry } from "./coreGeometry";
 
 const view = sample as unknown as ContextView;
 const codex = codexSample as unknown as ContextView;
@@ -56,16 +57,18 @@ describe("the core sample's layers", () => {
     const older = c.layers.filter((l) => l.kind === "older");
     expect(older).toHaveLength(1);
     expect(older[0].fall?.turn).toBe(23);
-    expect(older[0].turns).toEqual([1, 22]);
+    // the trimmed turn is part of what the trim kept (its part before the trim went into it)
+    expect(older[0].turns).toEqual([1, 23]);
     // after the last fall, one layer per turn
-    expect(c.layers.filter((l) => l.kind === "turn").map((l) => l.turns![0])).toEqual([23, 24]);
+    expect(c.layers.filter((l) => l.kind === "turn").map((l) => l.turns![0])).toEqual([24]);
   });
 
   it("a fall without the trim flag is a compaction", () => {
     const v = claude([pt(1, 40_000, { end: true }), pt(2, 90_000, { end: true }), pt(3, 25_000, { end: true }), pt(4, 30_000, { end: true })], 30_000);
     const c = core(v);
     expect(c.falls).toEqual([{ turn: 3, drop: 65_000, kind: "compaction" }]);
-    expect(c.layers.find((l) => l.kind === "older")).toMatchObject({ label: "Turns 1–2", turns: [1, 2] });
+    // turn 3's call already holds the compaction: turns 1–3 are what it kept
+    expect(c.layers.find((l) => l.kind === "older")).toMatchObject({ label: "Turns 1–3", turns: [1, 3] });
     expect(sumOf(c)).toBeCloseTo(30_000, 6);
   });
 
@@ -350,5 +353,56 @@ describe("review #8: the folded bar's layers add up to what it says is used", ()
     expect(tapeLayers([seg("base", 70_000), seg("turn", 10_000, 1)], 10_000)).toEqual([{ kind: "older", turn: null, tokens: 10_000, live: false, prov: "measured" }]);
     expect(tapeLayers([seg("older", 10_000), seg("turn", 2_000, 2)], 14_000).map((l) => l.tokens)).toEqual([10_000, 4_000]);
     expect(tapeLayers([seg("older", 10_000), seg("turn", 4_000, 2)], 14_000).map((l) => [l.kind, l.tokens])).toEqual([["older", 10_000], ["turn", 4_000]]);
+  });
+});
+
+// ---- Astra review round 2 (on 733fad0): each case failed there ------------------------------------------------------
+
+describe("round 2 / #6: a fall inside ANY turn draws its boundary", () => {
+  it("an 80k -> 30k fall inside turn 1: one retained band with its fall, and the column draws the boundary", () => {
+    const c = core(claude([pt(1, 50_000, { call: 1 }), pt(1, 80_000, { call: 2 }), pt(1, 30_000, { call: 3, end: true })], 30_000));
+    expect(c.falls).toEqual([{ turn: 1, drop: 50_000, kind: "compaction" }]);
+    const older = c.layers.filter((l) => l.kind === "older");
+    expect(older).toHaveLength(1);
+    expect(older[0]).toMatchObject({ label: "Turn 1", turns: [1, 1], fall: { turn: 1 } });
+    expect(coreGeometry(c, 640, 372).falls).toHaveLength(1);
+  });
+  it("a fall inside a later turn draws its boundary too", () => {
+    const c = core(claude([pt(1, 20_000, { end: true }), pt(2, 80_000, { call: 1 }), pt(2, 30_000, { call: 2, end: true }), pt(3, 36_000, { end: true })], 36_000));
+    expect(coreGeometry(c, 640, 372).falls).toHaveLength(1);
+  });
+});
+
+describe("round 2 / NEW 2: the compacting turn is part of what the compaction kept", () => {
+  it("10k bedrock, turn 1 ends at 20k, turn 2 reaches 80k and compacts to 30k: 'Turns 1–2' keep 20k; nothing grew after", () => {
+    const c = core(claude([pt(1, 20_000, { end: true }), pt(2, 50_000, { call: 1 }), pt(2, 80_000, { call: 2 }), pt(2, 30_000, { call: 3, end: true })], 30_000));
+    const turns = c.layers.filter((l) => l.kind === "turn" || l.kind === "older");
+    expect(turns.map((l) => [l.label, l.kind, Math.round(l.tokens), l.prov, l.turns])).toEqual([["Turns 1–2", "older", 20_000, "measured", [1, 2]]]);
+  });
+  it("growth after the compaction in the same turn is its own layer, then later turns", () => {
+    const c = core(claude([pt(1, 20_000, { end: true }), pt(2, 80_000, { call: 1 }), pt(2, 30_000, { call: 2 }), pt(2, 34_000, { call: 3, end: true }), pt(3, 40_000, { end: true })], 40_000));
+    const turns = c.layers.filter((l) => l.kind === "turn" || l.kind === "older");
+    expect(turns.map((l) => [l.label, Math.round(l.tokens)])).toEqual([["Turns 1–2", 20_000], ["Turn 2, after compaction", 4_000], ["Turn 3", 6_000]]);
+    expect(sumOf(c)).toBeCloseTo(40_000, 6);
+  });
+});
+
+describe("round 2 / NEW 1: one cache rule for every surface", () => {
+  // a 30,500-token call that read 30,400 from cache, beside a 30,000-token breakdown
+  const v = () => claude([pt(1, 30_500, { end: true, cache_read: 30_400 })], 30_000);
+  it("the cache must fit the total shown: no figure in the core, the column, the panel or the bar", () => {
+    const c = core(v());
+    expect(c.cache).toBeNull();
+    expect(coreGeometry(c, 640, 372).texts.some((t) => t.text === "read from cache")).toBe(false);
+    expect(barFigures(30_000, 1_000_000, 30_400, null).cache).toBeNull();
+    expect(fitCache(30_400, 30_000)).toBeNull();
+    expect(fitCache(30_400, 30_000, 30_500)).toBeNull();
+  });
+  it("a figure that fits its own measurement and the total shown passes everywhere", () => {
+    expect(fitCache(20_000, 30_000, 30_200)).toBe(20_000);
+    expect(core(claude([pt(1, 30_200, { end: true, cache_read: 20_000 })], 30_000)).cache).toBe(20_000);
+    expect(barFigures(30_000, 1_000_000, 20_000, null).cache).toBe(20_000);
+    // another measurement (an 80k call beside a 30k breakdown) is never this context's
+    expect(fitCache(20_000, 30_000, 80_000)).toBeNull();
   });
 });

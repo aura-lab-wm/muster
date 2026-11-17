@@ -7,7 +7,7 @@ import { BrandIcon } from "../components/BrandIcon";
 import { Chip, Meter, Rich } from "../components/ui";
 import { StatusStrip } from "../components/StatusStrip";
 import { openContext } from "../state/contextOpen";
-import { barFigures, compactShare, sessionCompactShare, tapeLayers } from "../state/coreSample";
+import { barFigures, compactShare, fitCache, sessionCompactShare, tapeLayers } from "../state/coreSample";
 import { readMode, readOpen, writeMode, writeOpen, type PanelMode } from "../state/ctxPanel";
 import { CorePanel, type PanelView } from "./context/CorePanel";
 import { CoreTape, type TapeSeg } from "./context/Strata";
@@ -960,7 +960,8 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
   const used = log.context?.used ?? summary.context?.used ?? 0;
   const ended = isEnded(summary);
   const p = pct(used, size);
-  const cache = log.cacheRead;
+  // the one cache rule (state/coreSample fitCache): only a figure that fits the context shown
+  const cache = fitCache(log.cacheRead, used);
   const startMs = Date.parse(summary.started_at);
   // the same compaction point as the context bar and the Context window (never a guess)
   const compactAt = sessionCompactShare(summary.context, log.compactAt);

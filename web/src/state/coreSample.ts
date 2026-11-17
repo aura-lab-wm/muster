@@ -154,13 +154,11 @@ export function coreSample(model: ContextModel, view: ContextView): Core {
   let prev = floor;
   for (const e of ends) {
     if (e.fall) {
-      // what is left of everything before the fall (the older turns, and this turn's part before it): one band
+      // what the fall kept of everything before it, the compacting turn included (its part before the fall went into
+      // it too): one band, its boundary marked; then what this turn grew after the fall, if anything
       const first = raw.length ? raw[0].turns![0] : e.turn;
-      const left = Math.max(0, e.low - floor);
-      raw = first < e.turn && left > 0
-        ? [{ id: `older-${e.turn}`, label: first === e.turn - 1 ? `Turn ${first}` : `Turns ${first}–${e.turn - 1}`, tokens: left, kind: "older", prov: turnProv, turns: [first, e.turn - 1], fall: e.fall }]
-        : [];
-      raw.push({ id: `turn-${e.turn}`, label: `Turn ${e.turn}`, tokens: Math.max(0, e.end - e.low), kind: "turn", prov: turnProv, turns: [e.turn, e.turn] });
+      raw = [{ id: `older-${e.turn}`, label: first === e.turn ? `Turn ${first}` : `Turns ${first}–${e.turn}`, tokens: Math.max(0, e.low - floor), kind: "older", prov: turnProv, turns: [first, e.turn], fall: e.fall }];
+      if (e.end > e.low) raw.push({ id: `turn-${e.turn}-after`, label: `Turn ${e.turn}, after ${e.fall.kind === "trim" ? "the trim" : "compaction"}`, tokens: e.end - e.low, kind: "turn", prov: turnProv, turns: [e.turn, e.turn] });
     } else {
       raw.push({ id: `turn-${e.turn}`, label: `Turn ${e.turn}`, tokens: Math.max(0, e.end - prev), kind: "turn", prov: turnProv, turns: [e.turn, e.turn] });
     }
@@ -183,13 +181,25 @@ export function coreSample(model: ContextModel, view: ContextView): Core {
   const last = model.series.length ? model.series[model.series.length - 1] : null;
   // a cache figure belongs to its own measurement: the last call's, shown only when that call is the context drawn here
   // (its total within 2% of it) and the cache fits in it; anything else is another measurement: no figure
-  const cache = last?.cache_read != null && last.cache_read > 0 && last.cache_read <= last.total && Math.abs(last.total - total) <= Math.max(1, total) * CACHE_SLACK ? last.cache_read : null;
+  const cache = last ? fitCache(last.cache_read, total, last.total) : null;
   const p = paceOf(model.series, view.running?.turn ?? null);
   const threshold = model.threshold;
   return {
     total, max: model.max, threshold, layers, falls, measured, cache, pace: p,
     turnsLeft: forecast(total, threshold, p),
   };
+}
+
+/**
+ * THE cache rule, used by every surface (the core column, the panel, the folded bar, the session panel): a cache read is
+ * shown only when it fits in the total shown (a cache read is part of the context it was read into) and, when its own
+ * call's total is known, fits in that call too and that call is the context shown (within 2%). Anything else is
+ * another measurement: no figure, never a clamped one.
+ */
+export function fitCache(cache: number | null | undefined, total: number, own?: number | null): number | null {
+  if (cache == null || !(cache > 0) || cache > total) return null;
+  if (own != null && (cache > own || Math.abs(own - total) > Math.max(1, total) * CACHE_SLACK)) return null;
+  return cache;
 }
 
 /** Turns left before compaction at this pace; null without a threshold or a pace that grows. */
@@ -354,7 +364,7 @@ export function barFigures(used: number, size: number, cache: number | null, com
   const pct = size > 0 ? Math.min(100, (used * 100) / size) : 0;
   return {
     pct,
-    cache: cache != null && cache > 0 && cache <= used ? cache : null,
+    cache: fitCache(cache, used),
     toCompaction: compactAt != null && size > 0 ? Math.max(0, Math.round(size * compactAt - used)) : null,
     label: compactAt != null ? `compacts at ${Math.round(compactAt * 100)}%` : null,
   };
