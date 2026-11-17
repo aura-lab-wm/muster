@@ -46,6 +46,8 @@ export interface Turn {
   contextEnd: number | null;
   costUsd: number | null;
   firstChunkT: number | null;
+  /** When the turn's output last grew (ms into the session): the writing speed ends here, not at the turn's end. */
+  lastGrowT: number | null;
   /** Output over the turn for the speed spark: the live count (estimate until the agent reports), at most every SAMPLE_MS. */
   samples: { t: number; out: number }[];
   files: Record<string, { added: number; removed: number }>;
@@ -113,7 +115,7 @@ const emptyUsage = (): TurnUsage => ({ input: 0, output: 0, thought: 0, cacheRea
 function openTurn(s: SessionState, t: number, prompt: string): void {
   s.turns.push({
     n: s.turns.length + 1, prompt, startT: t, endT: null, durationMs: null, stopReason: null,
-    usage: emptyUsage(), contextEnd: null, costUsd: null, firstChunkT: null, samples: [], files: {},
+    usage: emptyUsage(), contextEnd: null, costUsd: null, firstChunkT: null, lastGrowT: null, samples: [], files: {},
     live: newLive(), streaming: null,
   });
   s.open = s.turns.length;
@@ -176,6 +178,7 @@ const SAMPLE_CAP = 400;
 function sample(s: SessionState, turn: Turn, t: number, force: boolean): void {
   const out = view(turn.live, s.family).out;
   const last = turn.samples[turn.samples.length - 1];
+  if (out > (last?.out ?? 0)) turn.lastGrowT = t;
   if (last && last.t === t) { last.out = out; return; }
   if (last && !force && t - last.t < SAMPLE_MS) return;
   turn.samples.push({ t, out });
@@ -269,6 +272,8 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
           if (it.k === "user") break;
         }
       }
+      // the message is over: until something else streams the agent is busy with what it does not stream
+      if (s.turns.length > 0 && s.open === s.turns[s.turns.length - 1].n) s.turns[s.turns.length - 1].streaming = null;
       break;
     }
 
@@ -454,14 +459,16 @@ export function liveOf(s: SessionState, t: Turn): LiveView {
 
 /** Output tokens per second over the turn so far (the live count, so it moves while the model writes). */
 export function turnTokensPerSec(t: Turn, lastT: number, s?: SessionState): number | null {
-  const end = t.endT ?? lastT;
+  // the writing speed: from the prompt until the output last grew, or until now while it may still grow; the wait
+  // after the reply (the agent's own wrap-up, e.g. its hooks) is not writing
+  const end = t.endT !== null || t.streaming === null ? t.lastGrowT ?? t.endT ?? lastT : lastT;
   const secs = (end - t.startT) / 1000;
   const out = s ? liveOf(s, t).out : t.usage.output;
   if (secs <= 0 || out <= 0) return null;
   return out / secs;
 }
 
-export type WorkingState = "thinking" | "writing" | "tool_input" | "tool" | "needs_you" | "done" | "stopped" | "error";
+export type WorkingState = "thinking" | "writing" | "tool_input" | "tool" | "working" | "needs_you" | "done" | "stopped" | "error";
 
 /** The composer's working line: the last turn, live or just finished. */
 export interface WorkingView {
@@ -497,7 +504,8 @@ export function workingOf(s: SessionState): WorkingView | null {
       if (it.turn < t.n) break;
       if (it.k === "trace") for (let j = it.rows.length - 1; j >= 0; j--) { const r = it.rows[j]; if (r.kind !== "thought" && r.endMs === null) { tool = r.title || r.kind; break; } }
     }
-    state = tool ? "tool" : t.streaming === "tool" ? "tool_input" : t.streaming === "text" ? "writing" : "thinking";
+    // nothing streaming after the model already wrote: the agent works on something it does not stream
+    state = tool ? "tool" : t.streaming === "tool" ? "tool_input" : t.streaming === "text" ? "writing" : t.streaming === "thought" || t.firstChunkT === null ? "thinking" : "working";
   }
   return { open, n: t.n, startT: t.startT, endT: t.endT, out: v.out, think: v.think, estimated: v.estimated, thinkEstimated: v.thinkEstimated, rate: turnTokensPerSec(t, s.lastT, s), state, tool };
 }

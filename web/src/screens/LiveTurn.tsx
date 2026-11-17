@@ -24,6 +24,7 @@ const WORD: Record<WorkingState, string> = {
   writing: "Writing…",
   tool_input: "Writing a tool call…",
   tool: "Running",
+  working: "Working…",
   needs_you: "Needs you",
   done: "Done",
   stopped: "Stopped",

@@ -94,6 +94,20 @@ describe("live tokens while the model writes", () => {
   });
 });
 
+describe("after the reply (the agent's own wrap-up, e.g. its hooks)", () => {
+  // a real Haiku turn, 2026-11-17: text done at 3.2 s, its usage at once, the turn's end 10 s later
+  const evs = (): AuraEvent[] => [started("claude", "claude-haiku-5-5"), prompt(0), chunk(2_900, "agent", reply.slice(0, 40)), chunk(3_100, "agent", reply.slice(40)),
+    { session: S, t: 3_150, type: "message_end", role: "agent" } as AuraEvent, usage(3_206, { output: 169, thought: 48 })];
+  it("the line says the agent is still working, not writing, once its message ended", () => {
+    expect(E.workingOf(run(evs()))).toMatchObject({ open: true, state: "working" });
+  });
+  it("the speed is the writing speed: the idle wait before the turn's end does not count", () => {
+    const done = [...evs(), usage(13_126, { output: 169, thought: 48, cost_usd: 0.0135 }), end(13_126)];
+    const r = rate(run(done))!;
+    expect(r).toBeGreaterThan(169 / 3.3);
+  });
+});
+
 describe("the working line's state", () => {
   it("thinking before any text, writing while text streams, running a tool, needs you, done", () => {
     const evs: AuraEvent[] = [started("claude", "claude-haiku-5-5"), prompt(0)];
