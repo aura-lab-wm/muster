@@ -58,8 +58,8 @@ export function CorePanel({ id, who, fallbackMax, mode, onMode, onClose, onView,
       <div className="cp-hd">
         <Headline core={core} />
         <div className="cp-mode" role="group" aria-label="Where the panel opens">
-          <button type="button" aria-pressed={mode === "dock"} onClick={() => onMode("dock")}>Dock in place</button>
-          <button type="button" aria-pressed={mode === "float"} onClick={() => onMode("float")}>Float over transcript</button>
+          <button type="button" aria-label="Dock in place" title="Dock in place: the panel pushes the transcript down" aria-pressed={mode === "dock"} onClick={() => onMode("dock")}>Dock</button>
+          <button type="button" aria-label="Float over transcript" title="Float over the transcript: it does not move" aria-pressed={mode === "float"} onClick={() => onMode("float")}>Float</button>
         </div>
         <button type="button" className="cp-x" aria-label="Fold the context panel" title="Fold (Esc)" onClick={onClose}>
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M2.5 7.5 6 4l3.5 3.5" /></svg>
