@@ -10,7 +10,7 @@
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, connectWs } from "../api/client";
 import { refreshMoneyDocs, watchMoneyDocs } from "../api/queries";
-import { resyncTargets } from "../api/resync";
+import { replayTargets } from "../api/resync";
 import { keepSame, queries, visibleInterval } from "../api/query";
 import type { AccountsDoc, AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
 import { isEnded } from "../format";
@@ -135,12 +135,14 @@ export function createAppStore(initial: Ctx): AppStore {
   };
 }
 
-/** The app: its store, and `start()` (the socket, the polls; returns the stop). Every function in it is created once. */
-function createApp(): { store: AppStore; start: () => () => void } {
+/** The app: its store, and `start()` (the socket, the polls; returns the stop). Every function in it is created once.
+ *  Exported for the store's tests (they drive it against a fake server). */
+export function createApp(): { store: AppStore; start: () => () => void } {
   const inflight = new Set<string>();
   let selected: string | null = null;
-  /** Ended sessions replayed past their end since the socket last dropped. */
-  const replayed = new Set<string>();
+  /** Ended sessions whose replay caught up past their end since the socket last dropped (a new set on each drop, so a
+   *  replay that catches up after the drop counts for the old connection only; see resync.ts). */
+  let replayed = new Set<string>();
   let recent: string[] = [];
   const fetchSlot = limiter(MAX_FETCHES);
   let liveQueue: Coalescer<Msg<SeqEvent["event"]>> | null = null;
@@ -166,8 +168,10 @@ function createApp(): { store: AppStore; start: () => () => void } {
     setTimeout(() => { const t = store.get().toast; if (t && t.id === id) store.set({ toast: null }); }, 4200);
   };
 
-  const catchUp = async (id: string) => {
-    if (inflight.has(id)) return;
+  /** Read the log's events after the last held one; true when it caught up with the server's log, false when another
+   *  read of that log was already on its way (this one did not run) or it failed. */
+  const catchUp = async (id: string): Promise<boolean> => {
+    if (inflight.has(id)) return false;
     inflight.add(id);
     if (!store.get().logs[id]) dispatch({ t: "hist", session: id, v: "loading" });
     try {
@@ -181,9 +185,11 @@ function createApp(): { store: AppStore; start: () => () => void } {
       );
       // Settled: there is a log now, or the server has no events for this session.
       dispatch({ t: "hist", session: id, v: store.get().logs[id] ? "loaded" : "none" });
+      return true;
     } catch {
-      /* the next reconnect or event retries */
+      /* the next reconnect, resync or event retries */
       if (!store.get().logs[id]) dispatch({ t: "hist", session: id, v: "error" });
+      return false;
     } finally {
       inflight.delete(id);
     }
@@ -220,8 +226,9 @@ function createApp(): { store: AppStore; start: () => () => void } {
       const list = keepSame(held, await api.sessions());
       if (list !== held) dispatch({ t: "sessions", sessions: list });
       reconcile(list);
-      // A running or open session may have missed events while the socket was down (an ended one: once; see resync.ts).
-      resyncTargets(list, selected, (id) => !!store.get().logs[id], replayed).forEach((id) => void catchUp(id));
+      // A running or open session may have missed events while the socket was down (an ended one: until one replay of
+      // it has caught up; see resync.ts).
+      void replayTargets(list, selected, (id) => !!store.get().logs[id], replayed, catchUp);
     } catch {
       /* offline: the socket retries */
     }
@@ -262,7 +269,7 @@ function createApp(): { store: AppStore; start: () => () => void } {
     });
     liveQueue = live;
     const sock = connectWs({
-      onState: (conn) => { if (!conn) replayed.clear(); store.set({ conn }); },
+      onState: (conn) => { if (!conn) replayed = new Set(); store.set({ conn }); },
       onOpen: () => { void resync(); publishContext(null); },
       onMessage: (m: WsMessage) => {
         if (m.type === "context") {
