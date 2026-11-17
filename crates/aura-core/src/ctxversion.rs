@@ -568,9 +568,11 @@ mod tests {
     #[test]
     fn a_relative_config_folder_is_the_child_s_working_directory_s() {
         let rel = [("CLAUDE_CONFIG_DIR".to_string(), "cfg".to_string())];
-        let got = claude_config_path(&rel, None, Path::new("/h"), Path::new("/work"));
+        // an absolute working directory on every platform (Windows: with its drive)
+        let cwd = std::env::temp_dir();
+        let got = claude_config_path(&rel, None, Path::new("/h"), &cwd);
         assert!(got.is_absolute(), "{got:?}");
-        assert_eq!(got, Path::new("/work/cfg/.claude.json"));
+        assert_eq!(got, cwd.join("cfg").join(".claude.json"));
     }
 
     #[test]
