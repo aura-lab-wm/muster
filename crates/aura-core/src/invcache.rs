@@ -176,8 +176,11 @@ fn one_agent(m: &Manifest, prior: Option<&SavedVersion>, reuse: Reuse) -> AgentR
     let info = registry::inspect_with(m, |r| {
         let key = version_key(m, r);
         if let Some((k, native)) = key.as_ref().filter(|_| reuse != Reuse::Nothing) {
-            // exact: what this process read itself from the same native binary
-            let exact = probed(k).filter(|p| *native && p.native && p.parsed.is_some());
+            // exact: what this process read itself from the same native binary. Unix only: there the
+            // key holds the inode and the ctime, which no program can set back; Windows' ChangeTime can
+            // be rewritten by a program with write-attributes access, so there every read probes.
+            let exact =
+                probed(k).filter(|p| cfg!(unix) && *native && p.native && p.parsed.is_some());
             let taken = match (&exact, reuse) {
                 (Some(p), _) => Some(p.clone()),
                 // provisional: the saved file's word for it

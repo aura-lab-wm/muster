@@ -222,7 +222,7 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
     let n = cats.len();
     assert_eq!(
         &cats[n - 2..],
-        &[("free_space", 243_779), ("autocompact_buffer", 13_601)],
+        &[("free_space", 243_780), ("autocompact_buffer", 13_600)],
         "{cats:?}"
     );
     let used: u64 = cats[..n - 2].iter().map(|c| c.1).sum();
@@ -231,7 +231,7 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
     assert_eq!(l["memory_files"], json!([]));
     assert_eq!(l["skills"], json!({"count": 0, "tokens": 0}));
     // Codex's rule: 9/10 of the raw window, which the reported 258,400 is 95% of
-    assert_eq!(l["autocompact_threshold"], 244_799);
+    assert_eq!(l["autocompact_threshold"], 244_800);
     // the server's own count of the tool calls, by tool name, for two turns
     let calls: std::collections::BTreeMap<String, u64> = l["tool_calls"]
         .as_array()

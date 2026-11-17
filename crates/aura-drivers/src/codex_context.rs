@@ -329,7 +329,7 @@ impl CodexContext {
             model: model.map(str::to_string).or_else(|| self.model.clone()),
             total,
             max,
-            autocompact_threshold: self.autocompact,
+            autocompact_threshold: self.autocompact.map(|limit| effective_limit(limit, max)),
             autocompact_enabled: None,
             categories: Vec::new(),
             memory_files,
@@ -353,6 +353,17 @@ fn within(path: &str, dir: &str) -> bool {
         && path
             .strip_prefix(dir)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+}
+
+/// The limit Codex really compacts at (rust-v0.167.2 source): `min(configured, raw window * 9/10)`,
+/// where the window it reports (`modelContextWindow`) is 95% of the raw one. `window` 0 (not reported
+/// yet): the configured limit as it is.
+pub(crate) fn effective_limit(configured: u64, window: u64) -> u64 {
+    if window == 0 {
+        return configured;
+    }
+    // raw = window * 100 / 95; ceiling = raw * 9 / 10 = window * 18 / 19
+    configured.min(window.saturating_mul(18) / 19)
 }
 
 #[cfg(test)]
@@ -508,6 +519,14 @@ mod tests {
 
     /// Only the auto-compact limit is read from the config; instruction files under codexHome
     /// are the user's, others the project's, and paths under the home show as `~`.
+    #[test]
+    fn a_configured_limit_above_codexs_ceiling_is_capped() {
+        // 258,400 reported = 95% of 272,000 raw; Codex caps at 9/10 of raw = 244,800
+        assert_eq!(super::effective_limit(250_000, 258_400), 244_800);
+        assert_eq!(super::effective_limit(200_000, 258_400), 200_000);
+        assert_eq!(super::effective_limit(250_000, 0), 250_000);
+    }
+
     #[test]
     fn config_and_instruction_files() {
         let mut c = CodexContext::default();

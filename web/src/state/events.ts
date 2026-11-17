@@ -178,7 +178,8 @@ const SAMPLE_CAP = 400;
 function sample(s: SessionState, turn: Turn, t: number, force: boolean): void {
   const out = view(turn.live, s.family).out;
   const last = turn.samples[turn.samples.length - 1];
-  if (out > (last?.out ?? 0)) turn.lastGrowT = t;
+  // the count last changed (grew, or the real report replaced the estimate)
+  if (out !== (last?.out ?? 0)) turn.lastGrowT = t;
   if (last && last.t === t) { last.out = out; return; }
   if (last && !force && t - last.t < SAMPLE_MS) return;
   turn.samples.push({ t, out });
@@ -330,6 +331,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       report(turn.live, ev.output, ev.thought, reportIsPerCall(s.perCall, ev.cost_usd, ev.context_size));
       if (ev.output != null) sample(s, turn, ev.t, true);
       if (ev.cost_usd != null) turn.costUsd = ev.cost_usd;
+      const prevUsedBefore = s.context?.used ?? null;
       if (ev.context_used != null) {
         turn.contextEnd = ev.context_used;
         if (s.baseTokens === null) s.baseTokens = ev.context_used;
@@ -339,8 +341,10 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       }
       // "From cache" is the context's: the last call's own figure. A row that says it has none (null) carries a
       // turn's or a thread's running sum in cache_read, which is not the context's; an older row (no field) keeps the old rule.
+      // A new context (another call) with no per-call figure: the previous call's figure is not this one's.
       if (ev.context_cache_read != null) s.cacheRead = ev.context_cache_read;
       else if (ev.context_cache_read === undefined && ev.cache_read != null) s.cacheRead = ev.cache_read;
+      else if (ev.context_cache_read === null && ev.context_used != null && ev.context_used !== prevUsedBefore) s.cacheRead = null;
       if ((ev.cache_read ?? 0) > 0 || (ev.cache_write ?? 0) > 0) s.cacheT = Math.max(s.cacheT ?? 0, ev.t);
       break;
     }
@@ -359,8 +363,9 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       break;
 
     case "context_usage": {
-      const { autocompact_threshold: at, max } = ev.snapshot;
-      if (at != null && at > 0 && max > 0 && at <= max) s.compactAt = at / max;
+      // each report replaces the last one: compaction turned off, or no threshold reported, clears the marker
+      const { autocompact_threshold: at, autocompact_enabled: on, max } = ev.snapshot;
+      s.compactAt = on !== false && at != null && at > 0 && max > 0 && at <= max ? at / max : null;
       break;
     }
     case "compaction":

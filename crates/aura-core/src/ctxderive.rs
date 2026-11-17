@@ -76,7 +76,7 @@ impl Derived {
         if window == 0 {
             return None;
         }
-        let by_ratio = (ratio * window as f64).floor() as u64;
+        let by_ratio = (ratio * window as f64).round() as u64;
         Some(match reserve {
             Some(r) if r < window => by_ratio.min(window - r),
             _ => by_ratio,
@@ -495,7 +495,7 @@ fn listing_tokens_read(file: &Path, fallback: &str) -> u64 {
 
 /// Open a file for reading only if what was opened is a regular file. On Unix the open does not
 /// block: a file swapped for a FIFO after the folder was listed cannot hang the reader.
-fn open_regular(file: &Path) -> Option<std::fs::File> {
+pub(crate) fn open_regular(file: &Path) -> Option<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]

@@ -315,11 +315,15 @@ impl ContextAgg {
         .filter(|c| *c <= u);
         if self.open {
             let turn = self.turns + 1;
-            // the same call reported again (Claude's `result` repeats its last call's context)
-            if self
-                .series
-                .back()
-                .is_some_and(|p| p.turn == turn && !p.end && p.total == u)
+            // the same call reported again (Claude's `result` repeats its last call's context, with no
+            // per-call figure): a row with the call's own cache read is a call of its own, even when
+            // its context is the same size as the last one
+            let own_call = e.get("context_cache_read").is_some_and(|c| !c.is_null());
+            if !own_call
+                && self
+                    .series
+                    .back()
+                    .is_some_and(|p| p.turn == turn && !p.end && p.total == u)
             {
                 return changed;
             }
@@ -1110,6 +1114,27 @@ mod tests {
     }
 
     /// `trimmed` marks a total that fell with no `compaction` event in between.
+    /// Two calls of one turn with the same context size are two points (each with its own cache
+    /// read); the turn's summary that repeats the last one (no per-call figure) is not a third.
+    #[test]
+    fn equal_sized_calls_are_each_a_point() {
+        let call = |cache: u64| {
+            json!({"type": "usage", "context_used": 5_000, "context_size": 10_000,
+            "cache_read": cache, "context_cache_read": cache})
+        };
+        let rows = vec![
+            json!({"type": "user_prompt", "text": "x"}),
+            call(100),
+            call(300),
+            json!({"type": "usage", "context_used": 5_000, "cache_read": 400, "context_cache_read": null}),
+            json!({"type": "turn_end", "t": 9}),
+        ];
+        let mut a = ContextAgg::default();
+        rows.iter().for_each(|r| a.feed(r));
+        let caches: Vec<Value> = a.series.iter().map(|p| json!(p.cache_read)).collect();
+        assert_eq!(caches, vec![json!(100), json!(300)], "{:?}", a.series);
+    }
+
     #[test]
     fn a_fall_without_a_compaction_is_trimmed() {
         let mut rows = vec![];

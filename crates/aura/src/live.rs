@@ -49,6 +49,9 @@ enum State {
     Writing,
     ToolInput,
     Tool,
+    /// The agent's message ended and nothing streams: it is busy with what it does not stream
+    /// (e.g. its own hooks before the turn's end).
+    Working,
     NeedsYou,
 }
 
@@ -122,6 +125,9 @@ pub struct Live {
     count: LiveCount,
     turn: u32,
     started: Option<Instant>,
+    /// How far into the turn the output count last changed, and to what: the writing speed ends
+    /// there, not at the turn's end.
+    grew: Option<(Duration, u64)>,
     state: State,
     tool: Option<(String, String)>,
     waiting: usize,
@@ -156,6 +162,7 @@ impl Live {
             count: LiveCount::default(),
             turn: 0,
             started: None,
+            grew: None,
             state: State::Thinking,
             tool: None,
             waiting: 0,
@@ -177,6 +184,7 @@ impl Live {
         self.flush_summary(err);
         self.turn += 1;
         self.started = Some(now);
+        self.grew = None;
         self.count = LiveCount::default();
         self.state = State::Thinking;
         self.tool = None;
@@ -229,6 +237,9 @@ impl Live {
                     self.state = State::Thinking;
                 }
             }
+            Body::MessageEnd { role: Role::Agent } if self.tool.is_none() && self.waiting == 0 => {
+                self.state = State::Working;
+            }
             Body::PermissionRequest { .. } => self.waiting += 1,
             Body::PermissionDecided { .. } => self.waiting = self.waiting.saturating_sub(1),
             Body::Usage {
@@ -253,6 +264,13 @@ impl Live {
             }
             _ => {}
         }
+        if let Some(start) = self.started {
+            let out = self.count.view(self.fam).out;
+            // the count last changed (grew, or the real report replaced the estimate)
+            if out != self.grew.map_or(0, |g| g.1) {
+                self.grew = Some((now.saturating_duration_since(start), out));
+            }
+        }
         if self.waiting > 0 && self.started.is_some() {
             self.state = State::NeedsYou;
         } else if self.state == State::NeedsYou {
@@ -276,6 +294,7 @@ impl Live {
             State::Thinking => "Thinking…".into(),
             State::Writing => "Writing…".into(),
             State::ToolInput => "Writing a tool call…".into(),
+            State::Working => "Working…".into(),
             State::NeedsYou => "Needs you".into(),
             State::Tool => format!(
                 "Running {}",
@@ -288,7 +307,13 @@ impl Live {
     fn numbers(&self, took: Duration) -> String {
         let v = self.count.view(self.fam);
         let est = if v.estimated { "≈" } else { "" };
-        let secs = took.as_secs_f64();
+        // the writing speed: until the output last grew, unless it is growing right now
+        let writing =
+            self.started.is_some() && matches!(self.state, State::Writing | State::ToolInput);
+        let secs = match self.grew {
+            Some((at, _)) if !writing && !at.is_zero() => at.as_secs_f64(),
+            _ => took.as_secs_f64(),
+        };
         let mut s = format!("{} · ↓ {est}{} tokens", elapsed(took), short(v.out));
         if v.think > 0 {
             let te = if v.think_estimated { "≈" } else { "" };
@@ -574,6 +599,44 @@ mod tests {
         let s = String::from_utf8_lossy(&err);
         assert!(
             s.ends_with("aura: turn 1 done in 3.0 s · ↓ 14 tokens · 5 tok/s\n"),
+            "{s:?}"
+        );
+    }
+
+    /// After the reply, the agent's own wrap-up (10 s of hooks on a real Haiku turn) is "Working…",
+    /// and the summary's speed is the writing speed, not the output over the whole turn.
+    #[test]
+    fn the_wrap_up_after_the_reply_is_not_writing() {
+        let mut l = Live::new(Mode::Tty);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let t0 = Instant::now();
+        l.observe(&ev(started("claude", "claude-haiku-5-5")), &mut err, t0);
+        l.begin(&mut err, t0);
+        let e = ev(Body::Chunk {
+            role: Role::Agent,
+            text: "1, 2, 3".into(),
+        });
+        l.observe(&e, &mut err, t0 + Duration::from_secs(2));
+        l.out_text(&mut out, &mut err, "1, 2, 3");
+        l.observe(&ev(usage(169, None)), &mut err, t0 + Duration::from_secs(3));
+        l.observe(
+            &ev(Body::MessageEnd { role: Role::Agent }),
+            &mut err,
+            t0 + Duration::from_secs(3),
+        );
+        assert_eq!(l.word(), "Working…");
+        l.observe(
+            &ev(Body::TurnEnd {
+                stop_reason: "end_turn".into(),
+                duration_ms: 13_000,
+            }),
+            &mut err,
+            t0 + Duration::from_secs(13),
+        );
+        l.tick(&mut err, t0 + Duration::from_secs(14));
+        let s = String::from_utf8_lossy(&err);
+        assert!(
+            s.ends_with("aura: turn 1 done in 13.0 s · ↓ 169 tokens · 56 tok/s\n"),
             "{s:?}"
         );
     }

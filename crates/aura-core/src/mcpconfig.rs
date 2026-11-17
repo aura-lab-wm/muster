@@ -16,13 +16,7 @@ pub fn server_names(files: &[McpConfig]) -> Vec<String> {
     let mut out = BTreeSet::new();
     for f in files {
         let path = crate::paths::expand(&f.path);
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() || meta.len() > MAX_BYTES {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Some(text) = read_bounded(&path) else {
             continue;
         };
         out.extend(names_in(&f.format, &text));
@@ -33,15 +27,26 @@ pub fn server_names(files: &[McpConfig]) -> Vec<String> {
 /// The server names one config file lists (`path` already resolved and confined by the caller).
 /// Missing, too large, not a regular file, unreadable or another shape: none.
 pub fn names_in_path(path: &std::path::Path, format: &str) -> Vec<String> {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return Vec::new();
-    };
-    if !meta.is_file() || meta.len() > MAX_BYTES {
-        return Vec::new();
-    }
-    std::fs::read_to_string(path)
+    read_bounded(path)
         .map(|t| names_in(format, &t))
         .unwrap_or_default()
+}
+
+/// A config file's text: only a regular file (checked on the opened descriptor, opened without
+/// blocking, so a file swapped for a FIFO or a link to a device after any earlier check cannot hang
+/// or flood the reader), at most [`MAX_BYTES`] read whatever its size claims, UTF-8.
+fn read_bounded(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let f = crate::ctxderive::open_regular(path)?;
+    if f.metadata().ok()?.len() > MAX_BYTES {
+        return None;
+    }
+    let mut buf = Vec::new();
+    f.take(MAX_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 /// JSON with comments (`//`, `/* */`) and trailing commas, as Qwen Code and Copilot accept in
@@ -224,5 +229,20 @@ mod tests {
             "{t:?}"
         );
         assert_eq!(t.len(), 1, "{t:?}");
+    }
+
+    /// A FIFO or a device where a config file was is never waited on nor read without bound.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_or_device_is_not_read() {
+        let d = tempfile::tempdir().unwrap();
+        let fifo = d.path().join(".mcp.json");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let t = std::time::Instant::now();
+        assert!(super::read_bounded(&fifo).is_none());
+        assert!(names_in_path(&fifo, "json-mcpServers").is_empty());
+        assert!(super::read_bounded(std::path::Path::new("/dev/zero")).is_none());
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
     }
 }

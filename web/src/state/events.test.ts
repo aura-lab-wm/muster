@@ -195,5 +195,14 @@ describe("usage semantics", () => {
     expect(reduceAll("s", [{ seq: 1, event: user(0) }]).compactAt).toBeNull();
     expect(reduceAll("s", [{ seq: 1, event: snap(967_000, 1_000_000) }]).compactAt).toBeCloseTo(0.967);
     expect(reduceAll("s", [{ seq: 1, event: snap(null, 1_000_000) }]).compactAt).toBeNull();
+    // a later report replaces it: compaction switched off clears the marker
+    const off = { ...base, t: 10, type: "context_usage", snapshot: { autocompact_threshold: 800_000, autocompact_enabled: false, max: 1_000_000 } } as never;
+    expect(reduceAll("s", [{ seq: 1, event: snap(800_000, 1_000_000) }, { seq: 2, event: off }]).compactAt).toBeNull();
+  });
+
+  it("a new call with no per-call cache figure does not keep the previous call's", () => {
+    const a = usage(1, { context_used: 93_000, cache_read: 40_000, context_cache_read: 40_000 } as never);
+    const b = usage(2, { context_used: 1_000, cache_read: 41_000, context_cache_read: null } as never);
+    expect(reduceAll("s", [{ seq: 1, event: user(0) }, { seq: 2, event: a }, { seq: 3, event: b }]).cacheRead).toBeNull();
   });
 });
