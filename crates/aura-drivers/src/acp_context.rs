@@ -361,16 +361,19 @@ impl AcpContext {
             n(u, "cache_read_input_tokens").unwrap_or(0),
             n(u, "cache_creation_input_tokens").unwrap_or(0),
         );
-        let prompt = input.unwrap_or(0) + cr + cw;
+        // agent-sent numbers: every sum saturates (an absurd figure never panics the session)
+        let prompt = input.unwrap_or(0).saturating_add(cr).saturating_add(cw);
         let s = &mut self.sums;
-        s.input += prompt;
-        s.output += output.unwrap_or(0);
-        s.thought += n(u, "reasoning_tokens").unwrap_or(0);
-        s.cache_read += cr;
-        s.cache_write += cw;
+        s.input = s.input.saturating_add(prompt);
+        s.output = s.output.saturating_add(output.unwrap_or(0));
+        s.thought = s
+            .thought
+            .saturating_add(n(u, "reasoning_tokens").unwrap_or(0));
+        s.cache_read = s.cache_read.saturating_add(cr);
+        s.cache_write = s.cache_write.saturating_add(cw);
         let s = *s;
         self.last_prompt = Some(prompt);
-        self.last_total = Some(prompt + output.unwrap_or(0));
+        self.last_total = Some(prompt.saturating_add(output.unwrap_or(0)));
         self.sources.insert("response_completed");
         Some(Body::Usage {
             input: Some(s.input),
@@ -396,7 +399,7 @@ impl AcpContext {
         let prompt = n(meta, "inputTokens")?;
         self.last_prompt = Some(prompt);
         self.last_total = n(meta, "totalTokens")
-            .or_else(|| n(meta, "outputTokens").map(|o| prompt + o))
+            .or_else(|| n(meta, "outputTokens").map(|o| prompt.saturating_add(o)))
             .or(Some(prompt));
         self.sources.insert("session/prompt _meta");
         Some(prompt)
@@ -524,7 +527,7 @@ fn qwen_report(r: &Value, home: &str) -> Option<ContextSnapshot> {
     };
     let files = match (n(b, "instructionFiles"), n(b, "memoryFiles")) {
         (None, None) => None,
-        (a, m) => Some(a.unwrap_or(0) + m.unwrap_or(0)),
+        (a, m) => Some(a.unwrap_or(0).saturating_add(m.unwrap_or(0))),
     };
     cat(
         "system_prompt",
@@ -579,15 +582,14 @@ fn qwen_report(r: &Value, home: &str) -> Option<ContextSnapshot> {
                 tokens: 0,
             });
         e.tools += 1;
-        e.tokens += n(t, "tokens").unwrap_or(0);
+        e.tokens = e.tokens.saturating_add(n(t, "tokens").unwrap_or(0));
     }
     let mut servers: Vec<McpServerState> = servers.into_values().collect();
     servers.sort_by(|a, b| b.tokens.cmp(&a.tokens).then_with(|| a.name.cmp(&b.name)));
-    let used: u64 = categories
+    let used = categories
         .iter()
         .filter(|c| c.kind == "used")
-        .map(|c| c.tokens)
-        .sum();
+        .fold(0u64, |a, c| a.saturating_add(c.tokens));
     let reported = n(u, "totalTokens").unwrap_or(0);
     let estimated = u.get("isEstimated").and_then(Value::as_bool) == Some(true);
     Some(ContextSnapshot {
@@ -829,6 +831,35 @@ mod tests {
             Some((2, 8347))
         );
         assert!(qwen_report(&json!({"error": 1}), "/h").is_none());
+    }
+
+    /// A hostile agent's numbers never panic the session (sums saturate) and never grow a list
+    /// without bound.
+    #[test]
+    fn hostile_numbers_and_lists_are_bounded() {
+        let big = u64::MAX;
+        let mut c = AcpContext::default();
+        c.models(&json!({"models": {"availableModels": [{"modelId": "m", "_meta": {"totalContextTokens": big}}]}}));
+        for _ in 0..3 {
+            c.call_completed(
+                &json!({"input_tokens": big, "output_tokens": big, "cache_read_input_tokens": big,
+                "cache_creation_input_tokens": big, "reasoning_tokens": big}),
+                Some("m"),
+            );
+        }
+        c.prompt_result(&json!({"_meta": {"inputTokens": big, "outputTokens": big, "usage": {}}}));
+        let s = c.snapshot(1, Some("m"), None).unwrap();
+        assert_eq!((s.total, s.max), (big, big));
+        let r = json!({"usage": {"totalTokens": 0, "contextWindowSize": big,
+            "breakdown": {"systemPrompt": big, "builtinTools": big, "instructionFiles": big, "memoryFiles": big},
+            "mcpTools": [{"name": "a__x", "tokens": big}, {"name": "a__y", "tokens": big}]}});
+        let q = qwen_report(&r, "/h").unwrap();
+        assert_eq!((q.total, q.mcp.servers[0].tokens), (big, big));
+        let many: Vec<Value> = (0..2000)
+            .map(|i| json!({"name": format!("s{i}")}))
+            .collect();
+        c.mcp_notification("_x.ai/mcp/servers_updated", &json!({"mcpServers": many}));
+        assert!(c.snapshot(1, Some("m"), None).unwrap().mcp.servers.len() <= MAX_ITEMS);
     }
 
     #[test]
