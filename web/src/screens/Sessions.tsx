@@ -902,6 +902,7 @@ const Readout = memo(function Readout({ summary, log: given, hist }: { summary: 
   useEffect(() => { if (tab !== "context" || !shown) setPanelView(summary.id, null); }, [tab, shown, summary.id]);
   useEffect(() => () => setPanelView(summary.id, null), [summary.id]);
   const onView = useCallback((v: PanelView | null) => setPanelView(summary.id, v), [summary.id]);
+  const pv = usePanelView(summary.id);
   if (!shown) return <aside className="sx-readout" aria-label="Readout" style={{ width: 0, padding: 0, borderLeft: 0 }} />;
   const ctx = tab === "context";
   const pick = (t: RightTab) => { rightPanel.setTab(t); tabs.current[t]?.focus({ preventScroll: true }); };
@@ -910,7 +911,8 @@ const Readout = memo(function Readout({ summary, log: given, hist }: { summary: 
   };
   const w = ctx ? contextWidth(width) : null;
   const size = log.context?.size ?? summary.context?.size ?? null;
-  const p = size ? Math.round(pct(log.context?.used ?? summary.context?.used ?? 0, size)) : null;
+  // the tab's figure is the bar's: the open panel's own core while it is open, the session's usage otherwise
+  const p = ctx && pv && pv.max > 0 ? Math.round(pct(pv.total, pv.max)) : size ? Math.round(pct(log.context?.used ?? summary.context?.used ?? 0, size)) : null;
   return (
     <aside className={`sx-readout${ctx ? " ctx" : ""}`} aria-label="Readout" style={w != null ? { width: w } : undefined} onKeyDown={onKey} data-testid="readout">
       <div className="sx-tabs" role="tablist" aria-label="Side panel">

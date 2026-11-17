@@ -113,16 +113,16 @@
 
 /* the Context tab: the core sample stacked (screens/context/CorePanel.tsx). Over time takes the height left; the rest
    is as tall as what it holds. A short window scrolls the tab, never the page, never sideways */
-.cp { flex: 1 1 0; display: flex; flex-direction: column; gap: 16px; min-width: 0; padding: 14px 22px 12px; }
+.cp { flex: 1 1 0; display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 14px 22px 12px; }
 .cp > * { flex: none; }
-.cp-hd { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cp-hd { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; column-gap: 18px; row-gap: 4px; min-width: 0; }
 .cp-hd .cs-head { flex-wrap: wrap; white-space: normal; row-gap: 2px; }
 .cp-hd .cs-head .num { font-size: 26px; }
 .cp-hd .cs-head .rest { font-size: 14.5px; white-space: normal; }
 .cp-hd .cs-prov { white-space: normal; }
 .cp-hd .cs-pbar { width: 72px; flex: none; }
 .cp-sec { display: flex; flex-direction: column; min-width: 0; }
-.cp-time.cp-sec { flex: 1 1 0; min-height: 170px; overflow: hidden; }
+.cp-time.cp-sec { flex: 1 1 0; min-height: 104px; overflow: hidden; }
 .cp-lab { display: flex; align-items: baseline; gap: 10px; height: 18px; flex: none; margin-bottom: 6px; font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); white-space: nowrap; overflow: hidden; }
 .cp-lab > span { margin-left: auto; font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .cp-fill .cs-tape { margin: 2px 0 10px; flex: none; }
@@ -131,11 +131,11 @@
 .cp-lr .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .cp-lr .num { font-family: var(--code); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cp-none { font-size: 12.5px; color: var(--ink-3); }
-.cp-fr { display: grid; grid-template-columns: 104px minmax(0, 1fr); column-gap: 12px; align-items: baseline; padding: 3px 0; font-size: 12.5px; color: var(--ink-2); border-top: 1px solid var(--line); }
+.cp-fr { display: grid; grid-template-columns: 104px minmax(0, 1fr); column-gap: 12px; align-items: baseline; padding: 2px 0; font-size: 12.5px; line-height: 17px; color: var(--ink-2); border-top: 1px solid var(--line); }
 .cp-lab + .cp-fr { border-top: 0; }
 .cp-fr .v { min-width: 0; overflow-wrap: anywhere; }
 .cp-fr b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; margin-right: 2px; }
-.cp .cs-foot { flex-wrap: wrap; height: auto; row-gap: 4px; white-space: normal; padding-top: 10px; border-top: 1px solid var(--line); }
+.cp .cs-foot { flex-wrap: wrap; height: auto; row-gap: 2px; white-space: normal; padding-top: 8px; border-top: 1px solid var(--line); }
 .cp .cs-foot .nv { flex: 1 1 100%; margin-left: 0; padding-left: 0; border-left: 0; white-space: normal; overflow: visible; }
 
 /* transcript */
