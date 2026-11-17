@@ -45,12 +45,33 @@ pub struct Planned {
     /// agent's own plan login (or the hub, for DSH) for a plan route, the gateway key for a
     /// gateway route. Never derived from the billing label (`subscription`, `plan`... are plans).
     pub auth: aura_core::accounts::AuthSource,
+    /// The agent's version (`<binary> --version`), read when the session starts, at the same time
+    /// as the agent itself (see [`Planned::read_version`]): planning no longer waits for it.
     pub version: Option<String>,
     /// What the route asked for, to compare with the model the agent reports.
     pub expected_model: Option<String>,
+    /// The binary whose `--version` is still to be read (none under the test hook).
+    pub(crate) version_of: Option<registry::Resolved>,
 }
 
 impl Planned {
+    /// The agent's version: the one already read, else `<binary> --version` now (it blocks for
+    /// as long as that takes). [`crate::session::Session::open`] runs it next to the spawn, so a
+    /// session's start never waits for it.
+    pub fn read_version(&self) -> Option<String> {
+        (self.version_reader())()
+    }
+
+    /// [`Planned::read_version`] as a job for another thread.
+    pub(crate) fn version_reader(&self) -> impl FnOnce() -> Option<String> + Send + 'static {
+        let (known, m, r) = (
+            self.version.clone(),
+            self.manifest.clone(),
+            self.version_of.clone(),
+        );
+        move || known.or_else(|| registry::version_of(&m, r.as_ref()?).parsed)
+    }
+
     /// The model value a running session of this plan's driver takes to move to this route: the
     /// id the ACP driver selects, the model Codex asks for per turn, the value of Claude's model
     /// setting. `None` when the plan names no model of its own (the Default route) or the route
@@ -533,9 +554,6 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         env.extend(lean.env);
     }
 
-    let version = resolved
-        .as_ref()
-        .and_then(|r| registry::version_of(m, r).parsed);
     let mut spec = LaunchSpec::new(&m.name, &build_name, &session, o.cwd.clone(), argv);
     spec.route = o.route.clone();
     spec.policy = if o.ask { Policy::Ask } else { Policy::Bypass };
@@ -563,8 +581,9 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         manifest: m.clone(),
         billing,
         auth,
-        version,
+        version: None,
         expected_model: expected,
+        version_of: resolved,
     })
 }
 

@@ -872,6 +872,9 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     };
     let (agent, build, route) = (b.agent, nonempty(b.build), nonempty(b.route));
     let (st2, perm2) = (st.clone(), permission.clone());
+    let sid = aura_drivers::launch::new_session_id();
+    aura_drivers::timing::mark(&sid, "create.recv");
+    let sid2 = sid.clone();
     let planned = blocking(move || {
         let cwd = std::fs::canonicalize(&cwd)
             .ok()
@@ -893,7 +896,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
                 cwd,
                 ask: perm2 == "ask",
                 raw: false,
-                session: Some(aura_drivers::launch::new_session_id()),
+                session: Some(sid2),
                 ..PlanOpts::default()
             },
             move || st3.gateway(),
@@ -902,12 +905,14 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     })
     .await?
     .map_err(bad)?;
+    aura_drivers::timing::mark(&sid, "create.planned");
 
     let m = planned.manifest.clone();
     let route = planned.spec.route.clone();
     let st3 = st.clone();
     let (label, group) = blocking(move || route_label(&st3, &m, route.as_deref())).await?;
     let id = planned.spec.session.clone();
+    aura_drivers::timing::mark(&id, "create.labelled");
     // who this launch runs as, taken now and kept with the session
     let launch = {
         let (st5, planned5) = (st.clone(), planned.clone());
@@ -926,6 +931,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         })
         .await?
     };
+    aura_drivers::timing::mark(&id, "create.captured");
     let meta = Meta {
         id: id.clone(),
         agent: planned.manifest.name.clone(),
@@ -971,6 +977,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         st4.publish_sessions();
     });
     st.publish_sessions();
+    aura_drivers::timing::mark(&id, "create.replied");
     Ok(Json(json!({"id": id})))
 }
 
@@ -1138,7 +1145,9 @@ fn refuse_prompt(s: &live::LState) -> Option<Response> {
 pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -> ApiResult {
     check_text(&b.text)?;
     let lv = get_live(&st, &id)?;
+    aura_drivers::timing::mark(&lv.meta.id, "prompt.recv");
     open_session(&lv).await?;
+    aura_drivers::timing::mark(&lv.meta.id, "prompt.open");
     let mut g = lv.session.lock().await;
     let Some(sess) = g.as_mut() else {
         return Err(conflict("the session is closed"));
@@ -1156,6 +1165,7 @@ pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) 
     // ordered stream as the agent's events.
     match sess.prompt(&b.text).await {
         Ok(turn) => {
+            aura_drivers::timing::mark(&lv.meta.id, "prompt.replied");
             drop(g);
             st.publish_sessions();
             Ok(Json(json!({"turn": turn})))
