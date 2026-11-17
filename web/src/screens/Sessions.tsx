@@ -395,8 +395,8 @@ const RouteLine = memo(function RouteLine({ summary, log, route, agentName, vers
  *  agent compacts); a click (or Enter/Space) expands it into the same core sample as the Context window, in place
  *  (pushing the transcript down) or floating over the transcript. Only the open panel reads the context view. */
 const Tape = memo(function Tape({ summary, log, agentName }: { summary: SessionRow; log: SessionState | undefined; agentName: string }) {
-  const size = log?.context?.size ?? summary.context?.size ?? null;
-  const used = log?.context?.used ?? summary.context?.used ?? 0;
+  const size0 = log?.context?.size ?? summary.context?.size ?? null;
+  const used0 = log?.context?.used ?? summary.context?.used ?? 0;
   const [open, setOpenState] = useState(() => readOpen(summary.id));
   const [mode, setModeState] = useState<PanelMode>(() => readMode());
   const [pv, setPv] = useState<PanelView | null>(null);
@@ -407,7 +407,7 @@ const Tape = memo(function Tape({ summary, log, agentName }: { summary: SessionR
   useEffect(() => { setOpenState(readOpen(summary.id)); setPv(null); }, [summary.id]);
   const setOpen = (v: boolean, focusBar = false) => { setOpenState(v); writeOpen(summary.id, v); if (!v && focusBar) bar.current?.focus(); };
   const setMode = (m: PanelMode) => { setModeState(m); writeMode(m); };
-  const close = () => setOpen(false, true);
+  const close = () => { setPv(null); setOpen(false, true); };
   useEscape(open, close);
   // the room the panel has: in place, at most 55% of the stage (the transcript keeps the rest); floating, down to the
   // transcript's bottom (never over the composer)
@@ -429,21 +429,24 @@ const Tape = memo(function Tape({ summary, log, agentName }: { summary: SessionR
   // floating: a click outside folds it
   useEffect(() => {
     if (!open || mode !== "float") return;
-    const down = (e: MouseEvent) => { if (sec.current && !sec.current.contains(e.target as Node)) setOpen(false); };
+    const down = (e: MouseEvent) => { if (sec.current && !sec.current.contains(e.target as Node)) { setPv(null); setOpen(false); } };
     document.addEventListener("mousedown", down);
     return () => document.removeEventListener("mousedown", down);
   }, [open, mode]);
+  // open, the bar draws the panel's own core (the agent's breakdown); folded, the session's usage reports
+  const size = pv && pv.max > 0 ? pv.max : size0;
+  const used = pv ? pv.total : used0;
   if (!size) return null;
-  const compactAt = compactShare(pv?.threshold, pv ? pv.max || size : size, log?.compactAt);
+  const compactAt = compactShare(pv?.threshold, size, log?.compactAt);
   const f = barFigures(used, size, log?.cacheRead ?? null, compactAt);
   const layers = tapeLayers(log ? contextTape(log) : [], used);
   let turnIx = 0;
-  const segs: TapeSeg[] = layers.map((l, i) => ({
+  const segs: TapeSeg[] = pv ? pv.segs : layers.map((l, i) => ({
     key: `${l.kind}-${l.turn ?? i}`, kind: l.kind === "start" ? "start" : "turn", prov: l.prov, tokens: l.tokens, live: l.live,
     alt: l.kind === "turn" ? turnIx++ % 2 === 1 : false, text: l.turn != null ? pad2(l.turn) : undefined,
     title: `${l.kind === "start" ? "At the first call (bedrock + loaded at start)" : l.turn != null ? `Turn ${l.turn}` : "In context"}: ${l.prov === "estimate" ? "≈" : ""}${tokens(l.tokens)}`,
   }));
-  const toggle = () => setOpen(!open, open);
+  const toggle = () => { if (open) setPv(null); setOpen(!open, open); };
   const label = `Context ${tokens(used)} of ${tokens(size)}. ${f.cache != null ? `${tokens(f.cache)} served from cache. ` : ""}${f.label ? `${f.label[0].toUpperCase()}${f.label.slice(1)}.` : ""}`;
   return (
     <section ref={sec} className={`sx-tape${open ? ` open ${mode}` : ""}`} aria-label="Context">
@@ -470,7 +473,7 @@ const Tape = memo(function Tape({ summary, log, agentName }: { summary: SessionR
           Context <span aria-hidden="true">↗</span>
         </button>
       </div>
-      {open && <CorePanel id={summary.id} who={agentName} fallbackMax={size} mode={mode} onMode={setMode} onClose={close} onView={setPv} panelId={panelId} height={mode === "float" ? room.float : room.dock} />}
+      {open && <CorePanel id={summary.id} who={agentName} fallbackMax={size0} mode={mode} onMode={setMode} onClose={close} onView={setPv} panelId={panelId} height={mode === "float" ? room.float : room.dock} />}
     </section>
   );
 }, (a, b) => a.summary === b.summary && a.agentName === b.agentName && a.log?.context === b.log?.context && a.log?.cacheRead === b.log?.cacheRead && a.log?.compactAt === b.log?.compactAt && a.log?.turns === b.log?.turns && a.log?.baseTokens === b.log?.baseTokens && a.log?.open === b.log?.open && !a.log === !b.log);

@@ -9,7 +9,7 @@ import { mergeLayers } from "../../state/coreGeometry";
 import { mcpLedger, type Core } from "../../state/coreSample";
 import type { PanelMode } from "../../state/ctxPanel";
 import { useContextView } from "../../state/useContextView";
-import { CoreTape, coreSegs, family, Headline, NotVisible, OverTime, ProvMeter, useCore } from "./Strata";
+import { CoreTape, coreSegs, family, Headline, NotVisible, OverTime, ProvMeter, useCore, type TapeSeg } from "./Strata";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** Layers the log lists at most (the oldest turns fold into one band beyond). */
@@ -36,7 +36,9 @@ const LayerLog = memo(function LayerLog({ core }: { core: Core }) {
   );
 });
 
-export interface PanelView { threshold: number | null; max: number }
+/** What the open panel knows, for the bar above it: while the panel is open the bar draws the same core (so the two
+ *  never disagree, even when the agent's per-call usage and its own breakdown differ). */
+export interface PanelView { threshold: number | null; max: number; total: number; segs: TapeSeg[] }
 
 export function CorePanel({ id, who, fallbackMax, mode, onMode, onClose, onView, panelId, height }: {
   id: string; who: string; fallbackMax: number | null; mode: PanelMode; onMode: (m: PanelMode) => void; onClose: () => void;
@@ -46,7 +48,7 @@ export function CorePanel({ id, who, fallbackMax, mode, onMode, onClose, onView,
   const { view } = useContextView(id);
   const { model, core } = useCore(view, fallbackMax);
   const thr = core?.threshold ?? null, max = core?.max ?? 0;
-  useEffect(() => { onView(core ? { threshold: thr, max } : null); }, [core, thr, max, onView]);
+  useEffect(() => { onView(core ? { threshold: thr, max, total: core.total, segs: coreSegs(core) } : null); }, [core, thr, max, onView]);
   const g = view?.latest ? mcpLedger(view) : null;
   const idle = g?.rows.filter((r) => r.idle) ?? [];
   const tools = model?.tools ?? [];
