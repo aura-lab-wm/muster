@@ -185,11 +185,15 @@ impl Live {
 
     /// Follow one event (before it is printed).
     pub fn observe(&mut self, e: &Event, err: &mut dyn Write, now: Instant) {
-        let mut streamed = |me: &mut Live, kind: Kind, bytes: u64, st: State| {
+        let mut streamed = |me: &mut Live, kind: Kind, text: &str, bytes: u64, st: State| {
             if me.started.is_none() {
                 me.begin(err, now);
             }
-            me.count.stream(kind, bytes);
+            if kind == Kind::Tool {
+                me.count.stream_tool(bytes);
+            } else {
+                me.count.stream_text(kind, text);
+            }
             if me.tool.is_none() && me.waiting == 0 {
                 me.state = st;
             }
@@ -209,9 +213,9 @@ impl Live {
                     Role::Agent => (Kind::Text, State::Writing),
                     Role::Thought => (Kind::Thought, State::Thinking),
                 };
-                streamed(self, k, text.len() as u64, st);
+                streamed(self, k, text, 0, st);
             }
-            Body::ToolInput { bytes } => streamed(self, Kind::Tool, *bytes, State::ToolInput),
+            Body::ToolInput { bytes } => streamed(self, Kind::Tool, "", *bytes, State::ToolInput),
             Body::ToolCall {
                 id, title, status, ..
             } if !matches!(status, ToolStatus::Ok | ToolStatus::Failed) => {
@@ -531,7 +535,7 @@ mod tests {
         l.out_text(&mut out, &mut err, text);
         l.draw(&mut err, t0 + Duration::from_secs(2), true);
         let drawn = String::from_utf8_lossy(&err).into_owned();
-        let want = tokest::tokens(text.len() as u64, Family::Claude);
+        let want = tokest::text_tokens(text, Family::Claude);
         assert!(
             drawn.ends_with(&format!(
                 "✻ Writing… (2s · ↓ ≈{want} tokens · ≈{} tok/s · ctrl+c to stop)",

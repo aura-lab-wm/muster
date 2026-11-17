@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { AuraEvent } from "../api/types";
 import * as E from "./events";
 import { reduceAll } from "./events";
-import { tokens, utf8Bytes } from "./tokest";
+import { textTokens, tokens, utf8Bytes } from "./tokest";
 
 const S = "s";
 const started = (agent: string, model: string | null, caps: unknown = {}): AuraEvent =>
@@ -38,7 +38,8 @@ const reply = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
 describe("live tokens while the model writes", () => {
   it("a streamed reply with no usage yet shows an estimate of Out and a speed (today: 0 and –)", () => {
     const s = run([started("claude", "claude-haiku-5-5"), prompt(0), chunk(400, "thought", "The user wants a count."), chunk(600, "agent", reply.slice(0, 30)), chunk(900, "agent", reply.slice(30))]);
-    const want = tokens(utf8Bytes("The user wants a count.") + utf8Bytes(reply), "claude");
+    // digits count by threes, every other byte at Claude's 2.45 bytes per token (./tokest, contract C4)
+    const want = textTokens("The user wants a count." + reply, "claude");
     expect(want).toBeGreaterThan(20);
     expect(liveOf(s)).toEqual({ out: want, think: tokens(utf8Bytes("The user wants a count."), "claude"), estimated: true });
     expect(rate(s)).toBeCloseTo(want / 0.9, 5);

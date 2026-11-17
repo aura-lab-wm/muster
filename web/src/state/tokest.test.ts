@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BYTES_PER_TOKEN_X100, familyOf, newLive, perCallDriver, report, reportIsPerCall, stream, tokens, utf8Bytes, view, type Family, type Kind } from "./tokest";
+import { BYTES_PER_TOKEN_X100, familyOf, newLive, perCallDriver, report, reportIsPerCall, streamText, textTokens, utf8Bytes, view, type Family, type Kind } from "./tokest";
 
 // The same file the Rust twin (crates/aura-core/src/tokest.rs) reads: both must give these exact numbers.
 interface Vectors {
@@ -25,7 +25,7 @@ describe("tokest: the shared vectors (C4)", () => {
     for (const c of V.texts) {
       expect(utf8Bytes(c.text)).toBe(c.bytes);
       expect(utf8Bytes(c.text)).toBe(new TextEncoder().encode(c.text).length);
-      for (const f of Object.keys(c.tokens) as Family[]) expect([c.text, f, tokens(c.bytes, f)]).toEqual([c.text, f, c.tokens[f]]);
+      for (const f of Object.keys(c.tokens) as Family[]) expect([c.text, f, textTokens(c.text, f)]).toEqual([c.text, f, c.tokens[f]]);
     }
   });
 
@@ -33,7 +33,7 @@ describe("tokest: the shared vectors (C4)", () => {
     for (const t of V.turns) {
       const c = newLive();
       t.steps.forEach((s, i) => {
-        if ("stream" in s) stream(c, s.stream[0], utf8Bytes(s.stream[1]));
+        if ("stream" in s) streamText(c, s.stream[0], s.stream[1]);
         else if ("usage" in s) report(c, s.usage.output, s.usage.thought, reportIsPerCall(t.per_call_agent, s.usage.cost_usd, s.usage.context_size));
         else {
           const v = view(c, t.family);

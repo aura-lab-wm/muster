@@ -41,10 +41,47 @@ export function utf8Bytes(s: string): number {
   return n;
 }
 
-/** The estimate for `bytes` of streamed UTF-8, rounded to the nearest token. */
+/** The estimate for `bytes` of streamed UTF-8 (digits aside), rounded to the nearest token. */
 export function tokens(bytes: number, fam: Family): number {
   const d = BYTES_PER_TOKEN_X100[fam];
   return Math.floor((bytes * 100 + Math.floor(d / 2)) / d);
+}
+
+/**
+ * Streamed text of one kind: ASCII digit runs count a token per 3 digits (both tokenizer families split numbers
+ * that way, and a list of numbers is how people try a model out); every other UTF-8 byte goes to the byte total.
+ * A run continues across chunks, so chunking never changes the count.
+ */
+export interface Acc {
+  /** UTF-8 bytes that are not ASCII digits. */
+  rest: number;
+  /** Tokens of digit runs (one per started group of 3). */
+  digits: number;
+  /** Length of the digit run the text ends in. */
+  run: number;
+}
+
+export const newAcc = (): Acc => ({ rest: 0, digits: 0, run: 0 });
+
+export function feed(a: Acc, text: string): void {
+  for (const ch of text) {
+    if (ch >= "0" && ch <= "9") {
+      if (a.run % 3 === 0) a.digits += 1;
+      a.run += 1;
+    } else {
+      a.run = 0;
+      a.rest += utf8Bytes(ch);
+    }
+  }
+}
+
+export const accTokens = (a: Acc, fam: Family): number => tokens(a.rest, fam) + a.digits;
+
+/** The estimate for a whole text. */
+export function textTokens(text: string, fam: Family): number {
+  const a = newAcc();
+  feed(a, text);
+  return accTokens(a, fam);
 }
 
 /**
@@ -71,9 +108,9 @@ export interface LiveCount {
   /** The finished calls' output and thinking (per-call reporters). */
   calls: number;
   callsThought: number;
-  /** UTF-8 bytes streamed since the last report. */
-  text: number;
-  thought: number;
+  /** What streamed since the last report: reply text, thinking, and tool input (a byte count only). */
+  text: Acc;
+  thought: Acc;
   tool: number;
   /** A real report with output tokens arrived in this turn. */
   real: boolean;
@@ -88,10 +125,20 @@ export interface LiveView {
   thinkEstimated: boolean;
 }
 
-export const newLive = (): LiveCount => ({ base: 0, baseThought: 0, calls: 0, callsThought: 0, text: 0, thought: 0, tool: 0, real: false });
+export const newLive = (): LiveCount => ({ base: 0, baseThought: 0, calls: 0, callsThought: 0, text: newAcc(), thought: newAcc(), tool: 0, real: false });
 
-export function stream(c: LiveCount, kind: Kind, bytes: number): void {
-  c[kind] += bytes;
+/** Copy for the reducer's immutable updates. */
+export const cloneLive = (c: LiveCount): LiveCount => ({ ...c, text: { ...c.text }, thought: { ...c.thought } });
+
+/** Reply text or thinking that streamed (tool input given as text counts its bytes only). */
+export function streamText(c: LiveCount, kind: Kind, text: string): void {
+  if (kind === "tool") c.tool += utf8Bytes(text);
+  else feed(c[kind], text);
+}
+
+/** Tool input that streamed, as the drivers report it: its size. */
+export function streamTool(c: LiveCount, bytes: number): void {
+  c.tool += bytes;
 }
 
 /** A real usage report. It replaces the estimate only when it carries output tokens; its thinking tokens are read only then. */
@@ -106,13 +153,19 @@ export function report(c: LiveCount, output: number | null | undefined, thought:
     c.calls = output;
     if (thought != null) { c.baseThought = thought; c.callsThought = thought; }
   }
-  c.text = 0;
-  c.thought = 0;
+  c.text = newAcc();
+  c.thought = newAcc();
   c.tool = 0;
   c.real = true;
 }
 
 export function view(c: LiveCount, fam: Family): LiveView {
-  const est = c.text + c.thought + c.tool;
-  return { out: c.base + tokens(est, fam), think: c.baseThought + tokens(c.thought, fam), estimated: est > 0, thinkEstimated: c.thought > 0 };
+  const rest = c.text.rest + c.thought.rest + c.tool;
+  const digits = c.text.digits + c.thought.digits;
+  return {
+    out: c.base + tokens(rest, fam) + digits,
+    think: c.baseThought + accTokens(c.thought, fam),
+    estimated: rest + digits > 0,
+    thinkEstimated: c.thought.rest + c.thought.digits > 0,
+  };
 }

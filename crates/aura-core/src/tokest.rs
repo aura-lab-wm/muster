@@ -81,10 +81,55 @@ pub fn family_of(model: Option<&str>, agent: Option<&str>) -> Family {
     Family::Default
 }
 
-/// The estimate for `bytes` of streamed UTF-8, rounded to the nearest token.
+/// The estimate for `bytes` of streamed UTF-8 (digits aside), rounded to the nearest token.
 pub fn tokens(bytes: u64, fam: Family) -> u64 {
     let d = fam.bytes_per_token_x100();
     bytes.saturating_mul(100).saturating_add(d / 2) / d
+}
+
+/// Streamed text of one kind: ASCII digit runs count a token per 3 digits (both tokenizer
+/// families split numbers that way, and a list of numbers is how people try a model out); every
+/// other UTF-8 byte goes to the byte total. A run continues across chunks, so chunking never
+/// changes the count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Acc {
+    /// UTF-8 bytes that are not ASCII digits.
+    pub rest: u64,
+    /// Tokens of digit runs (one per started group of 3).
+    pub digits: u64,
+    /// Length of the digit run the text ends in.
+    pub run: u64,
+}
+
+impl Acc {
+    pub fn feed(&mut self, text: &str) {
+        for ch in text.chars() {
+            if ch.is_ascii_digit() {
+                if self.run % 3 == 0 {
+                    self.digits += 1;
+                }
+                self.run += 1;
+            } else {
+                self.run = 0;
+                self.rest += ch.len_utf8() as u64;
+            }
+        }
+    }
+
+    pub fn tokens(&self, fam: Family) -> u64 {
+        tokens(self.rest, fam) + self.digits
+    }
+
+    fn is_empty(&self) -> bool {
+        self.rest == 0 && self.digits == 0
+    }
+}
+
+/// The estimate for a whole text.
+pub fn text_tokens(text: &str, fam: Family) -> u64 {
+    let mut a = Acc::default();
+    a.feed(text);
+    a.tokens(fam)
 }
 
 /// What a stream chunk carried.
@@ -126,9 +171,10 @@ pub struct LiveCount {
     /// The finished calls' output and thinking (per-call reporters).
     pub calls: u64,
     pub calls_thought: u64,
-    /// UTF-8 bytes streamed since the last report.
-    pub text: u64,
-    pub thought: u64,
+    /// What streamed since the last report: reply text, thinking, and tool input (a byte count
+    /// only: the drivers report its size, not its text).
+    pub text: Acc,
+    pub thought: Acc,
     pub tool: u64,
     /// A real report with output tokens arrived in this turn.
     pub real: bool,
@@ -146,12 +192,18 @@ pub struct LiveView {
 }
 
 impl LiveCount {
-    pub fn stream(&mut self, kind: Kind, bytes: u64) {
+    /// Reply text or thinking that streamed (tool input given as text counts its bytes only).
+    pub fn stream_text(&mut self, kind: Kind, text: &str) {
         match kind {
-            Kind::Text => self.text += bytes,
-            Kind::Thought => self.thought += bytes,
-            Kind::Tool => self.tool += bytes,
+            Kind::Text => self.text.feed(text),
+            Kind::Thought => self.thought.feed(text),
+            Kind::Tool => self.tool += text.len() as u64,
         }
+    }
+
+    /// Tool input that streamed, as the drivers report it: its size.
+    pub fn stream_tool(&mut self, bytes: u64) {
+        self.tool += bytes;
     }
 
     /// A real usage report. It replaces the estimate only when it carries output tokens; its
@@ -175,19 +227,20 @@ impl LiveCount {
                 self.calls_thought = t;
             }
         }
-        self.text = 0;
-        self.thought = 0;
+        self.text = Acc::default();
+        self.thought = Acc::default();
         self.tool = 0;
         self.real = true;
     }
 
     pub fn view(&self, fam: Family) -> LiveView {
-        let est = self.text + self.thought + self.tool;
+        let rest = self.text.rest + self.thought.rest + self.tool;
+        let digits = self.text.digits + self.thought.digits;
         LiveView {
-            out: self.base + tokens(est, fam),
-            think: self.base_thought + tokens(self.thought, fam),
-            estimated: est > 0,
-            think_estimated: self.thought > 0,
+            out: self.base + tokens(rest, fam) + digits,
+            think: self.base_thought + self.thought.tokens(fam),
+            estimated: rest + digits > 0,
+            think_estimated: !self.thought.is_empty(),
         }
     }
 }
@@ -238,7 +291,7 @@ mod tests {
             assert_eq!(text.len() as u64, c["bytes"].as_u64().unwrap(), "{c}");
             for (f, want) in c["tokens"].as_object().unwrap() {
                 assert_eq!(
-                    tokens(text.len() as u64, fam(f)),
+                    text_tokens(text, fam(f)),
                     want.as_u64().unwrap(),
                     "{f}: {text:?}"
                 );
@@ -260,7 +313,7 @@ mod tests {
                         "tool" => Kind::Tool,
                         k => panic!("kind {k}"),
                     };
-                    c.stream(kind, st[1].as_str().unwrap().len() as u64);
+                    c.stream_text(kind, st[1].as_str().unwrap());
                 } else if let Some(u) = s.get("usage") {
                     let per = report_is_per_call(
                         per_call_driver,

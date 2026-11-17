@@ -3,7 +3,7 @@
 // changes all derive from the normalized event stream.
 import type { AuraEvent, PermOption, PlanEntry, ToolKind, ToolStatus } from "../api/types";
 import { buildDiffView, type DiffView } from "./diff";
-import { familyOf, newLive, perCallDriver, report, reportIsPerCall, stream, utf8Bytes, view, type Family, type Kind, type LiveCount, type LiveView } from "./tokest";
+import { cloneLive, familyOf, newLive, perCallDriver, report, reportIsPerCall, streamText, streamTool, view, type Family, type Kind, type LiveCount, type LiveView } from "./tokest";
 
 export interface TraceRow {
   /** Row number within its turn, 1-based. */
@@ -181,10 +181,11 @@ function sample(s: SessionState, turn: Turn, t: number, force: boolean): void {
   if (turn.samples.length > SAMPLE_CAP) turn.samples = turn.samples.filter((_, i, a) => i % 2 === 0 || i === a.length - 1);
 }
 
-/** Something the model wrote streamed: count it toward the turn's live estimate. */
-function streamed(s: SessionState, turn: Turn, kind: Kind, bytes: number, t: number): void {
+/** Something the model wrote streamed (its text, or a tool input's size): count it toward the turn's live estimate. */
+function streamed(s: SessionState, turn: Turn, kind: Kind, what: string | number, t: number): void {
   if (turn.firstChunkT === null) turn.firstChunkT = t;
-  stream(turn.live, kind, bytes);
+  if (typeof what === "number") streamTool(turn.live, what);
+  else streamText(turn.live, kind, what);
   turn.streaming = kind;
   sample(s, turn, t, false);
 }
@@ -197,7 +198,7 @@ function cloneState(prev: SessionState): SessionState {
   return {
     ...prev,
     items: prev.items.map((it) => (it.k === "trace" ? { ...it, rows: it.rows.map((r) => ({ ...r })) } : it.k === "agent" ? { ...it } : it)),
-    turns: prev.turns.map((t) => ({ ...t, usage: { ...t.usage }, samples: t.samples.slice(), files: { ...t.files }, live: { ...t.live } })),
+    turns: prev.turns.map((t) => ({ ...t, usage: { ...t.usage }, samples: t.samples.slice(), files: { ...t.files }, live: cloneLive(t.live) })),
     pending: prev.pending.slice(),
     decided: prev.decided.slice(),
     compactions: prev.compactions.slice(),
@@ -237,7 +238,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
 
     case "chunk": {
       const turn = turnOf(s, ev.t);
-      streamed(s, turn, ev.role === "thought" ? "thought" : "text", utf8Bytes(ev.text), ev.t);
+      streamed(s, turn, ev.role === "thought" ? "thought" : "text", ev.text, ev.t);
       if (ev.role === "thought") {
         let row = openThought(s);
         if (!row) {

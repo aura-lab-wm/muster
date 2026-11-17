@@ -1,5 +1,5 @@
 {
- "about": "Contract C4: the live output-token estimate while a model writes. ONE rule, two twins: crates/aura-core/src/tokest.rs and web/src/state/tokest.ts; both test suites read this file and must give these exact numbers. tokens = floor((utf8_bytes * 100 + per_token_x100 / 2) / per_token_x100), on the cumulative bytes of a turn's streamed text, thought and tool input since the agent's last real output report (never per chunk, so chunking does not change the count). A real report with output tokens replaces the estimate at once: per API call for the Claude stream driver (added to the turn's finished calls), a cumulative turn snapshot for every other driver (replaces). A report without output tokens changes nothing.",
+ "about": "Contract C4: the live output-token estimate while a model writes. ONE rule, two twins: crates/aura-core/src/tokest.rs and web/src/state/tokest.ts; both test suites read this file and must give these exact numbers. Over a turn's streamed text, thought and tool input since the agent's last real output report: every run of ASCII digits counts one token per 3 digits (both tokenizer families split numbers that way; a run continues across chunks), every other UTF-8 byte counts toward floor((bytes * 100 + per_token_x100 / 2) / per_token_x100) on the cumulative byte total (tool input arrives as a byte count only), so chunking never changes the count. A real report with output tokens replaces the estimate at once: per API call for the Claude stream driver (added to the turn's finished calls), a cumulative turn snapshot for every other driver (replaces). A report without output tokens changes nothing.",
  "utf8_bytes_per_token_x100": {
   "claude": 245,
   "openai": 430,
@@ -216,9 +216,9 @@
    "text": "{\"file_path\": \"/work/a.txt\", \"content\": \"line 1\\nline 2\\n\"}",
    "bytes": 59,
    "tokens": {
-    "claude": 24,
-    "openai": 14,
-    "default": 15
+    "claude": 25,
+    "openai": 15,
+    "default": 16
    }
   },
   {
@@ -237,6 +237,42 @@
     "claude": 612,
     "openai": 349,
     "default": 375
+   }
+  },
+  {
+   "text": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33\n34\n35\n36\n37\n38\n39\n40",
+   "bytes": 110,
+   "tokens": {
+    "claude": 56,
+    "openai": 49,
+    "default": 50
+   }
+  },
+  {
+   "text": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100",
+   "bytes": 390,
+   "tokens": {
+    "claude": 181,
+    "openai": 146,
+    "default": 150
+   }
+  },
+  {
+   "text": "id 1234567 at 0x7f3a",
+   "bytes": 20,
+   "tokens": {
+    "claude": 10,
+    "openai": 8,
+    "default": 9
+   }
+  },
+  {
+   "text": "١٢٣ arabic digits are not ASCII",
+   "bytes": 34,
+   "tokens": {
+    "claude": 14,
+    "openai": 8,
+    "default": 9
    }
   }
  ],
@@ -657,6 +693,81 @@
       "out": 4,
       "think": 0,
       "estimated": true,
+      "think_estimated": false
+     }
+    },
+    {
+     "stream": [
+      "text",
+      "12"
+     ]
+    },
+    {
+     "stream": [
+      "text",
+      "3456"
+     ]
+    },
+    {
+     "stream": [
+      "text",
+      "7, 8"
+     ]
+    },
+    {
+     "expect": {
+      "out": 9,
+      "think": 0,
+      "estimated": true,
+      "think_estimated": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "a number list (how people test): digits count by threes",
+   "family": "claude",
+   "per_call_agent": true,
+   "steps": [
+    {
+     "stream": [
+      "text",
+      "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20"
+     ]
+    },
+    {
+     "expect": {
+      "out": 28,
+      "think": 0,
+      "estimated": true,
+      "think_estimated": false
+     }
+    },
+    {
+     "stream": [
+      "text",
+      "\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33\n34\n35\n36\n37\n38\n39\n40"
+     ]
+    },
+    {
+     "expect": {
+      "out": 56,
+      "think": 0,
+      "estimated": true,
+      "think_estimated": false
+     }
+    },
+    {
+     "usage": {
+      "output": 81,
+      "thought": 0
+     }
+    },
+    {
+     "expect": {
+      "out": 81,
+      "think": 0,
+      "estimated": false,
       "think_estimated": false
      }
     }
