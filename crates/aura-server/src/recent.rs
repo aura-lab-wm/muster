@@ -139,7 +139,7 @@ pub fn summary(reg: &aura_core::registry::Registry, home: &Path, id: &str, rec: 
         "context": ctx.map(|t| {
             let agent = l["agent"].as_str().unwrap_or("");
             let rule = crate::compact::rule(reg, agent, l["build"].as_str().unwrap_or(""));
-            let at = crate::compact::compact_at(rule, crate::compact::stored_reported(home, id, agent), t["context_size"].as_u64());
+            let at = crate::compact::compact_at(rule, crate::compact::stored_reported(home, id), t["context_size"].as_u64());
             crate::compact::context_json(t["context_used"].clone(), t["context_size"].clone(), at)
         }),
         "cost": cost_of(rec), "started_at": l["start"], "turns": turn_count(rec.turns.len(), first.is_some()),

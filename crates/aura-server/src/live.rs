@@ -461,7 +461,7 @@ pub fn summary(m: &Meta, s: &LState) -> Value {
         "billing": s.cur.billing, "status": s.status(), "needs_you": !s.pending.is_empty(),
         "context": s.context.map(|(u, z)| crate::compact::context_json(
             json!(u), json!(z),
-            crate::compact::compact_at(m.compaction, s.ctx.reported_threshold(), z),
+            crate::compact::compact_at(m.compaction, s.ctx.reported(), z),
         )),
         "cost": cost_json(s.cost(s.cur.billing)),
         "started_at": m.started_at,

@@ -184,9 +184,9 @@ fn mcp_in_title(title: &str) -> Option<(String, String)> {
 }
 
 impl ContextAgg {
-    /// The compaction threshold the agent last reported (its latest snapshot), if any.
-    pub(crate) fn reported_threshold(&self) -> Option<u64> {
-        self.latest.as_ref().and_then(crate::compact::threshold_of)
+    /// What the agent last reported about compaction (its latest snapshot), if anything.
+    pub(crate) fn reported(&self) -> Option<crate::compact::Reported> {
+        self.latest.as_ref().and_then(crate::compact::reported_of)
     }
 
     pub(crate) fn rev(&self) -> u64 {
