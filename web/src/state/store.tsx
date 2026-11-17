@@ -2,10 +2,11 @@
 // Events arrive over /ws; gaps and reconnects are repaired with GET /sessions/:id/events?since=.
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { api, connectWs } from "../api/client";
+import { refreshMoneyDocs, watchMoneyDocs } from "../api/queries";
+import { keepSame, queries, visibleInterval } from "../api/query";
 import type { AccountsDoc, AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
 import { isEnded } from "../format";
 import { pendingKeys, retireResolved } from "./answered";
-import { createAnswers } from "./answers";
 import { catchUpPages } from "./catchup";
 import { createCoalescer, evictAfterFlush, planBatch, type Coalescer, type Msg } from "./coalesce";
 import { shareState } from "./share";
@@ -147,10 +148,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const refreshMoney = useCallback(() => {
-    api.money("today").then(setMoney).catch(() => undefined);
-    api.accounts().then(setAccounts).catch(() => undefined);
-  }, []);
+  // through the shared cache: the Money screen opens on this answer, and its own reads reach the top bar
+  const refreshMoney = useCallback(() => refreshMoneyDocs(setMoney, setAccounts), []);
 
   /**
    * Fetch the logs that are wanted and missing, drop the ones that are held and not wanted (see
@@ -184,8 +183,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const resync = useCallback(async () => {
     try {
-      const list = await api.sessions();
-      dispatch({ t: "sessions", sessions: list });
+      // a poll that brings the same list changes nothing on screen
+      const list = keepSame(ref.current.sessions, await api.sessions());
+      if (list !== ref.current.sessions) dispatch({ t: "sessions", sessions: list });
       reconcile(list);
       // A running or open session may have missed events while the socket was down.
       list.forEach((s) => {
@@ -200,14 +200,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // removed outside it (an `aura run` in a terminal, an archived history) are picked up by
   // re-reading the list now and then and when the window comes back into view.
   useEffect(() => {
-    const iv = setInterval(() => void resync(), SESSIONS_REFRESH_MS);
+    // not while the window is hidden; a tick missed then runs when it shows (as does onShow)
+    const stopPoll = visibleInterval(() => void resync(), SESSIONS_REFRESH_MS);
     const onShow = () => {
       if (document.visibilityState === "visible") void resync();
     };
     window.addEventListener("focus", onShow);
     document.addEventListener("visibilitychange", onShow);
     return () => {
-      clearInterval(iv);
+      stopPoll();
       window.removeEventListener("focus", onShow);
       document.removeEventListener("visibilitychange", onShow);
     };
@@ -225,7 +226,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     void readAgents();
     refreshMoney();
-    const iv = setInterval(refreshMoney, 30_000);
+    const stopMoney = visibleInterval(refreshMoney, 30_000);
+    const unwatchMoney = watchMoneyDocs(setMoney, setAccounts);
     // Live events are applied once per animation frame, not once per socket message.
     const live = createCoalescer<Msg<SeqEvent["event"]>>((batch) => {
       const { apply, gaps } = planBatch((id) => ref.current.logs[id]?.lastSeq ?? 0, batch);
@@ -259,7 +261,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => {
       mounted = false;
       clearTimeout(agentsTry);
-      clearInterval(iv);
+      stopMoney();
+      unwatchMoney();
       live.cancel();
       liveQueue.current = null;
       sock.close();
@@ -276,25 +279,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   return <C.Provider value={value}>{children}</C.Provider>;
 }
 
-const answers = createAnswers();
-
 /**
- * Fetch-once hook for the read-only screens. With a `key`, the previous answer for that key is the first
- * paint on a later visit (stale while revalidate) and the fresh answer replaces it. `refreshing` is true while
+ * Fetch-once hook for the read-only screens. With a `key`, the answer goes through the shared query cache
+ * (`api/query.ts`): the previous answer for that key is the first paint on a later visit (stale while revalidate),
+ * a request for it already in flight is shared, and only the newest request may write it. `refreshing` is true while
  * that earlier answer is on screen and the new one is on its way.
  */
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], key?: string): { data: T | null; error: string | null; refreshing: boolean; reload: () => void } {
-  const [data, setData] = useState<T | null>(() => (key !== undefined && answers.has(key) ? (answers.get<T>(key) as T) : null));
+  const [data, setData] = useState<T | null>(() => (key !== undefined ? queries.peek<T>(key) ?? null : null));
   const [error, setError] = useState<string | null>(null);
   const [fresh, setFresh] = useState(false);
   const [n, setN] = useState(0);
+  const asked = useRef(0);
   useEffect(() => {
     let live = true;
     setFresh(false);
-    const token = key !== undefined ? answers.begin(key) : 0;
-    fn().then((d) => {
-      // an older request that finishes after a newer one began must not write the cache; see answers.ts
-      if (key !== undefined) answers.commit(key, token, d);
+    // a reload always asks; a mount or a change of deps shares a request already in flight
+    const force = n !== asked.current;
+    asked.current = n;
+    (key !== undefined ? queries.fetch(key, fn, { force }) : fn()).then((d) => {
       if (live) { setData(d); setError(null); setFresh(true); }
     }).catch((e: Error) => live && setError(e.message));
     return () => { live = false; };

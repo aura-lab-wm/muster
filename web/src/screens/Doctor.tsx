@@ -6,7 +6,8 @@ import { PageHead, Page } from "../components/PageHead";
 import { SectionsSkeleton } from "../components/Skeletons";
 import { Button, ErrorLine } from "../components/ui";
 import { agentDisplay, driverLabel } from "../format";
-import { useAsync, useStore } from "../state/store";
+import { useDoctor } from "../api/queries";
+import { useStore } from "../state/store";
 
 function Check({ ok, label, detail, headline, fix, recheck, checking }: { ok: boolean; label: ReactNode; detail?: string; headline?: string; fix?: string | null; recheck?: () => void; checking?: boolean }) {
   return (
@@ -33,7 +34,8 @@ function Head({ children, right }: { children: string; right?: string }) {
 export function DoctorScreen() {
   // "Run the check again" also asks each agent for the models it offers (read on the next load only).
   const again = useRef(false);
-  const { data: d, error, refreshing, reload } = useAsync(() => { const r = again.current; again.current = false; return api.doctor(r); }, [], "doctor");
+  // shared with Start and the fetch-ahead: a visit soon after either paints at once and asks nothing
+  const { data: d, error, refreshing, reload } = useDoctor(() => { const r = again.current; again.current = false; return api.doctor(r); });
   const { agents } = useStore();
   // "Run the check again" shows Checking… until a fresh answer (or an error, or 8 s) arrives, and cannot be pressed twice.
   const [checking, setChecking] = useState(false);
