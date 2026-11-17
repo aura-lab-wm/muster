@@ -4,19 +4,19 @@
 // API call; the ledgers (what loaded at start, turns and tools, MCP cost vs use); ONE line of what nobody reports.
 // ONE layout for every agent and every state. Solid = measured by the agent, hatched = aura's estimate. Colours come
 // from the tokens only (styles/context.css). Data comes only through useContextView (contract C3).
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { ContextView } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { Chip } from "../components/ui";
 import { displayOf, middleEllipsis, sizeTag, tildePath, userHome, whereName } from "../format";
-import { contextModel, type ContextModel } from "../state/contextModel";
-import { coreSample, type Core } from "../state/coreSample";
+import type { ContextModel } from "../state/contextModel";
+import type { Core } from "../state/coreSample";
 import { useRoutes } from "../state/routes";
 import { useSession } from "../api/queries";
 import { useStore, useStoreSel } from "../state/store";
 import { useContextView } from "../state/useContextView";
-import { CoreColumn, Headline, McpLedger, NotVisible, OverTime, ProvMeter, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
+import { CoreColumn, Headline, useCore, McpLedger, NotVisible, OverTime, ProvMeter, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
 import { Strip } from "./context/Strip";
 
 const ago = (ms: number) => {
@@ -43,14 +43,6 @@ function useChangedAt(view: ContextView | null): number {
 }
 
 const RefreshIcon = () => <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.1M13.5 2.5v3h-3" /></svg>;
-
-/** The model and the core sample of a view: what both the Context window and the session's context panel draw. */
-export function useCore(view: ContextView | null, fallbackMax: number | null): { model: ContextModel | null; core: Core | null } {
-  return useMemo(() => {
-    const model = view ? contextModel(view, fallbackMax) : null;
-    return { model, core: model && view ? coreSample(model, view) : null };
-  }, [view, fallbackMax]);
-}
 
 export function ContextScreen({ id }: { id: string }) {
   const { sessions, agents, boot, select, say } = useStore();

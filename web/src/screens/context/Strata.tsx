@@ -2,17 +2,25 @@
 // disagree: the core column (vertical), the core tape (sideways), the over-time chart, the headline, the provenance
 // meter, the ledgers (what loads at start, turns and tools, MCP) and the ONE "not visible" line.
 // Solid = measured by the agent, hatched = aura's estimate, the orange line = where THIS agent compacts.
-import { memo, useId, type ReactNode } from "react";
+import { memo, useId, useMemo, type ReactNode } from "react";
 import type { ContextView } from "../../api/types";
 import { fillColumns, growthGeometry, type TextItem } from "../../state/contextGeometry";
-import { tk, type ContextModel } from "../../state/contextModel";
+import { contextModel, tk, type ContextModel } from "../../state/contextModel";
 import { coreGeometry } from "../../state/coreGeometry";
-import { headline, mcpLedger, notVisible, provOf, type Core, type Layer, type LayerKind, type Prov } from "../../state/coreSample";
+import { coreSample, headline, mcpLedger, notVisible, provOf, type Core, type Layer, type LayerKind, type Prov } from "../../state/coreSample";
 import { useSize } from "./useSize";
 
 /** A ledger row's height (px), as in context.css. */
 const ROW = 22;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** The model and the core sample of a view: what both the Context window and the session's context panel draw. */
+export function useCore(view: ContextView | null, fallbackMax: number | null): { model: ContextModel | null; core: Core | null } {
+  return useMemo(() => {
+    const model = view ? contextModel(view, fallbackMax) : null;
+    return { model, core: model && view ? coreSample(model, view) : null };
+  }, [view, fallbackMax]);
+}
+
 /** The colour family of a layer. */
 export const family = (k: LayerKind): "bedrock" | "deposit" | "turn" | "older" => (k === "bedrock" ? "bedrock" : k === "turn" ? "turn" : k === "older" ? "older" : "deposit");
 
@@ -119,7 +127,7 @@ export const OverTime = memo(function OverTime({ model, threshold }: { model: Co
   const g = growthGeometry(s, model?.trims ?? [], W, H, threshold);
   return (
     <div ref={ref} className="cs-time">
-      <svg width={W} height={H} role="img" aria-label={s.length ? `Context per API call over ${plural(model?.turns ?? 0, "turn")}` : "No API call measured yet"}>
+      {h >= 44 && <svg width={W} height={H} role="img" aria-label={s.length ? `Context per API call over ${plural(model?.turns ?? 0, "turn")}` : "No API call measured yet"}>
         {g.bands.map((b) => <rect key={b.turn} className={`ot-band${b.alt ? " alt" : ""}`} x={b.x1} y={g.plot.t} width={Math.max(0, b.x2 - b.x1)} height={Math.max(0, g.plot.b - g.plot.t)} />)}
         {g.grid.map((y, i) => <line key={i} className="ot-gr" x1={g.plot.l} x2={g.plot.r} y1={y} y2={y} />)}
         {g.limitY != null && <line className="cs-limit" x1={g.plot.l} x2={g.plot.r} y1={g.limitY} y2={g.limitY} />}
@@ -131,7 +139,7 @@ export const OverTime = memo(function OverTime({ model, threshold }: { model: Co
         {g.last && <circle className="ot-last" cx={g.last.x} cy={g.last.y} r="3.5" />}
         {g.texts.map((t) => <Txt key={t.id} t={t} />)}
         {s.length === 0 && <text className="t3" textAnchor="middle" x={W / 2} y={H / 2 + 4}>{model ? "The agent reports no context per API call" : "Each API call adds a point from the first turn on"}</text>}
-      </svg>
+      </svg>}
     </div>
   );
 });
@@ -302,11 +310,11 @@ export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxR
 });
 
 /** The legend and the ONE line of what nobody reports for this agent. */
-export function NotVisible({ view, model, who }: { view: ContextView | null; model: ContextModel | null; who: string }) {
+export function NotVisible({ view, model, who, compact = false }: { view: ContextView | null; model: ContextModel | null; who: string; compact?: boolean }) {
   const nv = view ? notVisible(view, model) : [];
   return (
     <div className="cs-foot" data-testid="not-visible">
-      <span className="lg"><i className="cs-sw f-turn" />measured by {who}</span>
+      <span className="lg"><i className="cs-sw f-turn" />{compact ? "measured" : `measured by ${who}`}</span>
       <span className="lg"><i className="cs-sw f-turn est" />aura estimate</span>
       <span className="lg"><i className="cs-lim" />compaction</span>
       <span className="nv">{!view ? " " : nv.length ? <>Not visible for {who}: {nv.join(", ")}</> : <>Everything here is visible for {who}</>}</span>

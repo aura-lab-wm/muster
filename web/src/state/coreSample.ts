@@ -305,3 +305,15 @@ export function compactShare(threshold: number | null | undefined, max: number |
   if (threshold != null && threshold > 0 && max != null && max > 0 && threshold <= max) return threshold / max;
   return logShare != null && logShare > 0 && logShare <= 1 ? logShare : null;
 }
+
+/** The collapsed bar's figures. The cache read is part of the context: one above it is dropped, never shown. Without
+ *  a known compaction point there is no "to compaction" figure and no label (never a guess dressed as fact). */
+export function barFigures(used: number, size: number, cache: number | null, compactAt: number | null): { pct: number; cache: number | null; toCompaction: number | null; label: string | null } {
+  const pct = size > 0 ? Math.min(100, (used * 100) / size) : 0;
+  return {
+    pct,
+    cache: cache != null && cache > 0 && cache <= used ? cache : null,
+    toCompaction: compactAt != null && size > 0 ? Math.max(0, Math.round(size * compactAt - used)) : null,
+    label: compactAt != null ? `compacts at ${Math.round(compactAt * 100)}%` : null,
+  };
+}

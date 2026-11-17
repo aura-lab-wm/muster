@@ -4,7 +4,7 @@ import sample from "../fixtures/context-sample.json";
 import codexSample from "../fixtures/context-codex-sample.json";
 import smallSample from "../fixtures/context-claude-small.json";
 import { contextModel } from "./contextModel";
-import { compactShare, coreSample, forecast, headline, mcpLedger, notVisible, provOf, rowProv, stripSessions, tapeLayers, type Core } from "./coreSample";
+import { barFigures, compactShare, coreSample, forecast, headline, mcpLedger, notVisible, provOf, rowProv, stripSessions, tapeLayers, type Core } from "./coreSample";
 import type { SessionRow } from "./store";
 
 const view = sample as unknown as ContextView;
@@ -252,5 +252,17 @@ describe("the session bar", () => {
     expect(compactShare(null, 1_000_000, 0.967)).toBeCloseTo(0.967, 6);
     expect(compactShare(null, 1_000_000, null)).toBeNull();
     expect(compactShare(2_000_000, 1_000_000, null)).toBeNull();
+  });
+});
+
+describe("the collapsed bar's figures", () => {
+  it("no compaction point: no label and no 'to compaction' figure (it used to read a fixed 80%)", () => {
+    expect(barFigures(88_000, 1_000_000, null, null)).toMatchObject({ toCompaction: null, label: null });
+  });
+  it("the agent's own point: 967k of 1M at 77k leaves 890k", () => {
+    expect(barFigures(77_000, 1_000_000, 11_000, 0.967)).toEqual({ pct: 7.7, cache: 11_000, toCompaction: 890_000, label: "compacts at 97%" });
+  });
+  it("a cache read above the context is never shown (seen: 169k from cache at 88k of 1M)", () => {
+    expect(barFigures(88_000, 1_000_000, 169_000, null).cache).toBeNull();
   });
 });

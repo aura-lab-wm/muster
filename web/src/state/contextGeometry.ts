@@ -297,7 +297,11 @@ export function growthGeometry(s: ContextPoint[], trims: Trim[], W0: number, H: 
   const x = (i: number) => (n <= 1 ? plot.l : plot.l + (i / (n - 1)) * (plot.r - plot.l));
   // no point yet: a bare baseline, no scale to read
   if (n === 0) return { texts, coverage: 0, top, plot, grid: [plot.b], line: "", area: "", cache: "", last: null, trims: [], bands: [], limitY: null, compactions: [] };
-  ticks.forEach((t, i) => texts.push({ id: `y${i}`, text: labels[i], x: pl - 8, y: y(t) + 4, size: SMALL, weight: 400, anchor: "end", cls: "t3" }));
+  // a short chart labels every k-th tick (0 and the top always), so two labels are never closer than a line
+  const room = Math.max(1, Math.floor((plot.b - plot.t) / 15));
+  const every = Math.max(1, Math.ceil((ticks.length - 1) / room));
+  const shownTicks = ticks.map((t, i) => [t, i] as const).filter(([, i]) => i % every === 0 || i === ticks.length - 1).filter(([, i], k, arr) => !(i !== ticks.length - 1 && k === arr.length - 2 && arr.length > 1 && (ticks.length - 1 - i) < every));
+  shownTicks.forEach(([t, i]) => texts.push({ id: `y${i}`, text: labels[i], x: pl - 8, y: y(t) + 4, size: SMALL, weight: 400, anchor: "end", cls: "t3" }));
 
   // one point: the size the context has held since that turn, drawn to "now"
   const pts = n === 1 ? [{ x: plot.l, p: s[0] }, { x: plot.r, p: s[0] }] : s.map((p, i) => ({ x: x(i), p }));
@@ -365,7 +369,7 @@ export function growthGeometry(s: ContextPoint[], trims: Trim[], W0: number, H: 
   for (let i = 1; i < n; i++) if (s[i].total < s[i - 1].total && !s[i].trimmed) compactions.push({ x: x(i), y: y(s[i].total), y0: y(s[i - 1].total) });
   const limitY = showLimit ? y(threshold!) : null;
   const coverage = (pts[pts.length - 1].x - pts[0].x) / (plot.r - plot.l);
-  return { texts, coverage, top, plot, grid: ticks.map(y), line, area, cache: cache.trim(), last, trims: tm, bands, limitY, compactions };
+  return { texts, coverage, top, plot, grid: shownTicks.map(([t]) => y(t)), line, area, cache: cache.trim(), last, trims: tm, bands, limitY, compactions };
 }
 
 // ---- lists in columns -------------------------------------------------------------------------------------------

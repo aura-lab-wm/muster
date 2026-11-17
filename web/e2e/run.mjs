@@ -440,6 +440,51 @@ try {
   await until(async () => /cols=\d+/.test((await slStrip.getAttribute("aria-label")) || ""), "the status line shows the command's rows");
   assert.match(await slStrip.getAttribute("aria-label"), /sid=/, "the command got the session's id on stdin");
   await shot(page, "14-session-statusline.png");
+
+  // the session's context bar: the core sample sideways; a click expands it in place (pushing the transcript down), or
+  // floating over the transcript (which does not move); Esc folds it and gives the focus back to the bar
+  const tapeBar = page.locator(".sx-tape-in");
+  await tapeBar.waitFor();
+  const barFit = await page.evaluate(() => [...document.querySelectorAll(".sx-tape, .sx-tape *")].filter((e) => e.scrollHeight > e.clientHeight + 1 && ["auto", "scroll"].includes(getComputedStyle(e).overflowY)).map((e) => e.className));
+  assert.deepEqual(barFit, [], "nothing scrolls inside the collapsed context bar");
+  assert.doesNotMatch(await page.locator(".sx-rl").innerText(), /80%/, "the bar never shows a guessed 80% compaction point");
+  const scrollTop = () => page.evaluate(() => Math.round(document.querySelector(".sx-scroll").getBoundingClientRect().top));
+  const top0 = await scrollTop();
+  await page.evaluate(() => { try { localStorage.removeItem("aura-ctx-mode"); } catch { /* none */ } });
+  await tapeBar.click();
+  const panel = page.getByTestId("context-panel");
+  await panel.waitFor();
+  assert.equal(await tapeBar.getAttribute("aria-expanded"), "true", "the bar says it is expanded");
+  await page.waitForTimeout(300);
+  assert.ok((await scrollTop()) > top0 + 100, "in place, the panel pushes the transcript down");
+  let pa = await page.evaluate(cpAudit);
+  assert.deepEqual(pa.overlaps, [], "no two texts overlap in the panel (docked)");
+  assert.deepEqual(pa.outside, [], "no text leaves the panel (docked)");
+  await shot(page, "20-session-context-docked.png");
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("sx-tape-in")), true, "Esc gives the focus back to the bar");
+  assert.equal(await scrollTop(), top0, "folded, the transcript is back where it was");
+  // the keyboard opens it too, then float it over the transcript: the transcript does not move
+  await tapeBar.press("Enter");
+  await panel.waitFor();
+  await page.getByRole("button", { name: "Float over transcript" }).click();
+  await page.waitForTimeout(300);
+  assert.equal(await scrollTop(), top0, "floating, the transcript does not move");
+  pa = await page.evaluate(cpAudit);
+  assert.deepEqual(pa.overlaps, [], "no two texts overlap in the panel (floating)");
+  assert.deepEqual(pa.outside, [], "no text leaves the panel (floating)");
+  assert.ok(pa.bottom <= pa.composerTop + 1, `the floating panel stays above the composer (${pa.bottom} <= ${pa.composerTop})`);
+  await shot(page, "21-session-context-floating.png");
+  // the mode is remembered: fold with a click outside, open again: it floats
+  await page.locator(".sx-scroll").click({ position: { x: 4, y: 40 } });
+  await panel.waitFor({ state: "detached" });
+  await tapeBar.click();
+  await panel.waitFor();
+  assert.equal(await page.getByRole("button", { name: "Float over transcript" }).getAttribute("aria-pressed"), "true", "the mode is remembered");
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  await page.evaluate(() => { try { localStorage.removeItem("aura-ctx-mode"); } catch { /* none */ } });
   await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, gid);
   await page.getByRole("button", { name: "Open the context window" }).waitFor();
   assert.equal(await page.getByTestId("status-strip").count(), 0, "the status line is Claude's only");
@@ -460,8 +505,8 @@ try {
     await cx.goto(`${cxOrigin}/#/context/${id}`, { waitUntil: "networkidle" });
     await cx.evaluate((t) => { try { localStorage.setItem("aura-theme", t); } catch { /* none */ } }, theme);
     await cx.reload({ waitUntil: "networkidle" });
-    await cx.getByRole("region", { name: "Totals" }).waitFor();
-    await cx.getByRole("region", { name: "Tool calls" }).waitFor();
+    await cx.getByRole("region", { name: "Core sample" }).waitFor();
+    await cx.getByRole("region", { name: "Over time" }).waitFor();
     await cx.waitForTimeout(250);
     return cx.evaluate(cxAudit);
   };
@@ -480,26 +525,30 @@ try {
         rects[who] = a.sec;
         if (size[0] === 1280 && theme === "light") {
           if (who === "claude") {
-            assert.match(await cx.getByRole("region", { name: "Tool calls" }).innerText(), /Bash/, "Claude's tool calls list Bash");
+            assert.match(await cx.getByRole("region", { name: "Turns and tools" }).innerText(), /Bash/, "Claude's tool calls list Bash");
+            assert.match(await cx.getByTestId("context-headline").innerText(), /of 1M/, "the headline: used of the window");
             await shot(cx, "15-context-claude.png");
           }
           if (who === "grok") {
-            assert.match(await cx.getByRole("region", { name: "Memory, skills and agents" }).innerText(), /AGENTS\.md/, "Grok's memory files, filled in by aura, in place");
+            assert.match(await cx.getByRole("region", { name: "Before the first prompt" }).innerText(), /AGENTS\.md/, "Grok's memory files, filled in by aura, in place");
+            assert.match(await cx.getByTestId("not-visible").innerText(), /Not visible for Grok/, "what nobody reports for Grok, in one line");
             await shot(cx, "16-context-grok.png");
           }
           if (who === "codex") {
-            assert.match(await cx.getByRole("region", { name: "Tool calls" }).innerText(), /MCP · fake_docs/, "Codex's MCP tool call is named by its server");
+            assert.match(await cx.getByRole("region", { name: "Turns and tools" }).innerText(), /MCP · fake_docs/, "Codex's MCP tool call is named by its server");
             await shot(cx, "17-context-codex.png");
           }
           if (who === "empty") {
-            assert.match(await cx.getByRole("region", { name: "Growth of the context" }).innerText(), /after the first turn|when the first turn ends/i, "before the first turn the chart says when it starts");
+            assert.match(await cx.locator(".cs-head").innerText(), /after the first turn/i, "before the first turn the headline says when it starts");
             await shot(cx, "19-context-before-first-turn.png");
           }
         }
         if (size[0] === 1512 && theme === "dark" && who === "claude") await shot(cx, "18-context-claude-dark-1512.png");
       }
       for (const who of Object.keys(agentsCx)) assert.deepEqual(rects[who], rects.claude, `${who} has exactly Claude's layout at ${size.join("x")} ${theme}`);
-      assert.equal(rects.claude.memory[1] + rects.claude.memory[3], size[1] - 14, `the last row ends at the window's bottom padding at ${size.join("x")} (no empty band)`);
+      assert.equal(rects.claude.foot[1] + rects.claude.foot[3], size[1] - 12, `the last line ends at the window's bottom padding at ${size.join("x")} (no empty band)`);
+      assert.equal(rects.claude.core[1] + rects.claude.core[3], rects.claude.side[1] + rects.claude.side[3], `the core and the side end on one line at ${size.join("x")}`);
+      assert.equal(rects.claude.core[1], rects.claude.side[1], `the core and the side start on one line at ${size.join("x")}`);
     }
   }
   await cx.close();
@@ -552,7 +601,7 @@ function cxAudit() {
     if (Math.min(a.r, c.r) - Math.max(a.x, c.x) > 1 && Math.min(a.b, c.b) - Math.max(a.y, c.y) > 1) overlaps.push(`${vis[i].s} × ${vis[j].s}`);
   }
   const outside = vis.filter((it) => {
-    const c = (it.el.closest(".cx-card, .cx-col, .cx-hdr") || page).getBoundingClientRect();
+    const c = (it.el.closest(".cx-card, .cx-hdr, .cx-tile, .cs-foot") || page).getBoundingClientRect();
     return it.b.x < c.left - 1 || it.b.r > c.right + 1 || it.b.y < c.top - 1 || it.b.b > c.bottom + 1;
   }).map((it) => it.s);
   const scrollers = [document.documentElement, ...page.querySelectorAll("*")].filter((e) => e.scrollHeight > e.clientHeight + 1 && (e === document.documentElement || ["auto", "scroll"].includes(getComputedStyle(e).overflowY))).map((e) => `${e.className || e.tagName} ${e.scrollHeight}>${e.clientHeight}`);
@@ -565,16 +614,54 @@ function cxAudit() {
   const grey = (col) => { if (!col || col === "none" || col.startsWith("url(")) return false; const [r, gg, b, a] = rgba(col); return a >= 13 && Math.max(r, gg, b) - Math.min(r, gg, b) < 18 && Math.abs(r - panel[0]) + Math.abs(gg - panel[1]) + Math.abs(b - panel[2]) > 30; };
   const greys = [];
   for (const e of page.querySelectorAll("*")) {
-    if (e.closest(".chip")) continue;
+    // the shared billing chip, the official brand logos (a mono logo is a mask filled with the text colour) and the dark
+    // chrome band (the app's own top band) are not the page's to change
+    if (e.closest(".chip, .cx-strip, .bi")) continue;
     const b = e.getBoundingClientRect();
     if (b.width * b.height <= 300) continue;
     const cs = getComputedStyle(e);
     if (e instanceof SVGElement ? ["rect", "polygon", "path"].includes(e.tagName) && grey(cs.fill) : grey(cs.backgroundColor)) greys.push(e.getAttribute("class") || e.tagName);
   }
   const sec = {};
-  for (const [k, sel] of Object.entries({ map: ".cx-col", hdr: ".cx-hdr", kpis: ".cx-kpis", growth: ".cx-growth", tools: ".cx-tools", mcp: ".cx-mcp", demand: ".cx-demand", memory: ".cx-memory" })) {
+  // the regions every agent shares; inside the side, each panel is sized to what the agent reports
+  for (const [k, sel] of Object.entries({ strip: ".cx-strip", hdr: ".cx-hdr", core: ".cx-core", side: ".cx-side", foot: ".cs-foot" })) {
     const b = document.querySelector(sel).getBoundingClientRect();
     sec[k] = [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)];
   }
   return { scrollers, overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], sec, texts: vis.length };
+}
+
+/** Runs in the session screen with the context panel open: overlapping texts, text outside the panel, its bottom and
+ *  the composer's top. */
+function cpAudit() {
+  const panel = document.querySelector("[data-testid=context-panel]");
+  const pr = panel.getBoundingClientRect();
+  const items = [];
+  const w = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    const s = (n.nodeValue || "").trim();
+    if (!s) continue;
+    const r = document.createRange();
+    r.selectNodeContents(n);
+    for (const b of r.getClientRects()) if (b.width >= 1) items.push({ s, el: n.parentElement, b });
+  }
+  // clipped by an ellipsis or an overflow box: only the visible part counts
+  const vis = items.map((it) => {
+    let b = { x: it.b.left, y: it.b.top, r: it.b.right, bt: it.b.bottom };
+    for (let e = it.el; e && e !== panel.parentElement; e = e.parentElement) {
+      if (e instanceof SVGElement && e.tagName !== "svg") continue;
+      const cs = getComputedStyle(e);
+      if (cs.overflowX !== "visible" || cs.overflowY !== "visible") { const c = e.getBoundingClientRect(); b = { x: Math.max(b.x, c.left), y: Math.max(b.y, c.top), r: Math.min(b.r, c.right), bt: Math.min(b.bt, c.bottom) }; }
+    }
+    return { ...it, v: b };
+  }).filter((it) => it.v.r - it.v.x >= 1 && it.v.bt - it.v.y >= 1);
+  const overlaps = [];
+  for (let i = 0; i < vis.length; i++) for (let j = i + 1; j < vis.length; j++) {
+    if (vis[i].el === vis[j].el) continue;
+    const a = vis[i].v, c = vis[j].v;
+    if (Math.min(a.r, c.r) - Math.max(a.x, c.x) > 1 && Math.min(a.bt, c.bt) - Math.max(a.y, c.y) > 1) overlaps.push(`${vis[i].s} × ${vis[j].s}`);
+  }
+  const outside = vis.filter((it) => it.v.x < pr.left - 1 || it.v.r > pr.right + 1 || it.v.y < pr.top - 1 || it.v.bt > pr.bottom + 1).map((it) => it.s);
+  const composer = document.querySelector(".sx-scroll")?.nextElementSibling;
+  return { overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], bottom: Math.round(pr.bottom), composerTop: Math.round(composer ? composer.getBoundingClientRect().top : innerHeight) };
 }

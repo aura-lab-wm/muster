@@ -416,3 +416,10 @@ describe("a window nobody reported", () => {
     expect(vals.some((t) => t.includes("%"))).toBe(false);
   });
 });
+
+describe("a short chart", () => {
+  it("never puts two axis labels closer than a line, at any height", () => {
+    const s = [1, 2, 3].map((i) => ({ turn: i, t: i, total: 500 * i + 400, cache_read: null, trimmed: false }));
+    for (const H of [60, 70, 80, 100, 150]) expect(collisions(growthGeometry(s, [], 600, H).texts), `H=${H}`).toEqual([]);
+  });
+});
