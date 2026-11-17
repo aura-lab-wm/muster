@@ -133,9 +133,11 @@ impl Tally {
             }
             // the agent replaced its history with a summary: what was counted is gone
             "compaction" => {
+                // the context is gone, the turn is not: its tool calls still make its usage a sum
                 let ids = std::mem::take(&mut self.ids);
                 *self = Tally {
                     ids,
+                    turn_tools: self.turn_tools,
                     ..Tally::default()
                 };
             }
@@ -1066,6 +1068,14 @@ mod tests {
         assert_eq!(t.last_prompt, None);
         let (l, _, _) = merge(false, None, &fill(None, None, 1), &t, &derived_fx());
         assert!(l["total"].as_u64().unwrap_or(0) < 365_429, "{}", l["total"]);
+        // a compaction in the middle of that turn does not forget its tool calls
+        let t = tally(&[
+            json!({"type": "user_prompt", "text": "fix it"}),
+            json!({"type": "tool_call", "id": "1", "tool": "other", "title": "read", "locations": []}),
+            json!({"type": "compaction"}),
+            json!({"type": "usage", "input": 365_429, "output": 2_000, "context_used": null}),
+        ]);
+        assert_eq!(t.last_prompt, None);
     }
 
     /// Tool names in the tally are cleaned and bounded like the call counts.
