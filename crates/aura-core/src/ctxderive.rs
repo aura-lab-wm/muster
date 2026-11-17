@@ -995,7 +995,13 @@ mod tests {
     fn shown_paths_are_cleaned_and_a_fifo_skill_does_not_block() {
         let f = fx();
         let rules = f.repo.join(".grok/rules");
-        write(&rules.join("a\u{1b}[2Jb.md"), "x");
+        // Windows refuses control characters in a file name: the shown name has nothing to clean there
+        let hostile = if cfg!(windows) {
+            "ab.md"
+        } else {
+            "a\u{1b}[2Jb.md"
+        };
+        write(&rules.join(hostile), "x");
         write(
             &rules.join(format!("{}.md", crate::denylist::BANNED_FAMILY)),
             "x",
