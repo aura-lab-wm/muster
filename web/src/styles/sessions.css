@@ -81,10 +81,12 @@
 
 /* context tape */
 .sx-tape { position: relative; flex: none; padding: 12px 22px 10px; border-bottom: 1px solid var(--line); z-index: 2; }
-.sx-tape-row { display: flex; align-items: center; gap: 18px; }
+/* the Context button lines up with the bar: top on the bar's top, bottom on the scale's bottom (bar 22 px, .cs-tape in
+   context.css, + 2 px + the 14 px scale = 38 px); the figures row under them ends on the bar's right edge */
+.sx-tape-row { display: flex; align-items: flex-start; gap: 18px; }
 .sx-tape-in { flex: 1 1 auto; min-width: 0; cursor: pointer; border-radius: var(--radius-sm); outline-offset: 4px; }
 .sx-tape-in:hover .cs-tape { border-color: var(--ink-3); }
-.sx-tape .cx-open { flex: none; height: 38px; }
+.sx-tape .cx-open { flex: none; height: calc(22px + 2px + 14px); }
 .sx-rl { position: relative; height: 14px; margin-top: 2px; font-size: 10px; color: var(--ink-3); }
 .sx-rl span { position: absolute; top: 1px; white-space: nowrap; }
 .sx-rl .cmp { transform: translateX(-100%); color: var(--attn); font-weight: 600; letter-spacing: .06em; padding-right: 6px; background: var(--panel); }

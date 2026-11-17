@@ -448,6 +448,18 @@ try {
   const barFit = await page.evaluate(() => [...document.querySelectorAll(".sx-tape, .sx-tape *")].filter((e) => e.scrollHeight > e.clientHeight + 1 && ["auto", "scroll"].includes(getComputedStyle(e).overflowY)).map((e) => e.className));
   assert.deepEqual(barFit, [], "nothing scrolls inside the collapsed context bar");
   assert.doesNotMatch(await page.locator(".sx-rl").innerText(), /80%/, "the bar never shows a guessed 80% compaction point");
+  // the Context button lines up with the bar: its top with the bar's top, its bottom with the scale's bottom, and the
+  // figures row ends on the bar's right edge (the operator: "the button context never aligns")
+  const ctxAlign = () => page.evaluate(() => {
+    const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+    const btn = r(".sx-tape .cx-open"), tape = r(".sx-tape .cs-tape"), rl = r(".sx-tape .sx-rl"), more = r(".sx-tape .sx-more");
+    return { top: Math.abs(btn.top - tape.top), bottom: Math.abs(btn.bottom - rl.bottom), right: Math.abs(more.right - tape.right) };
+  });
+  const checkAlign = async (at) => {
+    const a = await ctxAlign();
+    assert.ok(a.top <= 1 && a.bottom <= 1 && a.right <= 1, `${at}: the Context button and the bar line up (off by ${JSON.stringify(a)} px)`);
+  };
+  await checkAlign("folded");
   const scrollTop = () => page.evaluate(() => Math.round(document.querySelector(".sx-scroll").getBoundingClientRect().top));
   const top0 = await scrollTop();
   await page.evaluate(() => { try { localStorage.removeItem("aura-ctx-mode"); } catch { /* none */ } });
@@ -457,6 +469,7 @@ try {
   assert.equal(await tapeBar.getAttribute("aria-expanded"), "true", "the bar says it is expanded");
   await page.waitForTimeout(300);
   assert.ok((await scrollTop()) > top0 + 100, "in place, the panel pushes the transcript down");
+  await checkAlign("docked open");
   let pa = await page.evaluate(cpAudit);
   assert.deepEqual(pa.overlaps, [], "no two texts overlap in the panel (docked)");
   assert.deepEqual(pa.outside, [], "no text leaves the panel (docked)");
