@@ -189,7 +189,12 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
         (l["total"].clone(), l["max"].clone(), l["turn"].clone()),
         (json!(1020), json!(258_400), json!(2))
     );
-    assert!(l["source"].as_str().unwrap().starts_with("aura:"));
+    // the agent's own report first, then what aura filled in
+    let src = l["source"].as_str().unwrap();
+    assert!(
+        src.starts_with("codex app-server") && src.contains(" + aura: "),
+        "{src}"
+    );
     let cats: Vec<(&str, u64)> = l["categories"]
         .as_array()
         .unwrap()

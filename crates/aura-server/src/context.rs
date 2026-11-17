@@ -253,7 +253,9 @@ pub(crate) fn view(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Deriv
     let complete = agent == CLAUDE;
     let (latest, origins, not_reported) =
         crate::context_derive::merge(complete, sc.latest.as_ref(), &fill, &sc.tally, d);
-    let origin = if complete || sc.latest.is_some() {
+    // the page's headline source: the agent's own breakdown (Claude; qwen's /context), else aura's
+    // stack of what the agent and aura know (each section's own source is in `origins`)
+    let origin = if complete || origins["categories"] == "agent" {
         "agent"
     } else {
         "aura"
