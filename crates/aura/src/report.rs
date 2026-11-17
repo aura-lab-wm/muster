@@ -335,6 +335,8 @@ fn watch_context(reg: &Registry, home: &std::path::Path, id: &str, json: bool) -
         bail!("session {id} has no launch row in {}", home.display());
     };
     let mut prev: Option<Value> = None;
+    // a change the line does not show (a tool's output, a breakdown of the same size) prints nothing
+    let mut said = String::new();
     let mut checked = Instant::now();
     loop {
         let ended = if checked.elapsed() >= Duration::from_secs(2) || prev.is_none() {
@@ -356,7 +358,11 @@ fn watch_context(reg: &Registry, home: &std::path::Path, id: &str, json: bool) -
                         }
                     }
                     Some(p) => {
-                        let _ = writeln!(out, "{}", context_line(&v, p, &clock()));
+                        let line = context_line(&v, p, "");
+                        if line != said {
+                            let _ = writeln!(out, "{}{}", clock(), line);
+                            said = line;
+                        }
                     }
                 }
             }
@@ -373,10 +379,10 @@ fn watch_context(reg: &Registry, home: &std::path::Path, id: &str, json: bool) -
     }
 }
 
-/// `HH:MM:SS` (UTC) of now.
+/// `HH:MM:SSZ` (UTC) of now.
 fn clock() -> String {
     let now = aura_core::record::now();
-    now.get(11..19).unwrap_or("").to_string()
+    format!("{}Z", now.get(11..19).unwrap_or(""))
 }
 
 /// One line of `--watch`: what changed against the view printed before (numbers and fixed words

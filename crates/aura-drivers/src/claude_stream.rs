@@ -43,9 +43,9 @@
 //! The context breakdown (`get_context_usage` + `mcp_status`, see `claude_context`) is asked for
 //! after every turn's `result` and, while a turn runs, after each main-agent API call that goes on
 //! to a tool and after each tool result: one request in flight, at most one per [`MID_TURN_GAP`],
-//! written to stdin only (the turn never waits for it). PROVEN through `aura web` on claude 2.1.325
-//! (2026-11-16, a real Haiku 5.5 turn with two Bash calls): mid-turn answers came 0.3-0.5 s after
-//! each call's `message_stop`, the turn ran on.
+//! written to stdin only (the turn never waits for it). PROVEN through `aura web` on claude 2.1.326
+//! (2026-11-16, two real Haiku 5.5 turns with two Bash calls each): three mid-turn answers per
+//! turn, 0.03-0.55 s after the call's usage, and the turn ran on.
 //!
 //! INFERRED (not run): the `can_use_tool` permission exchange, taken from the Agent SDK and the
 //! strings in the binary.
