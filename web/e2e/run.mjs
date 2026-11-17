@@ -378,7 +378,7 @@ try {
   await dpop.close();
   assert.deepEqual(popErrors, [], "no console errors in the popover");
 
-  step("context window: Claude's own breakdown, a Grok session in the same layout, the Claude status line under the composer");
+  step("context window: Claude's own breakdown, Grok, Codex and a session before its first turn in the same layout, the Claude status line under the composer");
   await stopCurrent();
   const cxRepo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
   git(cxRepo, "init", "-q", "-b", "main");
@@ -395,21 +395,22 @@ try {
   fs.writeFileSync(path.join(cxUser, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: slCmd, refreshInterval: 1 } }));
   current = await startAura({
     cwd: cxRepo,
-    stub: ["claude", "grok"],
+    stub: ["claude", "grok", "codex"],
     env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-")), HOME: cxUser, USERPROFILE: cxUser },
     args: [
       "--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctx", ""])}`,
       "--test-argv", `grok=${JSON.stringify([PY, fixture, "turn", "", "grok-4.7"])}`,
+      "--test-argv", `codex=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_codex.py"), "tools", ""])}`,
     ],
   });
   await page.goto(current.url, { waitUntil: "networkidle" });
   const cxOrigin = new URL(current.url).origin;
   const post = (p, body) => page.evaluate(([p, body]) => fetch(p, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) })
     .then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) })), [p, body]);
-  const startOne = async (agent) => {
+  const startOne = async (agent, prompt = true) => {
     const r = await post("/api/v1/sessions", { agent, cwd: fs.realpathSync.native(cxRepo), permission: "bypass" });
     assert.ok(r.json && r.json.id, `${agent} session started: ${JSON.stringify(r)}`);
-    await post(`/api/v1/sessions/${r.json.id}/prompt`, { text: "hi" });
+    if (prompt) await post(`/api/v1/sessions/${r.json.id}/prompt`, { text: "hi" });
     return r.json.id;
   };
   const cid = await startOne("claude");
@@ -435,31 +436,64 @@ try {
   await page.getByRole("button", { name: "Open the context window" }).waitFor();
   assert.equal(await page.getByTestId("status-strip").count(), 0, "the status line is Claude's only");
 
-  // the context window, for both agents, at its own size: same boxes, no page scroll
+  const xid = await startOne("codex");
+  await until(async () => (await api(page, `/sessions/${xid}/context`)).series.length > 0, "Codex's growth series after its first turn");
+  const eid = await startOne("grok", false); // no turn yet: the same layout, every panel waiting
+
+  // the context window at the desktop window's size (1280x860) and his laptop's (1512x900), light and dark, for every
+  // agent and before the first turn: the same section boxes, no scroll anywhere, no two labels on top of each other, no
+  // text out of its card, no grey fill (measured in the page, see cxAudit)
   const cx = await page.context().newPage();
   const cxErrors = [];
   cx.on("pageerror", (e) => cxErrors.push(String(e)));
   cx.on("console", (m) => m.type() === "error" && !/favicon/.test(m.text()) && cxErrors.push(m.text()));
-  await cx.setViewportSize({ width: 1280, height: 860 });
-  const boxes = async (id) => {
+  const openCx = async (id, [w, h], theme) => {
+    await cx.setViewportSize({ width: w, height: h });
     await cx.goto(`${cxOrigin}/#/context/${id}`, { waitUntil: "networkidle" });
+    await cx.evaluate((t) => { try { localStorage.setItem("aura-theme", t); } catch { /* none */ } }, theme);
+    await cx.reload({ waitUntil: "networkidle" });
     await cx.getByRole("region", { name: "Totals" }).waitFor();
     await cx.getByRole("region", { name: "Tool calls" }).waitFor();
-    return cx.evaluate(() => {
-      const r = (s) => { const b = document.querySelector(s)?.getBoundingClientRect(); return b && [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)]; };
-      return { scroll: document.documentElement.scrollHeight, map: r(".cx-col"), kpis: r(".cx-kpis"), growth: r(".cx-growth"), tools: r(".cx-tools"), mcp: r(".cx-mcp"), demand: r(".cx-demand"), memory: r(".cx-memory") };
-    });
+    await cx.waitForTimeout(250);
+    return cx.evaluate(cxAudit);
   };
-  const cbox = await boxes(cid);
-  assert.match(await cx.getByRole("region", { name: "Tool calls" }).innerText(), /Bash/, "Claude's tool calls list Bash");
-  await shot(cx, "15-context-claude.png");
-  const gbox = await boxes(gid);
-  assert.match(await cx.getByRole("region", { name: "Memory, skills and agents" }).innerText(), /not reported by Grok/i, "Grok's missing data says so in place");
-  await shot(cx, "16-context-grok.png");
-  assert.ok(cbox.scroll <= 860 && gbox.scroll <= 860, `the window never scrolls at 1280x860: ${cbox.scroll} / ${gbox.scroll}`);
-  const { scroll: _c, ...cb } = cbox;
-  const { scroll: _g, ...gb } = gbox;
-  assert.deepEqual(gb, cb, "Grok's window has exactly Claude's layout");
+  const agentsCx = { claude: cid, grok: gid, codex: xid, empty: eid };
+  for (const size of [[1280, 860], [1512, 900]]) {
+    for (const theme of ["light", "dark"]) {
+      const rects = {};
+      for (const [who, id] of Object.entries(agentsCx)) {
+        const a = await openCx(id, size, theme);
+        const at = `${who} ${size.join("x")} ${theme}`;
+        assert.deepEqual(a.scrollers, [], `${at}: nothing scrolls`);
+        assert.deepEqual(a.overlaps, [], `${at}: no two labels overlap`);
+        assert.deepEqual(a.outside, [], `${at}: no text leaves its card`);
+        assert.deepEqual(a.greys, [], `${at}: no grey fills`);
+        assert.ok(a.texts > 40, `${at}: the page drew its labels (${a.texts})`);
+        rects[who] = a.sec;
+        if (size[0] === 1280 && theme === "light") {
+          if (who === "claude") {
+            assert.match(await cx.getByRole("region", { name: "Tool calls" }).innerText(), /Bash/, "Claude's tool calls list Bash");
+            await shot(cx, "15-context-claude.png");
+          }
+          if (who === "grok") {
+            assert.match(await cx.getByRole("region", { name: "Memory, skills and agents" }).innerText(), /not reported by Grok/i, "Grok's missing data says so in place");
+            await shot(cx, "16-context-grok.png");
+          }
+          if (who === "codex") {
+            assert.match(await cx.getByRole("region", { name: "Tool calls" }).innerText(), /MCP · fake_docs/, "Codex's MCP tool call is named by its server");
+            await shot(cx, "17-context-codex.png");
+          }
+          if (who === "empty") {
+            assert.match(await cx.getByRole("region", { name: "Growth of the context" }).innerText(), /after the first turn|when the first turn ends/i, "before the first turn the chart says when it starts");
+            await shot(cx, "19-context-before-first-turn.png");
+          }
+        }
+        if (size[0] === 1512 && theme === "dark" && who === "claude") await shot(cx, "18-context-claude-dark-1512.png");
+      }
+      for (const who of Object.keys(agentsCx)) assert.deepEqual(rects[who], rects.claude, `${who} has exactly Claude's layout at ${size.join("x")} ${theme}`);
+      assert.equal(rects.claude.memory[1] + rects.claude.memory[3], size[1] - 14, `the last row ends at the window's bottom padding at ${size.join("x")} (no empty band)`);
+    }
+  }
   await cx.close();
   assert.deepEqual(cxErrors, [], "no console errors in the context window");
 
@@ -472,4 +506,67 @@ try {
 } finally {
   await browser.close();
   stopAura(current.child);
+}
+
+/** Runs in the Context window: inner scrollers, overlapping labels, text outside its card, grey fills, section rects. */
+function cxAudit() {
+  const page = document.querySelector(".cx-page");
+  const items = [];
+  const clip = (b, el) => {
+    for (let e = el; e && e !== page; e = e.parentElement) {
+      if (e instanceof SVGElement && e.tagName !== "svg") continue;
+      const cs = getComputedStyle(e);
+      if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
+        const c = e.getBoundingClientRect();
+        b = { x: Math.max(b.x, c.left), y: Math.max(b.y, c.top), r: Math.min(b.r, c.right), b: Math.min(b.b, c.bottom) };
+      }
+    }
+    return b;
+  };
+  for (const t of page.querySelectorAll("svg text")) {
+    const s = (t.textContent || "").trim();
+    const b = t.getBoundingClientRect();
+    if (s && b.width > 0) items.push({ s, el: t, b: clip({ x: b.left, y: b.top, r: b.right, b: b.bottom }, t) });
+  }
+  const w = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    const s = (n.nodeValue || "").trim();
+    if (!s || n.parentElement.closest("svg")) continue;
+    const r = document.createRange();
+    r.selectNodeContents(n);
+    for (const b of r.getClientRects()) if (b.width >= 1) items.push({ s, el: n.parentElement, b: clip({ x: b.left, y: b.top, r: b.right, b: b.bottom }, n.parentElement) });
+  }
+  const vis = items.filter((it) => it.b.r - it.b.x >= 1 && it.b.b - it.b.y >= 1 && getComputedStyle(it.el).visibility !== "hidden");
+  const overlaps = [];
+  for (let i = 0; i < vis.length; i++) for (let j = i + 1; j < vis.length; j++) {
+    if (vis[i].el === vis[j].el) continue;
+    const a = vis[i].b, c = vis[j].b;
+    if (Math.min(a.r, c.r) - Math.max(a.x, c.x) > 1 && Math.min(a.b, c.b) - Math.max(a.y, c.y) > 1) overlaps.push(`${vis[i].s} × ${vis[j].s}`);
+  }
+  const outside = vis.filter((it) => {
+    const c = (it.el.closest(".cx-card, .cx-col, .cx-hdr") || page).getBoundingClientRect();
+    return it.b.x < c.left - 1 || it.b.r > c.right + 1 || it.b.y < c.top - 1 || it.b.b > c.bottom + 1;
+  }).map((it) => it.s);
+  const scrollers = [document.documentElement, ...page.querySelectorAll("*")].filter((e) => e.scrollHeight > e.clientHeight + 1 && (e === document.documentElement || ["auto", "scroll"].includes(getComputedStyle(e).overflowY))).map((e) => `${e.className || e.tagName} ${e.scrollHeight}>${e.clientHeight}`);
+  // a grey fill: a neutral colour (r≈g≈b) visibly off the card's own background, on anything larger than a dot; the
+  // shared billing chip (components/ui Chip) is the app's own and not the page's to change
+  const cv = document.createElement("canvas"); cv.width = cv.height = 1;
+  const g = cv.getContext("2d", { willReadFrequently: true });
+  const rgba = (col) => { g.clearRect(0, 0, 1, 1); g.fillStyle = "#000"; g.fillStyle = col; g.fillRect(0, 0, 1, 1); return g.getImageData(0, 0, 1, 1).data; };
+  const panel = rgba(getComputedStyle(page.querySelector(".cx-card")).backgroundColor);
+  const grey = (col) => { if (!col || col === "none" || col.startsWith("url(")) return false; const [r, gg, b, a] = rgba(col); return a >= 13 && Math.max(r, gg, b) - Math.min(r, gg, b) < 18 && Math.abs(r - panel[0]) + Math.abs(gg - panel[1]) + Math.abs(b - panel[2]) > 30; };
+  const greys = [];
+  for (const e of page.querySelectorAll("*")) {
+    if (e.closest(".chip")) continue;
+    const b = e.getBoundingClientRect();
+    if (b.width * b.height <= 300) continue;
+    const cs = getComputedStyle(e);
+    if (e instanceof SVGElement ? ["rect", "polygon", "path"].includes(e.tagName) && grey(cs.fill) : grey(cs.backgroundColor)) greys.push(e.getAttribute("class") || e.tagName);
+  }
+  const sec = {};
+  for (const [k, sel] of Object.entries({ map: ".cx-col", hdr: ".cx-hdr", kpis: ".cx-kpis", growth: ".cx-growth", tools: ".cx-tools", mcp: ".cx-mcp", demand: ".cx-demand", memory: ".cx-memory" })) {
+    const b = document.querySelector(sel).getBoundingClientRect();
+    sec[k] = [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)];
+  }
+  return { scrollers, overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], sec, texts: vis.length };
 }
