@@ -4,7 +4,9 @@ import type { RoutesDoc } from "../api/types";
 const routes = vi.fn();
 vi.mock("../api/client", () => ({ api: { routes: (a: string) => routes(a) } }));
 
-import { ROUTES_TTL_MS, clearRoutesCache, loadRoutes, pullRoutes } from "./routes";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ROUTES_REFRESH_MS, ROUTES_TTL_MS, clearRoutesCache, invalidateRoutes, loadRoutes, pullRoutes, routesBuild, useRouteDocsSettled, useRoutes } from "./routes";
 
 const doc = (limit: { window: string; resets_at: number | null } | null): RoutesDoc => ({
   agent: "claude", display: "Claude Code", installed: true, disabled: null,
@@ -71,5 +73,48 @@ describe("the route cache", () => {
     await done;
     expect(got[0]).toBe("grok");
     expect(order.sort()).toEqual(["claude", "grok", "qwen"]);
+  });
+
+  it("a screen's poll a period later asks nothing while the documents are fresh", async () => {
+    routes.mockResolvedValue(doc(null));
+    await loadRoutes("claude");
+    vi.setSystemTime(Date.now() + ROUTES_REFRESH_MS + 1);
+    await loadRoutes("claude");
+    expect(routes).toHaveBeenCalledTimes(1);
+  });
+
+  it("a turn's end (plan use moved) makes that agent's documents stale, every build", async () => {
+    routes.mockResolvedValue(doc(null));
+    await loadRoutes("claude");
+    await loadRoutes("claude", "work");
+    await loadRoutes("codex");
+    invalidateRoutes("claude");
+    await loadRoutes("claude");
+    await loadRoutes("claude", "work");
+    await loadRoutes("codex");
+    expect(routes).toHaveBeenCalledTimes(5);
+  });
+
+  it("a second visit lays the routes out on its first paint from the held documents", async () => {
+    routes.mockResolvedValue(doc(null));
+    await loadRoutes("claude");
+    await loadRoutes("grok");
+    const Board = () => {
+      const { docs, settled } = useRouteDocsSettled(["claude", "grok"]);
+      return createElement("p", null, `${settled ? "settled" : "skeleton"} ${Object.keys(docs).length}`);
+    };
+    expect(renderToStaticMarkup(createElement(Board))).toBe("<p>settled 2</p>");
+    const Stage = () => createElement("p", null, useRoutes("claude") ? "routes" : "none");
+    expect(renderToStaticMarkup(createElement(Stage))).toBe("<p>routes</p>");
+  });
+});
+
+describe("the build asked for", () => {
+  it("is none for the agent's first build: the plain document is that build's, one request serves both", () => {
+    const builds = [{ name: "standard" }, { name: "work" }];
+    expect(routesBuild(builds, "standard")).toBeNull();
+    expect(routesBuild(builds, "work")).toBe("work");
+    expect(routesBuild(builds, null)).toBeNull();
+    expect(routesBuild(undefined, "work")).toBe("work");
   });
 });
