@@ -188,6 +188,15 @@ impl ContextAgg {
         self.rev
     }
 
+    /// The view changed by something other than an event (what the agent loads by itself landed).
+    pub(crate) fn touch(&mut self) {
+        self.rev += 1;
+        self.changed_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_millis() as u64);
+    }
+
     fn mark(&mut self, n: u64) {
         self.dirty_from = Some(self.dirty_from.map_or(n, |d| d.min(n)));
     }
@@ -623,6 +632,61 @@ fn push_doc(sc: &mut ContextAgg, id: &str, agent: &str, live: bool, d: &Derived)
 /// [`MAX_TURN_ROWS`] rows; they change only when a turn ends).
 const HEAVY: [&str; 2] = ["latest", "turn_tools"];
 
+/// What the agent loads by itself for one live session (memory files, skills, MCP config names),
+/// read once on a blocking thread: the walk reads the session's folder, which a cloned repo
+/// controls, so it never runs on the session's event pump. Until it lands, an empty one stands in.
+#[derive(Default)]
+pub(crate) struct Deriving {
+    got: Option<Arc<Derived>>,
+    rx: Option<tokio::sync::oneshot::Receiver<Arc<Derived>>>,
+}
+
+impl Deriving {
+    /// Start `read` on a blocking thread (once).
+    fn start(&mut self, read: impl FnOnce() -> Arc<Derived> + Send + 'static) {
+        if self.got.is_some() || self.rx.is_some() {
+            return;
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            let _ = tx.send(read());
+        });
+        self.rx = Some(rx);
+    }
+
+    /// What has landed, without waiting: an empty one before it does (or when the read failed).
+    fn now(&mut self) -> Arc<Derived> {
+        use tokio::sync::oneshot::error::TryRecvError;
+        if let Some(rx) = self.rx.as_mut() {
+            match rx.try_recv() {
+                Ok(d) => {
+                    self.got = Some(d);
+                    self.rx = None;
+                }
+                Err(TryRecvError::Closed) => self.rx = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        self.got.clone().unwrap_or_default()
+    }
+
+    fn pending(&self) -> bool {
+        self.rx.is_some()
+    }
+
+    /// Resolves when the read lands (or fails); never while none is on its way.
+    async fn landed(&mut self) {
+        let Some(rx) = self.rx.as_mut() else {
+            return std::future::pending().await;
+        };
+        let got = rx.await;
+        self.rx = None;
+        if let Ok(d) = got {
+            self.got = Some(d);
+        }
+    }
+}
+
 /// Pushes one live session's context view to the WebSocket as it changes: at once when the last
 /// push is [`PUSH_GAP`] old, else once the gap is over (changes in between go out together). Run by
 /// the session's event pump; nothing is pushed while nothing changes.
@@ -634,12 +698,59 @@ pub(crate) struct Pusher {
     sent_heavy: [Option<u64>; 2],
     last: Option<Instant>,
     due: Option<Instant>,
-    /// What the agent loads by itself (memory files, skills, MCP config names), read once per
-    /// session: the agent loads them when it starts, and a push may come 4 times a second.
-    derived: Option<Arc<Derived>>,
+    /// What the agent loads by itself, read once per session (the agent loads it when it starts,
+    /// and a push may come 4 times a second), off the pump.
+    derived: Deriving,
+    /// The derivation the pushes carried so far (`None` before the first push).
+    sent_derived: Option<Arc<Derived>>,
 }
 
 impl Pusher {
+    /// Start reading what the session's agent loads by itself, on a blocking thread.
+    pub(crate) fn derive(&mut self, st: &Arc<AppState>, lv: &Arc<Live>) {
+        let (st, lv) = (st.clone(), lv.clone());
+        self.derived.start(move || {
+            let m = &lv.meta;
+            derived(
+                &st.reg,
+                &m.agent,
+                &m.build,
+                &m.cwd,
+                &st.claude_home,
+                &st.home,
+            )
+        });
+    }
+
+    /// The derivation is still on its way.
+    pub(crate) fn deriving(&self) -> bool {
+        self.derived.pending()
+    }
+
+    /// Resolves when the derivation lands; never while none is on its way.
+    pub(crate) async fn landed(&mut self) {
+        self.derived.landed().await;
+    }
+
+    /// After the derivation landed: when a push already carried another one (the empty stand-in),
+    /// the view changed: a new revision, pushed like any change. Before any push nothing is
+    /// stale (a read derives on its own), and the first push carries it.
+    pub(crate) fn derived_landed(&mut self, st: &AppState, lv: &Live) {
+        if self.landed_change(lv) {
+            self.note(st, lv);
+        }
+    }
+
+    /// `true` (and a new revision) when what landed differs from what the pushes carried.
+    fn landed_change(&mut self, lv: &Live) -> bool {
+        let d = self.derived.now();
+        let changed = self.sent_derived.as_ref().is_some_and(|s| **s != *d);
+        if changed {
+            lock(&lv.state).ctx.touch();
+        }
+        changed
+    }
+
     /// When the next push is due (a change waits for the gap to end).
     pub(crate) fn due(&self) -> Option<Instant> {
         self.due
@@ -663,31 +774,29 @@ impl Pusher {
     /// carried (with Claude and many MCP servers `latest` is most of the bytes, and most changes are
     /// a point or a count); a page keeps the one it holds then.
     pub(crate) fn fire(&mut self, st: &AppState, lv: &Live) {
+        if let Some(msg) = self.message(lv) {
+            st.broadcast(&msg);
+        }
+    }
+
+    /// The push [`Pusher::fire`] sends, if any. Never reads the file system: the derivation is
+    /// the one that has landed (an empty one before).
+    fn message(&mut self, lv: &Live) -> Option<Value> {
         use std::hash::{Hash, Hasher};
         self.due = None;
-        let d = self
-            .derived
-            .get_or_insert_with(|| {
-                let m = &lv.meta;
-                derived(
-                    &st.reg,
-                    &m.agent,
-                    &m.build,
-                    &m.cwd,
-                    &st.claude_home,
-                    &st.home,
-                )
-            })
-            .clone();
         let mut msg = {
             let mut s = lock(&lv.state);
             let live = !s.closed && !s.exited;
             if s.ctx.rev() == self.sent && self.sent_live == Some(live) {
-                return;
+                return None;
             }
             self.sent = s.ctx.rev();
             self.sent_live = Some(live);
-            push_doc(&mut s.ctx, &lv.meta.id, &lv.meta.agent, live, &d)
+            // taken only for a push that goes out: one that lands meanwhile is left to `landed`
+            let d = self.derived.now();
+            let msg = push_doc(&mut s.ctx, &lv.meta.id, &lv.meta.agent, live, &d);
+            self.sent_derived = Some(d);
+            msg
         };
         for (k, sent) in HEAVY.iter().zip(self.sent_heavy.iter_mut()) {
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -701,7 +810,7 @@ impl Pusher {
             *sent = now;
         }
         self.last = Some(Instant::now());
-        st.broadcast(&msg);
+        Some(msg)
     }
 }
 
@@ -887,6 +996,88 @@ pub async fn refresh(State(st): St, Path(id): Path<String>) -> Result<Response, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn live_grok() -> Live {
+        let meta = crate::live::Meta {
+            id: "s".into(),
+            agent: "grok".into(),
+            build: "default".into(),
+            cwd: "/nowhere".into(),
+            permission: "ask".into(),
+            started_at: String::new(),
+            native_steer: false,
+            opened: Instant::now(),
+            launch: None,
+            auth: aura_core::accounts::AuthSource::own("grok"),
+        };
+        Live::new(meta, crate::live::Current::default())
+    }
+
+    fn agents_md() -> Derived {
+        Derived {
+            memory: Some(vec![aura_core::event::ContextFile {
+                path: "~/p/AGENTS.md".into(),
+                kind: "Project".into(),
+                tokens: 100,
+            }]),
+            ..Derived::default()
+        }
+    }
+
+    fn files(push: &Value) -> usize {
+        push["view"]["latest"]["memory_files"]
+            .as_array()
+            .map_or(0, Vec::len)
+    }
+
+    /// What the agent loads by itself is read off the event pump (a repo's folder can make that
+    /// read slow): while it is on its way a push goes out at once, without it; when it lands after
+    /// a push, the view gets a new revision and goes out again with it; when it lands before any
+    /// push, nothing extra goes out and the first push carries it.
+    #[tokio::test]
+    async fn a_push_never_waits_for_the_derivation() {
+        let lv = live_grok();
+        let event = |lv: &Live| {
+            lock(&lv.state)
+                .ctx
+                .feed(&json!({"type": "usage", "context_used": 1234, "context_size": 200_000}))
+        };
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let mut p = Pusher::default();
+        p.derived.start(move || {
+            let _ = wait.recv();
+            Arc::new(agents_md())
+        });
+        event(&lv);
+        let t0 = Instant::now();
+        let first = p.message(&lv).expect("a push");
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        assert_eq!(files(&first), 0, "{first}");
+        assert!(p.deriving());
+        go.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), p.landed())
+            .await
+            .expect("the read lands");
+        assert!(p.landed_change(&lv));
+        let again = p.message(&lv).expect("pushed again");
+        assert!(again["rev"].as_u64() > first["rev"].as_u64());
+        assert_eq!(files(&again), 1, "{again}");
+        assert!(!p.landed_change(&lv), "nothing new");
+        assert!(p.message(&lv).is_none());
+
+        // landed before the first push: no extra revision, the first push has it
+        let lv = live_grok();
+        let mut p = Pusher::default();
+        p.derived.start(|| Arc::new(agents_md()));
+        tokio::time::timeout(Duration::from_secs(10), p.landed())
+            .await
+            .expect("the read lands");
+        let rev = lock(&lv.state).ctx.rev();
+        assert!(!p.landed_change(&lv));
+        assert_eq!(lock(&lv.state).ctx.rev(), rev);
+        event(&lv);
+        assert_eq!(files(&p.message(&lv).expect("a push")), 1);
+    }
 
     fn tview<'a>(
         rows: impl Iterator<Item = &'a Value>,
