@@ -17,6 +17,7 @@ pub mod host;
 pub mod launch;
 pub mod proto;
 pub mod session;
+pub mod timing;
 
 use anyhow::Result;
 use aura_core::event::{Event, PermKind};
