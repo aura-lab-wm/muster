@@ -160,11 +160,19 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
     ws.until(|m| is_event(m, &id, "turn_end") && m["event"]["duration_ms"].is_number())
         .await;
     // the second turn end: wait until the log holds both
+    // and Codex's own snapshot of that turn: it waits (≤1.5 s) for MCP status and skills answers
+    // in flight, which this fake never sends
+    let mut tries = 0;
     let v: Value = loop {
         let v = s.get_json(&path).await;
-        if v["series"].as_array().unwrap().len() == 2 {
+        let snap = v["latest"]["source"]
+            .as_str()
+            .is_some_and(|x| x.starts_with("codex app-server"));
+        if v["series"].as_array().unwrap().len() == 2 && snap {
             break v;
         }
+        tries += 1;
+        assert!(tries < 200, "no Codex snapshot after the second turn: {v}");
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     };
     assert_eq!(v["agent"], "codex");
@@ -178,8 +186,8 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
         .collect();
     // what nobody can know stays "not reported"; what aura derives (Codex's AGENTS.md files,
     // skills and prompts folders in an empty home: none of each, looked up) and estimates (the
-    // messages) does not; Codex documents no compaction default
-    for want in ["system_prompt", "autocompact", "mcp_tools", "deferred"] {
+    // messages) does not; the compaction line comes from Codex's own rule (9/10 of its raw window)
+    for want in ["system_prompt", "mcp_tools", "deferred"] {
         assert!(nr.contains(&want), "{want} in {nr:?}");
     }
     for gone in ["memory_files", "skills", "slash_commands", "messages_split"] {
@@ -187,7 +195,7 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
     }
     assert_eq!(
         v["origins"],
-        json!({"total": "agent", "window": "agent", "compaction": "none", "categories": "aura",
+        json!({"total": "agent", "window": "agent", "compaction": "aura", "categories": "aura",
                "memory": "aura", "mcp": "aura", "skills": "aura", "agents": "none",
                "commands": "aura", "tools": "aura", "messages": "aura"})
     );
@@ -209,14 +217,21 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
         .iter()
         .map(|c| (c["id"].as_str().unwrap(), c["tokens"].as_u64().unwrap()))
         .collect();
-    // aura's stack: the messages it estimated, the rest of Codex's own total, the free space
-    assert_eq!(cats.last(), Some(&("free_space", 257_380)), "{cats:?}");
-    let used: u64 = cats[..cats.len() - 1].iter().map(|c| c.1).sum();
+    // aura's stack: the messages it estimated, the rest of Codex's own total, the free space up to
+    // the compaction line, and the buffer above it
+    let n = cats.len();
+    assert_eq!(
+        &cats[n - 2..],
+        &[("free_space", 243_779), ("autocompact_buffer", 13_601)],
+        "{cats:?}"
+    );
+    let used: u64 = cats[..n - 2].iter().map(|c| c.1).sum();
     assert_eq!(used, 1020, "{cats:?}");
     assert!(cats.iter().any(|c| c.0 == "messages"), "{cats:?}");
     assert_eq!(l["memory_files"], json!([]));
     assert_eq!(l["skills"], json!({"count": 0, "tokens": 0}));
-    assert!(l["autocompact_threshold"].is_null());
+    // Codex's rule: 9/10 of the raw window, which the reported 258,400 is 95% of
+    assert_eq!(l["autocompact_threshold"], 244_799);
     // the server's own count of the tool calls, by tool name, for two turns
     let calls: std::collections::BTreeMap<String, u64> = l["tool_calls"]
         .as_array()

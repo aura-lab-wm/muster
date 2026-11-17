@@ -588,7 +588,7 @@ fn sessions_context_is_the_endpoint_document_for_every_agent() {
         "mcp__fake_docs__read_page",
         "memory files: 0",
         "skills 0 (0) · commands 0 (0)",
-        "sources: total agent · window agent · compaction none · categories aura · memory aura",
+        "sources: total agent · window agent · compaction aura · categories aura · memory aura",
         "not reported by codex: system_prompt",
     ] {
         assert!(x.contains(want), "{want}: {x}");

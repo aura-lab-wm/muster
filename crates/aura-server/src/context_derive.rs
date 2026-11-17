@@ -182,9 +182,6 @@ impl O {
     }
 }
 
-/// The snapshot a view shows, its per-section origins and what is still not reported.
-/// `complete`: the agent reports every section itself (Claude Code): its snapshot is kept as it
-
 /// The agent call named in a snapshot's `source` reports this section, an empty one included.
 fn source_reports(source: &str, section: &str) -> bool {
     let calls: &[&str] = match section {
@@ -209,6 +206,8 @@ fn same_file(a: &str, b: &str) -> bool {
     n(a) == n(b)
 }
 
+/// The snapshot a view shows, its per-section origins and what is still not reported.
+/// `complete`: the agent reports every section itself (Claude Code): its snapshot is kept as it
 /// is, with aura's tool call count.
 pub(crate) fn merge(
     complete: bool,
