@@ -1,4 +1,5 @@
-//! A Claude session reports what is in its context window: after every turn's `result`, and on
+//! A Claude session reports what is in its context window: after every turn's `result`, while a
+//! turn runs (after an API call that goes on to a tool and after a tool result, throttled), and on
 //! demand (`Command::ContextUsage`), as a `context_usage` event. The fixture answers the control
 //! requests `get_context_usage` and `mcp_status` with the shapes the real claude 2.1.325 writes
 //! (PROVEN 2026-11-16, see docs/design/context-window/CONTRACT.md).
@@ -212,12 +213,17 @@ async fn a_snapshot_follows_every_turn() {
     assert!(s.tool_calls.is_empty());
 
     r.s.prompt("two").await.unwrap();
-    let s2 = snap(&until(&mut r.rx, is_ctx).await);
+    let turn2 = |b: &Body| matches!(b, Body::ContextUsage { snapshot } if snapshot.turn == 2);
+    let seen = until(&mut r.rx, turn2).await;
+    let s2 = snap(&seen[seen.len() - 1..]);
     assert_eq!((s2.turn, s2.total), (2, 17_700));
+    tokio::time::sleep(Duration::from_millis(500)).await;
 
-    // each request has an id of its own kind, never an `aura-<n>` set_model id
+    // each request has an id of its own kind, never an `aura-<n>` set_model id. The fixture's turn
+    // calls a tool, so the context is also asked for DURING a turn (this fixture answers only between
+    // turns), at most once per 2 s: turn 1 asks during and after it, turn 2 (inside the 2 s) after it
     let reqs = control_requests(&r.log);
-    assert_eq!(reqs.len(), 4, "{reqs:?}");
+    assert!(reqs.len() >= 6 && reqs.len() % 2 == 0, "{reqs:?}");
     for (id, sub) in &reqs {
         match sub.as_str() {
             "get_context_usage" => assert!(id.starts_with("aura-ctx-"), "{id}"),

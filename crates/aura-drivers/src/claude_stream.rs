@@ -56,6 +56,8 @@ use std::time::{Duration, Instant};
 const MCP_WAIT: Duration = Duration::from_secs(3);
 /// How long a context request may stay unanswered before it is given up on.
 const CONTEXT_WAIT: Duration = Duration::from_secs(15);
+/// The shortest time between two context requests while a turn runs.
+const MID_TURN_GAP: Duration = Duration::from_secs(2);
 
 /// A context snapshot being put together: the `get_context_usage` request and the `mcp_status`
 /// one, each under its own id (`aura-ctx-N`, `aura-mcp-N`), so neither can be taken for the
@@ -67,8 +69,11 @@ struct PendingContext {
     mcp: Option<Value>,
     mcp_answered: bool,
     deadline: Instant,
-    /// The turns ended when it was asked for: the snapshot's `turn`.
+    /// The snapshot's `turn`: the turn just ended (asked after a `result`), or the turn running
+    /// when it was asked (`mid`).
     turn: u32,
+    /// Asked while a turn ran: the turn's end needs a request of its own.
+    mid: bool,
 }
 
 /// The model claude names in the messages it writes itself (an API error, an interruption).
@@ -106,6 +111,12 @@ pub struct ClaudeStream {
     /// A context request was refused or never answered: no automatic one after a turn any more.
     ctx_off: bool,
     ctx_noted: bool,
+    /// A mid-turn context request is wanted at this instant (the gap, or the one in flight).
+    ctx_due: Option<Instant>,
+    /// When the last context request was written.
+    ctx_asked: Option<Instant>,
+    /// The `stop_reason` of the main agent's API call being streamed.
+    call_stop: Option<String>,
     /// The `set_model` control request a switch waits on: its request id and the model asked for.
     /// The switch being waited on: request id, the value sent, and what the route promises.
     switching: Option<(String, String, Option<String>)>,
@@ -336,6 +347,11 @@ impl ClaudeStream {
             }
             "content_block_stop" => self.close_block(cx, index),
             "message_delta" => {
+                if parent.is_none() {
+                    if let Some(r) = ev.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                        self.call_stop = Some(r.to_string());
+                    }
+                }
                 if let Some(u) = ev.get("usage") {
                     // One complete record per API call: Claude's `message_delta` usage may hold only
                     // the output tokens, so the call's input and cache numbers come from its
@@ -345,7 +361,19 @@ impl ClaudeStream {
                     cx.emit(usage_body(&merged, used, None, None));
                 }
             }
-            "message_stop" => {}
+            "message_stop" => {
+                // the main agent's API call is complete; one that goes on (to a tool) leaves the
+                // turn running, and its context is asked for now (the turn's last is asked for
+                // after its `result`)
+                let stop = self.call_stop.take();
+                let ends = matches!(
+                    stop.as_deref(),
+                    Some("end_turn" | "stop_sequence" | "refusal")
+                );
+                if parent.is_none() && !ends {
+                    self.want_mid_turn(cx);
+                }
+            }
             other => cx.unmapped(&format!("stream_event:{other}"), ev),
         }
     }
@@ -390,6 +418,7 @@ impl ClaudeStream {
     }
 
     fn user(&mut self, v: &Value, cx: &mut Ctx) {
+        let mut results = false;
         for b in v
             .pointer("/message/content")
             .and_then(Value::as_array)
@@ -424,6 +453,11 @@ impl ClaudeStream {
                     .then(|| aura_core::sanitize::clean_trunc_keep(&text, 16_384)),
                 diff,
             });
+            results = true;
+        }
+        // a tool result of the main agent is in its context now
+        if results && s(v, "parent_tool_use_id").is_none() {
+            self.want_mid_turn(cx);
         }
     }
 
@@ -492,21 +526,56 @@ impl ClaudeStream {
                 duration_ms: n(v, "duration_ms").unwrap_or(0),
             });
         }
-        // after every turn, once the turn end is in the stream
+        // after every turn, once the turn end is in the stream; a mid-turn wish is superseded
+        self.ctx_due = None;
         if !self.ctx_off {
-            self.request_context(cx);
+            self.request_context(cx, false);
+        }
+    }
+
+    /// The main agent's context changed while its turn runs (an API call went on to a tool, a tool
+    /// result came in): ask for the breakdown now, or, with one in flight or one asked less than
+    /// [`MID_TURN_GAP`] ago, once that is over. Claude answers these mid-turn with no model call
+    /// (PROVEN 2.1.325, 2026-11-16: 0.4 s after a `tool_use`); the request is only written to its
+    /// stdin, so it never holds the turn up.
+    fn want_mid_turn(&mut self, cx: &mut Ctx) {
+        if self.ctx_off || self.drift.is_some() || self.outstanding == 0 {
+            return;
+        }
+        let now = Instant::now();
+        let at = self.ctx_asked.map_or(now, |a| (a + MID_TURN_GAP).max(now));
+        if self.pending_ctx.is_none() && at <= now {
+            self.request_context(cx, true);
+        } else {
+            self.ctx_due = Some(self.ctx_due.map_or(at, |d| d.min(at)));
+        }
+    }
+
+    /// A mid-turn request that waited is sent when its time has come and nothing is in flight.
+    fn ask_due(&mut self, cx: &mut Ctx) {
+        if self.pending_ctx.is_some() {
+            return;
+        }
+        if self.ctx_due.is_some_and(|d| d <= Instant::now()) {
+            self.ctx_due = None;
+            if self.outstanding > 0 && !self.ctx_off {
+                self.request_context(cx, true);
+            }
         }
     }
 
     /// Ask claude for `get_context_usage` and `mcp_status` (one request of each in flight).
-    fn request_context(&mut self, cx: &mut Ctx) {
+    /// `mid`: asked while a turn runs (its snapshot is that turn's, and the turn's end is asked for
+    /// again); otherwise after a turn's `result` (or between turns).
+    fn request_context(&mut self, cx: &mut Ctx, mid: bool) {
         if self.drift.is_some() {
             return;
         }
         if let Some(p) = &self.pending_ctx {
-            // one pair in flight; a later turn than the one it was asked for is asked again once
-            // it is done, so no turn goes without a snapshot and none is labelled with another's
-            if p.turn != self.turns {
+            // one pair in flight; a turn's end that the one in flight does not cover (asked
+            // mid-turn, or for an earlier turn) is asked for again once it is done, so no turn
+            // goes without its end snapshot and none is labelled with another's
+            if !mid && (p.mid || p.turn != self.turns) {
                 self.ctx_follow_up = true;
             }
             return;
@@ -528,6 +597,7 @@ impl ClaudeStream {
             .to_string()
                 + "\n",
         );
+        self.ctx_asked = Some(Instant::now());
         self.pending_ctx = Some(PendingContext {
             ctx_id,
             mcp_id,
@@ -535,7 +605,8 @@ impl ClaudeStream {
             mcp: None,
             mcp_answered: false,
             deadline: Instant::now() + CONTEXT_WAIT,
-            turn: self.turns,
+            turn: if mid { self.turns + 1 } else { self.turns },
+            mid,
         });
     }
 
@@ -544,6 +615,7 @@ impl ClaudeStream {
     fn context_unavailable(&mut self, why: &str, cx: &mut Ctx) {
         self.pending_ctx = None;
         self.ctx_follow_up = false;
+        self.ctx_due = None;
         self.ctx_off = true;
         if !std::mem::replace(&mut self.ctx_noted, true) {
             cx.emit(Body::Notice {
@@ -603,8 +675,9 @@ impl ClaudeStream {
 
     fn ask_again(&mut self, cx: &mut Ctx) {
         if std::mem::take(&mut self.ctx_follow_up) && !self.ctx_off {
-            self.request_context(cx);
+            self.request_context(cx, false);
         }
+        self.ask_due(cx);
     }
 
     fn control_request(&mut self, v: &Value, cx: &mut Ctx) {
@@ -900,6 +973,9 @@ impl Proto for ClaudeStream {
             pending_ctx: None,
             ctx_off: false,
             ctx_noted: false,
+            ctx_due: None,
+            ctx_asked: None,
+            call_stop: None,
             switching: None,
             drift: None,
             expect: spec
@@ -1063,7 +1139,10 @@ impl Proto for ClaudeStream {
                         + "\n",
                 );
             }
-            Command::ContextUsage => self.request_context(cx),
+            Command::ContextUsage => {
+                let mid = self.outstanding > 0;
+                self.request_context(cx, mid)
+            }
             Command::Close => {}
         }
     }
@@ -1105,12 +1184,15 @@ impl Proto for ClaudeStream {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.pending_ctx.as_ref().map(|p| p.deadline)
+        match &self.pending_ctx {
+            Some(p) => Some(p.deadline),
+            None => self.ctx_due,
+        }
     }
 
     fn on_deadline(&mut self, cx: &mut Ctx) {
         let Some(p) = &self.pending_ctx else {
-            return;
+            return self.ask_due(cx);
         };
         if p.deadline > Instant::now() {
             return;
@@ -1410,5 +1492,130 @@ mod tests {
             &mut cx,
         );
         assert_eq!(turns(&cx), [(2, 20)]);
+    }
+
+    fn ctx_asks(cx: &Ctx) -> Vec<String> {
+        writes_of(cx)
+            .iter()
+            .filter(|w| w["request"]["subtype"] == "get_context_usage")
+            .map(|w| w["request_id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn snapshots(cx: &Ctx) -> Vec<(u32, u64)> {
+        cx.events
+            .iter()
+            .filter_map(|e| match &e.body {
+                Body::ContextUsage { snapshot } => Some((snapshot.turn, snapshot.total)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// While a turn runs, the breakdown is asked for again after each API call that goes on to a
+    /// tool and after each tool result (claude answers mid-turn with no model call, PROVEN 2.1.325),
+    /// at most one request in flight and at most one per MID_TURN_GAP; a wish inside the gap waits
+    /// for it (the deadline), a subagent's call asks nothing, and the turn's end still gets its own
+    /// snapshot after the mid-turn one.
+    #[test]
+    fn a_running_turn_asks_for_the_breakdown_after_calls_and_tool_results_throttled() {
+        let (mut p, mut cx) = after_init(&[]);
+        p.command(Command::Prompt { text: "go".into() }, &mut cx);
+        let call = |stop: &str| {
+            [
+                json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m", "model": "claude-haiku-5-5",
+                    "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000}}}}),
+                json!({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": stop},
+                    "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000, "output_tokens": 5}}}),
+                json!({"type": "stream_event", "event": {"type": "message_stop"}}),
+            ]
+        };
+        for f in call("tool_use") {
+            p.frame(Frame::Other(f), &mut cx);
+        }
+        assert_eq!(
+            ctx_asks(&cx),
+            ["aura-ctx-1"],
+            "asked after the call that goes on to a tool"
+        );
+        p.frame(
+            Frame::Other(ctx_ok(
+                "aura-ctx-1",
+                json!({"totalTokens": 100, "maxTokens": 1000}),
+            )),
+            &mut cx,
+        );
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-1", json!({"mcpServers": []}))),
+            &mut cx,
+        );
+        assert_eq!(
+            snapshots(&cx),
+            [(1, 100)],
+            "a mid-turn snapshot is the running turn's"
+        );
+        // the tool result comes at once: inside the gap, so it waits for the deadline
+        let result = json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}});
+        p.frame(Frame::Other(result), &mut cx);
+        assert_eq!(ctx_asks(&cx).len(), 1, "throttled");
+        let due = p.deadline().expect("a later request is due");
+        assert!(due > Instant::now() + MID_TURN_GAP / 2, "due after the gap");
+        // a subagent's call asks nothing (its context is not the session's)
+        p.frame(
+            Frame::Other(json!({"type": "stream_event", "parent_tool_use_id": "t1",
+            "event": {"type": "message_stop"}})),
+            &mut cx,
+        );
+        p.ctx_due = Some(Instant::now());
+        p.on_deadline(&mut cx);
+        assert_eq!(ctx_asks(&cx), ["aura-ctx-1", "aura-ctx-2"]);
+        // the turn ends while the mid-turn request waits: its answer is the turn's, then the
+        // turn's end is asked for once more
+        for f in call("end_turn") {
+            p.frame(Frame::Other(f), &mut cx);
+        }
+        assert_eq!(
+            ctx_asks(&cx).len(),
+            2,
+            "the last call (end_turn) does not ask: the result will"
+        );
+        p.frame(Frame::Other(json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn"})), &mut cx);
+        p.frame(
+            Frame::Other(ctx_ok(
+                "aura-ctx-2",
+                json!({"totalTokens": 150, "maxTokens": 1000}),
+            )),
+            &mut cx,
+        );
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-2", json!({"mcpServers": []}))),
+            &mut cx,
+        );
+        assert_eq!(
+            ctx_asks(&cx),
+            ["aura-ctx-1", "aura-ctx-2", "aura-ctx-3"],
+            "the turn's end is asked for"
+        );
+        p.frame(
+            Frame::Other(ctx_ok(
+                "aura-ctx-3",
+                json!({"totalTokens": 160, "maxTokens": 1000}),
+            )),
+            &mut cx,
+        );
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-3", json!({"mcpServers": []}))),
+            &mut cx,
+        );
+        assert_eq!(snapshots(&cx), [(1, 100), (1, 150), (1, 160)]);
+        // between turns nothing is due
+        assert!(p.deadline().is_none());
+        p.frame(
+            Frame::Other(json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t9", "content": "late"}]}})),
+            &mut cx,
+        );
+        assert_eq!(ctx_asks(&cx).len(), 3, "no mid-turn request outside a turn");
     }
 }

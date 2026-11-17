@@ -203,10 +203,30 @@ describe("hostile numbers from the server", () => {
     const m = contextModel(v)!;
     expect(m.series.map((p) => p.total)).toEqual([600_000, 100_000]);
     expect(m.series.map((p) => p.cache_read)).toEqual([590_000, 90_000]);
-    expect(m.trims).toEqual([{ turn: 2, total: 100_000, drop: 500_000 }]);
+    expect(m.trims).toEqual([{ turn: 2, total: 100_000, drop: 500_000, at: 1 }]);
     // the memory map still shows the current window
     expect(m.total).toBe(100_000);
     expect(m.max).toBe(200_000);
     expect(m.kpis.cacheRead).toBe(90_000);
+  });
+});
+
+describe("tool tokens", () => {
+  it("are aura's estimates, marked, for an agent that reports none per tool", () => {
+    const l = codex.latest!;
+    const v: ContextView = { ...codex, latest: { ...l, messages: { ...l.messages, tools_by_type: [] }, tool_calls: [
+      { name: "shell", calls: 2, call_tokens: 30, result_tokens: 470, est: true },
+      { name: "mcp__fake_docs__read_page", calls: 1, call_tokens: 5, result_tokens: 95, est: true },
+    ] } };
+    const m = contextModel(v)!;
+    expect(m.hasToolTokens).toBe(true);
+    expect(m.toolTokensEst).toBe(true);
+    expect(m.toolsTokens).toBe(600);
+    expect(m.tools.map((t) => [t.label, t.calls, t.tokens, t.est])).toEqual([["shell", 2, 500, true], ["MCP · fake_docs", 1, 100, true]]);
+  });
+  it("are the agent's own when it reports them (never mixed with an estimate)", () => {
+    const m = contextModel(view)!;
+    expect(m.toolTokensEst).toBe(false);
+    expect(m.tools.every((t) => !t.est)).toBe(true);
   });
 });

@@ -2,8 +2,8 @@
 import type { ContextPoint, ContextSnapshot, ContextView } from "../api/types";
 
 export interface StackRow { id: string; label: string; tokens: number; pctWindow: number; group: "base" | "messages" }
-export interface ToolRow { label: string; calls: number; tokens: number }
-export interface Trim { turn: number; drop: number; total: number }
+export interface ToolRow { label: string; calls: number; tokens: number; /** tokens are aura's estimate, not the agent's */ est: boolean }
+export interface Trim { turn: number; drop: number; total: number; /** its point's index in the series (a turn has a point per API call) */ at: number }
 export interface McpServer { name: string; status: string; tools: number; tokens: number }
 
 export interface ContextModel {
@@ -17,8 +17,10 @@ export interface ContextModel {
   compaction: boolean;
   /** Section ids the agent did not report (ContextView.not_reported); each section says so in its own body. */
   notReported: Set<string>;
-  /** Whether any tool reports tokens (Claude's tools_by_type); false: the tokens column says not reported. */
+  /** Whether any tool has tokens (Claude's tools_by_type, or aura's estimates); false: the tokens column says not reported. */
   hasToolTokens: boolean;
+  /** The tool tokens are aura's estimates (the agent reports none per tool): shown with "≈". */
+  toolTokensEst: boolean;
   /** Rows of the used stack, bottom to top. Empty when the agent gives no breakdown. */
   stack: StackRow[];
   messagesRows: StackRow[];
@@ -130,7 +132,7 @@ function cleanView(v: ContextView, fallbackMax?: number | null): ContextView {
         tools_by_type: l.messages.tools_by_type.slice(0, MAX_ROWS).map(cleanCount),
         attachments_by_type: l.messages.attachments_by_type.slice(0, MAX_ROWS).map(cleanCount),
       },
-      tool_calls: l.tool_calls.slice(0, MAX_ROWS).map((c) => ({ ...c, calls: sane(c.calls) })),
+      tool_calls: l.tool_calls.slice(0, MAX_ROWS).map((c) => ({ ...c, calls: sane(c.calls), call_tokens: sane(c.call_tokens), result_tokens: sane(c.result_tokens) })),
     },
   };
 }
@@ -227,18 +229,21 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
   const calls = l?.tool_calls ?? [];
   const toks = l?.messages.tools_by_type ?? [];
   const agg = new Map<string, ToolRow>();
+  // the agent's per-tool tokens when it reports them; else aura's estimates (marked)
+  const agentToks = toks.some((t) => t.tokens > 0);
+  const est = !agentToks && calls.some((c) => c.est && (c.call_tokens ?? 0) + (c.result_tokens ?? 0) > 0);
   const bump = (name: string, c: number, t: number) => {
     const label = mcpToolLabel(name, servers);
-    const r = agg.get(label) ?? { label, calls: 0, tokens: 0 };
+    const r = agg.get(label) ?? { label, calls: 0, tokens: 0, est };
     r.calls += c; r.tokens += t;
     agg.set(label, r);
   };
-  for (const c of calls) bump(c.name, c.calls, 0);
-  for (const t of toks) bump(t.name, 0, t.tokens);
+  for (const c of calls) bump(c.name, c.calls, est && c.est ? (c.call_tokens ?? 0) + (c.result_tokens ?? 0) : 0);
+  if (agentToks) for (const t of toks) bump(t.name, 0, t.tokens);
   const tools = [...agg.values()].sort((a, b) => b.calls - a.calls || b.tokens - a.tokens || a.label.localeCompare(b.label));
 
   const trims: Trim[] = [];
-  v.series.forEach((p, i) => { if (p.trimmed) trims.push({ turn: p.turn, total: p.total, drop: i > 0 ? Math.max(0, v.series[i - 1].total - p.total) : 0 }); });
+  v.series.forEach((p, i) => { if (p.trimmed) trims.push({ turn: p.turn, total: p.total, drop: i > 0 ? Math.max(0, v.series[i - 1].total - p.total) : 0, at: i }); });
 
   return {
     turn: l?.turn ?? last?.turn ?? null,
@@ -246,7 +251,8 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
     compactAt: threshold != null && max > 0 ? threshold / max : null,
     compaction: threshold != null,
     notReported: new Set(v.not_reported ?? []),
-    hasToolTokens: toks.some((t) => t.tokens > 0),
+    hasToolTokens: agentToks || est,
+    toolTokensEst: est,
     stack,
     messagesRows,
     messagesTotal: sum(messagesRows.map((r) => r.tokens)),
@@ -264,7 +270,7 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
       mcpLive: status.connected + status.needsAuth + status.pending > 0,
     },
     tools,
-    toolsTokens: sum(toks.map((t) => t.tokens)),
+    toolsTokens: agentToks ? sum(toks.map((t) => t.tokens)) : sum(tools.map((t) => t.tokens)),
     mcp: {
       status, total: servers.length,
       inContext: (l?.mcp.tokens_loaded ?? 0) + (l?.mcp.tokens_instructions ?? 0),

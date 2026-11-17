@@ -65,18 +65,26 @@ async fn a_claude_session_serves_the_latest_breakdown_live_and_after_it_ended() 
         live["latest"]["mcp"]["servers"][0]["name"],
         "claude.ai Fake Docs"
     );
-    // the series: one point per turn end, from the turn's last usage event
+    // the series: one point per API call (the fixture's turn makes two), the turn's last marked
     let pts = live["series"].as_array().unwrap();
-    assert_eq!(pts.len(), 2, "{live}");
-    assert_eq!(
-        (pts[0]["turn"].clone(), pts[1]["turn"].clone()),
-        (json!(1), json!(2))
-    );
-    assert!(pts
+    let shape: Vec<(u64, u64, bool)> = pts
         .iter()
-        .all(|p| p["total"].as_u64().unwrap() > 0 && p["trimmed"] == false));
-    // the result's usage is the last of the turn
-    assert_eq!(pts[0]["cache_read"], 2500);
+        .map(|p| {
+            (
+                p["turn"].as_u64().unwrap(),
+                p["call"].as_u64().unwrap(),
+                p["end"] == true,
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [(1, 1, false), (1, 2, true), (2, 1, false), (2, 2, true)],
+        "{live}"
+    );
+    assert!(pts.iter().all(|p| p["total"].as_u64().unwrap() > 0));
+    // a point's cache read is its own call's (1000), not the turn's sum the result carries (2500)
+    assert_eq!(pts[0]["cache_read"], 1000);
 
     // after the session ended and the server restarted, the stored transcript answers the same
     s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
@@ -327,5 +335,96 @@ async fn the_routes_refuse_a_hostile_page() {
         .await
         .unwrap();
     assert_eq!(r.status(), 403, "rebinding Host");
+    s.stop().await;
+}
+
+/// The context grows live: a Claude turn of three API calls and two tool calls (the fixture's
+/// `ctxlive` mode answers `get_context_usage` mid-turn, as the real claude does) gets breakdowns
+/// DURING the turn, and the WebSocket carries `context` pushes with the new points before the
+/// turn ends; the turn's end still gets its own breakdown, and the pushes rebuild the document.
+#[tokio::test]
+async fn the_view_grows_during_a_turn_and_is_pushed_over_the_websocket() {
+    let mut argv = fake("agent_claude.py", "ctxlive");
+    argv.extend(["".into(), "1.1".into()]);
+    let s = Srv::new(&[("claude", argv)]).await;
+    let mut ws = s.ws().await;
+    let _ = ws.next().await;
+    let id = s.start_session("claude", "bypass").await;
+    let path = format!("/api/v1/sessions/{id}/context");
+    let first = s.get_json(&path).await;
+    prompt(&s, &id, "run ls then read a.txt").await;
+    let seen = ws.until(|m| is_event(m, &id, "turn_end")).await;
+    let mid_snaps = seen
+        .iter()
+        .filter(|m| is_event(m, &id, "context_usage"))
+        .count();
+    assert!(mid_snaps >= 2, "breakdowns during the turn: {mid_snaps}");
+    let pushes: Vec<&Value> = seen
+        .iter()
+        .filter(|m| m["type"] == "context" && m["session"] == id.as_str())
+        .collect();
+    assert!(
+        pushes.len() >= 3,
+        "pushes during the turn: {}",
+        pushes.len()
+    );
+    assert!(
+        pushes.iter().any(|m| m["view"]["latest_in_turn"] == true),
+        "a pushed view holds a mid-turn breakdown"
+    );
+    assert!(
+        pushes.iter().all(|m| m["view"]["series"].is_null()),
+        "the series travels as points, not whole"
+    );
+    // the pushes rebuild the series the document has (points numbered `from` and up replace)
+    let after = ws
+        .until(|m| is_event(m, &id, "context_usage") && m["event"]["snapshot"]["total"] == 17_600)
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let mut series: Vec<Value> = first["series"].as_array().unwrap().clone();
+    let mut rev = first["rev"].as_u64().unwrap();
+    let mut more = vec![];
+    while let Ok(Ok(Some(Ok(m)))) = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        futures_util::StreamExt::next(&mut ws.0),
+    )
+    .await
+    .map(Ok::<_, ()>)
+    {
+        if let tokio_tungstenite::tungstenite::Message::Text(t) = m {
+            more.push(serde_json::from_str::<Value>(t.as_str()).unwrap());
+        }
+    }
+    for m in seen.iter().chain(after.iter()).chain(more.iter()) {
+        if m["type"] != "context" || m["session"] != id.as_str() {
+            continue;
+        }
+        let from = m["from"].as_u64().unwrap();
+        assert!(m["rev"].as_u64().unwrap() > rev, "revisions grow");
+        rev = m["rev"].as_u64().unwrap();
+        let last = series.last().map_or(0, |p| p["n"].as_u64().unwrap());
+        assert!(
+            from <= last + 1,
+            "no point is skipped: from {from} after {last}"
+        );
+        series.retain(|p| p["n"].as_u64().unwrap() < from);
+        series.extend(m["points"].as_array().unwrap().iter().cloned());
+    }
+    let v = s.get_json(&path).await;
+    assert_eq!(
+        Value::Array(series),
+        v["series"],
+        "the pushes rebuild the document"
+    );
+    let pts = v["series"].as_array().unwrap();
+    assert_eq!(pts.len(), 3, "one point per API call: {v}");
+    assert_eq!(pts[2]["end"], true);
+    // the turn's end breakdown came after the turn (15.7k + Messages 1000 x turn 1 + 300 x 3 calls)
+    assert_eq!(v["latest"]["total"], 17_600);
+    assert_eq!(v["latest_in_turn"], false);
+    assert_eq!(
+        v["turn_tools"],
+        json!([{"turn": 1, "calls": 2, "mcp_calls": 0}])
+    );
     s.stop().await;
 }
