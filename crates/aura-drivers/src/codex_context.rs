@@ -556,4 +556,37 @@ mod tests {
             })
         );
     }
+
+    /// Names and paths a hostile config or repo hands Codex (terminal escapes, a secret-looking
+    /// value, a denylisted model id) leave the driver cleaned, masked and redacted: the snapshot
+    /// goes out as an event, which sanitises every name in it.
+    #[test]
+    fn hostile_names_leave_as_clean_events() {
+        let banned = format!("{}-v9", aura_core::denylist::BANNED_FAMILY);
+        let mut c = CodexContext::default();
+        c.mcp_page(
+            &json!({"data": [sv("evil\u{1b}]0;title\u{7}srv", json!("connected"), &["t"]),
+                             sv(&banned, json!("connected"), &[])], "nextCursor": null}),
+            0,
+        );
+        c.thread(&json!({"model": banned, "instructionSources": ["/r/\u{1b}[2J/AGENTS.md"]}));
+        let e = Event::new(
+            "s",
+            0,
+            Body::ContextUsage {
+                snapshot: Box::new(c.snapshot(0, None, "/h")),
+            },
+        );
+        let line = e.to_line();
+        assert!(
+            !line.contains("\\u001b") && !line.contains('\u{1b}'),
+            "{line}"
+        );
+        assert!(
+            !line
+                .to_lowercase()
+                .contains(aura_core::denylist::BANNED_FAMILY),
+            "{line}"
+        );
+    }
 }
