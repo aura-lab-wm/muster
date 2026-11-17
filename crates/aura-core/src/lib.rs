@@ -11,6 +11,7 @@ pub mod doctor;
 pub mod dshpin;
 pub mod event;
 pub mod fsx;
+pub mod invcache;
 pub mod labels;
 pub mod manifest;
 pub mod mcpconfig;

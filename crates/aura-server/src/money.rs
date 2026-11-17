@@ -179,7 +179,7 @@ fn load_other_tools() -> Tools {
 /// The tools' hub documents, as `accounts::document` takes them.
 pub fn cached_tools(st: &AppState) -> Tools {
     if st.external_tools {
-        crate::cached(&st.cache.tools, Duration::from_secs(20), load_tools)
+        st.cache.tools.get(load_tools)
     } else {
         Tools::default()
     }

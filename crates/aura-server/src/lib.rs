@@ -15,10 +15,13 @@ pub mod report;
 mod security;
 mod statusline;
 pub mod switch;
+mod swr;
 mod util;
 mod ws;
 
 use anyhow::{Context, Result};
+use aura_core::doctor::Inventory;
+use aura_core::invcache::{self, Reuse};
 use aura_core::registry::Registry;
 use aura_core::routes::Gateway;
 use axum::extract::DefaultBodyLimit;
@@ -29,7 +32,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch};
 
@@ -93,15 +96,15 @@ pub fn port_from_env() -> Option<u16> {
     std::env::var("AURA_WEB_PORT").ok()?.trim().parse().ok()
 }
 
-type Slot<T> = Mutex<Option<(Instant, T)>>;
-
+/// The slow reads, each served from memory (see `swr.rs`): read once however many requests ask at
+/// the same moment, and read again behind the value once it is older than its ttl.
 pub(crate) struct Cache {
-    /// Held while one caller computes a slow value, so concurrent callers wait for that answer
-    /// instead of each starting the same work (a Start screen asks for every agent's routes at once).
-    pub flight: Mutex<()>,
-    pub inventory: Slot<Arc<aura_core::doctor::Inventory>>,
-    pub gateway: Slot<Gateway>,
-    pub tools: Slot<money::Tools>,
+    pub inventory: Arc<swr::Swr<Arc<Inventory>>>,
+    /// Reads the inventory, taking from the one saved under aura's home what `Reuse` allows and
+    /// saving what it read (`aura_core::invcache`).
+    read_inventory: Arc<dyn Fn(Reuse) -> invcache::Outcome + Send + Sync>,
+    pub gateway: Arc<swr::Swr<Gateway>>,
+    pub tools: Arc<swr::Swr<money::Tools>>,
 }
 
 pub struct AppState {
@@ -159,56 +162,54 @@ impl AppState {
     }
 
     pub(crate) fn gateway(&self) -> Gateway {
-        cached_once(
-            &self.cache.gateway,
-            &self.cache.flight,
-            Duration::from_secs(60),
-            aura_core::routes::load_gateway,
-        )
+        self.cache.gateway.get(aura_core::routes::load_gateway)
     }
 
-    pub(crate) fn inventory(&self) -> Arc<aura_core::doctor::Inventory> {
-        cached(&self.cache.inventory, Duration::from_secs(20), || {
-            Arc::new(aura_core::doctor::inventory(&self.reg))
-        })
+    /// Unchanged native binaries are not asked their version again (see `invcache`).
+    pub(crate) fn inventory(&self) -> Arc<Inventory> {
+        let read = self.cache.read_inventory.clone();
+        self.cache
+            .inventory
+            .get(move || Arc::new(read(Reuse::Exact).inventory))
+    }
+
+    /// Doctor's "Run the check again": read the inventory now, whatever is stored.
+    pub(crate) fn reload_inventory(&self) -> Arc<Inventory> {
+        let read = &self.cache.read_inventory;
+        self.cache
+            .inventory
+            .reload(|| Arc::new(read(Reuse::Exact).inventory))
     }
 }
 
-/// Like [`cached`], but only one caller computes at a time: the others wait on `flight` and then
-/// read the value that caller stored.
-pub(crate) fn cached_once<T: Clone>(
-    slot: &Slot<T>,
-    flight: &Mutex<()>,
-    ttl: Duration,
-    f: impl FnOnce() -> T,
-) -> T {
-    let fresh = || {
-        live::lock(slot)
-            .as_ref()
-            .filter(|(at, _)| at.elapsed() < ttl)
-            .map(|(_, v)| v.clone())
-    };
-    if let Some(v) = fresh() {
-        return v;
-    }
-    let _turn = live::lock(flight);
-    if let Some(v) = fresh() {
-        return v;
-    }
-    let v = f();
-    *live::lock(slot) = Some((Instant::now(), v.clone()));
-    v
-}
-
-pub(crate) fn cached<T: Clone>(slot: &Slot<T>, ttl: Duration, f: impl FnOnce() -> T) -> T {
-    if let Some((at, v)) = live::lock(slot).as_ref() {
-        if at.elapsed() < ttl {
-            return v.clone();
-        }
-    }
-    let v = f();
-    *live::lock(slot) = Some((Instant::now(), v.clone()));
-    v
+/// Read what the first screen needs before anyone asks, each on its own thread: the inventory
+/// (the one the last run saved at once, then read again behind it), the tools (`/money`,
+/// `/accounts`, plan windows) and the gateway catalogue. A request that arrives first waits for
+/// the read already running instead of starting its own.
+fn warm(st: &Arc<AppState>) {
+    let st = st.clone();
+    std::thread::spawn(move || {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let read = &st.cache.read_inventory;
+                let mut provisional = false;
+                st.cache.inventory.fill(|| {
+                    let o = read(Reuse::Provisional);
+                    provisional = o.provisional;
+                    Arc::new(o.inventory)
+                });
+                if provisional {
+                    st.cache
+                        .inventory
+                        .reload(|| Arc::new(read(Reuse::Exact).inventory));
+                }
+            });
+            if st.external_tools {
+                s.spawn(|| money::cached_tools(&st));
+                s.spawn(|| st.gateway());
+            }
+        });
+    });
 }
 
 /// What the desktop menu bar item shows: how many sessions are live and how many of them wait
@@ -314,6 +315,10 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
     };
     let (tx, _) = broadcast::channel(4096);
     let (shutdown, mut shutdown_rx) = watch::channel(false);
+    let read_inventory = {
+        let (reg, home) = (reg.clone(), cfg.home.clone());
+        Arc::new(move |reuse| invcache::read(&reg, Some(&home), reuse))
+    };
     let st = Arc::new(AppState {
         port: addr.port(),
         token: token.clone(),
@@ -332,13 +337,14 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
         tx,
         recent: Mutex::new(Vec::new()),
         cache: Cache {
-            flight: Mutex::new(()),
-            inventory: Mutex::new(None),
-            gateway: Mutex::new(None),
-            tools: Mutex::new(None),
+            inventory: swr::Swr::new(Duration::from_secs(20)),
+            read_inventory,
+            gateway: swr::Swr::new(Duration::from_secs(60)),
+            tools: swr::Swr::new(Duration::from_secs(20)),
         },
         shutdown,
     });
+    warm(&st);
     st.refresh_recent();
     let app = router(st.clone());
     let join = tokio::spawn(async move {
@@ -349,30 +355,4 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
             .await;
     });
     Ok((addr, token, ServerHandle { state: st, join }))
-}
-
-#[cfg(test)]
-mod single_flight_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn concurrent_callers_share_one_computation() {
-        let slot: Slot<u32> = Mutex::new(None);
-        let flight = Mutex::new(());
-        let runs = AtomicUsize::new(0);
-        std::thread::scope(|sc| {
-            for _ in 0..8 {
-                sc.spawn(|| {
-                    let v = cached_once(&slot, &flight, Duration::from_secs(60), || {
-                        runs.fetch_add(1, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(150));
-                        7
-                    });
-                    assert_eq!(v, 7);
-                });
-            }
-        });
-        assert_eq!(runs.load(Ordering::SeqCst), 1);
-    }
 }
