@@ -283,6 +283,7 @@
   .sx-tabs, .sx-tp { padding-left: 16px; padding-right: 16px; }
   .sx-tp.ctx { padding: 0; }
   .cp { padding-left: 16px; padding-right: 16px; }
+  .cp-time.cp-sec { min-height: 200px; }
   .sx-scroll { overflow: visible; }
   .sx-routeln { height: auto; flex-wrap: wrap; padding: 8px 12px; }
   .sx-wire { display: none; }
@@ -395,7 +396,8 @@
 /* narrow windows: the composer wraps its buttons under the text instead of crushing it */
 .sx-comp .in { flex-wrap: wrap; }
 .sx-comp textarea { min-width: 220px; }
-@media (max-width: 1279px) { .sx-rail { flex-basis: 250px; } .sx-readout { width: 300px; } }
+/* 901 to 1279 px: the narrower rail and panel; below that the screen stacks and the panel is the column's full width */
+@media (min-width: 901px) and (max-width: 1279px) { .sx-rail { flex-basis: 250px; } .sx-readout { width: 300px; } }
 
 /* the Claude status line under the composer: a dark strip in both themes, a caption beside it; fixed size, nothing moves */
 .sl { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, 220px); gap: 14px; align-items: center; margin: -6px 16px 14px; }

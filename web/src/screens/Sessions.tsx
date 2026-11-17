@@ -172,22 +172,39 @@ const Rail = memo(function Rail({ current }: { current: string | null }) {
   useEffect(() => { if (!squeezed) setForce(false); }, [squeezed]);
   const setOpen = (v: boolean) => { setOpenState(v); setForce(v && squeezed); };
   const [all, setAll] = useState(false);
+  // Folding swaps the list for a button (and back): when the keyboard focus was in the node going away, it moves to the
+  // one that replaces it (the fold button; unfolded, the selected session or the collapse button), never to the page.
+  const folded = !open || (squeezed && !force);
+  const node = useRef<HTMLElement | null>(null);
+  const was = useRef(folded);
+  const carry = useRef(false);
+  if (was.current !== folded) {
+    was.current = folded;
+    carry.current = !!node.current && typeof document !== "undefined" && node.current.contains(document.activeElement);
+  }
+  useLayoutEffect(() => {
+    if (!carry.current) return;
+    carry.current = false;
+    const el = node.current;
+    const to = !el ? null : folded ? el : (el.querySelector<HTMLElement>(".sx-ch[aria-current]") ?? el.querySelector<HTMLElement>(".sx-rail-h button"));
+    to?.focus({ preventScroll: true });
+  }, [folded]);
   const shown = all || earlier.length <= EARLIER_CAP ? earlier : earlier.slice(0, EARLIER_CAP);
   // the logs of the rows shown (an ended session rarely has one): a streamed chunk elsewhere does not render the rail
   const logs = useStoreSel((c) => shown.map((s) => c.logs[s.id]), sameList);
   const dn = (name: string) => displayOf(agents, name);
   // With no finished sessions there is nothing to list: the screen gets the whole width.
   if (earlier.length === 0) return null;
-  if (!open || (squeezed && !force)) {
+  if (folded) {
     return (
-      <button type="button" className="sx-rail-tab" aria-expanded="false" aria-label={`Earlier sessions, ${earlier.length}`} onClick={() => setOpen(true)}>
+      <button ref={(el) => { node.current = el; }} type="button" className="sx-rail-tab" aria-expanded="false" aria-label={`Earlier sessions, ${earlier.length}`} onClick={() => setOpen(true)}>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
         <span>Earlier {earlier.length}</span>
       </button>
     );
   }
   return (
-    <aside className="sx-rail" aria-label="Earlier sessions">
+    <aside ref={(el) => { node.current = el; }} className="sx-rail" aria-label="Earlier sessions">
       <div className="sx-rail-h">
         <span className="lbl">Earlier · {earlier.length}</span>
         <button type="button" className="sx-ib" aria-label={`Earlier sessions, ${earlier.length}, collapse`} onClick={() => setOpen(false)}>
@@ -531,6 +548,22 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
       el.scrollTop = el.scrollHeight;
     }
   });
+
+  // The transcript's own size changes too (the right panel's Context tab narrows it, the window resizes): its messages
+  // wrap again without any new item, so the effect above does not run. A reader at the latest message stays there; a
+  // reader further up keeps the message in view (the browser's scroll anchoring).
+  const hasLog = !!L;
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (!stick.current.pinned || el.scrollHeight - el.scrollTop - el.clientHeight <= 1) return;
+      programmatic.current = true;
+      el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasLog]);
 
   const blocks = useMemo(() => {
     const out: Block[] = [];

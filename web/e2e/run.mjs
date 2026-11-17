@@ -531,6 +531,116 @@ try {
     }
   }
   console.log("context tab measurements:", JSON.stringify(measured));
+
+  // a long streamed reply (fake ACP agent web/e2e/perf-agent.py, text chunks only) and an ended session for the rail, on a
+  // server of its own: the reader pinned at the latest message stays there when the Context tab narrows the transcript;
+  // the Context tab does not render again for streamed text; the rail's automatic fold and unfold keep the keyboard focus;
+  // below 901 px the stacked Context panel is the full width
+  step("Context tab on a long streamed reply: the latest message stays in view, no render per chunk, the rail keeps focus, full width when stacked");
+  {
+    // every check of this block is collected, so a failing run names all of them
+    const failed = [];
+    const check = (ok, what) => { if (!ok) failed.push(what); };
+    const rRepo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-rail-repo-"));
+    git(rRepo, "init", "-q", "-b", "main");
+    fs.writeFileSync(path.join(rRepo, "a.txt"), "one\n");
+    git(rRepo, "add", "-A");
+    git(rRepo, "commit", "-q", "-m", "init");
+    const rUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-rail-user-"));
+    const rAura = await startAura({
+      cwd: rRepo, stub: ["grok"], env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-rail-home-")), HOME: rUser, USERPROFILE: rUser },
+      args: ["--test-argv", `grok=${JSON.stringify([PY, path.join(root, "web/e2e/perf-agent.py"), "perf"])}`],
+    });
+    const rCtx = await browser.newContext({ viewport: { width: 1920, height: 900 } });
+    const rErrors = [];
+    try {
+      // which commits rendered the Context tab's panel: a stand-in for the React devtools hook walks each committed tree and
+      // finds the component whose own element is [data-testid=context-panel] (names are minified in the build)
+      await rCtx.addInitScript(() => {
+        const R = window.__railRenders = { on: false, panel: 0, commits: 0, pushes: 0 };
+        // the server's context pushes (a real change of the view: each may render the panel, at most twice with a re-read)
+        const WS = window.WebSocket;
+        window.WebSocket = class extends WS { constructor(...a) { super(...a); this.addEventListener("message", (e) => { if (R.on && typeof e.data === "string" && e.data.includes('"type":"context"')) R.pushes++; }); } };
+        const ran = (f) => f.alternate === null || (f.flags & 1) === 1;
+        const visit = (f) => {
+          if ([0, 1, 11, 14, 15].includes(f.tag) && ran(f) && f.child && f.child.stateNode instanceof Element && f.child.stateNode.getAttribute("data-testid") === "context-panel") R.panel++;
+          if (f.alternate && f.child === f.alternate.child) return;
+          for (let c = f.child; c; c = c.sibling) visit(c);
+        };
+        window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = { supportsFiber: true, renderers: new Map(), inject() { return 1; }, checkDCE() {}, isDisabled: false,
+          onCommitFiberRoot(id, root) { if (R.on) { R.commits++; visit(root.current); } }, onCommitFiberUnmount() {}, onPostCommitFiberRoot() {} };
+      });
+      const rp = await rCtx.newPage();
+      rp.on("pageerror", (e) => rErrors.push(String(e)));
+      await rp.goto(rAura.url, { waitUntil: "networkidle" });
+      const rPost = (p, body) => rp.evaluate(([p, body]) => fetch(p, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()), [p, body]);
+      const rStart = async () => (await rPost("/api/v1/sessions", { agent: "grok", cwd: fs.realpathSync.native(rRepo), permission: "bypass" })).id;
+      const idle = (id, turns) => until(async () => { const d = await api(rp, `/sessions/${id}`); return d.status === "idle" && d.turns.length === turns; }, `${id} idle after turn ${turns}`);
+      // one finished session: the earlier-sessions rail
+      const old = await rStart();
+      await rPost(`/api/v1/sessions/${old}/prompt`, { text: "SHORT" });
+      await idle(old, 1);
+      await closeSession(rp, old);
+      const sid2 = await rStart();
+      await rPost(`/api/v1/sessions/${sid2}/prompt`, { text: "STREAM 600 a long reply" });
+      await idle(sid2, 1);
+      await rp.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+      await rp.evaluate((id) => { location.hash = `#/sessions/${id}`; }, sid2);
+      await rp.reload({ waitUntil: "networkidle" });
+      await rp.getByText("END-OF-STREAM").waitFor();
+      await rp.waitForTimeout(400);
+      // the latest message's bottom vs the transcript's visible bottom (0: pinned at the latest message)
+      const tail = () => rp.evaluate(() => {
+        const sc = document.querySelector(".sx-scroll"), last = [...sc.querySelectorAll(".sx-msg")].pop();
+        return { gap: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight), lastBelow: Math.round(last.getBoundingClientRect().bottom - sc.getBoundingClientRect().bottom), width: Math.round(sc.clientWidth), height: sc.scrollHeight };
+      });
+      const t0 = await tail();
+      assert.ok(t0.gap <= 1 && t0.height > t0.width, `the long reply fills the transcript, which is at its end (${JSON.stringify(t0)})`);
+      await rp.locator(".sx-tape-in").click();
+      await rp.getByTestId("context-panel").waitFor();
+      await rp.waitForTimeout(400);
+      const t1 = await tail();
+      assert.ok(t1.width < t0.width - 200 && t1.height > t0.height, `the Context tab narrows the transcript and its reply wraps longer (${JSON.stringify([t0, t1])})`);
+      check(t1.gap <= 1 && t1.lastBelow <= 1, `the reader at the latest message stays there when the transcript narrows (${JSON.stringify(t1)})`);
+      await rp.keyboard.press("Escape");
+      await rp.getByTestId("context-panel").waitFor({ state: "detached" });
+      await rp.waitForTimeout(400);
+      const t2 = await tail();
+      check(t2.gap <= 1 && t2.lastBelow <= 1, `and when it widens again (${JSON.stringify(t2)})`);
+      // streamed text does not render the Context tab again (its view does not change): under 100 chunks the fake agent sends text only
+      await rp.locator(".sx-tape-in").click();
+      await rp.getByTestId("context-panel").waitFor();
+      await rp.waitForTimeout(600);
+      await rp.evaluate(() => { window.__railRenders.on = true; });
+      await rPost(`/api/v1/sessions/${sid2}/prompt`, { text: "STREAM 95 more" });
+      await idle(sid2, 2);
+      await rp.waitForTimeout(500);
+      const rr = await rp.evaluate(() => { const R = window.__railRenders; R.on = false; return { panel: R.panel, commits: R.commits, pushes: R.pushes }; });
+      console.log("Context tab renders during a 95-chunk text-only stream (no tool call):", JSON.stringify(rr));
+      assert.ok(rr.commits >= 20, `the stream committed (${rr.commits})`);
+      check(rr.panel <= 2 * rr.pushes + 1, `the Context tab rendered ${rr.panel} times in ${rr.commits} streamed commits, for ${rr.pushes} context pushes (budget: two per push, one more)`);
+      // the rail folds when the wide Context tab needs the room and unfolds when it is back; the keyboard focus goes along
+      await rp.setViewportSize({ width: 1600, height: 900 });
+      await rp.locator(".sx-rail .sx-ch").first().focus();
+      await rp.setViewportSize({ width: 1563, height: 900 });
+      await rp.locator(".sx-rail-tab").waitFor();
+      check(await rp.evaluate(() => document.activeElement?.classList.contains("sx-rail-tab")), "the rail folds: the focus moves to its fold button");
+      await rp.setViewportSize({ width: 1600, height: 900 });
+      await rp.locator(".sx-rail").waitFor();
+      check(await rp.evaluate(() => !!document.activeElement?.closest(".sx-rail")), "the rail unfolds: the focus goes back into it");
+      // stacked below 901 px: the Context panel is the full width of the column
+      await rp.setViewportSize({ width: 880, height: 900 });
+      await rp.waitForTimeout(300);
+      const stack = await rp.evaluate(() => { const r = document.querySelector("[data-testid=readout]").getBoundingClientRect(), s = document.querySelector(".sx-stage").getBoundingClientRect(); return { readout: Math.round(r.width), stage: Math.round(s.width), below: r.top >= s.bottom - 1 }; });
+      check(stack.below && Math.abs(stack.readout - stack.stage) <= 1, `stacked, the Context panel is the column's full width (${JSON.stringify(stack)})`);
+      await rp.screenshot({ path: path.join(root, "web/e2e/screenshots/20c-session-context-stacked-880.png"), fullPage: true });
+    } finally {
+      await rCtx.close();
+      stopAura(rAura.child);
+    }
+    assert.deepEqual(rErrors, [], "no page errors");
+    assert.deepEqual(failed, [], "the Context tab on a long streamed reply");
+  }
   await page.setViewportSize({ width: 1440, height: 900 });
   await setTheme("light");
   await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, gid);

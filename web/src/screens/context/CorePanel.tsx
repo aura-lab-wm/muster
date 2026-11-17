@@ -41,7 +41,8 @@ const LayerLog = memo(function LayerLog({ core, cols }: { core: Core; cols: numb
  *  never disagree, even when the agent's per-call usage and its own breakdown differ). */
 export interface PanelView { threshold: number | null; max: number; total: number; segs: TapeSeg[]; /** the cache figure of the panel's own measurement (null: none that belongs to it) */ cache: number | null }
 
-export function CorePanel({ id, who, fallbackMax, onView, panelId }: {
+/** Memoised on its props (all stable while the session is shown): a streamed chunk renders the panel beside it, not this. */
+export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView, panelId }: {
   id: string; who: string; fallbackMax: number | null;
   /** The view's own compaction point and core, for the bar above the transcript (it has only the log's otherwise). */
   onView: (v: PanelView | null) => void; panelId: string;
@@ -79,4 +80,4 @@ export function CorePanel({ id, who, fallbackMax, onView, panelId }: {
       <NotVisible view={view} model={model} who={who} compact />
     </div>
   );
-}
+});
