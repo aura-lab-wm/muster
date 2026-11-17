@@ -295,8 +295,15 @@ impl ContextAgg {
             return changed;
         };
         changed |= self.used.replace(u) != Some(u);
-        // a cache read larger than the context it is part of is no call's own (a turn's sum)
-        let cache = e["cache_read"].as_u64().filter(|c| *c <= u);
+        // the call's own cache read: `context_cache_read` (`null`: the agent gives none), never
+        // `cache_read`, which may be the turn's or the thread's sum (Grok, Codex); a row recorded
+        // before the field has only that one. Either way a cache read larger than the context it is
+        // part of is no call's own.
+        let cache = match e.get("context_cache_read") {
+            Some(own) => own.as_u64(),
+            None => e["cache_read"].as_u64(),
+        }
+        .filter(|c| *c <= u);
         if self.open {
             let turn = self.turns + 1;
             // the same call reported again (Claude's `result` repeats its last call's context)
@@ -1094,6 +1101,7 @@ mod tests {
                     cache_read: None,
                     cache_write: None,
                     context_used: Some(1000 * turn),
+                    context_cache_read: None,
                     context_size: Some(100_000),
                     cost_usd: None,
                     source: UsageSource::Stream,
@@ -1232,6 +1240,54 @@ mod tests {
         ];
         let v = tview(rows.iter(), "s", "codex", true, &[]);
         assert!(v["series"][0]["cache_read"].is_null(), "{v}");
+    }
+
+    /// A usage event's `cache_read` is the TURN's (Grok sums its calls, Codex counts the thread):
+    /// beside it the driver gives the call's own figure as `context_cache_read`, and the point takes
+    /// that one, whether the cumulative figure is smaller than the context (it inflated the point)
+    /// or larger (it left the point with none). A `null` there says the agent gave no per-call
+    /// figure: the turn's is not used instead. A row recorded before the field keeps the old rule.
+    #[test]
+    fn a_point_takes_the_calls_own_cache_read_not_the_turns() {
+        let call = |used: u64, turn_cache: u64, own: Value, t: u64| {
+            json!({"type": "usage", "context_used": used, "cache_read": turn_cache,
+                   "context_cache_read": own, "t": t})
+        };
+        let rows = [
+            json!({"type": "user_prompt", "text": "x"}),
+            // grok's PROVEN turn: each call read 2,176 cached tokens; the turn's sum is 4,352
+            call(28_516, 2_176, json!(2_176), 10),
+            call(28_990, 4_352, json!(2_176), 20),
+            // codex's real two calls: the thread's 38,144 is more than the 25,037 context
+            call(24_959, 13_312, json!(13_312), 30),
+            call(25_037, 38_144, json!(24_832), 40),
+            // an agent with no per-call figure: the point gets none, not the turn's 100
+            call(25_100, 100, Value::Null, 50),
+            json!({"type": "turn_end", "t": 60}),
+            // a row of an older transcript (no such field): the old rule
+            json!({"type": "user_prompt", "text": "y"}),
+            usage(26_000, 900, 70),
+            json!({"type": "turn_end", "t": 80}),
+        ];
+        let v = tview(rows.iter(), "s", "grok", true, &[]);
+        let got: Vec<Value> = v["series"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["cache_read"].clone())
+            .collect();
+        assert_eq!(
+            got,
+            [
+                json!(2_176),
+                json!(2_176),
+                json!(13_312),
+                json!(24_832),
+                Value::Null,
+                json!(900)
+            ],
+            "{v}"
+        );
     }
 
     /// An agent that reports no tool tokens gets aura's estimates (call: title + diff, result: the

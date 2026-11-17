@@ -350,7 +350,9 @@ impl AcpContext {
 
     /// grok's `response_completed` usage of one model call: the turn's sums so far, and the
     /// context the call ran with, as one usage event (each field replaces the turn's earlier one;
-    /// the prompt result carries the same sums at the end).
+    /// the prompt result carries the same sums at the end). The call's own cache read goes beside
+    /// its context (`context_cache_read`): `cache_read` is the turn's sum, as the turn's other
+    /// figures are, and is no part of the one call's context.
     pub(crate) fn call_completed(&mut self, u: &Value, model: Option<&str>) -> Option<Body> {
         let input = n(u, "input_tokens");
         let output = n(u, "output_tokens");
@@ -382,6 +384,7 @@ impl AcpContext {
             cache_read: Some(s.cache_read),
             cache_write: Some(s.cache_write),
             context_used: Some(prompt),
+            context_cache_read: n(u, "cache_read_input_tokens"),
             context_size: self.window(model),
             cost_usd: None,
             source: UsageSource::Stream,
@@ -389,20 +392,22 @@ impl AcpContext {
     }
 
     /// The prompt result: grok's `_meta` holds the last model call flat (`inputTokens`, with the
-    /// cache) next to the turn's sums (`_meta.usage`). Returns that call's prompt: the context the
-    /// turn ended with.
-    pub(crate) fn prompt_result(&mut self, r: &Value) -> Option<u64> {
+    /// cache) next to the turn's sums (`_meta.usage`). Returns that call's prompt, the context the
+    /// turn ended with, and that call's own cache read when the flat figures carry it
+    /// (`cachedReadTokens`; `_meta.usage` has the turn's sum, which is no call's).
+    pub(crate) fn prompt_result(&mut self, r: &Value) -> Option<(u64, Option<u64>)> {
         let meta = r.get("_meta")?;
         if !meta.get("usage").is_some_and(Value::is_object) {
             return None;
         }
         let prompt = n(meta, "inputTokens")?;
+        let cache = n(meta, "cachedReadTokens").filter(|c| *c <= prompt);
         self.last_prompt = Some(prompt);
         self.last_total = n(meta, "totalTokens")
             .or_else(|| n(meta, "outputTokens").map(|o| prompt.saturating_add(o)))
             .or(Some(prompt));
         self.sources.insert("session/prompt _meta");
-        Some(prompt)
+        Some((prompt, cache))
     }
 
     /// qwen's answer to its context request (`None`: not a report).
@@ -703,8 +708,20 @@ mod tests {
         c.models(&json!({"models": {"availableModels": [
             {"modelId": "grok-4.7", "_meta": {"totalContextTokens": 256000}}]}}));
         c.turn_begins();
-        c.call_completed(&json!({"input_tokens": 26340, "output_tokens": 110,
+        let first = c.call_completed(&json!({"input_tokens": 26340, "output_tokens": 110,
             "cache_read_input_tokens": 2176, "cache_creation_input_tokens": 0, "reasoning_tokens": 22}), Some("grok-4.7"));
+        assert!(
+            matches!(
+                first,
+                Some(Body::Usage {
+                    cache_read: Some(2176),
+                    context_used: Some(28516),
+                    context_cache_read: Some(2176),
+                    ..
+                })
+            ),
+            "{first:?}"
+        );
         let last = c.call_completed(&json!({"input_tokens": 26814, "output_tokens": 73,
             "cache_read_input_tokens": 2176, "cache_creation_input_tokens": 0, "reasoning_tokens": 72}), Some("grok-4.7"));
         match last {
@@ -714,6 +731,7 @@ mod tests {
                 thought,
                 cache_read,
                 context_used,
+                context_cache_read,
                 context_size,
                 ..
             }) => {
@@ -724,12 +742,23 @@ mod tests {
                 );
                 // = the flat `_meta.inputTokens` of the prompt result
                 assert_eq!((context_used, context_size), (Some(28990), Some(256000)));
+                // the call's own cache read, not the turn's 4352 (a point would show double)
+                assert_eq!(context_cache_read, Some(2176));
             }
             other => panic!("{other:?}"),
         }
         let r = json!({"stopReason": "end_turn", "_meta": {"inputTokens": 28990, "outputTokens": 73,
             "totalTokens": 29070, "usage": {"inputTokens": 57506, "modelCalls": 2}}});
-        assert_eq!(c.prompt_result(&r), Some(28990));
+        assert_eq!(c.prompt_result(&r), Some((28990, None)));
+        // the flat figures with the call's own cache read (the fixture's shape); a figure larger
+        // than the prompt it is part of is no call's own
+        let flat = |cached: u64| {
+            json!({"_meta": {"inputTokens": 28990, "cachedReadTokens": cached,
+                "usage": {"inputTokens": 57506, "cachedReadTokens": 4352}}})
+        };
+        assert_eq!(c.prompt_result(&flat(2176)), Some((28990, Some(2176))));
+        assert_eq!(c.prompt_result(&flat(30000)), Some((28990, None)));
+        c.prompt_result(&r);
         let s = c.snapshot(2, Some("grok-4.7"), None).unwrap();
         assert_eq!((s.turn, s.total, s.max), (2, 29070, 256000));
     }

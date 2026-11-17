@@ -104,6 +104,8 @@ fn merge_usage(cur: &mut Value, body: &Body) {
         context_size,
         cost_usd,
         source,
+        // one call's figure, not a turn's: the turn record keeps the turn's numbers only
+        context_cache_read: _,
     } = body
     else {
         return;
@@ -239,6 +241,7 @@ mod tests {
                 cache_read: Some(5),
                 cache_write: None,
                 context_used: None,
+                context_cache_read: None,
                 context_size: Some(1000),
                 cost_usd: cost,
                 source: UsageSource::Stream,

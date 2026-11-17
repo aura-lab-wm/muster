@@ -229,8 +229,15 @@ fn merge_call_usage(start: Option<&Value>, delta: &Value) -> Value {
     Value::Object(m)
 }
 
-/// Usage numbers from a message or result `usage` object.
-fn usage_body(u: &Value, ctx_used: Option<u64>, ctx_size: Option<u64>, cost: Option<f64>) -> Body {
+/// Usage numbers from a message or result `usage` object. `call_cache`: the cache read of the one
+/// API call whose context `ctx_used` is (a `result`'s `cache_read` sums the turn's calls: `None`).
+fn usage_body(
+    u: &Value,
+    ctx_used: Option<u64>,
+    call_cache: Option<u64>,
+    ctx_size: Option<u64>,
+    cost: Option<f64>,
+) -> Body {
     Body::Usage {
         input: n(u, "input_tokens"),
         output: n(u, "output_tokens"),
@@ -240,6 +247,7 @@ fn usage_body(u: &Value, ctx_used: Option<u64>, ctx_size: Option<u64>, cost: Opt
         cache_read: n(u, "cache_read_input_tokens"),
         cache_write: n(u, "cache_creation_input_tokens"),
         context_used: ctx_used,
+        context_cache_read: call_cache,
         context_size: ctx_size,
         cost_usd: cost,
         source: UsageSource::Stream,
@@ -393,7 +401,8 @@ impl ClaudeStream {
                     // `message_start`, and the delta's own numbers win where it has them.
                     let merged = merge_call_usage(self.call_usage.as_ref(), u);
                     let used = context_used(&merged).or(self.ctx_used);
-                    cx.emit(usage_body(&merged, used, None, None));
+                    let own = n(&merged, "cache_read_input_tokens");
+                    cx.emit(usage_body(&merged, used, own, None, None));
                 }
             }
             "message_stop" => {
@@ -522,7 +531,7 @@ impl ClaudeStream {
             .and_then(|x| n(x, "contextWindow"));
         if let Some(u) = v.get("usage") {
             let used = self.ctx_used.or_else(|| context_used(u));
-            cx.emit(usage_body(u, used, ctx_size, cost));
+            cx.emit(usage_body(u, used, None, ctx_size, cost));
         }
         if v.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
             // Execution failures carry `errors` (a list); plain API failures carry `result`.
@@ -1694,7 +1703,11 @@ mod tests {
         p.frame(Frame::Other(result.clone()), &mut cx); // turn 1 ends: its end is deferred
         p.command(Command::Prompt { text: "two".into() }, &mut cx); // turn 2 runs
         answer(&mut p, &mut cx, 1, 100); // the delayed mid-turn answer of turn 1
-        assert_eq!(ctx_asks(&cx), ["aura-ctx-1", "aura-ctx-2"], "the deferred one");
+        assert_eq!(
+            ctx_asks(&cx),
+            ["aura-ctx-1", "aura-ctx-2"],
+            "the deferred one"
+        );
         answer(&mut p, &mut cx, 2, 150); // answered while turn 2 runs: turn 2's context
         assert_eq!(snapshots(&cx), [(1, 100), (2, 150)], "{:?}", cx.events);
         p.frame(Frame::Other(result), &mut cx); // turn 2 ends: its end is asked for
