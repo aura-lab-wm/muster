@@ -48,8 +48,7 @@ fn key(repo: &Path) -> Value {
         &std::fs::read_to_string(cfg().join(".claude.json")).unwrap_or_default(),
     )
     .unwrap_or(Value::Null);
-    let folder = std::fs::canonicalize(repo).unwrap();
-    c["projects"][folder.to_string_lossy().as_ref()]["disabledMcpServers"].clone()
+    c["projects"][claude_folder_key(repo).as_str()]["disabledMcpServers"].clone()
 }
 
 fn category(v: &Value, id: &str) -> u64 {

@@ -46,10 +46,9 @@ async fn an_unanswered_switch_blocks_edits_until_reconciled() {
     let real: Value =
         serde_json::from_str(&std::fs::read_to_string(cfg.path().join(".claude.json")).unwrap())
             .unwrap();
-    let folder = std::fs::canonicalize(s.repo()).unwrap();
     assert_eq!(
         v["version"]["claude_folder_key"]["disabledMcpServers"],
-        real["projects"][folder.to_string_lossy().as_ref()]["disabledMcpServers"]
+        real["projects"][claude_folder_key(&s.repo()).as_str()]["disabledMcpServers"]
     );
     let e = s.get_json(&format!("{base}/edit")).await;
     assert!(e["blocked"].is_null(), "{e}");

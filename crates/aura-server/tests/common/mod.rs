@@ -247,3 +247,24 @@ impl Ws {
 pub fn is_event(m: &Value, session: &str, ty: &str) -> bool {
     m["type"] == "event" && m["session"] == session && m["event"]["type"] == ty
 }
+
+/// The key Claude Code files a folder under in its config `projects`: the canonical path, on
+/// Windows without the `\\?\` prefix and with `/` separators (as the server writes it).
+#[allow(dead_code)]
+pub fn claude_folder_key(p: &Path) -> String {
+    let c = std::fs::canonicalize(p)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    if !cfg!(windows) {
+        return c;
+    }
+    let plain = if let Some(rest) = c.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = c.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        c
+    };
+    plain.replace('\\', "/")
+}
