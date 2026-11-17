@@ -324,6 +324,8 @@ export type AuraEvent = Base &
     | { type: "message_end"; role: "agent" | "thought" }
     | { type: "tool_call"; id: string; kind: ToolKind; title: string; status: ToolStatus; locations: string[]; /** the agent's own tool name, when it gives one */ tool?: string | null }
     | { type: "tool_update"; id: string; status: ToolStatus; output_delta: string | null; diff: Diff | null }
+    /** Bytes of a tool call's input streamed so far (Claude), no text: only the live token estimate reads it. */
+    | { type: "tool_input"; bytes: number }
     | { type: "plan"; entries: PlanEntry[] }
     | {
         type: "usage";
