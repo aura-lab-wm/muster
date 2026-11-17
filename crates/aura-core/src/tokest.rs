@@ -57,9 +57,14 @@ pub fn family_of(model: Option<&str>, agent: Option<&str>) -> Family {
             _ => Family::Default,
         };
     }
-    let claude = ["claude-opus", "claude-sonnet", "claude-haiku", "claude-fable"]
-        .iter()
-        .any(|p| m.starts_with(p))
+    let claude = [
+        "claude-opus",
+        "claude-sonnet",
+        "claude-haiku",
+        "claude-fable",
+    ]
+    .iter()
+    .any(|p| m.starts_with(p))
         || ["opus", "sonnet", "haiku", "fable"]
             .iter()
             .any(|a| m == *a || m.starts_with(&format!("{a}[")));
@@ -193,7 +198,8 @@ mod tests {
     use serde_json::Value;
 
     fn vectors() -> Value {
-        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/tokest.json");
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/tokest.json");
         serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
     }
 
@@ -267,7 +273,11 @@ mod tests {
                     let name = t["name"].as_str().unwrap();
                     assert_eq!(v.out, e["out"].as_u64().unwrap(), "{name} step {i}");
                     assert_eq!(v.think, e["think"].as_u64().unwrap(), "{name} step {i}");
-                    assert_eq!(v.estimated, e["estimated"].as_bool().unwrap(), "{name} step {i}");
+                    assert_eq!(
+                        v.estimated,
+                        e["estimated"].as_bool().unwrap(),
+                        "{name} step {i}"
+                    );
                     assert_eq!(
                         v.think_estimated,
                         e["think_estimated"].as_bool().unwrap(),
@@ -282,7 +292,10 @@ mod tests {
     fn only_the_claude_stream_driver_reports_per_call() {
         use serde_json::json;
         assert!(per_call_driver(Some("claude"), Some(&json!({}))));
-        assert!(per_call_driver(Some("fake"), Some(&json!({"claude_code_version": "0.0.0-fake"}))));
+        assert!(per_call_driver(
+            Some("fake"),
+            Some(&json!({"claude_code_version": "0.0.0-fake"}))
+        ));
         assert!(!per_call_driver(Some("codex"), Some(&json!({"tools": 3}))));
         assert!(!per_call_driver(Some("grok"), None));
     }

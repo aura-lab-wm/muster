@@ -1446,11 +1446,21 @@ mod tests {
     /// before the call's real usage replaces the estimate.
     #[test]
     fn streamed_tool_input_is_counted_in_bytes_before_the_call_usage() {
-        let se = |ev: Value| json!({"type": "stream_event", "parent_tool_use_id": null, "event": ev});
-        let parts = ["{\"file_path\": \"/w/a.rs\", ", "\"content\": \"", &"x".repeat(100), "\"}"];
+        let se =
+            |ev: Value| json!({"type": "stream_event", "parent_tool_use_id": null, "event": ev});
+        let parts = [
+            "{\"file_path\": \"/w/a.rs\", ",
+            "\"content\": \"",
+            &"x".repeat(100),
+            "\"}",
+        ];
         let mut frames = vec![
-            se(json!({"type": "message_start", "message": {"id": "m1", "model": "claude-haiku-5-5", "usage": {"input_tokens": 3, "output_tokens": 1}}})),
-            se(json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Write", "input": {}}})),
+            se(
+                json!({"type": "message_start", "message": {"id": "m1", "model": "claude-haiku-5-5", "usage": {"input_tokens": 3, "output_tokens": 1}}}),
+            ),
+            se(
+                json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Write", "input": {}}}),
+            ),
         ];
         for p in parts {
             frames.push(se(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": p}})));
@@ -1472,9 +1482,26 @@ mod tests {
         assert_eq!(sizes.iter().sum::<u64>(), total as u64, "{sizes:?}");
         assert!(sizes.len() >= 2 && sizes[0] >= TOOL_INPUT_STEP, "{sizes:?}");
         let pos = |f: &dyn Fn(&Body) -> bool| cx.events.iter().position(|e| f(&e.body));
-        let last_input = cx.events.iter().rposition(|e| matches!(e.body, Body::ToolInput { .. })).unwrap();
+        let last_input = cx
+            .events
+            .iter()
+            .rposition(|e| matches!(e.body, Body::ToolInput { .. }))
+            .unwrap();
         assert!(last_input < pos(&|b| matches!(b, Body::ToolCall { .. })).unwrap());
-        assert!(last_input < pos(&|b| matches!(b, Body::Usage { output: Some(61), .. })).unwrap());
-        assert!(!cx.events.iter().any(|e| matches!(&e.body, Body::Chunk { text, .. } if text.contains("file_path"))));
+        assert!(
+            last_input
+                < pos(&|b| matches!(
+                    b,
+                    Body::Usage {
+                        output: Some(61),
+                        ..
+                    }
+                ))
+                .unwrap()
+        );
+        assert!(!cx
+            .events
+            .iter()
+            .any(|e| matches!(&e.body, Body::Chunk { text, .. } if text.contains("file_path"))));
     }
 }
