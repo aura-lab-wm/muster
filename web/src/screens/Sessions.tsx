@@ -1,6 +1,6 @@
 import { humanExit } from "../state/steps";
 import { stepStopped } from "../state/steps";
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { PermOption, Route, SessionStatus } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
@@ -8,7 +8,7 @@ import { Chip, Meter, Rich } from "../components/ui";
 import { StatusStrip } from "../components/StatusStrip";
 import { openContext } from "../state/contextOpen";
 import { barFigures, compactShare, fitCache, sessionCompactShare, tapeLayers } from "../state/coreSample";
-import { readMode, readOpen, writeMode, writeOpen, type PanelMode } from "../state/ctxPanel";
+import { contextWidth, railFolds, rightPanel, setPanelView, tabForKey, usePanelView, useRightPanel, useWindowWidth, type RightTab } from "../state/rightPanel";
 import { CorePanel, type PanelView } from "./context/CorePanel";
 import { CoreTape, type TapeSeg } from "./context/Strata";
 import { shellKind } from "../state/menubar";
@@ -163,24 +163,48 @@ const Rail = memo(function Rail({ current }: { current: string | null }) {
   const agents = useStoreSel((c) => c.agents);
   const earlier = useMemo(() => sessions.filter(isEnded), [sessions]);
   // On a narrow window the rail starts folded so the stage keeps room for the composer.
-  const [open, setOpen] = useState(() => typeof window === "undefined" || window.innerWidth >= 1280);
+  const [open, setOpenState] = useState(() => typeof window === "undefined" || window.innerWidth >= 1280);
+  // while the wide Context tab is open and the transcript would get too narrow, the rail folds (unfolding it then is
+  // the reader's choice and holds until the room comes back)
+  const { tab, shown: panelShown } = useRightPanel();
+  const squeezed = railFolds(useWindowWidth(), panelShown && tab === "context");
+  const [force, setForce] = useState(false);
+  useEffect(() => { if (!squeezed) setForce(false); }, [squeezed]);
+  const setOpen = (v: boolean) => { setOpenState(v); setForce(v && squeezed); };
   const [all, setAll] = useState(false);
+  // Folding swaps the list for a button (and back): when the keyboard focus was in the node going away, it moves to the
+  // one that replaces it (the fold button; unfolded, the selected session or the collapse button), never to the page.
+  const folded = !open || (squeezed && !force);
+  const node = useRef<HTMLElement | null>(null);
+  const was = useRef(folded);
+  const carry = useRef(false);
+  if (was.current !== folded) {
+    was.current = folded;
+    carry.current = !!node.current && typeof document !== "undefined" && node.current.contains(document.activeElement);
+  }
+  useLayoutEffect(() => {
+    if (!carry.current) return;
+    carry.current = false;
+    const el = node.current;
+    const to = !el ? null : folded ? el : (el.querySelector<HTMLElement>(".sx-ch[aria-current]") ?? el.querySelector<HTMLElement>(".sx-rail-h button"));
+    to?.focus({ preventScroll: true });
+  }, [folded]);
   const shown = all || earlier.length <= EARLIER_CAP ? earlier : earlier.slice(0, EARLIER_CAP);
   // the logs of the rows shown (an ended session rarely has one): a streamed chunk elsewhere does not render the rail
   const logs = useStoreSel((c) => shown.map((s) => c.logs[s.id]), sameList);
   const dn = (name: string) => displayOf(agents, name);
   // With no finished sessions there is nothing to list: the screen gets the whole width.
   if (earlier.length === 0) return null;
-  if (!open) {
+  if (folded) {
     return (
-      <button type="button" className="sx-rail-tab" aria-expanded="false" aria-label={`Earlier sessions, ${earlier.length}`} onClick={() => setOpen(true)}>
+      <button ref={(el) => { node.current = el; }} type="button" className="sx-rail-tab" aria-expanded="false" aria-label={`Earlier sessions, ${earlier.length}`} onClick={() => setOpen(true)}>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
         <span>Earlier {earlier.length}</span>
       </button>
     );
   }
   return (
-    <aside className="sx-rail" aria-label="Earlier sessions">
+    <aside ref={(el) => { node.current = el; }} className="sx-rail" aria-label="Earlier sessions">
       <div className="sx-rail-h">
         <span className="lbl">Earlier · {earlier.length}</span>
         <button type="button" className="sx-ib" aria-label={`Earlier sessions, ${earlier.length}, collapse`} onClick={() => setOpen(false)}>
@@ -345,7 +369,7 @@ function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState 
         <div className="sx-eyebrow lbl" data-testid="ended-head"><i className="sx-led off" aria-hidden="true" /><span>{sessionHeadline(summary, turnN)}</span></div>
       )}
       <RouteLine summary={summary} route={route} agentName={displayOf(agents, summary.agent)} version={agent?.version ?? null} log={log} />
-      <Tape summary={summary} log={log} agentName={displayOf(agents, summary.agent)} />
+      <Tape summary={summary} log={log} />
       <Transcript summary={summary} log={log} hist={hist} agentName={displayOf(agents, summary.agent).split(" ")[0]} />
       {ended ? <EndedBar summary={summary} route={route} /> : <Composer summary={summary} log={log} routes={doc?.routes ?? NO_ROUTES} route={route} />}
       {!ended && summary.agent === "claude" && <StatusStrip key={summary.id} session={summary.id} />}
@@ -373,7 +397,11 @@ const RouteLine = memo(function RouteLine({ summary, log, route, agentName, vers
       <span className="sx-wire" />
       <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><BrandIcon kind="provider" id={route?.where ?? where} name={where} size={22} /><span className="nm">{where || "Route"}</span><Chip billing={summary.billing} /></div>
       <div className="sx-acts">
-        <button type="button" className="sx-ib" aria-label="Split view" title="Split view ⌘\" onClick={() => window.dispatchEvent(new CustomEvent("aura:toggle-inspector"))}>
+        <button type="button" className="sx-ib sx-ctxbtn" aria-label="Open the context window" title="Open the context window in its own window" onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(summary.id)}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="1" /><rect x="2.5" y="6.5" width="11" height="3" rx="1" /><rect x="2.5" y="10.5" width="11" height="3" rx="1" /></svg>
+          <span className="t">Context</span><span aria-hidden="true">↗</span>
+        </button>
+        <button type="button" className="sx-ib" aria-label="Split view" title="Split view ⌘\" onClick={() => rightPanel.toggleShown()}>
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><rect x="2" y="3" width="12" height="10" /><path d="M8 3v10" /></svg>
         </button>
         <button type="button" className="sx-ib" aria-label="More" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
@@ -392,54 +420,22 @@ const RouteLine = memo(function RouteLine({ summary, log, route, agentName, vers
 
 /** Memoised on what it draws (the context, the cache and the turns): a streamed chunk changes none of them. The bar is
  *  the core sample sideways (solid = measured by the agent, hatched = aura's estimate, the orange mark = where THIS
- *  agent compacts); a click (or Enter/Space) expands it into the same core sample as the Context window, in place
- *  (pushing the transcript down) or floating over the transcript. Only the open panel reads the context view. */
-const Tape = memo(function Tape({ summary, log, agentName }: { summary: SessionRow; log: SessionState | undefined; agentName: string }) {
+ *  agent compacts), the compact indicator above the transcript. A click (or Enter/Space) opens the same core sample in
+ *  full in the right panel's Context tab and gives that tab the focus; the transcript never moves and is never covered. */
+const Tape = memo(function Tape({ summary, log }: { summary: SessionRow; log: SessionState | undefined }) {
   const size0 = log?.context?.size ?? summary.context?.size ?? null;
   const used0 = log?.context?.used ?? summary.context?.used ?? 0;
-  const [open, setOpenState] = useState(() => readOpen(summary.id));
-  const [mode, setModeState] = useState<PanelMode>(() => readMode());
-  const [pv, setPv] = useState<PanelView | null>(null);
-  const [room, setRoom] = useState<{ dock: number; float: number }>({ dock: 360, float: 360 });
-  const sec = useRef<HTMLElement>(null);
-  const bar = useRef<HTMLDivElement>(null);
-  const panelId = `ctx-panel-${summary.id}`;
-  useEffect(() => { setOpenState(readOpen(summary.id)); setPv(null); }, [summary.id]);
-  const setOpen = (v: boolean, focusBar = false) => { setOpenState(v); writeOpen(summary.id, v); if (!v && focusBar) bar.current?.focus(); };
-  const setMode = (m: PanelMode) => { setModeState(m); writeMode(m); };
-  const close = () => { setPv(null); setOpen(false, true); };
-  useEscape(open, close);
-  // the room the panel has: in place, at most 55% of the stage (the transcript keeps the rest); floating, down to the
-  // transcript's bottom (never over the composer)
-  useLayoutEffect(() => {
-    if (!open) return;
-    const measure = () => {
-      const el = sec.current, stage = el?.closest(".sx-stage"), scroll = el?.nextElementSibling as HTMLElement | null;
-      if (!el || !stage) return;
-      const st = stage.getBoundingClientRect(), barBottom = (bar.current ?? el).getBoundingClientRect().bottom;
-      const floatRoom = Math.round((scroll ? scroll.getBoundingClientRect().bottom : st.bottom) - barBottom - 10);
-      const dock = Math.round(Math.min(440, st.height * 0.55));
-      const float = Math.max(120, Math.min(520, floatRoom));
-      setRoom((r) => (r.dock === dock && r.float === float ? r : { dock, float }));
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [open, mode]);
-  // floating: a click outside folds it
-  useEffect(() => {
-    if (!open || mode !== "float") return;
-    const down = (e: MouseEvent) => { if (sec.current && !sec.current.contains(e.target as Node)) { setPv(null); setOpen(false); } };
-    document.addEventListener("mousedown", down);
-    return () => document.removeEventListener("mousedown", down);
-  }, [open, mode]);
-  // open, the bar draws the panel's own core (the agent's breakdown); folded, the session's usage reports
+  const { tab, shown } = useRightPanel();
+  const open = shown && tab === "context";
+  // open, the bar draws the panel's own core (the agent's breakdown); otherwise the session's usage reports
+  const panelView = usePanelView(summary.id);
+  const pv = open ? panelView : null;
   const size = pv && pv.max > 0 ? pv.max : size0;
   const used = pv ? pv.total : used0;
   if (!size) return null;
   // one compaction point everywhere: the open panel's view, else the summary's (the same value), else the events'
   const compactAt = pv ? compactShare(pv.threshold, size, null) : sessionCompactShare(summary.context, log?.compactAt);
-  // the cache figure of the source drawn: the panel's (its own measurement) while open, the session's events folded
+  // the cache figure of the source drawn: the panel's (its own measurement) while open, the session's events otherwise
   const f = barFigures(used, size, pv ? pv.cache : log?.cacheRead ?? null, compactAt);
   const layers = tapeLayers(log ? contextTape(log) : [], used);
   let turnIx = 0;
@@ -448,37 +444,29 @@ const Tape = memo(function Tape({ summary, log, agentName }: { summary: SessionR
     alt: l.kind !== "start" ? turnIx++ % 2 === 1 : false, text: l.turn != null ? pad2(l.turn) : undefined,
     title: `${l.kind === "start" ? "At the first call (bedrock + loaded at start)" : l.kind === "older" ? "What the last compaction left" : l.turn != null ? `Turn ${l.turn}` : "In context"}: ${l.prov === "estimate" ? "≈" : ""}${tokens(l.tokens)}`,
   }));
-  const toggle = () => { if (open) setPv(null); setOpen(!open, open); };
   const label = `Context ${tokens(used)} of ${tokens(size)}. ${f.cache != null ? `${tokens(f.cache)} served from cache. ` : ""}${f.label ? `${f.label[0].toUpperCase()}${f.label.slice(1)}.` : ""}`;
   return (
-    <section ref={sec} className={`sx-tape${open ? ` open ${mode}` : ""}`} aria-label="Context">
-      <div className="sx-tape-row">
-        <div ref={bar} className="sx-tape-in" role="button" tabIndex={0} aria-expanded={open} aria-controls={panelId} aria-label={`${label} ${open ? "Fold" : "Expand"} the context in detail.`} title={open ? "Fold (Esc)" : "Show everything about the context"}
-          onClick={toggle} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } }}>
-          <CoreTape segs={segs} size={size} compactAt={compactAt} label={label} />
-          <div className="sx-rl" aria-hidden="true">
-            <span style={{ left: 0 }}>0</span>
-            <span style={{ left: "25%" }}>{tokens(size * 0.25)}</span>
-            <span style={{ left: "50%" }}>{tokens(size * 0.5)}</span>
-            {f.label && compactAt != null && <span className="cmp" style={{ left: `${Math.min(compactAt, 0.86) * 100}%` }}>{f.label.toUpperCase()}</span>}
-            <span style={{ right: 0 }}>{tokens(size)}</span>
-          </div>
-          <div className="sx-tf">
-            <span><b>{tokens(used)}</b> of {tokens(size)} · <b>{Math.round(f.pct)}%</b></span>
-            {f.cache != null && <span className="c"><b>{tokens(f.cache)}</b> from cache</span>}
-            {f.toCompaction != null && <span><b>{tokens(f.toCompaction)}</b> to compaction</span>}
-            <span className="sx-more">{open ? "Fold" : "Details"}<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d={open ? "M2.5 7.5 6 4l3.5 3.5" : "M2.5 4.5 6 8l3.5-3.5"} /></svg></span>
-          </div>
+    <section className={`sx-tape${open ? " open" : ""}`} aria-label="Context">
+      <div className="sx-tape-in" role="button" tabIndex={0} aria-expanded={open} aria-controls={TAB_PANEL.context} aria-label={`${label} Show the context in detail in the side panel.`} title="Show everything about the context in the side panel"
+        onClick={() => rightPanel.openContext()} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); rightPanel.openContext(); } }}>
+        <CoreTape segs={segs} size={size} compactAt={compactAt} label={label} />
+        <div className="sx-rl" aria-hidden="true">
+          <span style={{ left: 0 }}>0</span>
+          <span style={{ left: "25%" }}>{tokens(size * 0.25)}</span>
+          <span style={{ left: "50%" }}>{tokens(size * 0.5)}</span>
+          {f.label && compactAt != null && <span className="cmp" style={{ left: `${Math.min(compactAt, 0.86) * 100}%` }}>{f.label.toUpperCase()}</span>}
+          <span style={{ right: 0 }}>{tokens(size)}</span>
         </div>
-        <button type="button" className="btn sm cx-open" aria-label="Open the context window" title="Inspect the whole context window" onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(summary.id)}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="1" /><rect x="2.5" y="6.5" width="11" height="3" rx="1" /><rect x="2.5" y="10.5" width="11" height="3" rx="1" /></svg>
-          Context <span aria-hidden="true">↗</span>
-        </button>
+        <div className="sx-tf">
+          <span><b>{tokens(used)}</b> of {tokens(size)} · <b>{Math.round(f.pct)}%</b></span>
+          {f.cache != null && <span className="c"><b>{tokens(f.cache)}</b> from cache</span>}
+          {f.toCompaction != null && <span><b>{tokens(f.toCompaction)}</b> to compaction</span>}
+          <span className="sx-det">Details<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4.5 2.5 8 6 4.5 9.5" /></svg></span>
+        </div>
       </div>
-      {open && <CorePanel id={summary.id} who={agentName} fallbackMax={size0} mode={mode} onMode={setMode} onClose={close} onView={setPv} panelId={panelId} height={mode === "float" ? room.float : room.dock} />}
     </section>
   );
-}, (a, b) => a.summary === b.summary && a.agentName === b.agentName && !a.log === !b.log && tapeKey(a.log) === tapeKey(b.log));
+}, (a, b) => a.summary === b.summary && !a.log === !b.log && tapeKey(a.log) === tapeKey(b.log));
 
 // ---- transcript ------------------------------------------------------------------------------
 type UserItem = Extract<Item, { k: "user" }>;
@@ -560,6 +548,22 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
       el.scrollTop = el.scrollHeight;
     }
   });
+
+  // The transcript's own size changes too (the right panel's Context tab narrows it, the window resizes): its messages
+  // wrap again without any new item, so the effect above does not run. A reader at the latest message stays there; a
+  // reader further up keeps the message in view (the browser's scroll anchoring).
+  const hasLog = !!L;
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (!stick.current.pinned || el.scrollHeight - el.scrollTop - el.clientHeight <= 1) return;
+      programmatic.current = true;
+      el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasLog]);
 
   const blocks = useMemo(() => {
     const out: Block[] = [];
@@ -910,30 +914,67 @@ const Composer = memo(function Composer({ summary, log, routes, route }: { summa
   );
 });
 
-// ---- readout ---------------------------------------------------------------------------------
+// ---- readout: the right panel, two tabs ------------------------------------------------------------------------------
+const TAB_ID: Record<RightTab, string> = { session: "sx-tab-session", context: "sx-tab-context" };
+const TAB_PANEL: Record<RightTab, string> = { session: "sx-tabpanel-session", context: "sx-tabpanel-context" };
+
+/** The right panel: the Session tab (the readout: context, last turn, money, changes, events) and the Context tab (the
+ *  core sample in full, widened per display class). The tab is remembered; arrows, Home and End move between the tabs;
+ *  Esc in the Context tab goes back to Session. */
 const Readout = memo(function Readout({ summary, log: given, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
   // An ended session may have no stored events: the readout still works from the summary and turn records.
   const empty = useMemo(() => initSession(summary.id), [summary.id]);
   const log = given ?? empty;
   const settled = !!given || hist === "none" || hist === "error" || isEnded(summary);
-  const [shown, setShown] = useState(true);
-  useEffect(() => {
-    const on = () => setShown((s) => !s);
-    window.addEventListener("aura:toggle-inspector", on);
-    return () => window.removeEventListener("aura:toggle-inspector", on);
-  }, []);
+  const { tab, shown, focus } = useRightPanel();
+  const width = useWindowWidth();
+  const agents = useStoreSel((c) => c.agents);
+  const tabs = useRef<Partial<Record<RightTab, HTMLButtonElement | null>>>({});
+  // the context bar asked for the Context tab: it gets the focus
+  const asked = useRef(focus);
+  useEffect(() => { if (focus !== asked.current) { asked.current = focus; tabs.current.context?.focus({ preventScroll: true }); } }, [focus]);
+  // the bar above the transcript draws the open panel's core; leaving the tab (or the session) hands it back
+  useEffect(() => { if (tab !== "context" || !shown) setPanelView(summary.id, null); }, [tab, shown, summary.id]);
+  useEffect(() => () => setPanelView(summary.id, null), [summary.id]);
+  const onView = useCallback((v: PanelView | null) => setPanelView(summary.id, v), [summary.id]);
+  const pv = usePanelView(summary.id);
   if (!shown) return <aside className="sx-readout" aria-label="Readout" style={{ width: 0, padding: 0, borderLeft: 0 }} />;
+  const ctx = tab === "context";
+  const pick = (t: RightTab) => { rightPanel.setTab(t); tabs.current[t]?.focus({ preventScroll: true }); };
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape" && ctx && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); pick("session"); }
+  };
+  const w = ctx ? contextWidth(width) : null;
+  const size = log.context?.size ?? summary.context?.size ?? null;
+  // the tab's figure is the bar's: the open panel's own core while it is open, the session's usage otherwise
+  const p = ctx && pv && pv.max > 0 ? Math.round(pct(pv.total, pv.max)) : size ? Math.round(pct(log.context?.used ?? summary.context?.used ?? 0, size)) : null;
   return (
-    <aside className="sx-readout" aria-label="Readout">
-      {!settled ? <ReadoutSkeleton /> : (
-        <>
-          <ContextSec summary={summary} log={log} />
-          <TurnSec summary={summary} log={log} />
-          <MoneySec summary={summary} log={log} />
-          <ChangesSec summary={summary} log={log} />
-          {log.plan.length > 0 && <PlanSec log={log} />}
-          <EventsSec log={log} summary={summary} recorded={!!given} />
-        </>
+    <aside className={`sx-readout${ctx ? " ctx" : ""}`} aria-label="Readout" style={w != null ? { width: w } : undefined} onKeyDown={onKey} data-testid="readout">
+      <div className="sx-tabs" role="tablist" aria-label="Side panel">
+        {(["session", "context"] as const).map((t) => (
+          <button key={t} ref={(el) => { tabs.current[t] = el; }} type="button" role="tab" id={TAB_ID[t]} aria-selected={tab === t} aria-controls={TAB_PANEL[t]} tabIndex={tab === t ? 0 : -1}
+            onClick={() => pick(t)} onKeyDown={(e) => { const n = tabForKey(e.key, tab); if (n) { e.preventDefault(); pick(n); } }}>
+            {t === "session" ? "Session" : <>Context{p != null && <span className="pc">{p}%</span>}</>}
+          </button>
+        ))}
+      </div>
+      {ctx ? (
+        <div role="tabpanel" id={TAB_PANEL.context} aria-labelledby={TAB_ID.context} className="sx-tp ctx">
+          <CorePanel id={summary.id} who={displayOf(agents, summary.agent)} fallbackMax={size} onView={onView} panelId={`ctx-panel-${summary.id}`} />
+        </div>
+      ) : (
+        <div role="tabpanel" id={TAB_PANEL.session} aria-labelledby={TAB_ID.session} className="sx-tp">
+          {!settled ? <ReadoutSkeleton /> : (
+            <>
+              <ContextSec summary={summary} log={log} />
+              <TurnSec summary={summary} log={log} />
+              <MoneySec summary={summary} log={log} />
+              <ChangesSec summary={summary} log={log} />
+              {log.plan.length > 0 && <PlanSec log={log} />}
+              <EventsSec log={log} summary={summary} recorded={!!given} />
+            </>
+          )}
+        </div>
       )}
     </aside>
   );
