@@ -62,12 +62,12 @@
   setother  (plain agent) session/set_model answers ok but its reply names fake-model-9 as the current model
   endpointban  the current model fake-model-1 carries an innocent name, but its _meta.baseUrl names argv[3] (the
             denylisted family): the agent sends it to that family's endpoint (fake-model-2 has no endpoint)
-  grokctx   grok's shapes (grok 1.0.77, PROVEN): models with _meta.totalContextTokens, then available_commands_update
+  grokctx   grok's shapes (grok 1.0.88, PROVEN): models with _meta.totalContextTokens, then available_commands_update
             (3 commands, _meta.tools) and _x.ai/mcp/* (fake-mcp ready with 2 tools, "broken one" unavailable); a turn
             sends response_completed usage per model call, a tool_call named only in _meta["x.ai/tool"] (grep) and an
             MCP call through use_tool (fake-mcp__echo), and a prompt result whose _meta has the last call flat and
             the turn's sums under _meta.usage
-  qwenctx   qwen's shapes (qwen 0.21.12): models with _meta.contextLimit, available_commands_update with
+  qwenctx   qwen's shapes (qwen 0.27.1): models with _meta.contextLimit, available_commands_update with
             _meta.availableSkills, the ext method qwen/status/session/context_usage (its own breakdown; total 0 before
             a reply), usage_update per call and a tool_call named in _meta.toolName (mcp__srv__look)
   qwenctxdeny  like qwenctx, but the ext method answers -32601 (an agent without it)

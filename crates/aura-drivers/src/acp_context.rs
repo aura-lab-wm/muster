@@ -6,7 +6,7 @@
 //!
 //! What each agent reports (2026-11-16, this Mac; the raw shapes, with fake values, are the
 //! `*ctx` modes of `tests/fixtures/agent_acp.py`):
-//! * grok 1.0.77, PROVEN (zero-cost handshakes and three real plan turns through aura, wire
+//! * grok 1.0.88, PROVEN (zero-cost handshakes and three real plan turns through aura, wire
 //!   traced): `session/new` lists every model with `_meta.totalContextTokens` (256000 for each
 //!   grok-4.x; `_meta.contextWindows` [256000, 500000]), again in `_x.ai/models/update`;
 //!   `available_commands_update` carries 22 to 31 commands and `_meta.tools` (its 27 built-in tool
@@ -20,7 +20,7 @@
 //!   `totalTokens`) and the turn's sums under `_meta.usage` (57506 over two calls), which are the
 //!   sums of the turn's `response_completed` usages (checked on all three turns). It sends no
 //!   `usage_update` and no breakdown of the window.
-//! * qwen 0.21.12, PROVEN (zero-cost handshake and the ext method, no prompt): `session/new`
+//! * qwen 0.27.1, PROVEN (zero-cost handshake and the ext method, no prompt): `session/new`
 //!   models carry `_meta.contextLimit` (1000000); `available_commands_update` has 114 commands and
 //!   `_meta.availableSkills` (80); the ACP extension method `qwen/status/session/context_usage
 //!   {sessionId, detail}` answers its own `/context` with no model call: `usage{modelName,
@@ -36,7 +36,7 @@
 //! * muse 1.4.20, PROVEN (handshake and one turn): `usage_update {used, size}` after each model
 //!   call (42336 of 1007997), 271 commands; nothing in the prompt result.
 //! * copilot 0.0.400, PROVEN (handshake and one turn): none of it (no usage, window or commands).
-//! * kimi: not signed in on this Mac (`session/new` answers "Authentication required"). INFERRED
+//! * kimi 2.5.2: not signed in on this Mac (`session/new` answers "Authentication required"). INFERRED
 //!   from its binary's strings and the `late` fixture: `usage_update` (after the prompt result) and
 //!   `available_commands_update`.
 //! * DSH: INFERRED from its ACP bridge's source (never started for this: its shipped default model
