@@ -107,16 +107,18 @@ export const Tools = memo(function Tools({ model, who, note }: { model: ContextM
       <div ref={ref} className="cx-cols" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
         {Array.from({ length: cols }, (_, c) => (
           <div className="cx-col-list" key={c}>
-            <div className="cx-tr hd" aria-hidden={c >= columns.length || undefined} style={c >= columns.length ? { visibility: "hidden" } : undefined}><span>Tool</span><span className="r">Calls</span><span /><span className="r">Tokens</span><span /></div>
+            <div className={`cx-tr hd${tokHas ? "" : " nt"}`} aria-hidden={c >= columns.length || undefined} style={c >= columns.length ? { visibility: "hidden" } : undefined}><span>Tool</span><span className="r">Calls</span><span />{tokHas && <><span className="r">Tokens</span><span /></>}</div>
             {(columns[c] ?? []).map((r) => {
               const mcp = r.label.startsWith("MCP · ");
               return (
-                <div className="cx-tr" key={r.label}>
+                <div className={`cx-tr${tokHas ? "" : " nt"}`} key={r.label}>
                   <span className="code nm" title={r.label}>{r.label}</span>
                   <span className="num">{r.calls}</span>
                   <span className="cx-bt">{r.calls > 0 && <span className={`cx-bf ${mcp ? "k-mcp" : "k-sys"}`} style={{ width: `${(r.calls / maxC) * 100}%` }} />}</span>
-                  <span className="num">{tokHas ? tk(r.tokens) : "–"}</span>
-                  <span className="cx-bt">{tokHas && r.tokens > 0 && <span className="cx-bf k-msg" style={{ width: `${(r.tokens / maxT) * 100}%` }} />}</span>
+                  {tokHas && <>
+                    <span className="num">{tk(r.tokens)}</span>
+                    <span className="cx-bt">{r.tokens > 0 && <span className="cx-bf k-msg" style={{ width: `${(r.tokens / maxT) * 100}%` }} />}</span>
+                  </>}
                 </div>
               );
             })}
@@ -167,13 +169,13 @@ export const Mcp = memo(function Mcp({ model, who, note }: { model: ContextModel
             </>}
           </div>
           <div className="cx-sleg">
-            {legend.length ? legend.map(([c, n, l]) => <span key={l}><i className={c} /><b>{n}</b> {l}</span>) : <span>{m ? `No MCP server configured for ${who}` : "–"}</span>}
+            {legend.length ? legend.map(([c, n, l]) => <span key={l}><i className={c} /><b>{n}</b> {l}</span>) : <span className="cx-na">{m ? `No MCP server configured for ${who}` : "MCP servers show here after the first turn"}</span>}
           </div>
         </div>
         <div>
           {noTok ? <>
             <div className="cx-sbar" />
-            <div className="cx-sleg"><span>MCP tool tokens: {m ? NR(who) : "after the first turn"}</span></div>
+            <div className="cx-sleg">{m && <span className="cx-na">MCP tool tokens: {NR(who)}</span>}</div>
           </> : <>
             <div className="cx-sbar" role="img" aria-label={`${tk(m!.inContext)} in context, ${tk(m!.deferred)} deferred`}>
               <i className="in" style={{ width: `${Math.max(1.5, (m!.inContext / Math.max(1, all)) * 100)}%` }} /><i className="df" />
@@ -198,7 +200,6 @@ export const Mcp = memo(function Mcp({ model, who, note }: { model: ContextModel
                 </div>
               );
             })}
-            {c === 0 && !m && <div className="cx-none">MCP servers show here after the first turn</div>}
           </div>
         ))}
       </div>
@@ -217,7 +218,7 @@ export const OnDemand = memo(function OnDemand({ model, who, note }: { model: Co
       <Head label="Loaded on demand (deferred)" note={note} sum={model ? `not in the ${tokens(model.total)}` : null} />
       {d.length > 0 ? (
         <div className="cx-ghost">
-          {d.map((x) => <div key={x.id} style={{ flex: `${Math.max(x.tokens, total * 0.12)} 1 0` }} title={`${x.label}: ${tk(x.tokens)}`}><span>{x.label}</span><b>{tk(x.tokens)}</b></div>)}
+          {d.map((x) => <div key={x.id} style={{ flex: `${Math.max(x.tokens, total * 0.12)} 1 0` }} title={`${x.label}: ${tk(x.tokens)}`}>{x.tokens >= total * 0.25 && <span>{x.label}</span>}<b>{tk(x.tokens)}</b></div>)}
         </div>
       ) : (
         <div className="cx-line">{!model ? "Deferred tools show here after the first turn" : nr ? `Deferred tools: ${NR(who)}` : "Nothing deferred: every tool is loaded"}</div>

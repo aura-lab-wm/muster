@@ -68,7 +68,8 @@ export interface MapRow { id: string; kind: RowKind; group: "base" | "messages";
 export interface MapGeom {
   width: number;
   texts: TextItem[];
-  bar: { x: number; y: number; w: number; h: number; usedY: number; usedH: number; limY: number | null; lineX1: number } | null;
+  /** The full-scale bar; `known` false: the window's size is not known yet, only its outline is drawn. */
+  bar: { x: number; y: number; w: number; h: number; usedY: number; usedH: number; limY: number | null; lineX1: number; known: boolean };
   ticks: { y: number }[];
   funnel: { x1: number; x2: number; y1: number; y2: number; sx1: number; sx2: number } | null;
   stack: { x: number; w: number; top: number; bottom: number; rows: MapRow[] };
@@ -104,7 +105,7 @@ export function mapGeometry(model: ContextModel | null, H0: number, note: string
   T("sub", max > 0 ? `${tokens(max)} tokens, full scale at top` : "window size not reported yet", 20, 42, SMALL, 400, "t3");
 
   // the full-scale bar and its labels
-  let bar: MapGeom["bar"] = null;
+  let bar: MapGeom["bar"] = { x: barX, y: barTop, w: barW, h: barH, usedY: barBot, usedH: 0, limY: null, lineX1: 20, known: false };
   const ticks: MapGeom["ticks"] = [];
   if (max > 0) {
     const usedH = total > 0 ? Math.max(3, barH * Math.min(1, total / max)) : 0;
@@ -117,7 +118,7 @@ export function mapGeometry(model: ContextModel | null, H0: number, note: string
     }
     // the limit runs across the column, but stops short of a tick label it would cross
     const crosses = limY != null && ticks.some((t) => Math.abs(t.y - limY) < 9);
-    bar = { x: barX, y: barTop, w: barW, h: barH, usedY, usedH, limY, lineX1: crosses ? barX - 4 : 20 };
+    bar = { x: barX, y: barTop, w: barW, h: barH, usedY, usedH, limY, lineX1: crosses ? barX - 4 : 20, known: true };
     if (model) {
       // blocks beside the bar, top to bottom; each wants a top, and they are stacked apart in that order
       const blocks: { want: number; lines: [string, number, number, string][]; anchor?: "end" }[] = [];
@@ -161,8 +162,8 @@ export function mapGeometry(model: ContextModel | null, H0: number, note: string
   let bracket: MapGeom["bracket"] = null;
   let funnel: MapGeom["funnel"] = null;
   const labelX = stackX + stackW + 20;
+  funnel = { x1: barX, x2: barX + barW, y1: barBot, y2: stackTop, sx1: stackX, sx2: stackX + stackW };
   if (model && rows.length > 0) {
-    if (bar) funnel = { x1: barX, x2: barX + barW, y1: barBot, y2: stackTop, sx1: stackX, sx2: stackX + stackW };
     const zoom = zoomFactor(total, max, barH, S);
     if (max > 0) T("zoom", `zoomed ×${zoom >= 10 ? Math.round(zoom) : +zoom.toFixed(1)}, used part only`, RIGHT, (barBot + stackTop) / 2 + 12, SMALL, 400, "t3", "end");
     const topDown = [...drawn].reverse();
@@ -185,10 +186,11 @@ export function mapGeometry(model: ContextModel | null, H0: number, note: string
       const cy = Math.min(stackBot - len / 2 - 2, Math.max(stackTop + len / 2 + 2, (y1 + y2) / 2));
       T("msgs", text, stackX - 14, cy + 4, SMALL, 600, "tb2", "middle", { track: 0.04, rotate: true });
     }
-  } else if (model) {
-    T("nostack", "No breakdown reported yet", stackX, stackTop + 14, SMALL, 400, "t3");
   } else {
-    T("nostack", "The stack appears after the first turn", 20, stackTop + 14, SMALL, 400, "t3");
+    // the stack's outline stays; its labels say why it is empty
+    const [l1, l2] = model ? ["No breakdown", "reported yet"] : ["The stack appears", "after the first turn"];
+    T("nostack1", l1, labelX, stackTop + 14, SMALL, 400, "t3");
+    T("nostack2", l2, labelX, stackTop + 28, SMALL, 400, "t3");
   }
 
   // the deferred ghost, left of the stack
@@ -210,7 +212,7 @@ export function mapGeometry(model: ContextModel | null, H0: number, note: string
         ghost.rects.push({ y, h });
         const words = d.label.split(" ");
         const one = textWidth(d.label, SMALL, 400) <= ghost.w - 6;
-        const lines = one ? [d.label] : words.length > 1 && h >= 50 ? [words.slice(0, -1).join(" "), words[words.length - 1]].map((s) => fit(s, ghost.w - 6, SMALL)) : h >= 36 ? [fit(d.label, ghost.w - 6, SMALL)] : [];
+        const lines = one ? [d.label] : words.length > 1 && h >= 44 ? [words.slice(0, -1).join(" "), words[words.length - 1]].map((s) => fit(s, ghost.w - 6, SMALL)) : h >= 36 ? [fit(d.label, ghost.w - 6, SMALL)] : [];
         const blockH = lines.length * 12 + 13;
         const top = y + (h - blockH) / 2;
         lines.forEach((s, k) => T(`d-${d.id}-${k}`, s, 44, top + 9 + k * 12, SMALL, 400, "t3", "middle"));

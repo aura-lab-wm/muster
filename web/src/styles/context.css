@@ -27,6 +27,7 @@
 .cx-map .gl { stroke: var(--ink-3); stroke-opacity: .45; stroke-width: 1; }
 .cx-map .used { fill: var(--cx-msg); }
 .cx-map .outline { fill: none; stroke: var(--line-2); stroke-width: 1; }
+.cx-map .outline.dash { stroke: var(--ink-3); stroke-opacity: .6; stroke-dasharray: 4 3; }
 .cx-map .tick { stroke: var(--ink-3); stroke-width: 1; }
 .cx-map .funnel { fill: none; }
 .cx-map .fl { stroke: var(--ink-3); stroke-width: 1; stroke-dasharray: 3 3; }
@@ -113,6 +114,7 @@
 .cx-col-list { min-width: 0; }
 .cx-tr, .cx-sr { display: grid; align-items: center; height: var(--cx-row); font-size: 12.5px; min-width: 0; column-gap: 8px; }
 .cx-tr { grid-template-columns: minmax(110px, 1.6fr) 34px minmax(20px, 1fr) 46px minmax(20px, 1fr); }
+.cx-tr.nt { grid-template-columns: minmax(110px, 1.6fr) 34px minmax(20px, 2fr); }
 .cx-sr { grid-template-columns: minmax(110px, 1.8fr) 56px 46px minmax(20px, 1fr); }
 .cx-tr.hd, .cx-sr.hd { height: 18px; font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; border-bottom: 1px solid var(--line); margin-bottom: 2px; }
 .cx-tr .r, .cx-sr .r { text-align: right; }
