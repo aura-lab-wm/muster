@@ -1,0 +1,689 @@
+{
+ "about": "Contract C4: the live output-token estimate while a model writes. ONE rule, two twins: crates/aura-core/src/tokest.rs and web/src/state/tokest.ts; both test suites read this file and must give these exact numbers. tokens = floor((utf8_bytes * 100 + per_token_x100 / 2) / per_token_x100), on the cumulative bytes of a turn's streamed text, thought and tool input since the agent's last real output report (never per chunk, so chunking does not change the count). A real report with output tokens replaces the estimate at once: per API call for the Claude stream driver (added to the turn's finished calls), a cumulative turn snapshot for every other driver (replaces). A report without output tokens changes nothing.",
+ "utf8_bytes_per_token_x100": {
+  "claude": 245,
+  "openai": 430,
+  "default": 400
+ },
+ "measured": "2026-11-16 on the operator's own transcripts: native Claude models 2.44 bytes/token on code (Write/Edit inputs, n=33 calls) and 2.45 on prose (n=46); OpenAI models 4.33 (Codex rollouts, n=12920 responses); other families 4.0 (rule of thumb, GLM via a gateway 4.0 on one turn).",
+ "families": [
+  {
+   "model": "claude-haiku-5-5",
+   "agent": "claude",
+   "family": "claude"
+  },
+  {
+   "model": "claude-opus-5-5[1m]",
+   "agent": "claude",
+   "family": "claude"
+  },
+  {
+   "model": "Claude-Sonnet-4-6",
+   "agent": "claude",
+   "family": "claude"
+  },
+  {
+   "model": "anthropic/claude-fable-5",
+   "agent": null,
+   "family": "claude"
+  },
+  {
+   "model": "opus",
+   "agent": "claude",
+   "family": "claude"
+  },
+  {
+   "model": "sonnet[1m]",
+   "agent": "claude",
+   "family": "claude"
+  },
+  {
+   "model": "claude-rocco-glm53-flash",
+   "agent": "claude",
+   "family": "default"
+  },
+  {
+   "model": "opusculum",
+   "agent": "claude",
+   "family": "default"
+  },
+  {
+   "model": "gpt-6-astra",
+   "agent": "codex",
+   "family": "openai"
+  },
+  {
+   "model": "o4-mini",
+   "agent": "codex",
+   "family": "openai"
+  },
+  {
+   "model": "openai/gpt-5.3-codex",
+   "agent": "copilot",
+   "family": "openai"
+  },
+  {
+   "model": "codex-mini-latest",
+   "agent": "codex",
+   "family": "openai"
+  },
+  {
+   "model": "omni",
+   "agent": "codex",
+   "family": "default"
+  },
+  {
+   "model": "grok-4.7-build-fast",
+   "agent": "grok",
+   "family": "default"
+  },
+  {
+   "model": "gemini-4-carbon-medium",
+   "agent": "agy",
+   "family": "default"
+  },
+  {
+   "model": null,
+   "agent": "claude",
+   "family": "claude"
+  },
+  {
+   "model": "",
+   "agent": "codex",
+   "family": "openai"
+  },
+  {
+   "model": "  ",
+   "agent": "grok",
+   "family": "default"
+  },
+  {
+   "model": null,
+   "agent": null,
+   "family": "default"
+  }
+ ],
+ "texts": [
+  {
+   "text": "",
+   "bytes": 0,
+   "tokens": {
+    "claude": 0,
+    "openai": 0,
+    "default": 0
+   }
+  },
+  {
+   "text": "ok",
+   "bytes": 2,
+   "tokens": {
+    "claude": 1,
+    "openai": 0,
+    "default": 1
+   }
+  },
+  {
+   "text": "pong",
+   "bytes": 4,
+   "tokens": {
+    "claude": 2,
+    "openai": 1,
+    "default": 1
+   }
+  },
+  {
+   "text": "Hello, world!",
+   "bytes": 13,
+   "tokens": {
+    "claude": 5,
+    "openai": 3,
+    "default": 3
+   }
+  },
+  {
+   "text": "fn main() {\n    println!(\"hi\");\n}\n",
+   "bytes": 34,
+   "tokens": {
+    "claude": 14,
+    "openai": 8,
+    "default": 9
+   }
+  },
+  {
+   "text": "Caffè, naïve façade — déjà vu",
+   "bytes": 36,
+   "tokens": {
+    "claude": 15,
+    "openai": 8,
+    "default": 9
+   }
+  },
+  {
+   "text": "Привет, мир",
+   "bytes": 20,
+   "tokens": {
+    "claude": 8,
+    "openai": 5,
+    "default": 5
+   }
+  },
+  {
+   "text": "こんにちは世界",
+   "bytes": 21,
+   "tokens": {
+    "claude": 9,
+    "openai": 5,
+    "default": 5
+   }
+  },
+  {
+   "text": "你好，世界！",
+   "bytes": 18,
+   "tokens": {
+    "claude": 7,
+    "openai": 4,
+    "default": 5
+   }
+  },
+  {
+   "text": "안녕하세요",
+   "bytes": 15,
+   "tokens": {
+    "claude": 6,
+    "openai": 3,
+    "default": 4
+   }
+  },
+  {
+   "text": "emoji 🙂🚀 and a flag 🇮🇹",
+   "bytes": 34,
+   "tokens": {
+    "claude": 14,
+    "openai": 8,
+    "default": 9
+   }
+  },
+  {
+   "text": "tabs\tand\r\nnewlines\n\n",
+   "bytes": 20,
+   "tokens": {
+    "claude": 8,
+    "openai": 5,
+    "default": 5
+   }
+  },
+  {
+   "text": "{\"file_path\": \"/work/a.txt\", \"content\": \"line 1\\nline 2\\n\"}",
+   "bytes": 59,
+   "tokens": {
+    "claude": 24,
+    "openai": 14,
+    "default": 15
+   }
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "bytes": 1000,
+   "tokens": {
+    "claude": 408,
+    "openai": 233,
+    "default": 250
+   }
+  },
+  {
+   "text": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word ",
+   "bytes": 1500,
+   "tokens": {
+    "claude": 612,
+    "openai": 349,
+    "default": 375
+   }
+  }
+ ],
+ "turns": [
+  {
+   "name": "a Claude reply streams, the call's report replaces the estimate, a second call adds, the result is the total",
+   "family": "claude",
+   "per_call_agent": true,
+   "steps": [
+    {
+     "expect": {
+      "out": 0,
+      "think": 0,
+      "estimated": false
+     }
+    },
+    {
+     "stream": [
+      "thought",
+      "Let me look at the file first."
+     ]
+    },
+    {
+     "expect": {
+      "out": 12,
+      "think": 12,
+      "estimated": true
+     }
+    },
+    {
+     "stream": [
+      "text",
+      "Checking now."
+     ]
+    },
+    {
+     "expect": {
+      "out": 18,
+      "think": 12,
+      "estimated": true
+     }
+    },
+    {
+     "stream": [
+      "tool",
+      "{\"command\": \"ls -la\", \"description\": \"List files\"}"
+     ]
+    },
+    {
+     "expect": {
+      "out": 38,
+      "think": 12,
+      "estimated": true
+     }
+    },
+    {
+     "usage": {
+      "output": 40,
+      "thought": 12
+     }
+    },
+    {
+     "expect": {
+      "out": 40,
+      "think": 12,
+      "estimated": false
+     }
+    },
+    {
+     "stream": [
+      "text",
+      "pong"
+     ]
+    },
+    {
+     "expect": {
+      "out": 42,
+      "think": 12,
+      "estimated": true
+     }
+    },
+    {
+     "usage": {
+      "output": 9
+     }
+    },
+    {
+     "expect": {
+      "out": 49,
+      "think": 12,
+      "estimated": false
+     }
+    },
+    {
+     "usage": {
+      "output": 49,
+      "thought": 12,
+      "cost_usd": 0.01,
+      "context_size": 1000000
+     }
+    },
+    {
+     "expect": {
+      "out": 49,
+      "think": 12,
+      "estimated": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "hidden thinking: nothing streams, the count jumps to the real report",
+   "family": "claude",
+   "per_call_agent": true,
+   "steps": [
+    {
+     "expect": {
+      "out": 0,
+      "think": 0,
+      "estimated": false
+     }
+    },
+    {
+     "usage": {
+      "output": 118,
+      "thought": 83
+     }
+    },
+    {
+     "expect": {
+      "out": 118,
+      "think": 83,
+      "estimated": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "a long tool input (a file being written) counts while it streams",
+   "family": "claude",
+   "per_call_agent": true,
+   "steps": [
+    {
+     "stream": [
+      "tool",
+      "{\"file_path\": \"/w/main.rs\", \"content\": \""
+     ]
+    },
+    {
+     "expect": {
+      "out": 16,
+      "think": 0,
+      "estimated": true
+     }
+    },
+    {
+     "stream": [
+      "tool",
+      "fn main() {\\n    let x = 42;\\n    println!(\\\"{x}\\\");\\n}\\nfn main() {\\n    let x = 42;\\n    println!(\\\"{x}\\\");\\n}\\nfn main() {\\n    let x = 42;\\n    println!(\\\"{x}\\\");\\n}\\n"
+     ]
+    },
+    {
+     "expect": {
+      "out": 86,
+      "think": 0,
+      "estimated": true
+     }
+    },
+    {
+     "stream": [
+      "tool",
+      "fn main() {\\n    let x = 42;\\n    println!(\\\"{x}\\\");\\n}\\nfn main() {\\n    let x = 42;\\n    println!(\\\"{x}\\\");\\n}\\nfn main() {\\n    let x = 42;\\n    println!(\\\"{x}\\\");\\n}\\n"
+     ]
+    },
+    {
+     "expect": {
+      "out": 156,
+      "think": 0,
+      "estimated": true
+     }
+    },
+    {
+     "stream": [
+      "tool",
+      "\"}"
+     ]
+    },
+    {
+     "expect": {
+      "out": 157,
+      "think": 0,
+      "estimated": true
+     }
+    },
+    {
+     "usage": {
+      "output": 260
+     }
+    },
+    {
+     "expect": {
+      "out": 260,
+      "think": 0,
+      "estimated": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "a usage event with no output (context only) changes nothing",
+   "family": "default",
+   "per_call_agent": false,
+   "steps": [
+    {
+     "stream": [
+      "text",
+      "Hi! How can I help you today?"
+     ]
+    },
+    {
+     "expect": {
+      "out": 7,
+      "think": 0,
+      "estimated": true
+     }
+    },
+    {
+     "usage": {
+      "output": null,
+      "context_size": 200000
+     }
+    },
+    {
+     "expect": {
+      "out": 7,
+      "think": 0,
+      "estimated": true
+     }
+    },
+    {
+     "usage": {
+      "output": 30,
+      "thought": 17
+     }
+    },
+    {
+     "expect": {
+      "out": 30,
+      "think": 17,
+      "estimated": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "Codex: cumulative turn snapshots replace, text after a snapshot is estimated on top",
+   "family": "openai",
+   "per_call_agent": false,
+   "steps": [
+    {
+     "stream": [
+      "thought",
+      "**Planning the reply**"
+     ]
+    },
+    {
+     "expect": {
+      "out": 5,
+      "think": 5,
+      "estimated": true
+     }
+    },
+    {
+     "stream": [
+      "text",
+      "I’m Codex, an AI assistant from OpenAI."
+     ]
+    },
+    {
+     "expect": {
+      "out": 15,
+      "think": 5,
+      "estimated": true
+     }
+    },
+    {
+     "usage": {
+      "output": 20,
+      "thought": 6
+     }
+    },
+    {
+     "expect": {
+      "out": 20,
+      "think": 6,
+      "estimated": false
+     }
+    },
+    {
+     "stream": [
+      "text",
+      " I can help you write, research, build software."
+     ]
+    },
+    {
+     "expect": {
+      "out": 31,
+      "think": 6,
+      "estimated": true
+     }
+    },
+    {
+     "usage": {
+      "output": 35,
+      "thought": 6
+     }
+    },
+    {
+     "expect": {
+      "out": 35,
+      "think": 6,
+      "estimated": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "an ACP agent that never reports output: the estimate is the answer, still marked",
+   "family": "default",
+   "per_call_agent": false,
+   "steps": [
+    {
+     "stream": [
+      "text",
+      "Hi. What do you want to work on?"
+     ]
+    },
+    {
+     "expect": {
+      "out": 8,
+      "think": 0,
+      "estimated": true
+     }
+    },
+    {
+     "stream": [
+      "thought",
+      "The user said hi."
+     ]
+    },
+    {
+     "expect": {
+      "out": 12,
+      "think": 4,
+      "estimated": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "chunking does not change the count",
+   "family": "claude",
+   "per_call_agent": true,
+   "steps": [
+    {
+     "stream": [
+      "text",
+      "ab"
+     ]
+    },
+    {
+     "stream": [
+      "text",
+      "c"
+     ]
+    },
+    {
+     "expect": {
+      "out": 1,
+      "think": 0,
+      "estimated": true
+     }
+    },
+    {
+     "stream": [
+      "text",
+      "defghij"
+     ]
+    },
+    {
+     "expect": {
+      "out": 4,
+      "think": 0,
+      "estimated": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "a per-call agent's report that carries cost is its turn total and replaces",
+   "family": "claude",
+   "per_call_agent": true,
+   "steps": [
+    {
+     "usage": {
+      "output": 10
+     }
+    },
+    {
+     "usage": {
+      "output": 15
+     }
+    },
+    {
+     "expect": {
+      "out": 25,
+      "think": 0,
+      "estimated": false
+     }
+    },
+    {
+     "usage": {
+      "output": 25,
+      "cost_usd": 0.0
+     }
+    },
+    {
+     "expect": {
+      "out": 25,
+      "think": 0,
+      "estimated": false
+     }
+    },
+    {
+     "stream": [
+      "text",
+      "more text after the total"
+     ]
+    },
+    {
+     "expect": {
+      "out": 35,
+      "think": 0,
+      "estimated": true
+     }
+    }
+   ]
+  }
+ ]
+}
