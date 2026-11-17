@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, forgetInflight, prefetchEvents, resetEventsPrefetch } from "./client";
+import { api, forgetInflight, prefetchEvents, resetEventsPrefetch, setServerUp } from "./client";
+import { visibleInterval } from "./query";
 
 afterEach(() => { vi.unstubAllGlobals(); forgetInflight(); resetEventsPrefetch(); });
 
@@ -75,5 +76,35 @@ describe("session events", () => {
     void api.events("s3", 0);
     prefetchEvents("s3");
     expect(calls.length).toBe(1);
+  });
+});
+
+describe("a stopped server (Windows CI: ERR_CONNECTION_REFUSED from a page whose server was gone)", () => {
+  afterEach(() => setServerUp(true));
+  it("while the socket says the server is gone, no GET is sent to it; it rejects at once", async () => {
+    const calls = pending();
+    setServerUp(false);
+    await expect(api.sessions()).rejects.toThrow(/not reachable/);
+    expect(calls).toHaveLength(0);
+    setServerUp(true);
+    const p = api.sessions();
+    expect(calls).toHaveLength(1);
+    calls[0].done([]);
+    await expect(p).resolves.toEqual([]);
+  });
+  it("a poll that falls while the server is gone runs once when it is back", () => {
+    vi.useFakeTimers();
+    try {
+      const fn = vi.fn();
+      const stop = visibleInterval(fn, 1000, undefined);
+      setServerUp(false);
+      vi.advanceTimersByTime(3500);
+      expect(fn).not.toHaveBeenCalled();
+      setServerUp(true);
+      expect(fn).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(1000);
+      expect(fn).toHaveBeenCalledTimes(2);
+      stop();
+    } finally { vi.useRealTimers(); }
   });
 });

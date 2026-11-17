@@ -115,9 +115,22 @@ try {
 
   step("restart aura web on the same home: the finished session still reads, and looks ended");
   await closeSession(page, sid); // its end is recorded before the (on Windows forced) stop
+  // A page left on a server that stops must not fire requests at it (Windows CI caught one as ERR_CONNECTION_REFUSED):
+  // once the page knows its server is gone ("reconnecting…"), coming back to the window (focus) re-reads nothing; only
+  // the socket's reconnect probe (its first one 500 ms after the close) may knock.
+  const deadOrigin = new URL(aura.url).origin;
+  const toDead = [];
+  const onDead = (r) => { if (r.url().startsWith(deadOrigin) && !r.url().includes("/ws")) toDead.push(`${r.method()} ${new URL(r.url()).pathname}`); };
+  page.on("request", onDead);
   const exited = new Promise((r) => aura.child.once("exit", r));
   stopAura(aura.child);
   await exited;
+  await page.getByText("reconnecting…").waitFor();
+  await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
+  await page.waitForTimeout(150);
+  page.off("request", onDead);
+  assert.deepEqual(toDead, [], "no request to the stopped server while it is gone");
+  await page.goto("about:blank"); // the socket's probes stop with the page while the server restarts
   current = await startAura(startArgs);
   await page.goto(`${current.url}#/sessions/${sid}`, { waitUntil: "networkidle" });
   const t3 = page.getByRole("region", { name: "Transcript" });

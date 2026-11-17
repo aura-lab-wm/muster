@@ -16,6 +16,8 @@ vi.mock("../api/client", () => {
   const never = () => new Promise(() => undefined);
   return {
     EVENTS_PAGE: 500,
+    isServerUp: () => true,
+    onServerUp: () => () => undefined,
     api: {
       sessions: () => Promise.resolve(srv.sessions),
       events: (_id: string, since: number) => {

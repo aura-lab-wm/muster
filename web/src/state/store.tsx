@@ -8,7 +8,7 @@
 // It used to be one React context value: every change (a streamed chunk, a toast, a poll) re-rendered every reader,
 // and through the app shell the whole tree under it.
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { api, connectWs } from "../api/client";
+import { api, connectWs, isServerUp } from "../api/client";
 import { refreshMoneyDocs, watchMoneyDocs } from "../api/queries";
 import { replayTargets } from "../api/resync";
 import { keepSame, queries, visibleInterval } from "../api/query";
@@ -242,8 +242,9 @@ export function createApp(): { store: AppStore; start: () => () => void } {
     // re-reading the list now and then and when the window comes back into view.
     // not while the window is hidden; a tick missed then runs when it shows (as does onShow)
     const stopPoll = visibleInterval(() => void resync(), SESSIONS_REFRESH_MS);
+    // coming back to the window re-reads the list, but not from a server that is gone (the socket reads it when it is back)
     const onShow = () => {
-      if (document.visibilityState === "visible") void resync();
+      if (document.visibilityState === "visible" && isServerUp()) void resync();
     };
     window.addEventListener("focus", onShow);
     document.addEventListener("visibilitychange", onShow);

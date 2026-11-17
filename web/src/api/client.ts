@@ -25,7 +25,27 @@ export function forgetInflight(): void {
   inflight.clear();
 }
 
+// ---- the server's reachability: the socket says when it goes and when it is back ----------------------------------
+
+let serverUp = true;
+const upListeners = new Set<() => void>();
+/** The socket's word on the server (the socket is the one connection that notices it go and come back). While it is
+ *  gone, no GET is sent to it (a page left on a stopped server fired polls at it: ERR_CONNECTION_REFUSED); readers that
+ *  wait for it (polls) run when it is back. */
+export function setServerUp(up: boolean): void {
+  const was = serverUp;
+  serverUp = up;
+  if (up && !was) for (const l of [...upListeners]) { try { l(); } catch { /* a listener never breaks the socket */ } }
+}
+export const isServerUp = (): boolean => serverUp;
+/** Called each time the server is back; returns the unsubscribe. */
+export function onServerUp(l: () => void): () => void {
+  upListeners.add(l);
+  return () => { upListeners.delete(l); };
+}
+
 function req<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  if (method === "GET" && !serverUp) return Promise.reject(new ApiError(0, "The aura server is not reachable (it is read again when it is back)"));
   if (method !== "GET") {
     forgetInflight();
     const p = send<T>(method, path, body);
@@ -250,6 +270,7 @@ export function connectWs(handlers: {
     ws = new WebSocket(url);
     ws.onopen = () => {
       delay = 500;
+      setServerUp(true);
       handlers.onState(true);
       handlers.onOpen();
     };
@@ -272,6 +293,7 @@ export function connectWs(handlers: {
       }
     };
     ws.onclose = () => {
+      setServerUp(false);
       handlers.onState(false);
       if (closed) return;
       timer = setTimeout(open, delay);

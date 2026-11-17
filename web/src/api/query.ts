@@ -4,6 +4,7 @@
 // with the same content as the one held keeps the held object (a poll that brings nothing new re-renders nothing).
 // Only the newest request for a key may write it: a slow older one finishing late never replaces newer data.
 import { useEffect, useRef, useState } from "react";
+import { isServerUp, onServerUp } from "./client";
 
 export interface FetchOpts {
   /** An answer younger than this is served as is, with no request. 0 (the default) always asks. */
@@ -148,11 +149,13 @@ export const queries = createQueryCache();
  */
 export function visibleInterval(fn: () => void, ms: number, doc: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener"> | undefined = typeof document === "undefined" ? undefined : document): () => void {
   let missed = false;
-  const hidden = () => doc?.visibilityState === "hidden";
-  const t = setInterval(() => { if (hidden()) missed = true; else fn(); }, ms);
-  const onShow = () => { if (!hidden() && missed) { missed = false; fn(); } };
+  // a tick that falls while the window is hidden or the server is gone runs when both are back
+  const blocked = () => doc?.visibilityState === "hidden" || !isServerUp();
+  const t = setInterval(() => { if (blocked()) missed = true; else fn(); }, ms);
+  const onShow = () => { if (!blocked() && missed) { missed = false; fn(); } };
   doc?.addEventListener("visibilitychange", onShow);
-  return () => { clearInterval(t); doc?.removeEventListener("visibilitychange", onShow); };
+  const offUp = onServerUp(onShow);
+  return () => { clearInterval(t); doc?.removeEventListener("visibilitychange", onShow); offUp(); };
 }
 
 export interface QueryState<T> {
