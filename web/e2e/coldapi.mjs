@@ -15,7 +15,8 @@
 //
 // Usage: AURA_BIN=<binary> COLD_SRC=~/.aura-ai COLD_OUT=/abs/out.json [COLD_BODIES=/abs/dir] node web/e2e/coldapi.mjs
 //   COLD_MODE=isolated|page|sequence|all (default all); COLD_RUNS (isolated: starts per endpoint, the
-//   median is reported; default 1); COLD_SETTLE_MS (second launch: the settle wait, default 6000)
+//   median is reported; default 1); COLD_SETTLE_MS (second launch: the settle wait, default 6000);
+//   COLD_ONLY=/agents,/accounts (just these endpoints)
 // The Codex account read (it starts `codex app-server`) is off unless COLD_CODEX=on, as in the e2e runs.
 import fs from "node:fs";
 import os from "node:os";
@@ -91,6 +92,11 @@ const endpoints = [
   ...(sid ? [`/sessions/${sid}`, `/sessions/${sid}/events`, `/sessions/${sid}/context`] : []),
 ];
 const label = (p) => p.replace(sid || "\u0000", "<id>");
+// COLD_ONLY=/agents,/accounts,...: measure just these (isolated and sequence)
+if (process.env.COLD_ONLY) {
+  const only = process.env.COLD_ONLY.split(",");
+  endpoints.splice(0, endpoints.length, ...endpoints.filter((p) => only.includes(label(p))));
+}
 
 if (LAUNCH === "second") {
   // the start whose saved state the measured starts find

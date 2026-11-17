@@ -187,32 +187,33 @@ impl AppState {
 }
 
 /// Read what the first screen needs before anyone asks, each on its own thread: the inventory
-/// (the one the last run saved at once, then read again behind it), the tools (`/money`,
-/// `/accounts`, plan windows) and the gateway catalogue. A request that arrives first waits for
-/// the read already running instead of starting its own.
+/// (the one the last run saved, at once), the tools (`/money`, `/accounts`, plan windows) and the
+/// gateway catalogue. A request that arrives first waits for the read already running instead of
+/// starting its own. Only when all three are in is a saved inventory read again behind the value
+/// already served, so that second read never competes with the first screen's.
 fn warm(st: &Arc<AppState>) {
     let st = st.clone();
     std::thread::spawn(move || {
+        let read = &st.cache.read_inventory;
+        let mut provisional = false;
         std::thread::scope(|s| {
             s.spawn(|| {
-                let read = &st.cache.read_inventory;
-                let mut provisional = false;
                 st.cache.inventory.fill(|| {
                     let o = read(Reuse::Provisional);
                     provisional = o.provisional;
                     Arc::new(o.inventory)
                 });
-                if provisional {
-                    st.cache
-                        .inventory
-                        .reload(|| Arc::new(read(Reuse::Exact).inventory));
-                }
             });
             if st.external_tools {
                 s.spawn(|| money::cached_tools(&st));
                 s.spawn(|| st.gateway());
             }
         });
+        if provisional {
+            st.cache
+                .inventory
+                .reload(|| Arc::new(read(Reuse::Exact).inventory));
+        }
     });
 }
 
@@ -348,10 +349,10 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
         },
         shutdown,
     });
+    st.refresh_recent();
     if cfg.warm {
         warm(&st);
     }
-    st.refresh_recent();
     let app = router(st.clone());
     let join = tokio::spawn(async move {
         let _ = axum::serve(listener, app)
