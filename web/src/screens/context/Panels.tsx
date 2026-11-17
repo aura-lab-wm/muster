@@ -80,7 +80,7 @@ export const Growth = memo(function Growth({ model, note }: { model: ContextMode
           ))}
           {g.last && <circle className="ld2" cx={g.last.x} cy={g.last.y} r="4" />}
           {g.texts.map((t) => <text key={t.id} className={t.cls} textAnchor={t.anchor === "start" ? undefined : t.anchor} x={t.x.toFixed(1)} y={t.y.toFixed(1)}>{t.text}</text>)}
-          {!last && <text className="t3" textAnchor="middle" x={(g.plot.l + g.plot.r) / 2} y={(g.plot.t + g.plot.b) / 2}>The first point arrives when the first turn ends</text>}
+          {!last && <text className="t3" textAnchor="middle" x={(g.plot.l + g.plot.r) / 2} y={(g.plot.t + g.plot.b) / 2}>{(model?.turn ?? 0) > 0 ? "No context size reported for its turns" : "The first point arrives when the first turn ends"}</text>}
         </svg>
       </div>
     </section>

@@ -386,3 +386,14 @@ describe("hostile series", () => {
     expect(collisions(g.texts)).toEqual([]);
   });
 });
+
+describe("a window nobody reported", () => {
+  it("the stack's labels give no share of it", () => {
+    const l = view.latest!;
+    const m = contextModel({ ...view, latest: { ...l, max: 0, autocompact_threshold: null } }, null)!;
+    const g = mapGeometry(m, 860);
+    const vals = g.texts.filter((t) => t.id.startsWith("v-")).map((t) => t.text);
+    expect(vals.length).toBeGreaterThan(0);
+    expect(vals.some((t) => t.includes("%"))).toBe(false);
+  });
+});

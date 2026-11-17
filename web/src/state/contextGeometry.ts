@@ -180,7 +180,8 @@ export function mapGeometry(model: ContextModel | null, H0: number, note: string
       T(`l-${q.r.id}`, fit(q.r.label, RIGHT - labelX, NAME, 600), labelX, y - 1, NAME, 600, "tb");
       const v = tk(q.r.tokens);
       const est = "est" in q.r && q.r.est && !v.startsWith("<") ? "≈" : "";
-      T(`v-${q.r.id}`, fit(`${est}${v} · ${pctText(q.r.pctWindow)}`, RIGHT - labelX, VAL, 400), labelX, y + 12, VAL, 400, "tv");
+      // a share of the window only when the window is known (else every row read "<0.1%")
+      T(`v-${q.r.id}`, fit(`${est}${v}${max > 0 ? ` · ${pctText(q.r.pctWindow)}` : ""}`, RIGHT - labelX, VAL, 400), labelX, y + 12, VAL, 400, "tv");
     });
     const msg = drawn.filter((q) => q.r.group === "messages");
     if (msg.length > 0) {

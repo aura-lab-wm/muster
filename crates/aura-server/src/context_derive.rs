@@ -67,6 +67,9 @@ pub(crate) struct Tally {
     /// the agent's own count of what it sent, for an agent that reports no context total (Grok
     /// over ACP: `input` 83,420 for a "say ok" turn, `context_used` null).
     last_prompt: Option<u64>,
+    /// Tool calls since the last prompt: a prompt that ran tools made several model calls, and its
+    /// `input` is their sum (Grok: 365,429 over 13 tool calls), not the context's size.
+    turn_tools: u64,
 }
 
 fn chars(v: &Value) -> u64 {
@@ -76,7 +79,10 @@ fn chars(v: &Value) -> u64 {
 impl Tally {
     pub(crate) fn feed(&mut self, e: &Value) {
         match e["type"].as_str().unwrap_or("") {
-            "user_prompt" => self.user += chars(&e["text"]),
+            "user_prompt" => {
+                self.user += chars(&e["text"]);
+                self.turn_tools = 0;
+            }
             // thinking is not kept in the window across turns by the agents aura knows; replies are
             "chunk" if e["role"] == "agent" => self.assistant += chars(&e["text"]),
             "tool_call" => {
@@ -90,6 +96,7 @@ impl Tally {
                         .as_array()
                         .map_or(0, |a| a.iter().map(chars).sum());
                 self.calls += n;
+                self.turn_tools += 1;
                 let name = self.add(name, n);
                 if let Some(id) = e["id"].as_str() {
                     if self.ids.len() >= MAX_IDS {
@@ -116,7 +123,9 @@ impl Tally {
                 }
             }
             "usage" => {
-                if e["context_used"].is_u64() {
+                if e["context_used"].is_u64() || self.turn_tools > 0 {
+                    // a context size of its own, or a prompt of several model calls (its input is
+                    // their sum): no stand-in
                     self.last_prompt = None;
                 } else if let Some(i) = e["input"].as_u64() {
                     self.last_prompt = Some(i.saturating_add(e["output"].as_u64().unwrap_or(0)));
@@ -1047,6 +1056,16 @@ mod tests {
         );
         t.feed(&json!({"type": "usage", "input": 9, "context_used": 70_000}));
         assert_eq!(t.last_prompt, None);
+        // a prompt that ran tools: its input sums the model calls (his Grok session: 365,429 over 13
+        // tool calls), so it is not the context's size
+        let t = tally(&[
+            json!({"type": "user_prompt", "text": "fix it"}),
+            json!({"type": "tool_call", "id": "1", "tool": "other", "title": "read", "locations": []}),
+            json!({"type": "usage", "input": 365_429, "output": 2_000, "context_used": null}),
+        ]);
+        assert_eq!(t.last_prompt, None);
+        let (l, _, _) = merge(false, None, &fill(None, None, 1), &t, &derived_fx());
+        assert!(l["total"].as_u64().unwrap_or(0) < 365_429, "{}", l["total"]);
     }
 
     /// Tool names in the tally are cleaned and bounded like the call counts.
