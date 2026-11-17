@@ -178,7 +178,8 @@ function Growth({ model }: { model: ContextModel }) {
       <div className="cx-ct">
         <span className="lab">Grew over {last ? last.turn : 0} turn{last && last.turn === 1 ? "" : "s"}</span>
         <span className="cx-leg"><span><i />context total</span><span><i className="c" />cache read</span>{model.trims.length > 0 && <span><i className="t" />trim: tool results cleared</span>}</span>
-        {first && last && s.length > 1 && <span className="sum">{tokens(first.total)} at turn {first.turn} → {tokens(last.total)} now</span>}
+        {/* always there (a no-break space when empty): the header's line box, and so the layout, is the same for every agent */}
+        <span className="sum">{first && last && s.length > 1 ? `${tokens(first.total)} at turn ${first.turn} → ${tokens(last.total)} now` : "\u00a0"}</span>
       </div>
       <div ref={ref} className="cx-chart">
         {s.length === 0 ? <div className="cx-none">No usage reported yet</div> : (
