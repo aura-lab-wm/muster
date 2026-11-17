@@ -6,14 +6,27 @@
 //! INFERRED (schema only, no live prompt reaches them): the approval requests
 //! (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, response
 //! `{decision: accept|acceptForSession|decline}`), `turn/steer` and `turn/interrupt`.
+//!
+//! Context (see [`crate::codex_context`]): once the thread is open aura asks `config/read`,
+//! `skills/list` and `mcpServerStatus/list` (no model call) and folds those answers, the startup
+//! notices and every `thread/tokenUsage/updated` into `context_usage` snapshots: one when the
+//! inventory is in, one within about a second of a change while a turn runs, one after every turn
+//! end, and one on `Command::ContextUsage` (asked again first).
 
+use crate::codex_context::CodexContext;
 use crate::proto::{classify_error, rpc_error_text, Ctx, Proto};
 use crate::{Command, LaunchSpec, Policy, SessionInfo};
 use aura_core::event::*;
 use aura_core::rpc::{self, Frame};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// A change Codex reports while a turn runs is a snapshot after this pause (so a burst of
+/// notices, or a usage right before the turn end, makes one snapshot), and snapshots are at
+/// least [`CTX_GAP`] apart. The turn end's snapshot goes out at once.
+const CTX_SETTLE: Duration = Duration::from_millis(300);
+const CTX_GAP: Duration = Duration::from_secs(1);
 
 enum Pending {
     Initialize,
@@ -21,6 +34,11 @@ enum Pending {
     TurnStart,
     Steer,
     Interrupt,
+    /// Context inventory, no model call: `config/read`, `skills/list`, one page of
+    /// `mcpServerStatus/list` (its number).
+    ConfigRead,
+    SkillsList,
+    McpStatus(u32),
 }
 
 struct PendingPerm {
@@ -64,6 +82,26 @@ pub struct CodexAppServer {
     /// Set when the session must end (a turn rerouted to a model the session does not run): the
     /// host kills the agent before it reads another line.
     drift: Option<String>,
+    /// What Codex said about the context window, and when the next snapshot of it is due.
+    ctx: CodexContext,
+    ctx_turns: u32,
+    ctx_due: Option<Instant>,
+    ctx_last: Option<Instant>,
+    /// Inventory requests in flight (a snapshot waits until none is).
+    asking: Asking,
+}
+
+#[derive(Default)]
+struct Asking {
+    config: bool,
+    skills: bool,
+    mcp: bool,
+}
+
+impl Asking {
+    fn any(&self) -> bool {
+        self.config || self.skills || self.mcp
+    }
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -201,6 +239,107 @@ impl CodexAppServer {
         cx.write(rpc::request(self.next_id, method, params));
     }
 
+    /// Ask Codex what fills the context, with no model call: the config (only at the start) and,
+    /// each time, the skills and the thread's MCP status. Requests already in flight are not
+    /// sent again.
+    fn inventory(&mut self, cx: &mut Ctx, config: bool) {
+        let Some(tid) = self.thread_id.clone() else {
+            return;
+        };
+        if config && !self.asking.config {
+            self.asking.config = true;
+            let p = json!({"cwd": self.cwd});
+            self.request(cx, Pending::ConfigRead, "config/read", p);
+        }
+        self.ask_skills(cx);
+        if !self.asking.mcp {
+            self.asking.mcp = true;
+            self.ask_mcp(cx, &tid, 0, None);
+        }
+    }
+
+    fn ask_skills(&mut self, cx: &mut Ctx) {
+        if !self.asking.skills {
+            self.asking.skills = true;
+            let p = json!({"cwds": [self.cwd]});
+            self.request(cx, Pending::SkillsList, "skills/list", p);
+        }
+    }
+
+    fn ask_mcp(&mut self, cx: &mut Ctx, tid: &str, page: u32, cursor: Option<String>) {
+        let mut p = json!({"threadId": tid, "detail": "toolsAndAuthOnly"});
+        if let Some(c) = cursor {
+            p["cursor"] = json!(c);
+        }
+        self.request(cx, Pending::McpStatus(page), "mcpServerStatus/list", p);
+    }
+
+    /// An inventory answer (or refusal: an older Codex, nothing is shown for it) is in.
+    fn inventory_answer(&mut self, p: Pending, result: Option<&Value>, cx: &mut Ctx) {
+        let ok = result.filter(|r| r.is_object());
+        match p {
+            Pending::ConfigRead => {
+                self.asking.config = false;
+                if let Some(r) = ok {
+                    self.ctx.config(r);
+                }
+            }
+            Pending::SkillsList => {
+                self.asking.skills = false;
+                if let Some(r) = ok {
+                    self.ctx.skills(r);
+                }
+            }
+            Pending::McpStatus(page) => {
+                let next = ok.and_then(|r| self.ctx.mcp_page(r, page));
+                match (next, self.thread_id.clone()) {
+                    (Some(cursor), Some(tid)) => {
+                        return self.ask_mcp(cx, &tid, page + 1, Some(cursor));
+                    }
+                    _ => self.asking.mcp = false,
+                }
+            }
+            _ => return,
+        }
+        if !self.asking.any() {
+            self.ctx_changed();
+        }
+    }
+
+    /// Codex reported something new: a snapshot is due soon (see [`CTX_SETTLE`]).
+    fn ctx_changed(&mut self) {
+        if self.ctx_due.is_none() {
+            let now = Instant::now();
+            let gap = self.ctx_last.map_or(now, |l| l + CTX_GAP);
+            self.ctx_due = Some((now + CTX_SETTLE).max(gap));
+        }
+    }
+
+    fn emit_ctx(&mut self, cx: &mut Ctx) {
+        self.ctx_due = None;
+        if !self.ctx.any() {
+            return;
+        }
+        let home = aura_core::paths::home().to_string_lossy().into_owned();
+        let snapshot = self
+            .ctx
+            .snapshot(self.ctx_turns, self.model.as_deref(), &home);
+        cx.emit(Body::ContextUsage {
+            snapshot: Box::new(snapshot),
+        });
+        self.ctx_last = Some(Instant::now());
+    }
+
+    /// Every turn end: the event, then the snapshot of the turns ended so far.
+    fn turn_end(&mut self, cx: &mut Ctx, stop_reason: String, duration_ms: u64) {
+        cx.emit(Body::TurnEnd {
+            stop_reason,
+            duration_ms,
+        });
+        self.ctx_turns += 1;
+        self.emit_ctx(cx);
+    }
+
     fn close_run(&mut self, cx: &mut Ctx) {
         if let Some((_, role)) = self.open.take() {
             cx.emit(Body::MessageEnd { role });
@@ -268,6 +407,7 @@ impl CodexAppServer {
                     .and_then(|r| r.get("userAgent"))
                     .cloned()
                     .unwrap_or(Value::Null);
+                self.ctx.initialized(result);
                 cx.write(rpc::notification("initialized", json!({})));
                 let mut params = json!({
                     "cwd": self.cwd,
@@ -312,6 +452,8 @@ impl CodexAppServer {
                     agent_session_id: self.info.agent_session_id.clone(),
                     capabilities: self.info.capabilities.clone(),
                 });
+                self.ctx.thread(&r);
+                self.inventory(cx, true);
             }
             Pending::TurnStart => match error {
                 Some(e) => {
@@ -320,10 +462,7 @@ impl CodexAppServer {
                     let msg = &rpc_error_text(e, "turn/start failed");
                     let (kind, retry) = classify_error(e.get("code").and_then(Value::as_i64), msg);
                     cx.error(kind, msg, retry);
-                    cx.emit(Body::TurnEnd {
-                        stop_reason: "error".into(),
-                        duration_ms: 0,
-                    });
+                    self.turn_end(cx, "error".into(), 0);
                     self.queue.clear();
                 }
                 None => {
@@ -343,6 +482,9 @@ impl CodexAppServer {
                         false,
                     );
                 }
+            }
+            p @ (Pending::ConfigRead | Pending::SkillsList | Pending::McpStatus(_)) => {
+                self.inventory_answer(p, result, cx)
             }
         }
     }
@@ -411,7 +553,8 @@ impl CodexAppServer {
                     });
                 }
             }
-            Some("plan") | Some("userMessage") | Some("hookPrompt") => {}
+            Some("plan") | Some("userMessage") | Some("hookPrompt") | Some("contextCompaction") => {
+            }
             Some(t) if tool_item(t, item).is_some() => {
                 self.close_run(cx);
                 self.tool_item_call(cx, t, item, ToolStatus::Running);
@@ -487,6 +630,15 @@ impl CodexAppServer {
                 }
             }
             Some("plan") | Some("userMessage") | Some("hookPrompt") => {}
+            // codex 0.167.2 tells v2 clients about a compaction only this way (its
+            // `thread/compacted` notice is deprecated and not sent to them); it says no sizes
+            Some("contextCompaction") => {
+                self.close_run(cx);
+                cx.emit(Body::Compaction {
+                    before: None,
+                    after: None,
+                });
+            }
             Some(t) if tool_item(t, item).is_some() => {
                 // an item that arrives only complete is announced first
                 self.tool_item_call(cx, t, item, ToolStatus::Running);
@@ -561,7 +713,17 @@ impl CodexAppServer {
                     cost_usd: None,
                     source: UsageSource::Stream,
                 });
+                if self.ctx.usage(&tu) {
+                    self.ctx_changed();
+                }
             }
+            "mcpServer/startupStatus/updated" => {
+                // while the list is being asked for, its answer carries the change
+                if self.ctx.mcp_startup(p, self.thread_id.as_deref()) && !self.asking.any() {
+                    self.ctx_changed();
+                }
+            }
+            "skills/changed" => self.ask_skills(cx),
             "account/rateLimits/updated" => {
                 let r = p.get("rateLimits").cloned().unwrap_or(Value::Null);
                 for key in ["primary", "secondary"] {
@@ -613,25 +775,14 @@ impl CodexAppServer {
                             .unwrap_or("turn failed");
                         let (kind, retry) = classify_error(None, msg);
                         cx.error(kind, msg, retry);
-                        cx.emit(Body::TurnEnd {
-                            stop_reason: "error".into(),
-                            duration_ms: t
-                                .get("durationMs")
-                                .and_then(Value::as_u64)
-                                .or(measured)
-                                .unwrap_or(0),
-                        });
+                        let ms = t.get("durationMs").and_then(Value::as_u64).or(measured);
+                        self.turn_end(cx, "error".into(), ms.unwrap_or(0));
                         self.queue.clear();
                     }
                     st => {
-                        cx.emit(Body::TurnEnd {
-                            stop_reason: st.unwrap_or("completed").to_string(),
-                            duration_ms: t
-                                .get("durationMs")
-                                .and_then(Value::as_u64)
-                                .or(measured)
-                                .unwrap_or(0),
-                        });
+                        let ms = t.get("durationMs").and_then(Value::as_u64).or(measured);
+                        let stop = st.unwrap_or("completed").to_string();
+                        self.turn_end(cx, stop, ms.unwrap_or(0));
                         if let Some(next) = self.queue.pop_front() {
                             self.start_turn(cx, &next);
                         }
@@ -731,6 +882,11 @@ impl Proto for CodexAppServer {
             perms: HashMap::new(),
             perm_order: Vec::new(),
             drift: None,
+            ctx: CodexContext::default(),
+            ctx_turns: 0,
+            ctx_due: None,
+            ctx_last: None,
+            asking: Asking::default(),
         }
     }
 
@@ -831,7 +987,16 @@ impl Proto for CodexAppServer {
                     message: format!("model {model} applies from the next prompt"),
                 });
             }
-            Command::ContextUsage | Command::Close => {}
+            // Ask again (MCP status and skills, no model call); the answers make the snapshot. Before
+            // the thread is open there is nothing to ask: what is known goes out as it is.
+            Command::ContextUsage => {
+                if self.thread_id.is_some() {
+                    self.inventory(cx, false);
+                } else {
+                    self.emit_ctx(cx);
+                }
+            }
+            Command::Close => {}
         }
     }
 
@@ -855,7 +1020,24 @@ impl Proto for CodexAppServer {
         self.info.clone()
     }
 
+    fn deadline(&self) -> Option<Instant> {
+        if self.drift.is_some() {
+            return None;
+        }
+        self.ctx_due
+    }
+
+    fn on_deadline(&mut self, cx: &mut Ctx) {
+        if self.drift.is_none() && self.ctx_due.is_some_and(|d| d <= Instant::now()) {
+            self.emit_ctx(cx);
+        }
+    }
+
     fn on_exit(&mut self, cx: &mut Ctx) {
         self.close_run(cx);
+        // a change still waiting for its pause is not lost
+        if self.drift.is_none() && self.ctx_due.is_some() {
+            self.emit_ctx(cx);
+        }
     }
 }

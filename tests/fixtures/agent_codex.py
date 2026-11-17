@@ -11,6 +11,16 @@
   reroutesame  like reroute, but toModel is the thread's own model
   tools     like turn, plus an MCP tool call (started and completed), a web search and a dynamic tool call
             that arrive only complete, and an item type nobody maps (as codex 0.167.2's schema names them)
+  ctx       like turn, but it also answers what aura asks about the context with no model call, in the
+            shapes codex-cli 0.167.2 answered on a real login (2026-11-16; every value here is fake):
+            `config/read` (an auto-compact limit, and a fake secret in an MCP env aura must never copy),
+            `skills/list`, `mcpServerStatus/list` in two pages, `thread/start` with `instructionSources`,
+            `mcpServer/startupStatus/updated` notices, a bigger `last` usage, and `skills/changed` after
+            the first turn (the next `skills/list` answers one more enabled skill)
+  ctxslow   like ctx, but the turn reports a first usage, waits 1.5 s, then goes on
+  ctxerr    like turn, but those inventory requests are refused as an older codex would (-32601)
+  compact   like ctx, but the turn compacts its context (a `contextCompaction` item: codex 0.167.2
+            sends it to v2 clients instead of the deprecated `thread/compacted`)
 Several turns work; the token totals are cumulative across them, as Codex's are.
 """
 import json, os, sys
@@ -46,6 +56,25 @@ def read():
     return msg
 
 
+CTX = mode in ("ctx", "ctxslow", "compact")
+CTXERR = mode == "ctxerr"
+HOME = "/fake-codex-home"
+skills_asked = 0
+
+
+def server(name, runtime, auth, tools, tools_error=None):
+    return {"name": name, "runtimeStatus": runtime, "authStatus": auth, "pluginId": None,
+            "httpOrigin": "https://FAKE-TOKEN-1@mcp.example.test" if name == "fake docs" else None,
+            "serverInfo": None, "serverCapabilities": None, "toolListMeta": None,
+            "tools": {t: {"name": t, "inputSchema": {"type": "object"}, "description": "a fake tool"} for t in tools},
+            "toolsError": tools_error, "resources": [], "resourceTemplates": []}
+
+
+def skill(name, enabled, scope="user"):
+    return {"name": name, "description": "fake skill " + name, "enabled": enabled, "path": "/x/skills/" + name,
+            "scope": scope, "shortDescription": None, "interface": None, "dependencies": None, "pluginId": None}
+
+
 thread_model = "gpt-fake"
 total = {"inputTokens": 0, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": 0}
 turns = 0
@@ -53,12 +82,41 @@ while True:
     msg = read()
     m = msg.get("method")
     if m == "initialize":
-        out({"id": msg["id"], "result": {"userAgent": "fake-codex/0.0.1", "codexHome": "/x", "platformFamily": "unix", "platformOs": "macos"}})
+        out({"id": msg["id"], "result": {"userAgent": "fake-codex/0.0.1", "codexHome": HOME if CTX else "/x", "platformFamily": "unix", "platformOs": "macos"}})
     elif m == "thread/start":
         thread_model = msg["params"].get("model") or "gpt-fake"
-        out({"id": msg["id"], "result": {"thread": {"id": TID}, "model": msg["params"].get("model") or "gpt-fake", "modelProvider": "openai",
-                                         "approvalPolicy": "on-request", "sandbox": {"type": "workspaceWrite"}, "cwd": "/work", "reasoningEffort": "high"}})
+        res = {"thread": {"id": TID}, "model": msg["params"].get("model") or "gpt-fake", "modelProvider": "openai",
+               "approvalPolicy": "on-request", "sandbox": {"type": "workspaceWrite"}, "cwd": "/work", "reasoningEffort": "high"}
+        if CTX:
+            res["instructionSources"] = [HOME + "/AGENTS.md", "/work/AGENTS.md"]
+        out({"id": msg["id"], "result": res})
         note("thread/started", {"thread": {"id": TID}})
+        if CTX:
+            for name in ("fake docs", "needs login", "broken"):
+                note("mcpServer/startupStatus/updated", {"threadId": TID, "name": name, "status": "starting", "error": None, "failureReason": None})
+            note("mcpServer/startupStatus/updated", {"threadId": TID, "name": "fake docs", "status": "ready", "error": None, "failureReason": None})
+            note("mcpServer/startupStatus/updated", {"threadId": TID, "name": "broken", "status": "failed", "error": "spawn failed: FAKE-TOKEN-1", "failureReason": None})
+    elif m in ("config/read", "skills/list", "mcpServerStatus/list") and CTXERR:
+        out({"id": msg["id"], "error": {"code": -32601, "message": "unknown method " + m}})
+    elif m == "config/read" and CTX:
+        out({"id": msg["id"], "result": {"config": {"model": "gpt-fake", "model_context_window": None,
+                                                    "model_auto_compact_token_limit": 200000,
+                                                    "mcp_servers": {"fake docs": {"command": "fake-docs", "env": {"API_KEY": "FAKE-TOKEN-1"}}},
+                                                    "developer_instructions": "FAKE-TOKEN-1"},
+                                         "origins": {}, "layers": None}})
+    elif m == "skills/list" and CTX:
+        skills_asked += 1
+        skills = [skill("alpha", True), skill("beta", True, "system"), skill("gamma", False)]
+        if skills_asked > 1:
+            skills.append(skill("delta", True, "repo"))
+        out({"id": msg["id"], "result": {"data": [{"cwd": "/work", "errors": [], "skills": skills}]}})
+    elif m == "mcpServerStatus/list" and CTX:
+        if msg["params"].get("cursor") == "page-2":
+            out({"id": msg["id"], "result": {"data": [server("broken", None, "unsupported", [], "spawn failed")], "nextCursor": None}})
+        else:
+            out({"id": msg["id"], "result": {"data": [server("fake docs", "connected", "bearerToken", ["read_page", "search"]),
+                                                      server("needs login", "authenticationRequired", "notLoggedIn", [])],
+                                             "nextCursor": "page-2"}})
     elif m == "turn/start":
         turns += 1
         turn_id = f"turn-{turns}"
@@ -74,6 +132,14 @@ while True:
         note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "reasoning", "id": "r1", "content": [], "summary": []}})
         note("item/reasoning/summaryTextDelta", {"threadId": TID, "turnId": turn_id, "itemId": "r1", "summaryIndex": 0, "delta": "thinking"})
         note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "reasoning", "id": "r1", "content": [], "summary": ["thinking"]}})
+        if mode == "ctxslow":
+            first = {"inputTokens": 19800, "cachedInputTokens": 15000, "cacheWriteInputTokens": 0, "outputTokens": 200, "reasoningOutputTokens": 120, "totalTokens": 20000}
+            note("thread/tokenUsage/updated", {"threadId": TID, "turnId": turn_id, "tokenUsage": {"total": dict(first), "last": first, "modelContextWindow": 258400}})
+            import time
+            time.sleep(1.5)
+        if mode == "compact":
+            note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "contextCompaction", "id": "cc1"}})
+            note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "contextCompaction", "id": "cc1"}})
         if mode == "approval":
             out({"id": 100, "method": "item/commandExecution/requestApproval", "params": {
                 "threadId": TID, "turnId": turn_id, "itemId": "c1", "startedAtMs": 1, "command": "rm -r build", "reason": "needs write"}})
@@ -101,6 +167,10 @@ while True:
         note("turn/plan/updated", {"threadId": TID, "turnId": turn_id, "plan": [{"step": "edit", "status": "completed"}, {"step": "test", "status": "inProgress"}, {"step": "ship", "status": "pending"}]})
         note("turn/diff/updated", {"threadId": TID, "turnId": turn_id, "diff": "diff --git"})
         last = {"inputTokens": 1000, "cachedInputTokens": 600, "cacheWriteInputTokens": 0, "outputTokens": 20, "reasoningOutputTokens": 5, "totalTokens": 1020}
+        if CTX:
+            last = {"inputTokens": 30000, "cachedInputTokens": 24000, "cacheWriteInputTokens": 0, "outputTokens": 500, "reasoningOutputTokens": 120, "totalTokens": 30500}
+        if mode == "compact":
+            last = {"inputTokens": 9000, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 100, "reasoningOutputTokens": 20, "totalTokens": 9100}
         for k in total:
             total[k] += last[k]
         note("thread/tokenUsage/updated", {"threadId": TID, "turnId": turn_id, "tokenUsage": {"total": dict(total), "last": last, "modelContextWindow": 258400}})
@@ -110,3 +180,5 @@ while True:
             note("turn/completed", {"threadId": TID, "turn": {"id": turn_id, "status": "failed", "items": [], "error": {"message": "unauthorized: log in again"}}})
         else:
             note("turn/completed", {"threadId": TID, "turn": {"id": turn_id, "status": "completed", "items": [], "durationMs": 777}})
+        if CTX and turns == 1:
+            note("skills/changed", {})

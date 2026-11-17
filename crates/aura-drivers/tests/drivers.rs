@@ -894,9 +894,18 @@ async fn codex_full_turn_matches_the_golden_stream() {
         .iter()
         .map(|m| m["method"].as_str().unwrap_or("-"))
         .collect();
+    // after the thread opens, the context inventory (no model call; this fake answers none of it)
     assert_eq!(
         methods,
-        ["initialize", "initialized", "thread/start", "turn/start"]
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "config/read",
+            "skills/list",
+            "mcpServerStatus/list",
+            "turn/start"
+        ]
     );
     assert_eq!(log[2]["params"]["approvalPolicy"], "on-request");
 }
