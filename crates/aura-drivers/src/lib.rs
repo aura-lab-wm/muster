@@ -111,6 +111,12 @@ pub struct LaunchSpec {
     /// Turns the session already ran before this process (a restart with `--resume`): the
     /// driver numbers its context snapshots after them.
     pub turns_before: u32,
+    /// The session's clock: event times count from this instant (a restarted agent keeps the
+    /// session's clock). `None`: from the spawn.
+    pub clock: Option<std::time::Instant>,
+    /// The conversation a restart resumes (`--resume <id>`): the agent must name this id when it
+    /// starts, or it did not resume and the session is stopped.
+    pub resume_id: Option<String>,
 }
 
 impl std::fmt::Debug for LaunchSpec {
@@ -134,6 +140,7 @@ impl std::fmt::Debug for LaunchSpec {
             .field("handshake_timeout", &self.handshake_timeout)
             .field("grace", &self.grace)
             .field("turns_before", &self.turns_before)
+            .field("resume_id", &self.resume_id)
             .finish()
     }
 }
@@ -158,6 +165,8 @@ impl LaunchSpec {
             handshake_timeout: Duration::from_secs(30),
             grace: Duration::from_secs(3),
             turns_before: 0,
+            clock: None,
+            resume_id: None,
         }
     }
 }

@@ -251,6 +251,7 @@ export const api = {
   contextItem: (id: string, kind: string, name = "") => req<ContextItemDoc>("GET", `/sessions/${enc(id)}/context/item?kind=${enc(kind)}&name=${enc(name)}`),
   contextPreview: (id: string, p: ContextPending) => req<ContextPreview>("POST", `/sessions/${enc(id)}/context/preview`, p),
   contextApply: (id: string, p: ContextPending) => req<{ ok: boolean; version: ContextVersionRow }>("POST", `/sessions/${enc(id)}/context/apply`, p),
+  contextReconcile: (id: string) => req<{ ok: boolean; version: ContextVersionRow }>("POST", `/sessions/${enc(id)}/context/reconcile`, {}),
   contextRestore: (id: string, n: number) => req<{ ok: boolean; version: ContextVersionRow }>("POST", `/sessions/${enc(id)}/context/restore`, { n }),
   /** Only the width goes to the server; the command is never sent. */
   statusline: (id: string, cols: number) => req<StatusLineView>("GET", `/sessions/${enc(id)}/statusline?cols=${Math.trunc(cols)}`),

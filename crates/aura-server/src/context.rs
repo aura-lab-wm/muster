@@ -481,7 +481,7 @@ impl ContextAgg {
     }
 
     /// `(name, calls)` of every tool, the most called first.
-    fn calls(&self) -> Vec<(&str, u64)> {
+    pub(crate) fn calls(&self) -> Vec<(&str, u64)> {
         let mut v: Vec<(&str, u64)> = self
             .tools
             .iter()

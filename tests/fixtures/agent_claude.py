@@ -118,10 +118,19 @@ RESOLVED = {"sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "opus": 
 FLAGS = sys.argv[3:]
 def flag(name):
     return FLAGS[FLAGS.index(name) + 1] if name in FLAGS and FLAGS.index(name) + 1 < len(FLAGS) else None
-# the fake's own ~/.claude.json: `--fake-home <dir>` (server tests), else $HOME (the e2e's temporary user). It is
-# written ONLY inside the temporary folder, never a real home.
+# the fake's own config, where the real claude keeps it: $CLAUDE_CONFIG_DIR/.claude.json, else ~/.claude.json (the
+# server tests set CLAUDE_CONFIG_DIR for the child, the e2e a temporary HOME). It is written ONLY inside the temporary
+# folder, never a real home.
+#   ctxmcp         like ctx, but the turn's tool call is the MCP tool mcp__claude_ai_Fake_Docs__read
+#   ctxbadprompt   like ctx, but a start with a system prompt file exits 1 at once (claude refusing a flag)
+#   ctxnoresume    like ctx, but --resume is ignored: a new conversation with a new id and no history
+#   ctxtogglenever like ctx, but an mcp_toggle is applied and never answered
+#   ctxtoggleslow  like ctx, but an mcp_toggle is answered 1 s late
+# In every ctx mode a --resume <id> continues that conversation: its turns are kept in the config folder.
 import tempfile
-CFG = os.path.join(flag("--fake-home") or os.path.expanduser("~"), ".claude.json")
+CTXM = ("ctx", "ctxmcp", "ctxbadprompt", "ctxnoresume", "ctxtogglenever", "ctxtoggleslow")
+CFG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
+CFG = os.path.join(CFG_DIR, ".claude.json")
 CFG_OK = os.path.realpath(CFG).startswith(os.path.realpath(tempfile.gettempdir()))
 FOLDER = os.path.realpath(os.getcwd()).replace("\\", "/") if os.name == "nt" else os.path.realpath(os.getcwd())
 SERVERS = ["claude.ai Fake Docs", "plugin:fake:stdio", "needs-login"]
@@ -131,7 +140,27 @@ def read_disabled():
             return set(((json.load(f).get("projects") or {}).get(FOLDER) or {}).get("disabledMcpServers") or [])
     except Exception:
         return set()
-DISABLED = read_disabled() if mode == "ctx" else set()
+DISABLED = read_disabled() if mode in CTXM else set()
+import hashlib
+def HIST():
+    return os.path.join(CFG_DIR, ".fake-claude-%s-%s.json" % (SID, hashlib.sha1(FOLDER.encode()).hexdigest()[:12]))
+if mode == "ctxbadprompt" and (flag("--append-system-prompt-file") or flag("--system-prompt-file")):
+    sys.stderr.write("Error: the system prompt file was refused\n")
+    sys.exit(1)
+if mode in CTXM and flag("--resume"):
+    if mode == "ctxnoresume":
+        SID = "99999999-8888-7777-6666-555555555555"
+    else:
+        SID = flag("--resume")
+        try:
+            with open(HIST()) as f:
+                turns = json.load(f)["turns"]
+        except Exception:
+            pass
+def save_history():
+    if mode in CTXM and CFG_OK:
+        with open(HIST(), "w") as f:
+            json.dump({"turns": turns}, f)
 def key_of(name):
     return "".join(c if c.isalnum() or c in "_-" else "_" for c in name)
 def prompt_extra():
@@ -159,6 +188,10 @@ def toggle(msg):
         cfg.setdefault("projects", {}).setdefault(FOLDER, {})["disabledMcpServers"] = sorted(DISABLED)
         with open(CFG, "w") as f:
             json.dump(cfg, f)
+    if mode == "ctxtogglenever":
+        return
+    if mode == "ctxtoggleslow":
+        time.sleep(1.0)
     out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}})
 
 
@@ -322,10 +355,10 @@ while True:
             if mode not in ("ctldrift", "ctlnomodel"):
                 model = resolved
         continue
-    if msg.get("type") == "control_request" and mode == "ctx" and req.get("subtype") == "mcp_toggle":
+    if msg.get("type") == "control_request" and mode in CTXM and req.get("subtype") == "mcp_toggle":
         toggle(msg)
         continue
-    if msg.get("type") == "control_request" and mode in ("ctx", "ctxold", "ctxnomcp", "ctxlive") \
+    if msg.get("type") == "control_request" and mode in CTXM + ("ctxold", "ctxnomcp", "ctxlive") \
             and req.get("subtype") in ("get_context_usage", "mcp_status"):
         ctx_answer(msg)
         continue
@@ -333,7 +366,8 @@ while True:
         continue
     turns += 1
     # the real claude gives every tool call an id of its own; the older modes reuse one
-    TID = "toolu_%d" % turns if mode in ("ctx", "ctxold", "ctxnomcp") else "toolu_1"
+    TID = "toolu_%d" % turns if mode in CTXM + ("ctxold", "ctxnomcp") else "toolu_1"
+    TOOL = "mcp__claude_ai_Fake_Docs__read" if mode == "ctxmcp" else "Bash"
     if not started:
         started = True
         out({"type": "system", "subtype": "hook_started", "hook_name": "SessionStart:startup", "session_id": SID})
@@ -374,11 +408,11 @@ while True:
     else:
         ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " now\nok"}})
     ev({"type": "content_block_stop", "index": 1})
-    ev({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": TID, "name": "Bash", "input": {}}})
+    ev({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": TID, "name": TOOL, "input": {}}})
     ev({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"command\":"}})
     ev({"type": "content_block_stop", "index": 2})
     out({"type": "assistant", "message": {"id": "msg_1", "model": msg_model, "content": [
-        {"type": "tool_use", "id": TID, "name": "Bash", "input": {"command": "ls -la", "description": "list"}}]}, "session_id": SID})
+        {"type": "tool_use", "id": TID, "name": TOOL, "input": {"command": "ls -la", "description": "list"}}]}, "session_id": SID})
     ev({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 40} if mode == "partial" else USAGE})
     ev({"type": "message_stop"})
     if mode == "realsub":
@@ -409,6 +443,7 @@ while True:
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["API Error: 429 rate limit"],
              "session_id": SID, "duration_ms": 5})
         continue
+    save_history()
     out({"type": "result", "subtype": "success", "is_error": False, "result": "pong", "stop_reason": "end_turn",
          "session_id": SID, "duration_ms": 1234, "total_cost_usd": 0.01 * turns,
          "usage": {"input_tokens": 7, "cache_read_input_tokens": 2500, "cache_creation_input_tokens": 500, "output_tokens": 49,

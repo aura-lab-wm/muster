@@ -17,12 +17,13 @@ export interface EditApi {
   pending: ContextPending;
   setPending: (p: ContextPending) => void;
   preview: ContextPreview | null;
-  busy: "preview" | "apply" | "restore" | null;
+  busy: "preview" | "apply" | "restore" | "reconcile" | null;
   error: string | null;
   open: (r: LayerRef) => void;
   doPreview: () => void;
   apply: () => void;
   restore: (n: number) => void;
+  reconcile: () => void;
   discard: () => void;
 }
 
@@ -72,8 +73,19 @@ export function useContextEdit(id: string, view: ContextView | null, say: (t: st
       void reload();
     }, (e) => setError(errText(e))).finally(() => setBusy(null));
   };
+  const reconcile = () => {
+    if (busy) return;
+    setBusy("reconcile");
+    api.contextReconcile(id).then((r) => {
+      setError(null);
+      say(`What runs is recorded as v${r.version.n}`);
+      void reload();
+    }, (e) => setError(errText(e))).finally(() => setBusy(null));
+  };
   const discard = () => setPending(emptyPending());
-  return { doc, pending, setPending, preview, busy, error, open: setDrawer, doPreview, apply, restore, discard, drawer, close: () => setDrawer(null) };
+  // a failed apply may have stopped edits: read the state again
+  useEffect(() => { if (error) void api.contextEdit(id).then(setDoc, () => undefined); }, [error, id]);
+  return { doc, pending, setPending, preview, busy, error, open: setDrawer, doPreview, apply, restore, reconcile, discard, drawer, close: () => setDrawer(null) };
 }
 
 export function EditProvider({ value, children }: { value: EditApi; children: ReactNode }) {
@@ -85,6 +97,7 @@ function barText(e: EditApi, who: string, live: boolean, running: boolean): { te
   const caps = e.doc?.caps;
   const anyCap = !!caps && Object.values(caps).some((c) => c.ok);
   const cur = e.doc?.versions.find((v) => v.n === e.doc?.current) ?? e.doc?.versions[e.doc.versions.length - 1] ?? null;
+  if (e.doc?.blocked) return { text: <span className="err" title={`Stopped: ${e.doc.blocked}`}>Stopped: {e.doc.blocked}</span>, can: false };
   if (e.error) return { text: <span className="err">{e.error}</span>, can: anyCap && live };
   if (!live) return { text: "The session has ended: its layers and versions open read-only", can: false };
   if (!anyCap) return { text: <>Not changeable for {who} yet · every layer opens read-only</>, can: false };
@@ -112,7 +125,9 @@ export function EditBar({ e, who, live, running }: { e: EditApi; who: string; li
     <div className="cx-edit" role="region" aria-label="Context changes" data-testid="edit-bar">
       <span className="lab">Changes</span>
       <span className="tx" role="status">{text}</span>
-      <button type="button" className="cx-btn" disabled={!can || !has || !!e.busy} onClick={e.doPreview} aria-busy={e.busy === "preview" || undefined}>{e.busy === "preview" ? "Previewing…" : "Preview"}</button>
+      {e.doc?.blocked
+        ? <button type="button" className="cx-btn go" disabled={!!e.busy} onClick={e.reconcile} aria-busy={e.busy === "reconcile" || undefined} title="Record what really runs as a new version and allow edits again">{e.busy === "reconcile" ? "Reconciling…" : "Reconcile"}</button>
+        : <button type="button" className="cx-btn" disabled={!can || !has || !!e.busy} onClick={e.doPreview} aria-busy={e.busy === "preview" || undefined}>{e.busy === "preview" ? "Previewing…" : "Preview"}</button>}
       <button type="button" className="cx-btn go" disabled={!can || !has || running || !!e.busy} onClick={e.apply} aria-busy={e.busy === "apply" || undefined} title={running ? "Applies between turns" : undefined}>{e.busy === "apply" ? "Applying…" : "Apply"}</button>
       <button type="button" className="cx-btn" disabled={!has || !!e.busy} onClick={e.discard}>Discard</button>
       <span className="sep" aria-hidden="true" />
@@ -313,9 +328,10 @@ function Versions({ e, who, live, running, focus }: { e: EditApi; who: string; l
         <li key={v.n} className={`${v.n === cur ? "cur" : ""}${v.n === focus ? " focus" : ""}`}>
           <span className="vn">v{v.n}</span>
           <span className="vt"><b>{v.reason === "start" ? "How the session started" : v.restored_from ? `v${v.restored_from} brought back (${v.summary})` : v.summary}</b><small>{clock(v.created_at)} · after turn {v.at_turn}{v.restored_from ? ` · v${v.restored_from} brought back` : ""}{v.applied_via && v.applied_via !== "start" ? ` · ${v.applied_via}` : ""}{v.total_before != null || v.total_after != null ? ` · ${v.total_before != null ? tk(v.total_before) : "–"} → ${v.total_after != null ? tk(v.total_after) : "–"}` : ""}</small>
-            {v.claude_folder_key && <small className="code">disabledMcpServers: {v.claude_folder_key.disabledMcpServers == null ? "(not set)" : JSON.stringify(v.claude_folder_key.disabledMcpServers)}</small>}
+            {v.claude_folder_key ? <small className="code">disabledMcpServers: {v.claude_folder_key.disabledMcpServers == null ? "(not set)" : JSON.stringify(v.claude_folder_key.disabledMcpServers)}</small>
+              : v.key_error ? <small>MCP servers not observed ({v.key_error}): cannot be brought back</small> : null}
           </span>
-          {v.n === cur ? <span className="now">in force</span> : <button type="button" className="cx-btn" disabled={!can || running || !!e.busy} title={!can ? `Not changeable for ${who} yet` : running ? "Applies between turns" : undefined} onClick={() => e.restore(v.n)}>{e.busy === "restore" ? "Bringing back…" : "Bring back"}</button>}
+          {v.n === cur ? <span className="now">in force</span> : <button type="button" className="cx-btn" disabled={!can || running || !!e.busy || !!e.doc?.blocked || (!v.claude_folder_key && !!v.key_error)} title={!can ? `Not changeable for ${who} yet` : e.doc?.blocked ? "Reconcile first" : !v.claude_folder_key && v.key_error ? "Its MCP servers were not observed" : running ? "Applies between turns" : undefined} onClick={() => e.restore(v.n)}>{e.busy === "restore" ? "Bringing back…" : "Bring back"}</button>}
         </li>
       ))}
     </ol>

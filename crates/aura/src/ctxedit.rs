@@ -16,29 +16,79 @@ fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
-fn version_line(v: &cv::ContextVersion) -> String {
+/// A version as the API sends it (`version_json`: the prompt's file name is not in it).
+#[derive(Debug, serde::Deserialize)]
+struct PublicVersion {
+    n: u32,
+    at_turn: u32,
+    created_at: String,
+    reason: String,
+    #[serde(default)]
+    restored_from: Option<u32>,
+    summary: String,
+    applied_via: String,
+    #[serde(default)]
+    claude_folder_key: Option<cv::FolderKey>,
+    #[serde(default)]
+    key_error: Option<String>,
+    #[serde(default)]
+    total_before: Option<u64>,
+    #[serde(default)]
+    total_after: Option<u64>,
+}
+
+impl From<&cv::ContextVersion> for PublicVersion {
+    fn from(v: &cv::ContextVersion) -> Self {
+        PublicVersion {
+            n: v.n,
+            at_turn: v.at_turn,
+            created_at: v.created_at.clone(),
+            reason: v.reason.clone(),
+            restored_from: v.restored_from,
+            summary: v.changes.summary(),
+            applied_via: v.applied_via.clone(),
+            claude_folder_key: v.claude_folder_key.clone(),
+            key_error: v.key_error.clone(),
+            total_before: v.total_before,
+            total_after: v.total_after,
+        }
+    }
+}
+
+/// The version in an apply/restore answer; a malformed answer is an error, never a made-up version.
+fn parse_version(v: &Value) -> Result<PublicVersion> {
+    serde_json::from_value(v["version"].clone())
+        .map_err(|e| anyhow!("the server's answer has no readable version ({e})"))
+}
+
+fn version_line(v: &PublicVersion) -> String {
     let tot =
         |x: Option<u64>| x.map_or("–".to_string(), |n| format!("{:.1}k", n as f64 / 1000.0));
     let from = v
         .restored_from
         .map(|k| format!(" (v{k} brought back)"))
         .unwrap_or_default();
-    let key = v
-        .claude_folder_key
-        .as_ref()
-        .map(|k| match &k.disabled_mcp_servers {
+    let key = match (&v.claude_folder_key, &v.key_error) {
+        (Some(k), _) => match &k.disabled_mcp_servers {
             None => "  disabledMcpServers: (not set)".to_string(),
             Some(d) => format!("  disabledMcpServers: {d:?}"),
-        })
-        .unwrap_or_default();
+        },
+        (None, Some(e)) => format!("  disabledMcpServers: not observed ({e})"),
+        (None, None) => String::new(),
+    };
     format!(
-        "v{}  {}  after turn {}  {}{}  [{}]  context {} -> {}{}",
+        "v{}  {}  after turn {}  {}{}  [{}{}]  context {} -> {}{}",
         v.n,
         v.created_at,
         v.at_turn,
-        v.changes.summary(),
+        v.summary,
         from,
-        v.applied_via,
+        v.reason,
+        if v.applied_via.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", v.applied_via)
+        },
         tot(v.total_before),
         tot(v.total_after),
         key
@@ -67,7 +117,7 @@ pub fn versions(query: &str, json_out: bool) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     for v in &vs {
-        println!("{}", version_line(v));
+        println!("{}", version_line(&PublicVersion::from(v)));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -165,9 +215,8 @@ fn report(status: u16, v: &Value, json_out: bool) -> Result<ExitCode> {
         let why = v["error"].as_str().unwrap_or("refused");
         bail!("{why}");
     }
+    let ver = parse_version(v)?;
     if !json_out {
-        let ver: cv::ContextVersion =
-            serde_json::from_value(v["version"].clone()).unwrap_or_default();
         println!("{}", version_line(&ver));
     }
     Ok(ExitCode::SUCCESS)
@@ -245,6 +294,25 @@ mod tests {
         ] {
             assert!(server_of(Some(bad.into())).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_answer_s_version_is_read_as_the_api_sends_it() {
+        // what `POST .../context/apply` answers for a prompt edit: no prompt file name in it
+        let ok = json!({"ok": true, "version": {"n": 3, "at_turn": 2, "created_at": "t", "reason": "apply",
+            "changes": {"system_prompt": {"mode": "append", "chars": 9, "lines": 1}}, "applied_via": "resume",
+            "summary": "prompt +1 line", "claude_folder_key": {"path": "/w", "disabledMcpServers": ["openalex"]}}});
+        let line = version_line(&parse_version(&ok).unwrap());
+        assert!(
+            line.starts_with("v3 ") && line.contains("prompt +1 line"),
+            "{line}"
+        );
+        assert!(line.contains("openalex"));
+        assert!(
+            parse_version(&json!({"ok": true})).is_err(),
+            "no version: an error, not v0"
+        );
+        assert!(parse_version(&json!({"version": {"n": "x"}})).is_err());
     }
 
     #[test]

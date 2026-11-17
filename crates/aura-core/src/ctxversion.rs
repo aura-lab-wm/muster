@@ -110,8 +110,12 @@ pub struct ContextVersion {
     /// "start", "live" (no restart), "resume" (restarted on the same conversation) or
     /// "live+resume".
     pub applied_via: String,
+    /// The folder's key as observed when the version was made; `None` = not observed (see
+    /// `key_error`): such a version's MCP state is never brought back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_folder_key: Option<FolderKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_error: Option<String>,
     /// The agent's context total just before and just after (its own breakdown, when it has one).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_before: Option<u64>,
@@ -225,9 +229,20 @@ pub fn claude_flags(home: &Path, id: &str, c: &Changes) -> Result<Vec<String>, S
     Ok(a)
 }
 
-/// Claude's config file: `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`.
-pub fn claude_config_path(home: &Path) -> PathBuf {
-    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+/// The config file the Claude child uses: `$CLAUDE_CONFIG_DIR/.claude.json` as the child gets it
+/// (its own launch environment first, else the one it inherits), else `<home>/.claude.json` with
+/// `home` the home folder the child runs in.
+pub fn claude_config_path(
+    child_env: &[(String, String)],
+    inherited_dir: Option<std::ffi::OsString>,
+    home: &Path,
+) -> PathBuf {
+    let own = child_env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+        .map(|(_, v)| std::ffi::OsString::from(v));
+    match own.or(inherited_dir).filter(|v| !v.is_empty()) {
         Some(d) => PathBuf::from(d).join(".claude.json"),
         None => home.join(".claude.json"),
     }
@@ -317,6 +332,12 @@ impl Pending {
         {
             check_prompt(t)?;
         }
+        let mut seen = std::collections::HashSet::new();
+        for n in self.mcp_off.iter().chain(&self.mcp_on) {
+            if !seen.insert(n) {
+                return Err(format!("{n} is named twice"));
+            }
+        }
         if self.mcp_off.len() + self.mcp_on.len() > 200 {
             return Err("too many MCP servers in one change".into());
         }
@@ -403,6 +424,28 @@ mod tests {
         assert!(prompt_path(d.path(), ID, &bad).is_none());
         assert!(store_prompt(d.path(), ID, 4, "prepend", "x").is_err());
         assert!(store_prompt(d.path(), ID, 4, "append", "  ").is_err());
+    }
+
+    #[test]
+    fn the_config_is_the_child_s() {
+        let h = Path::new("/h");
+        assert_eq!(
+            claude_config_path(&[], None, h),
+            Path::new("/h/.claude.json")
+        );
+        assert_eq!(
+            claude_config_path(&[], Some("/inh".into()), h),
+            Path::new("/inh/.claude.json")
+        );
+        let own = [("CLAUDE_CONFIG_DIR".to_string(), "/own".to_string())];
+        assert_eq!(
+            claude_config_path(&own, Some("/inh".into()), h),
+            Path::new("/own/.claude.json")
+        );
+        assert_eq!(
+            claude_config_path(&[], Some("".into()), h),
+            Path::new("/h/.claude.json")
+        );
     }
 
     #[test]

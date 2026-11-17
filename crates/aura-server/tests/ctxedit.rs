@@ -8,19 +8,19 @@ use serde_json::{json, Value};
 
 const SECRET_LINE: &str = "Answer in French. FAKE-TOKEN-1";
 
+/// The fake Claude keeps its config where the real one does: `$CLAUDE_CONFIG_DIR` (this binary's
+/// own, for the whole process), and the server reads the key there.
+static CFG: std::sync::LazyLock<tempfile::TempDir> = std::sync::LazyLock::new(|| {
+    let d = tempfile::tempdir().unwrap();
+    std::env::set_var("CLAUDE_CONFIG_DIR", d.path());
+    d
+});
+
 async fn claude() -> (Srv, String, Ws, std::path::PathBuf) {
-    let s = Srv::with(&[], |cfg| {
-        let mut argv = fake("agent_claude.py", "ctx");
-        argv.extend([
-            String::new(),
-            "--fake-home".into(),
-            cfg.claude_home.to_string_lossy().into_owned(),
-        ]);
-        std::fs::create_dir_all(&cfg.claude_home).unwrap();
-        cfg.argv_overrides.insert("claude".into(), argv);
-    })
-    .await;
-    let user = s.home.path().join("user");
+    let user = CFG.path().to_path_buf();
+    let mut argv = fake("agent_claude.py", "ctx");
+    argv.push(String::new());
+    let s = Srv::new(&[("claude", argv)]).await;
     let mut ws = s.ws().await;
     let _ = ws.next().await;
     let id = s.start_session("claude", "bypass").await;

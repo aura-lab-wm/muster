@@ -140,6 +140,8 @@ pub struct ClaudeStream {
     ctl_waiting: Option<String>,
     /// The itemised lists last sent (a snapshot carries them only when they changed).
     sent_details: Option<aura_core::event::ContextDetails>,
+    /// A restart's conversation: the first init must name it.
+    resume_id: Option<String>,
 }
 
 /// The control requests aura may send for a context edit: `mcp_toggle` only (PROVEN 2.1.326,
@@ -998,6 +1000,17 @@ impl ClaudeStream {
 
     /// The first accepted init starts the session.
     fn session_started(&mut self, v: &Value, cx: &mut Ctx) {
+        if let Some(want) = &self.resume_id {
+            let got = s(v, "session_id").unwrap_or("");
+            if got != want {
+                let why = format!(
+                    "claude started conversation {} instead of resuming {}",
+                    aura_core::sanitize::clean_trunc(got, 40),
+                    aura_core::sanitize::clean_trunc(want, 40)
+                );
+                return self.stop(cx, why);
+            }
+        }
         self.started = true;
         self.info.agent_session_id = s(v, "session_id").map(str::to_string);
         let count = |k: &str| v.get(k).and_then(Value::as_array).map(Vec::len);
@@ -1064,6 +1077,7 @@ impl Proto for ClaudeStream {
                 .map(|m| (m, Expect::Route)),
             ctl_waiting: None,
             sent_details: None,
+            resume_id: spec.resume_id.clone(),
         }
     }
 
@@ -1259,6 +1273,10 @@ impl Proto for ClaudeStream {
 
     fn abandon_switch(&mut self) {
         self.switching = None;
+    }
+
+    fn abandon_control(&mut self) {
+        self.ctl_waiting = None;
     }
 
     fn control(&mut self, req: Value, cx: &mut Ctx) {
@@ -1504,6 +1522,23 @@ mod tests {
             .control
             .take()
             .is_some_and(|r| r.unwrap_err().contains("not found")));
+        assert!(p.fatal().is_none());
+    }
+
+    /// A restart must resume its conversation: an init that names another conversation stops the
+    /// session (the agent lost the history), the resumed one goes on.
+    #[test]
+    fn a_restart_that_starts_another_conversation_is_stopped() {
+        let init = |sid: &str| json!({"type": "system", "subtype": "init", "model": "claude-haiku-5-5", "session_id": sid});
+        let mut s = spec(Some("haiku-5.5"));
+        s.resume_id = Some("aaaa".into());
+        let mut p = ClaudeStream::create(&s);
+        let mut cx = Ctx::new(&s);
+        p.frame(Frame::Other(init("bbbb")), &mut cx);
+        assert!(p.fatal().is_some_and(|m| m.contains("instead of resuming")));
+        let mut p = ClaudeStream::create(&s);
+        let mut cx = Ctx::new(&s);
+        p.frame(Frame::Other(init("aaaa")), &mut cx);
         assert!(p.fatal().is_none());
     }
 

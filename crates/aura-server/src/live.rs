@@ -505,8 +505,15 @@ pub struct Live {
     /// The driver session; `None` before the handshake ends and after `close`.
     pub session: tokio::sync::Mutex<Option<Session>>,
     pub ready: watch::Sender<u8>,
-    /// Claude's `projects[<folder>].disabledMcpServers` when the session opened (context v1).
-    pub start_key: Mutex<Option<aura_core::ctxversion::FolderKey>>,
+    /// Claude's `projects[<folder>].disabledMcpServers` when the session opened (context v1):
+    /// observed, or why it could not be (`None` until the read is done).
+    pub start_key: Mutex<Option<Result<aura_core::ctxversion::FolderKey, String>>>,
+    /// The config file the agent's child uses (Claude: see `ctxversion::claude_config_path`).
+    pub claude_config: std::sync::OnceLock<std::path::PathBuf>,
+    /// Context edits are stopped until the real state is reconciled: why.
+    pub edit_blocked: Mutex<Option<String>>,
+    /// The context settings the running agent was last restarted with (none: as started).
+    pub running: Mutex<Option<aura_core::ctxversion::Changes>>,
 }
 
 impl Live {
@@ -520,6 +527,9 @@ impl Live {
             session: tokio::sync::Mutex::new(None),
             ready: watch::channel(STARTING).0,
             start_key: Mutex::new(None),
+            claude_config: std::sync::OnceLock::new(),
+            edit_blocked: Mutex::new(None),
+            running: Mutex::new(None),
         }
     }
 

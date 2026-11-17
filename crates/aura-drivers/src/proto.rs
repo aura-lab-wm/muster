@@ -54,7 +54,7 @@ impl Ctx {
     pub fn new(spec: &LaunchSpec) -> Ctx {
         Ctx {
             session: spec.session.clone(),
-            started: Instant::now(),
+            started: spec.clock.unwrap_or_else(Instant::now),
             raw: spec.raw,
             policy: spec.policy,
             writes: Vec::new(),
@@ -147,6 +147,8 @@ pub trait Proto: Send + 'static {
         let _ = req;
         cx.control_done(Err("this agent takes no control requests".into()));
     }
+    /// The caller stopped waiting for a control request: a late answer must resolve nothing.
+    fn abandon_control(&mut self) {}
     /// The handshake is done and `info()` is complete.
     fn ready(&self) -> bool;
     fn in_turn(&self) -> bool;
@@ -309,10 +311,34 @@ enum Req {
     ),
     AbandonSwitch,
     Control(Value, oneshot::Sender<std::result::Result<Value, String>>),
+    AbandonControl,
 }
 
 /// How long a control request waits for the agent's answer.
 const CONTROL_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a control request waits; `AURA_CONTROL_WAIT_MS` shortens it for tests with fixture
+/// agents.
+fn control_wait() -> Duration {
+    std::env::var("AURA_CONTROL_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(CONTROL_WAIT)
+}
+
+/// A control request whose outcome is not known: it was sent and not answered in time (the agent
+/// may still apply it). The caller must look at what is really active before anything else.
+#[derive(Debug)]
+pub struct ControlUncertain(pub String);
+
+impl std::fmt::Display for ControlUncertain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ControlUncertain {}
 
 /// How long a model switch may wait for the agent's confirmation.
 const SWITCH_WAIT: Duration = Duration::from_secs(20);
@@ -451,10 +477,17 @@ impl<P: Proto> Driver for ProtoDriver<P> {
         tx.send(Req::Control(req, rtx))
             .await
             .map_err(|_| anyhow!("the session has ended"))?;
-        match tokio::time::timeout(CONTROL_WAIT, rrx).await {
+        match tokio::time::timeout(control_wait(), rrx).await {
             Ok(Ok(r)) => r.map_err(|e| anyhow!(e)),
             Ok(Err(_)) => bail!("the session has ended"),
-            Err(_) => bail!("the agent did not answer the control request in time"),
+            Err(_) => {
+                // the slot is freed and a late answer resolves nothing; the request may still
+                // have taken effect, so the outcome is uncertain
+                let _ = tx.send(Req::AbandonControl).await;
+                Err(anyhow::Error::new(ControlUncertain(
+                    "the agent did not answer in time: the outcome is uncertain".into(),
+                )))
+            }
         }
     }
 
@@ -646,6 +679,11 @@ async fn actor<P: Proto>(
                         control_reply = Some(reply);
                         p.control(req, &mut cx);
                         after_step!();
+                    }
+                }
+                Some(Req::AbandonControl) => {
+                    if control_reply.take().is_some() {
+                        p.abandon_control();
                     }
                 }
                 Some(Req::AbandonSwitch) => {

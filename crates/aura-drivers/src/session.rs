@@ -123,6 +123,11 @@ impl Stream {
         self.emit(Event::new(session, t, body)).await
     }
 
+    /// The instant the session's clock counts from.
+    pub async fn opened(&self) -> Instant {
+        self.0.lock().await.opened
+    }
+
     /// The "You" line of a prompt, in order with the agent's events.
     pub async fn user_prompt(&self, session: &str, text: &str, steer: bool) {
         let t = self.0.lock().await.opened.elapsed().as_millis() as u64;
@@ -136,6 +141,56 @@ impl Stream {
         );
         self.emit(e).await;
     }
+}
+
+/// One agent process of the session (the first, or one a restart started). Its `Exited` reaches
+/// the session only while it is the session's agent: an agent aura stopped to restart is
+/// `retired` (its exit is not the session's end), and a restarted one is on `probation` until the
+/// restart is confirmed (its exit is held back, then dropped if the restart is rolled back or let
+/// through when it is confirmed or given up on).
+#[derive(Default)]
+struct Gen {
+    retired: bool,
+    probation: bool,
+    parked: Option<Event>,
+}
+
+type GenRef = Arc<Mutex<Gen>>;
+
+/// Forward one agent process's events into the session, holding its exit as [`Gen`] says.
+fn relay(mut rx: mpsc::Receiver<Event>, tx: mpsc::Sender<Event>, g: GenRef) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(e) = rx.recv().await {
+            if matches!(e.body, Body::Exited { .. }) {
+                let mut s = g.lock().unwrap_or_else(|x| x.into_inner());
+                if s.retired {
+                    continue;
+                }
+                if s.probation {
+                    s.parked = Some(e);
+                    continue;
+                }
+            }
+            if tx.send(e).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// A driver whose events go through its own [`relay`].
+fn driver_gen(
+    kind: aura_core::manifest::Driver,
+    out: &mpsc::Sender<Event>,
+    probation: bool,
+) -> (AnyDriver, GenRef) {
+    let (tx, rx) = mpsc::channel::<Event>(1024);
+    let g: GenRef = Arc::new(Mutex::new(Gen {
+        probation,
+        ..Gen::default()
+    }));
+    relay(rx, out.clone(), g.clone());
+    (AnyDriver::new(kind, tx), g)
 }
 
 enum SCmd {
@@ -156,8 +211,11 @@ enum SCmd {
         oneshot::Sender<Result<serde_json::Value>>,
     ),
     /// Stop the agent gracefully and start it again with this spec (`--resume` and a context
-    /// version's flags), between turns only. The same session, stream and transcript go on.
+    /// version's flags), between turns only. The same session, stream and transcript go on. The
+    /// new agent is on probation until [`SCmd::ConfirmRestart`].
     Restart(Box<crate::LaunchSpec>, oneshot::Sender<Result<SessionInfo>>),
+    /// The restarted agent is the session's: its exit, held back so far, is the session's end.
+    ConfirmRestart(oneshot::Sender<()>),
 }
 
 /// What the forwarder tells the session task about the agent's turns.
@@ -212,9 +270,8 @@ struct Runner {
     /// The driver kind and the sender a restarted driver writes its events to.
     kind: aura_core::manifest::Driver,
     drv_tx: mpsc::Sender<Event>,
-    /// Exits of agents aura stopped to restart: the forwarder drops that many `Exited` events, so
-    /// the session is not taken for ended.
-    swallow: Arc<std::sync::atomic::AtomicU32>,
+    /// The running agent's process, for its exit (see [`Gen`]).
+    gen: GenRef,
     native_steer: bool,
     rec: Arc<Mutex<TurnRecorder>>,
     snapshots: bool,
@@ -355,11 +412,24 @@ impl Runner {
     /// period), then the same agent started again with `spec`. Its exit is not the session's.
     async fn restart(&mut self, spec: &crate::LaunchSpec) -> Result<SessionInfo> {
         self.recorded().await;
-        self.swallow
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.gen.lock().unwrap_or_else(|x| x.into_inner()).retired = true;
         let _ = self.driver.close().await;
-        self.driver = AnyDriver::new(self.kind, self.drv_tx.clone());
+        let (d, g) = driver_gen(self.kind, &self.drv_tx, true);
+        self.driver = d;
+        self.gen = g;
         self.driver.start(spec).await
+    }
+
+    /// The restarted agent is the session's own from here: an exit it held back goes out.
+    async fn confirm(&mut self) {
+        let parked = {
+            let mut g = self.gen.lock().unwrap_or_else(|x| x.into_inner());
+            g.probation = false;
+            g.parked.take()
+        };
+        if let Some(e) = parked {
+            let _ = self.drv_tx.send(e).await;
+        }
     }
 
     async fn run(
@@ -393,6 +463,10 @@ impl Runner {
                     Some(SCmd::Control(req, reply)) => {
                         let _ = reply.send(self.driver.control(req).await);
                     }
+                    Some(SCmd::ConfirmRestart(reply)) => {
+                        self.confirm().await;
+                        let _ = reply.send(());
+                    }
                     Some(SCmd::Restart(spec, reply)) => {
                         let r = if self.active || !self.queue.is_empty() {
                             Err(anyhow::anyhow!("a turn is running; changes apply between turns"))
@@ -402,12 +476,14 @@ impl Runner {
                         let _ = reply.send(r);
                     }
                     Some(SCmd::Close(reply)) => {
+                        // a closing session's agent exits as the session's, on probation or not
+                        self.confirm().await;
                         self.recorded().await;
                         let r = self.driver.close().await;
                         let _ = reply.send(r);
                         return;
                     }
-                    None => { self.recorded().await; let _ = self.driver.close().await; return; }
+                    None => { self.confirm().await; self.recorded().await; let _ = self.driver.close().await; return; }
                 },
                 note = note_rx.recv() => match note {
                     Some(Note::TurnEnd) => {
@@ -464,7 +540,7 @@ impl Session {
         out_tx: mpsc::Sender<Event>,
         scope: String,
     ) -> Result<Session> {
-        let spec = p.spec.clone();
+        let mut spec = p.spec.clone();
         let (drv_tx, mut drv_rx) = mpsc::channel::<Event>(1024);
         let (note_tx, note_rx) = mpsc::unbounded_channel::<Note>();
         let rec = Arc::new(Mutex::new(TurnRecorder::default()));
@@ -478,6 +554,8 @@ impl Session {
         // Every session's events are kept (see `aura_core::transcript`), whoever started it.
         let transcript = Transcript::open(&o.home, &spec.session);
         let stream = Stream::new(out_tx, transcript.clone());
+        // the agent's events and aura's own run on one clock, across restarts too
+        spec.clock = Some(stream.opened().await);
         // Whether the folder is a git work tree is asked now, next to the agent's start, so the
         // first prompt does not wait for it; the snapshot lock orders the session's snapshots.
         let git = if o.snapshots {
@@ -486,10 +564,8 @@ impl Session {
             GitCheck::Known(false)
         };
         let snap_lock: SnapLock = Arc::new(tokio::sync::Mutex::new(()));
-        let swallow = Arc::new(std::sync::atomic::AtomicU32::new(0));
 
         let fwd = {
-            let swallow = swallow.clone();
             let (rec, sid_slot) = (rec.clone(), agent_sid.clone());
             let stream = stream.clone();
             let (home, cwd, session) = (o.home.clone(), spec.cwd.clone(), spec.session.clone());
@@ -529,18 +605,6 @@ impl Session {
                         drv_rx.recv().await
                     };
                     let Some(e) = e else { break };
-                    if matches!(e.body, Body::Exited { .. })
-                        && swallow
-                            .fetch_update(
-                                std::sync::atomic::Ordering::SeqCst,
-                                std::sync::atomic::Ordering::SeqCst,
-                                |n| n.checked_sub(1),
-                            )
-                            .is_ok()
-                    {
-                        // an agent aura stopped to restart it: the session goes on
-                        continue;
-                    }
                     if timing::enabled() {
                         match &e.body {
                             Body::Chunk { .. } if !chunked => {
@@ -655,7 +719,7 @@ impl Session {
             })
         };
 
-        let mut driver = AnyDriver::new(p.manifest.driver, drv_tx.clone());
+        let (mut driver, gen) = driver_gen(p.manifest.driver, &drv_tx, false);
         let started = record::now();
         // The agent's `--version` runs next to its start, for the launch rows, instead of before it.
         let version = tokio::task::spawn_blocking(p.version_reader());
@@ -781,7 +845,7 @@ impl Session {
             driver,
             kind: p.manifest.driver,
             drv_tx,
-            swallow,
+            gen,
             native_steer: p.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
             rec: rec.clone(),
             snapshots: o.snapshots,
@@ -953,6 +1017,8 @@ impl Session {
             .clone()
             .or(spec.expect_model);
         spec.turns_before = self.rec.lock().unwrap_or_else(|x| x.into_inner()).ended();
+        spec.clock = Some(self.stream.opened().await);
+        spec.resume_id = Some(sid.clone());
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(SCmd::Restart(Box::new(spec), tx))
@@ -963,6 +1029,15 @@ impl Session {
             .map_err(|_| anyhow::anyhow!("the session has ended"))??;
         self.info.pid = info.pid;
         Ok(info)
+    }
+
+    /// The restarted agent is the session's own (its exit is the session's end from here). Called
+    /// once a restart is verified, or given up on.
+    pub async fn confirm_restart(&mut self) {
+        let (tx, rx) = oneshot::channel();
+        if self.cmd_tx.send(SCmd::ConfirmRestart(tx)).await.is_ok() {
+            let _ = rx.await;
+        }
     }
 
     /// Close the child (graceful, then the process group), write the end launch row. The caller

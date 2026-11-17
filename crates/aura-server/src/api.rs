@@ -955,6 +955,15 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         billing: map_billing(&planned.billing, group.as_deref()),
     };
     let lv = Arc::new(Live::new(meta, cur));
+    // the config file this child uses: its own CLAUDE_CONFIG_DIR, else the inherited one, else
+    // the home folder it runs in
+    let _ = lv
+        .claude_config
+        .set(aura_core::ctxversion::claude_config_path(
+            &planned.spec.env,
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            &st.claude_home,
+        ));
     live::lock(&st.sessions).insert(id.clone(), lv.clone());
     drop(slot);
     let (out_tx, rx) = mpsc::channel(1024);
@@ -974,12 +983,13 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
             Ok(s) => {
                 *lv.session.lock().await = Some(s);
                 if lv.meta.agent == "claude" {
-                    // context v1: the folder's switched-off MCP servers as the session began
-                    let (st5, cwd) = (st4.clone(), lv.meta.cwd.clone());
-                    if let Ok(Ok(k)) = blocking(move || crate::ctxedit::read_key(&st5, &cwd)).await
-                    {
-                        *lock(&lv.start_key) = Some(k);
-                    }
+                    // context v1: the folder's switched-off MCP servers as the session began,
+                    // observed or unknown (never taken for "none")
+                    let lv5 = lv.clone();
+                    let k = blocking(move || crate::ctxedit::read_key(&lv5))
+                        .await
+                        .unwrap_or_else(|_| Err("the read did not finish".into()));
+                    *lock(&lv.start_key) = Some(k);
                 }
                 OPEN
             }

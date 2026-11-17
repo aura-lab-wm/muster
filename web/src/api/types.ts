@@ -360,6 +360,8 @@ export interface ContextVersionRow {
   changes: ContextChanges;
   applied_via: string;
   claude_folder_key?: { path: string; disabledMcpServers: string[] | null } | null;
+  /** Why the folder's key was not observed (such a version's MCP state is never brought back). */
+  key_error?: string | null;
   total_before?: number | null;
   total_after?: number | null;
   summary: string;
@@ -376,6 +378,8 @@ export interface ContextEditDoc {
   current?: number | null;
   versions: ContextVersionRow[];
   folder_key?: { path: string; disabledMcpServers: string[] | null } | { error: string } | null;
+  /** Edits are stopped until the real state is reconciled: why (an edit whose outcome is not known). */
+  blocked?: string | null;
 }
 
 /** A pending change set (POST .../context/preview and .../context/apply). */

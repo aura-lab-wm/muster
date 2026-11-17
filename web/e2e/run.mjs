@@ -689,6 +689,38 @@ try {
   // the transcript renders what is in view: the newest version, v1 brought back, as a horizon above the composer
   await until(async () => /Context v4[\s\S]*v1 brought back/.test((await page.locator(".sx-ver").last().innerText().catch(() => "")) || ""), "the v4 horizon in the transcript");
   await shot(page, "29-transcript-versions.png");
+  step("an edit whose restart loses the conversation stops edits until reconciled (fake Claude that ignores --resume)");
+  await cx.goto("about:blank");
+  await stopCurrent();
+  const nrUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
+  current = await startAura({
+    cwd: cxRepo,
+    stub: ["claude"],
+    env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-")), HOME: nrUser, USERPROFILE: nrUser },
+    args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctxnoresume", ""])}`],
+  });
+  await page.goto(current.url, { waitUntil: "networkidle" });
+  const nrOrigin = new URL(current.url).origin;
+  const nid = await startOne("claude");
+  await until(async () => (await api(page, `/sessions/${nid}/context`)).latest != null, "the breakdown after the first turn");
+  const refused = await post(`/api/v1/sessions/${nid}/context/apply`, { mcp_off: [], mcp_on: [], append_prompt: "x" });
+  assert.equal(refused.status, 409, `the apply is refused: ${JSON.stringify(refused.json)}`);
+  // that refusal is the one expected console line (the browser logs a 409)
+  const e409 = errors.findIndex((m) => /status of 409/.test(m));
+  if (e409 >= 0) errors.splice(e409, 1);
+  await cx.setViewportSize({ width: 1280, height: 860 });
+  await cx.goto(`${nrOrigin}/#/context/${nid}`, { waitUntil: "networkidle" });
+  await cx.evaluate(() => { try { localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+  await cx.reload({ waitUntil: "networkidle" });
+  const nbar = cx.getByTestId("edit-bar");
+  await until(async () => /Stopped: .*does not hold the conversation/.test(await nbar.innerText()), "the bar says edits are stopped and why");
+  assert.equal(await nbar.getByRole("button", { name: "Apply" }).isDisabled(), true, "nothing applies while stopped");
+  await shot(cx, "30-context-stopped.png");
+  await nbar.getByRole("button", { name: "Reconcile" }).click();
+  await until(async () => /Nothing pending · v2 in force/.test(await nbar.innerText()), "reconciled: what runs is v2");
+  const nver = (await api(page, `/sessions/${nid}/context/edit`)).versions.at(-1);
+  assert.equal(nver.reason, "reconcile");
+  await shot(cx, "31-context-reconciled.png");
   await cx.close();
   assert.deepEqual(cxErrors, [], "no console errors in the context window");
 
