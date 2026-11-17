@@ -40,10 +40,17 @@ export function onSocketBack(l: () => void): () => void {
   backListeners.add(l);
   return () => { backListeners.delete(l); };
 }
+let recoveries = 0;
+/** How many times the current page's socket came back after it was lost: a read begun before the latest recovery that
+ *  fails after it is asked again once (it may have failed only because the server was gone when it left). */
+export const recoveryEpoch = (): number => recoveries;
 function setLost(v: boolean): void {
   const was = lost;
   lost = v;
-  if (was && !v) for (const l of [...backListeners]) { try { l(); } catch { /* a listener never breaks the socket */ } }
+  if (was && !v) {
+    recoveries++;
+    for (const l of [...backListeners]) { try { l(); } catch { /* a listener never breaks the socket */ } }
+  }
 }
 /** Tests: back to a fresh page's state. */
 export function resetSocketState(): void { lost = false; generation++; }

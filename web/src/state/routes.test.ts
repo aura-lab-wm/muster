@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RoutesDoc } from "../api/types";
 
 const routes = vi.fn();
-vi.mock("../api/client", () => ({ api: { routes: (a: string) => routes(a) } }));
+vi.mock("../api/client", () => ({ api: { routes: (a: string) => routes(a) }, recoveryEpoch: () => 0, pollsHeld: () => false, onSocketBack: () => () => undefined }));
 
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";

@@ -18,6 +18,7 @@ vi.mock("../api/client", () => {
     EVENTS_PAGE: 500,
     pollsHeld: () => false,
     onSocketBack: () => () => undefined,
+    recoveryEpoch: () => 0,
     api: {
       sessions: () => Promise.resolve(srv.sessions),
       events: (_id: string, since: number) => {

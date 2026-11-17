@@ -4,13 +4,15 @@
 // with the same content as the one held keeps the held object (a poll that brings nothing new re-renders nothing).
 // Only the newest request for a key may write it: a slow older one finishing late never replaces newer data.
 import { useEffect, useRef, useState } from "react";
-import { onSocketBack, pollsHeld } from "./client";
+import { onSocketBack, pollsHeld, recoveryEpoch } from "./client";
 
 export interface FetchOpts {
   /** An answer younger than this is served as is, with no request. 0 (the default) always asks. */
   staleMs?: number;
   /** Ask even when an answer is fresh or a request is in flight (an explicit reload). */
   force?: boolean;
+  /** This is already the one retry of a read that failed after the socket came back. */
+  retried?: boolean;
 }
 
 interface Entry {
@@ -74,6 +76,7 @@ export function createQueryCache(clock: () => number = () => Date.now()): QueryC
       }
       refetch.set(key, fn);
       const gen = ++e.gen;
+      const epoch = recoveryEpoch();
       // A request that a newer one (or an answer stored with `set`) replaced settles as what replaced it: its caller
       // gets the key's newest outcome, never the answer the entry refused (a screen would paint turn 1 over turn 2).
       // A dropped entry has nothing newer: its own outcome stands.
@@ -94,6 +97,11 @@ export function createQueryCache(clock: () => number = () => Date.now()): QueryC
         (err: unknown) => {
           if (e.gen !== gen) return replaced(() => { throw err; });
           e.error = err instanceof Error ? err.message : String(err);
+          // begun before the socket came back, failed after: asked again once (with this key's own loader) while a
+          // screen shows it
+          if (!opts.retried && recoveryEpoch() > epoch && e.subs.size > 0) {
+            queueMicrotask(() => { if (m.get(key) === e && e.gen === gen) void cache.fetch(key, fn, { force: true, retried: true }).catch(() => undefined); });
+          }
           throw err;
         },
       );
@@ -207,6 +215,9 @@ export function useQuery<T>(key: string | null, fn: () => Promise<T>, opts: { st
   useEffect(() => {
     if (key === null) { setData(null); setError(null); setFresh(false); return undefined; }
     let live = true;
+    // this key's own loader, bound now: the cache keeps it to ask the key again (an invalidation, a reconnect), so it
+    // must never follow the screen onto another key (seven days' money was stored as today's)
+    const loader = fnRef.current;
     setData(cache.peek<T>(key) ?? null);
     // What the screen shows is what the cache holds for the key (its newest answer, and its error once no newer request
     // is on its way), never the answer of one request: a request an invalidation replaced can finish last, and the
@@ -229,7 +240,7 @@ export function useQuery<T>(key: string | null, fn: () => Promise<T>, opts: { st
         show(failed);
         setAnswers((x) => x + 1);
       };
-      cache.fetch(key, () => fnRef.current(), { staleMs: s, force }).then(
+      cache.fetch(key, loader, { staleMs: s, force }).then(
         () => done(),
         (e: Error) => done(e.message || "The request failed."),
       );
