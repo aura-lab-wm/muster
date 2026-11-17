@@ -55,9 +55,16 @@ pub(crate) fn overlay(
             filled = true;
         }
     }
-    if o.get("mcp")
-        .and_then(|m| m["servers"].as_array())
-        .is_none_or(Vec::is_empty)
+    // grok says which MCP servers it loaded, an empty list included (the lean build runs none):
+    // then the servers its config files name are not what it runs
+    let mcp_reported = o
+        .get("source")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.contains("_x.ai/mcp"));
+    if !mcp_reported
+        && o.get("mcp")
+            .and_then(|m| m["servers"].as_array())
+            .is_none_or(Vec::is_empty)
         && aura["mcp"]["servers"]
             .as_array()
             .is_some_and(|s| !s.is_empty())
@@ -184,8 +191,12 @@ mod tests {
             "mcp": {"servers": [], "tokens_loaded": 30, "tokens_instructions": 0, "tokens_deferred": 0},
             "agents": null, "skills": {"count": 2, "tokens": 8300}, "slash_commands": {"count": 4, "tokens": 0},
             "messages": {}, "tool_calls": []});
+        let usage = json!({"type": "usage", "context_used": 5, "context_size": 256000});
         let d = v(
-            &[json!({"type": "context_usage", "snapshot": snap})],
+            &[
+                usage.clone(),
+                json!({"type": "context_usage", "snapshot": snap}),
+            ],
             "qwen",
             &[],
         );
@@ -195,6 +206,36 @@ mod tests {
             d["not_reported"],
             json!(["custom_agents", "messages_split", "deferred"])
         );
+    }
+
+    /// The agent said it runs no MCP server (grok's lean build): the servers its config files name
+    /// are not shown as its servers.
+    #[test]
+    fn an_empty_mcp_report_is_not_replaced_by_the_config() {
+        let snap = json!({"turn": 0, "source": "acp: _x.ai/mcp + models _meta", "total": 0, "max": 256000,
+            "categories": [], "memory_files": [],
+            "mcp": {"servers": [], "tokens_loaded": 0, "tokens_instructions": 0, "tokens_deferred": 0},
+            "messages": {}, "tool_calls": []});
+        // aura builds a snapshot of its own (a usage event), with the configured servers in it
+        let usage = json!({"type": "usage", "context_used": 5, "context_size": 256000});
+        let d = v(
+            &[
+                usage.clone(),
+                json!({"type": "context_usage", "snapshot": snap}),
+            ],
+            "grok",
+            &["from-config".into()],
+        );
+        assert_eq!(d["latest"]["mcp"]["servers"], json!([]), "{d}");
+        // without the agent's report, the configured ones are listed as before
+        let snap2 = json!({"turn": 0, "source": "acp: models _meta", "total": 0, "max": 256000,
+            "categories": [], "mcp": {"servers": []}, "tool_calls": []});
+        let d2 = v(
+            &[usage, json!({"type": "context_usage", "snapshot": snap2})],
+            "grok",
+            &["from-config".into()],
+        );
+        assert_eq!(d2["latest"]["mcp"]["servers"][0]["name"], "from-config");
     }
 
     /// No agent snapshot: the view is aura's, exactly as before.

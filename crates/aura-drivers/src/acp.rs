@@ -596,7 +596,16 @@ impl Acp {
     /// sends it anyway).
     fn ctx_send(&mut self, cx: &mut Ctx, turn: u32) {
         let force = std::mem::take(&mut self.sched.force);
-        let Some(s) = self.ctx.snapshot(turn, self.info.model_reported.as_deref()) else {
+        // the route the session runs (agy reports a route `<model>-<level>` as its model option
+        // and a level option): the name every other view of the session uses
+        let label = self
+            .select_model
+            .clone()
+            .or_else(|| self.want_model.as_deref().map(model_label));
+        let Some(s) =
+            self.ctx
+                .snapshot(turn, self.info.model_reported.as_deref(), label.as_deref())
+        else {
             return;
         };
         if !force && self.sched.last.as_ref() == Some(&s) {

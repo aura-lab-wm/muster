@@ -33,6 +33,10 @@ struct Rig {
 }
 
 async fn start(agent: &str, mode: &str) -> Rig {
+    start_with(agent, mode, None).await
+}
+
+async fn start_with(agent: &str, mode: &str, route: Option<&str>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("agent.log");
     let argv = vec![
@@ -44,6 +48,7 @@ async fn start(agent: &str, mode: &str) -> Rig {
     let mut spec = LaunchSpec::new(agent, "default", "sess-1", dir.path().to_path_buf(), argv);
     spec.grace = Duration::from_millis(500);
     spec.handshake_timeout = Duration::from_secs(10);
+    spec.select_model = route.map(str::to_string);
     let (tx, rx) = mpsc::channel(1024);
     let mut driver = AnyDriver::new(aura_core::manifest::Driver::Acp, tx);
     driver.start(&spec).await.unwrap();
@@ -308,5 +313,18 @@ async fn an_agent_that_reports_nothing_gets_no_snapshot() {
     let mut evs = r.turn().await;
     evs.extend(r.drain(Duration::from_millis(900)).await);
     assert!(!evs.iter().any(is_snap), "{}", lines(&evs));
+    r.driver.close().await.unwrap();
+}
+
+/// agy runs a route `<model>-<level>` and reports it split into a model option and a level option:
+/// the snapshot names the route the session was started on, as every other view of it does.
+#[tokio::test]
+async fn the_snapshot_names_the_route_not_the_split_model_option() {
+    let mut r = start_with("agy", "levelupd", Some("fake-model-1-low")).await;
+    r.turn().await;
+    let after = r.until(is_snap).await;
+    let s = snap(after.last().unwrap()).unwrap();
+    assert_eq!(s.model.as_deref(), Some("fake-model-1-low"));
+    assert_eq!((s.total, s.max), (1234, 200000));
     r.driver.close().await.unwrap();
 }

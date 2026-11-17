@@ -191,6 +191,8 @@ pub(crate) struct AcpContext {
     skills: Option<u64>,
     /// By the server's tool-name key ([`mcp_key`]).
     mcp: BTreeMap<String, Server>,
+    /// The agent said which MCP servers it loaded (an empty list included: then it runs none).
+    mcp_reported: bool,
     /// The agent's own breakdown (qwen's context report), mapped.
     report: Option<ContextSnapshot>,
     /// The calls the numbers came from.
@@ -283,6 +285,11 @@ impl AcpContext {
                 self.mcp.retain(|_, s| names.contains(&s.name.as_str()));
                 for name in names {
                     self.server(name);
+                }
+                if !self.mcp_reported {
+                    self.mcp_reported = true;
+                    self.sources.insert("_x.ai/mcp");
+                    return Some(true);
                 }
             }
             "_x.ai/mcp/server_status" => {
@@ -420,15 +427,23 @@ impl AcpContext {
     }
 
     /// The snapshot of everything the agent has said; `None` while it has said nothing about its
-    /// context (no total, window, commands, servers or breakdown).
-    pub(crate) fn snapshot(&self, turn: u32, model: Option<&str>) -> Option<ContextSnapshot> {
-        let window = self.window(model);
+    /// context (no total, window, commands, servers or breakdown). `model` is the agent's own id of
+    /// the model it runs (its window is looked up by it), `label` the route the session was
+    /// started on (the name the snapshot shows).
+    pub(crate) fn snapshot(
+        &self,
+        turn: u32,
+        model: Option<&str>,
+        label: Option<&str>,
+    ) -> Option<ContextSnapshot> {
+        let window = self.window(model).or_else(|| self.window(label));
         let total = self.last_total.or(self.used);
         if self.report.is_none()
             && total.is_none()
             && window.is_none()
             && self.commands.is_none()
             && self.skills.is_none()
+            && !self.mcp_reported
             && self.mcp.is_empty()
         {
             return None;
@@ -436,7 +451,7 @@ impl AcpContext {
         let mut s = self.report.clone().unwrap_or_default();
         s.turn = turn;
         if s.model.is_none() {
-            s.model = model.map(model_label);
+            s.model = label.or(model).map(model_label);
         }
         if s.total == 0 {
             s.total = total.unwrap_or(0);
@@ -713,14 +728,14 @@ mod tests {
         let r = json!({"stopReason": "end_turn", "_meta": {"inputTokens": 28990, "outputTokens": 73,
             "totalTokens": 29070, "usage": {"inputTokens": 57506, "modelCalls": 2}}});
         assert_eq!(c.prompt_result(&r), Some(28990));
-        let s = c.snapshot(2, Some("grok-4.7")).unwrap();
+        let s = c.snapshot(2, Some("grok-4.7"), None).unwrap();
         assert_eq!((s.turn, s.total, s.max), (2, 29070, 256000));
     }
 
     #[test]
     fn nothing_reported_is_no_snapshot() {
         let c = AcpContext::default();
-        assert!(c.snapshot(0, Some("m")).is_none());
+        assert!(c.snapshot(0, Some("m"), None).is_none());
     }
 
     #[test]
@@ -745,7 +760,7 @@ mod tests {
         );
         c.mcp_notification("_x.ai/mcp/tools_changed", &json!({"serverName": "a", "tools": [{"name": "x"}, {"name": "y", "enabled": false}, {"name": "z"}]}));
         assert_eq!(c.mcp_notification("_x.ai/other", &json!({})), None);
-        let s = c.snapshot(0, None).unwrap();
+        let s = c.snapshot(0, None, None).unwrap();
         let got: Vec<(&str, &str, u64)> = s
             .mcp
             .servers
@@ -758,7 +773,12 @@ mod tests {
             "_x.ai/mcp/servers_updated",
             &json!({"mcpServers": [{"name": "a"}]}),
         );
-        assert_eq!(c.snapshot(0, None).unwrap().mcp.servers.len(), 1);
+        assert_eq!(c.snapshot(0, None, None).unwrap().mcp.servers.len(), 1);
+        // no server at all is a report too (the lean grok build runs none)
+        let mut e = AcpContext::default();
+        e.mcp_notification("_x.ai/mcp/servers_updated", &json!({"mcpServers": []}));
+        let s = e.snapshot(0, None, None).unwrap();
+        assert!(s.mcp.servers.is_empty() && s.source.contains("_x.ai/mcp"));
     }
 
     #[test]
