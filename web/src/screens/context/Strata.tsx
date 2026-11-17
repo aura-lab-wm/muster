@@ -6,7 +6,7 @@ import { memo, useId, useMemo, type ReactNode } from "react";
 import type { ContextView } from "../../api/types";
 import { fillColumns, growthGeometry, type TextItem } from "../../state/contextGeometry";
 import { contextModel, tk, type ContextModel } from "../../state/contextModel";
-import { coreGeometry } from "../../state/coreGeometry";
+import { coreGeometry, stepGeometry } from "../../state/coreGeometry";
 import { coreSample, headline, mcpLedger, notVisible, provOf, type Core, type Layer, type LayerKind, type Prov } from "../../state/coreSample";
 import { useSize } from "./useSize";
 
@@ -120,7 +120,46 @@ export function coreSegs(core: Core): TapeSeg[] {
 
 // ---- over time ----------------------------------------------------------------------------------------------------
 
-export const OverTime = memo(function OverTime({ model, threshold }: { model: ContextModel | null; threshold: number | null }) {
+/** What the over-time card says it shows: per API call, or (no per-call context) the turn layers and their source. */
+export function overTimeNote(model: ContextModel | null, core: Core | null, who: string): string {
+  if (!model) return "Each API call adds a point from the first turn on";
+  if (model.series.length) return `${plural(model.series.length, "API call")} · ${plural(model.turns, "turn")} · one band per turn`;
+  const est = (core?.layers ?? []).some((l) => (l.kind === "turn" || l.kind === "older") && l.prov === "estimate");
+  return `per-call context not reported by ${who}; turns from ${est ? "aura's estimate" : `${who}'s totals`}`;
+}
+
+/** Over time: context per API call; for an agent that reports none, the core's turn layers as steps; before the first
+ *  turn, nothing (the card folds to its head line). */
+export const OverTime = memo(function OverTime({ model, threshold, core = null }: { model: ContextModel | null; threshold: number | null; core?: Core | null }) {
+  if (model && model.series.length === 0 && core) return <Steps core={core} />;
+  return <PerCall model={model} threshold={threshold} />;
+});
+
+/** The core's turn layers over turns, one step each (a merged band is one step), hatched where aura estimated them. */
+const Steps = memo(function Steps({ core }: { core: Core }) {
+  const [ref, { w, h }] = useSize<HTMLDivElement>();
+  const pid = useId().replace(/:/g, "");
+  const W = Math.max(w, 240), H = Math.max(h, 60);
+  const g = stepGeometry(core, W, H);
+  return (
+    <div ref={ref} className="cs-time">
+      {h >= 44 && <svg width={W} height={H} role="img" aria-label={`Context over turns: ${g.steps.map((x) => `${x.label} ${tk(x.total)}`).join(", ")}`}>
+        <Hatches id={pid} />
+        {g.grid.map((y, i) => <line key={i} className="ot-gr" x1={g.plot.l} x2={g.plot.r} y1={y} y2={y} />)}
+        {g.steps.map((x) => (
+          <g key={x.id}>
+            <rect className="ot-ar" x={x.x} y={x.y0} width={x.w} height={Math.max(0, g.plot.b - x.y0)} />
+            <rect className={`cs-l f-${family(x.kind)}${x.alt ? " alt" : ""}${x.prov === "estimate" ? " est" : ""}`} style={x.prov === "estimate" ? { fill: `url(#${pid}-${family(x.kind)})` } : undefined} x={x.x} y={x.y1} width={x.w} height={Math.max(1, x.y0 - x.y1)} />
+          </g>
+        ))}
+        {g.limitY != null && <line className="cs-limit" x1={g.plot.l} x2={g.plot.r} y1={g.limitY} y2={g.limitY} />}
+        {g.texts.map((t) => <Txt key={t.id} t={t} />)}
+      </svg>}
+    </div>
+  );
+});
+
+const PerCall = memo(function PerCall({ model, threshold }: { model: ContextModel | null; threshold: number | null }) {
   const [ref, { w, h }] = useSize<HTMLDivElement>();
   const s = model?.series ?? [];
   const W = Math.max(w, 240), H = Math.max(h, 60);
@@ -268,7 +307,7 @@ export const TurnsLedger = memo(function TurnsLedger({ model, view, core }: { mo
 const STATUS: Record<string, string> = { connected: "connected", configured: "configured", used: "used", pending: "pending" };
 
 /** The MCP ledger: what each server costs (its tool definitions) vs whether it was called this session. */
-export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxRows = 10 }: { view: ContextView | null; who: string; fill?: boolean; maxRows?: number }) {
+export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxRows = 10, minRows = 2 }: { view: ContextView | null; who: string; fill?: boolean; maxRows?: number; minRows?: number }) {
   const [hd, { w }] = useSize<HTMLDivElement>();
   const [ref, { h }] = useSize<HTMLDivElement>();
   const g = view?.latest ? mcpLedger(view) : null;
@@ -276,7 +315,7 @@ export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxR
   const tokKnown = !!g?.rows.some((r) => r.tokens > 0);
   const cols = w >= 620 ? 2 : 1;
   // content-sized: as many rows as the servers need (at most maxRows); filling: as many as the height holds
-  const want = Math.max(1, Math.min(maxRows, Math.ceil((g?.rows.length ?? 0) / cols)));
+  const want = Math.max(1, Math.min(Math.max(minRows, maxRows), Math.max(minRows, Math.ceil((g?.rows.length ?? 0) / cols))));
   const per = fill ? Math.max(1, Math.floor(Math.max(0, h) / ROW)) : want;
   const columns = g ? fillColumns(g.rows, cols, per) : [];
   const shown = columns.reduce((a, c) => a + c.length, 0);

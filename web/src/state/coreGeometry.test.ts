@@ -3,9 +3,9 @@ import type { ContextPoint, ContextView } from "../api/types";
 import sample from "../fixtures/context-sample.json";
 import codexSample from "../fixtures/context-codex-sample.json";
 import smallSample from "../fixtures/context-claude-small.json";
-import { textBox } from "./contextGeometry";
+import { collisions, textBox } from "./contextGeometry";
 import { contextModel } from "./contextModel";
-import { coreCollisions, coreGeometry, LINE, mergeLayers } from "./coreGeometry";
+import { coreCollisions, coreGeometry, LINE, mergeLayers, stepGeometry } from "./coreGeometry";
 import { coreSample, type Core, type Layer } from "./coreSample";
 
 const view = sample as unknown as ContextView;
@@ -117,5 +117,27 @@ describe("merging layers", () => {
     expect(m.reduce((a, l) => a + l.tokens, 0)).toBe(21);
     const m2 = mergeLayers(ls, 3);
     expect(m2.map((l) => l.label)).toEqual(["sp", "2 more at start", "Turns 1–3"]);
+  });
+});
+
+describe("over time without per-call points: steps", () => {
+  const cs: [string, Core][] = [["no window, no series (Grok)", core(blind())], ["the design's sample", core(view)], ["300 turns", core(long())], ["the e2e Codex", core(codexSample as unknown as ContextView)]];
+  for (const [name, c] of cs) for (const [W, H] of [[300, 80], [700, 140], [1100, 300]] as const) {
+    it(`${name} at ${W}×${H}: steps cover the plot, end at the total, labels never collide or leave the chart`, () => {
+      const g = stepGeometry(c, W, H);
+      expect(collisions(g.texts)).toEqual([]);
+      for (const t of g.texts) { const b = textBox(t); expect(b.x).toBeGreaterThanOrEqual(-0.5); expect(b.x + b.w).toBeLessThanOrEqual(Math.max(W, 240) + 0.5); expect(b.y + b.h).toBeLessThanOrEqual(H + 0.5); }
+      expect(g.steps.length).toBeGreaterThan(0);
+      expect(g.steps[0].x).toBeCloseTo(g.plot.l, 6);
+      expect(g.steps.at(-1)!.x + g.steps.at(-1)!.w).toBeCloseTo(g.plot.r, 6);
+      expect(g.steps.at(-1)!.total).toBeCloseTo(c.total, 4);
+      for (let i = 1; i < g.steps.length; i++) expect(g.steps[i].y0).toBeCloseTo(g.steps[i - 1].y1, 6);
+    });
+  }
+  it("Grok-like: the start, then all its turns as ONE hatched step (a merged band stays one step)", () => {
+    const g = stepGeometry(core(blind()), 700, 140);
+    // (the fixture's latest snapshot is at turn 24: all its turns are one estimated layer)
+    expect(g.steps.map((s) => [s.label, s.prov])).toEqual([["start", "estimate"], ["turns 1–24", "estimate"]]);
+    expect(g.limitY).toBeNull();
   });
 });

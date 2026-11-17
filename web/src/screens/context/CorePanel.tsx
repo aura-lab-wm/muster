@@ -9,9 +9,8 @@ import { mergeLayers } from "../../state/coreGeometry";
 import { mcpLedger, type Core } from "../../state/coreSample";
 import type { PanelMode } from "../../state/ctxPanel";
 import { useContextView } from "../../state/useContextView";
-import { CoreTape, coreSegs, family, Headline, NotVisible, OverTime, ProvMeter, useCore, type TapeSeg } from "./Strata";
+import { CoreTape, coreSegs, family, Headline, NotVisible, OverTime, overTimeNote, ProvMeter, useCore, type TapeSeg } from "./Strata";
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** Layers the log lists at most (the oldest turns fold into one band beyond). */
 const LOG_MAX = 12;
 
@@ -66,8 +65,8 @@ export function CorePanel({ id, who, fallbackMax, mode, onMode, onClose, onView,
         </button>
       </div>
       <section className="cp-sec cp-time" aria-label="Over time">
-        <div className="cp-lab">Over time<span>{model && model.series.length ? `${plural(model.series.length, "API call")} · ${plural(model.turns, "turn")} · one band per turn` : model ? `context per API call: not reported by ${who}` : ""}</span></div>
-        <OverTime model={model} threshold={core?.threshold ?? null} />
+        <div className="cp-lab">Over time<span>{overTimeNote(model, core, who)}</span></div>
+        <OverTime model={model} threshold={core?.threshold ?? null} core={core} />
       </section>
       <section className="cp-sec cp-fill" aria-label="What fills it">
         <div className="cp-lab">What fills it<span>{core ? `the ${tk(core.total)} used, oldest at the left` : ""}</span><ProvMeter core={core} who={who} /></div>

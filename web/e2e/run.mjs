@@ -491,6 +491,22 @@ try {
 
   const xid = await startOne("codex");
   await until(async () => (await api(page, `/sessions/${xid}/context`)).series.length > 0, "Codex's growth series after its first turn");
+  // one compaction point everywhere: the session row (the summary), the context view, the folded bar and the side panel
+  let compared = 0;
+  for (const id of [cid, xid]) {
+    const v = await api(page, `/sessions/${id}/context`);
+    const row = (await api(page, "/sessions")).find((r) => r.id === id);
+    const thr = v.latest?.autocompact_threshold ?? null;
+    if (thr != null) compared++;
+    assert.equal(row?.context?.compact_at ?? null, thr, `${id}: the summary's compact_at is the view's threshold (${JSON.stringify(row?.context)})`);
+    await page.evaluate((i) => { location.hash = `#/sessions/${i}`; }, id);
+    await page.locator(".sx-tape-in").waitFor();
+    const want = thr != null && v.latest.max > 0 ? `${Math.round((thr * 100) / v.latest.max)}%` : null;
+    const shown = await page.evaluate(() => [document.querySelector(".sx-rl .cmp")?.textContent ?? null, [...document.querySelectorAll(".sx-kv")].find((k) => k.textContent.startsWith("Compacts at"))?.querySelector("b")?.textContent ?? null]);
+    assert.equal(shown[0], want ? `COMPACTS AT ${want}` : null, `${id}: the folded bar's mark`);
+    assert.equal(shown[1], want ?? "–", `${id}: the side panel's Compacts at`);
+  }
+  assert.ok(compared > 0, "at least one of them has a compaction point to compare (not null = null)");
   const eid = await startOne("grok", false); // no turn yet: the same layout, every panel waiting
 
   // the context window at the desktop window's size (1280x860) and his laptop's (1512x900), light and dark, for every
@@ -521,6 +537,7 @@ try {
         assert.deepEqual(a.overlaps, [], `${at}: no two labels overlap`);
         assert.deepEqual(a.outside, [], `${at}: no text leaves its card`);
         assert.deepEqual(a.greys, [], `${at}: no grey fills`);
+        assert.deepEqual(a.empty, [], `${at}: no card has a large empty area`);
         assert.ok(a.texts > 40, `${at}: the page drew its labels (${a.texts})`);
         rects[who] = a.sec;
         if (size[0] === 1280 && theme === "light") {
@@ -567,6 +584,30 @@ try {
 
 /** Runs in the Context window: inner scrollers, overlapping labels, text outside its card, grey fills, section rects. */
 function cxAudit() {
+  /* each card whose content (its texts and drawn shapes) leaves an empty band at its bottom of more than 160 px and
+     more than 35% of the card */
+  function cxEmpty() {
+    const out = [];
+    for (const card of document.querySelectorAll(".cx-page .cx-card")) {
+      const c = card.getBoundingClientRect();
+      let bottom = c.top;
+      const w = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        if (!(n.nodeValue || "").trim()) continue;
+        const r = document.createRange();
+        r.selectNodeContents(n);
+        for (const b of r.getClientRects()) if (b.width >= 1) bottom = Math.max(bottom, Math.min(b.bottom, c.bottom));
+      }
+      for (const e of card.querySelectorAll("svg rect, svg path, svg line, svg polygon")) {
+        if (e.closest("defs")) continue;
+        const b = e.getBoundingClientRect();
+        if (b.width >= 1 && b.height >= 1) bottom = Math.max(bottom, Math.min(b.bottom, c.bottom));
+      }
+      const empty = c.bottom - 10 - bottom;
+      if (empty > 160 && empty > 0.35 * c.height) out.push(`${card.getAttribute("aria-label")} ${Math.round(empty)}px of ${Math.round(c.height)}`);
+    }
+    return out;
+  }
   const page = document.querySelector(".cx-page");
   const items = [];
   const clip = (b, el) => {
@@ -628,7 +669,7 @@ function cxAudit() {
     const b = document.querySelector(sel).getBoundingClientRect();
     sec[k] = [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)];
   }
-  return { scrollers, overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], sec, texts: vis.length };
+  return { scrollers, overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], sec, texts: vis.length, empty: cxEmpty() };
 }
 
 /** Runs in the session screen with the context panel open: overlapping texts, text outside the panel, its bottom and
@@ -665,3 +706,4 @@ function cpAudit() {
   const composer = document.querySelector(".sx-scroll")?.nextElementSibling;
   return { overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], bottom: Math.round(pr.bottom), composerTop: Math.round(composer ? composer.getBoundingClientRect().top : innerHeight) };
 }
+

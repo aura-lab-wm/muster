@@ -2,7 +2,8 @@
 // (bedrock at the bottom, the deposits, the turn layers up to the high-water line), the cache rule, the leader-line
 // labels. Every label is placed with its measured width, so the tests prove that no two collide at any height.
 import { tk } from "./contextModel";
-import { collisions, fit, monoWidth, type TextItem } from "./contextGeometry";
+import { chartTicks, collisions, fit, monoWidth, type TextItem } from "./contextGeometry";
+import { textWidth } from "./textWidth";
 import { rowHeights, layoutLabels } from "./contextModel";
 import type { Core, Fall, Layer, LayerKind, Prov } from "./coreSample";
 
@@ -190,3 +191,57 @@ export function coreGeometry(c: Core | null, H0: number, W0: number): CoreGeom {
 
 /** For tests: the label boxes that collide (none, at any height). */
 export const coreCollisions = (g: CoreGeom) => collisions(g.texts);
+
+// ---- over time without per-call points: the turn layers as steps ------------------------------------------------
+
+export interface Step { id: string; kind: LayerKind; prov: Prov; x: number; w: number; /** top of what came before */ y0: number; /** top after this layer */ y1: number; label: string; total: number; alt: boolean }
+export interface StepGeom { texts: TextItem[]; plot: { l: number; r: number; t: number; b: number }; grid: number[]; steps: Step[]; limitY: number | null }
+
+/**
+ * For an agent that reports no context per API call: the context over turns, one step per turn layer of the core (a
+ * merged band stays one step), the first step what was in context before the first prompt. Each step shows what came
+ * before it (a tint) and its own layer on top (solid when measured, hatched when aura's estimate).
+ */
+export function stepGeometry(c: Core, W0: number, H: number): StepGeom {
+  const W = Math.max(W0, 240);
+  const texts: TextItem[] = [];
+  const before = c.layers.filter((l) => !isTurn(l));
+  const turns = mergeLayers(c.layers.filter(isTurn), Math.max(1, Math.floor((W - 80) / 56)));
+  const startTokens = before.reduce((a, l) => a + l.tokens, 0);
+  const startProv: Prov = before.every((l) => l.prov === "measured") ? "measured" : "estimate";
+  const cols: { id: string; kind: LayerKind; prov: Prov; tokens: number; label: string }[] = [];
+  if (startTokens > 0) cols.push({ id: "start", kind: "deposit", prov: startProv, tokens: startTokens, label: "start" });
+  turns.forEach((l) => cols.push({ id: l.id, kind: l.kind, prov: l.prov, tokens: l.tokens, label: l.turns ? (l.turns[0] === l.turns[1] ? `turn ${l.turns[0]}` : `turns ${l.turns[0]}–${l.turns[1]}`) : l.label }));
+  const showLimit = c.threshold != null && c.total >= c.threshold * 0.5;
+  const ticks = chartTicks(showLimit ? Math.max(c.total, c.threshold!) : c.total);
+  const top = ticks[ticks.length - 1];
+  const labels = ticks.map((t) => (t === 0 ? "0" : tk(t)));
+  const pl = Math.ceil(Math.max(...labels.map((l) => textWidth(l, SMALL, 400)))) + 12;
+  const plot = { l: pl, r: W - 10, t: 18, b: H - 20 };
+  const y = (v: number) => plot.t + (1 - Math.min(v, top) / top) * (plot.b - plot.t);
+  const room = Math.max(1, Math.floor((plot.b - plot.t) / 15));
+  const every = Math.max(1, Math.ceil((ticks.length - 1) / room));
+  const shown = ticks.map((t, i) => [t, i] as const).filter(([, i]) => i % every === 0 && (i === ticks.length - 1 || ticks.length - 1 - i >= every || i === 0));
+  shown.forEach(([t, i]) => texts.push({ id: `y${i}`, text: labels[i], x: pl - 8, y: y(t) + 4, size: SMALL, weight: 400, anchor: "end", cls: "t3" }));
+  const n = Math.max(1, cols.length);
+  const gap = 4, cw = (plot.r - plot.l - gap * (n - 1)) / n;
+  let acc = 0, turnIx = 0;
+  const steps: Step[] = cols.map((col, i) => {
+    const y0 = y(acc);
+    acc += col.tokens;
+    const x = plot.l + i * (cw + gap);
+    const alt = isTurn({ kind: col.kind } as Layer) ? turnIx++ % 2 === 1 : false;
+    return { id: col.id, kind: col.kind, prov: col.prov, x, w: cw, y0, y1: y(acc), label: col.label, total: acc, alt };
+  });
+  // labels under the steps (as many as fit), and each step's total above it when there is room
+  const placed: TextItem[] = [];
+  steps.forEach((s) => {
+    const t: TextItem = { id: `x-${s.id}`, text: fit(s.label, Math.max(8, s.w - 4), SMALL), x: s.x + s.w / 2, y: H - 4, size: SMALL, weight: 400, anchor: "middle", cls: "t3" };
+    if (collisions([...placed, t]).length === 0) placed.push(t);
+    const v = `${s.prov === "estimate" ? "≈" : ""}${tk(s.total)}`;
+    const vt: TextItem = { id: `v-${s.id}`, text: v, x: s.x + s.w / 2, y: Math.max(plot.t + 2, s.y1 - 5), size: SMALL, weight: 600, anchor: "middle", cls: "tb" };
+    if (textWidth(v, SMALL, 600) <= s.w - 2 && collisions([...texts, ...placed, vt]).length === 0) placed.push(vt);
+  });
+  texts.push(...placed);
+  return { texts, plot, grid: shown.map(([t]) => y(t)), steps, limitY: showLimit ? y(c.threshold!) : null };
+}

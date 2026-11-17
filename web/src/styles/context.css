@@ -139,10 +139,9 @@
 /* right side: over time (grows), then what loaded at start beside the turns (as tall as the longer of the two, at
    most 7 rows), then the MCP ledger (grows: the most rows) */
 .cx-side { display: grid; grid-template-rows: minmax(120px, 1fr) auto auto; gap: 12px; min-height: 0; min-width: 0; }
-/* an agent with no context per API call: over time is one line, the MCP ledger takes the height */
-.cx-side.flat { grid-template-rows: auto auto minmax(0, 1fr); }
-.cx-side.flat .cx-time .cs-time { display: none; }
-.cx-side.flat .cx-time .cx-ct { margin-bottom: 0; }
+/* before the first turn every card folds to what it holds (no tall empty box) */
+.cx-side.wait { grid-template-rows: auto auto auto; align-content: start; }
+.cx-side.wait .cx-time .cx-ct { margin-bottom: 0; }
 .cx-time { padding-bottom: 6px; }
 .cx-ledgers { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; min-height: 0; }
 
