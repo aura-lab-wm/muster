@@ -261,3 +261,12 @@ describe("the session's context bar (Astra review #8, #9)", () => {
     expect(tapeKey(reduceEvent(s3, usage(4, 9_500, 4_000)))).not.toBe(tapeKey(s1));
   });
 });
+
+describe("folded bar and panel agree on the cache (seen on a real Claude-via-rocco session)", () => {
+  it("a repeat of the last call's context (Claude's result row, a turn sum in cache_read) keeps that call's own cache read", () => {
+    const base = { session: "s", t: 0 } as const;
+    const u = (t: number, used: number, cache: number): AuraEvent => ({ ...base, t, type: "usage", input: 1, output: 1, thought: null, cache_read: cache, cache_write: null, context_used: used, context_size: 1_000_000, cost_usd: null, source: "stream" }) as AuraEvent;
+    const s = reduceAll("s", [{ event: { ...base, t: 0, type: "user_prompt", text: "go" } as AuraEvent }, { event: u(1, 48_764, 48_617) }, { event: u(2, 48_805, 48_763) }, { event: u(3, 48_805, 192_921) }]);
+    expect(s.cacheRead).toBe(48_763);
+  });
+});

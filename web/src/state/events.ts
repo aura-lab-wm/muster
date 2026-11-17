@@ -336,6 +336,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       if (ev.output != null) sample(s, turn, ev.t, true);
       if (ev.cost_usd != null) turn.costUsd = ev.cost_usd;
       const prevUsedBefore = s.context?.used ?? null;
+      const prevCache = s.cacheRead, prevCacheTurn = s.cacheTurn;
       if (ev.context_used != null) {
         turn.contextEnd = ev.context_used;
         if (s.baseTokens === null) s.baseTokens = ev.context_used;
@@ -353,7 +354,13 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       // a cache read is part of the context it was read into: one larger than that context is a sum of several calls
       // (or another call's), never this context's figure (the server filters the same way: cache <= used)
       const ctxUsed = ev.context_used ?? s.context?.used ?? null;
-      if (s.cacheRead != null && ctxUsed != null && s.cacheRead > ctxUsed) s.cacheRead = null;
+      if (s.cacheRead != null && ctxUsed != null && s.cacheRead > ctxUsed) {
+        // the same call reported again (same context, same turn, no figure of its own: Claude's result row carries the
+        // turn's sum in cache_read) keeps that call's own figure, as the server's series does; anything else: none
+        const repeat = ev.context_used != null && ev.context_used === prevUsedBefore && ev.context_cache_read == null && prevCacheTurn === turn.n && prevCache != null && prevCache <= ctxUsed;
+        s.cacheRead = repeat ? prevCache : null;
+        if (repeat) s.cacheTurn = prevCacheTurn;
+      }
       if ((ev.cache_read ?? 0) > 0 || (ev.cache_write ?? 0) > 0) s.cacheT = Math.max(s.cacheT ?? 0, ev.t);
       break;
     }
