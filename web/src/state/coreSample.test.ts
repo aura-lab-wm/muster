@@ -4,7 +4,7 @@ import sample from "../fixtures/context-sample.json";
 import codexSample from "../fixtures/context-codex-sample.json";
 import smallSample from "../fixtures/context-claude-small.json";
 import { contextModel } from "./contextModel";
-import { barFigures, compactShare, coreSample, sessionCompactShare, forecast, headline, mcpLedger, notVisible, provOf, rowProv, stripSessions, tapeLayers, type Core } from "./coreSample";
+import { barFigures, compactShare, coreSample, paceOf, sessionCompactShare, forecast, headline, mcpLedger, notVisible, provOf, rowProv, stripSessions, tapeLayers, type Core } from "./coreSample";
 import type { SessionRow } from "./store";
 
 const view = sample as unknown as ContextView;
@@ -104,7 +104,7 @@ describe("the core sample's layers", () => {
     expect(sumOf(c)).toBeCloseTo(23_315, 6);
   });
 
-  it("an agent with no split (Codex): one unsplit start layer from aura, the turns measured from the agent's totals", () => {
+  it("an agent with no split (Codex): one unsplit start layer from aura; its turn, derived from it, is an estimate", () => {
     const l = codex.latest!;
     const v: ContextView = {
       ...codex, series: [pt(1, 24_993, { end: true, cache_read: 13_312 })],
@@ -115,7 +115,8 @@ describe("the core sample's layers", () => {
       ] },
     };
     const c = core(v);
-    expect(c.layers.map((l) => [l.kind, l.prov])).toEqual([["start", "estimate"], ["turn", "measured"]]);
+    // the messages are aura's (origins.messages) and derived from an estimated start: the turn is an estimate too
+    expect(c.layers.map((l) => [l.kind, l.prov])).toEqual([["start", "estimate"], ["turn", "estimate"]]);
     expect(c.layers[0].label).toBe("Loaded at start, not split");
     expect(sumOf(c)).toBeCloseTo(24_993, 6);
     expect(c.cache).toBe(13_312);
@@ -127,9 +128,9 @@ describe("the core sample's layers", () => {
     expect(core(codex).layers.map((l) => l.kind)).toEqual(["start"]);
   });
 
-  it("the cache read never exceeds the total", () => {
+  it("a cache read larger than its own call's total is not a figure (never clamped into one)", () => {
     const v = claude([pt(1, 15_000, { end: true, cache_read: 900_000 })], 15_000);
-    expect(core(v).cache).toBe(15_000);
+    expect(core(v).cache).toBeNull();
   });
 });
 
@@ -171,7 +172,8 @@ describe("the forecast and the headline", () => {
     const one = core(claude([pt(1, 15_000, { end: true })], 15_000));
     expect(one.pace).toBeNull();
     expect(one.turnsLeft).toBeNull();
-    const two = core(claude([pt(1, 15_000, { end: true }), pt(2, 25_000, { end: true })], 25_000));
+    // two observed growths (from the session's start point): 5k, then 10k
+    const two = core(claude([pt(0, 10_000), pt(1, 15_000, { end: true }), pt(2, 25_000, { end: true })], 25_000));
     expect(two.pace).toBeCloseTo(7500, 6);
     expect(two.turnsLeft).toBe(Math.floor((967_000 - 25_000) / 7500));
   });
@@ -276,5 +278,77 @@ describe("one compaction point everywhere", () => {
     expect(sessionCompactShare({ used: 1, size: 1_000_000 }, 0.967)).toBeCloseTo(0.967, 6);
     expect(sessionCompactShare({ used: 1, size: 1_000_000, compact_at: null }, null)).toBeNull();
     expect(sessionCompactShare(null, null)).toBeNull();
+  });
+});
+
+// ---- Astra review (PR #21): each case failed on the head it reviewed ------------------------------------------------
+
+describe("review #4: the forecast measures context growth, not rescaled attribution", () => {
+  /** Completed totals 40k -> 50k -> 60k, a 90k threshold, an estimated 2k message category. */
+  const v = (): ContextView => {
+    const l = view.latest!;
+    return {
+      ...view, origins: { total: "agent", window: "agent", compaction: "agent", categories: "aura", messages: "aura" },
+      series: [pt(1, 40_000, { end: true }), pt(2, 50_000, { end: true }), pt(3, 60_000, { end: true })],
+      latest: { ...l, total: 60_000, max: 100_000, autocompact_threshold: 90_000, categories: [
+        { id: "unattributed", name: "Unattributed", tokens: 58_000, kind: "used" }, { id: "messages", name: "Messages", tokens: 2_000, kind: "used" }] },
+    };
+  };
+  it("pace = the observed growth of completed turns: 10k a turn, 3 turns left", () => {
+    const c = core(v());
+    expect(c.pace).toBeCloseTo(10_000, 6);
+    expect(c.turnsLeft).toBe(3);
+  });
+  it("no compaction is invented at turn 1 from today's unattributed remainder", () => {
+    expect(core(v()).falls).toEqual([]);
+  });
+  it("a pace never crosses a compaction: growth across a fall is not counted", () => {
+    expect(paceOf([pt(1, 40_000, { end: true }), pt(2, 80_000, { end: true }), pt(3, 20_000, { end: true }), pt(4, 30_000, { end: true }), pt(5, 40_000, { end: true })], null)).toBeCloseTo(10_000, 6);
+  });
+  it("only completed turns count (the running turn's partial growth is not a pace)", () => {
+    expect(paceOf([pt(1, 10_000, { end: true }), pt(2, 20_000, { end: true }), pt(3, 21_000, { end: false })], 3)).toBeNull();
+    expect(paceOf([pt(1, 10_000, { end: true }), pt(2, 20_000, { end: true }), pt(3, 30_000, { end: true }), pt(4, 31_000, { end: false })], 4)).toBeCloseTo(10_000, 6);
+  });
+  it("'at the compaction line' only when the total has reached it; under one turn left reads so", () => {
+    expect(headline({ total: 89_000, max: 100_000, threshold: 90_000, turnsLeft: 0 }).rest.at(-1)).toBe("<1 turn left at this pace");
+    expect(headline({ total: 90_000, max: 100_000, threshold: 90_000, turnsLeft: 0 }).rest.at(-1)).toBe("at the compaction line");
+  });
+});
+
+describe("review #6: a compaction inside a turn is a fall", () => {
+  it("turn 1 ends at 20k, turn 2 reaches 80k and compacts to 30k: the fall is at turn 2", () => {
+    const c = core(claude([pt(1, 20_000, { end: true }), pt(2, 50_000, { call: 1 }), pt(2, 80_000, { call: 2 }), pt(2, 30_000, { call: 3, end: true })], 30_000));
+    expect(c.falls).toEqual([{ turn: 2, drop: 50_000, kind: "compaction" }]);
+    expect(c.layers.some((l) => l.kind === "older" && l.fall?.turn === 2)).toBe(true);
+    expect(sumOf(c)).toBeCloseTo(30_000, 6);
+  });
+});
+
+describe("review #7: a cache figure belongs to its own measurement", () => {
+  it("an 80k point with 70k cached beside a 30k breakdown: no cache figure (never '30k read from cache')", () => {
+    const c = core(claude([pt(1, 80_000, { end: true, cache_read: 70_000 })], 30_000));
+    expect(c.cache).toBeNull();
+  });
+  it("the same measurement: shown as reported", () => {
+    expect(core(claude([pt(1, 30_000, { end: true, cache_read: 20_000 })], 30_000)).cache).toBe(20_000);
+  });
+});
+
+describe("review #2: switched-off auto-compaction", () => {
+  it("a threshold reported with auto-compaction off draws no line and no forecast", () => {
+    const v = claude([pt(1, 15_000, { end: true }), pt(2, 25_000, { end: true })], 25_000);
+    const off = { ...v, latest: { ...v.latest!, autocompact_enabled: false } };
+    const c = core(off);
+    expect(c.threshold).toBeNull();
+    expect(c.turnsLeft).toBeNull();
+  });
+});
+
+describe("review #8: the folded bar's layers add up to what it says is used", () => {
+  it("segments that add up to more (a stale split) become one layer of what is used; fewer get the rest on the last", () => {
+    const seg = (kind: "base" | "turn" | "older", tokens: number, turn: number | null = null) => ({ kind, turn, tokens, live: false });
+    expect(tapeLayers([seg("base", 70_000), seg("turn", 10_000, 1)], 10_000)).toEqual([{ kind: "older", turn: null, tokens: 10_000, live: false, prov: "measured" }]);
+    expect(tapeLayers([seg("older", 10_000), seg("turn", 2_000, 2)], 14_000).map((l) => l.tokens)).toEqual([10_000, 4_000]);
+    expect(tapeLayers([seg("older", 10_000), seg("turn", 4_000, 2)], 14_000).map((l) => [l.kind, l.tokens])).toEqual([["older", 10_000], ["turn", 4_000]]);
   });
 });

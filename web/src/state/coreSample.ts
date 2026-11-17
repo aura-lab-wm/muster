@@ -53,6 +53,8 @@ const SECTION: Record<string, string> = {
 const SLACK = 0.1;
 /** How many recent turns set the pace. */
 const PACE_TURNS = 5;
+/** How far a call's total may be from the context drawn for its cache figure to be that context's. */
+const CACHE_SLACK = 0.02;
 
 /** Measured or estimate, from the section's origin (contract C2); without origins, the view's own origin decides. */
 export function provOf(origin: Origin | string | undefined, viewOrigin: "agent" | "aura" | string | undefined, est = false): Prov {
@@ -66,19 +68,59 @@ export function rowProv(r: Pick<StackRow, "id" | "est">, origins: Origins | unde
   return provOf(origins?.[SECTION[r.id] ?? "categories"], viewOrigin, !!r.est);
 }
 
-interface TurnEnd { turn: number; end: number; low: number; trimmed: boolean }
+interface TurnEnd { turn: number; end: number; low: number; trimmed: boolean; fall: Fall | null }
 
-/** Each turn's total at its end and its lowest point (a turn has a point per API call, or one), turns in order. */
-function turnEnds(series: ContextView["series"]): { start: number | null; ends: TurnEnd[] } {
+/**
+ * Each turn's total at its end, and the falls of the series: between any two consecutive API-call points (a compaction
+ * inside a turn is a fall of that turn), never against today's snapshot. `low`: the turn's lowest point at or after its
+ * first fall (its end when it has none).
+ */
+function turnEnds(series: ContextView["series"]): { start: number | null; ends: TurnEnd[]; falls: Fall[] } {
   let start: number | null = null;
   const by = new Map<number, TurnEnd>();
+  const falls: Fall[] = [];
+  let prev: number | null = null;
+  for (const p of series) {
+    if (p.turn <= 0) { start = p.total; prev = p.total; continue; }
+    let t = by.get(p.turn);
+    if (!t) { t = { turn: p.turn, end: p.total, low: p.total, trimmed: false, fall: null }; by.set(p.turn, t); }
+    if (prev != null && p.total < prev) {
+      const f: Fall = { turn: p.turn, drop: prev - p.total, kind: p.trimmed ? "trim" : "compaction" };
+      falls.push(f);
+      if (!t.fall) { t.fall = f; t.low = p.total; t.trimmed = p.trimmed; }
+    }
+    if (t.fall) t.low = Math.min(t.low, p.total);
+    t.end = p.total;
+    prev = p.total;
+  }
+  return { start, ends: [...by.values()].sort((a, b) => a.turn - b.turn), falls };
+}
+
+/**
+ * The pace: the mean growth of the last few COMPLETED turns, from their observed totals (never from the rescaled
+ * layers), after the last fall only (a compaction resets what grows). A turn is completed when its last point says so
+ * (`end`), or, for a series without that flag, when it is not the running turn. Null with fewer than 2 growths.
+ */
+export function paceOf(series: ContextView["series"], running: number | null | undefined): number | null {
+  const flagged = series.some((p) => p.end !== undefined);
+  const ends = new Map<number, number>();
+  let start: number | null = null;
   for (const p of series) {
     if (p.turn <= 0) { start = p.total; continue; }
-    const t = by.get(p.turn);
-    if (!t) by.set(p.turn, { turn: p.turn, end: p.total, low: p.total, trimmed: p.trimmed });
-    else { t.end = p.total; t.low = Math.min(t.low, p.total); t.trimmed ||= p.trimmed; }
+    if (flagged ? p.end === true : p.turn !== running) ends.set(p.turn, p.total);
   }
-  return { start, ends: [...by.values()].sort((a, b) => a.turn - b.turn) };
+  const { falls } = turnEnds(series);
+  const lastFall = falls.length ? falls[falls.length - 1].turn : 0;
+  const pts: [number, number][] = [...(start != null && lastFall === 0 ? [[0, start] as [number, number]] : []), ...[...ends.entries()].sort((a, b) => a[0] - b[0])];
+  const growth: number[] = [];
+  for (let i = 1; i < pts.length; i++) {
+    const [ta, a] = pts[i - 1], [tb, b] = pts[i];
+    if (ta < lastFall || tb <= lastFall) continue; // across or before the last fall
+    if (b >= a) growth.push(b - a);
+  }
+  if (growth.length < 2) return null;
+  const recent = growth.slice(-PACE_TURNS);
+  return recent.reduce((x, y) => x + y, 0) / recent.length;
 }
 
 /**
@@ -102,20 +144,21 @@ export function coreSample(model: ContextModel, view: ContextView): Core {
   const baseTokens = layers.reduce((a, l) => a + l.tokens, 0);
   const M = Math.max(0, total - baseTokens);
 
-  const { start, ends } = turnEnds(model.series);
-  const turnProv = provOf(origins?.total, view.origin);
-  const falls: Fall[] = [];
+  const { start, ends, falls } = turnEnds(model.series);
+  // the turns' tokens are the messages: measured only when the total and the messages are the agent's and nothing they
+  // are derived from (what sits below them) is an estimate
+  const below = layers.every((l) => l.prov === "measured");
+  const turnProv: Prov = below && provOf(origins?.total, view.origin) === "measured" && provOf(origins?.messages ?? origins?.total, view.origin) === "measured" ? "measured" : "estimate";
   let raw: Layer[] = [];
-  let prev = start ?? baseTokens;
   const floor = start ?? baseTokens;
+  let prev = floor;
   for (const e of ends) {
-    if (e.low < prev) {
-      const fall: Fall = { turn: e.turn, drop: prev - e.low, kind: e.trimmed ? "trim" : "compaction" };
-      falls.push(fall);
+    if (e.fall) {
+      // what is left of everything before the fall (the older turns, and this turn's part before it): one band
       const first = raw.length ? raw[0].turns![0] : e.turn;
       const left = Math.max(0, e.low - floor);
       raw = first < e.turn && left > 0
-        ? [{ id: `older-${e.turn}`, label: first === e.turn - 1 ? `Turn ${first}` : `Turns ${first}–${e.turn - 1}`, tokens: left, kind: "older", prov: turnProv, turns: [first, e.turn - 1], fall }]
+        ? [{ id: `older-${e.turn}`, label: first === e.turn - 1 ? `Turn ${first}` : `Turns ${first}–${e.turn - 1}`, tokens: left, kind: "older", prov: turnProv, turns: [first, e.turn - 1], fall: e.fall }]
         : [];
       raw.push({ id: `turn-${e.turn}`, label: `Turn ${e.turn}`, tokens: Math.max(0, e.end - e.low), kind: "turn", prov: turnProv, turns: [e.turn, e.turn] });
     } else {
@@ -132,28 +175,21 @@ export function coreSample(model: ContextModel, view: ContextView): Core {
   } else {
     // no growth in the series (or no series): the turns as one layer, as the messages' own source says
     const n = Math.max(1, model.turn ?? 1, ...(view.turn_tools ?? []).map((t) => t.turn));
-    const msgProv = provOf(origins?.messages ?? origins?.total, view.origin);
-    turnLayers = [{ id: "turns", label: n > 1 ? `Turns 1–${n}` : "Turn 1", tokens: M, kind: "turn", prov: msgProv, turns: [1, n] }];
+    turnLayers = [{ id: "turns", label: n > 1 ? `Turns 1–${n}` : "Turn 1", tokens: M, kind: "turn", prov: turnProv, turns: [1, n] }];
   }
   layers.push(...turnLayers);
 
   const measured = layers.reduce((a, l) => a + (l.prov === "measured" ? l.tokens : 0), 0);
   const last = model.series.length ? model.series[model.series.length - 1] : null;
-  const cache = last?.cache_read != null && last.cache_read > 0 ? Math.min(last.cache_read, total) : null;
-  const p = pace(turnLayers);
+  // a cache figure belongs to its own measurement: the last call's, shown only when that call is the context drawn here
+  // (its total within 2% of it) and the cache fits in it; anything else is another measurement: no figure
+  const cache = last?.cache_read != null && last.cache_read > 0 && last.cache_read <= last.total && Math.abs(last.total - total) <= Math.max(1, total) * CACHE_SLACK ? last.cache_read : null;
+  const p = paceOf(model.series, view.running?.turn ?? null);
   const threshold = model.threshold;
   return {
     total, max: model.max, threshold, layers, falls, measured, cache, pace: p,
     turnsLeft: forecast(total, threshold, p),
   };
-}
-
-/** The mean growth of the last few single-turn layers; null with fewer than 2 of them. */
-export function pace(turnLayers: Layer[]): number | null {
-  const single = turnLayers.filter((l) => l.kind === "turn" && l.turns && l.turns[0] === l.turns[1]);
-  if (single.length < 2) return null;
-  const recent = single.slice(-PACE_TURNS);
-  return recent.reduce((a, l) => a + l.tokens, 0) / recent.length;
 }
 
 /** Turns left before compaction at this pace; null without a threshold or a pace that grows. */
@@ -177,7 +213,8 @@ export function headline(c: Pick<Core, "total" | "max" | "threshold" | "turnsLef
   const rest: string[] = [];
   rest.push(c.max > 0 ? `of ${k(c.max)}` : "in context");
   if (c.threshold != null && c.max > 0) rest.push(`compacts at ${k(c.threshold)} (${Math.round((c.threshold * 100) / c.max)}%)`);
-  if (c.turnsLeft != null) rest.push(c.turnsLeft === 0 ? "at the compaction line" : `~${c.turnsLeft} turn${c.turnsLeft === 1 ? "" : "s"} left at this pace`);
+  if (c.threshold != null && c.total >= c.threshold) rest.push("at the compaction line");
+  else if (c.turnsLeft != null) rest.push(c.turnsLeft === 0 ? "<1 turn left at this pace" : `~${c.turnsLeft} turn${c.turnsLeft === 1 ? "" : "s"} left at this pace`);
   return { used: k(c.total), rest };
 }
 
@@ -286,17 +323,22 @@ export function stripSessions(sessions: SessionRow[], current: string): StripIte
 
 // ---- the session bar's tape (collapsed): the core sideways, from the session's own events -------------------------
 
-export interface TapeLayer { kind: "start" | "turn"; turn: number | null; tokens: number; live: boolean; prov: Prov }
+export interface TapeLayer { kind: "start" | "turn" | "older"; turn: number | null; tokens: number; live: boolean; prov: Prov }
 
 /**
  * The collapsed bar's layers, from the reduced log only (no fetch: a streamed chunk must not cost a read): the context
- * at the first usage report (what the session started with), then each turn's growth. These come from the agent's own
- * usage reports: measured. A session whose agent reports no context per call has only the server's total: one
- * estimate layer.
+ * at the first usage report (what the session started with), or what the last compaction left, then each turn's
+ * growth. These come from the agent's own usage reports: measured. They always add up to `used`: a split that adds up
+ * to more (stale after a compaction the log did not see) is one layer; one that adds up to less gives the rest to its
+ * last layer. A session whose agent reports no context per call has only the server's total: one estimate layer.
  */
-export function tapeLayers(segments: { kind: "base" | "turn"; turn: number | null; tokens: number; live: boolean }[], used: number): TapeLayer[] {
-  if (segments.length > 0) return segments.map((s) => ({ kind: s.kind === "base" ? "start" : "turn", turn: s.turn, tokens: s.tokens, live: s.live, prov: "measured" }));
-  return used > 0 ? [{ kind: "turn", turn: null, tokens: used, live: false, prov: "estimate" }] : [];
+export function tapeLayers(segments: { kind: "base" | "turn" | "older"; turn: number | null; tokens: number; live: boolean }[], used: number): TapeLayer[] {
+  if (segments.length === 0) return used > 0 ? [{ kind: "turn", turn: null, tokens: used, live: false, prov: "estimate" }] : [];
+  const layers: TapeLayer[] = segments.map((s) => ({ kind: s.kind === "base" ? "start" : s.kind, turn: s.turn, tokens: s.tokens, live: s.live, prov: "measured" }));
+  const sum = layers.reduce((a, l) => a + l.tokens, 0);
+  if (sum > used) return used > 0 ? [{ kind: "older", turn: null, tokens: used, live: false, prov: "measured" }] : [];
+  if (sum < used) layers[layers.length - 1] = { ...layers[layers.length - 1], tokens: layers[layers.length - 1].tokens + (used - sum) };
+  return layers;
 }
 
 /** Where this agent compacts, as a share of the window: the view's threshold, else the log's; null = nobody knows (then

@@ -37,7 +37,7 @@ const LayerLog = memo(function LayerLog({ core }: { core: Core }) {
 
 /** What the open panel knows, for the bar above it: while the panel is open the bar draws the same core (so the two
  *  never disagree, even when the agent's per-call usage and its own breakdown differ). */
-export interface PanelView { threshold: number | null; max: number; total: number; segs: TapeSeg[] }
+export interface PanelView { threshold: number | null; max: number; total: number; segs: TapeSeg[]; /** the cache figure of the panel's own measurement (null: none that belongs to it) */ cache: number | null }
 
 export function CorePanel({ id, who, fallbackMax, mode, onMode, onClose, onView, panelId, height }: {
   id: string; who: string; fallbackMax: number | null; mode: PanelMode; onMode: (m: PanelMode) => void; onClose: () => void;
@@ -47,7 +47,7 @@ export function CorePanel({ id, who, fallbackMax, mode, onMode, onClose, onView,
   const { view } = useContextView(id);
   const { model, core } = useCore(view, fallbackMax);
   const thr = core?.threshold ?? null, max = core?.max ?? 0;
-  useEffect(() => { onView(core ? { threshold: thr, max, total: core.total, segs: coreSegs(core) } : null); }, [core, thr, max, onView]);
+  useEffect(() => { onView(core ? { threshold: thr, max, total: core.total, segs: coreSegs(core), cache: core.cache } : null); }, [core, thr, max, onView]);
   const g = view?.latest ? mcpLedger(view) : null;
   const idle = g?.rows.filter((r) => r.idle) ?? [];
   const tools = model?.tools ?? [];

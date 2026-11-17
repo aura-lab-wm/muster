@@ -377,10 +377,17 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       s.compactAt = on !== false && at != null && at > 0 && max > 0 && at <= max ? at / max : null;
       break;
     }
-    case "compaction":
-      s.compactions.push({ before: ev.before, after: ev.after, turn: s.open ?? s.turns.length });
+    case "compaction": {
+      const turn = s.open ?? s.turns.length;
+      s.compactions.push({ before: ev.before, after: ev.after, turn });
       if (ev.after != null && s.context) s.context = { ...s.context, used: ev.after };
+      // what was read from cache belonged to the context the compaction replaced
+      s.cacheRead = null;
+      // the turn now ends (so far) at what the compaction left
+      const t = s.turns.find((x) => x.n === turn);
+      if (t && ev.after != null) t.contextEnd = ev.after;
       break;
+    }
 
     case "turn_end": {
       if (s.open !== null) {
@@ -426,23 +433,41 @@ export function reduceAll(id: string, events: { seq?: number; event: AuraEvent }
 // ---- selectors ------------------------------------------------------------------------------
 
 export interface TapeSegment {
-  kind: "base" | "turn";
+  /** "older": what the last compaction left of everything before it. */
+  kind: "base" | "turn" | "older";
   turn: number | null;
   tokens: number;
   live: boolean;
 }
 
-/** The context tape: system+tools, then one segment per turn (growth in context_used over the turn). */
+/** The context tape: system+tools, then one segment per turn (growth in context_used over the turn). After a compaction,
+ *  one "older" segment holds what it left of everything before it, and the turns grow on top: the tape adds up to the
+ *  context held. */
 export function contextTape(s: SessionState): TapeSegment[] {
   const out: TapeSegment[] = [];
-  if (s.baseTokens !== null) out.push({ kind: "base", turn: null, tokens: s.baseTokens, live: false });
-  let prev = s.baseTokens ?? 0;
+  const last = [...s.compactions].reverse().find((c) => c.after != null) ?? null;
+  let prev: number;
+  if (last) {
+    out.push({ kind: "older", turn: null, tokens: last.after as number, live: false });
+    prev = last.after as number;
+  } else {
+    if (s.baseTokens !== null) out.push({ kind: "base", turn: null, tokens: s.baseTokens, live: false });
+    prev = s.baseTokens ?? 0;
+  }
   for (const t of s.turns) {
+    if (last && t.n < last.turn) continue;
     const end = t.contextEnd ?? prev;
     out.push({ kind: "turn", turn: t.n, tokens: Math.max(0, end - prev), live: s.open === t.n });
     prev = end;
   }
   return out;
+}
+
+/** What the session's context bar draws, as one key: a streamed chunk (a new turns array, a new live count) leaves it
+ *  unchanged, so the folded bar does not render again; a usage report, a compaction or the cache changes it. */
+export function tapeKey(s: SessionState | undefined): string {
+  if (!s) return "";
+  return JSON.stringify([s.context, s.cacheRead, s.compactAt, s.open, contextTape(s)]);
 }
 
 export interface TraceMetrics {

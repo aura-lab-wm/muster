@@ -17,7 +17,7 @@ import { useEscape, useExit } from "../components/overlay";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
 import { ageOf, clock, durationMin, isEnded, minutesBetween, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, sizeTag, messageText, startAgainHref, tokens, usd, whereName, displayOf } from "../format";
 import { go, href } from "../route";
-import { contextTape, ganttOf, initSession, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { contextTape, tapeKey, ganttOf, initSession, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { liveRate, liveTokens, WorkingLine } from "./LiveTurn";
 import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
@@ -439,13 +439,14 @@ const Tape = memo(function Tape({ summary, log, agentName }: { summary: SessionR
   if (!size) return null;
   // one compaction point everywhere: the open panel's view, else the summary's (the same value), else the events'
   const compactAt = pv ? compactShare(pv.threshold, size, null) : sessionCompactShare(summary.context, log?.compactAt);
-  const f = barFigures(used, size, log?.cacheRead ?? null, compactAt);
+  // the cache figure of the source drawn: the panel's (its own measurement) while open, the session's events folded
+  const f = barFigures(used, size, pv ? pv.cache : log?.cacheRead ?? null, compactAt);
   const layers = tapeLayers(log ? contextTape(log) : [], used);
   let turnIx = 0;
   const segs: TapeSeg[] = pv ? pv.segs : layers.map((l, i) => ({
-    key: `${l.kind}-${l.turn ?? i}`, kind: l.kind === "start" ? "start" : "turn", prov: l.prov, tokens: l.tokens, live: l.live,
-    alt: l.kind === "turn" ? turnIx++ % 2 === 1 : false, text: l.turn != null ? pad2(l.turn) : undefined,
-    title: `${l.kind === "start" ? "At the first call (bedrock + loaded at start)" : l.turn != null ? `Turn ${l.turn}` : "In context"}: ${l.prov === "estimate" ? "≈" : ""}${tokens(l.tokens)}`,
+    key: `${l.kind}-${l.turn ?? i}`, kind: l.kind, prov: l.prov, tokens: l.tokens, live: l.live,
+    alt: l.kind !== "start" ? turnIx++ % 2 === 1 : false, text: l.turn != null ? pad2(l.turn) : undefined,
+    title: `${l.kind === "start" ? "At the first call (bedrock + loaded at start)" : l.kind === "older" ? "What the last compaction left" : l.turn != null ? `Turn ${l.turn}` : "In context"}: ${l.prov === "estimate" ? "≈" : ""}${tokens(l.tokens)}`,
   }));
   const toggle = () => { if (open) setPv(null); setOpen(!open, open); };
   const label = `Context ${tokens(used)} of ${tokens(size)}. ${f.cache != null ? `${tokens(f.cache)} served from cache. ` : ""}${f.label ? `${f.label[0].toUpperCase()}${f.label.slice(1)}.` : ""}`;
@@ -477,7 +478,7 @@ const Tape = memo(function Tape({ summary, log, agentName }: { summary: SessionR
       {open && <CorePanel id={summary.id} who={agentName} fallbackMax={size0} mode={mode} onMode={setMode} onClose={close} onView={setPv} panelId={panelId} height={mode === "float" ? room.float : room.dock} />}
     </section>
   );
-}, (a, b) => a.summary === b.summary && a.agentName === b.agentName && a.log?.context === b.log?.context && a.log?.cacheRead === b.log?.cacheRead && a.log?.compactAt === b.log?.compactAt && a.log?.turns === b.log?.turns && a.log?.baseTokens === b.log?.baseTokens && a.log?.open === b.log?.open && !a.log === !b.log);
+}, (a, b) => a.summary === b.summary && a.agentName === b.agentName && !a.log === !b.log && tapeKey(a.log) === tapeKey(b.log));
 
 // ---- transcript ------------------------------------------------------------------------------
 type UserItem = Extract<Item, { k: "user" }>;

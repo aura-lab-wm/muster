@@ -232,7 +232,8 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
   const total0 = l?.total ?? last?.total;
   if (total0 == null) return null;
   const total = max > 0 ? Math.min(total0, max) : total0;
-  const threshold = l?.autocompact_threshold ?? null;
+  // auto-compaction switched off by the agent: no compaction point, whatever threshold it also reports
+  const threshold = l?.autocompact_enabled === false ? null : l?.autocompact_threshold ?? null;
   const w = (t: number) => (max > 0 ? (t * 100) / max : 0);
 
   const cats = l?.categories ?? [];

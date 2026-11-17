@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AuraEvent } from "../api/types";
-import { contextTape, ganttOf, initSession, needsYou, permissionVerb, reduceAll, reduceEvent } from "./events";
+import { contextTape, ganttOf, initSession, needsYou, permissionVerb, reduceAll, reduceEvent, tapeKey } from "./events";
 import { diffTexts, parseUnified } from "./diff";
 
 const golden = (name: string): AuraEvent[] =>
@@ -228,5 +228,36 @@ describe("usage semantics", () => {
     const a = usage(1, { context_used: 93_000, cache_read: 40_000, context_cache_read: 40_000 } as never);
     const b = usage(2, { context_used: 1_000, cache_read: 41_000, context_cache_read: null } as never);
     expect(reduceAll("s", [{ seq: 1, event: user(0) }, { seq: 2, event: a }, { seq: 3, event: b }]).cacheRead).toBeNull();
+  });
+});
+
+describe("the session's context bar (Astra review #8, #9)", () => {
+  const base = { session: "s", t: 0 } as const;
+  const user = (t: number): AuraEvent => ({ ...base, t, type: "user_prompt", text: "go" }) as AuraEvent;
+  const usage = (t: number, used: number, cache: number | null = null): AuraEvent => ({ ...base, t, type: "usage", input: 1, output: 1, thought: null, cache_read: cache, cache_write: null, context_used: used, context_size: 1_000_000, context_cache_read: cache, cost_usd: null, source: "stream" }) as AuraEvent;
+  const chunk = (t: number): AuraEvent => ({ ...base, t, type: "chunk", role: "agent", text: "more words " }) as AuraEvent;
+  const compaction = (t: number, before: number, after: number): AuraEvent => ({ ...base, t, type: "compaction", before, after }) as AuraEvent;
+  const end = (t: number): AuraEvent => ({ ...base, t, type: "turn_end", stop_reason: "end_turn", duration_ms: 5 }) as AuraEvent;
+
+  it("#8: after a compaction the tape adds up to the new total and the cache is gone", () => {
+    const s = reduceAll("s", [{ event: user(0) }, { event: usage(1, 80_000, 70_000) }, { event: compaction(2, 80_000, 10_000) }]);
+    expect(s.context?.used).toBe(10_000);
+    expect(s.cacheRead).toBeNull();
+    expect(contextTape(s).reduce((a, x) => a + x.tokens, 0)).toBe(10_000);
+    // and the next turn grows on top of what the compaction left
+    const t = reduceAll("s", [{ event: end(3) }, { event: user(4) }, { event: usage(5, 14_000) }], s);
+    const tape = contextTape(t);
+    expect(tape.reduce((a, x) => a + x.tokens, 0)).toBe(14_000);
+    expect(tape.at(-1)).toMatchObject({ kind: "turn", turn: 2, tokens: 4_000 });
+  });
+
+  it("#9: a streamed chunk does not change what the bar draws (its memo key), a usage report does", () => {
+    const s1 = reduceAll("s", [{ event: user(0) }, { event: usage(1, 9_000, 4_000) }]);
+    const s2 = reduceEvent(s1, chunk(2));
+    const s3 = reduceEvent(s2, chunk(3));
+    expect(s2.turns).not.toBe(s1.turns); // the turns array is new on every chunk (the old comparator re-rendered)
+    expect(tapeKey(s2)).toBe(tapeKey(s1));
+    expect(tapeKey(s3)).toBe(tapeKey(s1));
+    expect(tapeKey(reduceEvent(s3, usage(4, 9_500, 4_000)))).not.toBe(tapeKey(s1));
   });
 });
