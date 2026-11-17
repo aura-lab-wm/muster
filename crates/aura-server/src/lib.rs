@@ -8,6 +8,7 @@
 mod api;
 mod assets;
 mod context;
+mod context_agent;
 mod live;
 mod money;
 mod recent;

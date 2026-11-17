@@ -292,7 +292,15 @@ pub(crate) fn view(
         ("agent", l, Vec::new())
     } else {
         let l = aura_snapshot(sc, configured, "its MCP config").unwrap_or(Value::Null);
-        ("aura", l, NOT_REPORTED.to_vec())
+        let mut nr = NOT_REPORTED.to_vec();
+        // the agent's own partial snapshot (an ACP driver's `context_usage`) wins field by field
+        match sc.latest.as_ref().filter(|a| a.is_object()) {
+            Some(a) => {
+                let (o, l) = crate::context_agent::overlay(a, l, calls_json(&sc.calls), &mut nr);
+                (o, l, nr)
+            }
+            None => ("aura", l, nr),
+        }
     };
     json!({
         "session": id,
