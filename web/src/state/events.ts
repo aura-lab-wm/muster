@@ -80,6 +80,8 @@ export interface SessionState {
   /** context_used at the very first usage event: system prompt and tools. */
   baseTokens: number | null;
   cacheRead: number | null;
+  /** Where the agent compacts, as a share of its window, from its own context report; null: it has not said. */
+  compactAt: number | null;
   rateLimits: Record<string, { usedPct: number; resetsAt: number | null }>;
   compactions: { before: number | null; after: number | null; turn: number }[];
   counts: Record<string, number>;
@@ -100,7 +102,7 @@ export function initSession(id: string): SessionState {
   return {
     id, agent: null, build: null, route: null, modelReported: null,
     items: [], turns: [], open: null, plan: [], pending: [], decided: [],
-    context: null, baseTokens: null, cacheRead: null, rateLimits: {}, compactions: [],
+    context: null, baseTokens: null, cacheRead: null, compactAt: null, rateLimits: {}, compactions: [],
     counts: {}, exitCode: undefined, truncated: false, lastT: 0, cacheT: null, lastSeq: 0,
     family: "default", perCall: false,
   };
@@ -330,7 +332,10 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       } else if (ev.context_size != null && s.context) {
         s.context = { ...s.context, size: ev.context_size };
       }
-      if (ev.cache_read != null) s.cacheRead = ev.cache_read;
+      // "From cache" is the context's: the last call's own figure. A row that says it has none (null) carries a
+      // turn's or a thread's running sum in cache_read, which is not the context's; an older row (no field) keeps the old rule.
+      if (ev.context_cache_read != null) s.cacheRead = ev.context_cache_read;
+      else if (ev.context_cache_read === undefined && ev.cache_read != null) s.cacheRead = ev.cache_read;
       if ((ev.cache_read ?? 0) > 0 || (ev.cache_write ?? 0) > 0) s.cacheT = Math.max(s.cacheT ?? 0, ev.t);
       break;
     }
@@ -348,6 +353,11 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       s.decided.push({ id: ev.id, option: ev.option, by: ev.by });
       break;
 
+    case "context_usage": {
+      const { autocompact_threshold: at, max } = ev.snapshot;
+      if (at != null && at > 0 && max > 0 && at <= max) s.compactAt = at / max;
+      break;
+    }
     case "compaction":
       s.compactions.push({ before: ev.before, after: ev.after, turn: s.open ?? s.turns.length });
       if (ev.after != null && s.context) s.context = { ...s.context, used: ev.after };

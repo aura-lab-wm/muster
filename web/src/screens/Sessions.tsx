@@ -391,19 +391,20 @@ const Tape = memo(function Tape({ summary, log }: { summary: SessionRow; log: Se
   const size = log?.context?.size ?? summary.context?.size ?? null;
   const used = log?.context?.used ?? summary.context?.used ?? 0;
   const cache = log?.cacheRead ?? null;
+  const compactAt = log?.compactAt ?? null;
   if (!size) return null;
   const tape = log ? contextTape(log) : [];
   return (
     <section className="sx-tape" aria-label="Context">
      <div className="sx-tape-in">
-      <div className="sx-tbar" role="img" aria-label={`Context ${tokens(used)} of ${tokens(size)}. ${cache ? `${tokens(cache)} served from cache. ` : ""}Compacts at 80 percent.`}>
+      <div className="sx-tbar" role="img" aria-label={`Context ${tokens(used)} of ${tokens(size)}. ${cache ? `${tokens(cache)} served from cache. ` : ""}${compactAt != null ? `Compacts at ${Math.round(compactAt * 100)} percent.` : ""}`}>
         {tape.map((seg, i) => {
           const w = (seg.tokens / size) * 100;
           if (seg.kind === "base") return <div key={i} className="sx-seg base" style={{ width: `${w}%` }} />;
           return <div key={i} className={`sx-seg ${seg.live ? "live" : "h"}`} style={{ width: `${w}%` }}>{w > 2.4 ? pad2(seg.turn!) : ""}</div>;
         })}
         {tape.length === 0 && used > 0 && <div className="sx-seg h" style={{ width: `${pct(used, size)}%` }} />}
-        <span className="sx-mk" />
+        {compactAt != null && <span className="sx-mk" style={{ left: `${compactAt * 100}%` }} />}
       </div>
       <div className="sx-rl" aria-hidden="true">
         <span style={{ left: 0 }}>0</span>
@@ -424,7 +425,7 @@ const Tape = memo(function Tape({ summary, log }: { summary: SessionRow; log: Se
       </button>
     </section>
   );
-}, (a, b) => a.summary === b.summary && a.log?.context === b.log?.context && a.log?.cacheRead === b.log?.cacheRead && a.log?.turns === b.log?.turns && a.log?.baseTokens === b.log?.baseTokens && a.log?.open === b.log?.open && !a.log === !b.log);
+}, (a, b) => a.summary === b.summary && a.log?.context === b.log?.context && a.log?.cacheRead === b.log?.cacheRead && a.log?.compactAt === b.log?.compactAt && a.log?.turns === b.log?.turns && a.log?.baseTokens === b.log?.baseTokens && a.log?.open === b.log?.open && !a.log === !b.log);
 
 // ---- transcript ------------------------------------------------------------------------------
 type UserItem = Extract<Item, { k: "user" }>;
@@ -919,10 +920,10 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
         </div>
       </div>
       <div className="sx-kv"><span>Cache expires</span><CacheLeft agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
-      <div className="sx-kv"><span>Compacts at</span><b>80%</b></div>
+      <div className="sx-kv"><span>Compacts at</span><b>{log.compactAt != null ? `${Math.round(log.compactAt * 100)}%` : "–"}</b></div>
     </div>
   );
-}, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT);
+}, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT && a.log.compactAt === b.log.compactAt);
 
 function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const det = useSession(summary.id).data;

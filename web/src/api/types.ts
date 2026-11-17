@@ -370,6 +370,9 @@ export type AuraEvent = Base &
         cache_read: number | null;
         cache_write: number | null;
         context_used: number | null;
+        /** Of context_used, what that one API call read from the cache; null: no per-call figure (cache_read may then
+         *  be a turn's or a thread's sum). Absent on rows recorded before the field existed. */
+        context_cache_read?: number | null;
         context_size: number | null;
         cost_usd: number | null;
         source: "stream" | "estimate";
