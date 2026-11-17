@@ -19,7 +19,8 @@ import { cashOf } from "./state/weekly";
 import { sessionAccount } from "./state/accounts";
 import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
-import { StoreProvider, useAsync, useStore } from "./state/store";
+import { StoreProvider, useStore } from "./state/store";
+import { useFetchAhead, useSession, useWarmAhead } from "./api/queries";
 import { useTheme } from "./theme";
 import { tildePath, middleEllipsis, isEnded, paletteLabel, stateText, userHome, displayOf } from "./format";
 import { useStartFolder } from "./state/folder";
@@ -36,7 +37,11 @@ function Shell() {
     if (loc.id) return sessions.find((s) => s.id === loc.id) ?? null;
     return sessions.find((s) => s.needs_you) ?? sessions.find((s) => s.status === "streaming") ?? sessions[0] ?? null;
   }, [sessions, loc.id]);
-  const detail = useAsync(() => (current ? api.session(current.id) : Promise.resolve(null)), [current?.id]);
+  // shared with the session screen's panels (one request, one answer) and painted at once on a later visit
+  const detail = useSession(current?.id);
+  // a link under the pointer or the keyboard focus is fetched ahead; once idle, the screens a click away are warmed
+  useFetchAhead(useMemo(() => agents.map((a) => a.name), [agents]), sessions);
+  useWarmAhead(agents.map((a) => a.name));
   const permission = loc.screen === "sessions" ? detail.data?.permission ?? null : null;
   const startFolder = useStartFolder();
   const home = userHome(boot?.home);

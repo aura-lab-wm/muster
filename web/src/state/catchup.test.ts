@@ -30,3 +30,30 @@ describe("catching up", () => {
     expect(calls).toBe(1);
   });
 });
+
+describe("catching up an ended session", () => {
+  const ended = (total: number, limit = 5000) => async (since: number) => {
+    const events: SeqEvent[] = [];
+    for (let n = since + 1; n <= total && events.length < limit; n++) events.push(ev(n));
+    return { events, next: events.length ? events[events.length - 1].seq : since, live: false };
+  };
+  it("reads a short transcript with one request, not one plus an empty one", async () => {
+    let seq = 0;
+    const asked: number[] = [];
+    const f = ended(9);
+    await catchUpPages((since) => { asked.push(since); return f(since); }, () => seq, (evs) => { seq = evs[evs.length - 1].seq; });
+    expect(seq).toBe(9);
+    expect(asked).toEqual([0]);
+  });
+  it("still pages through a long one, and a live session still asks until a page is empty", async () => {
+    let seq = 0;
+    const asked: number[] = [];
+    const f = ended(12_000);
+    await catchUpPages((since) => { asked.push(since); return f(since); }, () => seq, (evs) => { seq = evs[evs.length - 1].seq; });
+    expect(asked).toEqual([0, 5000, 10_000]);
+    let lseq = 0;
+    const live: number[] = [];
+    await catchUpPages(async (since) => { live.push(since); const p = await ended(9)(since); return { ...p, live: true }; }, () => lseq, (evs) => { lseq = evs[evs.length - 1].seq; });
+    expect(live).toEqual([0, 9]);
+  });
+});
