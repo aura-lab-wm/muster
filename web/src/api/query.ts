@@ -4,7 +4,7 @@
 // with the same content as the one held keeps the held object (a poll that brings nothing new re-renders nothing).
 // Only the newest request for a key may write it: a slow older one finishing late never replaces newer data.
 import { useEffect, useRef, useState } from "react";
-import { isServerUp, onServerUp } from "./client";
+import { onSocketBack, pollsHeld } from "./client";
 
 export interface FetchOpts {
   /** An answer younger than this is served as is, with no request. 0 (the default) always asks. */
@@ -38,6 +38,8 @@ export interface QueryCache {
   /** Whether a request for the key is in flight. */
   loading(key: string): boolean;
   error(key: string): string | undefined;
+  /** Ask again, once, every key a screen shows whose last read failed. */
+  retryFailed(): void;
   /** Forget matching entries entirely (their screens keep what they show until they ask again). */
   drop(match: (key: string) => boolean): void;
   clear(): void;
@@ -125,6 +127,12 @@ export function createQueryCache(clock: () => number = () => Date.now()): QueryC
         if (e.subs.size > 0 && fn) void cache.fetch(k, fn, { force: true }).catch(() => undefined);
       }
     },
+    retryFailed() {
+      for (const [k, e] of m) {
+        const fn = refetch.get(k);
+        if (e.error !== undefined && !e.p && e.subs.size > 0 && fn) void cache.fetch(k, fn, { force: true }).catch(() => undefined);
+      }
+    },
     subscribe(key, cb) {
       const e = entry(key);
       e.subs.add(cb);
@@ -140,6 +148,15 @@ export function createQueryCache(clock: () => number = () => Date.now()): QueryC
   return cache;
 }
 
+/**
+ * When the socket is back after it was lost, every key a screen shows whose last read failed is asked for again, once
+ * (a reader without a poll, like Fleet, would otherwise keep its error until it is opened again). Returns the
+ * unsubscribe.
+ */
+export function retryFailedOnReconnect(cache: QueryCache): () => void {
+  return onSocketBack(() => cache.retryFailed());
+}
+
 /** The app's one cache. */
 export const queries = createQueryCache();
 
@@ -149,12 +166,12 @@ export const queries = createQueryCache();
  */
 export function visibleInterval(fn: () => void, ms: number, doc: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener"> | undefined = typeof document === "undefined" ? undefined : document): () => void {
   let missed = false;
-  // a tick that falls while the window is hidden or the server is gone runs when both are back
-  const blocked = () => doc?.visibilityState === "hidden" || !isServerUp();
+  // a tick that falls while the window is hidden or the socket is lost runs when both are back
+  const blocked = () => doc?.visibilityState === "hidden" || pollsHeld();
   const t = setInterval(() => { if (blocked()) missed = true; else fn(); }, ms);
   const onShow = () => { if (!blocked() && missed) { missed = false; fn(); } };
   doc?.addEventListener("visibilitychange", onShow);
-  const offUp = onServerUp(onShow);
+  const offUp = onSocketBack(onShow);
   return () => { clearInterval(t); doc?.removeEventListener("visibilitychange", onShow); offUp(); };
 }
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api, forgetInflight, prefetchEvents, resetEventsPrefetch, setServerUp } from "./client";
-import { visibleInterval } from "./query";
+import { api, connectWs, forgetInflight, pollsHeld, prefetchEvents, resetEventsPrefetch, resetSocketState } from "./client";
+import { createQueryCache, retryFailedOnReconnect, visibleInterval } from "./query";
 
 afterEach(() => { vi.unstubAllGlobals(); forgetInflight(); resetEventsPrefetch(); });
 
@@ -79,32 +79,105 @@ describe("session events", () => {
   });
 });
 
-describe("a stopped server (Windows CI: ERR_CONNECTION_REFUSED from a page whose server was gone)", () => {
-  afterEach(() => setServerUp(true));
-  it("while the socket says the server is gone, no GET is sent to it; it rejects at once", async () => {
+/** A WebSocket the test drives: every socket the client opens, with its handlers. */
+class FakeWs {
+  static all: FakeWs[] = [];
+  onopen: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(public url: unknown) { FakeWs.all.push(this); }
+  close() { /* the test fires onclose itself, as late as it likes */ }
+}
+
+describe("polls, the socket and one-shot reads (Astra round 3)", () => {
+  afterEach(() => { FakeWs.all = []; resetSocketState(); vi.useRealTimers(); });
+  const connect = () => {
+    vi.stubGlobal("WebSocket", FakeWs);
+    vi.stubGlobal("document", { baseURI: "http://127.0.0.1:1/", visibilityState: "visible", addEventListener: () => undefined, removeEventListener: () => undefined });
+    return connectWs({ onMessage: () => undefined, onOpen: () => undefined, onState: () => undefined });
+  };
+
+  it("NEW 2: a one-shot read is never held by the socket: sent even while a socket is lost", async () => {
+    vi.useFakeTimers();
+    connect();
+    FakeWs.all[0].onopen!();
+    FakeWs.all[0].onclose!(); // the socket is lost
+    expect(pollsHeld()).toBe(true);
     const calls = pending();
-    setServerUp(false);
-    await expect(api.sessions()).rejects.toThrow(/not reachable/);
-    expect(calls).toHaveLength(0);
-    setServerUp(true);
-    const p = api.sessions();
-    expect(calls).toHaveLength(1);
+    const p = api.fleet();
+    expect(calls).toHaveLength(1); // HTTP may answer while the socket cannot (the server's 429 for a 17th socket)
     calls[0].done([]);
     await expect(p).resolves.toEqual([]);
   });
-  it("a poll that falls while the server is gone runs once when it is back", () => {
+
+  it("NEW 2: a socket the server refused (never opened) holds no poll", () => {
     vi.useFakeTimers();
-    try {
-      const fn = vi.fn();
-      const stop = visibleInterval(fn, 1000, undefined);
-      setServerUp(false);
-      vi.advanceTimersByTime(3500);
-      expect(fn).not.toHaveBeenCalled();
-      setServerUp(true);
-      expect(fn).toHaveBeenCalledTimes(1);
-      vi.advanceTimersByTime(1000);
-      expect(fn).toHaveBeenCalledTimes(2);
-      stop();
-    } finally { vi.useRealTimers(); }
+    connect();
+    FakeWs.all[0].onclose!(); // 429: closed before it opened
+    expect(pollsHeld()).toBe(false);
+  });
+
+  it("NEW 3: a stale socket's late close does not hold the polls of the socket that replaced it", () => {
+    vi.useFakeTimers();
+    connect();
+    const a = FakeWs.all[0];
+    a.onopen!();
+    a.onclose!(); // lost: polls held, a reconnect is scheduled
+    vi.advanceTimersByTime(600);
+    const b = FakeWs.all[1];
+    b.onopen!(); // back
+    expect(pollsHeld()).toBe(false);
+    a.onclose!(); // A's late close
+    a.onopen!();
+    expect(pollsHeld()).toBe(false);
+    // and a disposed connection's callbacks touch nothing either
+    const s = connect();
+    const c = FakeWs.all.at(-1)!;
+    c.onopen!();
+    s.close();
+    c.onclose!();
+    expect(pollsHeld()).toBe(false);
+  });
+
+  it("a poll held while the socket is lost runs once when the current socket is back", () => {
+    vi.useFakeTimers();
+    connect();
+    FakeWs.all[0].onopen!();
+    const fn = vi.fn();
+    const stop = visibleInterval(fn, 1000, undefined);
+    FakeWs.all[0].onclose!();
+    vi.advanceTimersByTime(3500);
+    expect(fn).not.toHaveBeenCalled();
+    FakeWs.all.at(-1)!.onopen!();
+    expect(fn).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("NEW 1: a mounted reader whose read failed while the socket was lost asks again once when it is back", async () => {
+    vi.useFakeTimers();
+    connect();
+    FakeWs.all[0].onopen!();
+    const cache = createQueryCache();
+    const off = cache.subscribe("fleet", () => undefined);
+    let up = false;
+    const fn = vi.fn(() => (up ? Promise.resolve(["row"]) : Promise.reject(new Error("refused"))));
+    FakeWs.all[0].onclose!();
+    await cache.fetch("fleet", fn).catch(() => undefined);
+    expect(cache.error("fleet")).toBe("refused");
+    up = true;
+    retryFailedOnReconnect(cache);
+    FakeWs.all.at(-1)!.onopen!();
+    await vi.runAllTimersAsync();
+    expect(fn).toHaveBeenCalledTimes(2);
+    expect(cache.peek("fleet")).toEqual(["row"]);
+    // a key nobody shows is not asked again
+    off();
+    up = false;
+    await cache.fetch("other", () => Promise.reject(new Error("x"))).catch(() => undefined);
+    FakeWs.all.at(-1)!.onclose!();
+    vi.advanceTimersByTime(600);
+    FakeWs.all.at(-1)!.onopen!();
+    expect(fn).toHaveBeenCalledTimes(2);
   });
 });
