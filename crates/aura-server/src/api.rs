@@ -1116,9 +1116,13 @@ async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
     let st2 = st.clone();
     let _ = blocking(move || st2.refresh_recent()).await;
     st.publish_sessions();
-    // a derivation still on its way (a slow folder) is pushed when it lands
-    if ctx.deriving() {
-        ctx.landed().await;
+    // a derivation still on its way (a slow folder) is pushed when it lands, if it lands soon: the
+    // session's end never waits on a file system for long
+    if ctx.deriving()
+        && tokio::time::timeout(std::time::Duration::from_secs(5), ctx.landed())
+            .await
+            .is_ok()
+    {
         ctx.derived_landed(&st, &lv);
         if let Some(d) = ctx.due() {
             tokio::time::sleep_until(d.into()).await;
