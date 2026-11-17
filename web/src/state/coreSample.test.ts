@@ -5,7 +5,7 @@ import codexSample from "../fixtures/context-codex-sample.json";
 import smallSample from "../fixtures/context-claude-small.json";
 import { contextModel } from "./contextModel";
 import { compactShare, coreSample, forecast, headline, mcpLedger, notVisible, provOf, rowProv, stripSessions, tapeLayers, type Core } from "./coreSample";
-import type { SessionRow } from "./rows";
+import type { SessionRow } from "./store";
 
 const view = sample as unknown as ContextView;
 const codex = codexSample as unknown as ContextView;

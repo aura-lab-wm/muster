@@ -5,7 +5,7 @@
 // compacts. A layer is "measured" (the agent reported it: drawn solid) or an "estimate" (aura derived it: drawn
 // hatched, like a geologist's inferred contact). Pure functions over ContextModel + ContextView; no React.
 import type { ContextView } from "../api/types";
-import type { SessionRow } from "./rows";
+import type { SessionRow } from "./store";
 import { mcpKey, type ContextModel, type Origin, type Origins, type StackRow } from "./contextModel";
 
 export type Prov = "measured" | "estimate";

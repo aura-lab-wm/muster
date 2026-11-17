@@ -1,19 +1,23 @@
-// The Context window (#/context/<session>): its own window, no app nav. Left: the memory map (a full-scale bar, a funnel,
-// the zoomed stack of what is in context, the deferred ghost). Right: header, KPIs, growth, tool calls, MCP, on demand,
-// memory. ONE layout for every agent and every state (also before the first turn): the same panels at the same size.
-// Colours come from the tokens only (see styles/context.css). Data comes only through useContextView (contract C3).
+// The Context window (#/context/<session>): its own window, no app nav. The context window as a core sample: a strip of
+// every live session across the top; the headline (used of the window, where this agent compacts, turns left at this
+// pace); the core column (bedrock, what loaded at start, one layer per turn, up to the high-water line); over time per
+// API call; the ledgers (what loaded at start, turns and tools, MCP cost vs use); ONE line of what nobody reports.
+// ONE layout for every agent and every state. Solid = measured by the agent, hatched = aura's estimate. Colours come
+// from the tokens only (styles/context.css). Data comes only through useContextView (contract C3).
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { ContextView } from "../api/types";
+import { BrandIcon } from "../components/BrandIcon";
 import { Chip } from "../components/ui";
 import { displayOf, middleEllipsis, sizeTag, tildePath, userHome, whereName } from "../format";
-import { contextModel, originsOf } from "../state/contextModel";
+import { contextModel, type ContextModel } from "../state/contextModel";
+import { coreSample, type Core } from "../state/coreSample";
 import { useRoutes } from "../state/routes";
 import { useSession } from "../api/queries";
 import { useStore, useStoreSel } from "../state/store";
 import { useContextView } from "../state/useContextView";
-import { MemoryMap } from "./context/MemoryMap";
-import { Growth, Kpis, Mcp, Memory, notes, OnDemand, Tools } from "./context/Panels";
+import { CoreColumn, Headline, McpLedger, NotVisible, OverTime, ProvMeter, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
+import { Strip } from "./context/Strip";
 
 const ago = (ms: number) => {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -40,6 +44,14 @@ function useChangedAt(view: ContextView | null): number {
 
 const RefreshIcon = () => <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.1M13.5 2.5v3h-3" /></svg>;
 
+/** The model and the core sample of a view: what both the Context window and the session's context panel draw. */
+export function useCore(view: ContextView | null, fallbackMax: number | null): { model: ContextModel | null; core: Core | null } {
+  return useMemo(() => {
+    const model = view ? contextModel(view, fallbackMax) : null;
+    return { model, core: model && view ? coreSample(model, view) : null };
+  }, [view, fallbackMax]);
+}
+
 export function ContextScreen({ id }: { id: string }) {
   const { sessions, agents, boot, select, say } = useStore();
   const summary = sessions.find((s) => s.id === id) ?? null;
@@ -65,33 +77,35 @@ export function ContextScreen({ id }: { id: string }) {
   const route = doc?.routes.find((r) => r.id === summary?.route) ?? null;
 
   const fallbackMax = logSize ?? summary?.context?.size ?? null;
-  const model = useMemo(() => (view ? contextModel(view, fallbackMax) : null), [view, fallbackMax]);
-  const origins = useMemo(() => originsOf(view), [view]);
+  const { model, core } = useCore(view, fallbackMax);
 
   useEffect(() => { document.title = "Context · aura-ai"; }, []);
 
   const live = view?.live ?? (!!summary && summary.status !== "done" && summary.status !== "exited" && summary.status !== "error");
-  const agentName = displayOf(agents, summary?.agent ?? view?.agent ?? "claude");
-  const agent = agents.find((a) => a.name === (summary?.agent ?? view?.agent));
+  const agentId = summary?.agent ?? view?.agent ?? "claude";
+  const agentName = displayOf(agents, agentId);
+  const agent = agents.find((a) => a.name === agentId);
   const modelName = (route?.model ?? summary?.label.split("·")[1]?.trim() ?? "").replace(/\s*\[[^\]]*\]$/, "");
   const home = userHome(boot?.home);
-  const cwd = detail.data?.cwd ? middleEllipsis(tildePath(detail.data.cwd, home), 64) : null;
+  const cwd = detail.data?.cwd ? middleEllipsis(tildePath(detail.data.cwd, home), 56) : null;
   const size = sizeTag(modelName, model?.max);
-  const n = useMemo(() => notes(origins, agentName), [origins, agentName]);
   const turn = model?.turn;
+  const pct = core && core.max > 0 ? Math.min(100, (core.total * 100) / core.max) : null;
 
   return (
     <div className="cx-page">
-      <aside className="cx-col" aria-label="Context window memory map"><MemoryMap model={model} note={n.map} /></aside>
-      <main className="cx-right" aria-label="Context window details">
+      <Strip sessions={sessions} current={id} agents={agents} currentPct={pct} />
+      <main className="cx-main" aria-label="Context window">
         <header className="cx-hdr">
           <div className="cx-h1">
+            <BrandIcon kind="agent" id={agentId} name={agentName} size={22} />
             <b className="cx-who">{agentName}{agent?.version ? ` ${agent.version}` : ""}</b>
             <span className="cx-chips">
               {summary && <span className="cx-chip keep">{summary.build} build</span>}
               {modelName && <span className="cx-chip" title={modelName}>{modelName}{size ? ` · ${size}` : ""}</span>}
               {route && <span className="cx-chip keep">{whereName(route)}</span>}
               {summary && <Chip billing={summary.billing} />}
+              <span className="cx-where code">{[cwd, detail.data?.branch].filter(Boolean).join(" · ")}</span>
             </span>
             <span className="cx-live" role="status">
               <i className={`cx-dot${live ? "" : " off"}`} aria-hidden="true" />
@@ -101,23 +115,44 @@ export function ContextScreen({ id }: { id: string }) {
               <RefreshIcon />{busy ? "Refreshing…" : "Refresh"}
             </button>
           </div>
-          <div className="cx-h2"><span className="code">{[cwd, detail.data?.branch, turn != null ? `turn ${turn}` : null].filter(Boolean).join(" · ") || " "}</span></div>
+          <div className="cx-h2"><Headline core={core} /><ProvMeter core={core} who={agentName} /></div>
         </header>
-        <Body model={model} who={agentName} n={n} />
+        <Body model={model} core={core} view={view} who={agentName} />
+        <NotVisible view={view} model={model} who={agentName} />
       </main>
     </div>
   );
 }
 
-/** The same panels for every agent and every state; each says in place what it does not have. */
-const Body = memo(function Body({ model, who, n }: { model: ReturnType<typeof contextModel>; who: string; n: ReturnType<typeof notes> }) {
+/** The same regions for every agent and every state; each sized to what the agent reports inside its region. */
+const Body = memo(function Body({ model, core, view, who }: { model: ContextModel | null; core: Core | null; view: ContextView | null; who: string }) {
+  // no context per API call (nor a first turn yet with a model): over time folds to its line, the ledgers fill
+  const flat = !!model && model.series.length === 0;
+  const s = startRows(model, view, core);
+  const rows = Math.min(7, Math.max(3, s.rows.length + (s.deferred > 0 ? 1 : 0), turnRowsWanted(model, core)));
+  // card padding (9 + 10) + borders (2) + head (20 + 6) + the rows
+  const ledgerH = 47 + rows * 22;
   return (
-    <>
-      <Kpis model={model} who={who} />
-      <Growth model={model} note={n.growth} />
-      <Tools model={model} who={who} note={n.tools} />
-      <Mcp model={model} who={who} note={n.mcp} />
-      <div className="cx-bottom" data-panes="bottom"><OnDemand model={model} who={who} note={n.demand} /><Memory model={model} who={who} note={n.memory} /></div>
-    </>
+    <div className="cx-body" data-panes="body">
+      <section className="cx-card cx-core" aria-label="Core sample">
+        <div className="cx-ct"><span className="lab">Core sample</span><span className="sum">oldest at the bottom</span></div>
+        <CoreColumn core={core} />
+      </section>
+      <div className={`cx-side${flat ? " flat" : ""}`}>
+        <section className="cx-card cx-time" aria-label="Over time">
+          <div className="cx-ct">
+            <span className="lab">Over time</span>
+            <span className="cx-leg"><span><i className="ln" />context per API call</span><span><i className="ch" />read from cache</span><span><i className="bd" />one band per turn</span></span>
+            <span className="sum">{model && model.series.length ? `${model.series.length} API call${model.series.length === 1 ? "" : "s"} · ${model.turns} turn${model.turns === 1 ? "" : "s"}` : model ? `context per API call: not reported by ${who}` : ""}</span>
+          </div>
+          <OverTime model={model} threshold={core?.threshold ?? null} />
+        </section>
+        <div className="cx-ledgers" data-panes="ledgers" style={flat ? undefined : { height: ledgerH }}>
+          <StartLedger model={model} view={view} core={core} />
+          <TurnsLedger model={model} view={view} core={core} />
+        </div>
+        <McpLedger view={view} who={who} fill={flat} />
+      </div>
+    </div>
   );
 });

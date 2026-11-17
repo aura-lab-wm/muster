@@ -112,11 +112,14 @@ export function coreGeometry(c: Core | null, H0: number, W0: number): CoreGeom {
   const capacity = Math.floor((bottom - top - 6) / LINE) + 1;
   const layers = mergeLayers(c.layers, capacity - fixed);
   const hs = rowHeights(layers.map((l) => l.tokens), usedH, 3);
-  let acc = bottom, turnIx = 0;
+  let acc = bottom;
+  const nth: Record<string, number> = {};
   g.layers = layers.map((l, i) => {
     const h = hs[i];
     acc -= h;
-    const alt = isTurn(l) ? turnIx++ % 2 === 1 : false;
+    // neighbours of one family alternate two shades, so each layer reads on its own
+    const f = isTurn(l) ? "turn" : groupOf(l.kind);
+    const alt = (nth[f] = (nth[f] ?? -1) + 1) % 2 === 1;
     return { id: l.id, kind: l.kind, prov: l.prov, y: acc, h, alt, label: l.label, tokens: l.tokens, ...(l.turns ? { turns: l.turns } : {}), ...(l.fall ? { fall: l.fall } : {}) };
   });
   g.falls = g.layers.filter((l) => l.kind === "older" && l.fall).map((l) => l.y);
@@ -129,7 +132,7 @@ export function coreGeometry(c: Core | null, H0: number, W0: number): CoreGeom {
   if (c.cache != null && usedH > 0) g.cache = { x: coreX + coreW + 2, y1: yOf(c.cache), y2: bottom };
 
   // the label column: every item wants a baseline; they are laid out top-down, LINE apart, in order
-  type Item = { want: number; order: number; draw: (y: number) => void; leader?: number };
+  type Item = { want: number; order: number; grp: number; draw: (y: number) => void; leader?: number };
   const items: Item[] = [];
   const val = (l: { tokens: number; prov: Prov }) => `${l.prov === "estimate" ? "≈" : ""}${tk(l.tokens)}`;
   const named = (id: string, name: string, value: string, y: number, cls: string, vcls: string, size = NAME, weight = 500) => {
@@ -139,24 +142,27 @@ export function coreGeometry(c: Core | null, H0: number, W0: number): CoreGeom {
   };
   if (kind && limitY != null && limit != null) {
     const text = kind === "compaction" ? `compacts at ${tk(limit)}${c.max > 0 ? ` · ${Math.round((limit * 100) / c.max)}%` : ""}` : `window ${tk(limit)}`;
-    items.push({ want: limitY + 4, order: 0, draw: (y) => T("limit", fit(text, right - labelX, SMALL, 600), labelX, y, SMALL, 600, kind === "compaction" ? "attn" : "t3"), leader: limitY });
+    items.push({ want: limitY + 4, order: 0, grp: 0, draw: (y) => T("limit", fit(text, right - labelX, SMALL, 600), labelX, y, SMALL, 600, kind === "compaction" ? "attn" : "t3"), leader: limitY });
   }
   const groupTop: Record<string, number> = {};
   const groupSum: Record<string, number> = {};
   for (const l of g.layers) { const k = groupOf(l.kind); groupTop[k] = Math.min(groupTop[k] ?? Infinity, l.y); groupSum[k] = (groupSum[k] ?? 0) + l.tokens; }
+  const GRP = { turns: 1, start: 2, bedrock: 3 } as const;
   for (const k of ["turns", "start", "bedrock"] as const) {
     if (groupTop[k] == null) continue;
-    items.push({ want: groupTop[k] + 2, order: 1, draw: (y) => named(`cap-${k}`, CAPTION[k], tk(groupSum[k]), y, "cap", "tv cap-v", CAP, 600) });
+    items.push({ want: groupTop[k] + 2, order: 1, grp: GRP[k], draw: (y) => named(`cap-${k}`, CAPTION[k], tk(groupSum[k]), y, "cap", "tv cap-v", CAP, 600) });
   }
   for (const l of g.layers) {
     const ctr = l.y + l.h / 2;
-    items.push({ want: ctr + 4, order: 2, leader: ctr, draw: (y) => named(l.id, l.fall ? `${l.label}, ${l.fall.kind === "trim" ? "trimmed" : "compacted"}` : l.label, val(l), y, l.prov === "estimate" ? "tb est" : "tb", "tv") });
+    items.push({ want: ctr + 4, order: 2, grp: GRP[groupOf(l.kind)], leader: ctr, draw: (y) => named(l.id, l.fall ? `${l.label}, ${l.fall.kind === "trim" ? "trimmed" : "compacted"}` : l.label, val(l), y, l.prov === "estimate" ? "tb est" : "tb", "tv") });
   }
   if (g.cache) {
-    const cy = g.cache.y1;
-    items.push({ want: cy + 4, order: 3, leader: cy, draw: (y) => named("cache", "read from cache", tk(c.cache ?? 0), y, "cache", "tv cache") });
+        // last, at the bottom where the rule starts (a label in the middle of the turns read as one of them)
+    items.push({ want: bottom + LINE * 4, order: 3, grp: 4, leader: g.cache.y2 - 2, draw: (y) => named("cache", "read from cache", tk(c.cache ?? 0), y, "cache", "tv cache") });
   }
-  items.sort((a, b) => a.want - b.want || a.order - b.order);
+  // top-down by group (the groups are stacked), the caption first, then by height: a thin layer at a group's edge
+  // never reads as one of the neighbouring group
+  items.sort((a, b) => a.grp - b.grp || a.order - b.order || a.want - b.want);
   const ys = layoutLabels(items.map((i) => i.want), LINE, top + 9, bottom - 3);
   items.forEach((it, i) => {
     it.draw(ys[i]);
@@ -170,7 +176,7 @@ export function coreGeometry(c: Core | null, H0: number, W0: number): CoreGeom {
   for (const l of g.layers) {
     if (!(isTurn(l) && l.turns && l.h >= 14)) continue;
     const s = l.turns[0] === l.turns[1] ? String(l.turns[0]) : `${l.turns[0]}–${l.turns[1]}`;
-    if (monoWidth(s, NUM) <= coreW - 8) T(`tn-${l.id}`, s, coreX + coreW / 2, l.y + l.h / 2 + 4, NUM, 400, "tn", "middle", { mono: true });
+    if (monoWidth(s, NUM) <= coreW - 8) T(`tn-${l.id}`, s, coreX + coreW / 2, l.y + l.h / 2 + 4, NUM, 400, l.prov === "estimate" ? "tn est" : "tn", "middle", { mono: true });
   }
   const freeH = usedTop - usedFloor;
   if (limit != null && freeH >= 40) {
