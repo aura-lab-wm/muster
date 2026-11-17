@@ -155,6 +155,9 @@ try {
       await page.waitForTimeout(delay + 1500);
     }
     await page.unroute("**/api/v1/**", hold);
+    await page.evaluate(() => { window.location.hash = "#/sessions"; });
+    await page.waitForSelector(".sx-msg");
+    await page.waitForTimeout(1500);
   }
 
   // ---- open an earlier session from the rail (a different one from the one shown) ----------------------------------------
