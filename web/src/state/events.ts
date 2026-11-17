@@ -24,7 +24,9 @@ export type Item =
   | { k: "agent"; turn: number; text: string; done: boolean }
   | { k: "trace"; turn: number; rows: TraceRow[] }
   | { k: "diff"; turn: number; rowId: string; diff: DiffView }
-  | { k: "note"; turn: number; level: string; text: string };
+  | { k: "note"; turn: number; level: string; text: string }
+  /** aura changed the agent's context: version `n` is in force from here (a horizon in the transcript). */
+  | { k: "version"; turn: number; n: number; summary: string; via: string; from: number | null };
 
 export interface TurnUsage {
   input: number;
@@ -418,6 +420,10 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
 
     case "notice":
       s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: ev.level, text: ev.message });
+      break;
+
+    case "context_version":
+      s.items.push({ k: "version", turn: s.open ?? s.turns.length, n: ev.n, summary: ev.summary, via: ev.applied_via, from: ev.restored_from ?? null });
       break;
 
     case "exited":

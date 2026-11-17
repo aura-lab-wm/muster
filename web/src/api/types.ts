@@ -319,11 +319,93 @@ export interface ContextView {
   running?: { turn: number; api_calls: number; tool_calls: number; mcp_calls: number } | null;
   /** Tool and MCP calls of each finished turn. */
   turn_tools?: { turn: number; calls: number; mcp_calls: number }[];
+  /** The context versions the session's events announced (v2 on), for the markers on the over-time chart. */
+  versions?: ContextVersionMark[];
   /** +1 on every change (live sessions); a push with a revision not above the view's is old. */
   rev?: number;
   /** When the view last changed (unix ms; live sessions only). */
   changed_at?: number | null;
 }
+
+/** A context version as the session's events announced it (`context_version`). */
+export interface ContextVersionMark {
+  n: number;
+  reason: string;
+  summary: string;
+  applied_via: string;
+  restored_from?: number | null;
+  total_before?: number | null;
+  total_after?: number | null;
+  /** Turns finished when it was made, and the over-time point it follows. */
+  turn: number;
+  at_point: number;
+}
+
+/** What one layer of the context can do: change it (`ok`, `how`) or why not. */
+export interface EditCap { ok: boolean; how?: string; why?: string; per_item?: boolean }
+
+/** The settings a context version runs with (no prompt text: only its size). */
+export interface ContextChanges {
+  mcp_off?: string[];
+  skills_off?: boolean;
+  system_prompt?: { mode: "append" | "replace" | string; chars: number; lines: number } | null;
+}
+
+export interface ContextVersionRow {
+  n: number;
+  at_turn: number;
+  created_at: string;
+  reason: "start" | "apply" | "restore" | string;
+  restored_from?: number | null;
+  changes: ContextChanges;
+  applied_via: string;
+  claude_folder_key?: { path: string; disabledMcpServers: string[] | null } | null;
+  total_before?: number | null;
+  total_after?: number | null;
+  summary: string;
+}
+
+/** GET /api/v1/sessions/{id}/context/edit */
+export interface ContextEditDoc {
+  session: string;
+  agent?: string;
+  display?: string;
+  live: boolean;
+  between_turns?: boolean;
+  caps: Record<"mcp" | "prompt" | "skills" | "agents" | "memory", EditCap> | null;
+  current?: number | null;
+  versions: ContextVersionRow[];
+  folder_key?: { path: string; disabledMcpServers: string[] | null } | { error: string } | null;
+}
+
+/** A pending change set (POST .../context/preview and .../context/apply). */
+export interface ContextPending {
+  mcp_off: string[];
+  mcp_on: string[];
+  skills_off?: boolean | null;
+  append_prompt?: string | null;
+  replace_prompt?: string | null;
+  clear_prompt?: boolean;
+}
+
+export interface ContextPreview {
+  source: string | null;
+  total_now: number | null;
+  total_after: number | null;
+  mcp: { name: string; to: "on" | "off"; status: string | null; tools: number; tokens_loaded: number; tokens_deferred: number; tokens_instructions: number; known: boolean }[];
+  after_next_turn: string[];
+  restart: boolean;
+  cache_warning: { tokens: number | null } | null;
+}
+
+/** GET .../context/item: one layer for its drawer (the shape depends on `kind`). */
+export type ContextItemDoc =
+  | { kind: "mcp"; name: string; server: { name: string; status: string; tools: number; tokens: number }; tools: { server: string; name: string; tokens: number; loaded: boolean }[]; tools_known: boolean; instructions_tokens: number; calls: number; change: EditCap }
+  | { kind: "skill" | "agent"; item: { name: string; source: string; path: string; tokens: number }; description: string | null; change: EditCap }
+  | { kind: "skills" | "agents"; items: { name: string; source: string; tokens: number }[]; listed: boolean; count: { count: number; tokens: number } | null; change: EditCap }
+  | { kind: "memory"; file: { path: string; kind: string; tokens: number }; content: string | null; content_note: string | null; change: EditCap }
+  | { kind: "commands"; count: { count: number; tokens: number } | null; note: string; change: EditCap }
+  | { kind: "system_prompt"; tokens: number | null; text: string | null; from: string | null; missing: string | null; change: EditCap };
 
 /** WS `context`: a live session's view changed. `view` is the document without its series, and without `latest` or
  *  `turn_tools` when unchanged since the previous push (keep the ones held); `points` are the series points numbered
@@ -390,6 +472,8 @@ export type AuraEvent = Base &
     | { type: "error"; kind: string; message: string; retryable: boolean }
     | { type: "exited"; code: number | null; signal: number | null }
     | { type: "notice"; level: string; message: string }
+    /** aura changed what the agent's context holds: version `n` is in force from here (no prompt text). */
+    | { type: "context_version"; n: number; reason: string; restored_from?: number | null; summary: string; applied_via: string; total_before: number | null; total_after: number | null }
     | { type: "raw"; payload: unknown }
     /** Not in the engine's event table: the prompt text the user sent. The plan's WS contract does not
      *  list it; the UI assumes the server emits it in the session's event log when a prompt starts a

@@ -1,0 +1,315 @@
+// Context edits with versions, in the Context window: the CHANGES bar (what is pending, Preview, Apply; the versions as
+// horizons v1 v2 v3) and the layer drawer that any core-sample layer or ledger row opens (the system prompt, an MCP
+// server's tools with their tokens, skills, custom agents, commands, memory files, the versions). The same bar and
+// drawers for every agent: what an agent cannot change yet says so in place. Data: crates/aura-server/src/ctxedit.rs.
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api } from "../../api/client";
+import type { ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextView, EditCap } from "../../api/types";
+import { emptyPending, isEmpty, mcpPending, pendingSummary, toggleMcp, type LayerRef } from "../../state/contextEdit";
+import { tk } from "../../state/contextModel";
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const pl = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const clock = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); };
+
+export interface EditApi {
+  doc: ContextEditDoc | null;
+  pending: ContextPending;
+  setPending: (p: ContextPending) => void;
+  preview: ContextPreview | null;
+  busy: "preview" | "apply" | "restore" | null;
+  error: string | null;
+  open: (r: LayerRef) => void;
+  doPreview: () => void;
+  apply: () => void;
+  restore: (n: number) => void;
+  discard: () => void;
+}
+
+/** Opens a layer's drawer; null outside the Context window (rows are plain there). */
+export const LayerOpen = createContext<((r: LayerRef) => void) | null>(null);
+const EditCtx = createContext<EditApi | null>(null);
+
+/** The page's edit state: the versions doc (read again when a version arrives), the pending set, preview, apply. */
+export function useContextEdit(id: string, view: ContextView | null, say: (t: string) => void): EditApi & { drawer: LayerRef | null; close: () => void } {
+  const [doc, setDoc] = useState<ContextEditDoc | null>(null);
+  const [pending, setPendingRaw] = useState<ContextPending>(emptyPending);
+  const [preview, setPreview] = useState<ContextPreview | null>(null);
+  const [busy, setBusy] = useState<EditApi["busy"]>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [drawer, setDrawer] = useState<LayerRef | null>(null);
+  const nVersions = view?.versions?.length ?? 0;
+  const live = view?.live ?? false;
+  const running = !!view?.running;
+  useEffect(() => {
+    let gone = false;
+    api.contextEdit(id).then((d) => { if (!gone) setDoc(d); }, () => { if (!gone) setDoc(null); });
+    return () => { gone = true; };
+  }, [id, nVersions, live, running]);
+  useEffect(() => { setPendingRaw(emptyPending()); setPreview(null); setError(null); setDrawer(null); }, [id]);
+  const setPending = useCallback((p: ContextPending) => { setPendingRaw(p); setPreview(null); setError(null); }, []);
+  const reload = () => api.contextEdit(id).then(setDoc, () => undefined);
+  const doPreview = () => {
+    if (busy || isEmpty(pending)) return;
+    setBusy("preview");
+    api.contextPreview(id, pending).then((p) => { setPreview(p); setError(null); }, (e) => setError(errText(e))).finally(() => setBusy(null));
+  };
+  const apply = () => {
+    if (busy || isEmpty(pending)) return;
+    setBusy("apply");
+    api.contextApply(id, pending).then((r) => {
+      setPendingRaw(emptyPending()); setPreview(null); setError(null);
+      say(`Context v${r.version.n} in force: ${r.version.summary}`);
+      void reload();
+    }, (e) => setError(errText(e))).finally(() => setBusy(null));
+  };
+  const restore = (n: number) => {
+    if (busy) return;
+    setBusy("restore");
+    api.contextRestore(id, n).then((r) => {
+      setPendingRaw(emptyPending()); setPreview(null); setError(null);
+      say(`v${n} brought back as v${r.version.n}`);
+      void reload();
+    }, (e) => setError(errText(e))).finally(() => setBusy(null));
+  };
+  const discard = () => setPending(emptyPending());
+  return { doc, pending, setPending, preview, busy, error, open: setDrawer, doPreview, apply, restore, discard, drawer, close: () => setDrawer(null) };
+}
+
+export function EditProvider({ value, children }: { value: EditApi; children: ReactNode }) {
+  return <EditCtx.Provider value={value}><LayerOpen.Provider value={value.open}>{children}</LayerOpen.Provider></EditCtx.Provider>;
+}
+
+/** What the bar's middle says: why nothing can change, what is pending (with the preview), or what is in force. */
+function barText(e: EditApi, who: string, live: boolean, running: boolean): { text: ReactNode; can: boolean } {
+  const caps = e.doc?.caps;
+  const anyCap = !!caps && Object.values(caps).some((c) => c.ok);
+  const cur = e.doc?.versions.find((v) => v.n === e.doc?.current) ?? e.doc?.versions[e.doc.versions.length - 1] ?? null;
+  if (e.error) return { text: <span className="err">{e.error}</span>, can: anyCap && live };
+  if (!live) return { text: "The session has ended: its layers and versions open read-only", can: false };
+  if (!anyCap) return { text: <>Not changeable for {who} yet · every layer opens read-only</>, can: false };
+  if (isEmpty(e.pending)) return { text: <>Nothing pending · <b>v{cur?.n ?? 1}</b> in force{cur && cur.n > 1 ? ` (${cur.summary})` : ""} · open any layer to change it</>, can: true };
+  const p = e.preview;
+  const after = p?.after_next_turn.length ? ` · ${p.after_next_turn.join(" and ")}: shows after the next turn` : "";
+  const cache = p?.cache_warning?.tokens != null ? ` · the next turn re-reads ~${tk(p.cache_warning.tokens)} without cache` : "";
+  const delta = p && p.total_now != null && p.total_after != null && p.mcp.some((m) => m.to === "off") ? ` · ${tk(p.total_now)} → ${tk(p.total_after)} in context` : "";
+  return { text: <>Pending <b>{pendingSummary(e.pending)}</b>{p ? <span className="pv">{delta}{after}{cache}{p.restart ? ` · ${who} restarts on the same conversation` : ""}</span> : null}{running ? " · applies between turns" : ""}</>, can: true };
+}
+
+/** The CHANGES bar: one line, fixed height, the same for every agent. */
+export function EditBar({ e, who, live, running }: { e: EditApi; who: string; live: boolean; running: boolean }) {
+  const { text, can } = barText(e, who, live, running);
+  const vs = e.doc?.versions ?? [];
+  const cur = e.doc?.current ?? (vs.length ? vs[vs.length - 1].n : 1);
+  const shown = vs.length > 7 ? vs.slice(-7) : vs;
+  const has = !isEmpty(e.pending);
+  return (
+    <div className="cx-edit" role="region" aria-label="Context changes" data-testid="edit-bar">
+      <span className="lab">Changes</span>
+      <span className="tx" role="status">{text}</span>
+      <button type="button" className="cx-btn" disabled={!can || !has || !!e.busy} onClick={e.doPreview} aria-busy={e.busy === "preview" || undefined}>{e.busy === "preview" ? "Previewing…" : "Preview"}</button>
+      <button type="button" className="cx-btn go" disabled={!can || !has || running || !!e.busy} onClick={e.apply} aria-busy={e.busy === "apply" || undefined} title={running ? "Applies between turns" : undefined}>{e.busy === "apply" ? "Applying…" : "Apply"}</button>
+      <button type="button" className="cx-btn" disabled={!has || !!e.busy} onClick={e.discard}>Discard</button>
+      <span className="sep" aria-hidden="true" />
+      <span className="lab">Versions</span>
+      <span className="vs" role="group" aria-label="Versions">
+        {(shown.length ? shown : [{ n: 1, summary: "as started" }]).map((v) => (
+          <button type="button" key={v.n} className={`cx-v${v.n === cur ? " on" : ""}`} aria-pressed={v.n === cur} title={`v${v.n}: ${v.summary}`} onClick={() => e.open({ kind: "versions", n: v.n })}>v{v.n}</button>
+        ))}
+      </span>
+      <button type="button" className="cx-btn" onClick={() => e.open({ kind: "versions" })}>All versions</button>
+    </div>
+  );
+}
+
+// ---- the drawer ---------------------------------------------------------------------------------------------------
+
+function useItem(id: string, kind: string | null, name: string, deps: unknown): { item: ContextItemDoc | null; err: string | null } {
+  const [st, setSt] = useState<{ item: ContextItemDoc | null; err: string | null }>({ item: null, err: null });
+  useEffect(() => {
+    if (!kind) return;
+    let gone = false;
+    setSt({ item: null, err: null });
+    api.contextItem(id, kind, name).then((item) => { if (!gone) setSt({ item, err: null }); }, (e) => { if (!gone) setSt({ item: null, err: errText(e) }); });
+    return () => { gone = true; };
+  }, [id, kind, name, deps]);
+  return st;
+}
+
+function Change({ cap, who, children }: { cap: EditCap | undefined; who: string; children?: ReactNode }) {
+  return (
+    <section className="dr-change" aria-label="Change">
+      <h3>Change</h3>
+      {!cap ? <p className="why">Not changeable for {who} yet</p> : cap.ok ? <>{children}<p className="how">{cap.how}</p></> : <p className="why">{cap.why}</p>}
+    </section>
+  );
+}
+
+const TITLE: Record<LayerRef["kind"], string> = { system_prompt: "System prompt", mcp: "MCP server", mcp_all: "MCP servers", skills: "Skills", agents: "Custom agents", commands: "Commands", memory: "Memory files", turn: "Turn", versions: "Versions" };
+
+export function LayerDrawer({ id, view, who, at, onClose, onOpen }: { id: string; view: ContextView | null; who: string; at: LayerRef; onClose: () => void; onOpen: (r: LayerRef) => void }) {
+  const e = useContext(EditCtx)!;
+  const ref = useRef<HTMLElement>(null);
+  const back = useRef<Element | null>(document.activeElement);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>("button, [tabindex]")?.focus();
+    const k = (ev: KeyboardEvent) => { if (ev.key === "Escape") { ev.stopPropagation(); onClose(); } };
+    window.addEventListener("keydown", k, true);
+    const b = back.current;
+    return () => { window.removeEventListener("keydown", k, true); if (b instanceof HTMLElement) b.focus(); };
+  }, [onClose]);
+  const title = at.kind === "mcp" ? at.name : at.kind === "turn" ? at.label : at.kind === "memory" && at.name ? at.name.replace(/^.*[\\/]/, "") : TITLE[at.kind];
+  return (
+    <div className="cx-drawer-wrap">
+      <div className="cx-scrim" onClick={onClose} aria-hidden="true" />
+      <aside ref={ref} className="cx-drawer" role="dialog" aria-modal="true" aria-label={`${TITLE[at.kind]}: ${title}`} data-testid="layer-drawer">
+        <header className="dr-hd">
+          <span className="lab">{TITLE[at.kind]}</span>
+          <b className={at.kind === "mcp" || at.kind === "memory" ? "code" : undefined}>{title}</b>
+          <button type="button" className="dr-x" aria-label="Close" onClick={onClose}>
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
+          </button>
+        </header>
+        <div className="dr-body">
+          <DrawerBody id={id} view={view} who={who} at={at} e={e} onOpen={onOpen} />
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function DrawerBody({ id, view, who, at, e, onOpen }: { id: string; view: ContextView | null; who: string; at: LayerRef; e: EditApi; onOpen: (r: LayerRef) => void }) {
+  const live = view?.live ?? false;
+  const caps = e.doc?.caps ?? undefined;
+  const kind = at.kind === "mcp" ? "mcp" : at.kind === "system_prompt" ? "system_prompt" : at.kind === "skills" ? "skills" : at.kind === "agents" ? "agents" : at.kind === "commands" ? "commands" : at.kind === "memory" && at.name ? "memory" : null;
+  const name = at.kind === "mcp" || at.kind === "memory" ? at.name : "";
+  const { item, err } = useItem(id, live ? kind : null, name, view?.latest?.total);
+  const [detail, setDetail] = useState<string | null>(null);
+  useEffect(() => setDetail(null), [at]);
+  if (at.kind === "versions") return <Versions e={e} who={who} live={live} running={!!view?.running} focus={at.n} />;
+  if (at.kind === "turn") return <><p className="dr-p">{tk(at.tokens)} added to the context by this turn: its prompt, the agent's answer and its tool calls and results.</p><Change cap={{ ok: false, why: "a turn's messages are the conversation itself: nothing to switch off" }} who={who} /></>;
+  if (at.kind === "mcp_all") return <McpAll view={view} e={e} who={who} onOpen={onOpen} />;
+  if (at.kind === "memory" && !at.name) {
+    const files = view?.latest?.memory_files ?? [];
+    return <><div className="dr-list">{files.map((f) => <button type="button" className="dr-row" key={f.path} onClick={() => onOpen({ kind: "memory", name: f.path })}><span className="nm code">{f.path}</span><span className="dt">{f.kind}</span><span className="num">{tk(f.tokens)}</span></button>)}{files.length === 0 && <p className="dr-p">No memory file reported</p>}</div><Change cap={caps?.memory} who={who} /></>;
+  }
+  if (!live) return <p className="dr-p">The session has ended: aura reads a layer's details only from a live session.</p>;
+  if (err) return <p className="dr-p err">{err}</p>;
+  if (!item) return <p className="dr-p">Reading…</p>;
+  switch (item.kind) {
+    case "system_prompt":
+      return <>
+        <dl className="dr-kv"><dt>In context</dt><dd>{item.tokens != null ? `${tk(item.tokens)} tokens` : "not reported"}</dd><dt>Source</dt><dd>{item.from ?? "–"}</dd></dl>
+        {item.text ? <pre className="dr-pre">{item.text}</pre> : <p className="dr-p">{item.missing}</p>}
+        <Change cap={item.change} who={who}><PromptEdit e={e} /></Change>
+      </>;
+    case "mcp": {
+      const off = item.server.status === "disabled";
+      const p = mcpPending(e.pending, item.name);
+      const loaded = item.tools.filter((t) => t.loaded).reduce((a, t) => a + t.tokens, 0);
+      const deferred = item.tools.filter((t) => !t.loaded).reduce((a, t) => a + t.tokens, 0);
+      return <>
+        <dl className="dr-kv"><dt>Status</dt><dd>{item.server.status}</dd><dt>Tools</dt><dd>{item.tools_known ? pl(item.tools.length, "tool") : `${item.server.tools || "–"} (no per-tool list)`}</dd><dt>In context</dt><dd>{tk(loaded + item.instructions_tokens)} ({tk(loaded)} tools · {tk(item.instructions_tokens)} instructions)</dd><dt>On demand</dt><dd>{tk(deferred)} deferred</dd><dt>Calls</dt><dd>{item.calls} this session</dd></dl>
+        <div className="dr-list">{item.tools.map((t) => <div className="dr-row static" key={t.name}><span className="nm code">{t.name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "")}</span><span className="dt">{t.loaded ? "loaded" : "deferred"}</span><span className="num">{tk(t.tokens)}</span></div>)}</div>
+        <Change cap={item.change} who={who}>
+          <button type="button" className={`cx-btn${p ? " on" : ""}`} aria-pressed={!!p} onClick={() => e.setPending(toggleMcp(e.pending, item.name, off))}>{p ? `Pending: switch ${p}` : off ? "Switch on" : "Switch off"}</button>
+        </Change>
+      </>;
+    }
+    case "skills": case "agents": {
+      const isSk = item.kind === "skills";
+      return <>
+        <dl className="dr-kv"><dt>Loaded</dt><dd>{item.count ? `${pl(item.count.count, isSk ? "skill" : "agent")} · ${tk(item.count.tokens)}` : "not reported"}</dd></dl>
+        {detail && <SkillDetail id={id} kind={isSk ? "skill" : "agent"} name={detail} />}
+        <div className="dr-list">{item.items.map((x) => <button type="button" className={`dr-row${detail === x.name ? " on" : ""}`} key={x.name} onClick={() => setDetail(x.name)}><span className="nm">{x.name}</span><span className="dt">{x.source}</span><span className="num">{tk(x.tokens)}</span></button>)}{!item.listed && <p className="dr-p">{who} reports no list, only the count</p>}</div>
+        <Change cap={item.change} who={who}>{isSk && <SkillsToggle e={e} />}</Change>
+      </>;
+    }
+    case "commands":
+      return <><dl className="dr-kv"><dt>Loaded</dt><dd>{item.count ? `${pl(item.count.count, "command")} · ${tk(item.count.tokens)}` : "not reported"}</dd></dl><p className="dr-p">{item.note}</p><Change cap={item.change} who={who}><SkillsToggle e={e} /></Change></>;
+    case "memory":
+      return <><dl className="dr-kv"><dt>Path</dt><dd className="code">{item.file.path}</dd><dt>Kind</dt><dd>{item.file.kind}</dd><dt>In context</dt><dd>{tk(item.file.tokens)}</dd></dl>{item.content != null ? <pre className="dr-pre">{item.content}</pre> : <p className="dr-p">{item.content_note}</p>}<Change cap={item.change} who={who} /></>;
+    default:
+      return null;
+  }
+}
+
+function SkillDetail({ id, kind, name }: { id: string; kind: string; name: string }) {
+  const { item, err } = useItem(id, kind, name, null);
+  if (err) return <p className="dr-p err">{err}</p>;
+  if (!item || (item.kind !== "skill" && item.kind !== "agent")) return <p className="dr-p">Reading…</p>;
+  return <dl className="dr-kv sel"><dt>{item.item.name}</dt><dd>{item.description ?? "no description in its file"}</dd><dt>File</dt><dd className="code">{item.item.path || "–"}</dd><dt>Size</dt><dd>{tk(item.item.tokens)}</dd></dl>;
+}
+
+function SkillsToggle({ e }: { e: EditApi }) {
+  const cur = e.doc?.versions.find((v) => v.n === e.doc?.current)?.changes.skills_off ?? false;
+  const want = e.pending.skills_off;
+  const next = !(want ?? cur);
+  return <button type="button" className={`cx-btn${want != null ? " on" : ""}`} aria-pressed={want != null} onClick={() => e.setPending({ ...e.pending, skills_off: want != null ? null : next })}>{want != null ? `Pending: every skill and command ${want ? "off" : "on"}` : cur ? "Turn skills and commands back on" : "Turn off every skill and command"}</button>;
+}
+
+function PromptEdit({ e }: { e: EditApi }) {
+  const [text, setText] = useState(e.pending.append_prompt ?? e.pending.replace_prompt ?? "");
+  const [mode, setMode] = useState<"append" | "replace">(e.pending.replace_prompt ? "replace" : "append");
+  const cur = e.doc?.versions.find((v) => v.n === e.doc?.current)?.changes.system_prompt ?? null;
+  const set = () => e.setPending({ ...e.pending, append_prompt: mode === "append" ? text : null, replace_prompt: mode === "replace" ? text : null, clear_prompt: false });
+  return (
+    <div className="dr-prompt">
+      <div className="seg" role="radiogroup" aria-label="How">
+        <button type="button" role="radio" aria-checked={mode === "append"} onClick={() => setMode("append")}>Add after the agent's prompt</button>
+        <button type="button" role="radio" aria-checked={mode === "replace"} onClick={() => setMode("replace")}>Replace it</button>
+      </div>
+      <textarea aria-label="System prompt text" rows={4} value={text} onChange={(ev) => setText(ev.target.value)} placeholder="One line the agent reads with every request" />
+      <div className="row">
+        <button type="button" className="cx-btn" disabled={!text.trim()} onClick={set}>Add to pending</button>
+        {cur && <button type="button" className="cx-btn" onClick={() => e.setPending({ ...e.pending, append_prompt: null, replace_prompt: null, clear_prompt: true })}>Back to the agent's own prompt</button>}
+        <span className="note">Shows after the next turn. The text is kept in a private file, never in the transcript.</span>
+      </div>
+    </div>
+  );
+}
+
+function McpAll({ view, e, who, onOpen }: { view: ContextView | null; e: EditApi; who: string; onOpen: (r: LayerRef) => void }) {
+  const servers = useMemo(() => (view?.latest?.mcp.servers ?? []).slice().sort((a, b) => (a.status === "disabled" ? 1 : 0) - (b.status === "disabled" ? 1 : 0) || b.tokens - a.tokens), [view?.latest]);
+  const cap = e.doc?.caps?.mcp;
+  return <>
+    <div className="dr-list">
+      {servers.map((s) => {
+        const p = mcpPending(e.pending, s.name);
+        const off = s.status === "disabled";
+        return (
+          <div className={`dr-row mcp${off ? " off" : ""}`} key={s.name}>
+            <button type="button" className="nm lnk" onClick={() => onOpen({ kind: "mcp", name: s.name })}>{s.name}</button>
+            <span className="dt">{s.status}</span>
+            <span className="num">{s.tokens > 0 ? tk(s.tokens) : "–"}</span>
+            {cap?.ok ? <button type="button" className={`sw${p ? " on" : ""}`} aria-pressed={!!p} aria-label={`${off ? "Switch on" : "Switch off"} ${s.name}`} onClick={() => e.setPending(toggleMcp(e.pending, s.name, off))}>{p ? `→ ${p}` : off ? "On" : "Off"}</button> : <span />}
+          </div>
+        );
+      })}
+      {servers.length === 0 && <p className="dr-p">No MCP server reported</p>}
+    </div>
+    <Change cap={cap} who={who} />
+  </>;
+}
+
+function Versions({ e, who, live, running, focus }: { e: EditApi; who: string; live: boolean; running: boolean; focus?: number }) {
+  const vs = (e.doc?.versions ?? []).slice().reverse();
+  const cur = e.doc?.current;
+  const can = !!e.doc?.caps && Object.values(e.doc.caps).some((c) => c.ok) && live;
+  const key = e.doc?.folder_key;
+  return <>
+    <p className="dr-p">Every change is kept. Bringing a version back makes a new version with its settings; the conversation goes on in the same session.</p>
+    {key && "path" in key && <dl className="dr-kv"><dt>Folder's MCP now</dt><dd className="code">disabledMcpServers: {key.disabledMcpServers == null ? "(not set)" : JSON.stringify(key.disabledMcpServers)}</dd></dl>}
+    <ol className="dr-vers">
+      {vs.map((v) => (
+        <li key={v.n} className={`${v.n === cur ? "cur" : ""}${v.n === focus ? " focus" : ""}`}>
+          <span className="vn">v{v.n}</span>
+          <span className="vt"><b>{v.reason === "start" ? "How the session started" : v.summary}</b><small>{clock(v.created_at)} · after turn {v.at_turn}{v.restored_from ? ` · v${v.restored_from} brought back` : ""}{v.applied_via && v.applied_via !== "start" ? ` · ${v.applied_via}` : ""}{v.total_before != null || v.total_after != null ? ` · ${v.total_before != null ? tk(v.total_before) : "–"} → ${v.total_after != null ? tk(v.total_after) : "–"}` : ""}</small>
+            {v.claude_folder_key && <small className="code">disabledMcpServers: {v.claude_folder_key.disabledMcpServers == null ? "(not set)" : JSON.stringify(v.claude_folder_key.disabledMcpServers)}</small>}
+          </span>
+          {v.n === cur ? <span className="now">in force</span> : <button type="button" className="cx-btn" disabled={!can || running || !!e.busy} title={!can ? `Not changeable for ${who} yet` : running ? "Applies between turns" : undefined} onClick={() => e.restore(v.n)}>{e.busy === "restore" ? "Bringing back…" : "Bring back"}</button>}
+        </li>
+      ))}
+    </ol>
+  </>;
+}

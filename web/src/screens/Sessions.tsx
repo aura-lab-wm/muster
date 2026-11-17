@@ -745,6 +745,8 @@ const AgentItem = memo(function AgentItem({ it, turn, lastT, session, cursor, ov
           {open && <DiffDialog session={session} turn={open.turn} path={open.path} onClose={() => setOpen(null)} />}
         </div>
       );
+    case "version":
+      return <div role="status" className="sx-ver" data-version={it.n}><span className="hz" aria-hidden="true" /><b>Context v{it.n}</b><span>{it.from ? `v${it.from} brought back · ` : ""}{it.summary} · {it.via === "resume" ? "restarted on the same conversation" : it.via === "live+resume" ? "live, then restarted on the same conversation" : "live"}</span><button type="button" className="lnk" onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(session)}>Open context</button><span className="hz" aria-hidden="true" /></div>;
     case "note":
       return <div role={it.level === "error" ? "alert" : "status"} className={`sx-note ${it.level === "error" ? "e" : "n"}`}><b>{it.level === "error" ? "Error: " : "Notice: "}</b>{humanExit(it.text)}</div>;
     default:

@@ -183,3 +183,85 @@
 .cx-mr .flag { color: var(--ink-3); }
 .cx-mr.idle .num:nth-of-type(2) { color: var(--ink-3); }
 .cx-mfoot { flex: none; height: 20px; line-height: 20px; margin-top: 4px; padding-top: 2px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- context edits: the CHANGES bar, the version horizons, the layer drawer --------------------------------- */
+.cx-edit { display: flex; align-items: center; gap: 8px; height: 32px; min-width: 0; padding: 0 0 2px; border-bottom: 1px solid var(--line); }
+.cx-edit .lab { font-size: var(--label-size); text-transform: uppercase; letter-spacing: var(--label-track); font-weight: 600; color: var(--ink-3); white-space: nowrap; flex: none; }
+.cx-edit .tx { flex: 1 1 auto; min-width: 0; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cx-edit .tx b { color: var(--ink); font-weight: 600; }
+.cx-edit .tx .pv { color: var(--ink-2); }
+.cx-edit .tx .err { color: var(--del-ink); }
+.cx-edit .cx-btn { height: 26px; padding: 0 10px; font-size: 12px; }
+.cx-btn.go:not(:disabled) { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+.cx-btn.go:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); }
+.cx-btn.on { border-color: var(--horizon); color: var(--horizon); box-shadow: inset 0 -2px 0 var(--horizon); }
+.cx-edit .sep { width: 1px; height: 18px; background: var(--line-2); flex: none; margin: 0 4px; }
+.cx-edit .vs { display: flex; gap: 4px; flex: none; }
+.cx-v { height: 22px; min-width: 30px; padding: 0 6px; border: 1px dashed var(--line-2); border-radius: 3px; background: var(--panel); color: var(--ink-2); font: 600 11.5px var(--code); cursor: pointer; }
+.cx-v:hover { border-color: var(--horizon); color: var(--horizon); }
+.cx-v.on { border: 1px solid var(--horizon); color: var(--horizon); background: var(--horizon-soft); }
+/* a layer or a row that opens its drawer */
+.cx-r.act, .cx-mr.act { cursor: pointer; border-radius: 3px; }
+.cx-r.act:hover, .cx-mr.act:hover { box-shadow: inset 0 0 0 1px var(--line-2); }
+.cx-r.act:focus-visible, .cx-mr.act:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.cs-l.act { cursor: pointer; }
+.cs-l.act:hover { stroke: var(--ink); stroke-width: 1.5; }
+/* the version horizons on the over-time chart */
+.ot-v { cursor: pointer; }
+.ot-vl { stroke: var(--horizon); stroke-width: 1.3; stroke-dasharray: 3 3; }
+.ot-vt { fill: var(--panel); stroke: var(--horizon); stroke-width: 1; }
+.cs-time text.ot-vn { fill: var(--horizon); font: 600 10px var(--code); }
+
+/* the layer drawer: a sheet over the window, the page untouched beneath */
+.cx-drawer-wrap { position: fixed; inset: 0; z-index: 40; }
+.cx-scrim { position: absolute; inset: 0; background: var(--scrim); animation: cx-fade var(--dur-2) var(--ease-out); }
+.cx-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(480px, 94vw); display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--panel); border-left: 1px solid var(--card-line); box-shadow: -18px 0 40px -24px var(--shadow); animation: cx-in var(--dur-3) var(--ease-out); }
+@keyframes cx-fade { from { opacity: 0; } }
+@keyframes cx-in { from { transform: translateX(var(--rise)); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .cx-scrim, .cx-drawer { animation: none; } }
+.dr-hd { display: flex; align-items: baseline; gap: 10px; padding: 14px 18px 10px; border-bottom: 2px solid var(--rule); min-width: 0; }
+.dr-hd .lab { font-size: var(--label-size); text-transform: uppercase; letter-spacing: var(--label-track); font-weight: 600; color: var(--ink-3); flex: none; }
+.dr-hd b { font-size: 16px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
+.dr-hd b.code { font: 600 14px var(--code); }
+.dr-x { width: 26px; height: 26px; display: grid; place-items: center; border: 1px solid var(--line-2); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink-2); cursor: pointer; flex: none; align-self: center; }
+.dr-x:hover { color: var(--ink); border-color: var(--ink-3); }
+.dr-body { overflow: auto; padding: 12px 18px 18px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.dr-p { font-size: 13px; color: var(--ink-2); line-height: 1.45; margin: 0; }
+.dr-p.err { color: var(--del-ink); }
+.dr-kv { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 13px; }
+.dr-kv dt { color: var(--ink-3); } .dr-kv dd { margin: 0; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
+.dr-kv.sel { padding: 8px 10px; border-left: 3px solid var(--horizon); background: var(--horizon-soft); }
+.dr-pre { margin: 0; padding: 10px 12px; max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); font: 12px/1.5 var(--code); color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dr-list { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.dr-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 58px; align-items: center; gap: 10px; min-height: 28px; padding: 0 4px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--ink); font: 12.5px var(--ui); text-align: left; cursor: pointer; }
+.dr-row.static { cursor: default; }
+.dr-row:not(.static):hover, .dr-row.on { background: var(--hover); }
+.dr-row.mcp { grid-template-columns: minmax(0, 1fr) auto 58px 64px; cursor: default; }
+.dr-row.mcp.off .lnk { color: var(--ink-3); }
+.dr-row .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dr-row .dt { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+.dr-row .num { font: 12px var(--code); text-align: right; font-variant-numeric: tabular-nums; }
+.dr-row .lnk { border: 0; padding: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.dr-row .sw { height: 22px; border: 1px solid var(--line-2); border-radius: 3px; background: var(--panel); color: var(--ink-2); font: 600 11.5px var(--ui); cursor: pointer; }
+.dr-row .sw.on { border-color: var(--horizon); color: var(--horizon); background: var(--horizon-soft); }
+.dr-change { border-top: 2px solid var(--rule); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.dr-change h3 { margin: 0; font-size: var(--label-size); text-transform: uppercase; letter-spacing: var(--label-track); font-weight: 600; color: var(--ink-3); }
+.dr-change .how, .dr-change .why { margin: 0; font-size: 12px; color: var(--ink-3); }
+.dr-change .why { color: var(--ink-2); }
+.dr-prompt { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.dr-prompt .seg { display: flex; border: 1px solid var(--line-2); border-radius: var(--radius-sm); overflow: hidden; align-self: flex-start; }
+.dr-prompt .seg button { height: 26px; padding: 0 10px; border: 0; background: var(--panel); color: var(--ink-2); font: 500 12px var(--ui); cursor: pointer; }
+.dr-prompt .seg button[aria-checked="true"] { background: var(--horizon-soft); color: var(--horizon); font-weight: 600; }
+.dr-prompt textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); font: 12.5px/1.45 var(--code); resize: vertical; }
+.dr-prompt textarea:focus { outline: 2px solid var(--focus); outline-offset: -1px; }
+.dr-prompt .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dr-prompt .note { font-size: 12px; color: var(--ink-3); }
+.dr-vers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.dr-vers li { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.dr-vers li.focus { background: var(--hover); }
+.dr-vers .vn { font: 600 12px var(--code); color: var(--horizon); border: 1px dashed var(--horizon); border-radius: 3px; text-align: center; height: 22px; line-height: 20px; }
+.dr-vers li.cur .vn { border-style: solid; background: var(--horizon-soft); }
+.dr-vers .vt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dr-vers .vt b { font-size: 13px; font-weight: 600; }
+.dr-vers .vt small { font-size: 11.5px; color: var(--ink-3); overflow-wrap: anywhere; }
+.dr-vers .now { font-size: 11.5px; font-weight: 600; color: var(--horizon); }

@@ -711,6 +711,22 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                    "content_note": if content.is_none() { Some("aura reads only Markdown files under your home or the session's folder, up to 256 KB, never credential files") } else { None },
                    "change": caps["memory"]})
         }
+        "skills" | "agents" => {
+            let items: Vec<Value> = details
+                .as_ref()
+                .and_then(|d| d[q.kind.as_str()].as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|x| json!({"name": x["name"], "source": x["source"], "tokens": x["tokens"]}))
+                .collect();
+            let count = if q.kind == "skills" {
+                latest["skills"].clone()
+            } else {
+                latest["agents"].clone()
+            };
+            json!({"kind": q.kind, "items": items, "listed": details.is_some(), "count": count,
+                   "change": if q.kind == "skills" { caps["skills"].clone() } else { caps["agents"].clone() }})
+        }
         "commands" => json!({"kind": "commands", "count": latest["slash_commands"],
                              "note": "the agent reports only how many commands load and their tokens",
                              "change": caps["skills"]}),

@@ -3,7 +3,7 @@
 import { KEEP_ENDED } from "../state/history";
 import { normalizeEvents } from "./normalize";
 import type {
-  AccountsDoc, AgentsDoc, Billing, Bootstrap, ChangesDoc, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
+  AccountsDoc, AgentsDoc, Billing, Bootstrap, ChangesDoc, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
   Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, StatusLineView, WsMessage,
 } from "./types";
 
@@ -246,6 +246,12 @@ export const api = {
   context: (id: string) => req<ContextView>("GET", `/sessions/${enc(id)}/context`),
   /** Ask a live Claude session for a fresh breakdown (202; the answer arrives as a context_usage event). */
   contextRefresh: (id: string) => req<{ ok?: boolean }>("POST", `/sessions/${enc(id)}/context/refresh`),
+  /** Context edits with versions: what can change, the versions, one layer, a preview, apply, bring a version back. */
+  contextEdit: (id: string) => req<ContextEditDoc>("GET", `/sessions/${enc(id)}/context/edit`),
+  contextItem: (id: string, kind: string, name = "") => req<ContextItemDoc>("GET", `/sessions/${enc(id)}/context/item?kind=${enc(kind)}&name=${enc(name)}`),
+  contextPreview: (id: string, p: ContextPending) => req<ContextPreview>("POST", `/sessions/${enc(id)}/context/preview`, p),
+  contextApply: (id: string, p: ContextPending) => req<{ ok: boolean; version: ContextVersionRow }>("POST", `/sessions/${enc(id)}/context/apply`, p),
+  contextRestore: (id: string, n: number) => req<{ ok: boolean; version: ContextVersionRow }>("POST", `/sessions/${enc(id)}/context/restore`, { n }),
   /** Only the width goes to the server; the command is never sent. */
   statusline: (id: string, cols: number) => req<StatusLineView>("GET", `/sessions/${enc(id)}/statusline?cols=${Math.trunc(cols)}`),
   undo: (id: string, turn: number) => req<{ ok: boolean; redo_ref: string; restored?: number; removed?: number }>("POST", `/sessions/${enc(id)}/undo`, { turn }),
