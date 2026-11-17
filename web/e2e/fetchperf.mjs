@@ -137,6 +137,20 @@ try {
     }
   }
 
+  // ---- what a revisit shows in its first moments: a screenshot taken right after the click (FETCH_SHOTS=<dir>) --------
+  if (process.env.FETCH_SHOTS) {
+    fs.mkdirSync(process.env.FETCH_SHOTS, { recursive: true });
+    for (const s of SCREENS.filter((x) => x.name === "fleet" || x.name === "routes")) {
+      await page.evaluate(() => { window.location.hash = "#/sessions"; });
+      await page.waitForSelector(".sx-msg");
+      await page.waitForTimeout(500);
+      await page.evaluate((sel) => document.querySelector(sel).click(), s.nav);
+      await page.screenshot({ path: path.join(process.env.FETCH_SHOTS, `revisit-${s.name}.png`) });
+      result.shots = [...(result.shots ?? []), `revisit-${s.name}.png`];
+      await page.waitForTimeout(2000);
+    }
+  }
+
   // ---- open an earlier session from the rail (a different one from the one shown) ----------------------------------------
   {
     const target = await page.evaluate(() => { const a = [...document.querySelectorAll("a.sx-ch:not(.sel)")][0]; return a ? a.getAttribute("href") : null; });

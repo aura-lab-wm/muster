@@ -1,6 +1,7 @@
 // The app's read-only documents in the shared query cache (see query.ts): how fresh each must be, what a hover or the
 // keyboard focus fetches ahead of a click, and which server messages make which documents stale.
 import { useEffect } from "react";
+import { isEnded } from "../format";
 import { loadRoutes, invalidateRoutes } from "../state/routes";
 import { api, onWsMessage, prefetchEvents } from "./client";
 import { queries, useQuery, type QueryState } from "./query";
@@ -12,8 +13,8 @@ export const FRESH = {
   fleet: 15_000,
   money: 10_000,
   accounts: 60_000,
-  /** a session's detail always asks again when a screen opens it (it paints the held one meanwhile) */
-  session: 0,
+  /** a session's detail (its turn's end makes it stale at once): a fetch ahead from the pointer is used, not repeated */
+  session: 5_000,
 } as const;
 
 export const KEY = {
@@ -76,8 +77,9 @@ export function changesRetryDue(behind: boolean, tick: number, endedAt: string |
 
 // ---- what a server message makes stale ------------------------------------------------------------------------------------
 
-/** The agent of each session, from the latest session list the socket sent. */
+/** The agent of each session and whether it has ended, from the latest session lists. */
 const agentOf = new Map<string, string>();
+const endedSet = new Set<string>();
 
 export interface Stale {
   keys: string[];
@@ -101,6 +103,13 @@ export function staleFor(m: WsMessage, agent: (session: string) => string | unde
   return out;
 }
 
+function learn(sessions: Pick<SessionSummary, "id" | "agent" | "status">[]): void {
+  for (const s of sessions) {
+    agentOf.set(s.id, s.agent);
+    if (isEnded(s)) endedSet.add(s.id); else endedSet.delete(s.id);
+  }
+}
+
 let pendingKeys = new Set<string>();
 let pendingRoutes = new Set<string>();
 let flushT: ReturnType<typeof setTimeout> | undefined;
@@ -119,7 +128,7 @@ function flush(): void {
 
 function onMessage(m: WsMessage): void {
   if (m.type === "sessions") {
-    for (const s of m.sessions as SessionSummary[]) agentOf.set(s.id, s.agent);
+    learn(m.sessions);
     return;
   }
   const st = staleFor(m);
@@ -138,6 +147,8 @@ export interface AheadCtx {
   agents: string[];
   /** A session's agent, when known. */
   agentOf: (session: string) => string | undefined;
+  /** Whether a session has ended (only an ended one's transcript is fetched ahead: a running one's is always held). */
+  ended: (session: string) => boolean;
 }
 
 export type Ahead =
@@ -158,7 +169,7 @@ export function aheadFor(href: string, ctx: AheadCtx): Ahead[] {
       const id = parts[1];
       if (!id) return [];
       const a = ctx.agentOf(id);
-      return [{ kind: "session", id }, { kind: "events", id }, ...(a ? routes([a]) : [])];
+      return [{ kind: "session", id }, ...(ctx.ended(id) ? [{ kind: "events", id } as Ahead] : []), ...(a ? routes([a]) : [])];
     }
     default: return [];
   }
@@ -184,7 +195,7 @@ export function setAgentNames(names: string[]): void {
 
 /** Fetch ahead for a link the pointer is on or the keyboard focus reached. */
 export function fetchAhead(href: string): void {
-  for (const a of aheadFor(href, { agents: agentNames, agentOf: (s) => agentOf.get(s) })) run(a);
+  for (const a of aheadFor(href, { agents: agentNames, agentOf: (s) => agentOf.get(s), ended: (s) => endedSet.has(s) })) run(a);
 }
 
 /** The links that are fetched ahead: the screen navigation and the session rows. */
@@ -195,10 +206,10 @@ const AHEAD_LINKS = 'a[href^="#/"]';
  * component needs to know; a pointer that only passes over a link for less than `HOVER_MS` asks for nothing.
  */
 export const HOVER_MS = 60;
-export function useFetchAhead(agents: string[], sessions: { id: string; agent: string }[]): void {
+export function useFetchAhead(agents: string[], sessions: Pick<SessionSummary, "id" | "agent" | "status">[]): void {
   const names = agents.join("\n");
   useEffect(() => { setAgentNames(names ? names.split("\n") : []); }, [names]);
-  useEffect(() => { for (const s of sessions) agentOf.set(s.id, s.agent); }, [sessions]);
+  useEffect(() => { learn(sessions); }, [sessions]);
   useEffect(() => {
     let t: ReturnType<typeof setTimeout> | undefined;
     let over: string | null = null;

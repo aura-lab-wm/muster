@@ -35,11 +35,12 @@ export function DoctorScreen() {
   // "Run the check again" also asks each agent for the models it offers (read on the next load only).
   const again = useRef(false);
   // shared with Start and the fetch-ahead: a visit soon after either paints at once and asks nothing
-  const { data: d, error, refreshing, reload } = useDoctor(() => { const r = again.current; again.current = false; return api.doctor(r); });
+  const { data: d, error, refreshing, answers, reload } = useDoctor(() => { const r = again.current; again.current = false; return api.doctor(r); });
   const { agents } = useStore();
   // "Run the check again" shows Checking… until a fresh answer (or an error, or 8 s) arrives, and cannot be pressed twice.
   const [checking, setChecking] = useState(false);
-  useEffect(() => { setChecking(false); }, [d, error]);
+  // every answer ends it, also one with the same content as before (the cache then keeps the same object)
+  useEffect(() => { setChecking(false); }, [d, error, answers]);
   useEffect(() => {
     if (!checking) return;
     const t = setTimeout(() => setChecking(false), 8000);

@@ -150,6 +150,9 @@ export interface QueryState<T> {
   error: string | null;
   /** An earlier answer is on screen and a newer one is on its way. */
   refreshing: boolean;
+  /** Counts the answers (and failures) this screen has received: it moves even when an answer brings the same content,
+   *  which keeps the same `data` object. */
+  answers: number;
   reload: () => void;
 }
 
@@ -167,6 +170,8 @@ export function useQuery<T>(key: string | null, fn: () => Promise<T>, opts: { st
   const [error, setError] = useState<string | null>(null);
   const [fresh, setFresh] = useState(() => key !== null && cache.fresh(key, opts.staleMs ?? 0));
   const [n, setN] = useState(0);
+  const [answers, setAnswers] = useState(0);
+  const asked = useRef(0);
   const staleMs = opts.staleMs ?? 0;
   const refreshMs = opts.refreshMs ?? 0;
   useEffect(() => {
@@ -176,8 +181,8 @@ export function useQuery<T>(key: string | null, fn: () => Promise<T>, opts: { st
     const ask = (force: boolean, s = staleMs) => {
       if (!cache.fresh(key, s) || force) setFresh(false);
       cache.fetch(key, () => fnRef.current(), { staleMs: s, force }).then(
-        (d) => { if (live) { setData(d); setError(null); setFresh(true); } },
-        (e: Error) => { if (live) setError(e.message || "The request failed."); },
+        (d) => { if (live) { setData(d); setError(null); setFresh(true); setAnswers((x) => x + 1); } },
+        (e: Error) => { if (live) { setError(e.message || "The request failed."); setAnswers((x) => x + 1); } },
       );
     };
     // another screen (or an invalidation) brought a newer answer for this key
@@ -189,11 +194,13 @@ export function useQuery<T>(key: string | null, fn: () => Promise<T>, opts: { st
       if (err && !cache.loading(key)) setError(err);
       else if (v !== undefined) setError(null);
     });
-    ask(n > 0);
+    // a reload always asks; a mount or a new key shares a request in flight and a fresh answer
+    ask(n !== asked.current);
+    asked.current = n;
     // a poll asks unless another screen brought an answer within the last half period
     const stop = refreshMs > 0 ? visibleInterval(() => ask(false, Math.min(staleMs, refreshMs / 2)), refreshMs) : undefined;
     return () => { live = false; off(); stop?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, n, staleMs, refreshMs, cache]);
-  return { data, error, refreshing: data !== null && !fresh && error === null, reload: () => setN((x) => x + 1) };
+  return { data, error, refreshing: data !== null && !fresh && error === null, answers, reload: () => setN((x) => x + 1) };
 }

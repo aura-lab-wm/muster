@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { api, connectWs } from "../api/client";
 import { refreshMoneyDocs, watchMoneyDocs } from "../api/queries";
+import { resyncTargets } from "../api/resync";
 import { keepSame, queries, visibleInterval } from "../api/query";
 import type { AccountsDoc, AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
 import { isEnded } from "../format";
@@ -112,6 +113,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   ref.current = st;
   const inflight = useRef(new Set<string>());
   const selected = useRef<string | null>(null);
+  /** Ended sessions replayed past their end since the socket last dropped. */
+  const replayed = useRef(new Set<string>());
   const recent = useRef<string[]>([]);
   const fetchSlot = useRef(limiter(MAX_FETCHES));
   const liveQueue = useRef<Coalescer<Msg<SeqEvent["event"]>> | null>(null);
@@ -187,10 +190,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const list = keepSame(ref.current.sessions, await api.sessions());
       if (list !== ref.current.sessions) dispatch({ t: "sessions", sessions: list });
       reconcile(list);
-      // A running or open session may have missed events while the socket was down.
-      list.forEach((s) => {
-        if ((!isEnded(s) || s.id === selected.current) && ref.current.logs[s.id]) void catchUp(s.id);
-      });
+      // A running or open session may have missed events while the socket was down (an ended one: once; see resync.ts).
+      resyncTargets(list, selected.current, (id) => !!ref.current.logs[id], replayed.current).forEach((id) => void catchUp(id));
     } catch {
       /* offline: the socket retries */
     }
@@ -239,7 +240,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     liveQueue.current = live;
     const sock = connectWs({
-      onState: setConn,
+      onState: (up) => { if (!up) replayed.current.clear(); setConn(up); },
       onOpen: () => void resync(),
       onMessage: (m: WsMessage) => {
         if (m.type === "sessions") {

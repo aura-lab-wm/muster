@@ -26,7 +26,7 @@ describe("what a server message makes stale", () => {
 });
 
 describe("fetch ahead", () => {
-  const ctx = { agents: ["claude", "codex"], agentOf: (s: string) => (s === "abc" ? "codex" : undefined) };
+  const ctx = { agents: ["claude", "codex"], agentOf: (s: string) => (s === "abc" || s === "run" ? "codex" : undefined), ended: (s: string) => s === "abc" };
   it("asks for what each screen opens with", () => {
     expect(aheadFor("#/fleet", ctx)).toEqual([{ kind: "fleet" }]);
     expect(aheadFor("#/doctor", ctx)).toEqual([{ kind: "doctor" }]);
@@ -37,6 +37,8 @@ describe("fetch ahead", () => {
   it("a session row: its detail, its transcript and its agent's routes", () => {
     expect(aheadFor("#/sessions/abc", ctx)).toEqual([{ kind: "session", id: "abc" }, { kind: "events", id: "abc" }, { kind: "routes", agent: "codex" }]);
     expect(aheadFor("#/sessions", ctx)).toEqual([]);
+    // a running session's log is always held: only its detail and routes
+    expect(aheadFor("#/sessions/run", ctx)).toEqual([{ kind: "session", id: "run" }, { kind: "routes", agent: "codex" }]);
     expect(aheadFor("#/context/abc", ctx)).toEqual([]);
   });
 });

@@ -91,6 +91,8 @@ const markRead = (id: string) => { read = [id, ...read.filter((x) => x !== id)].
  * was read lately (its log is most likely still held) or a prefetch is already waiting.
  */
 export function prefetchEvents(id: string): void {
+  const now = Date.now();
+  for (const [k, v] of prefetched) if (now - v.at >= PREFETCH_MS) prefetched.delete(k);
   const have = prefetched.get(id);
   if (read.includes(id) || (have && Date.now() - have.at < PREFETCH_MS)) return;
   const p = eventsPage(id, 0);
