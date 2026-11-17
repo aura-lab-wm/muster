@@ -94,11 +94,13 @@ try {
         await new Promise((ok) => setTimeout(ok, 20));
       }
       const first = mine().find((e) => e.type === "chunk");
+      const thought = mine().find((e) => e.type === "chunk" && e.role === "thought");
+      const text = mine().find((e) => e.type === "chunk" && e.role === "agent");
       const end = mine().find((e) => e.type === "turn_end");
       const err = mine().find((e) => e.type === "error");
       await post(`/sessions/${sid}/close`, {});
       ws.close();
-      return { sid, t_create, t_created, t_send, t_sent, t_first: first?.t ?? null, t_end: end?.t ?? null, error: err ? true : false, types: [...new Set(mine().map((e) => e.type))] };
+      return { sid, t_create, t_created, t_send, t_sent, t_first: first?.t ?? null, t_thought: thought?.t ?? null, t_text: text?.t ?? null, chunks: mine().filter((e) => e.type === "chunk").length, t_end: end?.t ?? null, error: err ? true : false, types: [...new Set(mine().map((e) => e.type))] };
     }, { agent: AGENT, route: ROUTE, delay: DELAY, prompt: PROMPT, cwd });
     runs.push(r);
     await new Promise((ok) => setTimeout(ok, 500));
@@ -122,6 +124,9 @@ const out = runs.map((r) => {
     create_reply_ms: since(r.t_created, r.t_create),
     ready_after_create_ms: since(at("open.ready"), r.t_create),
     send_to_first_chunk_ms: since(r.t_first, r.t_send),
+    send_to_first_thought_ms: since(r.t_thought, r.t_send),
+    send_to_first_text_ms: since(r.t_text, r.t_send),
+    chunks: r.chunks,
     send_to_user_frame_ms: since(m.find((x) => x.phase.startsWith("write:") && /user|session\/prompt|turn\/start/.test(x.phase) && x.t >= r.t_send - 5)?.t, r.t_send),
     user_frame_to_first_chunk_ms: (() => {
       const w = m.find((x) => x.phase.startsWith("write:") && /user|session\/prompt|turn\/start/.test(x.phase) && x.t >= r.t_send - 5);

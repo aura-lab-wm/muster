@@ -158,6 +158,8 @@ pub struct Session {
     pub session: String,
     home: PathBuf,
     launch: Launch,
+    /// Writes the start launch row; its result is the agent's version.
+    start_row: Option<JoinHandle<Option<String>>>,
     agent_sid: Arc<Mutex<Option<String>>>,
     /// The model the route asked for, which the reported model is compared with; follows a switch.
     expected: Arc<Mutex<Option<String>>>,
@@ -690,7 +692,7 @@ impl Session {
             session: spec.session.clone(),
             agent: spec.agent.clone(),
             build: spec.build.clone(),
-            version: version.await.ok().flatten(),
+            version: None,
             route: spec.route.clone(),
             billing: p.billing.clone(),
             cwd: spec.cwd.to_string_lossy().into_owned(),
@@ -700,7 +702,16 @@ impl Session {
             exit: None,
             agent_session_id: info.agent_session_id.clone(),
         };
-        let _ = record::append_jsonl(&record::launches_path(&o.home), &launch.row("start"));
+        // The start row is written once the version is read (it ran next to the spawn): the
+        // session is ready now, not after it. `close` waits for it before the end row.
+        let start_row = {
+            let (mut l, home) = (launch.clone(), o.home.clone());
+            tokio::spawn(async move {
+                l.version = version.await.ok().flatten();
+                let _ = record::append_jsonl(&record::launches_path(&home), &l.row("start"));
+                l.version
+            })
+        };
         timing::mark(&spec.session, "open.ready");
 
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
@@ -725,6 +736,7 @@ impl Session {
             session: spec.session.clone(),
             home: o.home,
             launch,
+            start_row: Some(start_row),
             agent_sid,
             expected,
             rec,
@@ -837,6 +849,9 @@ impl Session {
             let _ = tokio::task::spawn_blocking(move || t.finish()).await;
         }
         let mut l = self.launch;
+        if let Some(h) = self.start_row {
+            l.version = h.await.ok().flatten();
+        }
         l.end = Some(record::now());
         l.agent_session_id = self
             .agent_sid

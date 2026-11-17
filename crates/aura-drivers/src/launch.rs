@@ -16,16 +16,6 @@ use std::path::{Path, PathBuf};
 /// The agents `rocco-agents exec` can launch on a gateway route.
 pub const LAUNCHER_AGENTS: [&str; 5] = ["claude", "codex", "grok", "kimi", "qwen"];
 
-/// What a Claude session on one of Claude's own plan routes is started with so that its thinking
-/// streams while the model thinks. PROVEN on claude 2.1.326 through `aura web` (2026-11-16, Haiku
-/// 5.5): without it every `thinking_delta` carries empty text, so nothing of a turn shows until its
-/// answer starts (the operator's opus sessions: a thinking block, no thought text, the first words
-/// 2.5-6.3 s after the prompt). `--thinking-display` (summarized | omitted | highlights) is in the
-/// option table of the installed 2.1.326 and of the 2.1.280 tree the inj-280 build runs (read in
-/// their code). The summary is what the API returns for display; the thinking itself is unchanged.
-/// Not passed on a gateway route, whose upstream is not Anthropic's API.
-pub const CLAUDE_THINKING_DISPLAY: [&str; 2] = ["--thinking-display", "summarized"];
-
 #[derive(Debug, Clone, Default)]
 pub struct PlanOpts {
     pub agent: String,
@@ -440,7 +430,6 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
             }
             if m.driver == aura_core::manifest::Driver::ClaudeStream && o.argv_override.is_none() {
                 argv.extend(["--model".into(), p.flag_value().to_string()]);
-                argv.extend(CLAUDE_THINKING_DISPLAY.iter().map(|s| s.to_string()));
             }
         } else if is_plan_choice {
             // A model the agent itself offered (or its own default): the agent's own route,

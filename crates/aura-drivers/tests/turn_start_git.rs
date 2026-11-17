@@ -11,11 +11,10 @@ use aura_core::snapshot;
 use aura_drivers::launch::{plan, PlanOpts};
 use aura_drivers::session::{Session, SessionOpts};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-static PATH_LOCK: Mutex<()> = Mutex::new(());
+static PATH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// How long the slow git subcommand takes.
 const SLOW_S: u64 = 3;
@@ -119,7 +118,7 @@ async fn prompt_to_first_chunk(s: &mut Session, rx: &mut mpsc::Receiver<Event>) 
 /// and the turn-end snapshot follows it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prompt_reaches_the_agent_before_its_snapshot_is_recorded() {
-    let _g = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = PATH_LOCK.lock().await;
     let repo = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     git(repo.path(), &["init", "-q", "-b", "main"]);
@@ -169,7 +168,7 @@ async fn a_prompt_reaches_the_agent_before_its_snapshot_is_recorded() {
 /// sent: in a folder that is not one, a prompt runs no git at all before the agent has it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prompt_outside_a_work_tree_does_not_wait_for_git() {
-    let _g = PATH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = PATH_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let _slow = SlowGit::install("--is-inside-work-tree");

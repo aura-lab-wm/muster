@@ -3,7 +3,7 @@
 
 use aura_core::record;
 use aura_core::registry::Registry;
-use aura_core::routes::{CostPerToken, Gateway, GatewayModel};
+use aura_core::routes::Gateway;
 use aura_drivers::launch::{plan, PlanOpts};
 use aura_drivers::session::{Session, SessionOpts};
 use std::path::{Path, PathBuf};
@@ -55,57 +55,8 @@ fn opts(agent: &str, route: Option<&str>, cwd: &Path) -> PlanOpts {
     }
 }
 
-fn gw(id: &str) -> Gateway {
-    Gateway {
-        models: vec![GatewayModel {
-            id: id.into(),
-            group: "NEAR".into(),
-            label: format!("NEAR · {id}"),
-            ctx: 262144,
-            vision: false,
-            reasoning: true,
-            cost_per_token: CostPerToken {
-                input: Some(4e-8),
-                out: Some(1.35e-6),
-                cache_read: None,
-            },
-            billing: "metered".into(),
-            api_base: "cloud-api.near.ai".into(),
-            upstream: "custom_openai/Qwen/Q".into(),
-        }],
-        ..Gateway::default()
-    }
-}
-
-/// Claude streams its thinking on its own plan routes (else nothing of a turn shows until its
-/// answer starts); a gateway route, whose upstream is not Anthropic's API, is started as before.
-#[test]
-fn a_claude_plan_route_streams_its_thinking_and_a_gateway_route_does_not() {
-    let d = tempfile::tempdir().unwrap();
-    let (reg, _) = registry_with(d.path(), "claude", 0);
-    let has = |a: &[String]| {
-        a.windows(2)
-            .any(|w| w == ["--thinking-display", "summarized"])
-    };
-    for route in ["haiku-5.5", "claude-opus-5-5[1m]", "sonnet"] {
-        let p = plan(
-            &reg,
-            &opts("claude", Some(route), d.path()),
-            Gateway::default,
-        )
-        .unwrap();
-        assert!(has(&p.spec.argv), "{route}: {:?}", p.spec.argv);
-    }
-    let id = "claude-nearai-qwen3.8-27b-abliterated";
-    let mut o = opts("claude", Some(id), d.path());
-    o.launcher = Some(fake_bin(d.path(), "rocco-agents", 0));
-    let p = plan(&reg, &o, || gw(id)).unwrap();
-    assert!(!has(&p.spec.argv), "{:?}", p.spec.argv);
-    assert!(!p.spec.argv.iter().any(|a| a == "--thinking-display"));
-}
-
-/// Planning a start does not wait for the agent's `--version` (it ran first, before the spawn);
-/// the session's launch row still records the version, read next to the start.
+/// Neither planning a start nor the start itself waits for the agent's `--version` (it ran first,
+/// before the spawn); the session's launch rows still record the version, read next to the start.
 #[tokio::test]
 async fn planning_does_not_wait_for_the_version_and_the_launch_row_still_has_it() {
     let d = tempfile::tempdir().unwrap();
@@ -125,6 +76,7 @@ async fn planning_does_not_wait_for_the_version_and_the_launch_row_still_has_it(
     );
     let (tx, mut rx) = mpsc::channel(1024);
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    let t = Instant::now();
     let s = Session::open(
         p,
         SessionOpts {
@@ -135,6 +87,11 @@ async fn planning_does_not_wait_for_the_version_and_the_launch_row_still_has_it(
     )
     .await
     .unwrap();
+    let opened_in = t.elapsed();
+    assert!(
+        opened_in < Duration::from_millis(1500),
+        "the start waited {opened_in:?} for the version"
+    );
     let _ = s.close().await;
     let _ = drain.await;
     let rows = record::read_jsonl(&record::launches_path(home.path()));
