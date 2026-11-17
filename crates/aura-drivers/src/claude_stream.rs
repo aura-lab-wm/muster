@@ -710,7 +710,10 @@ impl ClaudeStream {
 
     fn ask_again(&mut self, cx: &mut Ctx) {
         if std::mem::take(&mut self.ctx_follow_up) && !self.ctx_off {
-            self.request_context(cx, false);
+            // labelled by what Claude is doing NOW: when the next turn has started meanwhile, the
+            // answer is that turn's running context, not the end of the one that asked for it
+            let mid = self.in_turn();
+            self.request_context(cx, mid);
         }
         self.ask_due(cx);
     }
@@ -1653,6 +1656,51 @@ mod tests {
             &mut cx,
         );
         assert_eq!(ctx_asks(&cx).len(), 3, "no mid-turn request outside a turn");
+    }
+
+    /// Astra's frame order: a mid-turn request of turn 1 is still unanswered when turn 1 ends (its
+    /// end is deferred) and turn 2 starts; the answer then comes. The deferred request is written
+    /// while turn 2 runs, so what Claude answers is turn 2's context: it is labelled turn 2 (asked
+    /// mid-turn), never turn 1's end, and turn 2's own end is still asked for after its result.
+    #[test]
+    fn a_deferred_request_sent_during_the_next_turn_is_that_turns() {
+        let (mut p, mut cx) = after_init(&[]);
+        let result = json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn"});
+        let tool_call = [
+            json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m", "model": "claude-haiku-5-5",
+                "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000}}}}),
+            json!({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "tool_use"},
+                "usage": {"output_tokens": 5}}}),
+            json!({"type": "stream_event", "event": {"type": "message_stop"}}),
+        ];
+        let answer = |p: &mut ClaudeStream, cx: &mut Ctx, n: u32, total: u64| {
+            p.frame(
+                Frame::Other(ctx_ok(
+                    &format!("aura-ctx-{n}"),
+                    json!({"totalTokens": total, "maxTokens": 1000}),
+                )),
+                cx,
+            );
+            p.frame(
+                Frame::Other(ctx_ok(&format!("aura-mcp-{n}"), json!({"mcpServers": []}))),
+                cx,
+            );
+        };
+        p.command(Command::Prompt { text: "one".into() }, &mut cx);
+        for f in &tool_call {
+            p.frame(Frame::Other(f.clone()), &mut cx);
+        }
+        assert_eq!(ctx_asks(&cx), ["aura-ctx-1"], "turn 1, mid-turn");
+        p.frame(Frame::Other(result.clone()), &mut cx); // turn 1 ends: its end is deferred
+        p.command(Command::Prompt { text: "two".into() }, &mut cx); // turn 2 runs
+        answer(&mut p, &mut cx, 1, 100); // the delayed mid-turn answer of turn 1
+        assert_eq!(ctx_asks(&cx), ["aura-ctx-1", "aura-ctx-2"], "the deferred one");
+        answer(&mut p, &mut cx, 2, 150); // answered while turn 2 runs: turn 2's context
+        assert_eq!(snapshots(&cx), [(1, 100), (2, 150)], "{:?}", cx.events);
+        p.frame(Frame::Other(result), &mut cx); // turn 2 ends: its end is asked for
+        assert_eq!(ctx_asks(&cx).len(), 3);
+        answer(&mut p, &mut cx, 3, 160);
+        assert_eq!(snapshots(&cx), [(1, 100), (2, 150), (2, 160)]);
     }
 
     /// A tool call's input streams (a file being written): its size reaches the live token count
