@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { ContextView } from "../api/types";
 import sample from "../fixtures/context-sample.json";
 import codexSample from "../fixtures/context-codex-sample.json";
-import { contextModel, layoutLabels, MAX_POINTS, MAX_TOKENS, mcpToolLabel, niceTicks, pctText, rowHeights, zoomFactor } from "./contextModel";
+import smallSample from "../fixtures/context-claude-small.json";
+import { collisions, fillColumns, fit, growthGeometry, mapGeometry, textBox } from "./contextGeometry";
+import { textWidth } from "./textWidth";
+import { contextModel, layoutLabels, MAX_POINTS, MAX_TOKENS, mcpToolLabel, niceTicks, pctText, rowHeights, sourceNote, tk, zoomFactor, type ContextModel } from "./contextModel";
 
 const view = sample as unknown as ContextView;
 const codex = codexSample as unknown as ContextView;
+const small = smallSample as unknown as ContextView;
 
 describe("context view model", () => {
   const m = contextModel(view)!;
@@ -28,7 +32,7 @@ describe("context view model", () => {
   });
 
   it("counts the MCP statuses and splits context from deferred", () => {
-    expect(m.mcp.status).toEqual({ connected: 29, needsAuth: 35, pending: 1, used: 0, configured: 0, other: 0 });
+    expect(m.mcp.status).toEqual({ connected: 29, needsAuth: 35, pending: 1, used: 0, configured: 0, failed: 0, other: 0 });
     expect(m.mcp.inContext).toBe(450 + 3400);
     expect(m.mcp.deferred).toBe(115900);
     expect(m.mcp.top[0].name).toBe("Microsoft 365");
@@ -228,5 +232,157 @@ describe("tool tokens", () => {
     const m = contextModel(view)!;
     expect(m.toolTokensEst).toBe(false);
     expect(m.tools.every((t) => !t.est)).toBe(true);
+  });
+});
+
+// ---- the page's geometry: no two labels collide, every label stays in its column -------------------------------
+
+/** A Claude view shaped like a real one (2026-11-16, his history): compaction at 97%, Messages 13.1k while
+ *  Claude's message split adds up to 80.6k (attachments 78.8k), 44 servers reporting no MCP token. */
+const realShaped = (): ContextView => {
+  const l = view.latest!;
+  return {
+    ...view,
+    series: [{ turn: 1, t: 1, total: 49169, cache_read: 193000, trimmed: false }],
+    latest: {
+      ...l, turn: 1, total: 49169, max: 1_000_000, autocompact_threshold: 967000,
+      categories: [
+        { id: "system_prompt", name: "System prompt", tokens: 1503, kind: "used" },
+        { id: "mcp_instructions", name: "MCP server instructions", tokens: 581, kind: "used" },
+        { id: "custom_agents", name: "Custom agents", tokens: 10719, kind: "used" },
+        { id: "memory_files", name: "Memory files", tokens: 13544, kind: "used" },
+        { id: "skills", name: "Skills", tokens: 9732, kind: "used" },
+        { id: "messages", name: "Messages", tokens: 13090, kind: "used" },
+        { id: "autocompact_buffer", name: "Autocompact buffer", tokens: 33000, kind: "buffer" },
+        { id: "free_space", name: "Free space", tokens: 917831, kind: "free" },
+      ],
+      messages: { ...l.messages, tool_calls: 332, tool_results: 291, attachments: 78764, assistant: 1236, user: 4, other: 0 },
+      mcp: { servers: Array.from({ length: 44 }, (_, i) => ({ name: `server-${i}`, status: i < 8 ? "connected" : i < 27 ? "needs-auth" : "failed", tools: i < 8 ? 8 - i : 0, tokens: 0 })), tokens_loaded: 0, tokens_instructions: 581, tokens_deferred: 0 },
+    },
+  };
+};
+
+/** Fourteen used categories: more labels than the column holds at two lines each. */
+const crowded = (): ContextView => {
+  const l = view.latest!;
+  const extra = Array.from({ length: 8 }, (_, i) => ({ id: `extra_${i}`, name: `Extra part ${i + 1}`, tokens: 300 + i * 50, kind: "used" }));
+  return { ...view, latest: { ...l, categories: [...l.categories, ...extra] } };
+};
+
+const cases: [string, ContextModel | null][] = [
+  ["the design's sample (24 turns)", contextModel(view)],
+  ["a first turn, small Messages (the e2e Claude)", contextModel(small)],
+  ["real-shaped Claude: limit at 97%, a split that does not add up", contextModel(realShaped())],
+  ["an aura-built view (Codex): one In context row", contextModel(codex)],
+  ["fourteen categories", contextModel(crowded())],
+  ["no breakdown yet", null],
+];
+
+describe("memory map geometry", () => {
+  for (const H of [760, 860, 900]) for (const [name, m] of cases) {
+    it(`${name} at ${H} px: no two labels collide and all stay inside the column`, () => {
+      const g = mapGeometry(m, H, "not reported by Claude Code");
+      expect(collisions(g.texts)).toEqual([]);
+      for (const t of g.texts) {
+        const b = textBox(t);
+        expect(b.x, t.text).toBeGreaterThanOrEqual(0);
+        expect(b.x + b.w, t.text).toBeLessThanOrEqual(g.width);
+        expect(b.y, t.text).toBeGreaterThanOrEqual(0);
+        expect(b.y + b.h, t.text).toBeLessThanOrEqual(H);
+      }
+    });
+  }
+});
+
+describe("growth chart geometry", () => {
+  const pt = (turn: number, total: number, cache: number | null = null) => ({ turn, t: turn, total, cache_read: cache, trimmed: false });
+  it("one turn already draws a line across the chart (not a dot in an empty box)", () => {
+    const g = growthGeometry([pt(1, 1504, 1200)], [], 900, 150);
+    expect(g.coverage).toBeGreaterThanOrEqual(0.9);
+  });
+  it("the scale fits the data: the top tick is above the highest point and at most 1.5× it", () => {
+    for (const v of [40, 1504, 49169, 134000, 812345]) {
+      const g = growthGeometry([pt(1, v), pt(2, v * 0.9)], [], 900, 150);
+      expect(g.top).toBeGreaterThan(v);
+      expect(g.top).toBeLessThanOrEqual(v * 1.5);
+    }
+  });
+  it("axis labels never collide, at any length", () => {
+    for (const n of [1, 2, 3, 24, 300]) {
+      const s = Array.from({ length: n }, (_, i) => pt(i + 1, 1000 + i * 37, 800 + i * 30));
+      const trims = n > 10 ? [{ turn: 5, drop: 300, total: 900, at: 4 }, { turn: 6, drop: 280, total: 1000, at: 5 }] : [];
+      expect(collisions(growthGeometry(s, trims, 900, 150).texts), `n=${n}`).toEqual([]);
+    }
+  });
+  it("several points per turn (one per model call) label turns, each once", () => {
+    const s = [pt(1, 900), pt(1, 1100), pt(1, 1500), pt(2, 1700), pt(2, 2100), pt(3, 2600)];
+    const xl = growthGeometry(s, [], 900, 150).texts.filter((t) => t.id.startsWith("x")).map((t) => t.text);
+    expect(new Set(xl).size).toBe(xl.length);
+    expect(xl[0]).toBe("turn 1");
+  });
+});
+
+describe("lists in columns", () => {
+  it("fill row by row, so a short list never leaves a whole column empty", () => {
+    expect(fillColumns(["a", "b", "c"], 2, 4)).toEqual([["a", "c"], ["b"]]);
+    expect(fillColumns(["a", "b"], 2, 4)).toEqual([["a"], ["b"]]);
+    expect(fillColumns(["a"], 2, 4)).toEqual([["a"]]);
+    expect(fillColumns(Array.from({ length: 20 }, (_, i) => i), 3, 4).flat()).toHaveLength(12);
+  });
+});
+
+describe("figures and notes", () => {
+  it("a handful of tokens is not written 0k", () => {
+    expect(tk(4)).toBe("<0.01k");
+    expect(tk(0)).toBe("0");
+    expect(tk(450)).toBe("0.45k");
+  });
+  it("Messages are the agent's own total; a split that does not add up is drawn to scale and marked ≈", () => {
+    const m = contextModel(realShaped())!;
+    expect(m.messagesTotal).toBe(13090);
+    expect(m.stack.reduce((a, r) => a + r.tokens, 0)).toBeCloseTo(49169, 0);
+    const att = m.messagesRows.find((r) => r.id === "attachments")!;
+    expect(att.est).toBe(true);
+    expect(att.tokens).toBeLessThan(13090);
+    // a split that adds up is drawn as reported
+    expect(contextModel(view)!.messagesRows.every((r) => !r.est)).toBe(true);
+  });
+  it("names failed MCP servers instead of lumping them as other", () => {
+    expect(contextModel(realShaped())!.mcp.status).toMatchObject({ connected: 8, needsAuth: 19, failed: 17, other: 0 });
+  });
+  it("says where a section's numbers came from (contract C2), and nothing without origins", () => {
+    expect(sourceNote("agent", "Codex")).toBe("from Codex");
+    expect(sourceNote("aura", "Codex")).toBe("aura estimate");
+    expect(sourceNote("none", "Codex")).toBe("not reported by Codex");
+    expect(sourceNote(undefined, "Codex")).toBeNull();
+  });
+});
+
+describe("hostile names", () => {
+  it("a name of 200 000 characters is cut to its column at once (no quadratic loop)", () => {
+    const t0 = performance.now();
+    const out = fit("x".repeat(200_000), 120, 12, 600);
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(textWidth(out, 12, 600)).toBeLessThanOrEqual(120);
+    expect(out.endsWith("…")).toBe(true);
+  });
+  it("a category with a huge name still lays out without collisions", () => {
+    const l = view.latest!;
+    const v: ContextView = { ...view, latest: { ...l, categories: [...l.categories, { id: "huge", name: "y".repeat(100_000), tokens: 4000, kind: "used" }] } };
+    const t0 = performance.now();
+    const g = mapGeometry(contextModel(v), 860);
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(collisions(g.texts)).toEqual([]);
+  });
+});
+
+describe("hostile series", () => {
+  it("a thousand trimmed points (the most the page keeps) lay out at once", () => {
+    const many = Array.from({ length: MAX_POINTS }, (_, i) => ({ turn: i + 1, t: i, total: 5000 + (i % 2) * 3000, cache_read: null, trimmed: i % 2 === 0 }));
+    const m = contextModel({ ...view, series: many })!;
+    const t0 = performance.now();
+    const g = growthGeometry(m.series, m.trims, 900, 150);
+    expect(performance.now() - t0).toBeLessThan(300);
+    expect(collisions(g.texts)).toEqual([]);
   });
 });

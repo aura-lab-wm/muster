@@ -1,7 +1,14 @@
 // The Context window's view model: what the page draws, computed from a ContextView. Pure functions, no React.
 import type { ContextPoint, ContextSnapshot, ContextView } from "../api/types";
 
-export interface StackRow { id: string; label: string; tokens: number; pctWindow: number; group: "base" | "messages" }
+/** What a row of the stack is, for its colour: the agent's own system part, MCP, the user's configuration (memory,
+ *  agents, skills), the conversation, or one undivided "in context" figure (an agent with no breakdown). */
+export type RowKind = "sys" | "mcp" | "cfg" | "msg" | "ctx";
+export interface StackRow {
+  id: string; label: string; tokens: number; pctWindow: number; group: "base" | "messages"; kind: RowKind;
+  /** Drawn to scale from the agent's split, not reported as such (the split did not add up to its total): shown with ≈. */
+  est?: boolean;
+}
 export interface ToolRow { label: string; calls: number; tokens: number; /** tokens are aura's estimate, not the agent's */ est: boolean }
 export interface Trim { turn: number; drop: number; total: number; /** its point's index in the series (a turn has a point per API call) */ at: number }
 export interface McpServer { name: string; status: string; tools: number; tokens: number }
@@ -31,7 +38,7 @@ export interface ContextModel {
   tools: ToolRow[];
   toolsTokens: number;
   mcp: {
-    status: { connected: number; needsAuth: number; pending: number; used: number; configured: number; other: number };
+    status: { connected: number; needsAuth: number; pending: number; used: number; configured: number; failed: number; other: number };
     total: number;
     inContext: number;
     loaded: number;
@@ -40,17 +47,55 @@ export interface ContextModel {
     connectedTools: number;
     /** false: no MCP token figure at all (not reported, or none loaded and none deferred): the tokens say so. */
     hasTokens: boolean;
+    /** Whether any server carries its own token figure (else the server list counts tools only). */
+    serverTokens: boolean;
     top: McpServer[];
+    /** Every server, most tokens first, then most tools, then the connected ones. */
+    all: McpServer[];
   };
   memory: ContextSnapshot["memory_files"];
   skills: ContextSnapshot["skills"];
   agents: ContextSnapshot["agents"];
   commands: ContextSnapshot["slash_commands"];
   series: ContextPoint[];
+  /** How many turns the series covers (it can carry several points per turn, one per model call). */
+  turns: number;
   trims: Trim[];
 }
 
+/** Where a section's numbers came from (contract C2, `origins` on the view): a quiet note on its panel. */
+export type Origin = "agent" | "aura" | "none";
+export type Origins = Partial<Record<string, Origin>>;
+
+/** The view's per-section origins when the server sends them (newer servers); undefined otherwise. */
+export const originsOf = (v: ContextView | null): Origins | undefined => {
+  const o = (v as { origins?: unknown } | null)?.origins;
+  return o && typeof o === "object" && !Array.isArray(o) ? (o as Origins) : undefined;
+};
+
+/** The note for one origin: "from Codex", "aura estimate", "not reported by Codex"; null without an origin. */
+export function sourceNote(o: Origin | string | undefined, who: string): string | null {
+  if (o === "agent") return `from ${who}`;
+  if (o === "aura") return "aura estimate";
+  if (o === "none") return `not reported by ${who}`;
+  return null;
+}
+
+/** One note for a panel fed by several sections: the shared one, or both kinds joined ("from Grok + aura estimate"). */
+export function panelNote(origins: Origins | undefined, keys: string[], who: string): string | null {
+  if (!origins) return null;
+  const seen = [...new Set(keys.map((k) => origins[k]).filter((o): o is Origin => o === "agent" || o === "aura" || o === "none"))];
+  if (seen.length === 0) return null;
+  if (seen.length === 1) return sourceNote(seen[0], who);
+  const has = (o: Origin) => seen.includes(o);
+  return [has("agent") ? `from ${who}` : null, has("aura") ? "aura estimate" : null].filter(Boolean).join(" + ") || null;
+}
+
 const STACK_ORDER = ["system_prompt", "system_tools", "mcp_tools", "mcp_instructions", "custom_agents", "memory_files", "skills"];
+const KIND: Record<string, RowKind> = { system_prompt: "sys", system_tools: "sys", mcp_tools: "mcp", mcp_instructions: "mcp", in_context: "ctx" };
+const kindOf = (id: string, group: "base" | "messages"): RowKind => (group === "messages" ? "msg" : KIND[id] ?? (id.startsWith("mcp") ? "mcp" : "cfg"));
+/** A message split within this share of the agent's Messages total is drawn as reported; further off, to scale. */
+const SPLIT_SLACK = 0.1;
 const LABELS: Record<string, string> = { in_context: "In context", mcp_tools: "MCP tools loaded", mcp_instructions: "MCP instructions", memory_files: "Memory files" };
 
 /** The key an agent uses for a server inside tool names: every character outside [A-Za-z0-9_-] becomes "_"
@@ -176,11 +221,14 @@ export function tk(n: number): string {
   if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(2)}M`;
   if (n >= 100_000) return `${Math.round(n / 1000)}k`;
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  if (n <= 0) return "0";
+  if (!(n > 0)) return "0";
+  if (n < 5) return "<0.01k";
   return `${+(n / 1000).toFixed(2)}k`;
 }
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+const RANK: Record<string, number> = { connected: 0, used: 1, pending: 2, "needs-auth": 3, configured: 4, failed: 5 };
+const rank = (status: string) => RANK[status] ?? 6;
 
 export function contextModel(raw: ContextView, fallbackMax?: number | null): ContextModel | null {
   const v = cleanView(raw, fallbackMax);
@@ -196,7 +244,7 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
 
   const cats = l?.categories ?? [];
   const byId = new Map(cats.map((c) => [c.id, c]));
-  const row = (id: string, label: string, tokens: number, group: "base" | "messages"): StackRow => ({ id, label, tokens, pctWindow: w(tokens), group });
+  const row = (id: string, label: string, tokens: number, group: "base" | "messages", est = false): StackRow => ({ id, label, tokens, pctWindow: w(tokens), group, kind: kindOf(id, group), ...(est ? { est } : {}) });
   const used = cats.filter((c) => c.kind === "used");
   const base: StackRow[] = [];
   for (const id of STACK_ORDER) { const c = byId.get(id); if (c && c.kind === "used" && c.tokens > 0) base.push(row(id, LABELS[id] ?? c.name, c.tokens, "base")); }
@@ -209,20 +257,28 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
       ["user", "User", msg.user], ["assistant", "Assistant", msg.assistant], ["tool_calls", "Tool calls", msg.tool_calls],
       ["tool_results", "Tool results", msg.tool_results], ["attachments", "Attachments", msg.attachments], ["other", "Other", msg.other],
     ];
-    messagesRows = parts.filter(([, , t]) => t > 0).map(([id, label, t]) => row(id, label, t, "messages"));
+    const kept = parts.filter(([, , t]) => t > 0);
+    const split = sum(kept.map(([, , t]) => t));
+    const real = byId.get("messages")?.kind === "used" ? byId.get("messages")!.tokens : 0;
+    // The agent's Messages total is what the context holds (it adds up with the other categories to the total). Claude's
+    // split of it is counted another way and can be far off (seen: 80.6k of attachments in 13.1k of Messages); then the
+    // parts are drawn to scale inside the real total and marked ≈, so the stack still adds up to what is used.
+    const off = real > 0 && split > 0 && Math.abs(split - real) > real * SPLIT_SLACK;
+    messagesRows = kept.map(([id, label, t]) => (off ? row(id, label, (t * real) / split, "messages", true) : row(id, label, t, "messages")));
   }
   const msgCat = byId.get("messages");
   if (messagesRows.length === 0 && msgCat && msgCat.tokens > 0) messagesRows = [row("messages", "Messages", msgCat.tokens, "messages")];
   const stack = [...base, ...messagesRows];
 
   const servers = l?.mcp.servers ?? [];
-  const status = { connected: 0, needsAuth: 0, pending: 0, used: 0, configured: 0, other: 0 };
+  const status = { connected: 0, needsAuth: 0, pending: 0, used: 0, configured: 0, failed: 0, other: 0 };
   for (const s of servers) {
     if (s.status === "connected") status.connected++;
     else if (s.status === "needs-auth") status.needsAuth++;
     else if (s.status === "pending") status.pending++;
     else if (s.status === "used") status.used++;
     else if (s.status === "configured") status.configured++;
+    else if (s.status === "failed") status.failed++;
     else status.other++;
   }
 
@@ -277,12 +333,15 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
       loaded: l?.mcp.tokens_loaded ?? 0, instructions: l?.mcp.tokens_instructions ?? 0,
       deferred: l?.mcp.tokens_deferred ?? 0,
       hasTokens: !(v.not_reported ?? []).includes("mcp_tools") && (servers.some((x) => x.tokens > 0) || (l?.mcp.tokens_loaded ?? 0) + (l?.mcp.tokens_instructions ?? 0) + (l?.mcp.tokens_deferred ?? 0) > 0),
+      serverTokens: servers.some((x) => x.tokens > 0),
       connectedTools: sum(servers.filter((s) => s.status === "connected").map((s) => s.tools)),
       top: [...servers].sort((a, b) => b.tokens - a.tokens || b.tools - a.tools || a.name.localeCompare(b.name)).slice(0, 8),
+      all: [...servers].sort((a, b) => b.tokens - a.tokens || b.tools - a.tools || rank(a.status) - rank(b.status) || a.name.localeCompare(b.name)),
     },
     memory: l?.memory_files ?? [],
     skills: l?.skills ?? null, agents: l?.agents ?? null, commands: l?.slash_commands ?? null,
     series: v.series,
+    turns: new Set(v.series.map((p) => p.turn)).size,
     trims,
   };
 }
