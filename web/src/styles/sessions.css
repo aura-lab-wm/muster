@@ -54,7 +54,7 @@
 /* ---- body: stage + readout ---- */
 .sx-body { flex: 1; min-height: 0; display: flex; gap: 16px; min-width: 0; padding: 16px; }
 .sx-stage { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); overflow: hidden; }
-.sx-readout { flex: none; width: 360px; min-height: 0; overflow: auto; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); padding: 4px 22px 12px; }
+.sx-readout { flex: none; width: 360px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); padding: 0; }
 .sx-eyebrow { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 22px; height: 38px; background: var(--sunken); border-bottom: 1px solid var(--line); color: var(--ink-2); }
 .sx-routeln { flex: none; display: flex; align-items: center; gap: 6px; padding: 0 22px; height: 48px; border-bottom: 1px solid var(--line); min-width: 0; position: relative; }
 /* The line gives way in order, across all three hops: the versions, build and size first, then the wires down to a
@@ -79,52 +79,64 @@
 .menu button { display: flex; width: 100%; padding: 9px 14px; border: 0; background: none; text-align: left; cursor: pointer; font-size: 13.5px; color: var(--ink); border-radius: var(--radius-sm); font-family: var(--ui); }
 .menu button:hover, .menu button:focus-visible, .menu button[aria-selected="true"] { background: var(--sunken); }
 
-/* context tape */
+/* context tape: the compact indicator above the transcript, the full width of the stage; a click opens the right
+   panel's Context tab (the Context window button sits in the header's actions, .sx-ctxbtn) */
 .sx-tape { position: relative; flex: none; padding: 12px 22px 10px; border-bottom: 1px solid var(--line); z-index: 2; }
-/* the Context button lines up with the bar: top on the bar's top, bottom on the scale's bottom (bar 22 px, .cs-tape in
-   context.css, + 2 px + the 14 px scale = 38 px); the figures row under them ends on the bar's right edge */
-.sx-tape-row { display: flex; align-items: flex-start; gap: 18px; }
-.sx-tape-in { flex: 1 1 auto; min-width: 0; cursor: pointer; border-radius: var(--radius-sm); outline-offset: 4px; }
+.sx-tape-in { min-width: 0; cursor: pointer; border-radius: var(--radius-sm); outline-offset: 4px; }
 .sx-tape-in:hover .cs-tape { border-color: var(--ink-3); }
-.sx-tape .cx-open { flex: none; height: calc(22px + 2px + 14px); }
 .sx-rl { position: relative; height: 14px; margin-top: 2px; font-size: 10px; color: var(--ink-3); }
 .sx-rl span { position: absolute; top: 1px; white-space: nowrap; }
 .sx-rl .cmp { transform: translateX(-100%); color: var(--attn); font-weight: 600; letter-spacing: .06em; padding-right: 6px; background: var(--panel); }
 .sx-tf { display: flex; flex-wrap: nowrap; gap: 0 18px; font-size: 12px; color: var(--ink-2); margin-top: 1px; white-space: nowrap; overflow: hidden; }
 .sx-tf b { color: var(--ink); font-size: 13px; font-weight: 600; }
 .sx-tf .c b { color: var(--cache); }
-.sx-tf .sx-more { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: var(--ink-2); font-weight: 600; }
-.sx-tape-in:hover .sx-more { color: var(--ink); }
+.sx-tf .sx-det { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; color: var(--ink-2); font-weight: 600; }
+.sx-tape-in:hover .sx-det, .sx-tape.open .sx-det { color: var(--ink); }
 
-/* the context bar expanded: the core sample in one panel (screens/context/CorePanel.tsx). In place it pushes the
-   transcript down; floating it drops over the transcript (which does not move), lifted by a border and a shadow */
-.cp { display: grid; grid-template-rows: 36px minmax(0, 1fr) auto 20px 20px; row-gap: 10px; min-width: 0; min-height: 0; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); overflow: hidden; }
-.sx-tape.open.float .cp { position: absolute; top: 100%; left: 12px; right: 12px; margin-top: 0; padding: 12px 16px 10px; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: 0 1px 2px #0e131112, 0 20px 44px -18px var(--shadow); z-index: 30; }
-.cp-hd { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 14px; min-width: 0; }
-.cp-hd .cs-head .num { font-size: 22px; }
-.cp-hd .cs-head .rest { font-size: 14.5px; }
-.cp-lab .cs-prov { margin-left: auto; font-size: 12px; letter-spacing: 0; text-transform: none; font-weight: 400; }
-.cp-lab .cs-pbar { width: 64px; }
-.cp-mode { display: inline-flex; flex: none; border: 1px solid var(--line-2); border-radius: var(--radius-sm); overflow: hidden; }
-.cp-mode button { height: 26px; padding: 0 10px; border: 0; background: var(--panel); color: var(--ink-2); font: 500 12px var(--ui); cursor: pointer; white-space: nowrap; }
-.cp-mode button + button { border-left: 1px solid var(--line-2); }
-.cp-mode button[aria-pressed="true"] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--ink); }
-.cp-x { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--line-2); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink-2); cursor: pointer; }
-.cp-x:hover, .cp-mode button:hover { color: var(--ink); }
+/* the Context window button, in the header's actions: the icon buttons' height, border and radius, the same 6 px rhythm */
+.sx-ib.sx-ctxbtn { width: auto; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.sx-ib.sx-ctxbtn svg { color: var(--ink-2); }
+@container (max-width: 760px) { .sx-ib.sx-ctxbtn .t { display: none; } .sx-ib.sx-ctxbtn { padding: 0 8px; gap: 4px; } }
+
+/* the right panel: two tabs on a 48 px strip (the header's height, so the two rules line up), then the tab's panel */
+.sx-tabs { flex: none; display: flex; align-items: stretch; gap: 22px; height: 48px; padding: 0 22px; border-bottom: 1px solid var(--line); }
+/* an ended session opens with a 38 px headline band above the route line: the strip takes its height, so the rule
+   under the tabs continues the band's */
+.sx-body:has(.sx-eyebrow) .sx-tabs { height: 38px; }
+.sx-tabs [role=tab] { display: inline-flex; align-items: center; gap: 7px; padding: 0; border: 0; border-bottom: 2px solid transparent; border-top: 2px solid transparent; background: none; color: var(--ink-3); font: 600 14px var(--ui); cursor: pointer; white-space: nowrap; }
+.sx-tabs [role=tab]:hover { color: var(--ink); }
+.sx-tabs [role=tab][aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); }
+.sx-tabs [role=tab]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius-sm); }
+.sx-tabs .pc { font: 500 12px var(--code); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.sx-tp { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px 22px 12px; }
+.sx-tp.ctx { display: flex; flex-direction: column; overflow-x: hidden; padding: 0; }
+
+/* the Context tab: the core sample stacked (screens/context/CorePanel.tsx). Over time takes the height left; the rest
+   is as tall as what it holds. A short window scrolls the tab, never the page, never sideways */
+.cp { flex: 1 1 0; display: flex; flex-direction: column; gap: 16px; min-width: 0; padding: 14px 22px 12px; }
+.cp > * { flex: none; }
+.cp-hd { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cp-hd .cs-head { flex-wrap: wrap; white-space: normal; row-gap: 2px; }
+.cp-hd .cs-head .num { font-size: 26px; }
+.cp-hd .cs-head .rest { font-size: 14.5px; white-space: normal; }
+.cp-hd .cs-prov { white-space: normal; }
+.cp-hd .cs-pbar { width: 72px; flex: none; }
 .cp-sec { display: flex; flex-direction: column; min-width: 0; }
-.cp-time { min-height: 0; overflow: hidden; }
-.cp-fill { flex: none; }
-.cp-lab { display: flex; align-items: center; gap: 10px; height: 18px; flex: none; font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); white-space: nowrap; overflow: hidden; }
-.cp-lab > span:not(.cs-prov) { font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.cp-fill .cs-tape { margin: 4px 0 8px; flex: none; }
-.cp-log { display: grid; grid-auto-flow: column; grid-template-rows: repeat(3, 20px); grid-auto-columns: minmax(0, 1fr); column-gap: 24px; min-width: 0; }
+.cp-time.cp-sec { flex: 1 1 0; min-height: 170px; overflow: hidden; }
+.cp-lab { display: flex; align-items: baseline; gap: 10px; height: 18px; flex: none; margin-bottom: 6px; font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); white-space: nowrap; overflow: hidden; }
+.cp-lab > span { margin-left: auto; font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cp-fill .cs-tape { margin: 2px 0 10px; flex: none; }
+.cp-log { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); column-gap: 24px; min-width: 0; }
 .cp-lr { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; font-size: 12.5px; min-width: 0; }
 .cp-lr .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.cp-lr .num, .cp-facts .num { font-family: var(--code); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cp-lr .num { font-family: var(--code); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cp-none { font-size: 12.5px; color: var(--ink-3); }
-.cp-facts { display: flex; gap: 22px; align-items: center; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; min-width: 0; }
-.cp-facts b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
-.cp-facts .idle { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cp-fr { display: grid; grid-template-columns: 104px minmax(0, 1fr); column-gap: 12px; align-items: baseline; padding: 3px 0; font-size: 12.5px; color: var(--ink-2); border-top: 1px solid var(--line); }
+.cp-lab + .cp-fr { border-top: 0; }
+.cp-fr .v { min-width: 0; overflow-wrap: anywhere; }
+.cp-fr b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; margin-right: 2px; }
+.cp .cs-foot { flex-wrap: wrap; height: auto; row-gap: 4px; white-space: normal; padding-top: 10px; border-top: 1px solid var(--line); }
+.cp .cs-foot .nv { flex: 1 1 100%; margin-left: 0; padding-left: 0; border-left: 0; white-space: normal; overflow: visible; }
 
 /* transcript */
 .sx-scroll { flex: 1; min-height: 0; overflow: auto; padding: 12px 22px 8px; }
@@ -267,7 +279,10 @@
   .sx-need { margin: 0; border-radius: var(--radius-sm); }
   .sx-earlier { flex: 0 0 230px; }
   .sx-body { flex-direction: column; }
-  .sx-readout { width: auto; padding-left: 16px; padding-right: 16px; }
+  .sx-readout { width: auto; }
+  .sx-tabs, .sx-tp { padding-left: 16px; padding-right: 16px; }
+  .sx-tp.ctx { padding: 0; }
+  .cp { padding-left: 16px; padding-right: 16px; }
   .sx-scroll { overflow: visible; }
   .sx-routeln { height: auto; flex-wrap: wrap; padding: 8px 12px; }
   .sx-wire { display: none; }
