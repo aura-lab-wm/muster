@@ -2,19 +2,26 @@
 //! (`cache/inventory.json`), so a start answers at once instead of waiting on ten processes.
 //!
 //! Saved: each agent's `--version` answer, keyed by a digest of the binary that answered (the
-//! resolved path, the file it points at, that file's size and modification time) and of the
-//! version arguments; and the last `agent-patcher status`, keyed the same way by agent-patcher's
-//! own file. Everything else (where a binary is, whether a build is present, the headless
-//! command) is read again every time; it costs a few `stat` calls.
+//! resolved path, the file it points at, that file's size and modification time, and what says
+//! which file it is that its writer cannot set back: on unix its device, inode and status-change
+//! time; on Windows its volume, file index and change time) and of the version arguments; and the
+//! last `agent-patcher status`, keyed the same way by agent-patcher's own file. Only a regular file
+//! is keyed, and it is opened without waiting (a FIFO or a device would block the read for ever).
+//! Everything else (where a binary is, whether a build is present, the headless command) is read
+//! again every time; it costs a few `stat` calls.
 //!
-//! What a caller may take without running anything ([`Reuse`]):
-//! - `Exact`: a version whose key matches, whose binary is a native executable (the bytes that ran
-//!   are the bytes that were keyed) and that parsed. A script's own file says nothing about the
-//!   program it starts (Codex's launcher stays the same when Codex updates), so a script, a
-//!   failed read and the patch state are run again. The CLI and the server's periodic re-read.
-//! - `Provisional`: every saved answer whose key still matches, and the last patch state: what the
-//!   server shows the moment it starts, while it reads everything `Exact` again behind it.
-//! - `Nothing`: everything runs.
+//! The saved file is somebody's earlier word for each answer, never proof: whoever can write it
+//! can plant a valid answer under a real key. So an answer is exact only once THIS process ran the
+//! binary for it ([`PROBED`]). What a caller may take without running anything ([`Reuse`]):
+//! - `Exact`: a version this process read from a native executable (the bytes that ran are the
+//!   bytes that were keyed) whose key still matches, and that parsed. A script's own file says
+//!   nothing about the program it starts (Codex's launcher stays the same when Codex updates), so
+//!   a script, a failed read and the patch state are run again. The CLI (which therefore runs every
+//!   binary) and the server's periodic re-read.
+//! - `Provisional`: also every saved answer whose key still matches, and the last patch state:
+//!   what the server shows the moment it starts, while it reads everything `Exact` again behind it
+//!   (which then runs every binary once).
+//! - `Nothing`: everything runs (Doctor's "Run the check again").
 //!
 //! The file holds only what `/agents` shows anyway (versions, version errors, patch states) and
 //! digests, never a path. It is read without following a link, capped, its strings sanitized and
@@ -29,8 +36,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-const FORMAT: u32 = 1;
+/// 2: keys carry the file's identity (1 keyed on path, size and modification time only).
+const FORMAT: u32 = 2;
+/// The answers this process got by running a binary itself, by key: the only exact ones.
+static PROBED: Mutex<BTreeMap<String, SavedVersion>> = Mutex::new(BTreeMap::new());
+/// More keys than agents times updates in a long-running server; past it the map starts over.
+const PROBED_CAP: usize = 256;
 /// The file is a few kilobytes; anything bigger is not read.
 const CAP: u64 = 1024 * 1024;
 
@@ -162,18 +175,24 @@ fn one_agent(m: &Manifest, prior: Option<&SavedVersion>, reuse: Reuse) -> AgentR
     let mut provisional = false;
     let info = registry::inspect_with(m, |r| {
         let key = version_key(m, r);
-        if let (Some((k, native)), Some(p)) = (&key, prior) {
-            if &p.key == k {
-                let exact = *native && p.native && p.parsed.is_some();
-                if exact || reuse == Reuse::Provisional {
-                    provisional = !exact;
-                    entry = Some(p.clone());
-                    return VersionInfo {
-                        parsed: p.parsed.clone(),
-                        raw: None,
-                        error: p.error.clone(),
-                    };
-                }
+        if let Some((k, native)) = key.as_ref().filter(|_| reuse != Reuse::Nothing) {
+            // exact: what this process read itself from the same native binary
+            let exact = probed(k).filter(|p| *native && p.native && p.parsed.is_some());
+            let taken = match (&exact, reuse) {
+                (Some(p), _) => Some(p.clone()),
+                // provisional: the saved file's word for it
+                (None, Reuse::Provisional) => prior.filter(|p| &p.key == k).cloned(),
+                _ => None,
+            };
+            if let Some(p) = taken {
+                provisional = exact.is_none();
+                let v = VersionInfo {
+                    parsed: p.parsed.clone(),
+                    raw: None,
+                    error: p.error.clone(),
+                };
+                entry = Some(p);
+                return v;
             }
         }
         ran = true;
@@ -184,6 +203,9 @@ fn one_agent(m: &Manifest, prior: Option<&SavedVersion>, reuse: Reuse) -> AgentR
             parsed: v.parsed.clone(),
             error: v.error.clone(),
         });
+        if let Some(e) = entry.as_ref().filter(|e| e.native && e.parsed.is_some()) {
+            remember(e);
+        }
         v
     });
     AgentRead {
@@ -262,12 +284,30 @@ fn version_key(m: &Manifest, r: &Resolved) -> Option<(String, bool)> {
     file_key(&m.name, &r.path, &m.version_args)
 }
 
+/// The answer this process read for `key` itself from a native binary, when it parsed.
+fn probed(key: &str) -> Option<SavedVersion> {
+    PROBED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(key)
+        .cloned()
+}
+
+/// Remember an answer this process just read by running a native binary (one that parsed).
+fn remember(e: &SavedVersion) {
+    let mut m = PROBED.lock().unwrap_or_else(|e| e.into_inner());
+    if m.len() >= PROBED_CAP {
+        m.clear();
+    }
+    m.insert(e.key.clone(), e.clone());
+}
+
 /// A digest of a binary's identity, and whether it is a native executable. `None` when the file
-/// cannot be read (nothing is saved for it then).
+/// cannot be read or is not a regular file (nothing is saved for it then).
 fn file_key(name: &str, p: &Path, args: &[String]) -> Option<(String, bool)> {
     use sha2::{Digest, Sha256};
     let target = std::fs::canonicalize(p).ok()?;
-    let meta = std::fs::metadata(&target).ok()?;
+    let (mut f, meta) = open_regular(&target)?;
     let mtime = meta
         .modified()
         .ok()?
@@ -282,22 +322,108 @@ fn file_key(name: &str, p: &Path, args: &[String]) -> Option<(String, bool)> {
         meta.len().to_string(),
         format!("{}.{:09}", mtime.as_secs(), mtime.subsec_nanos()),
     ]
-    .iter()
-    .chain(args)
+    .into_iter()
+    .chain(identity(&f, &meta)?)
+    .chain(args.iter().cloned())
     {
         h.update(part.as_bytes());
         h.update([0]);
     }
     let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    Some((hex, is_native(&target)))
+    Some((hex, native_header(&mut f)))
 }
 
-/// A Mach-O, ELF or PE file (by its first bytes), as opposed to a script.
-fn is_native(p: &Path) -> bool {
-    let mut b = [0u8; 4];
-    let Ok(mut f) = std::fs::File::open(p) else {
-        return false;
+/// `p` opened to read, when it is a regular file: anything else (a FIFO, a socket, a device, a
+/// directory) is refused by its metadata before it is opened, the open never waits (unix:
+/// `O_NONBLOCK`, so a FIFO swapped in after that check opens at once), and the opened file itself
+/// must be a regular file again (unix: `fstat`; Windows: a disk file, not a pipe or a console).
+fn open_regular(p: &Path) -> Option<(std::fs::File, std::fs::Metadata)> {
+    if !std::fs::metadata(p).ok()?.is_file() {
+        return None;
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NONBLOCK | libc::O_NOCTTY);
+    let f = o.open(p).ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK};
+        // SAFETY: GetFileType on a handle this File owns and keeps open for the call.
+        if unsafe { GetFileType(f.as_raw_handle() as _) } != FILE_TYPE_DISK {
+            return None;
+        }
+    }
+    Some((f, m))
+}
+
+/// Which file this is, beyond its size and modification time (anyone who can write a file can
+/// set those back): unix its device, inode and status-change time, which the kernel sets on every
+/// write, rename and `utimes` and no call sets back.
+#[cfg(unix)]
+fn identity(_f: &std::fs::File, m: &std::fs::Metadata) -> Option<Vec<String>> {
+    use std::os::unix::fs::MetadataExt;
+    Some(vec![
+        m.dev().to_string(),
+        m.ino().to_string(),
+        format!("{}.{:09}", m.ctime(), m.ctime_nsec()),
+    ])
+}
+
+/// Windows: the volume serial number, the file index and the change time (updated on every write
+/// and attribute change, and not settable through the usual time-setting calls).
+#[cfg(windows)]
+fn identity(f: &std::fs::File, _m: &std::fs::Metadata) -> Option<Vec<String>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO,
     };
+    let h = f.as_raw_handle() as _;
+    // SAFETY: both calls only write into the zeroed plain-data structs passed with their sizes,
+    // on a handle this File owns and keeps open for the calls.
+    let (by, basic) = unsafe {
+        let mut by: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        let mut basic: FILE_BASIC_INFO = std::mem::zeroed();
+        if GetFileInformationByHandle(h, &mut by) == 0
+            || GetFileInformationByHandleEx(
+                h,
+                FileBasicInfo,
+                (&mut basic as *mut FILE_BASIC_INFO).cast(),
+                std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+            ) == 0
+        {
+            return None;
+        }
+        (by, basic)
+    };
+    Some(vec![
+        by.dwVolumeSerialNumber.to_string(),
+        ((u64::from(by.nFileIndexHigh) << 32) | u64::from(by.nFileIndexLow)).to_string(),
+        basic.ChangeTime.to_string(),
+    ])
+}
+
+#[cfg(not(any(unix, windows)))]
+fn identity(_f: &std::fs::File, _m: &std::fs::Metadata) -> Option<Vec<String>> {
+    Some(Vec::new())
+}
+
+/// A Mach-O, ELF or PE file (by its first bytes), as opposed to a script. Only a regular file,
+/// opened without waiting (see [`open_regular`]).
+#[cfg(test)]
+fn is_native(p: &Path) -> bool {
+    open_regular(p).is_some_and(|(mut f, _)| native_header(&mut f))
+}
+
+/// The first bytes of an opened regular file: a Mach-O, ELF or PE header.
+fn native_header(f: &mut std::fs::File) -> bool {
+    let mut b = [0u8; 4];
     if f.read_exact(&mut b).is_err() {
         return false;
     }
@@ -515,12 +641,14 @@ mod tests {
         assert_eq!(fresh.inventory.infos[0].version.as_deref(), Some("1.2.4"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_saved_answer_is_served_at_once_as_provisional() {
-        let dir = tempfile::tempdir().unwrap();
+        // The test binary itself is a native executable. It is never run here: Provisional takes
+        // the saved answer under its real key, and says it must be read again.
+        let exe = std::env::current_exe().unwrap();
+        assert!(is_native(&exe));
         let home = tempfile::tempdir().unwrap();
-        let (m, _) = cat_agent(dir.path(), "cat2", "1.2.3");
+        let m = manifest("nat", &exe);
         plant(home.path(), &m, "9.9.9");
         let reg = Registry::from_manifests(vec![m]);
         let first = read(&reg, Some(home.path()), Reuse::Provisional);
