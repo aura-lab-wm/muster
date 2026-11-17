@@ -69,6 +69,36 @@ describe("a read on its way when the socket comes back (round 4 #1)", () => {
   });
 });
 
+describe("a retry on its way across a second recovery (Astra round 5)", () => {
+  it("fails after the socket came back again: asked again for that recovery too", async () => {
+    vi.useFakeTimers();
+    const { sock, back } = lostConnection();
+    const cache = createQueryCache();
+    const off = retryFailedOnReconnect(cache);
+    cache.subscribe("fleet", () => undefined);
+    let rejectFirst!: (e: Error) => void;
+    let rejectRetry!: (e: Error) => void;
+    const fn = vi.fn()
+      .mockImplementationOnce(() => new Promise((_, r) => { rejectFirst = r; }))
+      .mockImplementationOnce(() => new Promise((_, r) => { rejectRetry = r; }))
+      .mockImplementation(() => Promise.resolve(["row"]));
+    const first = cache.fetch("fleet", fn).catch(() => undefined);
+    back(); // recovery 1 while the first read is on its way
+    rejectFirst(new Error("refused"));
+    await first;
+    await vi.advanceTimersByTimeAsync(0); // the retry starts
+    expect(fn).toHaveBeenCalledTimes(2);
+    FakeWs.all.at(-1)!.onclose!(); // lost again while the retry is on its way...
+    back(); // ...and recovery 2
+    rejectRetry(new Error("refused again"));
+    await vi.runAllTimersAsync();
+    expect(fn).toHaveBeenCalledTimes(3);
+    expect(cache.peek("fleet")).toEqual(["row"]);
+    off();
+    sock.close();
+  });
+});
+
 describe("a loader fills only its own key (round 4 #2: seven days stored as today)", () => {
   it("Today fails, switch to 7 days (fails), reconnect: money:today and the top bar keep today's value", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

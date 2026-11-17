@@ -97,9 +97,10 @@ export function createQueryCache(clock: () => number = () => Date.now()): QueryC
         (err: unknown) => {
           if (e.gen !== gen) return replaced(() => { throw err; });
           e.error = err instanceof Error ? err.message : String(err);
-          // begun before the socket came back, failed after: asked again once (with this key's own loader) while a
-          // screen shows it
-          if (!opts.retried && recoveryEpoch() > epoch && e.subs.size > 0) {
+          // begun before the socket came back, failed after: asked again (with this key's own loader) while a screen
+          // shows it. Once per recovery: the retry starts in the current recovery, so it is asked again only if the
+          // socket comes back once more before it fails (never a loop within one recovery)
+          if (recoveryEpoch() > epoch && e.subs.size > 0) {
             queueMicrotask(() => { if (m.get(key) === e && e.gen === gen) void cache.fetch(key, fn, { force: true, retried: true }).catch(() => undefined); });
           }
           throw err;
