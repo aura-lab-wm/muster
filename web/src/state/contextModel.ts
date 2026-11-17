@@ -182,13 +182,6 @@ function cleanView(v: ContextView, fallbackMax?: number | null): ContextView {
   };
 }
 
-/** How many times the used part is stretched in the zoomed stack: the stack's height over the used part's height on the full bar. */
-export function zoomFactor(total: number, max: number, fullH: number, stackH: number): number {
-  if (!(total > 0) || !(max > 0) || !(fullH > 0) || !(stackH > 0)) return 1;
-  const z = stackH / (fullH * (Math.min(total, max) / max));
-  return Number.isFinite(z) ? Math.min(z, 1e6) : 1;
-}
-
 /** Heights for rows of these tokens that add up to `total`; a small row keeps `min` and the others share the rest. */
 export function rowHeights(tokens: number[], total: number, min: number): number[] {
   const fixed = new Array<boolean>(tokens.length).fill(false);

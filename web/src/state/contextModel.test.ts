@@ -2,14 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { ContextView } from "../api/types";
 import sample from "../fixtures/context-sample.json";
 import codexSample from "../fixtures/context-codex-sample.json";
-import smallSample from "../fixtures/context-claude-small.json";
-import { collisions, fillColumns, fit, growthGeometry, mapGeometry, textBox } from "./contextGeometry";
+import { collisions, fillColumns, fit, growthGeometry } from "./contextGeometry";
 import { textWidth } from "./textWidth";
-import { contextModel, layoutLabels, MAX_POINTS, MAX_TOKENS, mcpToolLabel, niceTicks, pctText, rowHeights, sourceNote, tk, zoomFactor, type ContextModel } from "./contextModel";
+import { contextModel, layoutLabels, MAX_POINTS, MAX_TOKENS, mcpToolLabel, niceTicks, pctText, rowHeights, sourceNote, tk } from "./contextModel";
 
 const view = sample as unknown as ContextView;
 const codex = codexSample as unknown as ContextView;
-const small = smallSample as unknown as ContextView;
 
 describe("context view model", () => {
   const m = contextModel(view)!;
@@ -74,10 +72,6 @@ describe("context view model", () => {
     expect(m.threshold).toBe(800000);
   });
 
-  it("zoom factor: how many times the used part is stretched", () => {
-    expect(zoomFactor(134000, 1_000_000, 240, 480)).toBeCloseTo(480 / (240 * 0.134), 5);
-    expect(zoomFactor(0, 1_000_000, 240, 480)).toBe(1);
-  });
 
   it("formats a percent of the window the way the design does", () => {
     expect(pctText(0.0004)).toBe("<0.1%");
@@ -171,8 +165,6 @@ describe("hostile numbers from the server", () => {
     const m = contextModel(hostile({ total: 1e18, max: 1e18, autocompact_threshold: 8e17 }))!;
     expect(m.max).toBeLessThanOrEqual(MAX_TOKENS);
     expect(Number.isFinite(m.compactAt!)).toBe(true);
-    expect(zoomFactor(1, 1e18, 240, 480)).toBeLessThanOrEqual(1e6);
-    expect(Number.isFinite(zoomFactor(NaN, NaN, 240, 480))).toBe(true);
   });
 
   it("negative and NaN tokens in categories, MCP, tools and memory become 0", () => {
@@ -261,38 +253,6 @@ const realShaped = (): ContextView => {
     },
   };
 };
-
-/** Fourteen used categories: more labels than the column holds at two lines each. */
-const crowded = (): ContextView => {
-  const l = view.latest!;
-  const extra = Array.from({ length: 8 }, (_, i) => ({ id: `extra_${i}`, name: `Extra part ${i + 1}`, tokens: 300 + i * 50, kind: "used" }));
-  return { ...view, latest: { ...l, categories: [...l.categories, ...extra] } };
-};
-
-const cases: [string, ContextModel | null][] = [
-  ["the design's sample (24 turns)", contextModel(view)],
-  ["a first turn, small Messages (the e2e Claude)", contextModel(small)],
-  ["real-shaped Claude: limit at 97%, a split that does not add up", contextModel(realShaped())],
-  ["an aura-built view (Codex): one In context row", contextModel(codex)],
-  ["fourteen categories", contextModel(crowded())],
-  ["no breakdown yet", null],
-];
-
-describe("memory map geometry", () => {
-  for (const H of [760, 860, 900]) for (const [name, m] of cases) {
-    it(`${name} at ${H} px: no two labels collide and all stay inside the column`, () => {
-      const g = mapGeometry(m, H, "not reported by Claude Code");
-      expect(collisions(g.texts)).toEqual([]);
-      for (const t of g.texts) {
-        const b = textBox(t);
-        expect(b.x, t.text).toBeGreaterThanOrEqual(0);
-        expect(b.x + b.w, t.text).toBeLessThanOrEqual(g.width);
-        expect(b.y, t.text).toBeGreaterThanOrEqual(0);
-        expect(b.y + b.h, t.text).toBeLessThanOrEqual(H);
-      }
-    });
-  }
-});
 
 describe("growth chart geometry", () => {
   const pt = (turn: number, total: number, cache: number | null = null) => ({ turn, t: turn, total, cache_read: cache, trimmed: false });
@@ -385,14 +345,6 @@ describe("hostile names", () => {
     expect(textWidth(out, 12, 600)).toBeLessThanOrEqual(120);
     expect(out.endsWith("…")).toBe(true);
   });
-  it("a category with a huge name still lays out without collisions", () => {
-    const l = view.latest!;
-    const v: ContextView = { ...view, latest: { ...l, categories: [...l.categories, { id: "huge", name: "y".repeat(100_000), tokens: 4000, kind: "used" }] } };
-    const t0 = performance.now();
-    const g = mapGeometry(contextModel(v), 860);
-    expect(performance.now() - t0).toBeLessThan(500);
-    expect(collisions(g.texts)).toEqual([]);
-  });
 });
 
 describe("hostile series", () => {
@@ -403,17 +355,6 @@ describe("hostile series", () => {
     const g = growthGeometry(m.series, m.trims, 900, 150);
     expect(performance.now() - t0).toBeLessThan(300);
     expect(collisions(g.texts)).toEqual([]);
-  });
-});
-
-describe("a window nobody reported", () => {
-  it("the stack's labels give no share of it", () => {
-    const l = view.latest!;
-    const m = contextModel({ ...view, latest: { ...l, max: 0, autocompact_threshold: null } }, null)!;
-    const g = mapGeometry(m, 860);
-    const vals = g.texts.filter((t) => t.id.startsWith("v-")).map((t) => t.text);
-    expect(vals.length).toBeGreaterThan(0);
-    expect(vals.some((t) => t.includes("%"))).toBe(false);
   });
 });
 

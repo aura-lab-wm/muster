@@ -139,7 +139,7 @@ const Body = memo(function Body({ model, core, view, who }: { model: ContextMode
           </div>
           <OverTime model={model} threshold={core?.threshold ?? null} />
         </section>
-        <div className="cx-ledgers" data-panes="ledgers" style={flat ? undefined : { height: ledgerH }}>
+        <div className="cx-ledgers" data-panes="ledgers" style={{ height: ledgerH }}>
           <StartLedger model={model} view={view} core={core} />
           <TurnsLedger model={model} view={view} core={core} />
         </div>
