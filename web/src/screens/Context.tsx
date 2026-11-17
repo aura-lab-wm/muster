@@ -79,7 +79,7 @@ export function ContextScreen({ id }: { id: string }) {
             </span>
             <span className="cx-live" role="status">
               <i className={`cx-dot${live ? "" : " off"}`} aria-hidden="true" />
-              {error && !view ? `Could not read: ${error}` : turn != null ? <>{live ? "updated after" : "ended ·"} turn {turn} · <Ago since={changedAt} /></> : live ? "waiting for the first turn" : view ? "session ended" : "reading…"}
+              {error && !view ? `Could not read: ${error}` : turn != null ? live ? <>updated after turn {turn} · <Ago since={changedAt} /></> : `ended after turn ${turn}` : live ? "waiting for the first turn" : view ? "session ended" : "reading…"}
             </span>
             <button type="button" className="cx-btn" onClick={refresh} disabled={refreshing || !live} aria-busy={refreshing || undefined} title={!live ? "The session has ended" : undefined}>
               <RefreshIcon />{refreshing ? "Refreshing…" : "Refresh"}
