@@ -1,7 +1,7 @@
 // The Context window (#/context/<session>): its own window, no app nav. Left: the memory map (a full-scale bar, a funnel,
 // the zoomed stack of what is in context, the deferred ghost). Right: header, KPIs, growth, tool calls, MCP, on demand,
 // memory. Colours come from the tokens only; the stack shades are mixes of them (see styles/context.css).
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { ContextView } from "../api/types";
 import { Chip } from "../components/ui";
@@ -9,49 +9,12 @@ import { displayOf, sizeTag, tokens, whereName } from "../format";
 import { contextModel, layoutLabels, niceTicks, pctText, rowHeights, tk, zoomFactor, type ContextModel, type StackRow } from "../state/contextModel";
 import { useRoutes } from "../state/routes";
 import { useAsync, useStore } from "../state/store";
+import { useContextView } from "../state/useContextView";
 import { tildePath, middleEllipsis, userHome } from "../format";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // ---- data ------------------------------------------------------------------------------------------
-
-/** The session's ContextView: fetched on open, on focus, and (debounced) whenever a usage or context_usage event arrives. */
-function useContextView(id: string, watch: number) {
-  const [view, setView] = useState<ContextView | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [changedAt, setChangedAt] = useState(() => Date.now());
-  const inflight = useRef(false);
-  const again = useRef(false);
-  const lastKey = useRef("");
-  const load = useCallback(async () => {
-    if (inflight.current) { again.current = true; return; }
-    inflight.current = true;
-    try {
-      const v = await api.context(id);
-      const key = `${v.latest?.turn ?? "-"}:${v.latest?.total ?? "-"}:${v.series.length}:${v.live}`;
-      if (key !== lastKey.current) { lastKey.current = key; setChangedAt(Date.now()); }
-      setView(v); setError(null);
-    } catch (e) { setError(errText(e)); }
-    finally {
-      inflight.current = false;
-      if (again.current) { again.current = false; void load(); }
-    }
-  }, [id]);
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    const on = () => { if (document.visibilityState === "visible") void load(); };
-    window.addEventListener("focus", on);
-    document.addEventListener("visibilitychange", on);
-    return () => { window.removeEventListener("focus", on); document.removeEventListener("visibilitychange", on); };
-  }, [load]);
-  const first = useRef(true);
-  useEffect(() => {
-    if (first.current) { first.current = false; return; }
-    const t = setTimeout(() => void load(), 350);
-    return () => clearTimeout(t);
-  }, [watch, load]);
-  return { view, error, changedAt, reload: load };
-}
 
 function useNow(ms = 1000): number {
   const [n, setN] = useState(() => Date.now());
@@ -87,8 +50,10 @@ export function ContextScreen({ id }: { id: string }) {
   const summary = sessions.find((s) => s.id === id) ?? null;
   const log = logs[id];
   useEffect(() => { select(id); return () => select(null); }, [id, select]);
-  const watch = (log?.counts.usage ?? 0) + (log?.counts.context_usage ?? 0);
-  const { view, error, changedAt, reload } = useContextView(id, watch);
+  // live: read once, then the server's pushes (contract C3)
+  const { view, error, refresh: reload } = useContextView(id);
+  const [openedAt] = useState(() => Date.now());
+  const changedAt = view?.changed_at ?? openedAt;
   const detail = useAsync(() => api.session(id), [id]);
   const doc = useRoutes(summary?.agent ?? "claude");
   const route = doc?.routes.find((r) => r.id === summary?.route) ?? null;
@@ -104,7 +69,8 @@ export function ContextScreen({ id }: { id: string }) {
   const refresh = async () => {
     if (busy) return;
     setBusy(true);
-    try { await api.contextRefresh(id); window.setTimeout(() => void reload(), 1200); }
+    // the new breakdown comes back as a push; the read is for an older server that does not push
+    try { await api.contextRefresh(id); window.setTimeout(() => reload(), 1200); }
     catch (e) { say(errText(e)); }
     finally { window.setTimeout(() => setBusy(false), 800); }
   };
@@ -129,7 +95,7 @@ export function ContextScreen({ id }: { id: string }) {
             <span className="cx-sp" />
             <span className="cx-live" role="status">
               <i className={`cx-dot${live ? "" : " off"}`} aria-hidden="true" />
-              {error && !view ? `Could not read: ${error}` : model?.turn != null && view?.latest ? `${live ? "updated" : "session ended; last breakdown"} after turn ${model.turn} · ${ago(now - changedAt)}` : live ? "waiting for the first turn" : "session ended"}
+              {error && !view ? `Could not read: ${error}` : model?.turn != null && view?.latest ? `${live ? "updated" : "session ended; last breakdown"} ${view.latest_in_turn ? "during" : "after"} turn ${model.turn} · ${ago(now - changedAt)}` : live ? "waiting for the first turn" : "session ended"}
             </span>
             <button type="button" className="cx-btn" onClick={() => void refresh()} disabled={busy || !live} aria-busy={busy || undefined} title={!live ? "The session has ended" : undefined}>
               <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.1M13.5 2.5v3h-3" /></svg>
@@ -204,7 +170,7 @@ function Growth({ model }: { model: ContextModel }) {
   const area = s.length ? `${line} L${x(s.length - 1).toFixed(1)},${y(0)} L${x(0).toFixed(1)},${y(0)} Z` : "";
   const cache = s.map((p, i) => (p.cache_read == null ? null : `${x(i).toFixed(1)},${y(Math.min(p.cache_read, top)).toFixed(1)}`));
   const cachePath = cache.reduce<string>((d, pt2, i) => (pt2 == null ? d : `${d}${cache[i - 1] == null || i === 0 ? "M" : "L"}${pt2} `), "");
-  const xt = s.length ? [0, 1, 2, 3, 4].map((k) => Math.round((k * (s.length - 1)) / 4)).filter((v, i, a) => a.indexOf(v) === i) : [];
+  const xt = s.length ? [0, 1, 2, 3, 4].map((k) => Math.round((k * (s.length - 1)) / 4)).filter((v, i, a) => a.indexOf(v) === i).filter((v, i, a) => i === 0 || s[v].turn !== s[a[i - 1]].turn) : [];
   const first = s[0], last = s[s.length - 1];
   const clampX = (v: number) => Math.max(pl + 30, Math.min(W - pr - 30, v));
   return (
@@ -212,11 +178,12 @@ function Growth({ model }: { model: ContextModel }) {
       <div className="cx-ct">
         <span className="lab">Grew over {last ? last.turn : 0} turn{last && last.turn === 1 ? "" : "s"}</span>
         <span className="cx-leg"><span><i />context total</span><span><i className="c" />cache read</span>{model.trims.length > 0 && <span><i className="t" />trim: tool results cleared</span>}</span>
-        {first && last && s.length > 1 && <span className="sum">{tokens(first.total)} at turn {first.turn} → {tokens(last.total)} now</span>}
+        {/* always there (a no-break space when empty): the header's line box, and so the layout, is the same for every agent */}
+        <span className="sum">{first && last && s.length > 1 ? `${tokens(first.total)} at turn ${first.turn} → ${tokens(last.total)} now` : "\u00a0"}</span>
       </div>
       <div ref={ref} className="cx-chart">
         {s.length === 0 ? <div className="cx-none">No usage reported yet</div> : (
-          <svg width={W} height={H} role="img" aria-label={`Context grew from ${tokens(first.total)} to ${tokens(last.total)} over ${s.length} turns`}>
+          <svg width={W} height={H} role="img" aria-label={`Context grew from ${tokens(first.total)} to ${tokens(last.total)} over ${new Set(s.map((p) => p.turn)).size} turns (${s.length} API calls)`}>
             {ticks.map((t) => (
               <g key={t}><line className="gr" x1={pl} x2={W - pr} y1={y(t)} y2={y(t)} /><text className="t3 e" x={pl - 6} y={y(t) + 4}>{t === 0 ? "0" : tokens(t)}</text></g>
             ))}
@@ -224,10 +191,10 @@ function Growth({ model }: { model: ContextModel }) {
             <path className="cl" d={cachePath} />
             <path className="tl2" d={line} />
             {model.trims.map((t) => {
-              const i = s.findIndex((p) => p.turn === t.turn);
-              if (i < 0) return null;
+              const i = t.at;
+              if (i < 0 || i >= s.length) return null;
               return (
-                <g key={t.turn}>
+                <g key={i}>
                   <line className="tl" x1={x(i)} x2={x(i)} y1={y(t.total) - 16} y2={y(t.total)} />
                   <circle className="td" cx={x(i)} cy={y(t.total)} r="4" />
                   <text className="t2 m" x={clampX(x(i))} y={y(t.total) - 20}>trim −{tokens(t.drop)}</text>
@@ -256,7 +223,7 @@ function Tools({ model, who }: { model: ContextModel; who: string }) {
   const calls = model.kpis.toolCalls ?? 0;
   return (
     <section className="cx-card cx-tools" aria-label="Tool calls">
-      <div className="cx-ct"><span className="lab">Tool calls</span><span className="sum">{calls} call{calls === 1 ? "" : "s"} · {model.hasToolTokens ? `${tk(model.toolsTokens)} tokens (call + result)` : `tokens ${NR(who)}`}{more > 0 ? ` · ${more} more tool${more === 1 ? "" : "s"} not shown` : ""}</span></div>
+      <div className="cx-ct"><span className="lab">Tool calls</span><span className="sum">{calls} call{calls === 1 ? "" : "s"} · {model.hasToolTokens ? `${model.toolTokensEst ? "≈" : ""}${tk(model.toolsTokens)} tokens (call + result${model.toolTokensEst ? ", aura estimate" : ""})` : `tokens ${NR(who)}`}{more > 0 ? ` · ${more} more tool${more === 1 ? "" : "s"} not shown` : ""}</span></div>
       <div className="cx-tr hd"><span>TOOL</span><span>CALLS</span><span>TOKENS</span></div>
       <div className="cx-tbody">
       {rows.length === 0 && <div className="cx-none">No tool call yet</div>}
@@ -264,7 +231,7 @@ function Tools({ model, who }: { model: ContextModel; who: string }) {
         <div className="cx-tr" key={r.label}>
           <span className="code nm" title={r.label}>{r.label}</span>
           <span className="cx-cell"><span className="num">{r.calls}</span><span className="bt"><span className="bf" style={{ width: `${(r.calls / maxC) * 100}%` }} /></span></span>
-          <span className="cx-cell"><span className="num">{model.hasToolTokens ? tk(r.tokens) : "–"}</span><span className="bt"><span className="bf" style={{ width: `${(r.tokens / maxT) * 100}%` }} /></span></span>
+          <span className="cx-cell"><span className="num">{model.hasToolTokens ? `${r.est ? "≈" : ""}${tk(r.tokens)}` : "–"}</span><span className="bt"><span className="bf" style={{ width: `${(r.tokens / maxT) * 100}%` }} /></span></span>
         </div>
       ))}
       </div>

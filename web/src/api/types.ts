@@ -268,17 +268,26 @@ export interface ContextSnapshot {
     tools_by_type: { name: string; tokens: number }[];
     attachments_by_type: { name: string; tokens: number }[];
   };
-  tool_calls: { name: string; calls: number }[];
+  /** Calls per tool, counted by aura for every agent. `server`: the MCP server of an MCP tool. Where the agent reports no
+   *  per-tool tokens, aura's estimates (chars / 4 of what the calls sent and got back), always with `est: true`. */
+  tool_calls: { name: string; calls: number; server?: string; call_tokens?: number; result_tokens?: number; est?: boolean }[];
 }
 
-/** One point of the growth line: the context after a turn (from usage events, any agent). */
+/** One point of the growth line: the context of one API call (from usage events, any agent; one per turn for an agent
+ *  that reports once per turn). */
 export interface ContextPoint {
+  /** 1, 2, ... over the session (pushes replace points from a number on). */
+  n?: number;
   turn: number;
+  /** The API call inside its turn (1, 2, ...; 0 = before the first prompt). */
+  call?: number;
   t: number;
   total: number;
   cache_read: number | null;
   /** The total fell without a compaction (e.g. old tool results cleared). */
   trimmed: boolean;
+  /** The turn's last point (its boundary). */
+  end?: boolean;
 }
 
 /** GET /api/v1/sessions/{id}/context. The same shape for EVERY agent (the UI never branches on the agent). */
@@ -301,6 +310,28 @@ export interface ContextView {
   reason: string | null;
   latest: ContextSnapshot | null;
   series: ContextPoint[];
+  /** The latest breakdown was taken while a turn ran (Claude is asked during a turn too). */
+  latest_in_turn?: boolean;
+  /** The turn in progress: its API calls (points) and tool calls so far; null between turns. */
+  running?: { turn: number; api_calls: number; tool_calls: number; mcp_calls: number } | null;
+  /** Tool and MCP calls of each finished turn. */
+  turn_tools?: { turn: number; calls: number; mcp_calls: number }[];
+  /** +1 on every change (live sessions); a push with a revision not above the view's is old. */
+  rev?: number;
+  /** When the view last changed (unix ms; live sessions only). */
+  changed_at?: number | null;
+}
+
+/** WS `context`: a live session's view changed. `view` is the document without its series, and without `latest` or
+ *  `turn_tools` when unchanged since the previous push (keep the ones held); `points` are the series points numbered
+ *  `from` and up (new or changed since the last push). */
+export interface ContextPush {
+  type: "context";
+  session: string;
+  rev: number;
+  from: number;
+  view: Omit<ContextView, "series" | "latest" | "turn_tools"> & { latest?: ContextView["latest"]; turn_tools?: ContextView["turn_tools"] };
+  points: ContextPoint[];
 }
 
 /** GET /api/v1/sessions/{id}/statusline */
@@ -365,6 +396,8 @@ export interface SeqEvent {
 
 export type WsMessage =
   | { type: "event"; session: string; seq: number; event: AuraEvent }
+  /** A live session's context view changed (see ContextPush). */
+  | ContextPush
   | { type: "sessions"; sessions: SessionSummary[] }
   /** The server lagged: expect a fresh snapshot, then replay each live session from its last seq. */
   | { type: "resync" };

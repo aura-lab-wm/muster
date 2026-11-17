@@ -11,6 +11,7 @@ import { createCoalescer, evictAfterFlush, planBatch, type Coalescer, type Msg }
 import { shareState } from "./share";
 import { initSession, reduceAll, reduceEvent, type SessionState } from "./events";
 import { limiter, MAX_FETCHES, planHistory, touchRecent } from "./history";
+import { publishContext } from "./useContextView";
 
 /** How often the session list is re-read from the server (it also is on focus). */
 export const SESSIONS_REFRESH_MS = 15_000;
@@ -238,14 +239,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     liveQueue.current = live;
     const sock = connectWs({
       onState: setConn,
-      onOpen: () => void resync(),
+      onOpen: () => { void resync(); publishContext(null); },
       onMessage: (m: WsMessage) => {
-        if (m.type === "sessions") {
+        if (m.type === "context") {
+          // a live session's Context view changed: the Context window applies it (useContextView)
+          publishContext(m);
+        } else if (m.type === "sessions") {
           dispatch({ t: "sessions", sessions: m.sessions });
           reconcile(m.sessions as SessionRow[]);
         } else if (m.type === "resync") {
           live.flush();
           void resync();
+          publishContext(null);
         } else {
           // An ended session nobody has open has no log here; its transcript loads when opened.
           if (!ref.current.logs[m.session] && ref.current.hist[m.session] === undefined) {

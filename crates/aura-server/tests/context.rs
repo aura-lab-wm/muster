@@ -65,18 +65,26 @@ async fn a_claude_session_serves_the_latest_breakdown_live_and_after_it_ended() 
         live["latest"]["mcp"]["servers"][0]["name"],
         "claude.ai Fake Docs"
     );
-    // the series: one point per turn end, from the turn's last usage event
+    // the series: one point per API call (the fixture's turn makes two), the turn's last marked
     let pts = live["series"].as_array().unwrap();
-    assert_eq!(pts.len(), 2, "{live}");
-    assert_eq!(
-        (pts[0]["turn"].clone(), pts[1]["turn"].clone()),
-        (json!(1), json!(2))
-    );
-    assert!(pts
+    let shape: Vec<(u64, u64, bool)> = pts
         .iter()
-        .all(|p| p["total"].as_u64().unwrap() > 0 && p["trimmed"] == false));
-    // the result's usage is the last of the turn
-    assert_eq!(pts[0]["cache_read"], 2500);
+        .map(|p| {
+            (
+                p["turn"].as_u64().unwrap(),
+                p["call"].as_u64().unwrap(),
+                p["end"] == true,
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [(1, 1, false), (1, 2, true), (2, 1, false), (2, 2, true)],
+        "{live}"
+    );
+    assert!(pts.iter().all(|p| p["total"].as_u64().unwrap() > 0));
+    // a point's cache read is its own call's (1000), not the turn's sum the result carries (2500)
+    assert_eq!(pts[0]["cache_read"], 1000);
 
     // after the session ended and the server restarted, the stored transcript answers the same
     s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
@@ -243,11 +251,11 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
     );
     // the series: usage events give a point per turn
     assert_eq!(v["series"][1]["total"], 1020);
-    // refresh stays Claude's: another agent has nothing to ask for
+    // refresh works for Codex too: its driver asks Codex again (no turn)
     let r = s
         .post(&format!("/api/v1/sessions/{id}/context/refresh"), json!({}))
         .await;
-    assert_eq!(r.status(), 409);
+    assert_eq!(r.status(), 202);
     s.stop().await;
 }
 
@@ -452,5 +460,131 @@ async fn aura_fills_what_grok_does_not_report_from_its_own_conventions() {
         .map(|c| c["tokens"].as_u64().unwrap())
         .sum();
     assert_eq!(used, 1234, "{}", l["categories"]);
+    s.stop().await;
+}
+
+/// The context grows live: a Claude turn of three API calls and two tool calls (the fixture's
+/// `ctxlive` mode answers `get_context_usage` mid-turn, as the real claude does) gets breakdowns
+/// DURING the turn, and the WebSocket carries `context` pushes with the new points before the
+/// turn ends; the turn's end still gets its own breakdown, and the pushes rebuild the document.
+#[tokio::test]
+async fn the_view_grows_during_a_turn_and_is_pushed_over_the_websocket() {
+    let mut argv = fake("agent_claude.py", "ctxlive");
+    argv.extend(["".into(), "1.1".into()]);
+    let s = Srv::new(&[("claude", argv)]).await;
+    let mut ws = s.ws().await;
+    let _ = ws.next().await;
+    let id = s.start_session("claude", "bypass").await;
+    let path = format!("/api/v1/sessions/{id}/context");
+    let first = s.get_json(&path).await;
+    prompt(&s, &id, "run ls then read a.txt").await;
+    let seen = ws.until(|m| is_event(m, &id, "turn_end")).await;
+    let mid_snaps = seen
+        .iter()
+        .filter(|m| is_event(m, &id, "context_usage"))
+        .count();
+    assert!(mid_snaps >= 2, "breakdowns during the turn: {mid_snaps}");
+    let pushes: Vec<&Value> = seen
+        .iter()
+        .filter(|m| m["type"] == "context" && m["session"] == id.as_str())
+        .collect();
+    assert!(
+        pushes.len() >= 3,
+        "pushes during the turn: {}",
+        pushes.len()
+    );
+    assert!(
+        pushes.iter().any(|m| m["view"]["latest_in_turn"] == true),
+        "a pushed view holds a mid-turn breakdown"
+    );
+    assert!(
+        pushes.iter().all(|m| m["view"]["series"].is_null()),
+        "the series travels as points, not whole"
+    );
+    // the breakdown travels only when it changed: the first push carries it, a push of a new
+    // point alone does not
+    assert!(pushes[0]["view"].get("latest").is_some());
+    assert!(
+        pushes
+            .iter()
+            .any(|m| m["view"].get("latest").is_none()
+                && !m["points"].as_array().unwrap().is_empty()),
+        "a point-only push leaves the breakdown out"
+    );
+    // the pushes rebuild the series the document has (points numbered `from` and up replace)
+    let after = ws
+        .until(|m| is_event(m, &id, "context_usage") && m["event"]["snapshot"]["total"] == 17_600)
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let mut series: Vec<Value> = first["series"].as_array().unwrap().clone();
+    let mut rev = first["rev"].as_u64().unwrap();
+    let mut more = vec![];
+    let mut latest = first["latest"].clone();
+    while let Ok(Ok(Some(Ok(m)))) = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        futures_util::StreamExt::next(&mut ws.0),
+    )
+    .await
+    .map(Ok::<_, ()>)
+    {
+        if let tokio_tungstenite::tungstenite::Message::Text(t) = m {
+            more.push(serde_json::from_str::<Value>(t.as_str()).unwrap());
+        }
+    }
+    for m in seen.iter().chain(after.iter()).chain(more.iter()) {
+        if m["type"] != "context" || m["session"] != id.as_str() {
+            continue;
+        }
+        let from = m["from"].as_u64().unwrap();
+        assert!(m["rev"].as_u64().unwrap() > rev, "revisions grow");
+        rev = m["rev"].as_u64().unwrap();
+        let last = series.last().map_or(0, |p| p["n"].as_u64().unwrap());
+        assert!(
+            from <= last + 1,
+            "no point is skipped: from {from} after {last}"
+        );
+        series.retain(|p| p["n"].as_u64().unwrap() < from);
+        series.extend(m["points"].as_array().unwrap().iter().cloned());
+        if let Some(l) = m["view"].get("latest") {
+            latest = l.clone();
+        }
+    }
+    let v = s.get_json(&path).await;
+    assert_eq!(
+        Value::Array(series),
+        v["series"],
+        "the pushes rebuild the document"
+    );
+    assert_eq!(latest, v["latest"], "and its breakdown");
+    let pts = v["series"].as_array().unwrap();
+    assert_eq!(pts.len(), 3, "one point per API call: {v}");
+    assert_eq!(pts[2]["end"], true);
+    // the turn's end breakdown came after the turn (15.7k + Messages 1000 x turn 1 + 300 x 3 calls)
+    assert_eq!(v["latest"]["total"], 17_600);
+    assert_eq!(v["latest_in_turn"], false);
+    assert_eq!(
+        v["turn_tools"],
+        json!([{"turn": 1, "calls": 2, "mcp_calls": 0}])
+    );
+    // the session's end is pushed (`live` turns false), and only once
+    s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
+        .await;
+    ws.until(|m| {
+        m["type"] == "context" && m["session"] == id.as_str() && m["view"]["live"] == false
+    })
+    .await;
+    let mut again = 0;
+    while let Ok(Some(Ok(m))) = tokio::time::timeout(
+        std::time::Duration::from_millis(800),
+        futures_util::StreamExt::next(&mut ws.0),
+    )
+    .await
+    {
+        if let tokio_tungstenite::tungstenite::Message::Text(t) = m {
+            let m: Value = serde_json::from_str(t.as_str()).unwrap();
+            again += usize::from(m["type"] == "context" && m["session"] == id.as_str());
+        }
+    }
+    assert_eq!(again, 0, "no second push of the same end");
     s.stop().await;
 }

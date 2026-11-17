@@ -1081,8 +1081,25 @@ fn ingest(st: &AppState, lv: &Live, ev: &Event) {
 
 /// Drains one session's events into its log and the WebSocket.
 async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
-    while let Some(ev) = rx.recv().await {
-        ingest(&st, &lv, &ev);
+    // the session's context view goes to the WebSocket as it changes (context.rs, `Pusher`)
+    let mut ctx = crate::context::Pusher::default();
+    loop {
+        let due = ctx.due();
+        tokio::select! {
+            ev = rx.recv() => match ev {
+                Some(ev) => {
+                    ingest(&st, &lv, &ev);
+                    ctx.note(&st, &lv);
+                }
+                None => break,
+            },
+            _ = async {
+                match due {
+                    Some(d) => tokio::time::sleep_until(d.into()).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => ctx.fire(&st, &lv),
+        }
     }
     {
         let mut s = lock(&lv.state);
@@ -1091,6 +1108,8 @@ async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
             s.active = false;
         }
     }
+    // the session ended: `live` changed
+    ctx.fire(&st, &lv);
     let st2 = st.clone();
     let _ = blocking(move || st2.refresh_recent()).await;
     st.publish_sessions();

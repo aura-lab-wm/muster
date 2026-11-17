@@ -58,7 +58,12 @@ on a Claude plan route.
    - **The event.** When the context answer arrives (wait at most 3 s for the MCP answer, then go
      on without it), emit `Body::ContextUsage { snapshot }`.
    - **When.** Send it automatically after every turn's `result` in a Claude session, as well as
-     on demand.
+     on demand, and (2026-11-16, p10 ctx-live) WHILE a turn runs: after each main-agent API call
+     that goes on to a tool (`message_delta.stop_reason` not `end_turn`/`stop_sequence`/`refusal`)
+     and after each main-agent tool result; one request in flight, at most one per 2 s, the turn's
+     end still asked for after its `result`. A mid-turn snapshot's `turn` is the running turn.
+     PROVEN on claude 2.1.326 (real Haiku 5.5 turn with two Bash calls): answers 0.3-0.5 s after
+     the call, the turn ran on.
    - **Mapping** into the frozen types:
      - category `id`: use the agent's id; if it has none, derive snake_case from the name;
      - `~/` for the user's home in memory file paths;
@@ -72,11 +77,32 @@ on a Claude plan route.
 2. **Server** (`crates/aura-server`): the same auth and CSRF rules as every other session route.
    - **`GET /api/v1/sessions/{id}/context`** returns a `ContextView`:
      - `latest` is the last `context_usage` event in the session log, live or ended;
-     - `series` has one point per turn end, from the turn's last `usage` event (`context_used`,
-       `cache_read`); `trimmed` means the total fell with no `compaction` event in between;
+     - `series` has one point per API call (2026-11-16: each `usage` event with `context_used`;
+       one per turn for an agent that reports once per turn): `n` (1, 2, ... over the session),
+       `turn`, `call` (1, 2, ... inside the turn; 0 = before the first prompt), `t`, `total`,
+       `cache_read` (the call's own: a figure above `total` is a turn's sum and is dropped),
+       `trimmed` (the total fell with no `compaction` event in between), `end` (the turn's last);
+       a usage that repeats the running turn's last total (Claude's `result`) adds no point;
+     - `latest_in_turn` (the breakdown was taken while a turn ran), `running` (`{turn, api_calls,
+       tool_calls, mcp_calls}` of the turn in progress, else null), `turn_tools` (`[{turn, calls,
+       mcp_calls}]` per finished turn), `rev` (+1 per change), `changed_at` (unix ms, live only);
+     - `latest.tool_calls[]`: `{name, calls, server?}` for every agent; where the snapshot has no
+       per-tool tokens, aura adds `call_tokens`, `result_tokens` (chars/4 of the title + diff and of
+       the output) and `est: true`; every `latest.mcp.servers[]` entry carries `calls`;
+     - MCP attribution: `mcp__<server>__<tool>`, and for an ACP tool named only by its kind, the
+       title forms `mcp__s__t`, `MCPTool(s__t)` and `t (s MCP Server)` (INFERRED forms);
      - for agents other than Claude: `supported:false`, `reason` set, `series` still filled.
    - **`POST /api/v1/sessions/{id}/context/refresh`** sends `Command::ContextUsage` to a live Claude
      session. It answers 202, or 409 if the session is not live or not Claude.
+   - **Live push (WS `/ws`).** Every change of a live session's view goes out as
+     `{"type":"context","session","rev","from","view","points"}`, at most one per 250 ms per
+     session: `view` is the document without `series` (and without `latest` / `turn_tools` when
+     unchanged since the previous push), `points` the points numbered `from` and up. A page holding
+     points up to `from - 1` drops its points from `from` on and appends these; a larger `from`, a
+     reconnect or a `resync` reads the document again (`web/src/state/useContextView.ts`).
+   - **CLI.** `aura sessions context <id> --watch [--json]` follows the session's transcript
+     (`transcript::read_from`, by offset): the breakdown, then one line (or document) per change,
+     until the session ends.
    - **`GET /api/v1/sessions/{id}/statusline?cols=N`** returns a `StatusLineView`:
      - **Claude sessions only.** The command comes ONLY from the `statusLine` setting, read with
        Claude Code's precedence: `<cwd>/.claude/settings.local.json` > `<cwd>/.claude/settings.json`

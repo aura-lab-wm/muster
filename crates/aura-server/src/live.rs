@@ -371,7 +371,14 @@ impl LState {
             }
             _ => {}
         }
+        let rev = self.ctx.rev();
         self.ctx.feed(&row);
+        if self.ctx.rev() != rev {
+            self.ctx.changed_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_millis() as u64);
+        }
         row
     }
 

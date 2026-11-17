@@ -171,6 +171,9 @@ pub fn session_context(reg: &Registry, aura_home: &Path, id: &str) -> Option<Val
     crate::context::stored(reg, aura_home, &aura_core::paths::home(), id)
 }
 
+/// Follows a session's context as its transcript grows (`aura sessions context <id> --watch`).
+pub use crate::context::Watch as ContextWatch;
+
 /// `GET /api/v1/sessions/{id}/changes` of a recorded session.
 pub fn session_changes(aura_home: &Path, id: &str) -> Result<Value, String> {
     let cwd = api::recorded_cwd(aura_home, id).ok_or("no such session")?;

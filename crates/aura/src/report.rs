@@ -298,9 +298,18 @@ pub fn cost_words(c: &Value) -> Option<String> {
 /// session. `--refresh` asks a LIVE session for a fresh breakdown, which only the process that
 /// runs the session can do (the web UI's Refresh button or `POST .../context/refresh`); this
 /// command has no live session, so it says so and prints the recorded one.
-pub fn session_context(reg: &Registry, query: &str, json: bool, refresh: bool) -> Result<ExitCode> {
+pub fn session_context(
+    reg: &Registry,
+    query: &str,
+    json: bool,
+    refresh: bool,
+    watch: bool,
+) -> Result<ExitCode> {
     let home = aura_core::paths::aura_home();
     let id = crate::sessions::resolve_session(&home, query)?;
+    if watch {
+        return watch_context(reg, &home, &id, json);
+    }
     let Some(d) = report::session_context(reg, &home, &id) else {
         bail!("session {id} has no launch row in {}", home.display());
     };
@@ -313,6 +322,151 @@ pub fn session_context(reg: &Registry, query: &str, json: bool, refresh: bool) -
     }
     print!("{}", context_text(&id, &d));
     Ok(ExitCode::SUCCESS)
+}
+
+/// `aura sessions context <id> --watch`: the session's transcript is followed as it grows (any aura
+/// process records it: the web UI, the desktop app, `aura run`), so this needs no server and no
+/// token. The whole breakdown first, then one line per change (`--json`: one document per change),
+/// until the session ends.
+fn watch_context(reg: &Registry, home: &std::path::Path, id: &str, json: bool) -> Result<ExitCode> {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let Some(mut w) = report::ContextWatch::open(reg, home, &aura_core::paths::home(), id) else {
+        bail!("session {id} has no launch row in {}", home.display());
+    };
+    let mut prev: Option<Value> = None;
+    // a change the line does not show (a tool's output, a breakdown of the same size) prints nothing
+    let mut said = String::new();
+    let mut checked = Instant::now();
+    loop {
+        let ended = if checked.elapsed() >= Duration::from_secs(2) || prev.is_none() {
+            checked = Instant::now();
+            w.ended()
+        } else {
+            false
+        };
+        if let Some(v) = w.poll() {
+            let mut out = std::io::stdout().lock();
+            if json {
+                let _ = writeln!(out, "{v}");
+            } else {
+                match &prev {
+                    None => {
+                        let _ = write!(out, "{}", context_text(id, &v));
+                        if v["live"] == true {
+                            let _ = writeln!(out, "watching (one line per change; Ctrl-C stops)");
+                        }
+                    }
+                    Some(p) => {
+                        let line = context_line(&v, p, "");
+                        if line != said {
+                            let _ = writeln!(out, "{}{}", clock(), line);
+                            said = line;
+                        }
+                    }
+                }
+            }
+            let _ = out.flush();
+            prev = Some(v);
+        }
+        if ended || prev.as_ref().is_some_and(|v| v["live"] == false) {
+            if !json {
+                println!("the session has ended");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// `HH:MM:SSZ` (UTC) of now.
+fn clock() -> String {
+    let now = aura_core::record::now();
+    format!("{}Z", now.get(11..19).unwrap_or(""))
+}
+
+/// One line of `--watch`: what changed against the view printed before (numbers and fixed words
+/// only, so nothing the agent wrote reaches the terminal).
+pub fn context_line(v: &Value, prev: &Value, at: &str) -> String {
+    let last_total = |d: &Value| {
+        d["series"]
+            .as_array()
+            .and_then(|a| a.last())
+            .and_then(|p| p["total"].as_u64())
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let r = &v["running"];
+    if r.is_object() {
+        let n = r["api_calls"].as_u64().unwrap_or(0);
+        parts.push(format!(
+            "turn {} running · {n} API call{}",
+            r["turn"],
+            if n == 1 { "" } else { "s" }
+        ));
+    } else if v["live"] == false {
+        parts.push("ended".into());
+    } else if let Some(t) = v["series"].as_array().and_then(|a| a.last()) {
+        parts.push(format!("after turn {}", t["turn"]));
+    }
+    let max = v["latest"]["max"].as_u64().unwrap_or(0);
+    if let Some(t) = last_total(v) {
+        let delta = match last_total(prev) {
+            Some(q) if q != t => {
+                let d = t as i64 - q as i64;
+                format!(
+                    " ({}{})",
+                    if d > 0 { "+" } else { "-" },
+                    tok(d.unsigned_abs())
+                )
+            }
+            _ => String::new(),
+        };
+        let of = if max > 0 {
+            format!(" of {}", tok(max))
+        } else {
+            String::new()
+        };
+        parts.push(format!("context {}{delta}{of}", tok(t)));
+    }
+    let calls: u64 = v["latest"]["tool_calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| c["calls"].as_u64().unwrap_or(0))
+        .sum();
+    let mcp: u64 = v["latest"]["mcp"]["servers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| c["calls"].as_u64().unwrap_or(0))
+        .sum();
+    if calls > 0 {
+        parts.push(format!(
+            "{calls} tool call{}{}",
+            if calls == 1 { "" } else { "s" },
+            if mcp > 0 {
+                format!(" ({mcp} MCP)")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    let (lt, pt) = (&v["latest"]["total"], &prev["latest"]["total"]);
+    if v["origin"] == "agent"
+        && lt.is_u64()
+        && (lt != pt || v["latest_in_turn"] != prev["latest_in_turn"])
+    {
+        parts.push(format!(
+            "breakdown {} {}",
+            tok(lt.as_u64().unwrap_or(0)),
+            if v["latest_in_turn"] == true {
+                "during the turn"
+            } else {
+                "after the turn"
+            }
+        ));
+    }
+    format!("{at}  {}", parts.join(" · "))
 }
 
 fn tok(n: u64) -> String {
@@ -441,13 +595,19 @@ pub fn context_text(id: &str, d: &Value) -> String {
             let mut top: Vec<&Value> = servers.iter().collect();
             top.sort_by_key(|x| std::cmp::Reverse(x["tokens"].as_u64().unwrap_or(0)));
             for sv in top.into_iter().take(5) {
+                let calls = sv["calls"].as_u64().unwrap_or(0);
                 let _ = writeln!(
                     o,
-                    "  {:<28}{:>9}  {} · {} tools",
+                    "  {:<28}{:>9}  {} · {} tools{}",
                     nm(&sv["name"]),
                     tok(sv["tokens"].as_u64().unwrap_or(0)),
                     s(&sv["status"]),
-                    sv["tools"]
+                    sv["tools"],
+                    if calls > 0 {
+                        format!(" · {calls} calls")
+                    } else {
+                        String::new()
+                    }
                 );
             }
             let (ld, df) = (
@@ -462,7 +622,14 @@ pub fn context_text(id: &str, d: &Value) -> String {
         let n: u64 = calls.iter().map(|c| c["calls"].as_u64().unwrap_or(0)).sum();
         let _ = writeln!(o, "tool calls: {n}");
         for c in calls.iter().take(8) {
-            let _ = writeln!(o, "  {:<36}{:>6}", nm(&c["name"]), c["calls"]);
+            let est = if c["est"] == true {
+                let t = c["call_tokens"].as_u64().unwrap_or(0)
+                    + c["result_tokens"].as_u64().unwrap_or(0);
+                format!("  ~{} tokens (aura estimate)", tok(t))
+            } else {
+                String::new()
+            };
+            let _ = writeln!(o, "  {:<36}{:>6}{est}", nm(&c["name"]), c["calls"]);
         }
         loaded_text(&mut o, d);
     }
@@ -495,10 +662,18 @@ pub fn context_text(id: &str, d: &Value) -> String {
             .last()
             .map(|p| p["total"].as_u64().unwrap_or(0))
             .unwrap_or(0);
+        let turns = series
+            .iter()
+            .filter_map(|p| p["turn"].as_u64())
+            .filter(|t| *t > 0)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
         let _ = writeln!(
             o,
-            "grew over {} turns to {}{}",
+            "grew over {turns} turn{} ({} point{}, one per API call) to {}{}",
+            if turns == 1 { "" } else { "s" },
             series.len(),
+            if series.len() == 1 { "" } else { "s" },
             tok(last),
             if trims > 0 {
                 format!(" ({trims} trimmed)")
@@ -704,5 +879,31 @@ mod context_tests {
             "{out}"
         );
         assert!(!out.contains('\u{1b}'), "{out:?}");
+    }
+
+    /// `--watch` prints one line per change: the running turn and its API calls, the context of
+    /// the newest point with its growth, the tool and MCP calls, and a new breakdown with when it
+    /// was taken.
+    #[test]
+    fn a_watch_line_says_what_grew() {
+        let prev = serde_json::json!({"origin": "agent", "live": true,
+            "series": [{"n": 1, "turn": 1, "call": 1, "total": 16_000}],
+            "latest": {"total": 17_000, "max": 1_000_000, "tool_calls": [], "mcp": {"servers": []}}, "latest_in_turn": true});
+        let v = serde_json::json!({"origin": "agent", "live": true,
+            "running": {"turn": 1, "api_calls": 2, "tool_calls": 2, "mcp_calls": 1},
+            "series": [{"n": 1, "turn": 1, "call": 1, "total": 16_000}, {"n": 2, "turn": 1, "call": 2, "total": 16_300}],
+            "latest": {"total": 17_300, "max": 1_000_000, "tool_calls": [{"name": "Bash", "calls": 1}, {"name": "mcp__x__y", "calls": 1}],
+                "mcp": {"servers": [{"name": "x", "calls": 1}]}}, "latest_in_turn": true});
+        assert_eq!(
+            context_line(&v, &prev, "12:00:01"),
+            "12:00:01  turn 1 running · 2 API calls · context 16.3k (+300) of 1.0M · 2 tool calls (1 MCP) · breakdown 17.3k during the turn"
+        );
+        let mut done = v.clone();
+        done["running"] = Value::Null;
+        done["latest_in_turn"] = json!(false);
+        assert_eq!(
+            context_line(&done, &v, "12:00:02"),
+            "12:00:02  after turn 1 · context 16.3k of 1.0M · 2 tool calls (1 MCP) · breakdown 17.3k after the turn"
+        );
     }
 }

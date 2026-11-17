@@ -394,6 +394,39 @@ pub fn read(home: &Path, id: &str, since: u64, limit: usize) -> Option<Page> {
     })
 }
 
+/// Rows that follow byte `offset` of the transcript of `id` (opened as [`read`] opens it), at most
+/// `limit`, with the offset to ask from next: just past the last COMPLETE line returned, so a line
+/// the writer has not finished yet is read whole on a later call. For following a transcript that
+/// grows (`aura sessions context --watch`) without reading it again from the start. `None` = no
+/// transcript (yet). Unreadable complete lines are skipped.
+pub fn read_from(home: &Path, id: &str, offset: u64, limit: usize) -> Option<(Vec<Value>, u64)> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = open_for_read(home, id)?;
+    let len = f.metadata().ok()?.len();
+    if offset >= len.min(MAX_BYTES + 4096) {
+        return Some((Vec::new(), offset));
+    }
+    f.seek(SeekFrom::Start(offset)).ok()?;
+    let mut r = BufReader::new(f.take(MAX_BYTES + 4096 - offset));
+    let (mut rows, mut at) = (Vec::new(), offset);
+    let mut buf = Vec::new();
+    while rows.len() < limit {
+        buf.clear();
+        match r.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if buf.last() != Some(&b'\n') {
+            break; // a line still being written
+        }
+        at += buf.len() as u64;
+        if let Ok(row) = serde_json::from_slice::<Value>(&buf) {
+            rows.push(row);
+        }
+    }
+    Some((rows, at))
+}
+
 /// How far into a transcript the first prompt is looked for. An agent's handshake can come
 /// first and be large (grok's command and skill lists: ~1.2 MB).
 const PROMPT_SCAN: u64 = 8 << 20;
@@ -449,6 +482,41 @@ mod tests {
                 text: text.into(),
             },
         )
+    }
+
+    /// Following a growing transcript: each call returns only what was added, a half-written last
+    /// line waits for its end, and a missing transcript is `None`.
+    #[test]
+    fn read_from_follows_a_growing_transcript_by_offset() {
+        use std::io::Write as _;
+        let h = tempfile::tempdir().unwrap();
+        assert!(read_from(h.path(), ID, 0, 10).is_none());
+        let d = dir_of(h.path(), ID).unwrap();
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("events.jsonl");
+        std::fs::write(
+            &p,
+            "{\"seq\":1,\"type\":\"a\"}\n{\"seq\":2,\"type\":\"b\"}\n{\"seq\":3,",
+        )
+        .unwrap();
+        let (rows, at) = read_from(h.path(), ID, 0, 10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["type"], "b");
+        let (none, same) = read_from(h.path(), ID, at, 10).unwrap();
+        assert!(
+            none.is_empty() && same == at,
+            "the torn line is not consumed"
+        );
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        writeln!(f, "\"type\":\"c\"}}").unwrap();
+        writeln!(f, "not json").unwrap();
+        writeln!(f, "{{\"seq\":4,\"type\":\"d\"}}").unwrap();
+        let (rows, at2) = read_from(h.path(), ID, at, 1).unwrap();
+        assert_eq!((rows.len(), rows[0]["type"].as_str()), (1, Some("c")));
+        let (rows, end) = read_from(h.path(), ID, at2, 10).unwrap();
+        let types: Vec<&str> = rows.iter().filter_map(|r| r["type"].as_str()).collect();
+        assert_eq!(types, ["d"], "the bad line is skipped");
+        assert_eq!(end, std::fs::metadata(&p).unwrap().len());
     }
 
     #[test]
