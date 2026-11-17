@@ -48,3 +48,26 @@ proof = "PROVEN 2026-11-16 (Grok 1.0.77, fake logins in scratch homes): GROK_AUT
 [[mcp_config]]
 path = "~/.grok/config.toml"
 format = "codex-toml"
+
+# What Grok loads into its context window by itself, for aura's fill-in (aura_core::ctxderive).
+# aura starts Grok with Claude's skills and MCP servers off (launch_env above), so those are not
+# listed; Claude's instruction files and rules stay on.
+[context]
+memory_user = [
+  "~/.grok/Agents.md", "~/.grok/Claude.md", "~/.grok/CLAUDE.md", "~/.grok/CLAUDE.local.md", "~/.grok/AGENT.md", "~/.grok/AGENTS.md",
+  "~/.grok/rules/*.md",
+  "~/.claude/Agents.md", "~/.claude/Claude.md", "~/.claude/CLAUDE.md", "~/.claude/CLAUDE.local.md", "~/.claude/AGENT.md", "~/.claude/AGENTS.md",
+  "~/.claude/rules/*.md",
+]
+memory_project = [
+  "Agents.md", "Claude.md", "CLAUDE.md", "CLAUDE.local.md", "AGENT.md", "AGENTS.md",
+  ".claude/CLAUDE.md", ".claude/CLAUDE.local.md", ".grok/rules/*.md", ".claude/rules/*.md",
+]
+walk = "root-to-cwd"
+skills = [".grok/skills", ".agents/skills", ".cursor/skills", "~/.grok/skills", "~/.agents/skills", "~/.cursor/skills"]
+agents = [".grok/agents", "~/.grok/agents"]
+commands = [".grok/commands", ".agents/commands", "~/.grok/commands", "~/.agents/commands"]
+compaction_ratio = 0.85
+# the lean build runs in aura's own Grok home with no user skills and no MCP servers
+skip_builds = ["lean"]
+proof = "PROVEN 2026-11-16 from Grok 1.0.77's shipped docs (in the binary and ~/.grok/docs): 12-project-rules.md (file names Agents.md, Claude.md, CLAUDE.md, CLAUDE.local.md, AGENT.md, AGENTS.md in $GROK_HOME and ~/.claude, rules/*.md, every folder from the repo root to the cwd, the cwd alone with no repo or a repo at the home folder, .claude/CLAUDE*.md per folder); 08-skills.md (skill and command roots, Cursor skills scanned by default); 16-subagents.md (agents/); 'Grok also auto-compacts once the context window hits 85%'. INFERRED: project rules and skills load only in a trusted folder; aura does not know whether Grok trusts it over ACP."

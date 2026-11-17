@@ -294,6 +294,10 @@ export interface ContextView {
   /** Sections the agent does not report (e.g. ["system_prompt","memory_files","skills"]): the UI shows
    *  the same section with "not reported by <agent>", never a different layout. */
   not_reported: string[];
+  /** Where each section's numbers come from (contract C2): "agent" (the agent reported it), "aura" (aura derived it
+   *  from the agent's own conventions or estimated it from the session's events) or "none" (nobody knows). Sections:
+   *  total, window, compaction, categories, memory, mcp, skills, agents, commands, tools, messages. Absent from older servers. */
+  origins?: Record<string, "agent" | "aura" | "none">;
   reason: string | null;
   latest: ContextSnapshot | null;
   series: ContextPoint[];

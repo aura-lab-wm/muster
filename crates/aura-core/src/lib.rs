@@ -6,6 +6,7 @@
 pub mod accounts;
 pub mod catalogue;
 pub mod clock;
+pub mod ctxderive;
 pub mod denylist;
 pub mod doctor;
 pub mod dshpin;

@@ -383,10 +383,14 @@ try {
   const cxRepo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
   git(cxRepo, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(cxRepo, "a.txt"), "one\n");
+  // what Grok loads by itself and does not report: aura fills it in from Grok's conventions
+  fs.writeFileSync(path.join(cxRepo, "AGENTS.md"), "# Project rules\n\nAnswer briefly.\n");
   git(cxRepo, "add", "-A");
   git(cxRepo, "commit", "-q", "-m", "init");
   const cxUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
   fs.mkdirSync(path.join(cxUser, ".claude"), { recursive: true });
+  fs.mkdirSync(path.join(cxUser, ".grok", "skills", "commit"), { recursive: true });
+  fs.writeFileSync(path.join(cxUser, ".grok", "skills", "commit", "SKILL.md"), "---\nname: commit\ndescription: write the commit message\n---\n");
   // the status line runs only in a folder Claude Code marked trusted (~/.claude.json, the one boolean)
   // the key Claude Code writes: the real path, with forward slashes on Windows (its normalizePathForConfigKey)
   const ccKey = (p) => { const r = fs.realpathSync.native(p); return process.platform === "win32" ? r.replaceAll("\\", "/") : r; };
@@ -421,7 +425,11 @@ try {
   await until(async () => (await api(page, `/sessions/${gid}/context`)).series.length > 0, "Grok's growth series after its first turn");
   const gview = await api(page, `/sessions/${gid}/context`);
   assert.equal(gview.origin, "aura", "Grok's view is built by aura");
-  assert.ok(gview.not_reported.includes("memory_files"), `Grok does not report memory files: ${gview.not_reported}`);
+  // Grok reports no memory files or skills; aura fills them from Grok's documented places and says so
+  assert.ok(!gview.not_reported.includes("memory_files"), `aura fills Grok's memory files: ${gview.not_reported}`);
+  assert.equal(gview.origins?.memory, "aura", `the memory section's source: ${JSON.stringify(gview.origins)}`);
+  assert.ok(gview.latest.memory_files.some((f) => f.path.endsWith("AGENTS.md")), `the repo's AGENTS.md: ${JSON.stringify(gview.latest.memory_files)}`);
+  assert.equal(gview.latest.skills?.count, 1, "the user's Grok skill");
 
   // the session screen: the entry button and the status line (the fixture prints the session id and $COLUMNS)
   await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, cid);
@@ -454,7 +462,7 @@ try {
   assert.match(await cx.getByRole("region", { name: "Tool calls" }).innerText(), /Bash/, "Claude's tool calls list Bash");
   await shot(cx, "15-context-claude.png");
   const gbox = await boxes(gid);
-  assert.match(await cx.getByRole("region", { name: "Memory, skills and agents" }).innerText(), /not reported by Grok/i, "Grok's missing data says so in place");
+  assert.match(await cx.getByRole("region", { name: "Memory, skills and agents" }).innerText(), /AGENTS\.md/, "Grok's memory files, filled in by aura, in place");
   await shot(cx, "16-context-grok.png");
   assert.ok(cbox.scroll <= 860 && gbox.scroll <= 860, `the window never scrolls at 1280x860: ${cbox.scroll} / ${gbox.scroll}`);
   const { scroll: _c, ...cb } = cbox;

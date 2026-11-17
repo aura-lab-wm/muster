@@ -168,7 +168,7 @@ pub fn session_detail(aura_home: &Path, id: &str) -> Option<Value> {
 
 /// `GET /api/v1/sessions/{id}/context` of a recorded session.
 pub fn session_context(reg: &Registry, aura_home: &Path, id: &str) -> Option<Value> {
-    crate::context::stored(reg, aura_home, id)
+    crate::context::stored(reg, aura_home, &aura_core::paths::home(), id)
 }
 
 /// `GET /api/v1/sessions/{id}/changes` of a recorded session.

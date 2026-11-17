@@ -30,6 +30,65 @@ pub fn server_names(files: &[McpConfig]) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// The server names one config file lists (`path` already resolved and confined by the caller).
+/// Missing, too large, not a regular file, unreadable or another shape: none.
+pub fn names_in_path(path: &std::path::Path, format: &str) -> Vec<String> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Vec::new();
+    };
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return Vec::new();
+    }
+    std::fs::read_to_string(path)
+        .map(|t| names_in(format, &t))
+        .unwrap_or_default()
+}
+
+/// JSON with comments (`//`, `/* */`) and trailing commas, as Qwen Code and Copilot accept in
+/// their settings files, made plain JSON. Text inside strings is kept as it is.
+fn strip_jsonc(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let (mut i, mut in_str) = (0, false);
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            out.push(c);
+            if c == b'\\' && i + 1 < b.len() {
+                out.push(b[i + 1]);
+                i += 1;
+            } else if c == b'"' {
+                in_str = false;
+            }
+        } else if c == b'"' {
+            in_str = true;
+            out.push(c);
+        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        } else if c == b',' {
+            // a comma whose next non-space byte closes an object or array is dropped
+            let next = b[i + 1..].iter().find(|x| !x.is_ascii_whitespace());
+            if !matches!(next, Some(b'}') | Some(b']')) {
+                out.push(c);
+            }
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
 /// A server or tool name from outside (a config key, a tool name an agent wrote) made safe to put
 /// in a response, a page or a terminal: control sequences stripped, secrets masked, at most 80
 /// characters. `None` when nothing is left or it names the denylisted family.
@@ -56,6 +115,7 @@ pub fn names_in(format: &str, text: &str) -> Vec<String> {
             .unwrap_or_default(),
         "json-mcpServers" => serde_json::from_str::<serde_json::Value>(text)
             .ok()
+            .or_else(|| serde_json::from_str::<serde_json::Value>(&strip_jsonc(text)).ok())
             .and_then(|v| {
                 v.get("mcpServers")
                     .and_then(|s| s.as_object())
@@ -84,6 +144,35 @@ mod tests {
         assert!(names_in("codex-toml", "mcp_servers = 3").is_empty());
         assert!(names_in("json-mcpServers", "{not json").is_empty());
         assert!(names_in("yaml", toml).is_empty());
+    }
+
+    /// Qwen Code's and Copilot's settings files may carry comments and trailing commas; a `//` or
+    /// `/*` inside a string (a URL) is text, not a comment.
+    #[test]
+    fn json_with_comments_and_trailing_commas_is_read() {
+        let text = "{\n  // user servers\n  \"theme\": \"a//b\",\n  /* block */ \"mcpServers\": {\n    \"web\": {\"url\": \"https://h.example.test/mcp\", \"headers\": {\"X\": \"FAKE-TOKEN-1\"},},\n    \"local\": {},\n  },\n}\n";
+        assert!(serde_json::from_str::<serde_json::Value>(text).is_err());
+        let sorted = |mut v: Vec<String>| {
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(names_in("json-mcpServers", text)), ["local", "web"]);
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        std::fs::write(&p, text).unwrap();
+        assert_eq!(
+            sorted(names_in_path(&p, "json-mcpServers")),
+            ["local", "web"]
+        );
+        assert!(
+            names_in_path(d.path(), "json-mcpServers").is_empty(),
+            "a folder is no file"
+        );
+        assert!(names_in(
+            "json-mcpServers",
+            "{\"mcpServers\": {\"a\": 1 /* never closed"
+        )
+        .is_empty());
     }
 
     #[test]

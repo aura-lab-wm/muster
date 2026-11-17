@@ -7,6 +7,7 @@ use crate::api::blocking;
 use crate::live::lock;
 use crate::util::{conflict, not_found, ApiResult};
 use crate::{recent, AppState};
+use aura_core::ctxderive::Derived;
 use aura_core::registry::Registry;
 use aura_core::transcript;
 use aura_drivers::Command;
@@ -24,20 +25,6 @@ const ONLY_CLAUDE: &str = "only Claude Code has a breakdown of its own to refres
 
 /// The one agent that reports a breakdown of its own context window.
 const CLAUDE: &str = "claude";
-
-/// What an agent other than Claude does not report: the same sections stay in the UI and say so.
-const NOT_REPORTED: [&str; 10] = [
-    "system_prompt",
-    "system_tools",
-    "custom_agents",
-    "memory_files",
-    "skills",
-    "slash_commands",
-    "messages_split",
-    "deferred",
-    "autocompact",
-    "mcp_tools",
-];
 
 /// Events read from a stored transcript (all of them: usage and turn ends are anywhere in it).
 const STORED_ROWS: usize = 5_000_000;
@@ -81,6 +68,8 @@ pub(crate) struct ContextAgg {
     open: bool,
     /// the last turn ended with no context size yet: (turn, t); a late usage gives it its point
     pending: Option<(u32, u64)>,
+    /// text the events carried, for aura's message estimates (`context_derive`)
+    tally: crate::context_derive::Tally,
 }
 
 impl ContextAgg {
@@ -113,6 +102,7 @@ impl ContextAgg {
 
     /// Fold one event row in.
     pub(crate) fn feed(&mut self, e: &Value) {
+        self.tally.feed(e);
         match e["type"].as_str().unwrap_or("") {
             "context_usage" => self.latest = Some(e["snapshot"].clone()),
             "session_started" => {
@@ -242,65 +232,31 @@ fn mcp_of(calls: &BTreeMap<String, u64>, configured: &[String]) -> Value {
     })
 }
 
-/// The snapshot aura builds for an agent that reports none: the agent's own context total and
-/// window from its latest `usage` event, the tool calls counted, and MCP from the calls and the
-/// agent's config. `None` until a usage event carries a context size.
-fn aura_snapshot(sc: &ContextAgg, configured: &[String], config_hint: &str) -> Option<Value> {
-    let total = sc.used?;
-    let max = sc.size.unwrap_or(0);
-    let mut cats = vec![
-        json!({"id": "in_context", "name": "In context (agent total)", "tokens": total, "kind": "used"}),
-    ];
-    if max > total {
-        cats.push(json!({"id": "free_space", "name": "Free space", "tokens": max - total, "kind": "free"}));
-    }
-    let mut source = String::from("aura: usage events + tool calls");
-    if !configured.is_empty() {
-        source.push_str(" + ");
-        source.push_str(config_hint);
-    }
-    Some(json!({
-        "turn": sc.turns, "source": source, "model": sc.model, "total": total, "max": max,
-        "autocompact_threshold": null, "autocompact_enabled": null,
-        "categories": cats, "memory_files": [],
-        "mcp": mcp_of(&sc.calls, configured),
-        "agents": null, "skills": null, "slash_commands": null,
-        "messages": {"tool_calls": 0, "tool_results": 0, "attachments": 0, "assistant": 0, "user": 0,
-                     "other": 0, "tools_by_type": [], "attachments_by_type": []},
-        "tool_calls": calls_json(&sc.calls),
-    }))
-}
-
 /// The document for one session, from its event rows in order (the live log or the stored
 /// transcript). Every agent gets the same shape. Claude: `latest` is its own last `context_usage`
-/// snapshot (`origin: "agent"`). Any other agent: aura builds `latest` from the usage events, the
-/// tool calls and the agent's MCP config (`origin: "aura"`), and `not_reported` names what the
-/// agent does not say. The tool calls are always the server's own count, from `tool_call` events.
-/// `configured`: MCP server names from the agent's config files.
-pub(crate) fn view(
-    sc: &ContextAgg,
-    id: &str,
-    agent: &str,
-    live: bool,
-    configured: &[String],
-) -> Value {
-    let (origin, latest, not_reported) = if agent == CLAUDE {
-        let mut l = sc.latest.clone().unwrap_or(Value::Null);
-        if let Some(o) = l.as_object_mut() {
-            o.insert("tool_calls".into(), json!(calls_json(&sc.calls)));
-        }
-        ("agent", l, Vec::new())
+/// snapshot (`origin: "agent"`). Any other agent: what it reports (a partial `context_usage`,
+/// its `usage` events) wins, and aura fills every other section (`context_derive::merge`):
+/// `origins` names the source of each section, `not_reported` what nobody knows. The tool calls
+/// are always the server's own count, from `tool_call` events. `d`: what the agent loads by
+/// itself in the session's folder, from its manifest (`context_derive::derived`).
+pub(crate) fn view(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Value {
+    let configured = d.mcp.clone().unwrap_or_default();
+    let fill = crate::context_derive::Fill {
+        used: sc.used,
+        size: sc.size,
+        turns: sc.turns,
+        model: sc.model.clone(),
+        calls: calls_json(&sc.calls),
+        mcp: mcp_of(&sc.calls, &configured),
+        mcp_known: d.mcp.is_some() || sc.calls.keys().any(|t| mcp_server_of(t).is_some()),
+    };
+    let complete = agent == CLAUDE;
+    let (latest, origins, not_reported) =
+        crate::context_derive::merge(complete, sc.latest.as_ref(), &fill, &sc.tally, d);
+    let origin = if complete || sc.latest.is_some() {
+        "agent"
     } else {
-        let l = aura_snapshot(sc, configured, "its MCP config").unwrap_or(Value::Null);
-        let mut nr = NOT_REPORTED.to_vec();
-        // the agent's own partial snapshot (an ACP driver's `context_usage`) wins field by field
-        match sc.latest.as_ref().filter(|a| a.is_object()) {
-            Some(a) => {
-                let (o, l) = crate::context_agent::overlay(a, l, calls_json(&sc.calls), &mut nr);
-                (o, l, nr)
-            }
-            None => ("aura", l, nr),
-        }
+        "aura"
     };
     json!({
         "session": id,
@@ -308,6 +264,7 @@ pub(crate) fn view(
         "live": live,
         "supported": true,
         "origin": origin,
+        "origins": origins,
         "not_reported": not_reported,
         "reason": null,
         "latest": latest,
@@ -317,46 +274,70 @@ pub(crate) fn view(
 
 /// The document of a session of an earlier process, from its records and transcript (the CLI
 /// prints the same). `None` = no such session.
-pub(crate) fn stored(reg: &Registry, home: &std::path::Path, id: &str) -> Option<Value> {
-    let agent = recent::load(home)
-        .get(id)
-        .map(|r| r.launch["agent"].as_str().unwrap_or("").to_string())?;
+/// `user_home`: the folder that holds the agent's own config folders (`~`).
+pub(crate) fn stored(
+    reg: &Registry,
+    home: &std::path::Path,
+    user_home: &std::path::Path,
+    id: &str,
+) -> Option<Value> {
+    let launch = recent::load(home).get(id).map(|r| r.launch.clone())?;
+    let s = |k: &str| launch[k].as_str().unwrap_or("").to_string();
+    let agent = s("agent");
     let rows = transcript::read(home, id, 0, STORED_ROWS)
         .map(|p| p.events)
         .unwrap_or_default();
-    let conf = configured(reg, &agent);
+    let d = derived(reg, &agent, &s("build"), &s("cwd"), user_home, home);
     let mut agg = ContextAgg::default();
     rows.iter().for_each(|r| agg.feed(r));
-    Some(view(&agg, id, &agent, false, &conf))
+    Some(view(&agg, id, &agent, false, &d))
 }
 
-/// MCP server names the agent's config files list (names only).
-fn configured(reg: &Registry, agent: &str) -> Vec<String> {
-    reg.get(agent)
-        .map(|m| aura_core::mcpconfig::server_names(&m.mcp_config))
-        .unwrap_or_default()
+/// What the agent loads by itself in `cwd` (none for an empty cwd).
+fn derived(
+    reg: &Registry,
+    agent: &str,
+    build: &str,
+    cwd: &str,
+    user_home: &std::path::Path,
+    home: &std::path::Path,
+) -> std::sync::Arc<Derived> {
+    crate::context_derive::derived(
+        reg,
+        agent,
+        build,
+        std::path::Path::new(cwd),
+        user_home,
+        home,
+    )
 }
 
 #[cfg(test)]
-fn from_state(
-    st: &crate::live::LState,
-    id: &str,
-    agent: &str,
-    live: bool,
-    conf: &[String],
-) -> Value {
-    view(&st.ctx, id, agent, live, conf)
+fn from_state(st: &crate::live::LState, id: &str, agent: &str, live: bool) -> Value {
+    view(&st.ctx, id, agent, live, &Derived::default())
 }
 
 pub async fn context(State(st): St, Path(id): Path<String>) -> ApiResult {
     if let Some(l) = st.live(&id) {
+        let (st2, l2) = (st.clone(), l.clone());
+        let d = blocking(move || {
+            let m = &l2.meta;
+            derived(
+                &st2.reg,
+                &m.agent,
+                &m.build,
+                &m.cwd,
+                &st2.claude_home,
+                &st2.home,
+            )
+        })
+        .await?;
         let s = lock(&l.state);
         let live = !s.closed && !s.exited;
-        let conf = configured(&st.reg, &l.meta.agent);
-        return Ok(Json(view(&s.ctx, &id, &l.meta.agent, live, &conf)));
+        return Ok(Json(view(&s.ctx, &id, &l.meta.agent, live, &d)));
     }
     let (home, st2) = (st.home.clone(), st.clone());
-    let doc = blocking(move || stored(&st2.reg, &home, &id)).await?;
+    let doc = blocking(move || stored(&st2.reg, &home, &st2.claude_home, &id)).await?;
     doc.map(Json).ok_or_else(|| not_found("no such session"))
 }
 
@@ -403,7 +384,11 @@ mod tests {
     ) -> Value {
         let mut agg = ContextAgg::default();
         rows.for_each(|r| agg.feed(r));
-        view(&agg, id, agent, live, conf)
+        let d = Derived {
+            mcp: (!conf.is_empty()).then(|| conf.to_vec()),
+            ..Derived::default()
+        };
+        view(&agg, id, agent, live, &d)
     }
 
     fn turn(rows: &mut Vec<Value>, used: u64, cache: u64, t: u64) {
@@ -603,7 +588,7 @@ mod tests {
             st.push_log_bounded(row, 10, usize::MAX);
         }
         assert!(st.log.len() <= 10);
-        let v = from_state(&st, "s", "grok", true, &[]);
+        let v = from_state(&st, "s", "grok", true);
         assert_eq!(
             v["series"].as_array().unwrap().len(),
             30,

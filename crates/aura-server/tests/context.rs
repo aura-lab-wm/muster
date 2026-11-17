@@ -168,17 +168,21 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
         .iter()
         .map(|x| x.as_str().unwrap())
         .collect();
-    for want in [
-        "system_prompt",
-        "memory_files",
-        "skills",
-        "autocompact",
-        "mcp_tools",
-        "messages_split",
-        "deferred",
-    ] {
+    // what nobody can know stays "not reported"; what aura derives (Codex's AGENTS.md files,
+    // skills and prompts folders in an empty home: none of each, looked up) and estimates (the
+    // messages) does not; Codex documents no compaction default
+    for want in ["system_prompt", "autocompact", "mcp_tools", "deferred"] {
         assert!(nr.contains(&want), "{want} in {nr:?}");
     }
+    for gone in ["memory_files", "skills", "slash_commands", "messages_split"] {
+        assert!(!nr.contains(&gone), "{gone} not in {nr:?}");
+    }
+    assert_eq!(
+        v["origins"],
+        json!({"total": "agent", "window": "agent", "compaction": "none", "categories": "aura",
+               "memory": "aura", "mcp": "aura", "skills": "aura", "agents": "none",
+               "commands": "aura", "tools": "aura", "messages": "aura"})
+    );
     let l = &v["latest"];
     // codex reports its own window (`modelContextWindow`) and total
     assert_eq!(
@@ -192,7 +196,13 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
         .iter()
         .map(|c| (c["id"].as_str().unwrap(), c["tokens"].as_u64().unwrap()))
         .collect();
-    assert_eq!(cats, [("in_context", 1020), ("free_space", 257_380)]);
+    // aura's stack: the messages it estimated, the rest of Codex's own total, the free space
+    assert_eq!(cats.last(), Some(&("free_space", 257_380)), "{cats:?}");
+    let used: u64 = cats[..cats.len() - 1].iter().map(|c| c.1).sum();
+    assert_eq!(used, 1020, "{cats:?}");
+    assert!(cats.iter().any(|c| c.0 == "messages"), "{cats:?}");
+    assert_eq!(l["memory_files"], json!([]));
+    assert_eq!(l["skills"], json!({"count": 0, "tokens": 0}));
     assert!(l["autocompact_threshold"].is_null());
     // the server's own count of the tool calls, by tool name, for two turns
     let calls: std::collections::BTreeMap<String, u64> = l["tool_calls"]
@@ -327,5 +337,115 @@ async fn the_routes_refuse_a_hostile_page() {
         .await
         .unwrap();
     assert_eq!(r.status(), 403, "rebinding Host");
+    s.stop().await;
+}
+
+/// Contract C2 on a real server: Grok reports only its total and window, so aura fills memory,
+/// skills, MCP and the compaction line from the user's fake home and the session's repo, by
+/// Grok's documented conventions, and names the source of every section. Nothing outside the
+/// documented places is read: a planted symlink to a file outside the repo is skipped.
+#[tokio::test]
+async fn aura_fills_what_grok_does_not_report_from_its_own_conventions() {
+    let user = tempfile::tempdir().unwrap();
+    let u = std::fs::canonicalize(user.path()).unwrap();
+    let put = |p: std::path::PathBuf, text: &str| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    put(u.join(".grok/AGENTS.md"), &"g".repeat(800));
+    put(
+        u.join(".grok/skills/commit/SKILL.md"),
+        "---\nname: commit\ndescription: write the commit\n---\nbody",
+    );
+    put(
+        u.join(".grok/config.toml"),
+        "[mcp_servers.docs]\ncommand = 'x'\nenv = { K = 'FAKE-TOKEN-1' }\n",
+    );
+    put(u.join("outside.md"), "not the repo's");
+    let home = u.clone();
+    let s = Srv::with(&[("grok", fake("agent_acp.py", "turn"))], move |c| {
+        c.claude_home = home
+    })
+    .await;
+    put(s.repo().join("AGENTS.md"), &"r".repeat(400));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(u.join("outside.md"), s.repo().join("CLAUDE.md")).unwrap();
+    let mut ws = s.ws().await;
+    let _ = ws.next().await;
+    let id = s.start_session("grok", "bypass").await;
+    prompt(&s, &id, "one").await;
+    ws.until(|m| is_event(m, &id, "turn_end")).await;
+    let path = format!("/api/v1/sessions/{id}/context");
+    let v: Value = loop {
+        let v: Value = s.get_json(&path).await;
+        if !v["latest"].is_null() {
+            break v;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    let l = &v["latest"];
+    let mem: Vec<(&str, u64)> = l["memory_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["path"].as_str().unwrap(), m["tokens"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(mem.len(), 2, "{mem:?}");
+    assert_eq!(mem[0], ("~/.grok/AGENTS.md", 200));
+    assert!(
+        mem[1].0.ends_with("/AGENTS.md") && mem[1].1 == 100,
+        "{mem:?}"
+    );
+    assert!(
+        !v.to_string().contains("outside.md"),
+        "the planted link is skipped"
+    );
+    assert_eq!(l["skills"]["count"], 1);
+    let servers: Vec<&str> = l["mcp"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(servers, ["docs"]);
+    assert!(!v.to_string().contains("FAKE-TOKEN"));
+    // Grok's own numbers stay Grok's; its documented 85% rule gives the compaction line
+    assert_eq!(
+        (l["total"].clone(), l["max"].clone()),
+        (json!(1234), json!(200_000))
+    );
+    assert_eq!(l["autocompact_threshold"], 170_000);
+    let o = &v["origins"];
+    for (k, want) in [
+        ("total", "agent"),
+        ("window", "agent"),
+        ("compaction", "aura"),
+        ("memory", "aura"),
+        ("skills", "aura"),
+        ("mcp", "aura"),
+        ("categories", "aura"),
+        ("messages", "aura"),
+        ("tools", "aura"),
+    ] {
+        assert_eq!(o[k], want, "{k}: {o}");
+    }
+    let nr: Vec<&str> = v["not_reported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    for gone in ["memory_files", "skills", "autocompact", "messages_split"] {
+        assert!(!nr.contains(&gone), "{gone} is filled: {nr:?}");
+    }
+    // the stack adds up to Grok's own total
+    let used: u64 = l["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["kind"] == "used")
+        .map(|c| c["tokens"].as_u64().unwrap())
+        .sum();
+    assert_eq!(used, 1234, "{}", l["categories"]);
     s.stop().await;
 }
