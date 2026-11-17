@@ -352,6 +352,32 @@ pub fn snapshot(cwd: &Path, session: &str, label: &str) -> Result<Snapshot> {
         bail!("{name} is a symbolic ref; refusing to write through it");
     }
     let tree = work_tree_id(cwd)?;
+    write_snapshot(cwd, session, label, name, tree)
+}
+
+/// The first half of [`snapshot`], for a caller that must read the work tree at one moment and
+/// may record it later: the tree object of the work tree as it is now (every blob written).
+pub fn capture(cwd: &Path) -> Result<String> {
+    work_tree_id(cwd)
+}
+
+/// The second half of [`snapshot`]: record a tree [`capture`] returned as
+/// `refs/aura/<session>/<label>`, with the same checks (never through a symbolic ref).
+pub fn record(cwd: &Path, session: &str, label: &str, tree: &str) -> Result<Snapshot> {
+    let name = ref_name(session, label)?;
+    if is_symref(cwd, &name) {
+        bail!("{name} is a symbolic ref; refusing to write through it");
+    }
+    write_snapshot(cwd, session, label, name, tree.to_string())
+}
+
+fn write_snapshot(
+    cwd: &Path,
+    session: &str,
+    label: &str,
+    name: String,
+    tree: String,
+) -> Result<Snapshot> {
     let commit = commit_tree(cwd, &tree, &format!("aura snapshot {session} {label}"))?;
     // The old value (or "must not exist") is checked, and `--no-deref` keeps a symref that
     // appears in between from being followed.
