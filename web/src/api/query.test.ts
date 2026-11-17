@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { renderHook } from "../testing/renderHook";
 import { createQueryCache, keepSame, useQuery, visibleInterval } from "./query";
 
 const later = <T,>() => { let done: (v: T) => void = () => undefined; let fail: (e: Error) => void = () => undefined; const p = new Promise<T>((r, j) => { done = r; fail = j; }); return { p, done, fail }; };
@@ -79,6 +80,33 @@ describe("the query cache", () => {
     expect(c.peek("money:today")).toBe("from the bar");
     expect(seen).toEqual(["from the bar"]);
   });
+  it("a request a newer one replaced answers with the newer answer: its caller never gets what the cache refused", async () => {
+    const c = createQueryCache();
+    const a = later<string>();
+    const b = later<string>();
+    const pa = c.fetch("k", () => a.p);
+    const pb = c.fetch("k", () => b.p, { force: true });
+    a.done("turn 1");
+    b.done("turn 2");
+    expect(await pb).toBe("turn 2");
+    expect(await pa).toBe("turn 2");
+    // replaced by an answer stored from elsewhere
+    const s = later<string>();
+    const ps = c.fetch("k", () => s.p, { force: true });
+    c.set("k", "stored");
+    s.done("late");
+    expect(await ps).toBe("stored");
+    // a replaced request that fails follows the newer one too: its failure is not the key's
+    const f = later<string>();
+    const g = later<string>();
+    const pf = c.fetch("k", () => f.p, { force: true });
+    const pg = c.fetch("k", () => g.p, { force: true });
+    f.fail(new Error("down"));
+    g.done("turn 3");
+    expect(await pf).toBe("turn 3");
+    expect(await pg).toBe("turn 3");
+    expect(c.error("k")).toBeUndefined();
+  });
 });
 
 describe("a screen on the cache", () => {
@@ -90,6 +118,83 @@ describe("a screen on the cache", () => {
       return createElement("p", null, q.data ? q.data.join(",") : "skeleton");
     };
     expect(renderToStaticMarkup(createElement(View))).toBe("<p>claude,codex</p>");
+  });
+});
+
+describe("a screen on the cache while answers race (a turn's end invalidates a request already on its way)", () => {
+  const twoRequests = () => {
+    const a = later<string>();
+    const b = later<string>();
+    const queue = [a, b];
+    const fn = vi.fn(() => queue.shift()!.p);
+    return { a, b, fn };
+  };
+  it("shows the cache's newest answer: the late answer of the request the invalidation replaced does not bring turn 1 back", async () => {
+    const c = createQueryCache();
+    const { a, b, fn } = twoRequests();
+    const h = await renderHook(() => useQuery<string>("session:s1", fn, { cache: c }));
+    expect(fn).toHaveBeenCalledTimes(1); // A
+    c.invalidate("session:s1"); // the turn ended: B
+    expect(fn).toHaveBeenCalledTimes(2);
+    b.done("turn 2");
+    await h.settle();
+    expect(h.current().data).toBe("turn 2");
+    a.done("turn 1"); // A, begun before the turn ended, answers last
+    await h.settle();
+    expect(c.peek("session:s1")).toBe("turn 2");
+    expect(h.current().data).toBe("turn 2");
+    expect(h.current().error).toBeNull();
+    expect(h.current().refreshing).toBe(false);
+    h.unmount();
+  });
+  it("the failure of the request the invalidation replaced is not shown over the newer answer", async () => {
+    const c = createQueryCache();
+    const { a, b, fn } = twoRequests();
+    const h = await renderHook(() => useQuery<string>("session:s1", fn, { cache: c }));
+    c.invalidate("session:s1");
+    b.done("turn 2");
+    await h.settle();
+    a.fail(new Error("connection reset"));
+    await h.settle();
+    expect(c.error("session:s1")).toBeUndefined();
+    expect(h.current().error).toBeNull();
+    expect(h.current().data).toBe("turn 2");
+    h.unmount();
+  });
+  it("an older answer arriving while the newer request is still on its way is not painted (the cache never held it)", async () => {
+    const c = createQueryCache();
+    c.set("session:s1", "turn 0");
+    const { a, b, fn } = twoRequests();
+    const h = await renderHook(() => useQuery<string>("session:s1", fn, { cache: c }));
+    c.invalidate("session:s1");
+    a.done("turn 1");
+    await h.settle();
+    expect(h.current().data).toBe("turn 0");
+    expect(h.current().refreshing).toBe(true);
+    b.done("turn 2");
+    await h.settle();
+    expect(h.current().data).toBe("turn 2");
+    expect(h.current().refreshing).toBe(false);
+    h.unmount();
+  });
+  it("the newest request's own failure is shown, and the next answer clears it", async () => {
+    const c = createQueryCache();
+    const a = later<string>();
+    const b = later<string>();
+    const queue = [a, b];
+    const h = await renderHook(() => useQuery<string>("doctor", () => queue.shift()!.p, { cache: c }));
+    a.fail(new Error("down"));
+    await h.settle();
+    expect(h.current().error).toBe("down");
+    const answers = h.current().answers;
+    h.current().reload();
+    await h.settle();
+    b.done("ok");
+    await h.settle();
+    expect(h.current().error).toBeNull();
+    expect(h.current().data).toBe("ok");
+    expect(h.current().answers).toBe(answers + 1);
+    h.unmount();
   });
 });
 

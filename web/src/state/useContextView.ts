@@ -61,6 +61,14 @@ export interface Feed {
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** The longest wait before a read asked for by a push, after reads that failed. */
+export const RETRY_MAX_MS = 30_000;
+
+/** The wait before a push asks for a read again after `failures` reads in a row failed: 1 s, 2 s, 4 s, ... at most RETRY_MAX_MS. */
+export function retryDelay(failures: number): number {
+  return Math.min(RETRY_MAX_MS, 1000 * 2 ** Math.max(0, Math.min(failures - 1, 15)));
+}
+
 /** One session's live view: `fetchView` reads the document, `subscribe` delivers the pushes, `onState` gets every change. */
 export function createContextFeed(
   id: string,
@@ -77,7 +85,23 @@ export function createContextFeed(
   let trustNext = true;
   /** Pushes that came before the first read answered: applied on top of it. */
   let early: ContextPush[] = [];
+  /** Reads in a row that failed (0 after one answers). */
+  let failures = 0;
+  /** A push for this session came since the last read began: the session is live and the server answers. */
+  let pushed = false;
+  /** The read a push asked for while no view is held, waiting out `retryDelay(failures)`. */
+  let retry: ReturnType<typeof setTimeout> | undefined;
   const emit = () => { if (!closed) onState({ view, error, refreshing: inflight && view !== null }); };
+
+  /**
+   * With no view held (the first read failed), a push is the only sign the page could have one now: it asks for a read,
+   * after a wait that grows with each failure (bounded), and only while pushes keep coming. Without this, one failed
+   * read and then valid pushes left the page empty for good: the pushes waited for a view no read would ever bring.
+   */
+  const askAgain = (): void => {
+    if (closed || view || inflight || retry !== undefined || !pushed) return;
+    retry = setTimeout(() => { retry = undefined; load(); }, retryDelay(failures));
+  };
 
   const apply = (m: ContextPush): void => {
     if (!view) return;
@@ -91,7 +115,10 @@ export function createContextFeed(
   const load = (): void => {
     if (closed) return;
     if (inflight) { again = true; return; }
+    clearTimeout(retry);
+    retry = undefined;
     inflight = true;
+    pushed = false;
     emit();
     fetchView(id).then((v) => {
       if (closed) return;
@@ -99,15 +126,19 @@ export function createContextFeed(
       if (trustNext || !view || typeof v.rev !== "number" || typeof view.rev !== "number" || v.rev >= view.rev) view = v;
       trustNext = false;
       error = null;
+      failures = 0;
       const pending = early;
       early = [];
       pending.forEach(apply);
     }, (e: unknown) => {
-      if (!closed) error = errText(e);
+      if (closed) return;
+      error = errText(e);
+      failures++;
     }).finally(() => {
       inflight = false;
       emit();
-      if (again && !closed) { again = false; load(); }
+      if (again && !closed) { again = false; load(); return; }
+      askAgain(); // a push came while this read failed
     });
   };
 
@@ -115,14 +146,20 @@ export function createContextFeed(
     if (closed) return;
     if (m === null) { trustNext = true; load(); return; }
     if (m.session !== id) return;
-    if (!view) { early.push(m); if (early.length > 64) early = early.slice(-64); return; }
+    if (!view) {
+      early.push(m);
+      if (early.length > 64) early = early.slice(-64);
+      pushed = true;
+      askAgain();
+      return;
+    }
     apply(m);
     emit();
   });
   load();
   return {
     refresh: load,
-    close: () => { closed = true; unsubscribe(); },
+    close: () => { closed = true; clearTimeout(retry); retry = undefined; unsubscribe(); },
   };
 }
 
