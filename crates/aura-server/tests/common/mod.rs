@@ -79,6 +79,7 @@ impl Srv {
         cfg.port = 0;
         cfg.home = home.path().to_path_buf();
         cfg.external_tools = false;
+        cfg.warm = false; // a test that needs the start-up read turns it on (cold.rs)
         for (a, v) in overrides {
             cfg.argv_overrides.insert(a.to_string(), v.clone());
         }
@@ -189,6 +190,7 @@ impl Srv {
         cfg.port = 0;
         cfg.home = self.home.path().to_path_buf();
         cfg.external_tools = false;
+        cfg.warm = false;
         for (a, v) in overrides {
             cfg.argv_overrides.insert(a.to_string(), v.clone());
         }

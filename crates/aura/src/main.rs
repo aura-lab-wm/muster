@@ -254,7 +254,7 @@ fn run() -> Result<ExitCode> {
             println!();
         }
         Some(Cmd::Agents { json }) => {
-            let inv = doctor::inventory(&reg);
+            let inv = doctor::inventory_saved(&reg, &aura_core::paths::aura_home());
             let v = doctor::agents_json(&inv);
             if json {
                 print_json(&v);

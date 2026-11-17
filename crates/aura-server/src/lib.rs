@@ -72,6 +72,9 @@ pub struct ServerConfig {
     pub max_ws: usize,
     /// The folder that holds the user's `.claude/` (where the status line setting is read).
     pub claude_home: PathBuf,
+    /// Read the inventory (and, with `external_tools`, the tools and the gateway catalogue) as
+    /// the server starts, before the first request asks. On for `aura web` and the desktop app.
+    pub warm: bool,
 }
 
 impl ServerConfig {
@@ -87,6 +90,7 @@ impl ServerConfig {
             max_live: 32,
             max_ws: 16,
             claude_home: aura_core::paths::home(),
+            warm: true,
         }
     }
 }
@@ -344,7 +348,9 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
         },
         shutdown,
     });
-    warm(&st);
+    if cfg.warm {
+        warm(&st);
+    }
     st.refresh_recent();
     let app = router(st.clone());
     let join = tokio::spawn(async move {

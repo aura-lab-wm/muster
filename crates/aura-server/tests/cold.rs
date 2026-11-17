@@ -3,7 +3,9 @@
 //! being read share that one read; and a restart answers from what the last run saved.
 //!
 //! The agents are fake: a script per agent that answers `--version` slowly and counts its runs.
-//! Their driver is not ACP, so Doctor's "Run the check again" probes none of them.
+//! Their driver is not ACP, so Doctor's "Run the check again" probes none of them. agent-patcher
+//! is a fake too (`AURA_AGENT_PATCHER`, set once for this test process), so no timing here
+//! depends on the real one.
 
 #![cfg(unix)]
 
@@ -15,9 +17,23 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// A fast fake `agent-patcher status` for every server in this process.
+fn fake_patcher() {
+    use std::os::unix::fs::PermissionsExt;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = tempfile::tempdir().unwrap().keep();
+        let p = dir.join("agent-patcher");
+        std::fs::write(&p, "#!/bin/sh\necho 'fake0 stock 1.0'\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("AURA_AGENT_PATCHER", &p);
+    });
+}
+
 /// `n` fake agents in `dir`; each `--version` sleeps `secs`, then logs one run and answers.
 fn fakes(dir: &Path, n: usize, secs: &str) -> (Registry, Vec<String>) {
     use std::os::unix::fs::PermissionsExt;
+    fake_patcher();
     let mut ms = Vec::new();
     let mut names = Vec::new();
     for i in 0..n {
@@ -64,7 +80,11 @@ async fn the_first_screen_runs_each_version_once() {
     // requests needs the inventory; they must share one read, not start one each.
     let bins = tempfile::tempdir().unwrap();
     let (reg, names) = fakes(bins.path(), 3, "0.4");
-    let s = Srv::with(&[], |c| c.registry = Some(reg)).await;
+    let s = Srv::with(&[], |c| {
+        c.registry = Some(reg);
+        c.warm = true;
+    })
+    .await;
     let mut gets = Vec::new();
     for _ in 0..4 {
         gets.push(s.get("/api/v1/agents"));
@@ -83,7 +103,11 @@ async fn the_first_screen_runs_each_version_once() {
 async fn the_inventory_is_read_before_the_first_request() {
     let bins = tempfile::tempdir().unwrap();
     let (reg, names) = fakes(bins.path(), 2, "1");
-    let s = Srv::with(&[], |c| c.registry = Some(reg)).await;
+    let s = Srv::with(&[], |c| {
+        c.registry = Some(reg);
+        c.warm = true;
+    })
+    .await;
     // nothing asks; the server reads each agent's version by itself as it starts
     let deadline = Instant::now() + Duration::from_secs(15);
     while names.iter().any(|n| runs(bins.path(), n) == 0) {
@@ -116,6 +140,7 @@ async fn a_restart_answers_agents_from_what_the_last_run_saved() {
     let first = Srv::with(&[], |c| {
         c.registry = Some(reg);
         c.home = h.clone();
+        c.warm = true;
     })
     .await;
     let before = first.get_json("/api/v1/agents").await;
@@ -124,6 +149,7 @@ async fn a_restart_answers_agents_from_what_the_last_run_saved() {
     let second = Srv::with(&[], |c| {
         c.registry = Some(reg2);
         c.home = h.clone();
+        c.warm = true;
     })
     .await;
     let (took, after) = timed_json(&second, "/api/v1/agents").await;
@@ -142,7 +168,11 @@ async fn run_the_check_again_sees_an_agent_installed_after_the_start() {
     let bin = bins.path().join(&names[0]);
     let held = bins.path().join("held");
     std::fs::rename(&bin, &held).unwrap(); // not installed yet
-    let s = Srv::with(&[], |c| c.registry = Some(reg)).await;
+    let s = Srv::with(&[], |c| {
+        c.registry = Some(reg);
+        c.warm = true;
+    })
+    .await;
     assert_eq!(s.get_json("/api/v1/agents").await[0]["installed"], false);
     std::fs::rename(&held, &bin).unwrap(); // installed now
     let d = s.get_json("/api/v1/doctor?refresh=true").await;
