@@ -314,6 +314,25 @@ describe("growth chart geometry", () => {
       expect(collisions(growthGeometry(s, trims, 900, 150).texts), `n=${n}`).toEqual([]);
     }
   });
+  it("one band per turn behind its calls, every other one tinted, covering the plot edge to edge", () => {
+    const s = [pt(1, 900), pt(1, 1100), pt(1, 1500), pt(2, 1700), pt(2, 2100), pt(3, 2600)];
+    const g = growthGeometry(s, [], 900, 150);
+    expect(g.bands.map((b) => [b.turn, b.alt])).toEqual([[1, false], [2, true], [3, false]]);
+    expect(g.bands[0].x1).toBeCloseTo(g.plot.l, 6);
+    expect(g.bands.at(-1)!.x2).toBeCloseTo(g.plot.r, 6);
+    for (let i = 1; i < g.bands.length; i++) expect(g.bands[i].x1).toBeCloseTo(g.bands[i - 1].x2, 6);
+  });
+  it("draws this agent's compaction line only when the data has come within reach of it", () => {
+    const s = [pt(1, 300_000), pt(2, 520_000)];
+    expect(growthGeometry(s, [], 900, 150, 967_000).limitY).not.toBeNull();
+    expect(growthGeometry(s, [], 900, 150, 967_000).top).toBeGreaterThanOrEqual(967_000);
+    expect(growthGeometry([pt(1, 49_000)], [], 900, 150, 967_000).limitY).toBeNull();
+    expect(growthGeometry(s, [], 900, 150, null).limitY).toBeNull();
+  });
+  it("a fall that is not a trim is a compaction", () => {
+    const s = [pt(1, 9000), pt(2, 12_000), pt(3, 3000), { ...pt(4, 2000), trimmed: true }];
+    expect(growthGeometry(s, [], 900, 150).compactions).toHaveLength(1);
+  });
   it("several points per turn (one per model call) label turns, each once", () => {
     const s = [pt(1, 900), pt(1, 1100), pt(1, 1500), pt(2, 1700), pt(2, 2100), pt(3, 2600)];
     const xl = growthGeometry(s, [], 900, 150).texts.filter((t) => t.id.startsWith("x")).map((t) => t.text);
