@@ -21,7 +21,7 @@ import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel, type Req }
 import { useRoutes } from "../state/routes";
 import { emptyView } from "../state/emptyView";
 import { isFolded } from "../state/fold";
-import { firstReveal, nextReveal } from "../state/reveal";
+import { firstReveal, nextReveal, turnSizes } from "../state/reveal";
 import { chargedLine } from "../state/charged";
 import { sessionWindows } from "../state/weekly";
 import { useAsync, useStoreActions, useStoreSel, type History, type SessionRow } from "../state/store";
@@ -470,14 +470,15 @@ const AgentBlock = memo(
 
 const Transcript = memo(function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined; agentName: string }) {
   const [expanded, setExpanded] = useState(false);
-  // Unfolding a long history is drawn newest first, REVEAL_STEP turns a task (state/reveal.ts): the latest turns paint at
+  // Unfolding a long history is drawn newest first, a budget of items a task (state/reveal.ts): the latest turns paint at
   // once and the older ones are added above them in the tasks after (the view is held at the bottom; a frame can paint
   // between any two), so the click never waits for hundreds of turns to render in one go, and no task runs long.
   // `reveal` is how many of the earliest turns are still to come.
   const [reveal, setReveal] = useState(0);
+  const sizes = useRef<number[]>([]);
   useEffect(() => {
     if (!expanded || reveal === 0) return;
-    const t = setTimeout(() => setReveal(nextReveal), 0);
+    const t = setTimeout(() => setReveal((r) => nextReveal(r, sizes.current)), 0);
     return () => clearTimeout(t);
   }, [expanded, reveal]);
   const scroller = useRef<HTMLElement>(null);
@@ -582,7 +583,7 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
     <section ref={scroller} className="sx-scroll" aria-label="Transcript" aria-live="polite" aria-relevant="additions"
       onScroll={onScroll} onWheel={touch} onTouchMove={touch} onPointerDown={press} onKeyDown={touch}>
       {hidden > 0 && !expanded && (
-        <button type="button" className="sx-collapsed" onClick={() => { setReveal(firstReveal(turns.length)); setExpanded(true); }} aria-expanded={false}>
+        <button type="button" className="sx-collapsed" onClick={() => { sizes.current = turnSizes(L.items, turns.length); setReveal(firstReveal(turns.length, sizes.current)); setExpanded(true); }} aria-expanded={false}>
           <span className="ids">{pad2(1)}{hidden > 1 ? `–${pad2(hidden)}` : ""}</span>
           <span className="t">{collapsed.map((t) => t.prompt || `Turn ${t.n}`).join(" · ")}</span>
           <span className="m">{summaryOf(collapsed)}</span>
