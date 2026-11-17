@@ -332,6 +332,52 @@ fn nm(v: &Value) -> String {
     sanitize::mask_trunc(s(v), 80)
 }
 
+/// What the agent loads by itself: its instruction files (path and tokens), skills, custom agents
+/// and commands, whoever reported them (the agent, or aura from the agent's conventions).
+fn loaded_text(o: &mut String, d: &Value) {
+    use std::fmt::Write;
+    let l = &d["latest"];
+    let files = l["memory_files"].as_array().cloned().unwrap_or_default();
+    if !files.is_empty() || d["origins"]["memory"] == "aura" {
+        let sum: u64 = files
+            .iter()
+            .map(|f| f["tokens"].as_u64().unwrap_or(0))
+            .sum();
+        let _ = writeln!(o, "memory files: {} ({})", files.len(), tok(sum));
+        for f in files.iter().take(8) {
+            let _ = writeln!(
+                o,
+                "  {:<52}{:>9}",
+                sanitize::mask_trunc(s(&f["path"]), 52),
+                tok(f["tokens"].as_u64().unwrap_or(0))
+            );
+        }
+        if files.len() > 8 {
+            let _ = writeln!(o, "  … {} more", files.len() - 8);
+        }
+    }
+    let count = |k: &str| {
+        l[k].as_object().map(|c| {
+            format!(
+                "{} ({})",
+                c["count"].as_u64().unwrap_or(0),
+                tok(c["tokens"].as_u64().unwrap_or(0))
+            )
+        })
+    };
+    let row: Vec<String> = [
+        ("skills", "skills"),
+        ("agents", "custom agents"),
+        ("slash_commands", "commands"),
+    ]
+    .iter()
+    .filter_map(|(k, label)| count(k).map(|c| format!("{label} {c}")))
+    .collect();
+    if !row.is_empty() {
+        let _ = writeln!(o, "{}", row.join(" · "));
+    }
+}
+
 pub fn context_text(id: &str, d: &Value) -> String {
     use std::fmt::Write;
     let mut o = String::new();
@@ -418,6 +464,29 @@ pub fn context_text(id: &str, d: &Value) -> String {
         for c in calls.iter().take(8) {
             let _ = writeln!(o, "  {:<36}{:>6}", nm(&c["name"]), c["calls"]);
         }
+        loaded_text(&mut o, d);
+    }
+    // where each section came from: the agent, aura (derived or estimated), or nobody
+    let order = [
+        "total",
+        "window",
+        "compaction",
+        "categories",
+        "memory",
+        "mcp",
+        "skills",
+        "agents",
+        "commands",
+        "tools",
+        "messages",
+    ];
+    let parts: Vec<String> = order
+        .iter()
+        .filter(|k| d["origins"][**k].is_string())
+        .map(|k| format!("{k} {}", nm(&d["origins"][*k])))
+        .collect();
+    if !parts.is_empty() {
+        let _ = writeln!(o, "sources: {}", parts.join(" · "));
     }
     let series = d["series"].as_array().cloned().unwrap_or_default();
     if !series.is_empty() {
@@ -614,5 +683,26 @@ mod context_tests {
         let out = context_text("id", &d);
         assert!(!out.contains('\u{1b}') && !out.contains('\u{7}'), "{out:?}");
         assert!(out.contains("tool calls: 1"));
+    }
+
+    /// The CLI prints what aura filled in (instruction files, skills, commands) and where every
+    /// section came from, cleaned like the rest.
+    #[test]
+    fn context_text_prints_the_fill_in_and_its_sources() {
+        let d = serde_json::json!({"agent": "codex", "live": false, "origin": "aura", "not_reported": ["system_prompt"], "series": [],
+            "origins": {"total": "agent", "memory": "aura", "agents": "none"},
+            "latest": {"total": 25_000, "max": 258_400, "turn": 1, "model": "m", "categories": [],
+                "memory_files": [{"path": "~/.codex/AGENTS.md", "kind": "User", "tokens": 1_200}, {"path": "/r/a\u{1b}[2Jb.md", "kind": "Project", "tokens": 10}],
+                "skills": {"count": 42, "tokens": 3_100}, "agents": null, "slash_commands": {"count": 0, "tokens": 0},
+                "mcp": {"servers": [], "tokens_loaded": 0, "tokens_deferred": 0}, "tool_calls": []}});
+        let out = context_text("id", &d);
+        assert!(out.contains("memory files: 2 (1.2k)"), "{out}");
+        assert!(out.contains("~/.codex/AGENTS.md"), "{out}");
+        assert!(out.contains("skills 42 (3.1k) · commands 0 (0)"), "{out}");
+        assert!(
+            out.contains("sources: total agent · memory aura · agents none"),
+            "{out}"
+        );
+        assert!(!out.contains('\u{1b}'), "{out:?}");
     }
 }
