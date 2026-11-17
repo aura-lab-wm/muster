@@ -200,6 +200,13 @@ describe("usage semantics", () => {
     expect(reduceAll("s", [{ seq: 1, event: snap(800_000, 1_000_000) }, { seq: 2, event: off }]).compactAt).toBeNull();
   });
 
+  it("a call of the next turn with no per-call figure does not keep the last turn's, even at the same size", () => {
+    const a = usage(1, { context_used: 5_000, cache_read: 1_000, context_cache_read: 1_000 } as never);
+    const b = usage(5, { context_used: 5_000, cache_read: 9_000, context_cache_read: null } as never);
+    const s = reduceAll("s", [{ seq: 1, event: user(0) }, { seq: 2, event: a }, { seq: 3, event: end(2) }, { seq: 4, event: user(3) }, { seq: 5, event: b }]);
+    expect(s.cacheRead).toBeNull();
+  });
+
   it("a new call with no per-call cache figure does not keep the previous call's", () => {
     const a = usage(1, { context_used: 93_000, cache_read: 40_000, context_cache_read: 40_000 } as never);
     const b = usage(2, { context_used: 1_000, cache_read: 41_000, context_cache_read: null } as never);

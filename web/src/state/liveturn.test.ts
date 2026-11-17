@@ -108,6 +108,19 @@ describe("after the reply (the agent's own wrap-up, e.g. its hooks)", () => {
   });
 });
 
+describe("the speed's end is the live count's last change, not the chart's last sample", () => {
+  it("a chunk inside the sampling gap still ends the writing time", () => {
+    // 100 tokens at 1.0 s, more at 1.1 s (no chart sample: inside its 200 ms gap), the message ends, an unchanged report at 11 s
+    const a = "x".repeat(400), b = "y".repeat(400);
+    const s0 = run([started("grok", "grok-4.7"), prompt(0), chunk(1_000, "agent", a), chunk(1_100, "agent", b),
+      { session: S, t: 1_150, type: "message_end", role: "agent" } as AuraEvent]);
+    const out = liveOf(s0).out;
+    const s1 = run([started("grok", "grok-4.7"), prompt(0), chunk(1_000, "agent", a), chunk(1_100, "agent", b),
+      { session: S, t: 1_150, type: "message_end", role: "agent" } as AuraEvent, usage(11_000, { output: out }), end(11_000)]);
+    expect(rate(s1)!).toBeCloseTo(out / 1.1, 0);
+  });
+});
+
 describe("the working line's state", () => {
   it("thinking before any text, writing while text streams, running a tool, needs you, done", () => {
     const evs: AuraEvent[] = [started("claude", "claude-haiku-5-5"), prompt(0)];

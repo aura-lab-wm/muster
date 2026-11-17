@@ -48,6 +48,8 @@ export interface Turn {
   firstChunkT: number | null;
   /** When the turn's output last grew (ms into the session): the writing speed ends here, not at the turn's end. */
   lastGrowT: number | null;
+  /** The live count when it last changed (every chunk and report, not the chart's sparser samples). */
+  lastOut: number;
   /** Output over the turn for the speed spark: the live count (estimate until the agent reports), at most every SAMPLE_MS. */
   samples: { t: number; out: number }[];
   files: Record<string, { added: number; removed: number }>;
@@ -82,6 +84,8 @@ export interface SessionState {
   /** context_used at the very first usage event: system prompt and tools. */
   baseTokens: number | null;
   cacheRead: number | null;
+  /** The turn whose call gave `cacheRead` (a row with no per-call figure in a later turn is another call). */
+  cacheTurn: number | null;
   /** Where the agent compacts, as a share of its window, from its own context report; null: it has not said. */
   compactAt: number | null;
   rateLimits: Record<string, { usedPct: number; resetsAt: number | null }>;
@@ -104,7 +108,7 @@ export function initSession(id: string): SessionState {
   return {
     id, agent: null, build: null, route: null, modelReported: null,
     items: [], turns: [], open: null, plan: [], pending: [], decided: [],
-    context: null, baseTokens: null, cacheRead: null, compactAt: null, rateLimits: {}, compactions: [],
+    context: null, baseTokens: null, cacheRead: null, cacheTurn: null, compactAt: null, rateLimits: {}, compactions: [],
     counts: {}, exitCode: undefined, truncated: false, lastT: 0, cacheT: null, lastSeq: 0,
     family: "default", perCall: false,
   };
@@ -115,7 +119,7 @@ const emptyUsage = (): TurnUsage => ({ input: 0, output: 0, thought: 0, cacheRea
 function openTurn(s: SessionState, t: number, prompt: string): void {
   s.turns.push({
     n: s.turns.length + 1, prompt, startT: t, endT: null, durationMs: null, stopReason: null,
-    usage: emptyUsage(), contextEnd: null, costUsd: null, firstChunkT: null, lastGrowT: null, samples: [], files: {},
+    usage: emptyUsage(), contextEnd: null, costUsd: null, firstChunkT: null, lastGrowT: null, lastOut: 0, samples: [], files: {},
     live: newLive(), streaming: null,
   });
   s.open = s.turns.length;
@@ -178,8 +182,8 @@ const SAMPLE_CAP = 400;
 function sample(s: SessionState, turn: Turn, t: number, force: boolean): void {
   const out = view(turn.live, s.family).out;
   const last = turn.samples[turn.samples.length - 1];
-  // the count last changed (grew, or the real report replaced the estimate)
-  if (out !== (last?.out ?? 0)) turn.lastGrowT = t;
+  // the count last changed (grew, or the real report replaced the estimate), compared with the live count
+  if (out !== turn.lastOut) { turn.lastOut = out; turn.lastGrowT = t; }
   if (last && last.t === t) { last.out = out; return; }
   if (last && !force && t - last.t < SAMPLE_MS) return;
   turn.samples.push({ t, out });
@@ -342,9 +346,10 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       // "From cache" is the context's: the last call's own figure. A row that says it has none (null) carries a
       // turn's or a thread's running sum in cache_read, which is not the context's; an older row (no field) keeps the old rule.
       // A new context (another call) with no per-call figure: the previous call's figure is not this one's.
-      if (ev.context_cache_read != null) s.cacheRead = ev.context_cache_read;
-      else if (ev.context_cache_read === undefined && ev.cache_read != null) s.cacheRead = ev.cache_read;
-      else if (ev.context_cache_read === null && ev.context_used != null && ev.context_used !== prevUsedBefore) s.cacheRead = null;
+      // (another size, or a call of another turn: the same size is the same call only within its turn)
+      if (ev.context_cache_read != null) { s.cacheRead = ev.context_cache_read; s.cacheTurn = turn.n; }
+      else if (ev.context_cache_read === undefined && ev.cache_read != null) { s.cacheRead = ev.cache_read; s.cacheTurn = turn.n; }
+      else if (ev.context_cache_read === null && ev.context_used != null && (ev.context_used !== prevUsedBefore || s.cacheTurn !== turn.n)) s.cacheRead = null;
       if ((ev.cache_read ?? 0) > 0 || (ev.cache_write ?? 0) > 0) s.cacheT = Math.max(s.cacheT ?? 0, ev.t);
       break;
     }

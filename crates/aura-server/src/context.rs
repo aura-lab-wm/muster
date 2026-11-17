@@ -315,16 +315,13 @@ impl ContextAgg {
         .filter(|c| *c <= u);
         if self.open {
             let turn = self.turns + 1;
-            // the same call reported again (Claude's `result` repeats its last call's context, with no
-            // per-call figure): a row with the call's own cache read is a call of its own, even when
-            // its context is the same size as the last one
-            let own_call = e.get("context_cache_read").is_some_and(|c| !c.is_null());
-            if !own_call
-                && self
-                    .series
-                    .back()
-                    .is_some_and(|p| p.turn == turn && !p.end && p.total == u)
-            {
+            // the same call reported again: Claude's `result` repeats its last call's context with no
+            // per-call figure, an ACP prompt's result repeats it with the same one. A call of the
+            // same size with another cache read of its own is a call of its own.
+            let own = e.get("context_cache_read").and_then(Value::as_u64);
+            if self.series.back().is_some_and(|p| {
+                p.turn == turn && !p.end && p.total == u && (own.is_none() || own == p.cache_read)
+            }) {
                 return changed;
             }
             self.calls_in_turn += 1;
@@ -1122,7 +1119,7 @@ mod tests {
             json!({"type": "usage", "context_used": 5_000, "context_size": 10_000,
             "cache_read": cache, "context_cache_read": cache})
         };
-        let rows = vec![
+        let rows = [
             json!({"type": "user_prompt", "text": "x"}),
             call(100),
             call(300),
