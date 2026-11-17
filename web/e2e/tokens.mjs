@@ -27,7 +27,7 @@ const prompt = process.env.PROMPT || "count from 1 to 60";
 const home = process.env.AURA_HOME || fs.mkdtempSync(path.join(os.tmpdir(), "aura-tokens-home-"));
 const startArgs = real
   ? { cwd: work, env: { AURA_HOME: home } }
-  : { cwd: work, stub: ["claude"], env: { AURA_HOME: home }, args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(here, "tokens-agent.py"), "claude-haiku-5-5"])}`] };
+  : { cwd: work, stub: ["claude"], env: { AURA_HOME: home }, args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(here, "tokens-agent.py"), "claude-haiku-5-5", process.env.FAKE_MODE || ""])}`] };
 
 const aura = await startAura(startArgs);
 const { browser, page, errors } = await launch({ width: 1512, height: 945 });
@@ -60,6 +60,7 @@ try {
         rate: txt(".sx-readout .sx-spark b"),
         line: txt(".sx-work"),
         state: document.querySelector(".sx-work")?.getAttribute("data-state") ?? null,
+        text: document.querySelector('[aria-label="Transcript"]')?.textContent?.length ?? null,
       });
     }, 100);
   });

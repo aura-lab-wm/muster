@@ -112,3 +112,15 @@ describe("the working line's state", () => {
     expect(E.workingOf(run(evs))).toMatchObject({ open: false, state: "done", out: 30, estimated: false, startT: 0, endT: 700 });
   });
 });
+
+describe("the count through the store's structural sharing (live batches)", () => {
+  it("every batch's chunks reach the turn the screens read, even when no spark sample is added", async () => {
+    const { shareState } = await import("./share");
+    let s = run([started("claude", "claude-haiku-5-5"), prompt(0)]);
+    let seq = 2;
+    // a fast model: one chunk per 10 ms, one store batch per chunk (as the coalescer hands them over per frame)
+    for (let i = 1; i <= 50; i++) s = shareState(s, reduceAll(S, [{ seq: ++seq, event: chunk(1000 + i * 10, "agent", `${i}, `) }], s));
+    const text = Array.from({ length: 50 }, (_, i) => `${i + 1}, `).join("");
+    expect(liveOf(s)).toEqual({ out: textTokens(text, "claude"), think: 0, estimated: true });
+  });
+});

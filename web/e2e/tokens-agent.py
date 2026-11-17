@@ -14,6 +14,8 @@ import json, sys, time
 sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 SID = "22222222-3333-4444-5555-666666666666"
 model = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else "claude-haiku-5-5"
+# "fast": the reply is 200 short deltas 10 ms apart (a fast model: ~100 events a second), no tool call
+FAST = len(sys.argv) > 2 and sys.argv[2] == "fast"
 
 
 def out(o):
@@ -41,6 +43,18 @@ for line in sys.stdin:
     ev({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig"}})
     ev({"type": "content_block_stop", "index": 0})
     ev({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}})
+    if FAST:
+        for i in range(1, 201):
+            ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "%d, " % i}})
+            time.sleep(0.01)
+        ev({"type": "content_block_stop", "index": 1})
+        ev({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"input_tokens": 5, "output_tokens": 420}})
+        ev({"type": "message_stop"})
+        time.sleep(3)
+        out({"type": "result", "subtype": "success", "is_error": False, "result": "done", "stop_reason": "end_turn", "session_id": SID,
+             "duration_ms": 5000, "total_cost_usd": 0.001 * turns, "usage": {"input_tokens": 5, "output_tokens": 420},
+             "model_usage_since_last_result": {model: {"costUSD": 0.001, "contextWindow": 200000}}})
+        continue
     for i in range(1, 41):
         ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "%d, " % i}})
         time.sleep(0.06)
