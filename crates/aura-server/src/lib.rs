@@ -7,6 +7,7 @@
 
 mod api;
 mod assets;
+mod compact;
 mod context;
 mod context_derive;
 mod live;
@@ -159,7 +160,7 @@ impl AppState {
     }
 
     pub fn refresh_recent(&self) {
-        *live::lock(&self.recent) = recent::summaries(&self.home, 50);
+        *live::lock(&self.recent) = recent::summaries(&self.reg, &self.home, 50);
     }
 
     pub fn live(&self, id: &str) -> Option<Arc<live::Live>> {

@@ -7,13 +7,17 @@ import { BrandIcon } from "../components/BrandIcon";
 import { Chip, Meter, Rich } from "../components/ui";
 import { StatusStrip } from "../components/StatusStrip";
 import { openContext } from "../state/contextOpen";
+import { barFigures, compactShare, fitCache, sessionCompactShare, tapeLayers } from "../state/coreSample";
+import { readMode, readOpen, writeMode, writeOpen, type PanelMode } from "../state/ctxPanel";
+import { CorePanel, type PanelView } from "./context/CorePanel";
+import { CoreTape, type TapeSeg } from "./context/Strata";
 import { shellKind } from "../state/menubar";
 import { ReadoutSkeleton, TranscriptSkeleton, TurnsSkeleton } from "../components/Skeletons";
 import { useEscape, useExit } from "../components/overlay";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
 import { ageOf, clock, durationMin, isEnded, minutesBetween, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, sizeTag, messageText, startAgainHref, tokens, usd, whereName, displayOf } from "../format";
 import { go, href } from "../route";
-import { contextTape, ganttOf, initSession, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { contextTape, tapeKey, ganttOf, initSession, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { liveRate, liveTokens, WorkingLine } from "./LiveTurn";
 import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
@@ -341,7 +345,7 @@ function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState 
         <div className="sx-eyebrow lbl" data-testid="ended-head"><i className="sx-led off" aria-hidden="true" /><span>{sessionHeadline(summary, turnN)}</span></div>
       )}
       <RouteLine summary={summary} route={route} agentName={displayOf(agents, summary.agent)} version={agent?.version ?? null} log={log} />
-      <Tape summary={summary} log={log} />
+      <Tape summary={summary} log={log} agentName={displayOf(agents, summary.agent)} />
       <Transcript summary={summary} log={log} hist={hist} agentName={displayOf(agents, summary.agent).split(" ")[0]} />
       {ended ? <EndedBar summary={summary} route={route} /> : <Composer summary={summary} log={log} routes={doc?.routes ?? NO_ROUTES} route={route} />}
       {!ended && summary.agent === "claude" && <StatusStrip key={summary.id} session={summary.id} />}
@@ -386,46 +390,95 @@ const RouteLine = memo(function RouteLine({ summary, log, route, agentName, vers
   );
 }, (a, b) => a.summary === b.summary && a.route === b.route && a.agentName === b.agentName && a.version === b.version && a.log?.context?.size === b.log?.context?.size);
 
-/** Memoised on what it draws (the context, the cache and the turns): a streamed chunk changes none of them. */
-const Tape = memo(function Tape({ summary, log }: { summary: SessionRow; log: SessionState | undefined }) {
-  const size = log?.context?.size ?? summary.context?.size ?? null;
-  const used = log?.context?.used ?? summary.context?.used ?? 0;
-  const cache = log?.cacheRead ?? null;
-  const compactAt = log?.compactAt ?? null;
+/** Memoised on what it draws (the context, the cache and the turns): a streamed chunk changes none of them. The bar is
+ *  the core sample sideways (solid = measured by the agent, hatched = aura's estimate, the orange mark = where THIS
+ *  agent compacts); a click (or Enter/Space) expands it into the same core sample as the Context window, in place
+ *  (pushing the transcript down) or floating over the transcript. Only the open panel reads the context view. */
+const Tape = memo(function Tape({ summary, log, agentName }: { summary: SessionRow; log: SessionState | undefined; agentName: string }) {
+  const size0 = log?.context?.size ?? summary.context?.size ?? null;
+  const used0 = log?.context?.used ?? summary.context?.used ?? 0;
+  const [open, setOpenState] = useState(() => readOpen(summary.id));
+  const [mode, setModeState] = useState<PanelMode>(() => readMode());
+  const [pv, setPv] = useState<PanelView | null>(null);
+  const [room, setRoom] = useState<{ dock: number; float: number }>({ dock: 360, float: 360 });
+  const sec = useRef<HTMLElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const panelId = `ctx-panel-${summary.id}`;
+  useEffect(() => { setOpenState(readOpen(summary.id)); setPv(null); }, [summary.id]);
+  const setOpen = (v: boolean, focusBar = false) => { setOpenState(v); writeOpen(summary.id, v); if (!v && focusBar) bar.current?.focus(); };
+  const setMode = (m: PanelMode) => { setModeState(m); writeMode(m); };
+  const close = () => { setPv(null); setOpen(false, true); };
+  useEscape(open, close);
+  // the room the panel has: in place, at most 55% of the stage (the transcript keeps the rest); floating, down to the
+  // transcript's bottom (never over the composer)
+  useLayoutEffect(() => {
+    if (!open) return;
+    const measure = () => {
+      const el = sec.current, stage = el?.closest(".sx-stage"), scroll = el?.nextElementSibling as HTMLElement | null;
+      if (!el || !stage) return;
+      const st = stage.getBoundingClientRect(), barBottom = (bar.current ?? el).getBoundingClientRect().bottom;
+      const floatRoom = Math.round((scroll ? scroll.getBoundingClientRect().bottom : st.bottom) - barBottom - 10);
+      const dock = Math.round(Math.min(440, st.height * 0.55));
+      const float = Math.max(120, Math.min(520, floatRoom));
+      setRoom((r) => (r.dock === dock && r.float === float ? r : { dock, float }));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [open, mode]);
+  // floating: a click outside folds it
+  useEffect(() => {
+    if (!open || mode !== "float") return;
+    const down = (e: MouseEvent) => { if (sec.current && !sec.current.contains(e.target as Node)) { setPv(null); setOpen(false); } };
+    document.addEventListener("mousedown", down);
+    return () => document.removeEventListener("mousedown", down);
+  }, [open, mode]);
+  // open, the bar draws the panel's own core (the agent's breakdown); folded, the session's usage reports
+  const size = pv && pv.max > 0 ? pv.max : size0;
+  const used = pv ? pv.total : used0;
   if (!size) return null;
-  const tape = log ? contextTape(log) : [];
+  // one compaction point everywhere: the open panel's view, else the summary's (the same value), else the events'
+  const compactAt = pv ? compactShare(pv.threshold, size, null) : sessionCompactShare(summary.context, log?.compactAt);
+  // the cache figure of the source drawn: the panel's (its own measurement) while open, the session's events folded
+  const f = barFigures(used, size, pv ? pv.cache : log?.cacheRead ?? null, compactAt);
+  const layers = tapeLayers(log ? contextTape(log) : [], used);
+  let turnIx = 0;
+  const segs: TapeSeg[] = pv ? pv.segs : layers.map((l, i) => ({
+    key: `${l.kind}-${l.turn ?? i}`, kind: l.kind, prov: l.prov, tokens: l.tokens, live: l.live,
+    alt: l.kind !== "start" ? turnIx++ % 2 === 1 : false, text: l.turn != null ? pad2(l.turn) : undefined,
+    title: `${l.kind === "start" ? "At the first call (bedrock + loaded at start)" : l.kind === "older" ? "What the last compaction left" : l.turn != null ? `Turn ${l.turn}` : "In context"}: ${l.prov === "estimate" ? "≈" : ""}${tokens(l.tokens)}`,
+  }));
+  const toggle = () => { if (open) setPv(null); setOpen(!open, open); };
+  const label = `Context ${tokens(used)} of ${tokens(size)}. ${f.cache != null ? `${tokens(f.cache)} served from cache. ` : ""}${f.label ? `${f.label[0].toUpperCase()}${f.label.slice(1)}.` : ""}`;
   return (
-    <section className="sx-tape" aria-label="Context">
-     <div className="sx-tape-in">
-      <div className="sx-tbar" role="img" aria-label={`Context ${tokens(used)} of ${tokens(size)}. ${cache ? `${tokens(cache)} served from cache. ` : ""}${compactAt != null ? `Compacts at ${Math.round(compactAt * 100)} percent.` : ""}`}>
-        {tape.map((seg, i) => {
-          const w = (seg.tokens / size) * 100;
-          if (seg.kind === "base") return <div key={i} className="sx-seg base" style={{ width: `${w}%` }} />;
-          return <div key={i} className={`sx-seg ${seg.live ? "live" : "h"}`} style={{ width: `${w}%` }}>{w > 2.4 ? pad2(seg.turn!) : ""}</div>;
-        })}
-        {tape.length === 0 && used > 0 && <div className="sx-seg h" style={{ width: `${pct(used, size)}%` }} />}
-        {compactAt != null && <span className="sx-mk" style={{ left: `${compactAt * 100}%` }} />}
+    <section ref={sec} className={`sx-tape${open ? ` open ${mode}` : ""}`} aria-label="Context">
+      <div className="sx-tape-row">
+        <div ref={bar} className="sx-tape-in" role="button" tabIndex={0} aria-expanded={open} aria-controls={panelId} aria-label={`${label} ${open ? "Fold" : "Expand"} the context in detail.`} title={open ? "Fold (Esc)" : "Show everything about the context"}
+          onClick={toggle} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } }}>
+          <CoreTape segs={segs} size={size} compactAt={compactAt} label={label} />
+          <div className="sx-rl" aria-hidden="true">
+            <span style={{ left: 0 }}>0</span>
+            <span style={{ left: "25%" }}>{tokens(size * 0.25)}</span>
+            <span style={{ left: "50%" }}>{tokens(size * 0.5)}</span>
+            {f.label && compactAt != null && <span className="cmp" style={{ left: `${Math.min(compactAt, 0.86) * 100}%` }}>{f.label.toUpperCase()}</span>}
+            <span style={{ right: 0 }}>{tokens(size)}</span>
+          </div>
+          <div className="sx-tf">
+            <span><b>{tokens(used)}</b> of {tokens(size)} · <b>{Math.round(f.pct)}%</b></span>
+            {f.cache != null && <span className="c"><b>{tokens(f.cache)}</b> from cache</span>}
+            {f.toCompaction != null && <span><b>{tokens(f.toCompaction)}</b> to compaction</span>}
+            <span className="sx-more">{open ? "Fold" : "Details"}<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d={open ? "M2.5 7.5 6 4l3.5 3.5" : "M2.5 4.5 6 8l3.5-3.5"} /></svg></span>
+          </div>
+        </div>
+        <button type="button" className="btn sm cx-open" aria-label="Open the context window" title="Inspect the whole context window" onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(summary.id)}>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="1" /><rect x="2.5" y="6.5" width="11" height="3" rx="1" /><rect x="2.5" y="10.5" width="11" height="3" rx="1" /></svg>
+          Context <span aria-hidden="true">↗</span>
+        </button>
       </div>
-      <div className="sx-rl" aria-hidden="true">
-        <span style={{ left: 0 }}>0</span>
-        <span style={{ left: "25%" }}>{tokens(size * 0.25)}</span>
-        <span style={{ left: "50%" }}>{tokens(size * 0.5)}</span>
-        <span className="cmp">COMPACTS AT 80%</span>
-        <span style={{ right: 0 }}>{tokens(size)}</span>
-      </div>
-      <div className="sx-tf">
-        <span><b>{tokens(used)}</b> of {tokens(size)} · <b>{Math.round(pct(used, size))}%</b></span>
-        {cache != null && <span className="c"><b>{tokens(cache)}</b> from cache</span>}
-        <span><b>{tokens(Math.max(0, size * 0.8 - used))}</b> to compaction</span>
-      </div>
-     </div>
-      <button type="button" className="btn sm cx-open" aria-label="Open the context window" title="Inspect the whole context window" onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(summary.id)}>
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="3" rx="1" /><rect x="2.5" y="6.5" width="11" height="3" rx="1" /><rect x="2.5" y="10.5" width="11" height="3" rx="1" /></svg>
-        Context <span aria-hidden="true">↗</span>
-      </button>
+      {open && <CorePanel id={summary.id} who={agentName} fallbackMax={size0} mode={mode} onMode={setMode} onClose={close} onView={setPv} panelId={panelId} height={mode === "float" ? room.float : room.dock} />}
     </section>
   );
-}, (a, b) => a.summary === b.summary && a.log?.context === b.log?.context && a.log?.cacheRead === b.log?.cacheRead && a.log?.compactAt === b.log?.compactAt && a.log?.turns === b.log?.turns && a.log?.baseTokens === b.log?.baseTokens && a.log?.open === b.log?.open && !a.log === !b.log);
+}, (a, b) => a.summary === b.summary && a.agentName === b.agentName && !a.log === !b.log && tapeKey(a.log) === tapeKey(b.log));
 
 // ---- transcript ------------------------------------------------------------------------------
 type UserItem = Extract<Item, { k: "user" }>;
@@ -907,8 +960,11 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
   const used = log.context?.used ?? summary.context?.used ?? 0;
   const ended = isEnded(summary);
   const p = pct(used, size);
-  const cache = log.cacheRead;
+  // the one cache rule (state/coreSample fitCache): only a figure that fits the context shown
+  const cache = fitCache(log.cacheRead, used);
   const startMs = Date.parse(summary.started_at);
+  // the same compaction point as the context bar and the Context window (never a guess)
+  const compactAt = sessionCompactShare(summary.context, log.compactAt);
   return (
     <div className="sx-sec">
       <div className="sx-sh"><span className="lbl">Context</span><CacheMark agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
@@ -920,7 +976,7 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
         </div>
       </div>
       <div className="sx-kv"><span>Cache expires</span><CacheLeft agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
-      <div className="sx-kv"><span>Compacts at</span><b>{log.compactAt != null ? `${Math.round(log.compactAt * 100)}%` : "–"}</b></div>
+      <div className="sx-kv"><span>Compacts at</span><b>{compactAt != null ? `${Math.round(compactAt * 100)}%` : "–"}</b></div>
     </div>
   );
 }, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT && a.log.compactAt === b.log.compactAt);

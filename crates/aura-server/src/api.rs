@@ -775,9 +775,9 @@ pub async fn session_detail(State(st): St, Path(id): Path<String>) -> ApiResult 
         v["branch"] = json!(blocking(move || crate::util::git_branch(&cwd)).await?);
         return Ok(Json(v));
     }
-    let home = st.home.clone();
+    let (home, reg) = (st.home.clone(), st.reg.clone());
     blocking(move || {
-        recorded_detail(&home, &id)
+        recorded_detail(&reg, &home, &id)
             .map(Json)
             .ok_or_else(|| not_found("no such session"))
     })
@@ -786,9 +786,13 @@ pub async fn session_detail(State(st): St, Path(id): Path<String>) -> ApiResult 
 
 /// The detail of a session from an earlier process, from the records, with its folder's branch.
 /// `aura sessions info` prints the same document.
-pub(crate) fn recorded_detail(home: &FsPath, id: &str) -> Option<Value> {
+pub(crate) fn recorded_detail(
+    reg: &aura_core::registry::Registry,
+    home: &FsPath,
+    id: &str,
+) -> Option<Value> {
     recent::load(home).get(id).map(|r| {
-        let mut v = recent::detail(home, id, r);
+        let mut v = recent::detail(reg, home, id, r);
         if let Some(c) = v["cwd"].as_str() {
             v["branch"] = json!(crate::util::git_branch(FsPath::new(c)));
         }
@@ -943,6 +947,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         opened: std::time::Instant::now(),
         launch: Some(launch),
         auth: planned.auth,
+        compaction: crate::compact::rule(&st.reg, &planned.manifest.name, &planned.spec.build),
     };
     let cur = Current {
         route: planned.spec.route.clone(),

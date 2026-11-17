@@ -389,8 +389,12 @@ pub(crate) fn merge(
         return (Value::Null, origins_json(&o2), not_reported(&s, &o2));
     }
 
-    // compaction: the agent's, else the agent's documented rule on its window
-    if s.autocompact_threshold.is_some() {
+    // compaction: switched off by the agent (no point, and no rule in its place), else the agent's
+    // point, else the agent's documented rule on its window
+    if s.autocompact_enabled == Some(false) {
+        s.autocompact_threshold = None;
+        o.insert("compaction", O::Agent);
+    } else if s.autocompact_threshold.is_some() {
         o.insert("compaction", O::Agent);
     } else if let Some(th) = d.threshold(s.max) {
         s.autocompact_threshold = Some(th);

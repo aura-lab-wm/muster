@@ -54,6 +54,15 @@
   --free-ink: #05603a; --free-line: #a3d8bb; --free-bg: #ecf8f1;
   --gpu-ink:  #155e75; --gpu-line:  #a4d3e0; --gpu-bg:  #ecf6f9;
   --mac-ink:  #4b6a24; --mac-line:  #bfd59d; --mac-bg:  #f3f8ec;
+
+  /* the context window as a core sample (screens/context, the session's context bar). Bedrock: what the agent loads
+     itself (slate). Deposits: what the session loads at start (moss). Turn layers: sand, alternating. Each has a soft
+     ground for its hatched (estimated) form. --core-fill: how full a context is (mint, the context/cache family). */
+  --strata-bedrock: #4d6a8c; --strata-bedrock-2: #6f8bad; --strata-bedrock-soft: #c9d5e3;
+  --strata-deposit: #8b8a55; --strata-deposit-2: #a9a872; --strata-deposit-soft: #e1e0c4;
+  --strata-turn: #d2b47c; --strata-turn-alt: #e6d3ab; --strata-turn-old: #b99a64; --strata-turn-soft: #f3ead6;
+  --strata-ink: #3d2e14;
+  --core-fill: #2fa37c;
 }
 
 :root.t-dark, .app.t-dark {
@@ -92,4 +101,10 @@
   --free-ink: #9fdfbd; --free-line: #2d6e4e; --free-bg: #0f1f17;
   --gpu-ink:  #9fd6e4; --gpu-line:  #2f6676; --gpu-bg:  #0f1d22;
   --mac-ink:  #c4dd9c; --mac-line:  #556f34; --mac-bg:  #171f10;
+
+  --strata-bedrock: #8fa9c9; --strata-bedrock-2: #6d87a8; --strata-bedrock-soft: #233042;
+  --strata-deposit: #b5b37a; --strata-deposit-2: #95935e; --strata-deposit-soft: #302e18;
+  --strata-turn: #b79a62; --strata-turn-alt: #8c7548; --strata-turn-old: #6f5c39; --strata-turn-soft: #2e2617;
+  --strata-ink: #1a1408;
+  --core-fill: #3fc79a;
 }

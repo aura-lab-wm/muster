@@ -2,14 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { ContextView } from "../api/types";
 import sample from "../fixtures/context-sample.json";
 import codexSample from "../fixtures/context-codex-sample.json";
-import smallSample from "../fixtures/context-claude-small.json";
-import { collisions, fillColumns, fit, growthGeometry, mapGeometry, textBox } from "./contextGeometry";
+import { collisions, fillColumns, fit, growthGeometry } from "./contextGeometry";
 import { textWidth } from "./textWidth";
-import { contextModel, layoutLabels, MAX_POINTS, MAX_TOKENS, mcpToolLabel, niceTicks, pctText, rowHeights, sourceNote, tk, zoomFactor, type ContextModel } from "./contextModel";
+import { contextModel, layoutLabels, MAX_POINTS, MAX_TOKENS, mcpToolLabel, niceTicks, pctText, rowHeights, sourceNote, tk } from "./contextModel";
 
 const view = sample as unknown as ContextView;
 const codex = codexSample as unknown as ContextView;
-const small = smallSample as unknown as ContextView;
 
 describe("context view model", () => {
   const m = contextModel(view)!;
@@ -74,10 +72,6 @@ describe("context view model", () => {
     expect(m.threshold).toBe(800000);
   });
 
-  it("zoom factor: how many times the used part is stretched", () => {
-    expect(zoomFactor(134000, 1_000_000, 240, 480)).toBeCloseTo(480 / (240 * 0.134), 5);
-    expect(zoomFactor(0, 1_000_000, 240, 480)).toBe(1);
-  });
 
   it("formats a percent of the window the way the design does", () => {
     expect(pctText(0.0004)).toBe("<0.1%");
@@ -171,8 +165,6 @@ describe("hostile numbers from the server", () => {
     const m = contextModel(hostile({ total: 1e18, max: 1e18, autocompact_threshold: 8e17 }))!;
     expect(m.max).toBeLessThanOrEqual(MAX_TOKENS);
     expect(Number.isFinite(m.compactAt!)).toBe(true);
-    expect(zoomFactor(1, 1e18, 240, 480)).toBeLessThanOrEqual(1e6);
-    expect(Number.isFinite(zoomFactor(NaN, NaN, 240, 480))).toBe(true);
   });
 
   it("negative and NaN tokens in categories, MCP, tools and memory become 0", () => {
@@ -262,38 +254,6 @@ const realShaped = (): ContextView => {
   };
 };
 
-/** Fourteen used categories: more labels than the column holds at two lines each. */
-const crowded = (): ContextView => {
-  const l = view.latest!;
-  const extra = Array.from({ length: 8 }, (_, i) => ({ id: `extra_${i}`, name: `Extra part ${i + 1}`, tokens: 300 + i * 50, kind: "used" }));
-  return { ...view, latest: { ...l, categories: [...l.categories, ...extra] } };
-};
-
-const cases: [string, ContextModel | null][] = [
-  ["the design's sample (24 turns)", contextModel(view)],
-  ["a first turn, small Messages (the e2e Claude)", contextModel(small)],
-  ["real-shaped Claude: limit at 97%, a split that does not add up", contextModel(realShaped())],
-  ["an aura-built view (Codex): one In context row", contextModel(codex)],
-  ["fourteen categories", contextModel(crowded())],
-  ["no breakdown yet", null],
-];
-
-describe("memory map geometry", () => {
-  for (const H of [760, 860, 900]) for (const [name, m] of cases) {
-    it(`${name} at ${H} px: no two labels collide and all stay inside the column`, () => {
-      const g = mapGeometry(m, H, "not reported by Claude Code");
-      expect(collisions(g.texts)).toEqual([]);
-      for (const t of g.texts) {
-        const b = textBox(t);
-        expect(b.x, t.text).toBeGreaterThanOrEqual(0);
-        expect(b.x + b.w, t.text).toBeLessThanOrEqual(g.width);
-        expect(b.y, t.text).toBeGreaterThanOrEqual(0);
-        expect(b.y + b.h, t.text).toBeLessThanOrEqual(H);
-      }
-    });
-  }
-});
-
 describe("growth chart geometry", () => {
   const pt = (turn: number, total: number, cache: number | null = null) => ({ turn, t: turn, total, cache_read: cache, trimmed: false });
   it("one turn already draws a line across the chart (not a dot in an empty box)", () => {
@@ -313,6 +273,25 @@ describe("growth chart geometry", () => {
       const trims = n > 10 ? [{ turn: 5, drop: 300, total: 900, at: 4 }, { turn: 6, drop: 280, total: 1000, at: 5 }] : [];
       expect(collisions(growthGeometry(s, trims, 900, 150).texts), `n=${n}`).toEqual([]);
     }
+  });
+  it("one band per turn behind its calls, every other one tinted, covering the plot edge to edge", () => {
+    const s = [pt(1, 900), pt(1, 1100), pt(1, 1500), pt(2, 1700), pt(2, 2100), pt(3, 2600)];
+    const g = growthGeometry(s, [], 900, 150);
+    expect(g.bands.map((b) => [b.turn, b.alt])).toEqual([[1, false], [2, true], [3, false]]);
+    expect(g.bands[0].x1).toBeCloseTo(g.plot.l, 6);
+    expect(g.bands.at(-1)!.x2).toBeCloseTo(g.plot.r, 6);
+    for (let i = 1; i < g.bands.length; i++) expect(g.bands[i].x1).toBeCloseTo(g.bands[i - 1].x2, 6);
+  });
+  it("draws this agent's compaction line only when the data has come within reach of it", () => {
+    const s = [pt(1, 300_000), pt(2, 520_000)];
+    expect(growthGeometry(s, [], 900, 150, 967_000).limitY).not.toBeNull();
+    expect(growthGeometry(s, [], 900, 150, 967_000).top).toBeGreaterThanOrEqual(967_000);
+    expect(growthGeometry([pt(1, 49_000)], [], 900, 150, 967_000).limitY).toBeNull();
+    expect(growthGeometry(s, [], 900, 150, null).limitY).toBeNull();
+  });
+  it("a fall that is not a trim is a compaction", () => {
+    const s = [pt(1, 9000), pt(2, 12_000), pt(3, 3000), { ...pt(4, 2000), trimmed: true }];
+    expect(growthGeometry(s, [], 900, 150).compactions).toHaveLength(1);
   });
   it("several points per turn (one per model call) label turns, each once", () => {
     const s = [pt(1, 900), pt(1, 1100), pt(1, 1500), pt(2, 1700), pt(2, 2100), pt(3, 2600)];
@@ -366,14 +345,6 @@ describe("hostile names", () => {
     expect(textWidth(out, 12, 600)).toBeLessThanOrEqual(120);
     expect(out.endsWith("…")).toBe(true);
   });
-  it("a category with a huge name still lays out without collisions", () => {
-    const l = view.latest!;
-    const v: ContextView = { ...view, latest: { ...l, categories: [...l.categories, { id: "huge", name: "y".repeat(100_000), tokens: 4000, kind: "used" }] } };
-    const t0 = performance.now();
-    const g = mapGeometry(contextModel(v), 860);
-    expect(performance.now() - t0).toBeLessThan(500);
-    expect(collisions(g.texts)).toEqual([]);
-  });
 });
 
 describe("hostile series", () => {
@@ -387,13 +358,9 @@ describe("hostile series", () => {
   });
 });
 
-describe("a window nobody reported", () => {
-  it("the stack's labels give no share of it", () => {
-    const l = view.latest!;
-    const m = contextModel({ ...view, latest: { ...l, max: 0, autocompact_threshold: null } }, null)!;
-    const g = mapGeometry(m, 860);
-    const vals = g.texts.filter((t) => t.id.startsWith("v-")).map((t) => t.text);
-    expect(vals.length).toBeGreaterThan(0);
-    expect(vals.some((t) => t.includes("%"))).toBe(false);
+describe("a short chart", () => {
+  it("never puts two axis labels closer than a line, at any height", () => {
+    const s = [1, 2, 3].map((i) => ({ turn: i, t: i, total: 500 * i + 400, cache_read: null, trimmed: false }));
+    for (const H of [60, 70, 80, 100, 150]) expect(collisions(growthGeometry(s, [], 600, H).texts), `H=${H}`).toEqual([]);
   });
 });

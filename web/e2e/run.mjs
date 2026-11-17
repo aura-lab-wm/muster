@@ -115,9 +115,22 @@ try {
 
   step("restart aura web on the same home: the finished session still reads, and looks ended");
   await closeSession(page, sid); // its end is recorded before the (on Windows forced) stop
+  // A page left on a server that stops must not fire requests at it (Windows CI caught one as ERR_CONNECTION_REFUSED):
+  // once the page knows its server is gone ("reconnecting…"), coming back to the window (focus) re-reads nothing; only
+  // the socket's reconnect probe (its first one 500 ms after the close) may knock.
+  const deadOrigin = new URL(aura.url).origin;
+  const toDead = [];
+  const onDead = (r) => { if (r.url().startsWith(deadOrigin) && !r.url().includes("/ws")) toDead.push(`${r.method()} ${new URL(r.url()).pathname}`); };
+  page.on("request", onDead);
   const exited = new Promise((r) => aura.child.once("exit", r));
   stopAura(aura.child);
   await exited;
+  await page.getByText("reconnecting…").waitFor();
+  await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
+  await page.waitForTimeout(150);
+  page.off("request", onDead);
+  assert.deepEqual(toDead, [], "no request to the stopped server while it is gone");
+  await page.goto("about:blank"); // the socket's probes stop with the page while the server restarts
   current = await startAura(startArgs);
   await page.goto(`${current.url}#/sessions/${sid}`, { waitUntil: "networkidle" });
   const t3 = page.getByRole("region", { name: "Transcript" });
@@ -440,12 +453,86 @@ try {
   await until(async () => /cols=\d+/.test((await slStrip.getAttribute("aria-label")) || ""), "the status line shows the command's rows");
   assert.match(await slStrip.getAttribute("aria-label"), /sid=/, "the command got the session's id on stdin");
   await shot(page, "14-session-statusline.png");
+
+  // the session's context bar: the core sample sideways; a click expands it in place (pushing the transcript down), or
+  // floating over the transcript (which does not move); Esc folds it and gives the focus back to the bar
+  const tapeBar = page.locator(".sx-tape-in");
+  await tapeBar.waitFor();
+  const barFit = await page.evaluate(() => [...document.querySelectorAll(".sx-tape, .sx-tape *")].filter((e) => e.scrollHeight > e.clientHeight + 1 && ["auto", "scroll"].includes(getComputedStyle(e).overflowY)).map((e) => e.className));
+  assert.deepEqual(barFit, [], "nothing scrolls inside the collapsed context bar");
+  assert.doesNotMatch(await page.locator(".sx-rl").innerText(), /80%/, "the bar never shows a guessed 80% compaction point");
+  // the Context button lines up with the bar: its top with the bar's top, its bottom with the scale's bottom, and the
+  // figures row ends on the bar's right edge (the operator: "the button context never aligns")
+  const ctxAlign = () => page.evaluate(() => {
+    const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
+    const btn = r(".sx-tape .cx-open"), tape = r(".sx-tape .cs-tape"), rl = r(".sx-tape .sx-rl"), more = r(".sx-tape .sx-more");
+    return { top: Math.abs(btn.top - tape.top), bottom: Math.abs(btn.bottom - rl.bottom), right: Math.abs(more.right - tape.right) };
+  });
+  const checkAlign = async (at) => {
+    const a = await ctxAlign();
+    assert.ok(a.top <= 1 && a.bottom <= 1 && a.right <= 1, `${at}: the Context button and the bar line up (off by ${JSON.stringify(a)} px)`);
+  };
+  await checkAlign("folded");
+  const scrollTop = () => page.evaluate(() => Math.round(document.querySelector(".sx-scroll").getBoundingClientRect().top));
+  const top0 = await scrollTop();
+  await page.evaluate(() => { try { localStorage.removeItem("aura-ctx-mode"); } catch { /* none */ } });
+  await tapeBar.click();
+  const panel = page.getByTestId("context-panel");
+  await panel.waitFor();
+  assert.equal(await tapeBar.getAttribute("aria-expanded"), "true", "the bar says it is expanded");
+  await page.waitForTimeout(300);
+  assert.ok((await scrollTop()) > top0 + 100, "in place, the panel pushes the transcript down");
+  await checkAlign("docked open");
+  let pa = await page.evaluate(cpAudit);
+  assert.deepEqual(pa.overlaps, [], "no two texts overlap in the panel (docked)");
+  assert.deepEqual(pa.outside, [], "no text leaves the panel (docked)");
+  await shot(page, "20-session-context-docked.png");
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  assert.equal(await page.evaluate(() => document.activeElement?.classList.contains("sx-tape-in")), true, "Esc gives the focus back to the bar");
+  assert.equal(await scrollTop(), top0, "folded, the transcript is back where it was");
+  // the keyboard opens it too, then float it over the transcript: the transcript does not move
+  await tapeBar.press("Enter");
+  await panel.waitFor();
+  await page.getByRole("button", { name: "Float over transcript" }).click();
+  await page.waitForTimeout(300);
+  assert.equal(await scrollTop(), top0, "floating, the transcript does not move");
+  pa = await page.evaluate(cpAudit);
+  assert.deepEqual(pa.overlaps, [], "no two texts overlap in the panel (floating)");
+  assert.deepEqual(pa.outside, [], "no text leaves the panel (floating)");
+  assert.ok(pa.bottom <= pa.composerTop + 1, `the floating panel stays above the composer (${pa.bottom} <= ${pa.composerTop})`);
+  await shot(page, "21-session-context-floating.png");
+  // the mode is remembered: fold with a click outside, open again: it floats
+  await page.locator(".sx-scroll").click({ position: { x: 4, y: 40 } });
+  await panel.waitFor({ state: "detached" });
+  await tapeBar.click();
+  await panel.waitFor();
+  assert.equal(await page.getByRole("button", { name: "Float over transcript" }).getAttribute("aria-pressed"), "true", "the mode is remembered");
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  await page.evaluate(() => { try { localStorage.removeItem("aura-ctx-mode"); } catch { /* none */ } });
   await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, gid);
   await page.getByRole("button", { name: "Open the context window" }).waitFor();
   assert.equal(await page.getByTestId("status-strip").count(), 0, "the status line is Claude's only");
 
   const xid = await startOne("codex");
   await until(async () => (await api(page, `/sessions/${xid}/context`)).series.length > 0, "Codex's growth series after its first turn");
+  // one compaction point everywhere: the session row (the summary), the context view, the folded bar and the side panel
+  let compared = 0;
+  for (const id of [cid, xid]) {
+    const v = await api(page, `/sessions/${id}/context`);
+    const row = (await api(page, "/sessions")).find((r) => r.id === id);
+    const thr = v.latest?.autocompact_threshold ?? null;
+    if (thr != null) compared++;
+    assert.equal(row?.context?.compact_at ?? null, thr, `${id}: the summary's compact_at is the view's threshold (${JSON.stringify(row?.context)})`);
+    await page.evaluate((i) => { location.hash = `#/sessions/${i}`; }, id);
+    await page.locator(".sx-tape-in").waitFor();
+    const want = thr != null && v.latest.max > 0 ? `${Math.round((thr * 100) / v.latest.max)}%` : null;
+    const shown = await page.evaluate(() => [document.querySelector(".sx-rl .cmp")?.textContent ?? null, [...document.querySelectorAll(".sx-kv")].find((k) => k.textContent.startsWith("Compacts at"))?.querySelector("b")?.textContent ?? null]);
+    assert.equal(shown[0], want ? `COMPACTS AT ${want}` : null, `${id}: the folded bar's mark`);
+    assert.equal(shown[1], want ?? "–", `${id}: the side panel's Compacts at`);
+  }
+  assert.ok(compared > 0, "at least one of them has a compaction point to compare (not null = null)");
   const eid = await startOne("grok", false); // no turn yet: the same layout, every panel waiting
 
   // the context window at the desktop window's size (1280x860) and his laptop's (1512x900), light and dark, for every
@@ -460,8 +547,8 @@ try {
     await cx.goto(`${cxOrigin}/#/context/${id}`, { waitUntil: "networkidle" });
     await cx.evaluate((t) => { try { localStorage.setItem("aura-theme", t); } catch { /* none */ } }, theme);
     await cx.reload({ waitUntil: "networkidle" });
-    await cx.getByRole("region", { name: "Totals" }).waitFor();
-    await cx.getByRole("region", { name: "Tool calls" }).waitFor();
+    await cx.getByRole("region", { name: "Core sample" }).waitFor();
+    await cx.getByRole("region", { name: "Over time" }).waitFor();
     await cx.waitForTimeout(250);
     return cx.evaluate(cxAudit);
   };
@@ -476,30 +563,35 @@ try {
         assert.deepEqual(a.overlaps, [], `${at}: no two labels overlap`);
         assert.deepEqual(a.outside, [], `${at}: no text leaves its card`);
         assert.deepEqual(a.greys, [], `${at}: no grey fills`);
+        assert.deepEqual(a.empty, [], `${at}: no card has a large empty area`);
         assert.ok(a.texts > 40, `${at}: the page drew its labels (${a.texts})`);
         rects[who] = a.sec;
         if (size[0] === 1280 && theme === "light") {
           if (who === "claude") {
-            assert.match(await cx.getByRole("region", { name: "Tool calls" }).innerText(), /Bash/, "Claude's tool calls list Bash");
+            assert.match(await cx.getByRole("region", { name: "Turns and tools" }).innerText(), /Bash/, "Claude's tool calls list Bash");
+            assert.match(await cx.getByTestId("context-headline").innerText(), /of 1M/, "the headline: used of the window");
             await shot(cx, "15-context-claude.png");
           }
           if (who === "grok") {
-            assert.match(await cx.getByRole("region", { name: "Memory, skills and agents" }).innerText(), /AGENTS\.md/, "Grok's memory files, filled in by aura, in place");
+            assert.match(await cx.getByRole("region", { name: "Before the first prompt" }).innerText(), /AGENTS\.md/, "Grok's memory files, filled in by aura, in place");
+            assert.match(await cx.getByTestId("not-visible").innerText(), /Not visible for Grok/, "what nobody reports for Grok, in one line");
             await shot(cx, "16-context-grok.png");
           }
           if (who === "codex") {
-            assert.match(await cx.getByRole("region", { name: "Tool calls" }).innerText(), /MCP · fake_docs/, "Codex's MCP tool call is named by its server");
+            assert.match(await cx.getByRole("region", { name: "Turns and tools" }).innerText(), /MCP · fake_docs/, "Codex's MCP tool call is named by its server");
             await shot(cx, "17-context-codex.png");
           }
           if (who === "empty") {
-            assert.match(await cx.getByRole("region", { name: "Growth of the context" }).innerText(), /after the first turn|when the first turn ends/i, "before the first turn the chart says when it starts");
+            assert.match(await cx.locator(".cs-head").innerText(), /after the first turn/i, "before the first turn the headline says when it starts");
             await shot(cx, "19-context-before-first-turn.png");
           }
         }
         if (size[0] === 1512 && theme === "dark" && who === "claude") await shot(cx, "18-context-claude-dark-1512.png");
       }
       for (const who of Object.keys(agentsCx)) assert.deepEqual(rects[who], rects.claude, `${who} has exactly Claude's layout at ${size.join("x")} ${theme}`);
-      assert.equal(rects.claude.memory[1] + rects.claude.memory[3], size[1] - 14, `the last row ends at the window's bottom padding at ${size.join("x")} (no empty band)`);
+      assert.equal(rects.claude.foot[1] + rects.claude.foot[3], size[1] - 12, `the last line ends at the window's bottom padding at ${size.join("x")} (no empty band)`);
+      assert.equal(rects.claude.core[1] + rects.claude.core[3], rects.claude.side[1] + rects.claude.side[3], `the core and the side end on one line at ${size.join("x")}`);
+      assert.equal(rects.claude.core[1], rects.claude.side[1], `the core and the side start on one line at ${size.join("x")}`);
     }
   }
   await cx.close();
@@ -518,6 +610,30 @@ try {
 
 /** Runs in the Context window: inner scrollers, overlapping labels, text outside its card, grey fills, section rects. */
 function cxAudit() {
+  /* each card whose content (its texts and drawn shapes) leaves an empty band at its bottom of more than 160 px and
+     more than 35% of the card */
+  function cxEmpty() {
+    const out = [];
+    for (const card of document.querySelectorAll(".cx-page .cx-card")) {
+      const c = card.getBoundingClientRect();
+      let bottom = c.top;
+      const w = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        if (!(n.nodeValue || "").trim()) continue;
+        const r = document.createRange();
+        r.selectNodeContents(n);
+        for (const b of r.getClientRects()) if (b.width >= 1) bottom = Math.max(bottom, Math.min(b.bottom, c.bottom));
+      }
+      for (const e of card.querySelectorAll("svg rect, svg path, svg line, svg polygon")) {
+        if (e.closest("defs")) continue;
+        const b = e.getBoundingClientRect();
+        if (b.width >= 1 && b.height >= 1) bottom = Math.max(bottom, Math.min(b.bottom, c.bottom));
+      }
+      const empty = c.bottom - 10 - bottom;
+      if (empty > 160 && empty > 0.35 * c.height) out.push(`${card.getAttribute("aria-label")} ${Math.round(empty)}px of ${Math.round(c.height)}`);
+    }
+    return out;
+  }
   const page = document.querySelector(".cx-page");
   const items = [];
   const clip = (b, el) => {
@@ -552,7 +668,7 @@ function cxAudit() {
     if (Math.min(a.r, c.r) - Math.max(a.x, c.x) > 1 && Math.min(a.b, c.b) - Math.max(a.y, c.y) > 1) overlaps.push(`${vis[i].s} × ${vis[j].s}`);
   }
   const outside = vis.filter((it) => {
-    const c = (it.el.closest(".cx-card, .cx-col, .cx-hdr") || page).getBoundingClientRect();
+    const c = (it.el.closest(".cx-card, .cx-hdr, .cx-tile, .cs-foot") || page).getBoundingClientRect();
     return it.b.x < c.left - 1 || it.b.r > c.right + 1 || it.b.y < c.top - 1 || it.b.b > c.bottom + 1;
   }).map((it) => it.s);
   const scrollers = [document.documentElement, ...page.querySelectorAll("*")].filter((e) => e.scrollHeight > e.clientHeight + 1 && (e === document.documentElement || ["auto", "scroll"].includes(getComputedStyle(e).overflowY))).map((e) => `${e.className || e.tagName} ${e.scrollHeight}>${e.clientHeight}`);
@@ -565,16 +681,55 @@ function cxAudit() {
   const grey = (col) => { if (!col || col === "none" || col.startsWith("url(")) return false; const [r, gg, b, a] = rgba(col); return a >= 13 && Math.max(r, gg, b) - Math.min(r, gg, b) < 18 && Math.abs(r - panel[0]) + Math.abs(gg - panel[1]) + Math.abs(b - panel[2]) > 30; };
   const greys = [];
   for (const e of page.querySelectorAll("*")) {
-    if (e.closest(".chip")) continue;
+    // the shared billing chip, the official brand logos (a mono logo is a mask filled with the text colour) and the dark
+    // chrome band (the app's own top band) are not the page's to change
+    if (e.closest(".chip, .cx-strip, .bi")) continue;
     const b = e.getBoundingClientRect();
     if (b.width * b.height <= 300) continue;
     const cs = getComputedStyle(e);
     if (e instanceof SVGElement ? ["rect", "polygon", "path"].includes(e.tagName) && grey(cs.fill) : grey(cs.backgroundColor)) greys.push(e.getAttribute("class") || e.tagName);
   }
   const sec = {};
-  for (const [k, sel] of Object.entries({ map: ".cx-col", hdr: ".cx-hdr", kpis: ".cx-kpis", growth: ".cx-growth", tools: ".cx-tools", mcp: ".cx-mcp", demand: ".cx-demand", memory: ".cx-memory" })) {
+  // the regions every agent shares; inside the side, each panel is sized to what the agent reports
+  for (const [k, sel] of Object.entries({ strip: ".cx-strip", hdr: ".cx-hdr", core: ".cx-core", side: ".cx-side", foot: ".cs-foot" })) {
     const b = document.querySelector(sel).getBoundingClientRect();
     sec[k] = [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)];
   }
-  return { scrollers, overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], sec, texts: vis.length };
+  return { scrollers, overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], sec, texts: vis.length, empty: cxEmpty() };
 }
+
+/** Runs in the session screen with the context panel open: overlapping texts, text outside the panel, its bottom and
+ *  the composer's top. */
+function cpAudit() {
+  const panel = document.querySelector("[data-testid=context-panel]");
+  const pr = panel.getBoundingClientRect();
+  const items = [];
+  const w = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) {
+    const s = (n.nodeValue || "").trim();
+    if (!s) continue;
+    const r = document.createRange();
+    r.selectNodeContents(n);
+    for (const b of r.getClientRects()) if (b.width >= 1) items.push({ s, el: n.parentElement, b });
+  }
+  // clipped by an ellipsis or an overflow box: only the visible part counts
+  const vis = items.map((it) => {
+    let b = { x: it.b.left, y: it.b.top, r: it.b.right, bt: it.b.bottom };
+    for (let e = it.el; e && e !== panel.parentElement; e = e.parentElement) {
+      if (e instanceof SVGElement && e.tagName !== "svg") continue;
+      const cs = getComputedStyle(e);
+      if (cs.overflowX !== "visible" || cs.overflowY !== "visible") { const c = e.getBoundingClientRect(); b = { x: Math.max(b.x, c.left), y: Math.max(b.y, c.top), r: Math.min(b.r, c.right), bt: Math.min(b.bt, c.bottom) }; }
+    }
+    return { ...it, v: b };
+  }).filter((it) => it.v.r - it.v.x >= 1 && it.v.bt - it.v.y >= 1);
+  const overlaps = [];
+  for (let i = 0; i < vis.length; i++) for (let j = i + 1; j < vis.length; j++) {
+    if (vis[i].el === vis[j].el) continue;
+    const a = vis[i].v, c = vis[j].v;
+    if (Math.min(a.r, c.r) - Math.max(a.x, c.x) > 1 && Math.min(a.bt, c.bt) - Math.max(a.y, c.y) > 1) overlaps.push(`${vis[i].s} × ${vis[j].s}`);
+  }
+  const outside = vis.filter((it) => it.v.x < pr.left - 1 || it.v.r > pr.right + 1 || it.v.y < pr.top - 1 || it.v.bt > pr.bottom + 1).map((it) => it.s);
+  const composer = document.querySelector(".sx-scroll")?.nextElementSibling;
+  return { overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], bottom: Math.round(pr.bottom), composerTop: Math.round(composer ? composer.getBoundingClientRect().top : innerHeight) };
+}
+
