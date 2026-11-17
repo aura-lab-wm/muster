@@ -616,6 +616,35 @@ mod tests {
         );
     }
 
+    /// A tool title is the agent's text: an escape sequence in it never reaches the terminal (the
+    /// event is sanitised when it is made), so the only escapes on the line are aura's own erase.
+    #[test]
+    fn an_agent_s_escape_sequences_never_reach_the_line() {
+        let mut l = Live::new(Mode::Tty);
+        let mut err = Vec::new();
+        let t0 = Instant::now();
+        l.begin(&mut err, t0);
+        l.observe(
+            &ev(Body::ToolCall {
+                id: "t".into(),
+                kind: aura_core::event::ToolKind::Run,
+                title: "Bash: \x1b]0;owned\x07\x1b[2J\x1b[31mls\u{202E}".into(),
+                status: ToolStatus::Pending,
+                locations: vec![],
+                tool: Some("Bash".into()),
+            }),
+            &mut err,
+            t0,
+        );
+        l.draw(&mut err, t0 + Duration::from_secs(1), true);
+        let s = String::from_utf8_lossy(&err).replace(ERASE, "");
+        assert!(
+            !s.contains('\x1b') && !s.contains('\x07') && !s.contains('\u{202E}'),
+            "{s:?}"
+        );
+        assert!(s.contains("Running Bash:"), "{s:?}");
+    }
+
     #[test]
     fn plain_mode_writes_no_escape_codes() {
         let mut l = Live::new(Mode::Plain);

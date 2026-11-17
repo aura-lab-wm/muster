@@ -105,7 +105,7 @@ impl Acc {
     pub fn feed(&mut self, text: &str) {
         for ch in text.chars() {
             if ch.is_ascii_digit() {
-                if self.run % 3 == 0 {
+                if self.run.is_multiple_of(3) {
                     self.digits += 1;
                 }
                 self.run += 1;
