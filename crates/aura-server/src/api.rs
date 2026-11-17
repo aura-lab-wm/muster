@@ -91,19 +91,22 @@ fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
 
 pub async fn doctor(State(st): St, Query(q): Query<DoctorQ>) -> ApiResult {
     let v = blocking(move || {
-        if q.refresh {
-            let _ = aura_core::probe::refresh_catalogues(
-                &st.reg,
-                None,
-                &aura_core::probe::ProbeOpts::default(),
-            );
-        }
-        doctor_doc(
-            &st.reg,
-            &st.inventory(),
-            &st.home,
-            &crate::money::cached_tools(&st),
-        )
+        // "Run the check again" reads the inventory now too (an agent installed since the last
+        // read shows up), beside the model lists
+        let inv = if q.refresh {
+            std::thread::scope(|s| {
+                let inv = s.spawn(|| st.reload_inventory());
+                let _ = aura_core::probe::refresh_catalogues(
+                    &st.reg,
+                    None,
+                    &aura_core::probe::ProbeOpts::default(),
+                );
+                inv.join().unwrap_or_else(|_| st.inventory())
+            })
+        } else {
+            st.inventory()
+        };
+        doctor_doc(&st.reg, &inv, &st.home, &crate::money::cached_tools(&st))
     })
     .await?;
     Ok(Json(v))

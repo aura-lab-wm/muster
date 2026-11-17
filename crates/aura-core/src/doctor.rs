@@ -37,6 +37,13 @@ pub fn inventory(reg: &Registry) -> Inventory {
     })
 }
 
+/// [`inventory`], taking the version of every unchanged native binary from the one saved under
+/// `aura_home`, and saving what it read (see `invcache`): what `aura agents`, `aura doctor`,
+/// `aura fleet` and `aura routes` read. Scripts and agent-patcher's status still run.
+pub fn inventory_saved(reg: &Registry, aura_home: &std::path::Path) -> Inventory {
+    crate::invcache::read(reg, Some(aura_home), crate::invcache::Reuse::Exact).inventory
+}
+
 /// `footer footer wired` -> `footer wired`: agent-patcher repeats the word it just printed in its
 /// state column. Repeated neighbours collapse; control bytes were already stripped.
 pub fn tidy_words(s: &str) -> String {

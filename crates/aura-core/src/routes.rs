@@ -182,8 +182,16 @@ pub fn parse_catalog(text: &str) -> Result<Vec<GatewayModel>> {
 }
 
 pub fn load_gateway() -> Gateway {
-    let mut g = load_catalog();
-    let prices = quota_prices_text();
+    load_gateway_with(load_catalog, quota_prices_text)
+}
+
+/// The catalogue and the meter's prices are two processes: they run side by side.
+fn load_gateway_with(catalog: fn() -> Gateway, prices: fn() -> String) -> Gateway {
+    let (mut g, prices) = std::thread::scope(|s| {
+        let p = s.spawn(prices);
+        let g = catalog();
+        (g, p.join().unwrap_or_default())
+    });
     g.unpriced = parse_unpriced(&prices);
     g.meter_prices = parse_meter_prices(&prices);
     apply_meter_prices(&mut g.models, &g.meter_prices);
@@ -678,6 +686,30 @@ pub fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_catalogue_and_the_prices_are_read_side_by_side() {
+        let t = std::time::Instant::now();
+        let g = load_gateway_with(
+            || {
+                std::thread::sleep(Duration::from_millis(300));
+                Gateway {
+                    error: Some("x".into()),
+                    ..Default::default()
+                }
+            },
+            || {
+                std::thread::sleep(Duration::from_millis(300));
+                String::new()
+            },
+        );
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
+        assert_eq!(g.error.as_deref(), Some("x"));
+    }
     use crate::registry::Registry;
 
     fn gm(id: &str, group: &str, upstream: &str) -> GatewayModel {

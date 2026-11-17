@@ -128,58 +128,92 @@ fn run_json(argv: Vec<String>, t: u64) -> Result<Value, String> {
     }
 }
 
+/// The reads `load_tools` makes, one per source (a test hands in its own).
+pub(crate) struct ToolReaders {
+    pub meter: fn() -> Result<Value, String>,
+    pub hub: fn() -> Result<Value, String>,
+    pub hub_accounts: fn() -> Result<Value, String>,
+    pub ledger: fn() -> Result<Ledger, String>,
+    pub codex: fn() -> Result<plan_windows::CodexLive, String>,
+}
+
+const READERS: ToolReaders = ToolReaders {
+    meter: read_meter,
+    hub: plan_windows::load_hub,
+    hub_accounts: aura_core::accounts::load_hub_accounts,
+    ledger: read_ledger,
+    codex: read_codex,
+};
+
+/// `agent-patcher quota report --json`: the meter's report.
+fn read_meter() -> Result<Value, String> {
+    let p = aura_core::patcher::locate().ok_or("agent-patcher not found")?;
+    run_json(
+        vec![
+            p.to_string_lossy().into_owned(),
+            "quota".into(),
+            "report".into(),
+            "--json".into(),
+        ],
+        15,
+    )
+}
+
+/// Eight days back covers the chart's seven local days in any zone.
+fn read_ledger() -> Result<Ledger, String> {
+    load_ledger_from(&ledger_path(), now_secs().saturating_sub(8 * 86400))
+}
+
+/// Codex's app-server is asked (no thread, no prompt); one answer is reused for CODEX_LIVE_TTL, so
+/// the 20 s tools cache does not start a Codex process each time.
+fn read_codex() -> Result<plan_windows::CodexLive, String> {
+    plan_windows::codex_live_cached(plan_windows::CODEX_LIVE_TTL)
+}
+
 fn load_tools() -> Tools {
-    // Codex's app-server is asked beside the other tools (no thread, no prompt); one answer is
-    // reused for CODEX_LIVE_TTL, so the 20 s tools cache does not start a Codex process each time
+    load_tools_with(&READERS)
+}
+
+/// Every source at once, each on its own thread: the slowest one sets the time, not their sum.
+fn load_tools_with(r: &ToolReaders) -> Tools {
+    fn joined<V>(h: std::thread::ScopedJoinHandle<'_, Result<V, String>>) -> Result<V, String> {
+        h.join().unwrap_or_else(|_| Err("the read stopped".into()))
+    }
     std::thread::scope(|sc| {
-        let codex = sc.spawn(|| plan_windows::codex_live_cached(plan_windows::CODEX_LIVE_TTL));
-        let mut t = load_other_tools();
-        match codex.join() {
-            Ok(Ok(c)) => t.codex_live = Some(c),
-            Ok(Err(e)) => t.codex_live_error = Some(e),
-            Err(_) => t.codex_live_error = Some("the read stopped".into()),
+        let codex = sc.spawn(r.codex);
+        let meter = sc.spawn(r.meter);
+        let hub = sc.spawn(r.hub);
+        let hub_accounts = sc.spawn(r.hub_accounts);
+        let ledger = sc.spawn(r.ledger);
+        let mut t = Tools::default();
+        match joined(meter) {
+            Ok(v) => t.meter = Some(v),
+            Err(e) => t.meter_error = Some(e),
+        }
+        match joined(hub) {
+            Ok(v) => t.hub = Some(v),
+            Err(e) => t.hub_error = Some(e),
+        }
+        match joined(hub_accounts) {
+            Ok(v) => t.hub_accounts = Some(v),
+            Err(e) => t.hub_accounts_error = Some(e),
+        }
+        match joined(ledger) {
+            Ok(l) => t.ledger = Some(l),
+            Err(e) => t.ledger_error = Some(e),
+        }
+        match joined(codex) {
+            Ok(c) => t.codex_live = Some(c),
+            Err(e) => t.codex_live_error = Some(e),
         }
         t
     })
 }
 
-fn load_other_tools() -> Tools {
-    let mut t = Tools::default();
-    match aura_core::patcher::locate() {
-        Some(p) => {
-            let argv = vec![
-                p.to_string_lossy().into_owned(),
-                "quota".into(),
-                "report".into(),
-                "--json".into(),
-            ];
-            match run_json(argv, 15) {
-                Ok(v) => t.meter = Some(v),
-                Err(e) => t.meter_error = Some(e),
-            }
-        }
-        None => t.meter_error = Some("agent-patcher not found".into()),
-    }
-    match plan_windows::load_hub() {
-        Ok(v) => t.hub = Some(v),
-        Err(e) => t.hub_error = Some(e),
-    }
-    match aura_core::accounts::load_hub_accounts() {
-        Ok(v) => t.hub_accounts = Some(v),
-        Err(e) => t.hub_accounts_error = Some(e),
-    }
-    // eight days back covers the chart's seven local days in any zone
-    match load_ledger_from(&ledger_path(), now_secs().saturating_sub(8 * 86400)) {
-        Ok(l) => t.ledger = Some(l),
-        Err(e) => t.ledger_error = Some(e),
-    }
-    t
-}
-
 /// The tools' hub documents, as `accounts::document` takes them.
 pub fn cached_tools(st: &AppState) -> Tools {
     if st.external_tools {
-        crate::cached(&st.cache.tools, Duration::from_secs(20), load_tools)
+        st.cache.tools.get(load_tools)
     } else {
         Tools::default()
     }
@@ -778,6 +812,45 @@ fn source_line(s: &Value) -> String {
 mod tests {
     use super::*;
     use aura_core::plan_windows::window_meta;
+
+    #[test]
+    fn the_tools_are_read_side_by_side() {
+        // five sources of ~250 ms each: read one after another they take over a second
+        fn nap() {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let r = ToolReaders {
+            meter: || {
+                nap();
+                Ok(json!({"m": 1}))
+            },
+            hub: || {
+                nap();
+                Err("hub down".into())
+            },
+            hub_accounts: || {
+                nap();
+                Ok(json!({"accounts": []}))
+            },
+            ledger: || {
+                nap();
+                Ok(Ledger::default())
+            },
+            codex: || {
+                nap();
+                Err("not signed in".into())
+            },
+        };
+        let t = std::time::Instant::now();
+        let tools = load_tools_with(&r);
+        let took = t.elapsed();
+        assert!(took < Duration::from_millis(600), "{took:?}");
+        assert_eq!(tools.meter, Some(json!({"m": 1})));
+        assert_eq!(tools.hub_error.as_deref(), Some("hub down"));
+        assert_eq!(tools.hub_accounts, Some(json!({"accounts": []})));
+        assert!(tools.ledger.is_some());
+        assert_eq!(tools.codex_live_error.as_deref(), Some("not signed in"));
+    }
 
     // ---- reconciliation on fixture ledgers ----
     const NOW: u64 = 1_800_000_000 + 12 * 3600; // a fixed clock, UTC zone

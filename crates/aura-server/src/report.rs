@@ -18,33 +18,50 @@ use std::path::Path;
 /// `/routes` and `/money` use for plan windows (no live session in a CLI process).
 fn hub_tools() -> Tools {
     let mut t = Tools::default();
-    match plan_windows::load_hub() {
+    let (hub, codex) = std::thread::scope(|s| {
+        let codex = s.spawn(|| plan_windows::codex_live_cached(plan_windows::CODEX_LIVE_TTL));
+        (
+            plan_windows::load_hub(),
+            codex
+                .join()
+                .unwrap_or_else(|_| Err("the read stopped".into())),
+        )
+    });
+    match hub {
         Ok(v) => t.hub = Some(v),
         Err(e) => t.hub_error = Some(e),
     }
-    match plan_windows::codex_live_cached(plan_windows::CODEX_LIVE_TTL) {
+    match codex {
         Ok(c) => t.codex_live = Some(c),
         Err(e) => t.codex_live_error = Some(e),
     }
     t
 }
 
+/// The inventory (the saved one where it still holds, see `invcache`) and the hub tools, read
+/// side by side.
+fn inventory_and_tools(reg: &Registry, aura_home: &Path) -> (doctor::Inventory, Tools) {
+    std::thread::scope(|s| {
+        let tools = s.spawn(hub_tools);
+        let inv = doctor::inventory_saved(reg, aura_home);
+        (inv, tools.join().unwrap_or_default())
+    })
+}
+
 /// `GET /api/v1/doctor`: the checks, the saved probe sheets and each agent's sign-in state.
 pub fn doctor_report(reg: &Registry, aura_home: &Path) -> Value {
-    api::doctor_doc(reg, &doctor::inventory(reg), aura_home, &hub_tools())
+    let (inv, tools) = inventory_and_tools(reg, aura_home);
+    api::doctor_doc(reg, &inv, aura_home, &tools)
 }
 
 /// `GET /api/v1/fleet`: one row per agent. The gateway catalogue is read at most once, and only
 /// when a last route is not one of the agent's plan routes.
 pub fn fleet_report(reg: &Registry, aura_home: &Path) -> Value {
     let gw = std::cell::OnceCell::new();
-    api::fleet_doc(
-        reg,
-        &doctor::inventory(reg),
-        aura_home,
-        &hub_tools(),
-        &|| gw.get_or_init(routes::load_gateway).clone(),
-    )
+    let (inv, tools) = inventory_and_tools(reg, aura_home);
+    api::fleet_doc(reg, &inv, aura_home, &tools, &|| {
+        gw.get_or_init(routes::load_gateway).clone()
+    })
 }
 
 /// What `aura routes` lists: the gateway catalogue, the plan windows, and per agent the
@@ -66,7 +83,11 @@ pub fn routes_report(
     build: Option<&str>,
     aura_home: &Path,
 ) -> RoutesReport {
-    let tools = hub_tools();
+    let (gw, (inv, tools)) = std::thread::scope(|s| {
+        let gw = s.spawn(routes::load_gateway);
+        let rest = inventory_and_tools(reg, aura_home);
+        (gw.join().unwrap_or_default(), rest)
+    });
     let home = paths::home();
     // the windows `/money` reports, from the same collection (no live session here)
     let pw = plan_windows::collect(&plan_windows::Inputs {
@@ -82,8 +103,6 @@ pub fn routes_report(
         disk_home: Some(&home),
         now: plan_windows::unix_now(),
     });
-    let gw = routes::load_gateway();
-    let inv = doctor::inventory(reg);
     let none = routes::Gateway::default();
     let agents = reg
         .agents
