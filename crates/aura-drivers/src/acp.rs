@@ -167,6 +167,7 @@ pub fn usage_from_prompt_result(result: &Value) -> Option<Body> {
             cache_read: first(&["cachedReadTokens", "cache_read_input_tokens"]),
             cache_write: first(&["cachedWriteTokens", "cacheCreationTokens"]),
             context_used: None,
+            context_cache_read: None,
             context_size: None,
             cost_usd: None,
             source: UsageSource::Stream,
@@ -878,16 +879,19 @@ impl Acp {
                 }
                 let r = result.cloned().unwrap_or(Value::Null);
                 let mut usage = usage_from_prompt_result(&r);
-                // grok: the last model call's prompt is the context the turn ended with
-                if let Some(used) = self.ctx.prompt_result(&r) {
+                // grok: the last model call's prompt is the context the turn ended with (and its
+                // own cache read is that call's, not the turn's sum the usage carries)
+                if let Some((used, cache)) = self.ctx.prompt_result(&r) {
                     let size = self.ctx.window(self.info.model_reported.as_deref());
                     if let Some(Body::Usage {
                         context_used,
+                        context_cache_read,
                         context_size,
                         ..
                     }) = &mut usage
                     {
                         *context_used = Some(used);
+                        *context_cache_read = cache;
                         *context_size = size;
                     }
                 }
@@ -1128,6 +1132,7 @@ impl Acp {
                     cache_read: None,
                     cache_write: None,
                     context_used: u(&up, "used"),
+                    context_cache_read: None,
                     context_size: u(&up, "size"),
                     cost_usd: cost.map(|c| (c - base).max(0.0)),
                     source: UsageSource::Stream,

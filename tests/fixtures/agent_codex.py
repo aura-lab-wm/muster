@@ -21,6 +21,9 @@
   ctxerr    like turn, but those inventory requests are refused as an older codex would (-32601)
   compact   like ctx, but the turn compacts its context (a `contextCompaction` item: codex 0.167.2
             sends it to v2 clients instead of the deprecated `thread/compacted`)
+  ctxcalls  like ctx, but the turn makes two model calls, each reported as Codex does (`total` is
+            the thread's cumulative usage, `last` the call's own), with the numbers a real codex turn
+            sent on 2026-11-15: the turn's cache read (38144) is more than the second call's context
 Several turns work; the token totals are cumulative across them, as Codex's are.
 """
 import json, os, sys
@@ -56,7 +59,7 @@ def read():
     return msg
 
 
-CTX = mode in ("ctx", "ctxslow", "compact")
+CTX = mode in ("ctx", "ctxslow", "compact", "ctxcalls")
 CTXERR = mode == "ctxerr"
 HOME = "/fake-codex-home"
 skills_asked = 0
@@ -171,6 +174,12 @@ while True:
             last = {"inputTokens": 30000, "cachedInputTokens": 24000, "cacheWriteInputTokens": 0, "outputTokens": 500, "reasoningOutputTokens": 120, "totalTokens": 30500}
         if mode == "compact":
             last = {"inputTokens": 9000, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 100, "reasoningOutputTokens": 20, "totalTokens": 9100}
+        if mode == "ctxcalls":
+            first = {"inputTokens": 24869, "cachedInputTokens": 13312, "cacheWriteInputTokens": 0, "outputTokens": 90, "reasoningOutputTokens": 0, "totalTokens": 24959}
+            for k in total:
+                total[k] += first[k]
+            note("thread/tokenUsage/updated", {"threadId": TID, "turnId": turn_id, "tokenUsage": {"total": dict(total), "last": first, "modelContextWindow": 258400}})
+            last = {"inputTokens": 25015, "cachedInputTokens": 24832, "cacheWriteInputTokens": 0, "outputTokens": 22, "reasoningOutputTokens": 0, "totalTokens": 25037}
         for k in total:
             total[k] += last[k]
         note("thread/tokenUsage/updated", {"threadId": TID, "turnId": turn_id, "tokenUsage": {"total": dict(total), "last": last, "modelContextWindow": 258400}})

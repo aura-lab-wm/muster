@@ -490,6 +490,7 @@ mod tests {
             cache_read: None,
             cache_write: None,
             context_used: None,
+            context_cache_read: None,
             context_size: None,
             cost_usd: cost,
             source: UsageSource::Stream,

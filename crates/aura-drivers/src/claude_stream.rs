@@ -229,8 +229,15 @@ fn merge_call_usage(start: Option<&Value>, delta: &Value) -> Value {
     Value::Object(m)
 }
 
-/// Usage numbers from a message or result `usage` object.
-fn usage_body(u: &Value, ctx_used: Option<u64>, ctx_size: Option<u64>, cost: Option<f64>) -> Body {
+/// Usage numbers from a message or result `usage` object. `call_cache`: the cache read of the one
+/// API call whose context `ctx_used` is (a `result`'s `cache_read` sums the turn's calls: `None`).
+fn usage_body(
+    u: &Value,
+    ctx_used: Option<u64>,
+    call_cache: Option<u64>,
+    ctx_size: Option<u64>,
+    cost: Option<f64>,
+) -> Body {
     Body::Usage {
         input: n(u, "input_tokens"),
         output: n(u, "output_tokens"),
@@ -240,6 +247,7 @@ fn usage_body(u: &Value, ctx_used: Option<u64>, ctx_size: Option<u64>, cost: Opt
         cache_read: n(u, "cache_read_input_tokens"),
         cache_write: n(u, "cache_creation_input_tokens"),
         context_used: ctx_used,
+        context_cache_read: call_cache,
         context_size: ctx_size,
         cost_usd: cost,
         source: UsageSource::Stream,
@@ -393,7 +401,8 @@ impl ClaudeStream {
                     // `message_start`, and the delta's own numbers win where it has them.
                     let merged = merge_call_usage(self.call_usage.as_ref(), u);
                     let used = context_used(&merged).or(self.ctx_used);
-                    cx.emit(usage_body(&merged, used, None, None));
+                    let own = n(&merged, "cache_read_input_tokens");
+                    cx.emit(usage_body(&merged, used, own, None, None));
                 }
             }
             "message_stop" => {
@@ -522,7 +531,7 @@ impl ClaudeStream {
             .and_then(|x| n(x, "contextWindow"));
         if let Some(u) = v.get("usage") {
             let used = self.ctx_used.or_else(|| context_used(u));
-            cx.emit(usage_body(u, used, ctx_size, cost));
+            cx.emit(usage_body(u, used, None, ctx_size, cost));
         }
         if v.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
             // Execution failures carry `errors` (a list); plain API failures carry `result`.
@@ -710,7 +719,10 @@ impl ClaudeStream {
 
     fn ask_again(&mut self, cx: &mut Ctx) {
         if std::mem::take(&mut self.ctx_follow_up) && !self.ctx_off {
-            self.request_context(cx, false);
+            // labelled by what Claude is doing NOW: when the next turn has started meanwhile, the
+            // answer is that turn's running context, not the end of the one that asked for it
+            let mid = self.in_turn();
+            self.request_context(cx, mid);
         }
         self.ask_due(cx);
     }
@@ -1653,6 +1665,55 @@ mod tests {
             &mut cx,
         );
         assert_eq!(ctx_asks(&cx).len(), 3, "no mid-turn request outside a turn");
+    }
+
+    /// Astra's frame order: a mid-turn request of turn 1 is still unanswered when turn 1 ends (its
+    /// end is deferred) and turn 2 starts; the answer then comes. The deferred request is written
+    /// while turn 2 runs, so what Claude answers is turn 2's context: it is labelled turn 2 (asked
+    /// mid-turn), never turn 1's end, and turn 2's own end is still asked for after its result.
+    #[test]
+    fn a_deferred_request_sent_during_the_next_turn_is_that_turns() {
+        let (mut p, mut cx) = after_init(&[]);
+        let result = json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn"});
+        let tool_call = [
+            json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m", "model": "claude-haiku-5-5",
+                "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000}}}}),
+            json!({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "tool_use"},
+                "usage": {"output_tokens": 5}}}),
+            json!({"type": "stream_event", "event": {"type": "message_stop"}}),
+        ];
+        let answer = |p: &mut ClaudeStream, cx: &mut Ctx, n: u32, total: u64| {
+            p.frame(
+                Frame::Other(ctx_ok(
+                    &format!("aura-ctx-{n}"),
+                    json!({"totalTokens": total, "maxTokens": 1000}),
+                )),
+                cx,
+            );
+            p.frame(
+                Frame::Other(ctx_ok(&format!("aura-mcp-{n}"), json!({"mcpServers": []}))),
+                cx,
+            );
+        };
+        p.command(Command::Prompt { text: "one".into() }, &mut cx);
+        for f in &tool_call {
+            p.frame(Frame::Other(f.clone()), &mut cx);
+        }
+        assert_eq!(ctx_asks(&cx), ["aura-ctx-1"], "turn 1, mid-turn");
+        p.frame(Frame::Other(result.clone()), &mut cx); // turn 1 ends: its end is deferred
+        p.command(Command::Prompt { text: "two".into() }, &mut cx); // turn 2 runs
+        answer(&mut p, &mut cx, 1, 100); // the delayed mid-turn answer of turn 1
+        assert_eq!(
+            ctx_asks(&cx),
+            ["aura-ctx-1", "aura-ctx-2"],
+            "the deferred one"
+        );
+        answer(&mut p, &mut cx, 2, 150); // answered while turn 2 runs: turn 2's context
+        assert_eq!(snapshots(&cx), [(1, 100), (2, 150)], "{:?}", cx.events);
+        p.frame(Frame::Other(result), &mut cx); // turn 2 ends: its end is asked for
+        assert_eq!(ctx_asks(&cx).len(), 3);
+        answer(&mut p, &mut cx, 3, 160);
+        assert_eq!(snapshots(&cx), [(1, 100), (2, 150), (2, 160)]);
     }
 
     /// A tool call's input streams (a file being written): its size reaches the live token count

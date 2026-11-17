@@ -727,6 +727,11 @@ impl CodexAppServer {
                     cache_read: Some(total.cached.saturating_sub(b.cached)),
                     cache_write: Some(total.cache_write.saturating_sub(b.cache_write)),
                     context_used: Some(last.input + last.output),
+                    // `cache_read` above is the turn's (the thread's cumulative figure less the
+                    // turn's start); the call's own is in `last`, as its context is
+                    context_cache_read: tu
+                        .pointer("/last/cachedInputTokens")
+                        .and_then(Value::as_u64),
                     context_size: tu.get("modelContextWindow").and_then(Value::as_u64),
                     cost_usd: None,
                     source: UsageSource::Stream,
