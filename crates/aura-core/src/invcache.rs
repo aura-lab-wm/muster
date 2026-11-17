@@ -415,6 +415,7 @@ mod tests {
     }
 
     /// Rewrite the saved version of `agent` (keeping its key), as if an earlier read had said so.
+    #[cfg(unix)]
     fn pretend_saved(home: &Path, agent: &str, version: &str) {
         let mut s = load(&path(home)).unwrap();
         s.versions.get_mut(agent).unwrap().parsed = Some(version.into());
