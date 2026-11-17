@@ -2,19 +2,26 @@
 //! (`cache/inventory.json`), so a start answers at once instead of waiting on ten processes.
 //!
 //! Saved: each agent's `--version` answer, keyed by a digest of the binary that answered (the
-//! resolved path, the file it points at, that file's size and modification time) and of the
-//! version arguments; and the last `agent-patcher status`, keyed the same way by agent-patcher's
-//! own file. Everything else (where a binary is, whether a build is present, the headless
-//! command) is read again every time; it costs a few `stat` calls.
+//! resolved path, the file it points at, that file's size and modification time, and what says
+//! which file it is that its writer cannot set back: on unix its device, inode and status-change
+//! time; on Windows its volume, file index and change time) and of the version arguments; and the
+//! last `agent-patcher status`, keyed the same way by agent-patcher's own file. Only a regular file
+//! is keyed, and it is opened without waiting (a FIFO or a device would block the read for ever).
+//! Everything else (where a binary is, whether a build is present, the headless command) is read
+//! again every time; it costs a few `stat` calls.
 //!
-//! What a caller may take without running anything ([`Reuse`]):
-//! - `Exact`: a version whose key matches, whose binary is a native executable (the bytes that ran
-//!   are the bytes that were keyed) and that parsed. A script's own file says nothing about the
-//!   program it starts (Codex's launcher stays the same when Codex updates), so a script, a
-//!   failed read and the patch state are run again. The CLI and the server's periodic re-read.
-//! - `Provisional`: every saved answer whose key still matches, and the last patch state: what the
-//!   server shows the moment it starts, while it reads everything `Exact` again behind it.
-//! - `Nothing`: everything runs.
+//! The saved file is somebody's earlier word for each answer, never proof: whoever can write it
+//! can plant a valid answer under a real key. So an answer is exact only once THIS process ran the
+//! binary for it ([`PROBED`]). What a caller may take without running anything ([`Reuse`]):
+//! - `Exact`: a version this process read from a native executable (the bytes that ran are the
+//!   bytes that were keyed) whose key still matches, and that parsed. A script's own file says
+//!   nothing about the program it starts (Codex's launcher stays the same when Codex updates), so
+//!   a script, a failed read and the patch state are run again. The CLI (which therefore runs every
+//!   binary) and the server's periodic re-read.
+//! - `Provisional`: also every saved answer whose key still matches, and the last patch state:
+//!   what the server shows the moment it starts, while it reads everything `Exact` again behind it
+//!   (which then runs every binary once).
+//! - `Nothing`: everything runs (Doctor's "Run the check again").
 //!
 //! The file holds only what `/agents` shows anyway (versions, version errors, patch states) and
 //! digests, never a path. It is read without following a link, capped, its strings sanitized and
@@ -29,8 +36,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-const FORMAT: u32 = 1;
+/// 2: keys carry the file's identity (1 keyed on path, size and modification time only).
+const FORMAT: u32 = 2;
+/// The answers this process got by running a binary itself, by key: the only exact ones.
+static PROBED: Mutex<BTreeMap<String, SavedVersion>> = Mutex::new(BTreeMap::new());
+/// More keys than agents times updates in a long-running server; past it the map starts over.
+const PROBED_CAP: usize = 256;
 /// The file is a few kilobytes; anything bigger is not read.
 const CAP: u64 = 1024 * 1024;
 
@@ -162,18 +175,24 @@ fn one_agent(m: &Manifest, prior: Option<&SavedVersion>, reuse: Reuse) -> AgentR
     let mut provisional = false;
     let info = registry::inspect_with(m, |r| {
         let key = version_key(m, r);
-        if let (Some((k, native)), Some(p)) = (&key, prior) {
-            if &p.key == k {
-                let exact = *native && p.native && p.parsed.is_some();
-                if exact || reuse == Reuse::Provisional {
-                    provisional = !exact;
-                    entry = Some(p.clone());
-                    return VersionInfo {
-                        parsed: p.parsed.clone(),
-                        raw: None,
-                        error: p.error.clone(),
-                    };
-                }
+        if let Some((k, native)) = key.as_ref().filter(|_| reuse != Reuse::Nothing) {
+            // exact: what this process read itself from the same native binary
+            let exact = probed(k).filter(|p| *native && p.native && p.parsed.is_some());
+            let taken = match (&exact, reuse) {
+                (Some(p), _) => Some(p.clone()),
+                // provisional: the saved file's word for it
+                (None, Reuse::Provisional) => prior.filter(|p| &p.key == k).cloned(),
+                _ => None,
+            };
+            if let Some(p) = taken {
+                provisional = exact.is_none();
+                let v = VersionInfo {
+                    parsed: p.parsed.clone(),
+                    raw: None,
+                    error: p.error.clone(),
+                };
+                entry = Some(p);
+                return v;
             }
         }
         ran = true;
@@ -184,6 +203,9 @@ fn one_agent(m: &Manifest, prior: Option<&SavedVersion>, reuse: Reuse) -> AgentR
             parsed: v.parsed.clone(),
             error: v.error.clone(),
         });
+        if let Some(e) = entry.as_ref().filter(|e| e.native && e.parsed.is_some()) {
+            remember(e);
+        }
         v
     });
     AgentRead {
@@ -262,12 +284,30 @@ fn version_key(m: &Manifest, r: &Resolved) -> Option<(String, bool)> {
     file_key(&m.name, &r.path, &m.version_args)
 }
 
+/// The answer this process read for `key` itself from a native binary, when it parsed.
+fn probed(key: &str) -> Option<SavedVersion> {
+    PROBED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(key)
+        .cloned()
+}
+
+/// Remember an answer this process just read by running a native binary (one that parsed).
+fn remember(e: &SavedVersion) {
+    let mut m = PROBED.lock().unwrap_or_else(|e| e.into_inner());
+    if m.len() >= PROBED_CAP {
+        m.clear();
+    }
+    m.insert(e.key.clone(), e.clone());
+}
+
 /// A digest of a binary's identity, and whether it is a native executable. `None` when the file
-/// cannot be read (nothing is saved for it then).
+/// cannot be read or is not a regular file (nothing is saved for it then).
 fn file_key(name: &str, p: &Path, args: &[String]) -> Option<(String, bool)> {
     use sha2::{Digest, Sha256};
     let target = std::fs::canonicalize(p).ok()?;
-    let meta = std::fs::metadata(&target).ok()?;
+    let (mut f, meta) = open_regular(&target)?;
     let mtime = meta
         .modified()
         .ok()?
@@ -282,22 +322,108 @@ fn file_key(name: &str, p: &Path, args: &[String]) -> Option<(String, bool)> {
         meta.len().to_string(),
         format!("{}.{:09}", mtime.as_secs(), mtime.subsec_nanos()),
     ]
-    .iter()
-    .chain(args)
+    .into_iter()
+    .chain(identity(&f, &meta)?)
+    .chain(args.iter().cloned())
     {
         h.update(part.as_bytes());
         h.update([0]);
     }
     let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    Some((hex, is_native(&target)))
+    Some((hex, native_header(&mut f)))
 }
 
-/// A Mach-O, ELF or PE file (by its first bytes), as opposed to a script.
-fn is_native(p: &Path) -> bool {
-    let mut b = [0u8; 4];
-    let Ok(mut f) = std::fs::File::open(p) else {
-        return false;
+/// `p` opened to read, when it is a regular file: anything else (a FIFO, a socket, a device, a
+/// directory) is refused by its metadata before it is opened, the open never waits (unix:
+/// `O_NONBLOCK`, so a FIFO swapped in after that check opens at once), and the opened file itself
+/// must be a regular file again (unix: `fstat`; Windows: a disk file, not a pipe or a console).
+fn open_regular(p: &Path) -> Option<(std::fs::File, std::fs::Metadata)> {
+    if !std::fs::metadata(p).ok()?.is_file() {
+        return None;
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut o, libc::O_NONBLOCK | libc::O_NOCTTY);
+    let f = o.open(p).ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_DISK};
+        // SAFETY: GetFileType on a handle this File owns and keeps open for the call.
+        if unsafe { GetFileType(f.as_raw_handle() as _) } != FILE_TYPE_DISK {
+            return None;
+        }
+    }
+    Some((f, m))
+}
+
+/// Which file this is, beyond its size and modification time (anyone who can write a file can
+/// set those back): unix its device, inode and status-change time, which the kernel sets on every
+/// write, rename and `utimes` and no call sets back.
+#[cfg(unix)]
+fn identity(_f: &std::fs::File, m: &std::fs::Metadata) -> Option<Vec<String>> {
+    use std::os::unix::fs::MetadataExt;
+    Some(vec![
+        m.dev().to_string(),
+        m.ino().to_string(),
+        format!("{}.{:09}", m.ctime(), m.ctime_nsec()),
+    ])
+}
+
+/// Windows: the volume serial number, the file index and the change time (updated on every write
+/// and attribute change, and not settable through the usual time-setting calls).
+#[cfg(windows)]
+fn identity(f: &std::fs::File, _m: &std::fs::Metadata) -> Option<Vec<String>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO,
     };
+    let h = f.as_raw_handle() as _;
+    // SAFETY: both calls only write into the zeroed plain-data structs passed with their sizes,
+    // on a handle this File owns and keeps open for the calls.
+    let (by, basic) = unsafe {
+        let mut by: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        let mut basic: FILE_BASIC_INFO = std::mem::zeroed();
+        if GetFileInformationByHandle(h, &mut by) == 0
+            || GetFileInformationByHandleEx(
+                h,
+                FileBasicInfo,
+                (&mut basic as *mut FILE_BASIC_INFO).cast(),
+                std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+            ) == 0
+        {
+            return None;
+        }
+        (by, basic)
+    };
+    Some(vec![
+        by.dwVolumeSerialNumber.to_string(),
+        ((u64::from(by.nFileIndexHigh) << 32) | u64::from(by.nFileIndexLow)).to_string(),
+        basic.ChangeTime.to_string(),
+    ])
+}
+
+#[cfg(not(any(unix, windows)))]
+fn identity(_f: &std::fs::File, _m: &std::fs::Metadata) -> Option<Vec<String>> {
+    Some(Vec::new())
+}
+
+/// A Mach-O, ELF or PE file (by its first bytes), as opposed to a script. Only a regular file,
+/// opened without waiting (see [`open_regular`]).
+#[cfg(test)]
+fn is_native(p: &Path) -> bool {
+    open_regular(p).is_some_and(|(mut f, _)| native_header(&mut f))
+}
+
+/// The first bytes of an opened regular file: a Mach-O, ELF or PE header.
+fn native_header(f: &mut std::fs::File) -> bool {
+    let mut b = [0u8; 4];
     if f.read_exact(&mut b).is_err() {
         return false;
     }
@@ -452,36 +578,199 @@ mod tests {
         assert_eq!(read(&reg, Some(home.path()), Reuse::Nothing).ran, ["fa"]);
     }
 
+    /// Save `version` as the answer of `m`'s binary as it is now, under its real key: what an
+    /// earlier read would have saved, or what anyone who can write the file can plant.
+    fn plant(home: &Path, m: &Manifest, version: &str) {
+        let r = registry::resolve(m).unwrap();
+        let (key, native) = version_key(m, &r).unwrap();
+        let mut s = load(&path(home)).unwrap_or_else(|| Saved {
+            v: FORMAT,
+            ..Saved::default()
+        });
+        s.versions.insert(
+            m.name.clone(),
+            SavedVersion {
+                key,
+                native,
+                parsed: Some(version.into()),
+                error: None,
+            },
+        );
+        save(&path(home), &s);
+    }
+
+    /// `cat <file>` stands in for a native agent answering `--version`: the binary (and so
+    /// everything its saved answer is keyed on) stays the same while the test sets the answer.
+    #[cfg(unix)]
+    fn cat_agent(dir: &Path, name: &str, version: &str) -> (Manifest, PathBuf) {
+        let answer = dir.join(format!("{name}-answer"));
+        std::fs::write(&answer, format!("Cat {version}\n")).unwrap();
+        let m = Manifest::parse(&format!(
+            "name=\"{name}\"\ndisplay=\"{name}\"\ndriver=\"acp\"\nversion_args=['{}']\nheadless_args=[\"acp\"]\n[binary]\nname=\"definitely-not-on-path-{name}\"\ncandidates=['/bin/cat']\n",
+            answer.display()
+        ))
+        .unwrap();
+        (m, answer)
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn an_unchanged_native_binary_is_not_run_again() {
-        // The test binary itself is a native executable. It is never run here: the saved answer
-        // is written with its real key, and Exact must take it without asking the binary.
+    fn a_saved_native_answer_is_exact_only_once_this_process_has_run_the_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        assert!(is_native(Path::new("/bin/cat")));
+        let (m, answer) = cat_agent(dir.path(), "cat1", "1.2.3");
+        // a valid answer under the binary's real key, that no run of this process gave
+        plant(home.path(), &m, "9.9.9");
+        let reg = Registry::from_manifests(vec![m]);
+        let exact = read(&reg, Some(home.path()), Reuse::Exact);
+        assert_eq!(exact.ran, ["cat1"], "a saved answer was taken as exact");
+        assert_eq!(exact.inventory.infos[0].version.as_deref(), Some("1.2.3"));
+        // run once here, it is exact: the periodic re-read does not run the unchanged binary again
+        std::fs::write(&answer, "Cat 1.2.4\n").unwrap();
+        let again = read(&reg, Some(home.path()), Reuse::Exact);
+        assert!(
+            again.ran.is_empty() && !again.provisional,
+            "{:?}",
+            again.ran
+        );
+        assert_eq!(again.inventory.infos[0].version.as_deref(), Some("1.2.3"));
+        // an explicit re-read (Doctor's "Run the check again") runs every binary
+        let fresh = read(&reg, Some(home.path()), Reuse::Nothing);
+        assert_eq!(fresh.ran, ["cat1"]);
+        assert_eq!(fresh.inventory.infos[0].version.as_deref(), Some("1.2.4"));
+    }
+
+    #[test]
+    fn a_saved_answer_is_served_at_once_as_provisional() {
+        // The test binary itself is a native executable. It is never run here: Provisional takes
+        // the saved answer under its real key, and says it must be read again.
         let exe = std::env::current_exe().unwrap();
         assert!(is_native(&exe));
         let home = tempfile::tempdir().unwrap();
         let m = manifest("nat", &exe);
-        let r = registry::resolve(&m).unwrap();
-        let (key, native) = version_key(&m, &r).unwrap();
-        assert!(native);
-        let mut s = Saved {
-            v: FORMAT,
-            ..Saved::default()
-        };
-        s.versions.insert(
-            "nat".into(),
-            SavedVersion {
-                key,
-                native,
-                parsed: Some("4.5.6".into()),
-                error: None,
-            },
-        );
-        save(&path(home.path()), &s);
+        plant(home.path(), &m, "9.9.9");
         let reg = Registry::from_manifests(vec![m]);
-        let again = read(&reg, Some(home.path()), Reuse::Exact);
-        assert!(again.ran.is_empty(), "{:?}", again.ran);
-        assert!(!again.provisional);
-        assert_eq!(again.inventory.infos[0].version.as_deref(), Some("4.5.6"));
+        let first = read(&reg, Some(home.path()), Reuse::Provisional);
+        assert!(first.ran.is_empty());
+        assert!(
+            first.provisional,
+            "a saved answer must be read again behind the start"
+        );
+        assert_eq!(first.inventory.infos[0].version.as_deref(), Some("9.9.9"));
+    }
+
+    /// A file with an ELF header that is no program: running it fails at once (exec format
+    /// error), so a test sees whether it ran without anything running.
+    #[cfg(unix)]
+    fn not_a_program(p: &Path, fill: u8) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut bytes = b"\x7fELF".to_vec();
+        bytes.extend([fill; 60]);
+        std::fs::write(p, bytes).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_binary_rewritten_with_the_same_size_and_times_is_read_again() {
+        let bins = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let bin = bins.path().join("nb");
+        not_a_program(&bin, b'A');
+        let m = manifest("nb", &bin);
+        plant(home.path(), &m, "1.0.0");
+        let reg = Registry::from_manifests(vec![m]);
+        let before = read(&reg, Some(home.path()), Reuse::Provisional);
+        assert!(before.ran.is_empty());
+        assert_eq!(before.inventory.infos[0].version.as_deref(), Some("1.0.0"));
+        // other bytes in the same file: same path, same size, modification time set back
+        let meta = std::fs::metadata(&bin).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        not_a_program(&bin, b'B');
+        std::fs::File::options()
+            .write(true)
+            .open(&bin)
+            .unwrap()
+            .set_modified(meta.modified().unwrap())
+            .unwrap();
+        let now = std::fs::metadata(&bin).unwrap();
+        assert_eq!(now.len(), meta.len());
+        assert_eq!(now.modified().unwrap(), meta.modified().unwrap());
+        let after = read(&reg, Some(home.path()), Reuse::Provisional);
+        assert_eq!(
+            after.ran,
+            ["nb"],
+            "the replaced binary's saved version was taken"
+        );
+        assert_eq!(after.inventory.infos[0].version, None);
+        // a new file renamed over it, size and time set back, the same
+        let tmp = bins.path().join("nb.new");
+        not_a_program(&tmp, b'C');
+        std::fs::File::options()
+            .write(true)
+            .open(&tmp)
+            .unwrap()
+            .set_modified(meta.modified().unwrap())
+            .unwrap();
+        plant(home.path(), &reg.agents[0], "1.0.0");
+        std::fs::rename(&tmp, &bin).unwrap();
+        let renamed = read(&reg, Some(home.path()), Reuse::Provisional);
+        assert_eq!(
+            renamed.ran,
+            ["nb"],
+            "the renamed-over binary's saved version was taken"
+        );
+    }
+
+    /// A FIFO nobody writes to: opening it to read waits for a writer, unless the open does not.
+    #[cfg(unix)]
+    fn fifo(p: &Path) {
+        let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: mkfifo on a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o755) }, 0);
+    }
+
+    /// `f`'s answer, or `None` when it has not returned within `secs`. A reader stuck on `fifo`
+    /// is then let go (writers open it until it is gone), so the test fails instead of hanging.
+    #[cfg(unix)]
+    fn within<T: Send + 'static>(
+        secs: u64,
+        fifo: &Path,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(secs)).ok();
+        if got.is_none() {
+            let p = fifo.to_path_buf();
+            std::thread::spawn(
+                move || {
+                    while std::fs::OpenOptions::new().write(true).open(&p).is_ok() {}
+                },
+            );
+        }
+        got
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_never_waited_on_nor_keyed() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("agent-patcher");
+        fifo(&p);
+        let q = p.clone();
+        let key = within(5, &p, move || file_key("agent-patcher", &q, &[]));
+        assert!(key.is_some(), "fingerprinting a FIFO waited for a writer");
+        assert_eq!(
+            key.unwrap(),
+            None,
+            "a FIFO is no binary: nothing is saved for it"
+        );
+        let q = p.clone();
+        assert_eq!(within(5, &p, move || is_native(&q)), Some(false));
     }
 
     #[cfg(unix)]

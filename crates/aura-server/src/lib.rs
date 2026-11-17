@@ -170,7 +170,8 @@ impl AppState {
         self.cache.gateway.get(aura_core::routes::load_gateway)
     }
 
-    /// Unchanged native binaries are not asked their version again (see `invcache`).
+    /// Native binaries this process already asked, and that have not changed since, are not
+    /// asked their version again (see `invcache`).
     pub(crate) fn inventory(&self) -> Arc<Inventory> {
         let read = self.cache.read_inventory.clone();
         self.cache
@@ -178,12 +179,13 @@ impl AppState {
             .get(move || Arc::new(read(Reuse::Exact).inventory))
     }
 
-    /// Doctor's "Run the check again": read the inventory now, whatever is stored.
+    /// Doctor's "Run the check again": read the inventory now, whatever is stored, asking every
+    /// binary again (nothing saved or remembered is taken).
     pub(crate) fn reload_inventory(&self) -> Arc<Inventory> {
         let read = &self.cache.read_inventory;
         self.cache
             .inventory
-            .reload(|| Arc::new(read(Reuse::Exact).inventory))
+            .reload(|| Arc::new(read(Reuse::Nothing).inventory))
     }
 }
 
@@ -191,7 +193,8 @@ impl AppState {
 /// (the one the last run saved, at once), the tools (`/money`, `/accounts`, plan windows) and the
 /// gateway catalogue. A request that arrives first waits for the read already running instead of
 /// starting its own. Only when all three are in is a saved inventory read again behind the value
-/// already served, so that second read never competes with the first screen's.
+/// already served (every binary is asked then: a saved answer is never taken as exact), so that
+/// second read never competes with the first screen's.
 fn warm(st: &Arc<AppState>) {
     let st = st.clone();
     std::thread::spawn(move || {

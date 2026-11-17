@@ -7,18 +7,31 @@
 //!   (stale-while-revalidate), so no request ever waits on an expired value.
 //! - [`Swr::fill`] stores a first value read some other way (the inventory the last run saved,
 //!   at start); [`Swr::reload`] reads now and stores it (Doctor's "Run the check again").
+//! - Every read takes a ticket as it starts, and its answer is stored only if no read that
+//!   started after it has stored one already: the background read runs beside the others (it
+//!   does not wait on `flight`), so a slow one that started before a reload would otherwise land
+//!   after it and put back what the reload replaced, as new.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub(crate) struct Swr<T> {
-    slot: Mutex<Option<(Instant, T)>>,
+    slot: Mutex<Option<Stored<T>>>,
     /// Held while a read whose answer callers wait for is running.
     flight: Mutex<()>,
     /// A background read is running.
     refreshing: AtomicBool,
+    /// Reads started so far: the last one's number is its ticket.
+    started: AtomicU64,
     ttl: Duration,
+}
+
+struct Stored<T> {
+    at: Instant,
+    value: T,
+    /// The ticket of the read that gave `value`.
+    ticket: u64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -40,6 +53,7 @@ impl<T: Clone + Send + 'static> Swr<T> {
             slot: Mutex::new(None),
             flight: Mutex::new(()),
             refreshing: AtomicBool::new(false),
+            started: AtomicU64::new(0),
             ttl,
         })
     }
@@ -57,9 +71,7 @@ impl<T: Clone + Send + 'static> Swr<T> {
         if let Some((_, v)) = self.current() {
             return v;
         }
-        let v = read();
-        self.store(v.clone());
-        v
+        self.read_and_store(read)
     }
 
     /// The stored value (expired or not), or `read` run now when there is none (callers that
@@ -69,40 +81,59 @@ impl<T: Clone + Send + 'static> Swr<T> {
         if let Some((_, v)) = self.current() {
             return v;
         }
-        let v = read();
-        self.store(v.clone());
-        v
+        self.read_and_store(read)
     }
 
-    /// Read now and store the answer, whatever is stored.
+    /// Read now and store the answer (unless a read that started after this one has already
+    /// stored its own), whatever is stored. Returns what this read found.
     pub fn reload(&self, read: impl FnOnce() -> T) -> T {
         let _turn = lock(&self.flight);
-        let v = read();
-        self.store(v.clone());
-        v
+        self.read_and_store(read)
     }
 
-    /// Run `read` in the background unless one is already running; store its answer.
+    /// Run `read` in the background unless one is already running; store its answer unless a
+    /// read that started after it has stored one already.
     pub fn refresh(self: &Arc<Self>, read: impl FnOnce() -> T + Send + 'static) {
         if self.refreshing.swap(true, Ordering::SeqCst) {
             return;
         }
         let me = self.clone();
+        let ticket = me.ticket();
         std::thread::spawn(move || {
             let _done = Done(&me.refreshing);
             let v = read();
-            me.store(v);
+            me.store(ticket, v);
         });
+    }
+
+    fn read_and_store(&self, read: impl FnOnce() -> T) -> T {
+        let ticket = self.ticket();
+        let v = read();
+        self.store(ticket, v.clone());
+        v
+    }
+
+    fn ticket(&self) -> u64 {
+        self.started.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     fn current(&self) -> Option<(bool, T)> {
         lock(&self.slot)
             .as_ref()
-            .map(|(at, v)| (at.elapsed() >= self.ttl, v.clone()))
+            .map(|s| (s.at.elapsed() >= self.ttl, s.value.clone()))
     }
 
-    fn store(&self, v: T) {
-        *lock(&self.slot) = Some((Instant::now(), v));
+    /// Store the answer of the read holding `ticket`, unless a later-started read's is there.
+    fn store(&self, ticket: u64, value: T) {
+        let mut slot = lock(&self.slot);
+        if slot.as_ref().is_some_and(|s| s.ticket > ticket) {
+            return;
+        }
+        *slot = Some(Stored {
+            at: Instant::now(),
+            value,
+            ticket,
+        });
     }
 }
 
@@ -169,6 +200,56 @@ mod tests {
         assert_eq!(s.get(|| 9), 5);
         assert_eq!(s.reload(|| 10), 10);
         assert_eq!(s.get(|| 11), 10);
+    }
+
+    #[test]
+    fn a_slow_background_read_does_not_replace_a_newer_reload() {
+        let s: Arc<Swr<u32>> = Swr::new(Duration::from_millis(30));
+        s.fill(|| 1);
+        std::thread::sleep(Duration::from_millis(50));
+        // expired: served at once, and a slow read starts behind it (it reads the old state)
+        let slow = s.get(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            2
+        });
+        assert_eq!(slow, 1);
+        // meanwhile "Run the check again" reads the new state
+        assert_eq!(s.reload(|| 3), 3);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while s.refreshing.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (_, v) = s.current().unwrap();
+        assert_eq!(
+            v, 3,
+            "the older background read replaced the reload's answer"
+        );
+    }
+
+    #[test]
+    fn a_background_read_started_after_a_reload_still_lands() {
+        let s: Arc<Swr<u32>> = Swr::new(Duration::from_millis(30));
+        s.fill(|| 1);
+        let reloading = {
+            let s = s.clone();
+            std::thread::spawn(move || {
+                s.reload(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    2
+                })
+            })
+        };
+        std::thread::sleep(Duration::from_millis(60));
+        // started after the reload, so it read a state at least as new: its answer stands
+        assert_eq!(s.get(|| 3), 1);
+        assert_eq!(reloading.join().unwrap(), 2);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while s.refreshing.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(s.current().unwrap().1, 3);
     }
 
     #[test]

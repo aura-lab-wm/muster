@@ -37,9 +37,9 @@ pub fn inventory(reg: &Registry) -> Inventory {
     })
 }
 
-/// [`inventory`], taking the version of every unchanged native binary from the one saved under
-/// `aura_home`, and saving what it read (see `invcache`): what `aura agents`, `aura doctor`,
-/// `aura fleet` and `aura routes` read. Scripts and agent-patcher's status still run.
+/// [`inventory`], saving what it read under `aura_home` for the server's next start (see
+/// `invcache`): what `aura agents`, `aura doctor`, `aura fleet` and `aura routes` read. The saved
+/// file is never taken as exact, so a one-shot process asks every binary (as `inventory` does).
 pub fn inventory_saved(reg: &Registry, aura_home: &std::path::Path) -> Inventory {
     crate::invcache::read(reg, Some(aura_home), crate::invcache::Reuse::Exact).inventory
 }
