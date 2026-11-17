@@ -184,6 +184,11 @@ fn mcp_in_title(title: &str) -> Option<(String, String)> {
 }
 
 impl ContextAgg {
+    /// The compaction threshold the agent last reported (its latest snapshot), if any.
+    pub(crate) fn reported_threshold(&self) -> Option<u64> {
+        self.latest.as_ref().and_then(crate::compact::threshold_of)
+    }
+
     pub(crate) fn rev(&self) -> u64 {
         self.rev
     }
@@ -1017,6 +1022,7 @@ mod tests {
             opened: Instant::now(),
             launch: None,
             auth: aura_core::accounts::AuthSource::own("grok"),
+            compaction: None,
         };
         Live::new(meta, crate::live::Current::default())
     }

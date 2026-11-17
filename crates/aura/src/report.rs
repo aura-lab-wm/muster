@@ -728,8 +728,10 @@ pub fn session_info(query: &str, json: bool) -> Result<ExitCode> {
     }
     if d["context"]["size"].is_u64() {
         println!(
-            "context: {} of {} tokens",
-            d["context"]["used"], d["context"]["size"]
+            "context: {} of {} tokens{}",
+            d["context"]["used"],
+            d["context"]["size"],
+            compact_words(&d["context"])
         );
     }
     for t in d["turns"].as_array().into_iter().flatten() {
@@ -749,6 +751,16 @@ pub fn session_info(query: &str, json: bool) -> Result<ExitCode> {
         println!("no transcript was recorded (it ran before aura kept transcripts)");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// " · compacts at N (the agent's report)" / "(aura: the agent's documented rule)"; empty when no
+/// compaction point is known (never a guess).
+fn compact_words(c: &Value) -> String {
+    match (c["compact_at"].as_u64(), c["compact_origin"].as_str()) {
+        (Some(n), Some("agent")) => format!(" · compacts at {n} (the agent's report)"),
+        (Some(n), _) => format!(" · compacts at {n} (aura: the agent's documented rule)"),
+        _ => String::new(),
+    }
 }
 
 /// `aura sessions changes <id>`: `GET /api/v1/sessions/{id}/changes`.
@@ -807,6 +819,33 @@ pub fn session_diff(query: &str, turn: u32, path: &str, json: bool) -> Result<Ex
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn info_prints_where_the_session_compacts_and_who_says_so() {
+        let c = |at: serde_json::Value, o: serde_json::Value| {
+            super::compact_words(
+                &serde_json::json!({"used": 1, "size": 2, "compact_at": at, "compact_origin": o}),
+            )
+        };
+        assert_eq!(
+            c(serde_json::json!(967_000), serde_json::json!("agent")),
+            " · compacts at 967000 (the agent's report)"
+        );
+        assert_eq!(
+            c(serde_json::json!(244_800), serde_json::json!("aura")),
+            " · compacts at 244800 (aura: the agent's documented rule)"
+        );
+        assert_eq!(
+            c(serde_json::Value::Null, serde_json::Value::Null),
+            "",
+            "unknown: nothing, never a guess"
+        );
+        // an older server without the field
+        assert_eq!(
+            super::compact_words(&serde_json::json!({"used": 1, "size": 2})),
+            ""
+        );
+    }
     use super::*;
 
     #[test]

@@ -124,7 +124,7 @@ fn ended_at(home: &Path, id: &str, l: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
-pub fn summary(home: &Path, id: &str, rec: &Rec) -> Value {
+pub fn summary(reg: &aura_core::registry::Registry, home: &Path, id: &str, rec: &Rec) -> Value {
     let l = &rec.launch;
     let ctx = rec
         .turns
@@ -136,7 +136,12 @@ pub fn summary(home: &Path, id: &str, rec: &Rec) -> Value {
     json!({
         "id": id, "agent": l["agent"], "build": l["build"], "route": l["route"].as_str().unwrap_or("default"), "label": label,
         "billing": billing_of(l), "status": status_of(l), "needs_you": false,
-        "context": ctx.map(|t| json!({"used": t["context_used"], "size": t["context_size"]})),
+        "context": ctx.map(|t| {
+            let agent = l["agent"].as_str().unwrap_or("");
+            let rule = crate::compact::rule(reg, agent, l["build"].as_str().unwrap_or(""));
+            let at = crate::compact::compact_at(rule, crate::compact::stored_reported(home, id, agent), t["context_size"].as_u64());
+            crate::compact::context_json(t["context_used"].clone(), t["context_size"].clone(), at)
+        }),
         "cost": cost_of(rec), "started_at": l["start"], "turns": turn_count(rec.turns.len(), first.is_some()),
         "ended_at": ended_at(home, id, l), "cwd": l["cwd"],
         "title": first.map(|p| clip_title(&p)),
@@ -174,9 +179,9 @@ fn prompts(home: &Path, id: &str) -> Vec<String> {
     out
 }
 
-pub fn detail(home: &Path, id: &str, rec: &Rec) -> Value {
+pub fn detail(reg: &aura_core::registry::Registry, home: &Path, id: &str, rec: &Rec) -> Value {
     let titles = prompts(home, id);
-    let mut v = summary(home, id, rec);
+    let mut v = summary(reg, home, id, rec);
     let billing = billing_of(&rec.launch);
     v["cwd"] = rec.launch["cwd"].clone();
     v["permission"] = Value::Null;
@@ -210,7 +215,7 @@ pub fn clip_title(s: &str) -> String {
     aura_core::sanitize::clean_trunc(&one, 120)
 }
 
-pub fn summaries(home: &Path, limit: usize) -> Vec<Value> {
+pub fn summaries(reg: &aura_core::registry::Registry, home: &Path, limit: usize) -> Vec<Value> {
     let all = load(home);
     let mut order: Vec<(&String, &Rec)> = all.iter().collect();
     order.sort_by(|a, b| {
@@ -221,7 +226,7 @@ pub fn summaries(home: &Path, limit: usize) -> Vec<Value> {
     order.truncate(limit);
     order
         .into_iter()
-        .map(|(id, r)| summary(home, id, r))
+        .map(|(id, r)| summary(reg, home, id, r))
         .collect()
 }
 

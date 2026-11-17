@@ -68,6 +68,8 @@ pub struct Meta {
     /// The credential the session authenticates with, fixed for its life: a model switch is only
     /// allowed between routes that use the same one.
     pub auth: aura_core::accounts::AuthSource,
+    /// The agent's documented compaction rule (its manifest), for the summary's `compact_at`.
+    pub compaction: Option<(f64, Option<u64>)>,
 }
 
 /// The route a session runs now. A verified model switch replaces it; everything the UI shows
@@ -457,7 +459,10 @@ pub fn summary(m: &Meta, s: &LState) -> Value {
     json!({
         "id": m.id, "agent": m.agent, "build": m.build, "route": s.cur.route.as_deref().unwrap_or("default"), "label": s.cur.label,
         "billing": s.cur.billing, "status": s.status(), "needs_you": !s.pending.is_empty(),
-        "context": s.context.map(|(u, z)| json!({"used": u, "size": z})),
+        "context": s.context.map(|(u, z)| crate::compact::context_json(
+            json!(u), json!(z),
+            crate::compact::compact_at(m.compaction, s.ctx.reported_threshold(), z),
+        )),
         "cost": cost_json(s.cost(s.cur.billing)),
         "started_at": m.started_at,
         "turns": s.turns.len() + usize::from(s.active),

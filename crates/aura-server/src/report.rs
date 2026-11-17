@@ -153,17 +153,27 @@ fn with_catalogue(row: Value, route: Option<&routes::Route>) -> Value {
     out
 }
 
+/// The registry the CLI reads records with: the built-in manifests, as `aura web` uses them.
+fn cli_registry() -> Registry {
+    Registry::builtin().unwrap_or_else(|_| Registry::from_manifests(vec![]))
+}
+
 /// `GET /api/v1/sessions` for every recorded session, keyed by id (the CLI has no live sessions).
 pub fn session_summaries(aura_home: &Path) -> BTreeMap<String, Value> {
     crate::recent::load(aura_home)
         .iter()
-        .map(|(id, r)| (id.clone(), crate::recent::summary(aura_home, id, r)))
+        .map(|(id, r)| {
+            (
+                id.clone(),
+                crate::recent::summary(&cli_registry(), aura_home, id, r),
+            )
+        })
         .collect()
 }
 
 /// `GET /api/v1/sessions/{id}` of a recorded session.
 pub fn session_detail(aura_home: &Path, id: &str) -> Option<Value> {
-    api::recorded_detail(aura_home, id)
+    api::recorded_detail(&cli_registry(), aura_home, id)
 }
 
 /// `GET /api/v1/sessions/{id}/context` of a recorded session.

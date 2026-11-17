@@ -785,6 +785,7 @@ pub fn recorded_view(
         opened: Instant::now(),
         launch: None,
         auth: aura_core::accounts::AuthSource::own("claude"),
+        compaction: None,
     };
     let mut st = LState::default();
     let mut from = 0;
@@ -1310,6 +1311,7 @@ mod tests {
             opened: Instant::now(),
             launch: None,
             auth: aura_core::accounts::AuthSource::own("claude"),
+            compaction: None,
         };
         let mut s = LState::default();
         let ev = |b| Event {
