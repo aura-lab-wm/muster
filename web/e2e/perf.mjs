@@ -8,7 +8,9 @@
 //   palette    Cmd-K to the dialog painted
 //   idle       the open session with nothing happening for PERF_IDLE_MS (default 60 s): React commits, and per commit how
 //              many components rendered and which (the fiber tree is walked only in this section)
-//   type       PERF_KEYS keystrokes into the composer, one every 70 ms: keydown to the next painted frame, per key
+//   open       click a session's row and back, six times each way: until its stage has painted
+//   type       PERF_KEYS keystrokes into the composer, one every 70 ms (held 30 ms): keydown to the next painted frame, and
+//              the main-thread work each key costs
 //   typestream the same while a CHUNKS-chunk reply streams in (the reader types the next message as the model writes)
 // PERF_ONLY=a,b runs only those sections. PERF_HOME=<a COPY of an aura home> measures real history instead of the
 // seeded session: the longest session there (or PERF_SESSION) is the one opened, and a small live fake session
@@ -25,7 +27,7 @@ const OUT = process.env.PERF_OUT;
 const CPU = Number(process.env.PERF_CPU || 6);
 const TURNS = Number(process.env.PERF_TURNS || 300);
 const CHUNKS = Number(process.env.PERF_CHUNKS || 4000);
-// load | stream | scroll | switch | idle | type | typestream, comma separated (load is the one worth repeating with PERF_RUNS)
+// load | stream | scroll | switch | open | idle | type | typestream, comma separated (load is the one worth repeating with PERF_RUNS)
 const ONLY = (process.env.PERF_ONLY || "").split(",").map((x) => x.trim()).filter(Boolean);
 const REAL = process.env.PERF_HOME || "";
 const want = (n) => (!ONLY.length || ONLY.includes(n)) && !(REAL && (n === "stream" || n === "typestream"));
@@ -157,7 +159,7 @@ try {
       if (n % 50 === 0) log(`seeded ${n} turns`);
     }
   };
-  let sid, liveSid, turnsOf = TURNS;
+  let sid, liveSid, otherSid, turnsOf = TURNS;
   if (REAL) {
     const list = await get(seed.page, "/sessions");
     const sizes = [];
@@ -169,11 +171,12 @@ try {
     result.real = { sessions: list.length, session: sid, events: pick[1], turns: turnsOf, liveTurns: LIVE_TURNS };
     liveSid = await mk();
     await fill(liveSid, LIVE_TURNS);
+    otherSid = liveSid;
     console.log("real history:", list.length, "sessions; measuring", sid, "with", pick[1], "events and", turnsOf, "turns; live", liveSid);
   } else {
     sid = await mk();
     await fill(sid, TURNS);
-    for (let i = 0; i < 4; i++) await mk();
+    for (let i = 0; i < 4; i++) otherSid = await mk();
     liveSid = sid;
     console.log("seeded session", sid, "with", TURNS, "turns");
   }
@@ -352,6 +355,34 @@ try {
     result.palette = { openMs: pal, medianMs: pal.slice().sort((a, b) => a - b)[2] };
     await ctx.close();
   }
+  log("open");
+  // ---- opening a session: click its row, until its stage has painted (the long one and another, back and forth) --------------
+  if (want("open")) {
+    const { ctx, page } = await fresh(browser, sessionUrl);
+    await page.waitForSelector(READY);
+    await page.waitForTimeout(1500);
+    const times = { long: [], other: [] };
+    for (let i = 0; i < 6; i++) {
+      for (const [which, id] of [["other", otherSid], ["long", sid]]) {
+        const ms = await page.evaluate(async (id) => {
+          const a = document.querySelector(`a.sx-ch[href$="${id}"]`);
+          if (!a) return null;
+          const t0 = performance.now();
+          a.click();
+          const ok = await window.__perf.until(`a.sx-ch[aria-current="true"][href$="${id}"]`);
+          await window.__perf.until(".sx-stage .sx-comp, .sx-stage .sx-endbar");
+          await window.__perf.raf2();
+          return ok ? performance.now() - t0 : null;
+        }, id);
+        times[which].push(ms == null ? null : Math.round(ms));
+        await page.waitForTimeout(250);
+      }
+    }
+    const med = (a) => { const v = a.filter((x) => x != null).sort((x, y) => x - y); return v.length ? v[Math.floor(v.length / 2)] : null; };
+    result.open = { longMs: times.long, otherMs: times.other, longMedianMs: med(times.long), otherMedianMs: med(times.other) };
+    await ctx.close();
+  }
+
   log("idle");
   // ---- idle: nothing happens; what does the page render anyway? -------------------------------------------------------------
   const idleRun = async (url) => {
@@ -390,7 +421,8 @@ try {
     await page.click(COMPOSER);
     await page.evaluate(() => { const P = window.__perf; P.keyLat = []; P.keyWork = []; P.evt = []; P.lt = []; P.t0k = performance.now(); P.keyOn = true; });
     const text = "make the parser stream tokens as they arrive and keep the tests green ".repeat(4);
-    for (let i = 0; i < n; i++) { await page.keyboard.press(text[i] === " " ? "Space" : text[i]); await page.waitForTimeout(70); }
+    // a key is held 30 ms, as a hand does (a press with no hold puts the keyup in the very frame being measured)
+    for (let i = 0; i < n; i++) { await page.keyboard.press(text[i] === " " ? "Space" : text[i], { delay: 30 }); await page.waitForTimeout(40); }
     await page.waitForTimeout(300);
     const r = await page.evaluate(() => { const P = window.__perf; P.keyOn = false; return { lat: P.keyLat, work: P.keyWork, evt: P.evt, lt: P.lt.filter((x) => x[0] >= P.t0k) }; });
     const d = r.lat.slice().sort((a, b) => a - b);
@@ -412,7 +444,9 @@ try {
     await page.waitForTimeout(1500);
     // PERF_PROFILE_TYPE=1 (with SOURCEMAP_DIR): self time per source function while typing
     if (process.env.PERF_PROFILE_TYPE) { await cdp.send("Profiler.enable"); await cdp.send("Profiler.setSamplingInterval", { interval: 200 }); await cdp.send("Profiler.start"); }
+    const trace = process.env.PERF_TRACE_TYPE ? await startTrace(browser) : null;
     result.type = await typeInto(page, KEYS);
+    if (trace) result.typeTrace = await trace.stop();
     if (process.env.PERF_PROFILE_TYPE) result.typeProfile = await topFunctions((await cdp.send("Profiler.stop")).profile);
     await ctx.close();
   }
@@ -502,6 +536,7 @@ function budget(r) {
   }
   if (r.type) check(r.type.workP95Ms < 16, `type: p95 work per key ${r.type.workP95Ms} ms (budget 16)`);
   for (const [k, v] of [["stream", r.stream], ["typeStream", r.typeStream]]) if (v) check(v.longTaskMaxMs <= 50, `${k}: long task ${v.longTaskMaxMs} ms (budget 50)`);
+  if (r.open) for (const k of ["longMedianMs", "otherMedianMs"]) check(r.open[k] != null && r.open[k] < 100, `open: ${k} ${r.open[k]} ms (budget 100)`);
   if (r.switch) for (const [visit, m] of Object.entries({ first: r.switch.firstVisit, second: r.switch.secondVisit })) for (const [n, t] of Object.entries(m)) check(t.frame != null && t.frame < 100, `switch ${visit} ${n}: frame ${t.frame} ms (budget 100)`);
   return miss;
 }
