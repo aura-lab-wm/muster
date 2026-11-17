@@ -3,7 +3,8 @@
 // in a fresh context (cold cache) with the CPU throttled (PERF_CPU, default 6x) so the numbers have room to move.
 //   load       first contentful paint, the Sessions screen interactive (composer + transcript), JS bytes, layout shift
 //   stream     a CHUNKS-chunk reply with tool cards: long tasks, slow frames, React commits, time until the last chunk shows
-//   scroll     the expanded transcript scrolled top to bottom: slow frames, expand time
+//   scroll     the expanded transcript scrolled top to bottom: slow frames; expand time (to the first unfolded turns on
+//              screen, and to every turn drawn)
 //   switch     click each nav item: time until its main content has painted (first visit and second visit)
 //   palette    Cmd-K to the dialog painted
 //   idle       the open session with nothing happening for PERF_IDLE_MS (default 60 s): React commits, and per commit how
@@ -277,9 +278,19 @@ try {
     const exp = await page.evaluate(async (want) => {
       const b = document.querySelector(".sx-collapsed");
       const t0 = performance.now();
+      const before = document.querySelectorAll(".sx-thead").length;
       b?.click();
-      await new Promise((r) => { const t = () => (document.querySelectorAll(".sx-thead").length >= want ? requestAnimationFrame(() => requestAnimationFrame(r)) : requestAnimationFrame(t)); t(); });
-      return { ms: performance.now() - t0, heads: document.querySelectorAll(".sx-thead").length, dom: document.getElementsByTagName("*").length };
+      // first: the click's answer on screen (more turns than before painted); all: every turn drawn
+      let first = null;
+      await new Promise((r) => {
+        const t = () => {
+          const n = document.querySelectorAll(".sx-thead").length;
+          if (first === null && n > before) { const t1 = performance.now(); requestAnimationFrame(() => { first = performance.now() - t0; void t1; }); }
+          if (n >= want) requestAnimationFrame(() => requestAnimationFrame(r)); else requestAnimationFrame(t);
+        };
+        t();
+      });
+      return { ms: performance.now() - t0, first, heads: document.querySelectorAll(".sx-thead").length, dom: document.getElementsByTagName("*").length };
     }, turnsOf);
     await page.waitForTimeout(500);
     const sc = await page.evaluate(async () => {
@@ -294,7 +305,7 @@ try {
       const w = P.stop();
       return { ...w, deltas: P.deltas, lt: P.lt.filter((x) => x[0] >= w.t0), commits: P.commits, scrollHeight: el.scrollHeight, h0 };
     });
-    result.scroll = { expandMs: Math.round(exp.ms), turnsRendered: exp.heads, domNodes: exp.dom, scrollHeightPx: sc.h0, scrollHeightEndPx: sc.scrollHeight, ...summarize(sc.deltas, sc.lt, sc.commits, sc.t1 - sc.t0) };
+    result.scroll = { expandMs: Math.round(exp.ms), expandFirstPaintMs: exp.first == null ? null : Math.round(exp.first), turnsRendered: exp.heads, domNodes: exp.dom, scrollHeightPx: sc.h0, scrollHeightEndPx: sc.scrollHeight, ...summarize(sc.deltas, sc.lt, sc.commits, sc.t1 - sc.t0) };
     await ctx.close();
   }
 
@@ -522,7 +533,7 @@ function med(rows) {
 /**
  * PERF_BUDGET=1: the targets as a gate (exit 1 when one is missed). The idle page commits at most once a second, and
  * those commits are small (median ≤ 5 components, ≤ 300 component renders a minute); a key costs under a frame of
- * main-thread work; no long task over 50 ms while a reply streams;
+ * main-thread work; no long task over 50 ms while a reply streams; unfolding a long history answers within 100 ms;
  * every screen's frame paints within 100 ms.
  */
 function budget(r) {
@@ -536,6 +547,7 @@ function budget(r) {
   }
   if (r.type) check(r.type.workP95Ms < 16, `type: p95 work per key ${r.type.workP95Ms} ms (budget 16)`);
   for (const [k, v] of [["stream", r.stream], ["typeStream", r.typeStream]]) if (v) check(v.longTaskMaxMs <= 50, `${k}: long task ${v.longTaskMaxMs} ms (budget 50)`);
+  if (r.scroll && r.scroll.expandFirstPaintMs != null) check(r.scroll.expandFirstPaintMs < 100, `scroll: unfolding the history paints after ${r.scroll.expandFirstPaintMs} ms (budget 100)`);
   if (r.open) for (const k of ["longMedianMs", "otherMedianMs"]) check(r.open[k] != null && r.open[k] < 100, `open: ${k} ${r.open[k]} ms (budget 100)`);
   if (r.switch) for (const [visit, m] of Object.entries({ first: r.switch.firstVisit, second: r.switch.secondVisit })) for (const [n, t] of Object.entries(m)) check(t.frame != null && t.frame < 100, `switch ${visit} ${n}: frame ${t.frame} ms (budget 100)`);
   return miss;
