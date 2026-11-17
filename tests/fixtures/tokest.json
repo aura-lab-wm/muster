@@ -250,7 +250,8 @@
      "expect": {
       "out": 0,
       "think": 0,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     },
     {
@@ -263,7 +264,8 @@
      "expect": {
       "out": 12,
       "think": 12,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": true
      }
     },
     {
@@ -276,7 +278,8 @@
      "expect": {
       "out": 18,
       "think": 12,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": true
      }
     },
     {
@@ -289,7 +292,8 @@
      "expect": {
       "out": 38,
       "think": 12,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": true
      }
     },
     {
@@ -302,7 +306,8 @@
      "expect": {
       "out": 40,
       "think": 12,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     },
     {
@@ -315,7 +320,8 @@
      "expect": {
       "out": 42,
       "think": 12,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     },
     {
@@ -327,7 +333,8 @@
      "expect": {
       "out": 49,
       "think": 12,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     },
     {
@@ -342,7 +349,8 @@
      "expect": {
       "out": 49,
       "think": 12,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     }
    ]
@@ -356,7 +364,8 @@
      "expect": {
       "out": 0,
       "think": 0,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     },
     {
@@ -369,7 +378,8 @@
      "expect": {
       "out": 118,
       "think": 83,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     }
    ]
@@ -389,7 +399,8 @@
      "expect": {
       "out": 16,
       "think": 0,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     },
     {
@@ -402,7 +413,8 @@
      "expect": {
       "out": 86,
       "think": 0,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     },
     {
@@ -415,7 +427,8 @@
      "expect": {
       "out": 156,
       "think": 0,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     },
     {
@@ -428,7 +441,8 @@
      "expect": {
       "out": 157,
       "think": 0,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     },
     {
@@ -440,7 +454,8 @@
      "expect": {
       "out": 260,
       "think": 0,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     }
    ]
@@ -460,7 +475,8 @@
      "expect": {
       "out": 7,
       "think": 0,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     },
     {
@@ -473,7 +489,8 @@
      "expect": {
       "out": 7,
       "think": 0,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     },
     {
@@ -486,7 +503,8 @@
      "expect": {
       "out": 30,
       "think": 17,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     }
    ]
@@ -506,7 +524,8 @@
      "expect": {
       "out": 5,
       "think": 5,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": true
      }
     },
     {
@@ -519,7 +538,8 @@
      "expect": {
       "out": 15,
       "think": 5,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": true
      }
     },
     {
@@ -532,7 +552,8 @@
      "expect": {
       "out": 20,
       "think": 6,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     },
     {
@@ -545,7 +566,8 @@
      "expect": {
       "out": 31,
       "think": 6,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     },
     {
@@ -558,7 +580,8 @@
      "expect": {
       "out": 35,
       "think": 6,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     }
    ]
@@ -578,7 +601,8 @@
      "expect": {
       "out": 8,
       "think": 0,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     },
     {
@@ -591,7 +615,8 @@
      "expect": {
       "out": 12,
       "think": 4,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": true
      }
     }
    ]
@@ -617,7 +642,8 @@
      "expect": {
       "out": 1,
       "think": 0,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     },
     {
@@ -630,7 +656,8 @@
      "expect": {
       "out": 4,
       "think": 0,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     }
    ]
@@ -654,7 +681,8 @@
      "expect": {
       "out": 25,
       "think": 0,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     },
     {
@@ -667,7 +695,8 @@
      "expect": {
       "out": 25,
       "think": 0,
-      "estimated": false
+      "estimated": false,
+      "think_estimated": false
      }
     },
     {
@@ -680,7 +709,8 @@
      "expect": {
       "out": 35,
       "think": 0,
-      "estimated": true
+      "estimated": true,
+      "think_estimated": false
      }
     }
    ]

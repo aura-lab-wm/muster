@@ -102,6 +102,15 @@ pub fn report_is_per_call(
     per_call_driver && cost_usd.is_none() && context_size.is_none()
 }
 
+/// Whether a session runs the Claude stream driver (it reports usage per API call), from its
+/// `session_started` event: the agent, or the `claude_code_version` that driver's capabilities carry.
+pub fn per_call_driver(agent: Option<&str>, capabilities: Option<&serde_json::Value>) -> bool {
+    agent == Some("claude")
+        || capabilities
+            .and_then(|c| c.get("claude_code_version"))
+            .is_some_and(|v| !v.is_null())
+}
+
 /// One turn's live count: the real output the agent reported, plus what streamed since.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LiveCount {
@@ -127,6 +136,8 @@ pub struct LiveView {
     pub out: u64,
     pub think: u64,
     pub estimated: bool,
+    /// Thinking streamed since the last report (so `think` holds an estimate).
+    pub think_estimated: bool,
 }
 
 impl LiveCount {
@@ -171,6 +182,7 @@ impl LiveCount {
             out: self.base + tokens(est, fam),
             think: self.base_thought + tokens(self.thought, fam),
             estimated: est > 0,
+            think_estimated: self.thought > 0,
         }
     }
 }
@@ -256,9 +268,23 @@ mod tests {
                     assert_eq!(v.out, e["out"].as_u64().unwrap(), "{name} step {i}");
                     assert_eq!(v.think, e["think"].as_u64().unwrap(), "{name} step {i}");
                     assert_eq!(v.estimated, e["estimated"].as_bool().unwrap(), "{name} step {i}");
+                    assert_eq!(
+                        v.think_estimated,
+                        e["think_estimated"].as_bool().unwrap(),
+                        "{name} step {i}"
+                    );
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_the_claude_stream_driver_reports_per_call() {
+        use serde_json::json;
+        assert!(per_call_driver(Some("claude"), Some(&json!({}))));
+        assert!(per_call_driver(Some("fake"), Some(&json!({"claude_code_version": "0.0.0-fake"}))));
+        assert!(!per_call_driver(Some("codex"), Some(&json!({"tools": 3}))));
+        assert!(!per_call_driver(Some("grok"), None));
     }
 
     #[test]

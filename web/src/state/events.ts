@@ -462,6 +462,7 @@ export interface WorkingView {
   out: number;
   think: number;
   estimated: boolean;
+  thinkEstimated: boolean;
   rate: number | null;
   state: WorkingState;
   /** The running tool's title (state "tool"). */
@@ -487,7 +488,7 @@ export function workingOf(s: SessionState): WorkingView | null {
     }
     state = tool ? "tool" : t.streaming === "tool" ? "tool_input" : t.streaming === "text" ? "writing" : "thinking";
   }
-  return { open, n: t.n, startT: t.startT, endT: t.endT, out: v.out, think: v.think, estimated: v.estimated, rate: turnTokensPerSec(t, s.lastT, s), state, tool };
+  return { open, n: t.n, startT: t.startT, endT: t.endT, out: v.out, think: v.think, estimated: v.estimated, thinkEstimated: v.thinkEstimated, rate: turnTokensPerSec(t, s.lastT, s), state, tool };
 }
 
 /** Plain-language request title: what the agent wants to do. */

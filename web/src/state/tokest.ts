@@ -84,6 +84,8 @@ export interface LiveView {
   out: number;
   think: number;
   estimated: boolean;
+  /** Thinking streamed since the last report (so `think` holds an estimate). */
+  thinkEstimated: boolean;
 }
 
 export const newLive = (): LiveCount => ({ base: 0, baseThought: 0, calls: 0, callsThought: 0, text: 0, thought: 0, tool: 0, real: false });
@@ -112,5 +114,5 @@ export function report(c: LiveCount, output: number | null | undefined, thought:
 
 export function view(c: LiveCount, fam: Family): LiveView {
   const est = c.text + c.thought + c.tool;
-  return { out: c.base + tokens(est, fam), think: c.baseThought + tokens(c.thought, fam), estimated: est > 0 };
+  return { out: c.base + tokens(est, fam), think: c.baseThought + tokens(c.thought, fam), estimated: est > 0, thinkEstimated: c.thought > 0 };
 }

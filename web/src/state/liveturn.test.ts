@@ -24,7 +24,9 @@ type Live = { out: number; think: number; estimated: boolean };
 const liveOf = (s: E.SessionState): Live => {
   const t = s.turns[s.turns.length - 1];
   const f = (E as unknown as { liveOf?: (s: E.SessionState, t: E.Turn) => Live }).liveOf;
-  return f ? f(s, t) : { out: t.usage.output, think: t.usage.thought, estimated: false };
+  if (!f) return { out: t.usage.output, think: t.usage.thought, estimated: false };
+  const v = f(s, t);
+  return { out: v.out, think: v.think, estimated: v.estimated };
 };
 const rate = (s: E.SessionState) => {
   const t = s.turns[s.turns.length - 1];
@@ -53,6 +55,8 @@ describe("live tokens while the model writes", () => {
     expect(liveOf(run(evs))).toEqual({ out: 40, think: 12, estimated: false });
     evs.push(chunk(300, "agent", "pong"));
     expect(liveOf(run(evs))).toEqual({ out: 40 + tokens(4, "claude"), think: 12, estimated: true });
+    // the second call streamed no thinking: its Think is the real 12, not marked as an estimate
+    expect((E as unknown as { liveOf: (s: E.SessionState, t: E.Turn) => { thinkEstimated: boolean } }).liveOf(run(evs), run(evs).turns[0]).thinkEstimated).toBe(false);
     evs.push(usage(400, { output: 9 }));
     // the old screens showed 9 here: the second call's own count replaced the turn's
     expect(liveOf(run(evs))).toEqual({ out: 49, think: 12, estimated: false });

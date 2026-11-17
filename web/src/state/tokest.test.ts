@@ -8,7 +8,7 @@ interface Vectors {
   utf8_bytes_per_token_x100: Record<Family, number>;
   families: { model: string | null; agent: string | null; family: Family }[];
   texts: { text: string; bytes: number; tokens: Record<Family, number> }[];
-  turns: { name: string; family: Family; per_call_agent: boolean; steps: ({ stream: [Kind, string] } | { usage: { output?: number | null; thought?: number | null; cost_usd?: number | null; context_size?: number | null } } | { expect: { out: number; think: number; estimated: boolean } })[] }[];
+  turns: { name: string; family: Family; per_call_agent: boolean; steps: ({ stream: [Kind, string] } | { usage: { output?: number | null; thought?: number | null; cost_usd?: number | null; context_size?: number | null } } | { expect: { out: number; think: number; estimated: boolean; think_estimated: boolean } })[] }[];
 }
 const V = JSON.parse(readFileSync(resolve(__dirname, "../../../tests/fixtures/tokest.json"), "utf8")) as Vectors;
 
@@ -35,7 +35,10 @@ describe("tokest: the shared vectors (C4)", () => {
       t.steps.forEach((s, i) => {
         if ("stream" in s) stream(c, s.stream[0], utf8Bytes(s.stream[1]));
         else if ("usage" in s) report(c, s.usage.output, s.usage.thought, reportIsPerCall(t.per_call_agent, s.usage.cost_usd, s.usage.context_size));
-        else expect([t.name, i, view(c, t.family)]).toEqual([t.name, i, s.expect]);
+        else {
+          const v = view(c, t.family);
+          expect([t.name, i, { out: v.out, think: v.think, estimated: v.estimated, think_estimated: v.thinkEstimated }]).toEqual([t.name, i, s.expect]);
+        }
       });
     }
   });
