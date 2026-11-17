@@ -11,19 +11,23 @@ import { shellKind } from "../state/menubar";
 import { ReadoutSkeleton, TranscriptSkeleton, TurnsSkeleton } from "../components/Skeletons";
 import { useEscape, useExit } from "../components/overlay";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
-import { ageOf, clock, durationMin, isEnded, minutesBetween, minutesSince, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, sizeTag, messageText, startAgainHref, tokens, usd, whereName, displayOf } from "../format";
+import { ageOf, clock, durationMin, isEnded, minutesBetween, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, sizeTag, messageText, startAgainHref, tokens, usd, whereName, displayOf } from "../format";
 import { go, href } from "../route";
-import { contextTape, ganttOf, initSession, permissionVerb, turnTokensPerSec, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { contextTape, ganttOf, initSession, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { liveRate, liveTokens, WorkingLine } from "./LiveTurn";
 import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
-import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel } from "../state/inbox";
+import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel, type Req } from "../state/inbox";
 import { useRoutes } from "../state/routes";
 import { emptyView } from "../state/emptyView";
 import { isFolded } from "../state/fold";
+import { firstReveal, nextReveal, turnSizes } from "../state/reveal";
 import { chargedLine } from "../state/charged";
 import { sessionWindows } from "../state/weekly";
-import { useAsync, useStore, type History, type SessionRow } from "../state/store";
+import { useAsync, useStoreActions, useStoreSel, type History, type SessionRow } from "../state/store";
+import { useClockText } from "../state/clock";
+import { changesRetryDue, useSession } from "../api/queries";
 import { answerRequest, answeringSessions, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
 import { usePending } from "../state/pending";
 import { closeSession } from "../state/closing";
@@ -34,16 +38,30 @@ function errText(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : String(e);
 }
 
-function useNow(ms = 1000): number {
-  const [n, setN] = useState(() => Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setN(Date.now()), ms);
-    return () => clearInterval(t);
-  }, [ms]);
-  return n;
+const mmss = (sec: number) => `${Math.floor(sec / 60)}:${pad2(Math.max(0, Math.floor(sec % 60)))}`;
+
+// ---- clocks: tiny leaves on the one shared clock (state/clock.ts). Each re-renders only itself, and only when its text
+// changes; nothing above them renders again because time passed.
+/** "m:ss" since `from` (ms since the epoch). */
+function Mmss({ from }: { from: number }) {
+  return <>{useClockText((now) => mmss(Math.max(0, Math.round((now - from) / 1000))))}</>;
+}
+/** "N min" since `from` (ms since the epoch). */
+function MinSince({ from }: { from: number }) {
+  return <>{useClockText((now) => durationMin(Math.max(0, Math.round((now - from) / 60_000))))}</>;
+}
+/** "N min ago" since an ISO time. */
+function Ago({ iso }: { iso: string }) {
+  return <>{useClockText((now) => ageOf(iso, now))}</>;
 }
 
-const mmss = (sec: number) => `${Math.floor(sec / 60)}:${pad2(Math.max(0, Math.floor(sec % 60)))}`;
+/** Same members in the same order (selected lists of logs, requests). */
+const sameList = <T,>(a: readonly T[], b: readonly T[]) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
+const sameReqs = (a: Req[], b: Req[]) => a === b || (a.length === b.length && a.every((x, i) => x.session === b[i].session && x.perm === b[i].perm));
+const NO_ROUTES: Route[] = [];
+/** How often the live turn's step tables move (see Transcript). */
+const LIVE_STEP_MS = 100;
+const COUNT = new Intl.NumberFormat("en-US");
 const lowerFirst = (s: string) => (s ? s[0].toLowerCase() + s.slice(1) : s);
 
 /** Output speed over a turn as polyline points in a w x h box, or null with fewer than two samples. */
@@ -51,7 +69,8 @@ function sparkPoints(turn: Turn | undefined, w: number, h: number): string | nul
   const samples = turn?.samples ?? [];
   if (samples.length < 2) return null;
   const rates: number[] = [];
-  for (let i = 1; i < samples.length; i++) rates.push((samples[i].out - samples[i - 1].out) / (Math.max(1, samples[i].t - samples[i - 1].t) / 1000));
+  // a real report can land a little under the estimate it replaces: the trend never dips below zero
+  for (let i = 1; i < samples.length; i++) rates.push(Math.max(0, samples[i].out - samples[i - 1].out) / (Math.max(1, samples[i].t - samples[i - 1].t) / 1000));
   const max = Math.max(...rates, 1);
   const pad = 2;
   return rates.map((r, i) => `${(1 + (i / Math.max(1, rates.length - 1)) * (w - 2)).toFixed(1)},${(h - pad - (r / max) * (h - 2 * pad)).toFixed(1)}`).join(" ");
@@ -69,15 +88,20 @@ function Led({ status }: { status: SessionStatus }) {
 const STATUS_WORD: Record<SessionStatus, string> = { starting: "Starting", streaming: "Streaming", waiting: "Needs you", idle: "Idle", done: "Done", error: "Error", exited: "Exited" };
 
 // ---------------------------------------------------------------------------------------------
-export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette?: () => void }) {
+// Memoised on the route id alone: the app shell renders again for its own reasons (a toast, the palette) and passes a
+// new `onPalette` each time, which this screen does not use. Everything inside reads the store itself.
+export const SessionsScreen = memo(function SessionsScreen({ id, onPalette }: { id: string | null; onPalette?: () => void }) {
   void onPalette;
-  const { sessions, logs, hist, select } = useStore();
+  const sessions = useStoreSel((c) => c.sessions);
+  const { select } = useStoreActions();
   const current = useMemo(() => {
     if (id) return sessions.find((s) => s.id === id) ?? null;
     return sessions.find((s) => s.needs_you) ?? sessions.find((s) => s.status === "streaming") ?? sessions[0] ?? null;
   }, [sessions, id]);
   // The open session's transcript is loaded now (an ended one is not fetched before it is opened).
   const currentId = current?.id ?? null;
+  const log = useStoreSel((c) => (currentId ? c.logs[currentId] : undefined));
+  const hist = useStoreSel((c) => (currentId ? c.hist[currentId] : undefined));
   useEffect(() => {
     select(currentId);
     // Opening a session brings its own open request up in the needs-you bar.
@@ -92,8 +116,8 @@ export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette
         {current ? (
           <Fragment key={current.id}>
             <div className="sx-body">
-              <Stage summary={current} log={logs[current.id]} hist={hist[current.id]} />
-              <Readout summary={current} log={logs[current.id]} hist={hist[current.id]} />
+              <Stage summary={current} log={log} hist={hist} />
+              <Readout summary={current} log={log} hist={hist} />
             </div>
           </Fragment>
         ) : (
@@ -103,7 +127,7 @@ export function SessionsScreen({ id, onPalette }: { id: string | null; onPalette
       </div>
     </div>
   );
-}
+}, (a, b) => a.id === b.id);
 
 function NoSession({ gone }: { gone: boolean }) {
   if (gone) {
@@ -130,14 +154,16 @@ function NoSession({ gone }: { gone: boolean }) {
 }
 
 // ---- earlier sessions: a full-height rail on the left ---------------------------------------
-function Rail({ current }: { current: string | null }) {
-  const { sessions, logs, agents } = useStore();
-  const earlier = sessions.filter(isEnded);
+const Rail = memo(function Rail({ current }: { current: string | null }) {
+  const sessions = useStoreSel((c) => c.sessions);
+  const agents = useStoreSel((c) => c.agents);
+  const earlier = useMemo(() => sessions.filter(isEnded), [sessions]);
   // On a narrow window the rail starts folded so the stage keeps room for the composer.
   const [open, setOpen] = useState(() => typeof window === "undefined" || window.innerWidth >= 1280);
   const [all, setAll] = useState(false);
-  const now = useNow();
   const shown = all || earlier.length <= EARLIER_CAP ? earlier : earlier.slice(0, EARLIER_CAP);
+  // the logs of the rows shown (an ended session rarely has one): a streamed chunk elsewhere does not render the rail
+  const logs = useStoreSel((c) => shown.map((s) => c.logs[s.id]), sameList);
   const dn = (name: string) => displayOf(agents, name);
   // With no finished sessions there is nothing to list: the screen gets the whole width.
   if (earlier.length === 0) return null;
@@ -159,36 +185,39 @@ function Rail({ current }: { current: string | null }) {
       </div>
       <div className="sx-rail-list">
         {earlier.length === 0 && <div className="sx-rail-none">Finished sessions appear here.</div>}
-        {shown.map((s) => <Channel key={s.id} s={s} sel={s.id === current} name={dn(s.agent)} now={now} log={logs[s.id]} />)}
+        {shown.map((s, i) => <Channel key={s.id} s={s} sel={s.id === current} name={dn(s.agent)} log={logs[i]} />)}
         {earlier.length > EARLIER_CAP && (
           <button type="button" className="btn sm sx-earlier-more" aria-expanded={all} onClick={() => setAll((v) => !v)}>{all ? "Show fewer" : `Show all ${earlier.length}`}</button>
         )}
       </div>
     </aside>
   );
-}
+});
 
 // ---- live channel strip: only when something is running -------------------------------------
-function Strip({ current }: { current: string | null }) {
-  const { sessions, logs, agents } = useStore();
+const Strip = memo(function Strip({ current }: { current: string | null }) {
+  const sessions = useStoreSel((c) => c.sessions);
+  const agents = useStoreSel((c) => c.agents);
+  const inbox = useStoreSel((c) => inboxOf(c.sessions, c.logs), sameReqs);
   const hidden = useHiddenRequests();
   // A session whose requests were all just answered reads "Answering…" until the server confirms.
-  const answering = answeringSessions(inboxOf(sessions, logs), hidden);
-  const live = sessions.filter((s) => !isEnded(s));
-  const now = useNow();
+  const answering = answeringSessions(inbox, hidden);
+  const live = useMemo(() => sessions.filter((s) => !isEnded(s)), [sessions]);
+  const logs = useStoreSel((c) => live.map((s) => c.logs[s.id]), sameList);
   const dn = (name: string) => displayOf(agents, name);
   if (live.length === 0) return null;
   return (
     <nav className="sx-strip" aria-label="Sessions">
       <div className="sx-chs">
-        {live.map((s, i) => <Channel key={s.id} s={s} n={i + 1} sel={s.id === current} name={dn(s.agent)} now={now} log={logs[s.id]} answering={answering.has(s.id)} />)}
+        {live.map((s, i) => <Channel key={s.id} s={s} n={i + 1} sel={s.id === current} name={dn(s.agent)} log={logs[i]} answering={answering.has(s.id)} />)}
       </div>
       <button type="button" className="sx-new" onClick={() => go("start")}><b aria-hidden="true">+</b><span>New session ⌘T</span></button>
     </nav>
   );
-}
+});
 
-function Channel({ s, n, sel, name, now, log, answering = false }: { s: SessionRow; n?: number; sel: boolean; name: string; now: number; log: SessionState | undefined; answering?: boolean }) {
+/** One session row. Memoised: it renders again only when its own session, log or selection changes. */
+const Channel = memo(function Channel({ s, n, sel, name, log, answering = false }: { s: SessionRow; n?: number; sel: boolean; name: string; log: SessionState | undefined; answering?: boolean }) {
   const ended = isEnded(s);
   const size = s.context?.size ?? null;
   const p = s.context ? pct(s.context.used, size) : 0;
@@ -197,25 +226,24 @@ function Channel({ s, n, sel, name, now, log, answering = false }: { s: SessionR
   const perm = log?.pending[0];
   // the same count as the session header: the summary can lag the log it was built from
   const turnsShown = Math.max(s.turns, log?.turns.length ?? 0);
-  const waited = perm ? Math.max(0, Math.round((now - startMs - perm.t) / 1000)) : 0;
   const turn = log?.turns[log.turns.length - 1];
-  const rate = s.status === "streaming" && log && turn ? turnTokensPerSec(turn, log.lastT) : null;
+  const rate = s.status === "streaming" && log && turn ? turnTokensPerSec(turn, log.lastT, log) : null;
+  const rateEst = !!(log && turn && liveOf(log, turn).estimated);
   const spark = s.status === "streaming" ? sparkPoints(turn, 64, 16) : null;
   const metered = s.billing === "metered";
   const status = answering ? "Answering…" : STATUS_WORD[s.status];
   const ranMin = minutesBetween(s.started_at, s.ended_at);
   const cls = ["sx-ch", sel ? "sel" : "", s.needs_you && !answering ? "attn" : "", ended ? "ended" : ""].filter(Boolean).join(" ");
-  const idleMin = !ended && s.status === "idle" && log ? Math.max(0, Math.round((now - startMs - log.lastT) / 60_000)) : null;
   return (
     <a href={href("sessions", s.id)} className={cls} aria-current={sel ? "true" : undefined} onClick={() => selectRequest({ session: s.id })} aria-label={`${n ? `Channel ${n}, ` : ""}${name}, ${model}, ${rowTitle(s)}, ${ended ? `ended ${ageOf(s.ended_at ?? s.started_at)}` : status.toLowerCase()}`}>
       <div className="sx-r1">
         {ended ? (
-          <span className="st"><i className="sx-led off" aria-hidden="true" />Ended {ageOf(s.ended_at ?? s.started_at)}</span>
+          <span className="st"><i className="sx-led off" aria-hidden="true" />Ended <Ago iso={s.ended_at ?? s.started_at} /></span>
         ) : (
           <>
             <span>CH {pad2(n ?? 0)}</span>
             <span className={`st${answering ? "" : s.status === "waiting" ? " attn" : s.status === "error" ? " err" : ""}`} aria-busy={answering || undefined}>{answering ? <i className="sx-led off" aria-hidden="true" /> : <Led status={s.status} />}{status}</span>
-            <span className="tm">{s.status === "waiting" ? mmss(waited) : durationMin(minutesSince(s.started_at, now))}</span>
+            <span className="tm">{s.status === "waiting" ? (perm ? <Mmss from={startMs + perm.t} /> : mmss(0)) : <MinSince from={startMs} />}</span>
           </>
         )}
       </div>
@@ -235,12 +263,12 @@ function Channel({ s, n, sel, name, now, log, answering = false }: { s: SessionR
             {s.status === "waiting" && perm ? <span className="cmd" title={perm.title}>{perm.title}</span>
               : s.status === "streaming" || s.status === "starting" ? (
                 <>
-                  {rate != null && <span><b>{Math.round(rate)}</b> tok/s</span>}
+                  {rate != null && <span data-testid="row-rate"><b>{rateEst ? "≈" : ""}{Math.round(rate)}</b> tok/s</span>}
                   {s.cost && (metered ? <span><b>{usd(s.cost.charged_usd)}</b> charged</span> : <b>{usd(s.cost.est_usd, true)}</b>)}
                   {spark && <svg width="64" height="16" viewBox="0 0 64 16" role="img" aria-label="throughput trend"><polyline points={spark} fill="none" stroke="var(--bar)" strokeWidth="1.5" /></svg>}
                 </>
               ) : metered && s.cost ? <span><b>{usd(s.cost.charged_usd)}</b> charged</span>
-              : s.status === "idle" && idleMin != null ? <span>idle {durationMin(idleMin)}</span>
+              : !ended && s.status === "idle" && log ? <span>idle <MinSince from={startMs + log.lastT} /></span>
               : s.cost ? <b>{usd(s.cost.est_usd, true)}</b> : null}
           </div>
           <div className="sx-title" title={s.title ?? undefined}>{rowTitle(s)}</div>
@@ -248,17 +276,19 @@ function Channel({ s, n, sel, name, now, log, answering = false }: { s: SessionR
       )}
     </a>
   );
-}
+});
 
 // ---- needs-you bar ---------------------------------------------------------------------------
-function NeedsYouBar() {
-  const { sessions, logs, agents, say } = useStore();
-  const now = useNow();
+const NeedsYouBar = memo(function NeedsYouBar() {
+  const sessions = useStoreSel((c) => c.sessions);
+  const agents = useStoreSel((c) => c.agents);
+  const { say } = useStoreActions();
   const chosen = useInboxSel();
   const hidden = useHiddenRequests();
   const pending = usePending();
   // A request answered a moment ago is gone from the bar at once; it returns, with an error toast, if the answer fails.
-  const inbox = withoutHidden(inboxOf(sessions, logs), hidden);
+  const open = useStoreSel((c) => inboxOf(c.sessions, c.logs), sameReqs);
+  const inbox = withoutHidden(open, hidden);
   const live = pickShown(inbox, chosen);
   // The bar stays a moment while it leaves, so it fades out instead of vanishing.
   const { value: shown, leaving } = useExit(live);
@@ -268,7 +298,6 @@ function NeedsYouBar() {
   const name = sum ? displayOf(agents, sum.agent) : session;
   const liveSessions = sessions.filter((s) => !isEnded(s));
   const idx = liveSessions.findIndex((s) => s.id === session);
-  const waited = sum ? Math.max(0, Math.round((now - Date.parse(sum.started_at) - perm.t) / 1000)) : 0;
   const opts = perm.options;
   const decide = (opt: PermOption) => void pending.run(`${session}:${perm.id}:${opt}`, () => answerRequest(api.permission, session, perm.id, perm.t, opt, say));
   const anyBusy = pending.busy();
@@ -282,7 +311,7 @@ function NeedsYouBar() {
         <span className="nm">{name} {lowerFirst(permissionVerb(perm.tool))}</span>
         <span className="cmdc" title={perm.title}>{perm.title}</span>
       </div>
-      <span className="wt">waiting {mmss(waited)}</span>
+      <span className="wt">waiting {sum ? <Mmss from={Date.parse(sum.started_at) + perm.t} /> : mmss(0)}</span>
       <div className="act">
         {opts.includes("allow_once") && <button type="button" className="btn attn" disabled={anyBusy || leaving} aria-busy={pending.busy(`${session}:${perm.id}:allow_once`) || undefined} onClick={() => decide("allow_once")}>{label("allow_once", "Allow once")} <kbd>⌘⏎</kbd></button>}
         {opts.includes("allow_always") && <button type="button" className="btn" disabled={anyBusy || leaving} aria-busy={pending.busy(`${session}:${perm.id}:allow_always`) || undefined} onClick={() => decide("allow_always")}>{label("allow_always", "Always allow")}</button>}
@@ -296,11 +325,11 @@ function NeedsYouBar() {
       </div>
     </section>
   );
-}
+});
 
 // ---- stage -----------------------------------------------------------------------------------
 function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
-  const { agents } = useStore();
+  const agents = useStoreSel((c) => c.agents);
   const doc = useRoutes(summary.agent);
   const route = doc?.routes.find((r) => r.id === summary.route) ?? null;
   const agent = agents.find((a) => a.name === summary.agent);
@@ -314,15 +343,16 @@ function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState 
       <RouteLine summary={summary} route={route} agentName={displayOf(agents, summary.agent)} version={agent?.version ?? null} log={log} />
       <Tape summary={summary} log={log} />
       <Transcript summary={summary} log={log} hist={hist} agentName={displayOf(agents, summary.agent).split(" ")[0]} />
-      {ended ? <EndedBar summary={summary} route={route} /> : <Composer summary={summary} log={log} routes={doc?.routes ?? []} route={route} />}
+      {ended ? <EndedBar summary={summary} route={route} /> : <Composer summary={summary} log={log} routes={doc?.routes ?? NO_ROUTES} route={route} />}
       {!ended && summary.agent === "claude" && <StatusStrip key={summary.id} session={summary.id} />}
     </main>
   );
 }
 
-function RouteLine({ summary, log, route, agentName, version }: { summary: SessionRow; log: SessionState | undefined; route: Route | null; agentName: string; version: string | null }) {
+/** Memoised: of the log it reads only the context size, so a streamed chunk does not render it again. */
+const RouteLine = memo(function RouteLine({ summary, log, route, agentName, version }: { summary: SessionRow; log: SessionState | undefined; route: Route | null; agentName: string; version: string | null }) {
   const [menu, setMenu] = useState(false);
-  const { say } = useStore();
+  const { say } = useStoreActions();
   const pending = usePending();
   useEscape(menu, () => setMenu(false));
   const size = log?.context?.size ?? summary.context?.size ?? null;
@@ -354,25 +384,27 @@ function RouteLine({ summary, log, route, agentName, version }: { summary: Sessi
       )}
     </section>
   );
-}
+}, (a, b) => a.summary === b.summary && a.route === b.route && a.agentName === b.agentName && a.version === b.version && a.log?.context?.size === b.log?.context?.size);
 
-function Tape({ summary, log }: { summary: SessionRow; log: SessionState | undefined }) {
+/** Memoised on what it draws (the context, the cache and the turns): a streamed chunk changes none of them. */
+const Tape = memo(function Tape({ summary, log }: { summary: SessionRow; log: SessionState | undefined }) {
   const size = log?.context?.size ?? summary.context?.size ?? null;
   const used = log?.context?.used ?? summary.context?.used ?? 0;
   const cache = log?.cacheRead ?? null;
+  const compactAt = log?.compactAt ?? null;
   if (!size) return null;
   const tape = log ? contextTape(log) : [];
   return (
     <section className="sx-tape" aria-label="Context">
      <div className="sx-tape-in">
-      <div className="sx-tbar" role="img" aria-label={`Context ${tokens(used)} of ${tokens(size)}. ${cache ? `${tokens(cache)} served from cache. ` : ""}Compacts at 80 percent.`}>
+      <div className="sx-tbar" role="img" aria-label={`Context ${tokens(used)} of ${tokens(size)}. ${cache ? `${tokens(cache)} served from cache. ` : ""}${compactAt != null ? `Compacts at ${Math.round(compactAt * 100)} percent.` : ""}`}>
         {tape.map((seg, i) => {
           const w = (seg.tokens / size) * 100;
           if (seg.kind === "base") return <div key={i} className="sx-seg base" style={{ width: `${w}%` }} />;
           return <div key={i} className={`sx-seg ${seg.live ? "live" : "h"}`} style={{ width: `${w}%` }}>{w > 2.4 ? pad2(seg.turn!) : ""}</div>;
         })}
         {tape.length === 0 && used > 0 && <div className="sx-seg h" style={{ width: `${pct(used, size)}%` }} />}
-        <span className="sx-mk" />
+        {compactAt != null && <span className="sx-mk" style={{ left: `${compactAt * 100}%` }} />}
       </div>
       <div className="sx-rl" aria-hidden="true">
         <span style={{ left: 0 }}>0</span>
@@ -393,7 +425,7 @@ function Tape({ summary, log }: { summary: SessionRow; log: SessionState | undef
       </button>
     </section>
   );
-}
+}, (a, b) => a.summary === b.summary && a.log?.context === b.log?.context && a.log?.cacheRead === b.log?.cacheRead && a.log?.compactAt === b.log?.compactAt && a.log?.turns === b.log?.turns && a.log?.baseTokens === b.log?.baseTokens && a.log?.open === b.log?.open && !a.log === !b.log);
 
 // ---- transcript ------------------------------------------------------------------------------
 type UserItem = Extract<Item, { k: "user" }>;
@@ -441,8 +473,19 @@ const AgentBlock = memo(
   (a, b) => a.turn === b.turn && a.lastT === b.lastT && a.session === b.session && a.agentName === b.agentName && a.agentId === b.agentId && a.cursor === b.cursor && a.over === b.over && sameItems(a.items, b.items),
 );
 
-function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined; agentName: string }) {
+const Transcript = memo(function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined; agentName: string }) {
   const [expanded, setExpanded] = useState(false);
+  // Unfolding a long history is drawn newest first, a budget of items a task (state/reveal.ts): the latest turns paint at
+  // once and the older ones are added above them in the tasks after (the view is held at the bottom; a frame can paint
+  // between any two), so the click never waits for hundreds of turns to render in one go, and no task runs long.
+  // `reveal` is how many of the earliest turns are still to come.
+  const [reveal, setReveal] = useState(0);
+  const sizes = useRef<number[]>([]);
+  useEffect(() => {
+    if (!expanded || reveal === 0) return;
+    const t = setTimeout(() => setReveal((r) => nextReveal(r, sizes.current)), 0);
+    return () => clearTimeout(t);
+  }, [expanded, reveal]);
   const scroller = useRef<HTMLElement>(null);
   const stick = useRef<Stick>(initialStick());
   const programmatic = useRef(false);
@@ -451,7 +494,7 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
   const [away, setAway] = useState(false);
   const L = log;
   const turns = L?.turns ?? [];
-  const hidden = expanded ? 0 : Math.max(0, turns.length - 1);
+  const hidden = expanded ? Math.min(reveal, Math.max(0, turns.length - 1)) : Math.max(0, turns.length - 1);
   const startMs = Date.parse(summary.started_at);
   const items = L?.items;
 
@@ -482,24 +525,33 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
   if (!L) return <NoLog summary={summary} hist={hist} />;
 
   const collapsed = turns.slice(0, hidden);
-  const lastAgentItem = [...L.items].reverse().find((i) => i.k !== "user");
+  let lastAgentItem: Item | undefined;
+  for (let i = L.items.length - 1; i >= 0; i--) if (L.items[i].k !== "user") { lastAgentItem = L.items[i]; break; }
   const cursor = L.open !== null && lastAgentItem?.k === "agent" && !lastAgentItem.done ? lastAgentItem : null;
 
+  // The live turn's step tables run their bars and times to the last event. They are drawn to the next tenth of a second
+  // (what their "0.1 s" times show), not on every streamed chunk: a busy turn holds dozens of them.
+  const liveT = Math.ceil(L.lastT / LIVE_STEP_MS) * LIVE_STEP_MS;
   let lastTurn = -1;
+  // A block's key is its turn and its place in that turn, not its place in the list: when earlier turns unfold above,
+  // the blocks already on screen keep their keys and are left alone instead of all being drawn again.
+  let inTurn = 0;
   const out: React.ReactNode[] = [];
-  blocks.forEach((b, bi) => {
+  blocks.forEach((b) => {
     const turnN = b.k === "user" ? b.item.turn : b.items[0].turn;
     const turn = turns[turnN - 1];
     const fin = !!turn && turn.endT != null;
     if (turnN !== lastTurn) {
       lastTurn = turnN;
+      inTurn = 0;
       out.push(<TurnHead key={`h${turnN}`} n={turnN} ts={turn ? clock(startMs + turn.startT) : null} />);
     }
-    if (b.k === "user") out.push(<UserMsg key={`b${bi}`} item={b.item} agentName={agentName} agentId={summary.agent} />);
+    const key = `b${turnN}.${inTurn++}`;
+    if (b.k === "user") out.push(<UserMsg key={key} item={b.item} agentName={agentName} agentId={summary.agent} />);
     else {
       out.push(
         <AgentBlock
-          key={`b${bi}`} items={b.items} turn={turn} lastT={fin ? 0 : L.lastT} session={summary.id} agentName={agentName} agentId={summary.agent} over={isEnded(summary)}
+          key={key} items={b.items} turn={turn} lastT={fin ? 0 : liveT} session={summary.id} agentName={agentName} agentId={summary.agent} over={isEnded(summary)}
           cursor={cursor && b.items.includes(cursor) ? cursor : null}
         />,
       );
@@ -535,8 +587,8 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
   return (
     <section ref={scroller} className="sx-scroll" aria-label="Transcript" aria-live="polite" aria-relevant="additions"
       onScroll={onScroll} onWheel={touch} onTouchMove={touch} onPointerDown={press} onKeyDown={touch}>
-      {hidden > 0 && (
-        <button type="button" className="sx-collapsed" onClick={() => setExpanded(true)} aria-expanded={false}>
+      {hidden > 0 && !expanded && (
+        <button type="button" className="sx-collapsed" onClick={() => { sizes.current = turnSizes(L.items, turns.length); setReveal(firstReveal(turns.length, sizes.current)); setExpanded(true); }} aria-expanded={false}>
           <span className="ids">{pad2(1)}{hidden > 1 ? `–${pad2(hidden)}` : ""}</span>
           <span className="t">{collapsed.map((t) => t.prompt || `Turn ${t.n}`).join(" · ")}</span>
           <span className="m">{summaryOf(collapsed)}</span>
@@ -555,7 +607,7 @@ function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; lo
       )}
     </section>
   );
-}
+});
 
 /** What the transcript pane shows while there is no log: loading, no transcript, or the turn records. */
 function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefined }) {
@@ -570,7 +622,7 @@ function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefin
 
 /** An ended session with no stored events: say so, and still show what was recorded per turn. */
 function LegacyTurns({ summary }: { summary: SessionRow }) {
-  const { data, error } = useAsync(() => api.session(summary.id), [summary.id]);
+  const { data, error } = useSession(summary.id);
   const turns = data?.turns ?? [];
   const metered = summary.billing === "metered";
   const cols = { gridTemplateColumns: "56px repeat(4, minmax(0, 1fr))", minWidth: 0 } as const;
@@ -613,7 +665,9 @@ function summaryOf(ts: Turn[]): string {
   return [ctx != null ? `${tokens(ctx)} ctx` : null, ms ? seconds(ms) : null, cost ? usd(cost, true) : null].filter(Boolean).join(" · ");
 }
 
-function AgentItem({ it, turn, lastT, session, cursor, over = false }: { it: Item; turn: Turn | undefined; lastT: number; session: string; cursor: boolean; over?: boolean }) {
+/** Memoised: in the live turn's block only the item that grew renders again, and the step tables (their bars run to the
+ *  last event, `lastT`); a finished message or diff above them is left alone. */
+const AgentItem = memo(function AgentItem({ it, turn, lastT, session, cursor, over = false }: { it: Item; turn: Turn | undefined; lastT: number; session: string; cursor: boolean; over?: boolean }) {
   const [open, setOpen] = useState<{ turn: number; path: string } | null>(null);
   switch (it.k) {
     case "agent":
@@ -643,7 +697,7 @@ function AgentItem({ it, turn, lastT, session, cursor, over = false }: { it: Ite
     default:
       return null;
   }
-}
+}, (a, b) => a.it === b.it && a.cursor === b.cursor && a.session === b.session && a.over === b.over && (a.it.k !== "trace" || (a.turn === b.turn && a.lastT === b.lastT)));
 
 const STEP: Record<string, string> = { thought: "Thought", read: "Read", edit: "Edit", search: "Search", run: "Run", fetch: "Fetch", think: "Thought", other: "Tool" };
 
@@ -710,8 +764,8 @@ function EndedBar({ summary, route }: { summary: SessionRow; route: Route | null
 }
 
 // ---- composer --------------------------------------------------------------------------------
-function Composer({ summary, log, routes, route }: { summary: SessionRow; log: SessionState | undefined; routes: Route[]; route: Route | null }) {
-  const { say } = useStore();
+const Composer = memo(function Composer({ summary, log, routes, route }: { summary: SessionRow; log: SessionState | undefined; routes: Route[]; route: Route | null }) {
+  const { say } = useStoreActions();
   const [text, setText] = useState("");
   const [queued, setQueued] = useState(0);
   const [menu, setMenu] = useState(false);
@@ -762,6 +816,7 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
     try { await api.setModel(summary.id, r.id); say(`Switched to ${r.model}`); } catch (e) { say(errText(e)); } finally { setMenu(false); }
   });
   const choices = routes.filter((r) => r.health !== "down" && !r.disabled).slice(0, 14);
+  const working = useMemo(() => (log ? workingOf(log) : null), [log]);
 
   return (
     <section className="sx-comp" aria-label="Message">
@@ -795,12 +850,13 @@ function Composer({ summary, log, routes, route }: { summary: SessionRow; log: S
           <button type="button" className="btn fill" onClick={() => void send(false)} disabled={!text.trim() || pending.busy("send") || pending.busy("steer")} aria-busy={pending.busy("send") || undefined}>{pending.busy("send") ? (streaming ? "Queueing…" : "Sending…") : streaming ? "Queue" : "Send"} <kbd>⏎</kbd></button>
         </div>
       </div>
+      <WorkingLine startedAt={summary.started_at} lastT={log?.lastT ?? 0} view={working} streaming={summary.status === "streaming" || summary.status === "starting"} />
     </section>
   );
-}
+});
 
 // ---- readout ---------------------------------------------------------------------------------
-function Readout({ summary, log: given, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
+const Readout = memo(function Readout({ summary, log: given, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
   // An ended session may have no stored events: the readout still works from the summary and turn records.
   const empty = useMemo(() => initSession(summary.id), [summary.id]);
   const log = given ?? empty;
@@ -826,21 +882,36 @@ function Readout({ summary, log: given, hist }: { summary: SessionRow; log: Sess
       )}
     </aside>
   );
+});
+
+/** The cache, on the shared clock: `text(left ms | null)` re-renders its reader only when it changes, and the clock
+ *  ticks for it only while the cache is hot. Only a model call that reported cache use renews the cache, and only for a
+ *  provider whose cache lifetime is known. */
+function useCacheText(agent: string, startMs: number, cacheT: number | null, ended: boolean, text: (left: number | null) => string): string {
+  const leftAt = (now: number) => (ended ? null : cacheLeftMs(agent, startMs, cacheT, now));
+  return useClockText((now) => text(leftAt(now)), 1000, (leftAt(Date.now()) ?? 0) > 0);
 }
 
-function ContextSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
-  const now = useNow();
+function CacheMark({ agent, startMs, cacheT, ended }: { agent: string; startMs: number; cacheT: number | null; ended: boolean }) {
+  const hot = useCacheText(agent, startMs, cacheT, ended, (left) => (left != null && left > 0 ? "hot" : "")) === "hot";
+  return <span className={`lbl${hot ? " hot" : ""}`}>{ended ? "Ended" : hot ? "Hot" : ""}</span>;
+}
+
+function CacheLeft({ agent, startMs, cacheT, ended }: { agent: string; startMs: number; cacheT: number | null; ended: boolean }) {
+  return <b className="g">{useCacheText(agent, startMs, cacheT, ended, (left) => (left == null ? "–" : left > 0 ? `hot · ~${mmss(left / 1000)}` : "expired"))}</b>;
+}
+
+/** Memoised on what it reads: the context, the cache and the summary (a streamed chunk changes none of them). */
+const ContextSec = memo(function ContextSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const size = log.context?.size ?? summary.context?.size ?? null;
   const used = log.context?.used ?? summary.context?.used ?? 0;
   const ended = isEnded(summary);
   const p = pct(used, size);
   const cache = log.cacheRead;
-  // Only a model call that reported cache use renews the cache, and only for a provider whose cache lifetime is known.
-  const left = ended ? null : cacheLeftMs(summary.agent, Date.parse(summary.started_at), log.cacheT, now);
-  const hot = left != null && left > 0;
+  const startMs = Date.parse(summary.started_at);
   return (
     <div className="sx-sec">
-      <div className="sx-sh"><span className="lbl">Context</span><span className={`lbl${hot ? " hot" : ""}`}>{ended ? "Ended" : hot ? "Hot" : ""}</span></div>
+      <div className="sx-sh"><span className="lbl">Context</span><CacheMark agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
       <div className="sx-ctxg">
         <div className="sx-big">{size ? <>{Math.round(p)}<small>%</small></> : "–"}</div>
         <div>
@@ -848,23 +919,27 @@ function ContextSec({ summary, log }: { summary: SessionRow; log: SessionState }
           <div className="sx-kv"><span>From cache</span><b className="g">{cache != null ? tokens(cache) : "–"}</b></div>
         </div>
       </div>
-      <div className="sx-kv"><span>Cache expires</span><b className="g">{left == null ? "–" : left > 0 ? `hot · ~${mmss(left / 1000)}` : "expired"}</b></div>
-      <div className="sx-kv"><span>Compacts at</span><b>80%</b></div>
+      <div className="sx-kv"><span>Cache expires</span><CacheLeft agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
+      <div className="sx-kv"><span>Compacts at</span><b>{log.compactAt != null ? `${Math.round(log.compactAt * 100)}%` : "–"}</b></div>
     </div>
   );
-}
+}, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT && a.log.compactAt === b.log.compactAt);
 
 function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
-  const det = useAsync(() => api.session(summary.id), [summary.id]).data;
+  const det = useSession(summary.id).data;
   const turn = log.turns[log.turns.length - 1];
   const ended = isEnded(summary);
   const live = log.open !== null && !ended;
   // With no stored events (an older session) the last recorded turn stands in for the live one.
   const rec = det?.turns[det.turns.length - 1];
   const inTok = turn?.usage.input ?? rec?.usage?.input ?? 0;
-  const outTok = turn?.usage.output ?? rec?.usage?.output ?? 0;
-  const thinkTok = turn?.usage.thought ?? rec?.usage?.thought ?? 0;
-  const rate = turn ? turnTokensPerSec(turn, log.lastT) : null;
+  // Out and Think count while the model writes (≈, an estimate) and take the agent's own numbers when it reports
+  const lv = turn ? liveOf(log, turn) : null;
+  const outTok = lv?.out ?? rec?.usage?.output ?? 0;
+  const thinkTok = lv?.think ?? rec?.usage?.thought ?? 0;
+  const est = !!lv?.estimated;
+  const thinkEst = !!lv?.thinkEstimated;
+  const rate = turn ? turnTokensPerSec(turn, log.lastT, log) : null;
   const first = turn && turn.firstChunkT != null ? Math.max(0, turn.firstChunkT - turn.startT) / 1000 : null;
   const spark = useMemo(() => sparkPoints(turn, 84, 18), [turn]);
   return (
@@ -875,13 +950,13 @@ function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
       </div>
       <div className="sx-cells">
         <div><div className="v">{tokens(inTok)}</div><div className="lbl">In</div></div>
-        <div><div className="v">{tokens(outTok)}</div><div className="lbl">Out</div></div>
-        <div><div className="v">{tokens(thinkTok)}</div><div className="lbl">Think</div></div>
+        <div><div className="v" data-testid="turn-out" title={est ? "Estimated from what streamed; the agent's own count replaces it when it reports" : undefined}>{liveTokens(outTok, est)}</div><div className="lbl">Out</div></div>
+        <div><div className="v" data-testid="turn-think">{liveTokens(thinkTok, thinkEst)}</div><div className="lbl">Think</div></div>
       </div>
       <div className="sx-kv"><span>Speed</span>
         <span className="sx-spark">
           <svg width="84" height="18" viewBox="0 0 84 18" role="img" aria-label="Output speed over the turn">{spark ? <polyline points={spark} fill="none" stroke="currentColor" strokeWidth="1.5" /> : <path d="M0 15 L84 15" stroke="var(--line-2)" strokeWidth="1.5" />}</svg>
-          <b>{rate != null ? `${Math.round(rate)} tok/s` : "–"}</b>
+          <b data-testid="turn-rate">{liveRate(rate, est)}</b>
         </span>
       </div>
       <div className="sx-kv"><span>First token</span><b>{first != null ? `${first.toFixed(1)} s` : "–"}</b></div>
@@ -889,10 +964,10 @@ function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   );
 }
 
-function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) {
-  const { money, agents } = useStore();
-  void agents;
-  const det = useAsync(() => api.session(summary.id), [summary.id]).data;
+/** Memoised: of the log it reads only the turns. */
+const MoneySec = memo(function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) {
+  const money = useStoreSel((c) => c.money);
+  const det = useSession(summary.id).data;
   const turn = log.turns[log.turns.length - 1];
   const ended = isEnded(summary);
   const rec = det?.turns[det.turns.length - 1];
@@ -931,10 +1006,11 @@ function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) 
       <div className="sx-fine">~ estimate from the price table · charged amounts come from the ledger</div>
     </div>
   );
-}
+}, (a, b) => a.summary === b.summary && a.log.turns === b.log.turns);
 
-function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
-  const { say } = useStore();
+/** Memoised: of the log it reads only the turns and the open turn. */
+const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
+  const { say } = useStoreActions();
   const pendingUndo = usePending();
   // Refetch when a turn completes or a file diff arrives; the end-of-turn snapshot can land a moment after turn_end,
   // so a completed turn the record does not have yet is asked for again a few times.
@@ -944,7 +1020,7 @@ function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }
   const { data, error } = useAsync(() => api.changes(summary.id), [summary.id, key, tick]);
   const behind = log.open === null && done > 0 && (data?.turns.length ?? 0) < done;
   useEffect(() => {
-    if (!behind || tick >= 8) return;
+    if (!changesRetryDue(behind, tick, summary.ended_at)) return;
     const t = setTimeout(() => setTick((x) => x + 1), 1500);
     return () => clearTimeout(t);
   }, [behind, tick, data]);
@@ -983,7 +1059,7 @@ function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }
       {open && <DiffDialog session={summary.id} turn={open.turn} path={open.path} onClose={() => setOpen(null)} />}
     </div>
   );
-}
+}, (a, b) => a.summary === b.summary && a.log.turns === b.log.turns && a.log.open === b.log.open);
 
 function PlanSec({ log }: { log: SessionState }) {
   const done = log.plan.filter((p) => p.status === "done").length;
@@ -1005,12 +1081,15 @@ function PlanSec({ log }: { log: SessionState }) {
 }
 
 function EventsSec({ log, summary, recorded }: { log: SessionState; summary: SessionRow; recorded: boolean }) {
-  const rows = Object.entries(log.counts).sort((a, b) => b[1] - a[1]);
+  // The counts move with every streamed event; while the section is folded only its total is drawn.
+  const [open, setOpen] = useState(false);
+  const counts = Object.entries(log.counts);
+  const total = counts.reduce((a, r) => a + r[1], 0);
   return (
-    <details className="sx-sec sx-ev">
-      <summary className="sx-sh"><span className="lbl">Events</span><span className="lbl">{rows.reduce((a, r) => a + r[1], 0).toLocaleString("en-US")}</span></summary>
+    <details className="sx-sec sx-ev" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="sx-sh"><span className="lbl">Events</span><span className="lbl">{COUNT.format(total)}</span></summary>
       {!recorded && <div className="sx-fine">No events were recorded for this session.</div>}
-      {rows.map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11.5 }}>{k}</span><b>{n.toLocaleString("en-US")}</b></div>)}
+      {open && counts.sort((a, b) => b[1] - a[1]).map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11.5 }}>{k}</span><b>{COUNT.format(n)}</b></div>)}
       <div className="sx-fine">Nothing an agent sends is dropped; unknown events are counted here.</div>
       {recorded && isEnded(summary) && <div className="code sx-fine" style={{ overflowWrap: "anywhere" }}>aura sessions show {summary.id.slice(0, 8)}</div>}
     </details>

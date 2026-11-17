@@ -1,0 +1,156 @@
+{
+ "agent": "claude",
+ "latest": {
+  "agents": {
+   "count": 1,
+   "tokens": 70
+  },
+  "autocompact_enabled": null,
+  "autocompact_threshold": null,
+  "categories": [
+   {
+    "id": "system_prompt",
+    "kind": "used",
+    "name": "System prompt",
+    "tokens": 5000
+   },
+   {
+    "id": "mcp_tools",
+    "kind": "used",
+    "name": "MCP tools",
+    "tokens": 300
+   },
+   {
+    "id": "mcp_instructions",
+    "kind": "used",
+    "name": "MCP server instructions",
+    "tokens": 700
+   },
+   {
+    "id": "mcp_tools_deferred",
+    "kind": "deferred",
+    "name": "MCP tools (deferred)",
+    "tokens": 4000
+   },
+   {
+    "id": "memory_files",
+    "kind": "used",
+    "name": "Memory files",
+    "tokens": 9700
+   },
+   {
+    "id": "messages",
+    "kind": "used",
+    "name": "Messages",
+    "tokens": 1000
+   },
+   {
+    "id": "autocompact_buffer",
+    "kind": "buffer",
+    "name": "Autocompact buffer",
+    "tokens": 33000
+   },
+   {
+    "id": "free_space",
+    "kind": "free",
+    "name": "Free space",
+    "tokens": 950300
+   }
+  ],
+  "max": 1000000,
+  "mcp": {
+   "servers": [
+    {
+     "name": "claude.ai Fake Docs",
+     "status": "connected",
+     "tokens": 2650,
+     "tools": 2
+    },
+    {
+     "name": "plugin:fake:stdio",
+     "status": "connected",
+     "tokens": 1500,
+     "tools": 1
+    },
+    {
+     "name": "needs-login",
+     "status": "needs-auth",
+     "tokens": 0,
+     "tools": 0
+    }
+   ],
+   "tokens_deferred": 4000,
+   "tokens_instructions": 700,
+   "tokens_loaded": 150
+  },
+  "memory_files": [
+   {
+    "kind": "User",
+    "path": "~/.claude/CLAUDE.md",
+    "tokens": 9700
+   },
+   {
+    "kind": "Project",
+    "path": "/work/CLAUDE.md",
+    "tokens": 120
+   }
+  ],
+  "messages": {
+   "assistant": 7,
+   "attachments": 500,
+   "attachments_by_type": [
+    {
+     "name": "hook_success",
+     "tokens": 400
+    },
+    {
+     "name": "date",
+     "tokens": 9
+    }
+   ],
+   "other": 5,
+   "tool_calls": 38,
+   "tool_results": 25,
+   "tools_by_type": [
+    {
+     "name": "Bash",
+     "tokens": 63
+    }
+   ],
+   "user": 11
+  },
+  "model": "claude-fake-1",
+  "skills": {
+   "count": 5,
+   "tokens": 400
+  },
+  "slash_commands": {
+   "count": 12,
+   "tokens": 90
+  },
+  "source": "claude get_context_usage",
+  "tool_calls": [
+   {
+    "calls": 1,
+    "name": "Bash"
+   }
+  ],
+  "total": 16700,
+  "turn": 1
+ },
+ "live": true,
+ "not_reported": [],
+ "origin": "agent",
+ "reason": null,
+ "series": [
+  {
+   "cache_read": 2500,
+   "t": 548,
+   "total": 1504,
+   "trimmed": false,
+   "turn": 1
+  }
+ ],
+ "session": "00000000-0000-4000-8000-000000000001",
+ "supported": true
+}

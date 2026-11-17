@@ -2,6 +2,7 @@
 //! that owns the child.
 
 use crate::host::{Host, In, Status};
+use crate::timing;
 use crate::{Command, Driver, ExitInfo, LaunchSpec, Policy, SessionInfo};
 use anyhow::{anyhow, bail, Result};
 use aura_core::event::{Body, ErrorKind, Event};
@@ -339,6 +340,7 @@ impl<P: Proto> Driver for ProtoDriver<P> {
         if self.join.is_some() {
             bail!("session already started");
         }
+        timing::mark(&spec.session, "spawn.begin");
         let host = Host::spawn(&spec.argv, &spec.cwd, &spec.env).map_err(|e| {
             anyhow::Error::new(SpawnError(format!(
                 "cannot start {}: {}",
@@ -349,6 +351,7 @@ impl<P: Proto> Driver for ProtoDriver<P> {
                 e
             )))
         })?;
+        timing::mark(&spec.session, "spawn.done");
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let (ready_tx, ready_rx) = oneshot::channel();
         let proto = P::create(spec);
@@ -438,6 +441,9 @@ async fn flush(cx: &mut Ctx, host: &Host, tx: &mpsc::Sender<Event>) {
         let _ = tx.send(e).await;
     }
     for w in cx.writes.drain(..) {
+        if timing::enabled() {
+            timing::mark(&cx.session, &format!("write:{}", timing::write_kind(&w)));
+        }
         host.write(w);
     }
     if std::mem::take(&mut cx.sigint) {
@@ -470,6 +476,8 @@ async fn actor<P: Proto>(
     let mut switch_reply: Option<
         oneshot::Sender<std::result::Result<Option<String>, SwitchError>>,
     > = None;
+    // frame kinds already marked (timing only marks the first of each)
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     p.begin(&mut cx);
     flush(&mut cx, &host, &tx).await;
@@ -514,6 +522,7 @@ async fn actor<P: Proto>(
                 } else if p.ready() {
                     let mut info = p.info();
                     info.pid = Some(host.pid);
+                    timing::mark(&cx.session, "handshake.ready");
                     let _ = ready_tx.take().expect("some").send(Ok(info));
                 }
             } else if p.fatal().is_some() {
@@ -554,7 +563,17 @@ async fn actor<P: Proto>(
                 after_step!();
             },
             m = host.rx.recv(), if stdout_open => match m {
-                Some(In::Frame(f)) => { p.frame(f, &mut cx); after_step!(); }
+                Some(In::Frame(f)) => {
+                    // bounded: an agent that invents a new kind per frame cannot grow it
+                    if timing::enabled() && seen.len() < timing::MAX_KINDS {
+                        let k = timing::frame_kind(&f);
+                        if seen.insert(k.clone()) {
+                            timing::mark(&cx.session, &format!("frame:{k}"));
+                        }
+                    }
+                    p.frame(f, &mut cx);
+                    after_step!();
+                }
                 Some(In::Stray(s)) => { cx.unmapped("stray_stdout_line", &Value::String(s)); after_step!(); }
                 Some(In::Eof) | None => {
                     // stdout closed: the agent is done talking. Give it the grace period to

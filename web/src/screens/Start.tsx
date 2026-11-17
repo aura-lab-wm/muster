@@ -11,10 +11,11 @@ import { chargedToday } from "../state/charged";
 import { billingLabel, buildText, counted, driverLabel, planNote, sizeTag, expandTilde, price, routeNote, tildePath, tokens, userHome, whereName } from "../format";
 import { go } from "../route";
 import { setStartFolder } from "../state/folder";
-import { useBuildRoutes, useRouteDocs } from "../state/routes";
+import { routesBuild, useBuildRoutes, useRouteDocs } from "../state/routes";
 import { launchOf } from "../state/accounts";
 import { Who } from "../components/Who";
-import { useAsync, useStore } from "../state/store";
+import { useDoctor } from "../api/queries";
+import { useStore } from "../state/store";
 
 const buildKind = (n: string): { tag: string } => {
   if (n === "standard" || n === "default") return { tag: "Stock" };
@@ -99,7 +100,8 @@ export function readPreselect(hash: string): { agent?: string; build?: string; r
 
 export function StartScreen() {
   const { agents, agentsError, boot, money, accounts, say } = useStore();
-  const doctor = useAsync(() => api.doctor(), []);
+  // the same cached checks as the Doctor screen (and the fetch-ahead): a visit soon after either asks nothing
+  const doctor = useDoctor();
   const [agent, setAgent] = useState<string | null>(null);
   const [build, setBuild] = useState<string | null>(null);
   const [routeId, setRouteId] = useState<string | null>(null);
@@ -138,7 +140,8 @@ export function StartScreen() {
   const selected = agents.find((a) => a.name === agent) ?? agents.find((a) => a.installed && !guard(a)) ?? null;
   const buildName = selected?.builds.find((b) => b.name === build)?.name ?? selected?.builds[0]?.name ?? null;
   const docs = useRouteDocs(agents.map((a) => a.name), selected?.name);
-  const buildDoc = useBuildRoutes(selected?.name, buildName);
+  // the first build's routes are the plain document already asked for above: no second request for the same answer
+  const buildDoc = useBuildRoutes(selected?.name, routesBuild(selected?.builds, buildName));
   const doc = (buildDoc ?? (selected ? docs[selected.name] : undefined)) || undefined;
   const launch = launchOf(accounts, selected?.name, buildName);
   const all = doc?.routes ?? [];

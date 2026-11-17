@@ -1,16 +1,17 @@
 import { useState } from "react";
-import { api } from "../api/client";
 import { BrandIcon } from "../components/BrandIcon";
 import { PageHead, Page } from "../components/PageHead";
 import { ErrorLine } from "../components/ui";
 import { ageOf, agentDisplay, driverLabel, liveCount } from "../format";
 import { RackSkeleton } from "../components/Skeletons";
-import { useAsync, useStore } from "../state/store";
+import { useFleet } from "../api/queries";
+import { useStore } from "../state/store";
 import { Who } from "../components/Who";
 import { stateWord } from "./Start";
 
 export function FleetScreen() {
-  const { data, error } = useAsync(() => api.fleet(), []);
+  // the held fleet paints at once on a later visit (or after a fetch-ahead) while it is asked for again
+  const { data, error } = useFleet();
   const { sessions } = useStore();
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const rows = data ?? [];

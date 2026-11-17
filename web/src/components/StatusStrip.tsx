@@ -1,13 +1,14 @@
 // "Your Claude status line" under the composer: the command's own output, drawn as spans on an always-dark strip.
 // The text is escaped (React text nodes; see state/ansi.ts). The strip and its caption have a fixed size, so neither a
 // longer line nor an error moves anything.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { StatusLineView } from "../api/types";
 import { parseAnsi } from "../state/ansi";
 import { captionCommand, colsFor, createStatusPoller } from "../state/statusline";
 
-export function StatusStrip({ session }: { session: string }) {
+/** Memoised on the session id: the stage around it renders again on every streamed chunk, this strip has its own poll. */
+export const StatusStrip = memo(function StatusStrip({ session }: { session: string }) {
   const [view, setView] = useState<StatusLineView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -58,4 +59,4 @@ export function StatusStrip({ session }: { session: string }) {
       </div>
     </section>
   );
-}
+});

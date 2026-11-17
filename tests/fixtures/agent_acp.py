@@ -62,6 +62,16 @@
   setother  (plain agent) session/set_model answers ok but its reply names fake-model-9 as the current model
   endpointban  the current model fake-model-1 carries an innocent name, but its _meta.baseUrl names argv[3] (the
             denylisted family): the agent sends it to that family's endpoint (fake-model-2 has no endpoint)
+  grokctx   grok's shapes (grok 1.0.88, PROVEN): models with _meta.totalContextTokens, then available_commands_update
+            (3 commands, _meta.tools) and _x.ai/mcp/* (fake-mcp ready with 2 tools, "broken one" unavailable); a turn
+            sends response_completed usage per model call, a tool_call named only in _meta["x.ai/tool"] (grep) and an
+            MCP call through use_tool (fake-mcp__echo), and a prompt result whose _meta has the last call flat and
+            the turn's sums under _meta.usage
+  qwenctx   qwen's shapes (qwen 0.27.1): models with _meta.contextLimit, available_commands_update with
+            _meta.availableSkills, the ext method qwen/status/session/context_usage (its own breakdown; total 0 before
+            a reply), usage_update per call and a tool_call named in _meta.toolName (mcp__srv__look)
+  qwenctxdeny  like qwenctx, but the ext method answers -32601 (an agent without it)
+  dshctx    DSH's shapes: a tool_call titled with the tool's name and kind other, usage_update with used and size
 Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel tests).
   bannedcur   the current model has an innocent id but a display name carrying argv[3] (the denylisted family)
   allbanned   every advertised model (the current one included) carries argv[3] in id and name
@@ -198,7 +208,46 @@ while True:
                 cur = "alias-1"
                 av = [{"modelId": "alias-1", "name": bad.upper()}, {"modelId": "alias-1", "name": "Innocent"}] + av
             res["models"] = {"currentModelId": cur, "availableModels": av}
+        if mode == "grokctx":
+            res["models"] = {"currentModelId": "fake-grok-1", "availableModels": [
+                {"modelId": "fake-grok-1", "name": "Fake Grok", "_meta": {"totalContextTokens": 256000, "contextWindows": [256000, 500000]}},
+                {"modelId": "fake-grok-2", "name": "Fake Grok 2", "_meta": {"totalContextTokens": 128000}}]}
+        if mode.startswith("qwenctx"):
+            res["models"] = {"currentModelId": "fake-qwen-1", "availableModels": [
+                {"modelId": "fake-qwen-1", "name": "Fake Qwen", "_meta": {"contextLimit": 1000000}}]}
         out({"jsonrpc": "2.0", "id": msg["id"], "result": res})
+        if mode == "grokctx":
+            update(SID, {"sessionUpdate": "available_commands_update",
+                         "availableCommands": [{"name": c, "description": c, "input": None} for c in ("compact", "context", "goal")],
+                         "_meta": {"tools": ["read_file", "grep", "run_terminal_command", "use_tool"]}})
+            xai = lambda meth, p: out({"jsonrpc": "2.0", "method": "_x.ai/" + meth, "params": p})
+            xai("mcp/servers_updated", {"mcpServers": [{"name": "fake-mcp", "source": "local", "type": "stdio", "command": "FAKE-CMD"},
+                                                       {"name": "broken one", "source": "local", "type": "stdio"}]})
+            xai("mcp/server_status", {"sessionId": SID, "name": "fake-mcp", "source": "local", "status": "ready", "reason": "initialized", "tools": None})
+            xai("mcp/server_status", {"sessionId": SID, "name": "broken one", "source": "local", "status": "unavailable", "reason": "handshake_failed", "tools": None})
+            xai("mcp/tools_changed", {"sessionId": SID, "serverName": "fake-mcp", "tools": [{"name": "echo", "enabled": True}, {"name": "add", "enabled": True}]})
+            xai("mcp_initialized", {"sessionId": SID, "mcpToolCount": 2, "elapsedMs": 5})
+        if mode.startswith("qwenctx"):
+            update(SID, {"sessionUpdate": "available_commands_update",
+                         "availableCommands": [{"name": c, "description": c} for c in ("init", "compress", "context", "skills")],
+                         "_meta": {"availableSkills": ["skill-a", "skill-b"]}})
+    elif m == "qwen/status/session/context_usage" and mode == "qwenctxdeny":
+        out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
+    elif m == "qwen/status/session/context_usage" and mode == "qwenctx":
+        msgs = 87 if turn else 0
+        total = 21500 if turn else 0
+        out({"jsonrpc": "2.0", "id": msg["id"], "result": {"v": 1, "sessionId": SID, "workspaceCwd": "/w", "usage": {
+            "modelName": "fake-qwen-1", "totalTokens": total, "contextWindowSize": 1000000,
+            "breakdown": {"systemPrompt": 4000, "builtinTools": 6000, "mcpTools": 30, "instructionFiles": 200, "memoryFiles": 1400,
+                          "skills": 8300, "startupContext": 1000, "messages": msgs, "cachedTokens": 0,
+                          "freeSpace": 1000000 - 150000 - 20930 - msgs, "autocompactBuffer": 150000,
+                          "thresholds": {"warn": 830000, "auto": 850000, "hard": 977000, "effectiveWindow": 980000}, "currentTier": "safe"},
+            "builtinTools": [{"name": "read_file", "tokens": 700}, {"name": "run_shell_command", "tokens": 1300}],
+            "mcpTools": [{"name": "srv__look", "tokens": 20}, {"name": "srv__find", "tokens": 10}],
+            "instructionFiles": [{"path": "/w/QWEN.md", "tokens": 200}],
+            "memoryFiles": [{"path": "auto memory", "tokens": 1400}],
+            "skills": [{"name": "skill-a", "tokens": 40, "loaded": False}, {"name": "skill-b", "tokens": 60, "loaded": False}],
+            "isEstimated": not turn, "showDetails": True}, "formattedText": "## Context Usage"}})
     elif m == "session/set_config_option" and mode.startswith("plaincfg"):
         want = msg["params"]["value"]
         if mode == "plaincfgempty":
@@ -301,6 +350,40 @@ while True:
             time.sleep(0.6)
             with open("a.txt", "w", newline="\n") as f:
                 f.write("turn %d final\n" % turn)
+        if mode == "grokctx":
+            note = lambda u: out({"jsonrpc": "2.0", "method": "_x.ai/session_notification", "params": {"sessionId": SID, "update": u}})
+            note({"sessionUpdate": "response_completed", "usage": {"input_tokens": 1000, "output_tokens": 10, "cache_read_input_tokens": 200,
+                                                                  "cache_creation_input_tokens": 0, "reasoning_tokens": 5}, "signature": "FAKE-SIG"})
+            update(SID, {"sessionUpdate": "tool_call", "toolCallId": "g1", "title": "grep", "rawInput": {"pattern": "x"},
+                         "_meta": {"x.ai/tool": {"version": 1, "name": "grep", "kind": "search", "namespace": "grok_build", "label": "Search", "read_only": True}}})
+            update(SID, {"sessionUpdate": "tool_call_update", "toolCallId": "g1", "kind": "search", "title": "x", "status": "completed",
+                         "content": [{"type": "content", "content": {"type": "text", "text": "found 1 matches"}}]})
+            update(SID, {"sessionUpdate": "tool_call", "toolCallId": "g2", "title": "use_tool",
+                         "rawInput": {"tool_name": "fake-mcp__echo", "tool_input": {"text": "hi"}},
+                         "_meta": {"x.ai/tool": {"version": 1, "name": "use_tool", "kind": "use_tool", "namespace": "grok_build", "label": "Use Tool", "read_only": False}}})
+            update(SID, {"sessionUpdate": "tool_call_update", "toolCallId": "g2", "status": "completed",
+                         "rawOutput": {"type": "MCP", "tool_name": "echo", "server_name": "fake-mcp", "output": {"OkayOutput": "hi"}}})
+            note({"sessionUpdate": "response_completed", "usage": {"input_tokens": 50, "output_tokens": 7, "cache_read_input_tokens": 1300,
+                                                                  "cache_creation_input_tokens": 0, "reasoning_tokens": 3}, "signature": "FAKE-SIG"})
+            chunk(SID, "agent_message_chunk", "ok")
+            out({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn", "_meta": {
+                "sessionId": SID, "modelId": "fake-grok-1", "inputTokens": 1350, "outputTokens": 7, "totalTokens": 1357,
+                "cachedReadTokens": 1300, "reasoningTokens": 3,
+                "usage": {"inputTokens": 2550, "outputTokens": 17, "totalTokens": 2567, "cachedReadTokens": 1500,
+                          "cacheCreationTokens": 0, "reasoningTokens": 8, "modelCalls": 2, "numTurns": 2}}}})
+            continue
+        if mode.startswith("qwenctx") or mode == "dshctx":
+            if mode == "dshctx":
+                update(SID, {"sessionUpdate": "tool_call", "toolCallId": "d1", "title": "read_file", "kind": "other",
+                             "status": "in_progress", "rawInput": {"path": "a.txt"}})
+            else:
+                update(SID, {"sessionUpdate": "tool_call", "toolCallId": "q1", "title": "Look at x", "kind": "read", "status": "pending",
+                             "rawInput": {}, "_meta": {"toolName": "mcp__srv__look", "provenance": "mcp", "serverId": "srv"}})
+            update(SID, {"sessionUpdate": "tool_call_update", "toolCallId": "d1" if mode == "dshctx" else "q1", "status": "completed"})
+            chunk(SID, "agent_message_chunk", "ok")
+            update(SID, {"sessionUpdate": "usage_update", "used": 21500, "size": 1000000 if mode != "dshctx" else 131072})
+            out({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
+            continue
         chunk(SID, "agent_message_chunk", "")  # real agents (qwen) send empty chunks
         chunk(SID, "agent_thought_chunk", "thinking...")
         chunk(SID, "agent_message_chunk", "po")

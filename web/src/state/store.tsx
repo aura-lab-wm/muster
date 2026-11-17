@@ -1,15 +1,26 @@
 // App store: bootstrap, the session list (WS "sessions" snapshots) and one reduced log per session.
 // Events arrive over /ws; gaps and reconnects are repaired with GET /sessions/:id/events?since=.
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+//
+// The state lives outside React (`AppStore`), and a component re-renders only when what it reads changes:
+//  - `useStore()` returns the whole state but records which fields the component reads while it renders, and wakes it
+//    only when one of those changes (a screen that reads `agents` does not render again for every streamed chunk);
+//  - `useStoreSel(select, equal)` wakes a component only when `select(state)` changes (one session's log, a count).
+// It used to be one React context value: every change (a streamed chunk, a toast, a poll) re-rendered every reader,
+// and through the app shell the whole tree under it.
+import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, connectWs } from "../api/client";
+import { refreshMoneyDocs, watchMoneyDocs } from "../api/queries";
+import { replayTargets } from "../api/resync";
+import { keepSame, queries, visibleInterval } from "../api/query";
 import type { AccountsDoc, AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
 import { isEnded } from "../format";
 import { pendingKeys, retireResolved } from "./answered";
-import { createAnswers } from "./answers";
 import { catchUpPages } from "./catchup";
 import { createCoalescer, evictAfterFlush, planBatch, type Coalescer, type Msg } from "./coalesce";
+import { shareRows } from "./rows";
 import { shareState } from "./share";
 import { initSession, reduceAll, reduceEvent, type SessionState } from "./events";
+import { publishContext } from "./useContextView";
 import { limiter, MAX_FETCHES, planHistory, touchRecent } from "./history";
 
 /** How often the session list is re-read from the server (it also is on focus). */
@@ -40,10 +51,14 @@ type Action =
   | { t: "event"; session: string; ev: SeqEvent }
   | { t: "events"; session: string; evs: SeqEvent[] };
 
-function reducer(st: State, a: Action): State {
+/** The next state; the same object when nothing changed. */
+export function reducer(st: State, a: Action): State {
   switch (a.t) {
-    case "sessions":
-      return { ...st, sessions: a.sessions };
+    case "sessions": {
+      // A re-read list is fresh JSON: rows equal to the held ones keep their identity, and the list too when nothing moved.
+      const sessions = shareRows(st.sessions, a.sessions);
+      return sessions === st.sessions ? st : { ...st, sessions };
+    }
     case "drop": {
       if (!a.sessions.some((id) => id in st.logs || id in st.hist)) return st;
       const logs = { ...st.logs };
@@ -72,7 +87,7 @@ function reducer(st: State, a: Action): State {
 
 export interface Toast { id: number; text: string }
 
-interface Ctx {
+export interface Ctx {
   boot: Bootstrap | null;
   conn: boolean;
   sessions: SessionRow[];
@@ -91,166 +106,188 @@ interface Ctx {
   select: (id: string | null) => void;
 }
 
-const C = createContext<Ctx | null>(null);
-export const useStore = (): Ctx => {
-  const c = useContext(C);
-  if (!c) throw new Error("no store");
-  return c;
-};
+// ---- the store outside React ------------------------------------------------------------------------------------
 
-export function StoreProvider({ children }: { children: ReactNode }) {
-  const [st, dispatch] = useReducer(reducer, { sessions: [], logs: {}, hist: {} });
-  const [boot, setBoot] = useState<Bootstrap | null>(null);
-  const [conn, setConn] = useState(false);
-  const [agents, setAgents] = useState<AgentInfo[]>([]);
-  const [agentsError, setAgentsError] = useState<string | null>(null);
-  const [money, setMoney] = useState<MoneyDoc | null>(null);
-  const [accounts, setAccounts] = useState<AccountsDoc | null>(null);
-  const [toast, setToast] = useState<Toast | null>(null);
-  const ref = useRef(st);
-  ref.current = st;
-  const inflight = useRef(new Set<string>());
-  const selected = useRef<string | null>(null);
-  const recent = useRef<string[]>([]);
-  const fetchSlot = useRef(limiter(MAX_FETCHES));
-  const liveQueue = useRef<Coalescer<Msg<SeqEvent["event"]>> | null>(null);
+export interface AppStore {
+  get(): Ctx;
+  /** Merge `patch` (fields equal to the held ones are ignored) and tell the subscribers, once, if anything changed. */
+  set(patch: Partial<Ctx>): void;
+  subscribe(fn: (prev: Ctx, next: Ctx) => void): () => void;
+}
 
-  const say = useCallback((text: string) => {
+export function createAppStore(initial: Ctx): AppStore {
+  let snap = initial;
+  const subs = new Set<(prev: Ctx, next: Ctx) => void>();
+  return {
+    get: () => snap,
+    set(patch) {
+      let changed = false;
+      for (const k of Object.keys(patch) as (keyof Ctx)[]) if (patch[k] !== snap[k]) { changed = true; break; }
+      if (!changed) return;
+      const prev = snap;
+      snap = { ...snap, ...patch };
+      subs.forEach((f) => f(prev, snap));
+    },
+    subscribe(fn) {
+      subs.add(fn);
+      return () => { subs.delete(fn); };
+    },
+  };
+}
+
+/** The app: its store, and `start()` (the socket, the polls; returns the stop). Every function in it is created once.
+ *  Exported for the store's tests (they drive it against a fake server). */
+export function createApp(): { store: AppStore; start: () => () => void } {
+  const inflight = new Set<string>();
+  let selected: string | null = null;
+  /** Ended sessions whose replay caught up past their end since the socket last dropped (a new set on each drop, so a
+   *  replay that catches up after the drop counts for the old connection only; see resync.ts). */
+  let replayed = new Set<string>();
+  let recent: string[] = [];
+  const fetchSlot = limiter(MAX_FETCHES);
+  let liveQueue: Coalescer<Msg<SeqEvent["event"]>> | null = null;
+  const noop = () => undefined;
+  const store = createAppStore({
+    boot: null, conn: false, sessions: [], logs: {}, hist: {}, agents: [], agentsError: null, money: null, accounts: null, toast: null,
+    say: noop, refreshMoney: noop, select: noop,
+  });
+
+  const dispatch = (a: Action) => {
+    const cur = store.get();
+    const st: State = { sessions: cur.sessions, logs: cur.logs, hist: cur.hist };
+    const next = reducer(st, a);
+    if (next === st) return;
+    store.set(next);
+    // An optimistically hidden request is retired as soon as its decision (or the session's end) leaves the logs.
+    if (next.logs !== st.logs) retireResolved(pendingKeys(next.logs));
+  };
+
+  const say = (text: string) => {
     const id = Date.now();
-    setToast({ id, text });
-    setTimeout(() => setToast((t) => (t && t.id === id ? null : t)), 4200);
-  }, []);
+    store.set({ toast: { id, text } });
+    setTimeout(() => { const t = store.get().toast; if (t && t.id === id) store.set({ toast: null }); }, 4200);
+  };
 
-  const catchUp = useCallback(async (id: string) => {
-    if (inflight.current.has(id)) return;
-    inflight.current.add(id);
-    if (!ref.current.logs[id]) dispatch({ t: "hist", session: id, v: "loading" });
+  /** Read the log's events after the last held one; true when it caught up with the server's log, false when another
+   *  read of that log was already on its way (this one did not run) or it failed. */
+  const catchUp = async (id: string): Promise<boolean> => {
+    if (inflight.has(id)) return false;
+    inflight.add(id);
+    if (!store.get().logs[id]) dispatch({ t: "hist", session: id, v: "loading" });
     try {
       // At most MAX_FETCHES transcripts are requested at a time.
-      await fetchSlot.current(() =>
+      await fetchSlot(() =>
         catchUpPages(
           (since) => api.events(id, since),
-          () => ref.current.logs[id]?.lastSeq ?? 0,
-          (evs) => {
-            dispatch({ t: "events", session: id, evs });
-            ref.current = reducer(ref.current, { t: "events", session: id, evs });
-          },
+          () => store.get().logs[id]?.lastSeq ?? 0,
+          (evs) => dispatch({ t: "events", session: id, evs }),
         ),
       );
       // Settled: there is a log now, or the server has no events for this session.
-      dispatch({ t: "hist", session: id, v: ref.current.logs[id] ? "loaded" : "none" });
+      dispatch({ t: "hist", session: id, v: store.get().logs[id] ? "loaded" : "none" });
+      return true;
     } catch {
-      /* the next reconnect or event retries */
-      if (!ref.current.logs[id]) dispatch({ t: "hist", session: id, v: "error" });
+      /* the next reconnect, resync or event retries */
+      if (!store.get().logs[id]) dispatch({ t: "hist", session: id, v: "error" });
+      return false;
     } finally {
-      inflight.current.delete(id);
+      inflight.delete(id);
     }
-  }, []);
+  };
 
-  const refreshMoney = useCallback(() => {
-    api.money("today").then(setMoney).catch(() => undefined);
-    api.accounts().then(setAccounts).catch(() => undefined);
-  }, []);
+  // through the shared cache: the Money screen opens on this answer, and its own reads reach the top bar
+  const setMoney = (money: MoneyDoc) => store.set({ money });
+  const setAccounts = (accounts: AccountsDoc) => store.set({ accounts });
+  const refreshMoney = () => refreshMoneyDocs(setMoney, setAccounts);
 
   /**
    * Fetch the logs that are wanted and missing, drop the ones that are held and not wanted (see
    * `history.ts`): running sessions, the open one and the few opened before it.
    */
-  const reconcile = useCallback(
-    (list: SessionRow[]) => {
-      const have = [
-        ...Object.keys(ref.current.logs),
-        ...Object.entries(ref.current.hist).filter(([, v]) => v !== "error").map(([id]) => id),
-      ];
-      const p = planHistory(list, selected.current, recent.current, have);
-      // Events still queued for a log about to go (a session's exit) are applied first; see evictAfterFlush.
-      evictAfterFlush(p.drop, () => liveQueue.current?.flush(), (ids) => {
-        dispatch({ t: "drop", sessions: ids });
-        ref.current = reducer(ref.current, { t: "drop", sessions: ids });
-      });
-      p.fetch.forEach((id) => void catchUp(id));
-    },
-    [catchUp],
-  );
+  const reconcile = (list: SessionRow[]) => {
+    const { logs, hist } = store.get();
+    const have = [...Object.keys(logs), ...Object.entries(hist).filter(([, v]) => v !== "error").map(([id]) => id)];
+    const p = planHistory(list, selected, recent, have);
+    // Events still queued for a log about to go (a session's exit) are applied first; see evictAfterFlush.
+    evictAfterFlush(p.drop, () => liveQueue?.flush(), (ids) => dispatch({ t: "drop", sessions: ids }));
+    p.fetch.forEach((id) => void catchUp(id));
+  };
 
-  const select = useCallback(
-    (id: string | null) => {
-      selected.current = id;
-      recent.current = touchRecent(recent.current, id);
-      reconcile(ref.current.sessions);
-    },
-    [reconcile],
-  );
+  const select = (id: string | null) => {
+    selected = id;
+    recent = touchRecent(recent, id);
+    reconcile(store.get().sessions);
+  };
 
-  const resync = useCallback(async () => {
+  const resync = async () => {
     try {
-      const list = await api.sessions();
-      dispatch({ t: "sessions", sessions: list });
+      // a poll that brings the same list changes nothing on screen
+      const held = store.get().sessions;
+      const list = keepSame(held, await api.sessions());
+      if (list !== held) dispatch({ t: "sessions", sessions: list });
       reconcile(list);
-      // A running or open session may have missed events while the socket was down.
-      list.forEach((s) => {
-        if ((!isEnded(s) || s.id === selected.current) && ref.current.logs[s.id]) void catchUp(s.id);
-      });
+      // A running or open session may have missed events while the socket was down (an ended one: until one replay of
+      // it has caught up; see resync.ts).
+      void replayTargets(list, selected, (id) => !!store.get().logs[id], replayed, catchUp);
     } catch {
       /* offline: the socket retries */
     }
-  }, [catchUp, reconcile]);
+  };
 
-  // The socket only reports sessions this server starts, changes or ends. Sessions added or
-  // removed outside it (an `aura run` in a terminal, an archived history) are picked up by
-  // re-reading the list now and then and when the window comes back into view.
-  useEffect(() => {
-    const iv = setInterval(() => void resync(), SESSIONS_REFRESH_MS);
+  store.set({ say, refreshMoney, select });
+
+  const start = () => {
+    // The socket only reports sessions this server starts, changes or ends. Sessions added or
+    // removed outside it (an `aura run` in a terminal, an archived history) are picked up by
+    // re-reading the list now and then and when the window comes back into view.
+    // not while the window is hidden; a tick missed then runs when it shows (as does onShow)
+    const stopPoll = visibleInterval(() => void resync(), SESSIONS_REFRESH_MS);
     const onShow = () => {
       if (document.visibilityState === "visible") void resync();
     };
     window.addEventListener("focus", onShow);
     document.addEventListener("visibilitychange", onShow);
-    return () => {
-      clearInterval(iv);
-      window.removeEventListener("focus", onShow);
-      document.removeEventListener("visibilitychange", onShow);
-    };
-  }, [resync]);
 
-  useEffect(() => {
-    api.bootstrap().then(setBoot).catch(() => undefined);
+    api.bootstrap().then((boot) => store.set({ boot })).catch(() => undefined);
     // The agents list feeds Start, Routes and every agent's name: a failed read is said, and asked again until it answers.
     let agentsTry: ReturnType<typeof setTimeout> | undefined;
     let mounted = true;
-    const readAgents = (): Promise<void> => api.agents().then((a) => { setAgents(a); setAgentsError(null); }, (e: Error) => {
+    const readAgents = (): Promise<void> => api.agents().then((agents) => store.set({ agents, agentsError: null }), (e: Error) => {
       if (!mounted) return;
-      setAgentsError(e.message || "The agents list could not be read.");
+      store.set({ agentsError: e.message || "The agents list could not be read." });
       agentsTry = setTimeout(() => void readAgents(), 10_000);
     });
     void readAgents();
     refreshMoney();
-    const iv = setInterval(refreshMoney, 30_000);
+    const stopMoney = visibleInterval(refreshMoney, 30_000);
+    const unwatchMoney = watchMoneyDocs(setMoney, setAccounts);
     // Live events are applied once per animation frame, not once per socket message.
     const live = createCoalescer<Msg<SeqEvent["event"]>>((batch) => {
-      const { apply, gaps } = planBatch((id) => ref.current.logs[id]?.lastSeq ?? 0, batch);
-      apply.forEach((evs, session) => {
-        dispatch({ t: "events", session, evs });
-        ref.current = reducer(ref.current, { t: "events", session, evs });
-      });
+      const { apply, gaps } = planBatch((id) => store.get().logs[id]?.lastSeq ?? 0, batch);
+      apply.forEach((evs, session) => dispatch({ t: "events", session, evs }));
       gaps.forEach((id) => void catchUp(id));
     });
-    liveQueue.current = live;
+    liveQueue = live;
     const sock = connectWs({
-      onState: setConn,
-      onOpen: () => void resync(),
+      onState: (conn) => { if (!conn) replayed = new Set(); store.set({ conn }); },
+      onOpen: () => { void resync(); publishContext(null); },
       onMessage: (m: WsMessage) => {
-        if (m.type === "sessions") {
+        if (m.type === "context") {
+          // a live session's Context view changed: the Context window applies it (useContextView)
+          publishContext(m);
+        } else if (m.type === "sessions") {
           dispatch({ t: "sessions", sessions: m.sessions });
           reconcile(m.sessions as SessionRow[]);
         } else if (m.type === "resync") {
           live.flush();
           void resync();
+          publishContext(null);
         } else {
           // An ended session nobody has open has no log here; its transcript loads when opened.
-          if (!ref.current.logs[m.session] && ref.current.hist[m.session] === undefined) {
-            const row = ref.current.sessions.find((x) => x.id === m.session);
-            if (row && isEnded(row) && selected.current !== m.session) return;
+          const { logs, hist, sessions } = store.get();
+          if (!logs[m.session] && hist[m.session] === undefined) {
+            const row = sessions.find((x) => x.id === m.session);
+            if (row && isEnded(row) && selected !== m.session) return;
           }
           live.push({ session: m.session, seq: m.seq, event: m.event });
         }
@@ -258,44 +295,134 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
     return () => {
       mounted = false;
+      stopPoll();
+      window.removeEventListener("focus", onShow);
+      document.removeEventListener("visibilitychange", onShow);
       clearTimeout(agentsTry);
-      clearInterval(iv);
+      stopMoney();
+      unwatchMoney();
       live.cancel();
-      liveQueue.current = null;
+      if (liveQueue === live) liveQueue = null;
       sock.close();
     };
-  }, [catchUp, resync, reconcile, refreshMoney]);
+  };
 
-  // An optimistically hidden request is retired as soon as its decision (or the session's end) leaves the logs.
-  useEffect(() => { retireResolved(pendingKeys(st.logs)); }, [st.logs]);
-
-  const value = useMemo<Ctx>(
-    () => ({ boot, conn, sessions: st.sessions, logs: st.logs, hist: st.hist, agents, agentsError, money, accounts, toast, say, refreshMoney, select }),
-    [boot, conn, st, agents, agentsError, money, accounts, toast, say, refreshMoney, select],
-  );
-  return <C.Provider value={value}>{children}</C.Provider>;
+  return { store, start };
 }
 
-const answers = createAnswers();
+// ---- React -------------------------------------------------------------------------------------------------------
+
+const C = createContext<AppStore | null>(null);
+
+function useAppStore(): AppStore {
+  const s = useContext(C);
+  if (!s) throw new Error("no store");
+  return s;
+}
 
 /**
- * Fetch-once hook for the read-only screens. With a `key`, the previous answer for that key is the first
- * paint on a later visit (stale while revalidate) and the fresh answer replaces it. `refreshing` is true while
+ * The whole state. The component is woken only when a field it read during its last render changes (`const { agents }
+ * = useStore()` renders again for a new agents list, not for a streamed chunk).
+ */
+export function useStore(): Ctx {
+  const s = useAppStore();
+  const read = useRef(new Set<keyof Ctx>());
+  // what was read during the render that is on screen; a render in progress records into a fresh set
+  const reading = new Set<keyof Ctx>();
+  const sub = useRef<((f: () => void) => () => void) | null>(null);
+  if (!sub.current) {
+    sub.current = (f) => s.subscribe((prev, next) => {
+      for (const k of read.current) if (prev[k] !== next[k]) { f(); return; }
+    });
+  }
+  const last = useRef<Ctx | null>(null);
+  // the snapshot moves on only when a field this component reads has changed
+  const get = () => {
+    const cur = s.get();
+    const l = last.current;
+    if (l && l !== cur) {
+      let moved = read.current.size === 0;
+      for (const k of read.current) if (l[k] !== cur[k]) { moved = true; break; }
+      if (!moved) return l;
+    }
+    last.current = cur;
+    return cur;
+  };
+  const snap = useSyncExternalStore(sub.current, get);
+  useEffect(() => { read.current = reading; });
+  return new Proxy(snap, {
+    get(_target, k) {
+      reading.add(k as keyof Ctx);
+      read.current.add(k as keyof Ctx);
+      // From the newest state: the snapshot above may be an older one (kept while no field read so far changed), and a
+      // field read for the first time in this render must not come from it.
+      return (s.get() as unknown as Record<string | symbol, unknown>)[k];
+    },
+    ownKeys(target) {
+      for (const k of Object.keys(target)) { reading.add(k as keyof Ctx); read.current.add(k as keyof Ctx); }
+      return Reflect.ownKeys(target);
+    },
+  });
+}
+
+/**
+ * `select(state)`, kept current: the component renders again only when it changes (compared with `equal`, `Object.is`
+ * by default). `select` may be a new function on every render.
+ */
+export function useStoreSel<T>(select: (c: Ctx) => T, equal: (a: T, b: T) => boolean = Object.is): T {
+  const s = useAppStore();
+  const memo = useRef<{ snap: Ctx; sel: (c: Ctx) => T; val: T } | null>(null);
+  const get = () => {
+    const snap = s.get();
+    const m = memo.current;
+    if (m && m.snap === snap && m.sel === select) return m.val;
+    const val = select(snap);
+    if (m && equal(m.val, val)) {
+      memo.current = { snap, sel: select, val: m.val };
+      return m.val;
+    }
+    memo.current = { snap, sel: select, val };
+    return val;
+  };
+  const sub = useRef<((f: () => void) => () => void) | null>(null);
+  if (!sub.current) sub.current = (f) => s.subscribe(() => f());
+  return useSyncExternalStore(sub.current, get);
+}
+
+/** The store's own functions (stable for the life of the app): reading them never re-renders anything. */
+export function useStoreActions(): Pick<Ctx, "say" | "refreshMoney" | "select"> {
+  const s = useAppStore();
+  const { say, refreshMoney, select } = s.get();
+  return { say, refreshMoney, select };
+}
+
+export function StoreProvider({ children }: { children: ReactNode }) {
+  const [app] = useState(createApp);
+  useEffect(() => app.start(), [app]);
+  return <C.Provider value={app.store}>{children}</C.Provider>;
+}
+
+/**
+ * Fetch-once hook for the read-only screens. With a `key`, the answer goes through the shared query cache
+ * (`api/query.ts`): the previous answer for that key is the first paint on a later visit (stale while revalidate),
+ * a request for it already in flight is shared, and only the newest request may write it. `refreshing` is true while
  * that earlier answer is on screen and the new one is on its way.
  */
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], key?: string): { data: T | null; error: string | null; refreshing: boolean; reload: () => void } {
-  const [data, setData] = useState<T | null>(() => (key !== undefined && answers.has(key) ? (answers.get<T>(key) as T) : null));
+  const [data, setData] = useState<T | null>(() => (key !== undefined ? queries.peek<T>(key) ?? null : null));
   const [error, setError] = useState<string | null>(null);
   const [fresh, setFresh] = useState(false);
   const [n, setN] = useState(0);
+  const asked = useRef(0);
   useEffect(() => {
     let live = true;
     setFresh(false);
-    const token = key !== undefined ? answers.begin(key) : 0;
-    fn().then((d) => {
-      // an older request that finishes after a newer one began must not write the cache; see answers.ts
-      if (key !== undefined) answers.commit(key, token, d);
-      if (live) { setData(d); setError(null); setFresh(true); }
+    // a reload always asks; a mount or a change of deps shares a request already in flight
+    const force = n !== asked.current;
+    asked.current = n;
+    (key !== undefined ? queries.fetch(key, fn, { force }) : fn()).then((d) => {
+      // with a key, the cache's newest answer (a request another reader replaced settles as the newer one, see query.ts)
+      if (live) { setData(key !== undefined ? queries.peek<T>(key) ?? d : d); setError(null); setFresh(true); }
     }).catch((e: Error) => live && setError(e.message));
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api/client";
 import type { Billing } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { PageHead, Page } from "../components/PageHead";
 import { SectionsSkeleton } from "../components/Skeletons";
 import { Button, Chip, ErrorLine, Meter, Skeleton } from "../components/ui";
 import { ago, resetDate, usd } from "../format";
-import { useAsync } from "../state/store";
+import { useMoney } from "../api/queries";
 import { Who } from "../components/Who";
 import {
   barLayout, incompleteOf, isStale, money, rowsOf, shortDay,
@@ -213,7 +212,8 @@ function Sources({ rows }: { rows: SourceDetail[] }) {
 
 export function MoneyScreen() {
   const [since, setSince] = useState<"today" | "7d">("today");
-  const { data, error, refreshing } = useAsync(() => api.money(since), [since], `money:${since}`);
+  // "today" is the same answer the top bar holds, so the first visit paints at once
+  const { data, error, refreshing } = useMoney(since);
   const d = data as unknown as MoneyDocX | null;
   const period = since === "today" ? "today" : "last 7 days";
   const incomplete = d && incompleteOf(d);

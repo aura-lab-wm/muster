@@ -4,6 +4,7 @@
 //! aura's client capabilities are all false: an agent that calls `fs/*` or `terminal/*` gets
 //! JSON-RPC `-32601`.
 
+use crate::acp_context::{self, AcpContext, Sched};
 use crate::proto::{classify_error, rpc_error_text, Ctx, Proto, SwitchError};
 use crate::{Command, LaunchSpec, Policy, SessionInfo};
 use aura_core::event::*;
@@ -28,6 +29,8 @@ enum Pending {
     SelectPlain(String, bool),
     /// The model the route asked for, being selected while the session opens (before any prompt).
     Select(String),
+    /// The agent's own breakdown of its context window, asked for after this many turns ended.
+    Context(u32),
 }
 
 struct PendingPerm {
@@ -88,6 +91,11 @@ pub struct Acp {
     cost_base_prev: f64,
     late_open: bool,
     turns_started: u32,
+    turns_ended: u32,
+    /// What the agent reported about its context window, and when the next snapshot goes out.
+    ctx: AcpContext,
+    sched: Sched,
+    home: String,
 }
 
 fn id_string(v: &Value) -> String {
@@ -159,6 +167,7 @@ pub fn usage_from_prompt_result(result: &Value) -> Option<Body> {
             cache_read: first(&["cachedReadTokens", "cache_read_input_tokens"]),
             cache_write: first(&["cachedWriteTokens", "cacheCreationTokens"]),
             context_used: None,
+            context_cache_read: None,
             context_size: None,
             cost_usd: None,
             source: UsageSource::Stream,
@@ -225,6 +234,8 @@ impl Acp {
     /// The handshake is complete: announce the session.
     fn become_ready(&mut self, cx: &mut Ctx) {
         self.ready = true;
+        // what the handshake said goes out once the updates that follow it have settled
+        self.ctx_changed();
         cx.emit(Body::SessionStarted {
             agent: self.agent.clone(),
             build: self.build.clone(),
@@ -548,6 +559,91 @@ impl Acp {
         }
     }
 
+    /// Something the agent reported about its context changed. Outside a turn the snapshot goes
+    /// out once the updates settle; in a turn, at its end.
+    fn ctx_changed(&mut self) {
+        if self.turn.is_none() {
+            self.sched.changed(Instant::now());
+        }
+    }
+
+    /// Send the snapshot now: ask the agent for its own breakdown when it has one (one request in
+    /// flight; a later one is asked once it is answered), else build it from what it reported.
+    fn ctx_emit(&mut self, cx: &mut Ctx) {
+        self.sched.dirty = None;
+        if !self.ready || self.drift.is_some() {
+            return;
+        }
+        let turn = self.turns_ended;
+        let ask = acp_context::context_method(&self.agent).filter(|_| !self.sched.ask_off);
+        if let (Some(method), Some(sid)) = (ask, self.session_id.clone()) {
+            if self.sched.asking.is_some() {
+                self.sched.again = true;
+                return;
+            }
+            let id = self.id(Pending::Context(turn));
+            cx.write(rpc::request(
+                id,
+                method,
+                json!({"sessionId": sid, "detail": true}),
+            ));
+            self.sched.asking = Some((id, turn, Instant::now() + acp_context::ASK_WAIT));
+            return;
+        }
+        self.ctx_send(cx, turn);
+    }
+
+    /// Emit the snapshot of what the agent reported, unless it is the one sent last (a refresh
+    /// sends it anyway).
+    fn ctx_send(&mut self, cx: &mut Ctx, turn: u32) {
+        let force = std::mem::take(&mut self.sched.force);
+        // the route the session runs (agy reports a route `<model>-<level>` as its model option
+        // and a level option): the name every other view of the session uses
+        let label = self
+            .select_model
+            .clone()
+            .or_else(|| self.want_model.as_deref().map(model_label));
+        let Some(s) =
+            self.ctx
+                .snapshot(turn, self.info.model_reported.as_deref(), label.as_deref())
+        else {
+            return;
+        };
+        if !force && self.sched.last.as_ref() == Some(&s) {
+            return;
+        }
+        self.sched.last = Some(s.clone());
+        cx.emit(Body::ContextUsage {
+            snapshot: Box::new(s),
+        });
+    }
+
+    /// The answer to a context request (never an error event: a refusal or a late answer must not
+    /// end or fail the session; an agent that refuses is not asked again).
+    fn ctx_answer(
+        &mut self,
+        id: &Value,
+        turn: u32,
+        result: Option<&Value>,
+        error: Option<&Value>,
+        cx: &mut Ctx,
+    ) {
+        if self.sched.asking.is_some_and(|a| Some(a.0) == id.as_u64()) {
+            self.sched.asking = None;
+        }
+        match (result, error) {
+            (_, Some(_)) => self.sched.ask_off = true,
+            (Some(r), None) => {
+                self.ctx.report(r, &self.home);
+            }
+            _ => {}
+        }
+        self.ctx_send(cx, turn);
+        if std::mem::take(&mut self.sched.again) {
+            self.ctx_emit(cx);
+        }
+    }
+
     fn start_prompt(&mut self, cx: &mut Ctx, text: &str) {
         let Some(sid) = self.session_id.clone() else {
             cx.error(
@@ -563,6 +659,7 @@ impl Acp {
         self.cost_base = self.cost_cum;
         self.late_open = self.turns_started > 0;
         self.turns_started += 1;
+        self.ctx.turn_begins();
         cx.write(rpc::request(
             id,
             "session/prompt",
@@ -603,6 +700,7 @@ impl Acp {
                     "authMethods": r.get("authMethods").cloned().unwrap_or(Value::Null),
                     "protocolVersion": r.get("protocolVersion").cloned().unwrap_or(Value::Null),
                 }));
+                self.ctx.models(&r);
                 self.request(
                     cx,
                     Pending::NewSession,
@@ -669,6 +767,7 @@ impl Acp {
                 }
                 self.ingest_models(&r);
                 self.note_level(&r);
+                self.ctx.models(&r);
                 self.settle_model(cx);
             }
             Pending::Select(want) => {
@@ -774,10 +873,29 @@ impl Acp {
                         duration_ms: started.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0),
                     });
                     self.queue.clear();
+                    self.turns_ended += 1;
+                    self.ctx_emit(cx);
                     return;
                 }
                 let r = result.cloned().unwrap_or(Value::Null);
-                if let Some(u) = usage_from_prompt_result(&r) {
+                let mut usage = usage_from_prompt_result(&r);
+                // grok: the last model call's prompt is the context the turn ended with (and its
+                // own cache read is that call's, not the turn's sum the usage carries)
+                if let Some((used, cache)) = self.ctx.prompt_result(&r) {
+                    let size = self.ctx.window(self.info.model_reported.as_deref());
+                    if let Some(Body::Usage {
+                        context_used,
+                        context_cache_read,
+                        context_size,
+                        ..
+                    }) = &mut usage
+                    {
+                        *context_used = Some(used);
+                        *context_cache_read = cache;
+                        *context_size = size;
+                    }
+                }
+                if let Some(u) = usage {
                     cx.emit(u);
                 }
                 cx.emit(Body::TurnEnd {
@@ -788,8 +906,11 @@ impl Acp {
                         .to_string(),
                     duration_ms: started.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0),
                 });
+                self.turns_ended += 1;
+                self.ctx_emit(cx);
                 self.next_queued(cx);
             }
+            Pending::Context(turn) => self.ctx_answer(id, turn, result, error, cx),
             Pending::SetModel(m) => match error {
                 Some(e) => {
                     let msg = rpc_error_text(e, "rejected");
@@ -844,10 +965,10 @@ impl Acp {
             .to_string();
         let tool = tc
             .get("name")
-            .or_else(|| tc.get("kind"))
             .and_then(Value::as_str)
-            .unwrap_or("tool")
-            .to_string();
+            .map(str::to_string)
+            .or_else(|| acp_context::tool_name(&tc))
+            .unwrap_or_else(|| "tool".into());
         cx.emit(Body::PermissionRequest {
             id: rid.clone(),
             tool,
@@ -938,7 +1059,7 @@ impl Acp {
                 );
                 cx.emit(Body::ToolCall {
                     id: id.clone(),
-                    kind: tool_kind(up.get("kind").and_then(Value::as_str).unwrap_or("other")),
+                    kind: tool_kind(acp_context::tool_kind_of(&up)),
                     title: up
                         .get("title")
                         .and_then(Value::as_str)
@@ -946,8 +1067,9 @@ impl Acp {
                         .to_string(),
                     status,
                     locations: locations(&up),
-                    // ACP names a tool only by its kind (read, edit, execute, fetch, ...)
-                    tool: up.get("kind").and_then(Value::as_str).map(str::to_string),
+                    // the most specific name the agent gives (its own tool name, an MCP tool as
+                    // `mcp__<server>__<tool>`), else the ACP kind (read, edit, execute, ...)
+                    tool: acp_context::tool_name(&up),
                 });
                 if has_output(&up) {
                     self.tool_update(cx, &id, status, &up);
@@ -1000,6 +1122,9 @@ impl Acp {
                     }
                 }
                 self.late_open = false;
+                if self.ctx.usage_update(&up) {
+                    self.ctx_changed();
+                }
                 cx.emit(Body::Usage {
                     input: None,
                     output: None,
@@ -1007,13 +1132,22 @@ impl Acp {
                     cache_read: None,
                     cache_write: None,
                     context_used: u(&up, "used"),
+                    context_cache_read: None,
                     context_size: u(&up, "size"),
                     cost_usd: cost.map(|c| (c - base).max(0.0)),
                     source: UsageSource::Stream,
                 });
             }
             "current_model_update" | "config_option_update" | "available_models_update" => {
-                self.on_model_report(cx, &up)
+                self.on_model_report(cx, &up);
+                // the window follows the model
+                self.ctx.models(&up);
+                self.ctx_changed();
+            }
+            "available_commands_update" => {
+                if self.ctx.commands(&up) {
+                    self.ctx_changed();
+                }
             }
             "compaction_update" => cx.emit(Body::Compaction {
                 before: None,
@@ -1312,6 +1446,10 @@ impl Proto for Acp {
             cost_base_prev: 0.0,
             late_open: false,
             turns_started: 0,
+            turns_ended: 0,
+            ctx: AcpContext::default(),
+            sched: Sched::default(),
+            home: aura_core::paths::home().to_string_lossy().into_owned(),
         }
     }
 
@@ -1358,6 +1496,23 @@ impl Proto for Acp {
                     // grok: the model's reply is complete. The prompt result can follow much later
                     // (its stop hook and MCP server restarts run first), so the reply reads as done now.
                     self.close_run(cx);
+                    // one model call ended: its usage is live (the turn's sums so far)
+                    if let (Some(u), true) = (params.pointer("/update/usage"), self.turn.is_some())
+                    {
+                        let model = self.info.model_reported.clone();
+                        if let Some(b) = self.ctx.call_completed(u, model.as_deref()) {
+                            cx.emit(b);
+                        }
+                    }
+                } else if let Some(changed) = self.ctx.mcp_notification(&method, &params) {
+                    // grok: the MCP servers it loaded and their state
+                    if changed {
+                        self.ctx_changed();
+                    }
+                } else if method == "_x.ai/models/update" {
+                    if self.ctx.models(&params) {
+                        self.ctx_changed();
+                    }
                 } else {
                     cx.unmapped(&format!("notification:{method}"), &params);
                 }
@@ -1478,7 +1633,14 @@ impl Proto for Acp {
                     );
                 }
             }
-            Command::ContextUsage | Command::Close => {}
+            Command::ContextUsage => {
+                // a refresh: the snapshot goes out even when nothing changed
+                if self.ready {
+                    self.sched.force = true;
+                    self.ctx_emit(cx);
+                }
+            }
+            Command::Close => {}
         }
     }
 
@@ -1576,5 +1738,28 @@ impl Proto for Acp {
 
     fn on_exit(&mut self, cx: &mut Ctx) {
         self.close_run(cx);
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        if !self.ready || self.drift.is_some() {
+            return None;
+        }
+        self.sched.deadline()
+    }
+
+    fn on_deadline(&mut self, cx: &mut Ctx) {
+        let now = Instant::now();
+        if let Some((id, turn, at)) = self.sched.asking {
+            if at <= now {
+                // no answer in time: what the agent reported otherwise goes out, and a late
+                // answer is dropped
+                self.sched.asking = None;
+                self.pending.remove(&id);
+                self.ctx_send(cx, turn);
+            }
+        }
+        if self.sched.due().is_some_and(|d| d <= now) {
+            self.ctx_emit(cx);
+        }
     }
 }

@@ -258,6 +258,12 @@ pub enum Body {
         output_delta: Option<String>,
         diff: Option<Diff>,
     },
+    /// Bytes of a tool call's input the model streamed since the last such event (Claude's
+    /// `input_json_delta`, coalesced by the driver). No text: the call itself follows complete as
+    /// `ToolCall`. Only the live token estimate (`tokest`) reads it.
+    ToolInput {
+        bytes: u64,
+    },
     Plan {
         entries: Vec<PlanEntry>,
     },
@@ -268,6 +274,13 @@ pub enum Body {
         cache_read: Option<u64>,
         cache_write: Option<u64>,
         context_used: Option<u64>,
+        /// Of `context_used`, what that one API call read from the cache, as the agent reports it
+        /// for the call. `cache_read` beside it may be a turn's or a thread's cumulative figure
+        /// (Grok's driver sums a turn's calls, Codex counts the thread, Claude's `result` sums the
+        /// turn), so the growth series takes this one. `None`: the agent gives no per-call figure.
+        /// Always written (`null` included), so a reader tells it from a row older than the field.
+        #[serde(default)]
+        context_cache_read: Option<u64>,
         context_size: Option<u64>,
         cost_usd: Option<f64>,
         source: UsageSource,
@@ -422,6 +435,7 @@ impl Event {
                     mask_diff(d);
                 }
             }
+            Body::ToolInput { .. } => {}
             Body::Plan { entries } => entries
                 .iter_mut()
                 .for_each(|e| e.text = sanitize::mask_secrets(&c(&e.text))),
@@ -701,6 +715,7 @@ mod tests {
                 cache_read: Some(3),
                 cache_write: None,
                 context_used: Some(4),
+                context_cache_read: Some(3),
                 context_size: Some(5),
                 cost_usd: Some(0.5),
                 source: UsageSource::Stream,

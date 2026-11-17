@@ -1,5 +1,6 @@
 //! `aura run`, `aura chat`, `aura undo`, `aura sessions`: the headless host over the drivers.
 
+use crate::live::{Live, Mode as LiveMode};
 use anyhow::{anyhow, bail, Result};
 use aura_core::event::{Body, ErrorKind, Event, Role};
 use aura_core::record::{self, launches_path, read_jsonl, turns_path};
@@ -11,10 +12,9 @@ use aura_drivers::{Command, ExitInfo};
 use aura_server::switch::{plan_switch, Running, Switch};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
 
@@ -59,6 +59,8 @@ fn plan_for(reg: &Registry, a: &HostArgs) -> Result<aura_drivers::launch::Planne
 struct Printer {
     json: bool,
     counts: BTreeMap<String, u64>,
+    /// The live token line and each turn's summary (stderr), see `live.rs`.
+    live: Live,
 }
 
 impl Printer {
@@ -66,6 +68,7 @@ impl Printer {
         Printer {
             json,
             counts: BTreeMap::new(),
+            live: Live::new(LiveMode::detect()),
         }
     }
 
@@ -75,60 +78,102 @@ impl Printer {
             .and_then(|v| v["type"].as_str().map(str::to_string))
             .unwrap_or_default();
         *self.counts.entry(name).or_insert(0) += 1;
+        let now = Instant::now();
+        let (stdout, stderr) = (std::io::stdout(), std::io::stderr());
+        let (mut o, mut er) = (stdout.lock(), stderr.lock());
+        let live = &mut self.live;
+        live.observe(e, &mut er, now);
         if self.json {
-            let mut o = std::io::stdout().lock();
-            let _ = writeln!(o, "{}", e.to_line());
-            let _ = o.flush();
+            live.out_text(&mut o, &mut er, &format!("{}\n", e.to_line()));
+            live.draw(&mut er, now, false);
             return;
         }
         match &e.body {
             Body::Chunk {
                 role: Role::Agent,
                 text,
-            } => {
-                let mut o = std::io::stdout().lock();
-                let _ = write!(o, "{text}");
-                let _ = o.flush();
-            }
-            Body::MessageEnd { role: Role::Agent } => println!(),
+            } => live.out_text(&mut o, &mut er, text),
+            Body::MessageEnd { role: Role::Agent } => live.out_text(&mut o, &mut er, "\n"),
             Body::Chunk {
                 role: Role::Thought,
                 text,
-            } => eprint!("{text}"),
+            } => live.err_text(&mut er, text),
+            Body::MessageEnd {
+                role: Role::Thought,
+            } => live.err_break(&mut er),
             Body::SessionStarted {
                 agent,
                 model_reported,
                 ..
-            } => eprintln!(
-                "[session {} · {agent} · {}]",
-                e.session,
-                model_reported.as_deref().unwrap_or("model not reported")
+            } => live.err_line(
+                &mut er,
+                &format!(
+                    "[session {} · {agent} · {}]",
+                    e.session,
+                    model_reported.as_deref().unwrap_or("model not reported")
+                ),
             ),
-            Body::ToolCall { title, .. } => eprintln!("[tool] {title}"),
-            Body::PermissionRequest { id, title, .. } => eprintln!("[permission {id}] {title}"),
+            Body::ToolCall { title, .. } => live.err_line(&mut er, &format!("[tool] {title}")),
+            Body::PermissionRequest { id, title, .. } => {
+                live.err_line(&mut er, &format!("[permission {id}] {title}"))
+            }
             Body::PermissionDecided { id, option, by } => {
-                eprintln!("[permission {id}] {option:?} by {by:?}")
+                live.err_line(&mut er, &format!("[permission {id}] {option:?} by {by:?}"))
             }
             Body::Usage {
                 input,
                 output,
                 cost_usd,
                 ..
-            } => {
-                eprintln!("[usage] in {input:?} out {output:?} cost {cost_usd:?}")
+            } => live.err_line(
+                &mut er,
+                &format!("[usage] in {input:?} out {output:?} cost {cost_usd:?}"),
+            ),
+            Body::Error { kind, message, .. } => {
+                live.err_line(&mut er, &format!("[error {kind:?}] {message}"))
             }
-            Body::Error { kind, message, .. } => eprintln!("[error {kind:?}] {message}"),
-            Body::Notice { level, message } => eprintln!("[{level}] {message}"),
+            Body::Notice { level, message } => {
+                live.err_line(&mut er, &format!("[{level}] {message}"))
+            }
             Body::TurnEnd {
                 stop_reason,
                 duration_ms,
-            } => {
-                eprintln!("[turn end: {stop_reason}, {duration_ms} ms]")
-            }
-            Body::Exited { code, signal } => eprintln!("[exited code {code:?} signal {signal:?}]"),
+            } => live.err_line(
+                &mut er,
+                &format!("[turn end: {stop_reason}, {duration_ms} ms]"),
+            ),
+            Body::Exited { code, signal } => live.err_line(
+                &mut er,
+                &format!("[exited code {code:?} signal {signal:?}]"),
+            ),
             _ => {}
         }
+        live.draw(&mut er, now, false);
     }
+
+    /// A prompt went to the agent: its turn's clock starts.
+    fn begin(&mut self) {
+        self.live
+            .begin(&mut std::io::stderr().lock(), Instant::now());
+    }
+
+    fn tick(&mut self) {
+        self.live
+            .tick(&mut std::io::stderr().lock(), Instant::now());
+    }
+
+    /// The session is over: held text, a held turn summary, the line cleared.
+    fn close(&mut self) {
+        self.live
+            .close(&mut std::io::stdout().lock(), &mut std::io::stderr().lock());
+    }
+}
+
+/// The clock of the live line: a redraw (or a plain progress line) between events.
+fn live_ticker() -> tokio::time::Interval {
+    let mut t = tokio::time::interval(Duration::from_millis(250));
+    t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    t
 }
 
 fn spawn_stdin(tx: mpsc::Sender<Command>) {
@@ -304,11 +349,13 @@ pub fn run(reg: &Registry, a: &HostArgs, prompt: &str) -> Result<ExitCode> {
             Ok(s) => s,
             Err(code) => return Ok(ExitCode::from(code)),
         };
+        p.begin();
         session.prompt(prompt).await?;
         let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
         if a.ask {
             spawn_stdin(cmd_tx);
         }
+        let mut tick = live_ticker();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(a.timeout);
         let (mut turn_end, mut failed, mut exited) = (false, false, false);
         let mut interrupted = None;
@@ -340,6 +387,7 @@ pub fn run(reg: &Registry, a: &HostArgs, prompt: &str) -> Result<ExitCode> {
                     Some(c) => { let _ = session.send(c).await; }
                 },
                 code = sig.next() => { interrupted = Some(code); break; }
+                _ = tick.tick() => p.tick(),
                 _ = tokio::time::sleep_until(deadline) => {
                     p.print(&Event::new(&session.session, 0, Body::Error {
                         kind: ErrorKind::Offline,
@@ -353,6 +401,7 @@ pub fn run(reg: &Registry, a: &HostArgs, prompt: &str) -> Result<ExitCode> {
             }
         }
         let info = close_draining(session, &mut rx, &mut p, &mut failed).await;
+        p.close();
         summary(&p, &info);
         if let Some(code) = interrupted {
             return Ok(ExitCode::from(code));
@@ -395,6 +444,7 @@ pub fn chat(reg: &Registry, a: &HostArgs) -> Result<ExitCode> {
         };
         let (cmd_tx, mut cmd_rx) = mpsc::channel(16);
         spawn_stdin(cmd_tx);
+        let mut tick = live_ticker();
         let mut failed = false;
         let mut interrupted = None;
         loop {
@@ -421,6 +471,9 @@ pub fn chat(reg: &Registry, a: &HostArgs) -> Result<ExitCode> {
                         }
                     }
                     Some(c) => {
+                        if matches!(c, Command::Prompt { .. }) {
+                            p.begin();
+                        }
                         if let Err(e) = session.send(c).await {
                             eprintln!("aura: {e:#}");
                             failed = true;
@@ -429,9 +482,11 @@ pub fn chat(reg: &Registry, a: &HostArgs) -> Result<ExitCode> {
                     }
                 },
                 code = sig.next() => { interrupted = Some(code); break; }
+                _ = tick.tick() => p.tick(),
             }
         }
         let info = close_draining(session, &mut rx, &mut p, &mut failed).await;
+        p.close();
         summary(&p, &info);
         if let Some(code) = interrupted {
             return Ok(ExitCode::from(code));

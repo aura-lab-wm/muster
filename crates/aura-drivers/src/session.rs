@@ -14,7 +14,7 @@ fn acp_route_is(want: &str, got: &str) -> bool {
     };
     !want.trim().is_empty() && !aura_core::denylist::is_banned(got) && canon(want) == canon(got)
 }
-use crate::{AnyDriver, Command, Driver, ExitInfo, SessionInfo};
+use crate::{timing, AnyDriver, Command, Driver, ExitInfo, SessionInfo};
 use anyhow::{bail, Result};
 use aura_core::event::{Body, ErrorKind, Event, EventMasker};
 use aura_core::record::{self, Launch, TurnRecorder};
@@ -158,6 +158,8 @@ pub struct Session {
     pub session: String,
     home: PathBuf,
     launch: Launch,
+    /// Writes the start launch row; its result is the agent's version.
+    start_row: Option<JoinHandle<Option<String>>>,
     agent_sid: Arc<Mutex<Option<String>>>,
     /// The model the route asked for, which the reported model is compared with; follows a switch.
     expected: Arc<Mutex<Option<String>>>,
@@ -181,6 +183,12 @@ pub struct SwitchTo {
 /// Owns the driver. A prompt is sent (after its snapshot and its turn number) only when no turn
 /// is running; anything sent meanwhile waits in `queue`, so each turn is numbered, snapshotted
 /// and metered from the moment it really starts.
+///
+/// What a prompt waits for before the agent gets it is only what must come first: the work tree
+/// read into its tree object (the agent may change files as soon as it has the prompt). Whether
+/// the folder is a git work tree is known before the prompt (asked when the session starts and
+/// again after each turn, while nobody waits), and the snapshot's commit and ref are written
+/// after the prompt has gone out, under [`SnapLock`], which the turn-end snapshot also takes.
 struct Runner {
     driver: AnyDriver,
     native_steer: bool,
@@ -191,6 +199,38 @@ struct Runner {
     stream: Stream,
     active: bool,
     queue: VecDeque<(String, bool)>,
+    /// Whether `cwd` is a git work tree: the answer, or the check still running.
+    git: GitCheck,
+    snap_lock: SnapLock,
+    /// The last turn's snapshot still being recorded (its commit and ref).
+    recording: Option<JoinHandle<()>>,
+}
+
+/// Orders the snapshot writes of one session: a turn's start snapshot is recorded (after its
+/// prompt went out) before that turn's end snapshot, or the next turn's, is taken.
+type SnapLock = Arc<tokio::sync::Mutex<()>>;
+
+/// Whether the session's folder is a git work tree, asked off the prompt's path.
+enum GitCheck {
+    Known(bool),
+    Running(JoinHandle<bool>),
+}
+
+impl GitCheck {
+    fn start(cwd: &std::path::Path) -> GitCheck {
+        let c = cwd.to_path_buf();
+        GitCheck::Running(tokio::task::spawn_blocking(move || {
+            snapshot::in_work_tree(&c)
+        }))
+    }
+
+    async fn get(&mut self) -> bool {
+        if let GitCheck::Running(h) = self {
+            let yes = h.await.unwrap_or(false);
+            *self = GitCheck::Known(yes);
+        }
+        matches!(self, GitCheck::Known(true))
+    }
 }
 
 impl Runner {
@@ -204,38 +244,78 @@ impl Runner {
     }
 
     async fn start_turn(&mut self, text: &str, steer: bool) -> Result<u32> {
+        timing::mark(&self.session, "turn.begin");
         let turn = self
             .rec
             .lock()
             .unwrap_or_else(|x| x.into_inner())
             .begin_turn();
-        if self.snapshots {
-            let (c, s) = (self.cwd.clone(), self.session.clone());
-            let r = tokio::task::spawn_blocking(move || {
-                if snapshot::in_work_tree(&c) {
-                    snapshot::snapshot(&c, &s, &turn.to_string()).map(|_| ())
-                } else {
-                    Ok(())
-                }
-            })
-            .await;
-            if let Ok(Err(e)) = r {
-                self.notice("warn", format!("snapshot failed: {e:#}")).await;
+        // The work tree as the turn finds it, read before the agent has the prompt; the snapshot
+        // lock is held from here until that tree is recorded.
+        let mut captured = None;
+        if self.snapshots && self.git.get().await {
+            let guard = self.snap_lock.clone().lock_owned().await;
+            let c = self.cwd.clone();
+            match tokio::task::spawn_blocking(move || snapshot::capture(&c)).await {
+                Ok(Ok(tree)) => captured = Some((guard, tree)),
+                Ok(Err(e)) => self.notice("warn", format!("snapshot failed: {e:#}")).await,
+                Err(e) => self.notice("warn", format!("snapshot failed: {e}")).await,
             }
+            timing::mark(&self.session, "turn.snapshot");
         }
         self.active = true;
         self.note_prompt(text, steer).await;
-        if let Err(e) = self
+        let sent = self
             .driver
             .send(Command::Prompt {
                 text: text.to_string(),
             })
-            .await
-        {
+            .await;
+        timing::mark(&self.session, "turn.sent");
+        // Its commit and ref are written while the agent already works on the prompt.
+        if let Some((guard, tree)) = captured {
+            self.record(turn, tree, guard).await;
+        }
+        if let Err(e) = sent {
             self.active = false;
             return Err(e);
         }
         Ok(turn)
+    }
+
+    /// Record turn `turn`'s captured tree as its snapshot ref, in the background; the lock is
+    /// released when the ref is written (or the write failed, which is said in a notice).
+    async fn record(&mut self, turn: u32, tree: String, guard: tokio::sync::OwnedMutexGuard<()>) {
+        if let Some(prev) = self.recording.take() {
+            let _ = prev.await;
+        }
+        let (c, s, stream) = (self.cwd.clone(), self.session.clone(), self.stream.clone());
+        self.recording = Some(tokio::spawn(async move {
+            let (c2, s2) = (c.clone(), s.clone());
+            let r = tokio::task::spawn_blocking(move || {
+                snapshot::record(&c2, &s2, &turn.to_string(), &tree)
+            })
+            .await;
+            drop(guard);
+            let why = match r {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(why) = why {
+                stream
+                    .notice(&s, "warn", format!("snapshot failed: {why}"))
+                    .await;
+            }
+            timing::mark(&s, "turn.recorded");
+        }));
+    }
+
+    /// Wait for a snapshot still being recorded (before the session closes).
+    async fn recorded(&mut self) {
+        if let Some(h) = self.recording.take() {
+            let _ = h.await;
+        }
     }
 
     async fn next_queued(&mut self) {
@@ -276,14 +356,22 @@ impl Runner {
                         let _ = reply.send(self.driver.switch_model(model, expect).await);
                     }
                     Some(SCmd::Close(reply)) => {
+                        self.recorded().await;
                         let r = self.driver.close().await;
                         let _ = reply.send(r);
                         return;
                     }
-                    None => { let _ = self.driver.close().await; return; }
+                    None => { self.recorded().await; let _ = self.driver.close().await; return; }
                 },
                 note = note_rx.recv() => match note {
-                    Some(Note::TurnEnd) => { self.active = false; self.next_queued().await; }
+                    Some(Note::TurnEnd) => {
+                        self.active = false;
+                        // asked again for the next prompt (the folder may have become a work tree)
+                        if self.snapshots {
+                            self.git = GitCheck::start(&self.cwd);
+                        }
+                        self.next_queued().await;
+                    }
                     Some(Note::Exited) => { self.active = false; self.queue.clear(); }
                     None => {}
                 },
@@ -296,6 +384,7 @@ impl Session {
     /// Spawn the agent and complete its handshake. Every event (including the handshake's, and
     /// the `Error` of a failed start) arrives on `out_tx`'s receiver, which the caller keeps.
     pub async fn open(p: Planned, o: SessionOpts, out_tx: mpsc::Sender<Event>) -> Result<Session> {
+        timing::mark(&p.spec.session, "open.begin");
         let (agent, home) = (p.manifest.name.clone(), o.home.clone());
         // the credential the start runs with (the plan login, the gateway key or the hub, as the
         // plan resolved it), its account and login files, captured before it begins
@@ -307,6 +396,7 @@ impl Session {
             &aura_core::accounts::Env::from_process(),
             None,
         );
+        timing::mark(&p.spec.session, "open.scope");
         let (manifest, auth) = (p.manifest.clone(), p.auth);
         let r = Self::open_inner(p, o, out_tx, scope.clone()).await;
         // an auth or licence failure of a real start is remembered for that agent, build and
@@ -342,15 +432,26 @@ impl Session {
         // Every session's events are kept (see `aura_core::transcript`), whoever started it.
         let transcript = Transcript::open(&o.home, &spec.session);
         let stream = Stream::new(out_tx, transcript.clone());
+        // Whether the folder is a git work tree is asked now, next to the agent's start, so the
+        // first prompt does not wait for it; the snapshot lock orders the session's snapshots.
+        let git = if o.snapshots {
+            GitCheck::start(&spec.cwd)
+        } else {
+            GitCheck::Known(false)
+        };
+        let snap_lock: SnapLock = Arc::new(tokio::sync::Mutex::new(()));
 
         let fwd = {
             let (rec, sid_slot) = (rec.clone(), agent_sid.clone());
             let stream = stream.clone();
             let (home, cwd, session) = (o.home.clone(), spec.cwd.clone(), spec.session.clone());
             let snaps = o.snapshots;
+            let snap_lock = snap_lock.clone();
             let expected = expected.clone();
             let (manifest, auth) = (p.manifest.clone(), p.auth);
             let mut started = false;
+            // timing only: whether this turn's first chunk has been marked
+            let mut chunked = false;
             tokio::spawn(async move {
                 let write_rows = |rows: Vec<serde_json::Value>| {
                     for r in rows {
@@ -380,6 +481,19 @@ impl Session {
                         drv_rx.recv().await
                     };
                     let Some(e) = e else { break };
+                    if timing::enabled() {
+                        match &e.body {
+                            Body::Chunk { .. } if !chunked => {
+                                chunked = true;
+                                timing::mark(&session, "first.chunk");
+                            }
+                            Body::TurnEnd { .. } => {
+                                chunked = false;
+                                timing::mark(&session, "turn.end");
+                            }
+                            _ => {}
+                        }
+                    }
                     let mut extra: Vec<Event> = Vec::new();
                     // A credential refused after the start (an API key is only checked when the
                     // first prompt reaches the provider) is remembered like a refused start, and
@@ -448,6 +562,8 @@ impl Session {
                     // The turn-end snapshot comes first, so a viewer that reads the changes when
                     // it sees the turn end finds them.
                     if e.is_turn_end() && snaps {
+                        // after the turn's start snapshot has been recorded
+                        let _order = snap_lock.lock().await;
                         let turn = rec.lock().unwrap_or_else(|x| x.into_inner()).ended();
                         let (c, s) = (cwd.clone(), session.clone());
                         let _ = tokio::task::spawn_blocking(move || {
@@ -481,6 +597,8 @@ impl Session {
 
         let mut driver = AnyDriver::new(p.manifest.driver, drv_tx);
         let started = record::now();
+        // The agent's `--version` runs next to its start, for the launch rows, instead of before it.
+        let version = tokio::task::spawn_blocking(p.version_reader());
         let info = match driver.start(&spec).await {
             Ok(i) => i,
             Err(e) => {
@@ -504,7 +622,7 @@ impl Session {
                         session: spec.session.clone(),
                         agent: spec.agent.clone(),
                         build: spec.build.clone(),
-                        version: p.version.clone(),
+                        version: version.await.ok().flatten(),
                         route: spec.route.clone(),
                         billing: p.billing.clone(),
                         cwd: spec.cwd.to_string_lossy().into_owned(),
@@ -574,7 +692,7 @@ impl Session {
             session: spec.session.clone(),
             agent: spec.agent.clone(),
             build: spec.build.clone(),
-            version: p.version.clone(),
+            version: None,
             route: spec.route.clone(),
             billing: p.billing.clone(),
             cwd: spec.cwd.to_string_lossy().into_owned(),
@@ -584,7 +702,17 @@ impl Session {
             exit: None,
             agent_session_id: info.agent_session_id.clone(),
         };
-        let _ = record::append_jsonl(&record::launches_path(&o.home), &launch.row("start"));
+        // The start row is written once the version is read (it ran next to the spawn): the
+        // session is ready now, not after it. `close` waits for it before the end row.
+        let start_row = {
+            let (mut l, home) = (launch.clone(), o.home.clone());
+            tokio::spawn(async move {
+                l.version = version.await.ok().flatten();
+                let _ = record::append_jsonl(&record::launches_path(&home), &l.row("start"));
+                l.version
+            })
+        };
+        timing::mark(&spec.session, "open.ready");
 
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let runner = Runner {
@@ -597,6 +725,9 @@ impl Session {
             stream: stream.clone(),
             active: false,
             queue: VecDeque::new(),
+            git,
+            snap_lock,
+            recording: None,
         };
         let task = tokio::spawn(runner.run(cmd_rx, note_rx));
         Ok(Session {
@@ -605,6 +736,7 @@ impl Session {
             session: spec.session.clone(),
             home: o.home,
             launch,
+            start_row: Some(start_row),
             agent_sid,
             expected,
             rec,
@@ -717,6 +849,9 @@ impl Session {
             let _ = tokio::task::spawn_blocking(move || t.finish()).await;
         }
         let mut l = self.launch;
+        if let Some(h) = self.start_row {
+            l.version = h.await.ok().flatten();
+        }
         l.end = Some(record::now());
         l.agent_session_id = self
             .agent_sid

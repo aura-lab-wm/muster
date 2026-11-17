@@ -17,3 +17,9 @@ name = "default"
 description = "Muse {version}, as installed"
 via = "~/.local/bin/muse (launcher) -> ~/.local/bin/muse-bin-<v>"
 proof = "PROVEN 2026-11-14: `muse acp --help` = serve the Agent Client Protocol (ACP v1) to an editor over stdio"
+
+# What Muse loads into its context window by itself, for aura's fill-in (aura_core::ctxderive).
+[context]
+memory_project = ["AGENTS.md"]
+walk = "cwd"
+proof = "PROVEN 2026-11-16 from Muse 1.4.20 (binary strings): the AGENTS.md that `muse init` writes says 'Muse Code reads this file as project rules when it runs in this directory'. Global instructions, skills, commands, an MCP config file and a compaction default were not found in its docs, so none."

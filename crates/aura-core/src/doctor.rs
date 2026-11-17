@@ -37,6 +37,13 @@ pub fn inventory(reg: &Registry) -> Inventory {
     })
 }
 
+/// [`inventory`], saving what it read under `aura_home` for the server's next start (see
+/// `invcache`): what `aura agents`, `aura doctor`, `aura fleet` and `aura routes` read. The saved
+/// file is never taken as exact, so a one-shot process asks every binary (as `inventory` does).
+pub fn inventory_saved(reg: &Registry, aura_home: &std::path::Path) -> Inventory {
+    crate::invcache::read(reg, Some(aura_home), crate::invcache::Reuse::Exact).inventory
+}
+
 /// `footer footer wired` -> `footer wired`: agent-patcher repeats the word it just printed in its
 /// state column. Repeated neighbours collapse; control bytes were already stripped.
 pub fn tidy_words(s: &str) -> String {
@@ -271,7 +278,15 @@ mod tests {
         let addr = l.local_addr().unwrap().to_string();
         assert!(tcp_reachable(&addr, Duration::from_secs(1)));
         drop(l);
-        assert!(!tcp_reachable(&addr, Duration::from_millis(300)));
+        // a freed port can be taken at once by another test's listener (the suite binds port 0 in
+        // parallel), so absence is checked on a few freshly freed ports: one must be unreachable
+        let absent = std::iter::once(addr)
+            .chain((0..4).map(|_| {
+                let l = TcpListener::bind("127.0.0.1:0").unwrap();
+                l.local_addr().unwrap().to_string()
+            }))
+            .any(|a| !tcp_reachable(&a, Duration::from_millis(300)));
+        assert!(absent, "every freed port answered");
     }
 
     #[test]

@@ -19,3 +19,26 @@ name = "default"
 description = "Qwen Code {version}, as installed"
 via = "/opt/homebrew/bin/qwen -> node_modules/@qwen-code/qwen-code/cli-entry.js"
 proof = "PROVEN 2026-11-14: `qwen --help` lists --acp (Starts the agent in ACP mode)"
+
+# Read for server NAMES only (JSON with comments accepted). PROVEN 2026-11-16 from Qwen Code
+# 0.21.12's source (cli.js): loadSettings reads settings.user.settings.mcpServers
+# (~/.qwen/settings.json) and the workspace's .qwen/settings.json.
+[[mcp_config]]
+path = "~/.qwen/settings.json"
+format = "json-mcpServers"
+
+[[mcp_config]]
+path = "cwd:.qwen/settings.json"
+format = "json-mcpServers"
+
+# What Qwen Code loads into its context window by itself, for aura's fill-in (aura_core::ctxderive).
+[context]
+memory_user = ["~/.qwen/QWEN.md", "~/.qwen/AGENTS.md"]
+memory_project = ["QWEN.md", "AGENTS.md"]
+walk = "root-or-home-to-cwd"
+skills = ["~/.qwen/skills", "~/.agents/skills", ".qwen/skills", ".agents/skills"]
+agents = ["~/.qwen/agents", ".qwen/agents"]
+commands = ["~/.qwen/commands", ".qwen/commands"]
+compaction_ratio = 0.85
+compaction_reserve = 33000
+proof = "PROVEN 2026-11-16 from Qwen Code 0.21.12's source (cli.js): memory/const.ts (QWEN.md, AGENTS.md), memoryDiscovery.ts (the global ~/.qwen file, then upward from the cwd to the project root holding .git, else to the home folder), config/storage.ts (skills in ~/.qwen/skills, ~/.agents/skills and the project's .qwen/ and .agents/; commands in ~/.qwen/commands and .qwen/commands), the agents wizard (~/.qwen/agents, .qwen/agents), chatCompressionService.ts computeThresholds (0.85 of the window, at most the window less 20,000 summary and 13,000 buffer tokens). INFERRED: the folder is trusted over ACP (the walk needs folder trust)."

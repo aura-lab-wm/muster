@@ -170,8 +170,14 @@ pub struct AgentInfo {
 }
 
 pub fn inspect(m: &Manifest) -> AgentInfo {
+    inspect_with(m, |r| version_of(m, r))
+}
+
+/// [`inspect`], with the version answered by `version` (the saved answer of an unchanged binary,
+/// see `invcache`, or [`version_of`]). Everything else is read again: it costs a few `stat`s.
+pub fn inspect_with(m: &Manifest, version: impl FnOnce(&Resolved) -> VersionInfo) -> AgentInfo {
     let r = resolve(m);
-    let version = r.as_ref().map(|r| version_of(m, r));
+    let version = r.as_ref().map(version);
     let builds = m
         .builds
         .iter()

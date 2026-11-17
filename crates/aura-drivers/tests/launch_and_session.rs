@@ -112,8 +112,10 @@ fn a_claude_plan_route_gets_model_and_default_permission_mode_but_never_the_bypa
     assert!(a.contains(&"--permission-prompts".to_string()));
     assert!(!a.iter().any(|x| x.contains("dangerously")));
     assert_eq!(p.expected_model.as_deref(), Some("haiku-5.5"));
+    // planning leaves the version to the session's start, which reads it next to the spawn
+    assert_eq!(p.version, None);
     assert_eq!(
-        (p.billing.as_str(), p.version.as_deref()),
+        (p.billing.as_str(), p.read_version().as_deref()),
         ("subscription", Some("1.2.3"))
     );
     assert!(p.spec.model.is_none());

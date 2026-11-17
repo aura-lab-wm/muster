@@ -91,19 +91,22 @@ fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
 
 pub async fn doctor(State(st): St, Query(q): Query<DoctorQ>) -> ApiResult {
     let v = blocking(move || {
-        if q.refresh {
-            let _ = aura_core::probe::refresh_catalogues(
-                &st.reg,
-                None,
-                &aura_core::probe::ProbeOpts::default(),
-            );
-        }
-        doctor_doc(
-            &st.reg,
-            &st.inventory(),
-            &st.home,
-            &crate::money::cached_tools(&st),
-        )
+        // "Run the check again" reads the inventory now too (an agent installed since the last
+        // read shows up), beside the model lists
+        let inv = if q.refresh {
+            std::thread::scope(|s| {
+                let inv = s.spawn(|| st.reload_inventory());
+                let _ = aura_core::probe::refresh_catalogues(
+                    &st.reg,
+                    None,
+                    &aura_core::probe::ProbeOpts::default(),
+                );
+                inv.join().unwrap_or_else(|_| st.inventory())
+            })
+        } else {
+            st.inventory()
+        };
+        doctor_doc(&st.reg, &inv, &st.home, &crate::money::cached_tools(&st))
     })
     .await?;
     Ok(Json(v))
@@ -869,6 +872,9 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     };
     let (agent, build, route) = (b.agent, nonempty(b.build), nonempty(b.route));
     let (st2, perm2) = (st.clone(), permission.clone());
+    let sid = aura_drivers::launch::new_session_id();
+    aura_drivers::timing::mark(&sid, "create.recv");
+    let sid2 = sid.clone();
     let planned = blocking(move || {
         let cwd = std::fs::canonicalize(&cwd)
             .ok()
@@ -890,7 +896,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
                 cwd,
                 ask: perm2 == "ask",
                 raw: false,
-                session: Some(aura_drivers::launch::new_session_id()),
+                session: Some(sid2),
                 ..PlanOpts::default()
             },
             move || st3.gateway(),
@@ -899,12 +905,14 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     })
     .await?
     .map_err(bad)?;
+    aura_drivers::timing::mark(&sid, "create.planned");
 
     let m = planned.manifest.clone();
     let route = planned.spec.route.clone();
     let st3 = st.clone();
     let (label, group) = blocking(move || route_label(&st3, &m, route.as_deref())).await?;
     let id = planned.spec.session.clone();
+    aura_drivers::timing::mark(&id, "create.labelled");
     // who this launch runs as, taken now and kept with the session
     let launch = {
         let (st5, planned5) = (st.clone(), planned.clone());
@@ -923,6 +931,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         })
         .await?
     };
+    aura_drivers::timing::mark(&id, "create.captured");
     let meta = Meta {
         id: id.clone(),
         agent: planned.manifest.name.clone(),
@@ -968,6 +977,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         st4.publish_sessions();
     });
     st.publish_sessions();
+    aura_drivers::timing::mark(&id, "create.replied");
     Ok(Json(json!({"id": id})))
 }
 
@@ -1071,8 +1081,28 @@ fn ingest(st: &AppState, lv: &Live, ev: &Event) {
 
 /// Drains one session's events into its log and the WebSocket.
 async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
-    while let Some(ev) = rx.recv().await {
-        ingest(&st, &lv, &ev);
+    // the session's context view goes to the WebSocket as it changes (context.rs, `Pusher`); what
+    // the agent loads by itself is read on a blocking thread, never here
+    let mut ctx = crate::context::Pusher::default();
+    ctx.derive(&st, &lv);
+    loop {
+        let due = ctx.due();
+        tokio::select! {
+            ev = rx.recv() => match ev {
+                Some(ev) => {
+                    ingest(&st, &lv, &ev);
+                    ctx.note(&st, &lv);
+                }
+                None => break,
+            },
+            _ = async {
+                match due {
+                    Some(d) => tokio::time::sleep_until(d.into()).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => ctx.fire(&st, &lv),
+            _ = ctx.landed() => ctx.derived_landed(&st, &lv),
+        }
     }
     {
         let mut s = lock(&lv.state);
@@ -1081,9 +1111,24 @@ async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
             s.active = false;
         }
     }
+    // the session ended: `live` changed
+    ctx.fire(&st, &lv);
     let st2 = st.clone();
     let _ = blocking(move || st2.refresh_recent()).await;
     st.publish_sessions();
+    // a derivation still on its way (a slow folder) is pushed when it lands, if it lands soon: the
+    // session's end never waits on a file system for long
+    if ctx.deriving()
+        && tokio::time::timeout(std::time::Duration::from_secs(5), ctx.landed())
+            .await
+            .is_ok()
+    {
+        ctx.derived_landed(&st, &lv);
+        if let Some(d) = ctx.due() {
+            tokio::time::sleep_until(d.into()).await;
+            ctx.fire(&st, &lv);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1135,7 +1180,9 @@ fn refuse_prompt(s: &live::LState) -> Option<Response> {
 pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -> ApiResult {
     check_text(&b.text)?;
     let lv = get_live(&st, &id)?;
+    aura_drivers::timing::mark(&lv.meta.id, "prompt.recv");
     open_session(&lv).await?;
+    aura_drivers::timing::mark(&lv.meta.id, "prompt.open");
     let mut g = lv.session.lock().await;
     let Some(sess) = g.as_mut() else {
         return Err(conflict("the session is closed"));
@@ -1153,6 +1200,7 @@ pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) 
     // ordered stream as the agent's events.
     match sess.prompt(&b.text).await {
         Ok(turn) => {
+            aura_drivers::timing::mark(&lv.meta.id, "prompt.replied");
             drop(g);
             st.publish_sessions();
             Ok(Json(json!({"turn": turn})))

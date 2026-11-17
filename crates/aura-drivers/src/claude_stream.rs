@@ -40,6 +40,13 @@
 //! the same way, and so does a message of the main agent (no `parent_tool_use_id`) on another
 //! model; a subagent's messages are checked for the denylisted family only.
 //!
+//! The context breakdown (`get_context_usage` + `mcp_status`, see `claude_context`) is asked for
+//! after every turn's `result` and, while a turn runs, after each main-agent API call that goes on
+//! to a tool and after each tool result: one request in flight, at most one per [`MID_TURN_GAP`],
+//! written to stdin only (the turn never waits for it). PROVEN through `aura web` on claude 2.1.326
+//! (2026-11-16, two real Haiku 5.5 turns with two Bash calls each): three mid-turn answers per
+//! turn, 0.03-0.55 s after the call's usage, and the turn ran on.
+//!
 //! INFERRED (not run): the `can_use_tool` permission exchange, taken from the Agent SDK and the
 //! strings in the binary.
 
@@ -56,6 +63,8 @@ use std::time::{Duration, Instant};
 const MCP_WAIT: Duration = Duration::from_secs(3);
 /// How long a context request may stay unanswered before it is given up on.
 const CONTEXT_WAIT: Duration = Duration::from_secs(15);
+/// The shortest time between two context requests while a turn runs.
+const MID_TURN_GAP: Duration = Duration::from_secs(2);
 
 /// A context snapshot being put together: the `get_context_usage` request and the `mcp_status`
 /// one, each under its own id (`aura-ctx-N`, `aura-mcp-N`), so neither can be taken for the
@@ -67,8 +76,11 @@ struct PendingContext {
     mcp: Option<Value>,
     mcp_answered: bool,
     deadline: Instant,
-    /// The turns ended when it was asked for: the snapshot's `turn`.
+    /// The snapshot's `turn`: the turn just ended (asked after a `result`), or the turn running
+    /// when it was asked (`mid`).
     turn: u32,
+    /// Asked while a turn ran: the turn's end needs a request of its own.
+    mid: bool,
 }
 
 /// The model claude names in the messages it writes itself (an API error, an interruption).
@@ -93,6 +105,8 @@ pub struct ClaudeStream {
     ctx_used: Option<u64>,
     /// The usage object of the current API call's `message_start`: its input and cache numbers.
     call_usage: Option<Value>,
+    /// Tool-input bytes streamed (`input_json_delta`) and not yet reported as `ToolInput`.
+    tool_bytes: u64,
     prev_total_cost: f64,
     perms: HashMap<String, PendingPerm>,
     perm_order: Vec<String>,
@@ -106,6 +120,12 @@ pub struct ClaudeStream {
     /// A context request was refused or never answered: no automatic one after a turn any more.
     ctx_off: bool,
     ctx_noted: bool,
+    /// A mid-turn context request is wanted at this instant (the gap, or the one in flight).
+    ctx_due: Option<Instant>,
+    /// When the last context request was written.
+    ctx_asked: Option<Instant>,
+    /// The `stop_reason` of the main agent's API call being streamed.
+    call_stop: Option<String>,
     /// The `set_model` control request a switch waits on: its request id and the model asked for.
     /// The switch being waited on: request id, the value sent, and what the route promises.
     switching: Option<(String, String, Option<String>)>,
@@ -209,8 +229,15 @@ fn merge_call_usage(start: Option<&Value>, delta: &Value) -> Value {
     Value::Object(m)
 }
 
-/// Usage numbers from a message or result `usage` object.
-fn usage_body(u: &Value, ctx_used: Option<u64>, ctx_size: Option<u64>, cost: Option<f64>) -> Body {
+/// Usage numbers from a message or result `usage` object. `call_cache`: the cache read of the one
+/// API call whose context `ctx_used` is (a `result`'s `cache_read` sums the turn's calls: `None`).
+fn usage_body(
+    u: &Value,
+    ctx_used: Option<u64>,
+    call_cache: Option<u64>,
+    ctx_size: Option<u64>,
+    cost: Option<f64>,
+) -> Body {
     Body::Usage {
         input: n(u, "input_tokens"),
         output: n(u, "output_tokens"),
@@ -220,6 +247,7 @@ fn usage_body(u: &Value, ctx_used: Option<u64>, ctx_size: Option<u64>, cost: Opt
         cache_read: n(u, "cache_read_input_tokens"),
         cache_write: n(u, "cache_creation_input_tokens"),
         context_used: ctx_used,
+        context_cache_read: call_cache,
         context_size: ctx_size,
         cost_usd: cost,
         source: UsageSource::Stream,
@@ -238,7 +266,19 @@ fn context_used(u: &Value) -> Option<u64> {
         .then(|| parts.iter().flatten().sum())
 }
 
+/// Report streamed tool input every this many bytes (about 26 tokens), so a long input moves
+/// the live count a few times a second without an event per delta.
+const TOOL_INPUT_STEP: u64 = 64;
+
 impl ClaudeStream {
+    fn flush_tool_input(&mut self, cx: &mut Ctx) {
+        if self.tool_bytes > 0 {
+            cx.emit(Body::ToolInput {
+                bytes: std::mem::take(&mut self.tool_bytes),
+            });
+        }
+    }
+
     fn close_block(&mut self, cx: &mut Ctx, index: u64) {
         if let Some(role) = self.open.remove(&index) {
             cx.emit(Body::MessageEnd { role });
@@ -327,25 +367,57 @@ impl ClaudeStream {
                             });
                         }
                     }
-                    // Consumed elsewhere (the complete tool_use block) or opaque.
-                    Some("input_json_delta") | Some("signature_delta") => {}
+                    // A tool call's input streaming (a file being written can take minutes): only
+                    // its size, for the live token estimate; the complete block becomes the call.
+                    Some("input_json_delta") => {
+                        let n = s(&d, "partial_json").map_or(0, str::len) as u64;
+                        self.tool_bytes += n;
+                        if self.tool_bytes >= TOOL_INPUT_STEP {
+                            self.flush_tool_input(cx);
+                        }
+                    }
+                    // Opaque.
+                    Some("signature_delta") => {}
                     other => {
                         cx.unmapped(&format!("stream_event:delta:{}", other.unwrap_or("?")), ev)
                     }
                 }
             }
-            "content_block_stop" => self.close_block(cx, index),
+            "content_block_stop" => {
+                self.flush_tool_input(cx);
+                self.close_block(cx, index)
+            }
             "message_delta" => {
+                if parent.is_none() {
+                    if let Some(r) = ev.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                        self.call_stop = Some(r.to_string());
+                    }
+                }
+                // what streamed is counted before the call's real usage replaces the estimate
+                self.flush_tool_input(cx);
                 if let Some(u) = ev.get("usage") {
                     // One complete record per API call: Claude's `message_delta` usage may hold only
                     // the output tokens, so the call's input and cache numbers come from its
                     // `message_start`, and the delta's own numbers win where it has them.
                     let merged = merge_call_usage(self.call_usage.as_ref(), u);
                     let used = context_used(&merged).or(self.ctx_used);
-                    cx.emit(usage_body(&merged, used, None, None));
+                    let own = n(&merged, "cache_read_input_tokens");
+                    cx.emit(usage_body(&merged, used, own, None, None));
                 }
             }
-            "message_stop" => {}
+            "message_stop" => {
+                // the main agent's API call is complete; one that goes on (to a tool) leaves the
+                // turn running, and its context is asked for now (the turn's last is asked for
+                // after its `result`)
+                let stop = self.call_stop.take();
+                let ends = matches!(
+                    stop.as_deref(),
+                    Some("end_turn" | "stop_sequence" | "refusal")
+                );
+                if parent.is_none() && !ends {
+                    self.want_mid_turn(cx);
+                }
+            }
             other => cx.unmapped(&format!("stream_event:{other}"), ev),
         }
     }
@@ -390,6 +462,7 @@ impl ClaudeStream {
     }
 
     fn user(&mut self, v: &Value, cx: &mut Ctx) {
+        let mut results = false;
         for b in v
             .pointer("/message/content")
             .and_then(Value::as_array)
@@ -424,6 +497,11 @@ impl ClaudeStream {
                     .then(|| aura_core::sanitize::clean_trunc_keep(&text, 16_384)),
                 diff,
             });
+            results = true;
+        }
+        // a tool result of the main agent is in its context now
+        if results && s(v, "parent_tool_use_id").is_none() {
+            self.want_mid_turn(cx);
         }
     }
 
@@ -453,7 +531,7 @@ impl ClaudeStream {
             .and_then(|x| n(x, "contextWindow"));
         if let Some(u) = v.get("usage") {
             let used = self.ctx_used.or_else(|| context_used(u));
-            cx.emit(usage_body(u, used, ctx_size, cost));
+            cx.emit(usage_body(u, used, None, ctx_size, cost));
         }
         if v.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
             // Execution failures carry `errors` (a list); plain API failures carry `result`.
@@ -492,21 +570,56 @@ impl ClaudeStream {
                 duration_ms: n(v, "duration_ms").unwrap_or(0),
             });
         }
-        // after every turn, once the turn end is in the stream
+        // after every turn, once the turn end is in the stream; a mid-turn wish is superseded
+        self.ctx_due = None;
         if !self.ctx_off {
-            self.request_context(cx);
+            self.request_context(cx, false);
+        }
+    }
+
+    /// The main agent's context changed while its turn runs (an API call went on to a tool, a tool
+    /// result came in): ask for the breakdown now, or, with one in flight or one asked less than
+    /// [`MID_TURN_GAP`] ago, once that is over. Claude answers these mid-turn with no model call
+    /// (PROVEN 2.1.325, 2026-11-16: 0.4 s after a `tool_use`); the request is only written to its
+    /// stdin, so it never holds the turn up.
+    fn want_mid_turn(&mut self, cx: &mut Ctx) {
+        if self.ctx_off || self.drift.is_some() || self.outstanding == 0 {
+            return;
+        }
+        let now = Instant::now();
+        let at = self.ctx_asked.map_or(now, |a| (a + MID_TURN_GAP).max(now));
+        if self.pending_ctx.is_none() && at <= now {
+            self.request_context(cx, true);
+        } else {
+            self.ctx_due = Some(self.ctx_due.map_or(at, |d| d.min(at)));
+        }
+    }
+
+    /// A mid-turn request that waited is sent when its time has come and nothing is in flight.
+    fn ask_due(&mut self, cx: &mut Ctx) {
+        if self.pending_ctx.is_some() {
+            return;
+        }
+        if self.ctx_due.is_some_and(|d| d <= Instant::now()) {
+            self.ctx_due = None;
+            if self.outstanding > 0 && !self.ctx_off {
+                self.request_context(cx, true);
+            }
         }
     }
 
     /// Ask claude for `get_context_usage` and `mcp_status` (one request of each in flight).
-    fn request_context(&mut self, cx: &mut Ctx) {
+    /// `mid`: asked while a turn runs (its snapshot is that turn's, and the turn's end is asked for
+    /// again); otherwise after a turn's `result` (or between turns).
+    fn request_context(&mut self, cx: &mut Ctx, mid: bool) {
         if self.drift.is_some() {
             return;
         }
         if let Some(p) = &self.pending_ctx {
-            // one pair in flight; a later turn than the one it was asked for is asked again once
-            // it is done, so no turn goes without a snapshot and none is labelled with another's
-            if p.turn != self.turns {
+            // one pair in flight; a turn's end that the one in flight does not cover (asked
+            // mid-turn, or for an earlier turn) is asked for again once it is done, so no turn
+            // goes without its end snapshot and none is labelled with another's
+            if !mid && (p.mid || p.turn != self.turns) {
                 self.ctx_follow_up = true;
             }
             return;
@@ -528,6 +641,7 @@ impl ClaudeStream {
             .to_string()
                 + "\n",
         );
+        self.ctx_asked = Some(Instant::now());
         self.pending_ctx = Some(PendingContext {
             ctx_id,
             mcp_id,
@@ -535,7 +649,8 @@ impl ClaudeStream {
             mcp: None,
             mcp_answered: false,
             deadline: Instant::now() + CONTEXT_WAIT,
-            turn: self.turns,
+            turn: if mid { self.turns + 1 } else { self.turns },
+            mid,
         });
     }
 
@@ -544,6 +659,7 @@ impl ClaudeStream {
     fn context_unavailable(&mut self, why: &str, cx: &mut Ctx) {
         self.pending_ctx = None;
         self.ctx_follow_up = false;
+        self.ctx_due = None;
         self.ctx_off = true;
         if !std::mem::replace(&mut self.ctx_noted, true) {
             cx.emit(Body::Notice {
@@ -603,8 +719,12 @@ impl ClaudeStream {
 
     fn ask_again(&mut self, cx: &mut Ctx) {
         if std::mem::take(&mut self.ctx_follow_up) && !self.ctx_off {
-            self.request_context(cx);
+            // labelled by what Claude is doing NOW: when the next turn has started meanwhile, the
+            // answer is that turn's running context, not the end of the one that asked for it
+            let mid = self.in_turn();
+            self.request_context(cx, mid);
         }
+        self.ask_due(cx);
     }
 
     fn control_request(&mut self, v: &Value, cx: &mut Ctx) {
@@ -890,6 +1010,7 @@ impl Proto for ClaudeStream {
             tools: HashSet::new(),
             ctx_used: None,
             call_usage: None,
+            tool_bytes: 0,
             prev_total_cost: 0.0,
             perms: HashMap::new(),
             perm_order: Vec::new(),
@@ -900,6 +1021,9 @@ impl Proto for ClaudeStream {
             pending_ctx: None,
             ctx_off: false,
             ctx_noted: false,
+            ctx_due: None,
+            ctx_asked: None,
+            call_stop: None,
             switching: None,
             drift: None,
             expect: spec
@@ -1063,7 +1187,10 @@ impl Proto for ClaudeStream {
                         + "\n",
                 );
             }
-            Command::ContextUsage => self.request_context(cx),
+            Command::ContextUsage => {
+                let mid = self.outstanding > 0;
+                self.request_context(cx, mid)
+            }
             Command::Close => {}
         }
     }
@@ -1105,12 +1232,15 @@ impl Proto for ClaudeStream {
     }
 
     fn deadline(&self) -> Option<Instant> {
-        self.pending_ctx.as_ref().map(|p| p.deadline)
+        match &self.pending_ctx {
+            Some(p) => Some(p.deadline),
+            None => self.ctx_due,
+        }
     }
 
     fn on_deadline(&mut self, cx: &mut Ctx) {
         let Some(p) = &self.pending_ctx else {
-            return;
+            return self.ask_due(cx);
         };
         if p.deadline > Instant::now() {
             return;
@@ -1410,5 +1540,243 @@ mod tests {
             &mut cx,
         );
         assert_eq!(turns(&cx), [(2, 20)]);
+    }
+
+    fn ctx_asks(cx: &Ctx) -> Vec<String> {
+        writes_of(cx)
+            .iter()
+            .filter(|w| w["request"]["subtype"] == "get_context_usage")
+            .map(|w| w["request_id"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn snapshots(cx: &Ctx) -> Vec<(u32, u64)> {
+        cx.events
+            .iter()
+            .filter_map(|e| match &e.body {
+                Body::ContextUsage { snapshot } => Some((snapshot.turn, snapshot.total)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// While a turn runs, the breakdown is asked for again after each API call that goes on to a
+    /// tool and after each tool result (claude answers mid-turn with no model call, PROVEN 2.1.325),
+    /// at most one request in flight and at most one per MID_TURN_GAP; a wish inside the gap waits
+    /// for it (the deadline), a subagent's call asks nothing, and the turn's end still gets its own
+    /// snapshot after the mid-turn one.
+    #[test]
+    fn a_running_turn_asks_for_the_breakdown_after_calls_and_tool_results_throttled() {
+        let (mut p, mut cx) = after_init(&[]);
+        p.command(Command::Prompt { text: "go".into() }, &mut cx);
+        let call = |stop: &str| {
+            [
+                json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m", "model": "claude-haiku-5-5",
+                    "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000}}}}),
+                json!({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": stop},
+                    "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000, "output_tokens": 5}}}),
+                json!({"type": "stream_event", "event": {"type": "message_stop"}}),
+            ]
+        };
+        for f in call("tool_use") {
+            p.frame(Frame::Other(f), &mut cx);
+        }
+        assert_eq!(
+            ctx_asks(&cx),
+            ["aura-ctx-1"],
+            "asked after the call that goes on to a tool"
+        );
+        p.frame(
+            Frame::Other(ctx_ok(
+                "aura-ctx-1",
+                json!({"totalTokens": 100, "maxTokens": 1000}),
+            )),
+            &mut cx,
+        );
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-1", json!({"mcpServers": []}))),
+            &mut cx,
+        );
+        assert_eq!(
+            snapshots(&cx),
+            [(1, 100)],
+            "a mid-turn snapshot is the running turn's"
+        );
+        // the tool result comes at once: inside the gap, so it waits for the deadline
+        let result = json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}});
+        p.frame(Frame::Other(result), &mut cx);
+        assert_eq!(ctx_asks(&cx).len(), 1, "throttled");
+        let due = p.deadline().expect("a later request is due");
+        assert!(due > Instant::now() + MID_TURN_GAP / 2, "due after the gap");
+        // a subagent's call asks nothing (its context is not the session's)
+        p.frame(
+            Frame::Other(json!({"type": "stream_event", "parent_tool_use_id": "t1",
+            "event": {"type": "message_stop"}})),
+            &mut cx,
+        );
+        p.ctx_due = Some(Instant::now());
+        p.on_deadline(&mut cx);
+        assert_eq!(ctx_asks(&cx), ["aura-ctx-1", "aura-ctx-2"]);
+        // the turn ends while the mid-turn request waits: its answer is the turn's, then the
+        // turn's end is asked for once more
+        for f in call("end_turn") {
+            p.frame(Frame::Other(f), &mut cx);
+        }
+        assert_eq!(
+            ctx_asks(&cx).len(),
+            2,
+            "the last call (end_turn) does not ask: the result will"
+        );
+        p.frame(Frame::Other(json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn"})), &mut cx);
+        p.frame(
+            Frame::Other(ctx_ok(
+                "aura-ctx-2",
+                json!({"totalTokens": 150, "maxTokens": 1000}),
+            )),
+            &mut cx,
+        );
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-2", json!({"mcpServers": []}))),
+            &mut cx,
+        );
+        assert_eq!(
+            ctx_asks(&cx),
+            ["aura-ctx-1", "aura-ctx-2", "aura-ctx-3"],
+            "the turn's end is asked for"
+        );
+        p.frame(
+            Frame::Other(ctx_ok(
+                "aura-ctx-3",
+                json!({"totalTokens": 160, "maxTokens": 1000}),
+            )),
+            &mut cx,
+        );
+        p.frame(
+            Frame::Other(ctx_ok("aura-mcp-3", json!({"mcpServers": []}))),
+            &mut cx,
+        );
+        assert_eq!(snapshots(&cx), [(1, 100), (1, 150), (1, 160)]);
+        // between turns nothing is due
+        assert!(p.deadline().is_none());
+        p.frame(
+            Frame::Other(json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t9", "content": "late"}]}})),
+            &mut cx,
+        );
+        assert_eq!(ctx_asks(&cx).len(), 3, "no mid-turn request outside a turn");
+    }
+
+    /// Astra's frame order: a mid-turn request of turn 1 is still unanswered when turn 1 ends (its
+    /// end is deferred) and turn 2 starts; the answer then comes. The deferred request is written
+    /// while turn 2 runs, so what Claude answers is turn 2's context: it is labelled turn 2 (asked
+    /// mid-turn), never turn 1's end, and turn 2's own end is still asked for after its result.
+    #[test]
+    fn a_deferred_request_sent_during_the_next_turn_is_that_turns() {
+        let (mut p, mut cx) = after_init(&[]);
+        let result = json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn"});
+        let tool_call = [
+            json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m", "model": "claude-haiku-5-5",
+                "usage": {"input_tokens": 3, "cache_read_input_tokens": 1000}}}}),
+            json!({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "tool_use"},
+                "usage": {"output_tokens": 5}}}),
+            json!({"type": "stream_event", "event": {"type": "message_stop"}}),
+        ];
+        let answer = |p: &mut ClaudeStream, cx: &mut Ctx, n: u32, total: u64| {
+            p.frame(
+                Frame::Other(ctx_ok(
+                    &format!("aura-ctx-{n}"),
+                    json!({"totalTokens": total, "maxTokens": 1000}),
+                )),
+                cx,
+            );
+            p.frame(
+                Frame::Other(ctx_ok(&format!("aura-mcp-{n}"), json!({"mcpServers": []}))),
+                cx,
+            );
+        };
+        p.command(Command::Prompt { text: "one".into() }, &mut cx);
+        for f in &tool_call {
+            p.frame(Frame::Other(f.clone()), &mut cx);
+        }
+        assert_eq!(ctx_asks(&cx), ["aura-ctx-1"], "turn 1, mid-turn");
+        p.frame(Frame::Other(result.clone()), &mut cx); // turn 1 ends: its end is deferred
+        p.command(Command::Prompt { text: "two".into() }, &mut cx); // turn 2 runs
+        answer(&mut p, &mut cx, 1, 100); // the delayed mid-turn answer of turn 1
+        assert_eq!(
+            ctx_asks(&cx),
+            ["aura-ctx-1", "aura-ctx-2"],
+            "the deferred one"
+        );
+        answer(&mut p, &mut cx, 2, 150); // answered while turn 2 runs: turn 2's context
+        assert_eq!(snapshots(&cx), [(1, 100), (2, 150)], "{:?}", cx.events);
+        p.frame(Frame::Other(result), &mut cx); // turn 2 ends: its end is asked for
+        assert_eq!(ctx_asks(&cx).len(), 3);
+        answer(&mut p, &mut cx, 3, 160);
+        assert_eq!(snapshots(&cx), [(1, 100), (2, 150), (2, 160)]);
+    }
+
+    /// A tool call's input streams (a file being written): its size reaches the live token count
+    /// as `ToolInput` (every 64 bytes, the rest at the block's end), never as text, and all of it
+    /// before the call's real usage replaces the estimate.
+    #[test]
+    fn streamed_tool_input_is_counted_in_bytes_before_the_call_usage() {
+        let se =
+            |ev: Value| json!({"type": "stream_event", "parent_tool_use_id": null, "event": ev});
+        let parts = [
+            "{\"file_path\": \"/w/a.rs\", ",
+            "\"content\": \"",
+            &"x".repeat(100),
+            "\"}",
+        ];
+        let mut frames = vec![
+            se(
+                json!({"type": "message_start", "message": {"id": "m1", "model": "claude-haiku-5-5", "usage": {"input_tokens": 3, "output_tokens": 1}}}),
+            ),
+            se(
+                json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Write", "input": {}}}),
+            ),
+        ];
+        for p in parts {
+            frames.push(se(json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": p}})));
+        }
+        frames.push(se(json!({"type": "content_block_stop", "index": 0})));
+        frames.push(json!({"type": "assistant", "message": {"id": "m1", "model": "claude-haiku-5-5",
+            "content": [{"type": "tool_use", "id": "toolu_1", "name": "Write", "input": {"file_path": "/w/a.rs", "content": "x"}}]}}));
+        frames.push(se(json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 61}})));
+        let (_, cx) = after_init(&frames);
+        let total: usize = parts.iter().map(|p| p.len()).sum();
+        let sizes: Vec<u64> = cx
+            .events
+            .iter()
+            .filter_map(|e| match e.body {
+                Body::ToolInput { bytes } => Some(bytes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sizes.iter().sum::<u64>(), total as u64, "{sizes:?}");
+        assert!(sizes.len() >= 2 && sizes[0] >= TOOL_INPUT_STEP, "{sizes:?}");
+        let pos = |f: &dyn Fn(&Body) -> bool| cx.events.iter().position(|e| f(&e.body));
+        let last_input = cx
+            .events
+            .iter()
+            .rposition(|e| matches!(e.body, Body::ToolInput { .. }))
+            .unwrap();
+        assert!(last_input < pos(&|b| matches!(b, Body::ToolCall { .. })).unwrap());
+        assert!(
+            last_input
+                < pos(&|b| matches!(
+                    b,
+                    Body::Usage {
+                        output: Some(61),
+                        ..
+                    }
+                ))
+                .unwrap()
+        );
+        assert!(!cx
+            .events
+            .iter()
+            .any(|e| matches!(&e.body, Body::Chunk { text, .. } if text.contains("file_path"))));
     }
 }

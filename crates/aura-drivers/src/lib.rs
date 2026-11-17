@@ -9,14 +9,17 @@
 //! owns the child (own process group, one task per stream, one writer) and always reaps it.
 
 pub mod acp;
+mod acp_context;
 pub mod claude_context;
 pub mod claude_stream;
 pub mod codex_app_server;
+mod codex_context;
 pub mod grokhome;
 pub mod host;
 pub mod launch;
 pub mod proto;
 pub mod session;
+pub mod timing;
 
 use anyhow::Result;
 use aura_core::event::{Event, PermKind};
@@ -58,8 +61,9 @@ pub enum Command {
     SetModel {
         model: String,
     },
-    /// Ask the agent for a breakdown of its context window now (Claude Code only; the answer
-    /// arrives as a `context_usage` event). Every other driver ignores it.
+    /// Ask the agent for a breakdown of its context window now (the answer arrives as a
+    /// `context_usage` event): Claude Code's own, an ACP agent's own report (qwen) or what it has
+    /// reported so far. The Codex driver ignores it.
     ContextUsage,
     Close,
 }

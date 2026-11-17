@@ -88,7 +88,7 @@
 .sx-seg.base { background: var(--line-2); }
 .sx-seg.h { background: repeating-linear-gradient(135deg, var(--bar) 0 2px, var(--line) 2px 6px); color: var(--ink); }
 .sx-seg.live { background: var(--accent-fill); color: var(--on-accent); animation: pulse 2.4s infinite; }
-.sx-mk { position: absolute; left: 80%; top: -3px; bottom: -3px; width: 2px; background: var(--attn); }
+.sx-mk { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--attn); }
 .sx-rl { position: relative; height: 14px; margin-top: 2px; font-size: 10px; color: var(--ink-3); }
 .sx-rl span { position: absolute; top: 1px; white-space: nowrap; }
 .sx-rl .cmp { left: 80%; transform: translateX(-100%); color: var(--attn); font-weight: 600; letter-spacing: .06em; padding-right: 6px; }

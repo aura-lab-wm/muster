@@ -1,47 +1,61 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
+import { queries, visibleInterval } from "../api/query";
 import type { RoutesDoc } from "../api/types";
 
-/** A route document carries each route's plan use and limit, which change as windows fill and reset. */
-export const ROUTES_TTL_MS = 15_000;
-/** How often a mounted screen asks again. */
+/**
+ * A route document carries each route's plan use and limit. Plan use moves after a turn (a turn's end makes that
+ * agent's documents stale at once, see `api/queries.ts`) and a limit lifts at its reset time (checked on every read),
+ * so a held document is good for a minute otherwise.
+ */
+export const ROUTES_TTL_MS = 60_000;
+/** How often a mounted screen checks its documents (a fresh one costs no request). */
 export const ROUTES_REFRESH_MS = 20_000;
 
-interface Entry { p: Promise<RoutesDoc>; at: number; doc?: RoutesDoc }
-const cache = new Map<string, Entry>();
+const keyOf = (agent: string, build?: string | null) => `routes:${agent}${build ? `|${build}` : ""}`;
 
-/** Stale after the TTL, or once any limit it shows has passed its reset time. */
-function stale(e: Entry, now: number): boolean {
-  // a request still in flight is the answer to every caller: a slow one is never asked twice
-  if (!e.doc) return false;
-  if (now - e.at >= ROUTES_TTL_MS) return true;
-  return !!e.doc?.routes.some((r) => r.limit?.resets_at != null && r.limit.resets_at * 1000 <= now);
+/** A limit it shows has passed its reset time: the document must be read again whatever its age. */
+function resetPassed(d: RoutesDoc | undefined, now: number): boolean {
+  return !!d?.routes.some((r) => r.limit?.resets_at != null && r.limit.resets_at * 1000 <= now);
 }
 
 /** The routes of an agent; with `build`, the plan use read for the account that build would launch with. */
 export function loadRoutes(agent: string, build?: string | null): Promise<RoutesDoc> {
-  const now = Date.now();
-  const k = build ? `${agent}|${build}` : agent;
-  let e = cache.get(k);
-  if (!e || stale(e, now)) {
-    const p = api.routes(agent, build);
-    const entry: Entry = { p, at: now };
-    p.then((d) => { entry.doc = d; }, () => { if (cache.get(k) === entry) cache.delete(k); });
-    cache.set(k, entry);
-    e = entry;
-  }
-  return e.p;
+  const k = keyOf(agent, build);
+  // a request still in flight is the answer to every caller: a slow one is never asked twice
+  const force = !queries.loading(k) && resetPassed(queries.peek<RoutesDoc>(k), Date.now());
+  return queries.fetch(k, () => api.routes(agent, build), { staleMs: ROUTES_TTL_MS, force });
 }
 
+/** The document held for an agent (and build), if any: what a screen paints before it asks again. */
+export function peekRoutes(agent: string, build?: string | null): RoutesDoc | undefined {
+  return queries.peek<RoutesDoc>(keyOf(agent, build));
+}
+
+/** Every held document of these agents (all builds) is stale: the next read asks the server. */
+export function invalidateRoutes(agent?: string): void {
+  queries.invalidate((k) => k.startsWith("routes:") && (agent === undefined || k === keyOf(agent) || k.startsWith(`${keyOf(agent)}|`)));
+}
+
+/** Forget every held document (tests). */
 export function clearRoutesCache(): void {
-  cache.clear();
+  queries.drop((k) => k.startsWith("routes:"));
+}
+
+/**
+ * The build a screen should ask the routes of: none when it is the agent's first build, because the server answers a
+ * request with no build for that one, so the plain document already is that build's (and one request serves both).
+ */
+export function routesBuild(builds: { name: string }[] | undefined, build: string | null | undefined): string | null {
+  if (!build) return null;
+  return builds?.[0]?.name === build ? null : build;
 }
 
 export function useRoutes(agent: string | null | undefined): RoutesDoc | null {
-  const [doc, setDoc] = useState<RoutesDoc | null>(null);
+  const [doc, setDoc] = useState<RoutesDoc | null>(() => (agent ? peekRoutes(agent) ?? null : null));
   useEffect(() => {
     let live = true;
-    setDoc(null);
+    setDoc(agent ? peekRoutes(agent) ?? null : null);
     if (agent) loadRoutes(agent).then((d) => live && setDoc(d)).catch(() => undefined);
     return () => { live = false; };
   }, [agent]);
@@ -61,33 +75,49 @@ export function pullRoutes(names: string[], first: string | null | undefined, on
   return lead ? one(lead).then(others) : others();
 }
 
-/** The route documents of these agents, asked for again while the screen stays open so a route
+/** The held documents of these agents: a screen opened again paints them while it asks again. */
+function held(names: string[]): Record<string, RoutesDoc> {
+  const out: Record<string, RoutesDoc> = {};
+  for (const n of names) { const d = peekRoutes(n); if (d) out[n] = d; }
+  return out;
+}
+
+/** A newer document for any of these agents (another screen's read, or a turn's end) reaches this one too. */
+function follow(names: string[], onDoc: (name: string, d: RoutesDoc) => void): () => void {
+  const offs = names.map((n) => queries.subscribe(keyOf(n), () => { const d = peekRoutes(n); if (d) onDoc(n, d); }));
+  return () => offs.forEach((off) => off());
+}
+
+/** The route documents of these agents, asked for again while the screen stays open and visible, so a route
  *  that reached its limit becomes selectable after the reset without a reload. */
 export function useRouteDocs(names: string[], first?: string | null): Record<string, RoutesDoc> {
-  const [docs, setDocs] = useState<Record<string, RoutesDoc>>({});
+  const [docs, setDocs] = useState<Record<string, RoutesDoc>>(() => held(names));
   const key = names.join("\n");
   useEffect(() => {
     let live = true;
-    const pull = () => void pullRoutes(names, first, (n, d) => live && setDocs((x) => (x[n] === d ? x : { ...x, [n]: d })));
+    const put = (n: string, d: RoutesDoc) => live && setDocs((x) => (x[n] === d ? x : { ...x, [n]: d }));
+    setDocs((x) => { const h = held(names); return names.every((n) => x[n] === h[n]) && Object.keys(x).length === Object.keys(h).length ? x : h; });
+    const pull = () => void pullRoutes(names, first, put);
     pull();
-    const t = setInterval(pull, ROUTES_REFRESH_MS);
-    return () => { live = false; clearInterval(t); };
+    const off = follow(names, put);
+    const stop = visibleInterval(pull, ROUTES_REFRESH_MS);
+    return () => { live = false; off(); stop(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, first]);
   return docs;
 }
 
-/** The routes of one agent for one build, asked for again while mounted. Null until the first answer. */
+/** The routes of one agent for one build, asked for again while mounted and visible. Null until the first answer. */
 export function useBuildRoutes(agent: string | null | undefined, build: string | null | undefined): RoutesDoc | null {
-  const [doc, setDoc] = useState<RoutesDoc | null>(null);
+  const [doc, setDoc] = useState<RoutesDoc | null>(() => (agent && build ? peekRoutes(agent, build) ?? null : null));
   useEffect(() => {
     let live = true;
-    setDoc(null);
+    setDoc(agent && build ? peekRoutes(agent, build) ?? null : null);
     if (!agent || !build) return undefined;
     const pull = () => { loadRoutes(agent, build).then((d) => live && setDoc((x) => (x === d ? x : d))).catch(() => undefined); };
     pull();
-    const t = setInterval(pull, ROUTES_REFRESH_MS);
-    return () => { live = false; clearInterval(t); };
+    const stop = visibleInterval(pull, ROUTES_REFRESH_MS);
+    return () => { live = false; stop(); };
   }, [agent, build]);
   return doc;
 }
@@ -98,19 +128,25 @@ export function routesSettled(names: string[], have: (name: string) => boolean):
   return names.length > 0 && names.every(have);
 }
 
-/** Like `useRouteDocs`, with `settled`: every agent has answered, with its routes or a failure. */
+/** Like `useRouteDocs`, with `settled`: every agent has answered, with its routes or a failure. Documents held from
+ *  an earlier visit count as answered, so a second visit lays the screen out at once and refreshes it in place. */
 export function useRouteDocsSettled(names: string[]): { docs: Record<string, RoutesDoc>; settled: boolean } {
-  const [docs, setDocs] = useState<Record<string, RoutesDoc>>({});
+  const [docs, setDocs] = useState<Record<string, RoutesDoc>>(() => held(names));
   const [failed, setFailed] = useState<Record<string, true>>({});
   const key = names.join("\n");
   useEffect(() => {
     let live = true;
-    const pull = () => void pullRoutes(names, null,
-      (n, d) => { if (!live) return; setDocs((x) => (x[n] === d ? x : { ...x, [n]: d })); setFailed((f) => { if (!f[n]) return f; const g = { ...f }; delete g[n]; return g; }); },
-      (n) => live && setFailed((f) => (f[n] ? f : { ...f, [n]: true })));
+    const put = (n: string, d: RoutesDoc) => {
+      if (!live) return;
+      setDocs((x) => (x[n] === d ? x : { ...x, [n]: d }));
+      setFailed((f) => { if (!f[n]) return f; const g = { ...f }; delete g[n]; return g; });
+    };
+    setDocs((x) => { const h = held(names); return names.every((n) => x[n] === h[n]) && Object.keys(x).length === Object.keys(h).length ? x : h; });
+    const pull = () => void pullRoutes(names, null, put, (n) => live && setFailed((f) => (f[n] ? f : { ...f, [n]: true })));
     pull();
-    const t = setInterval(pull, ROUTES_REFRESH_MS);
-    return () => { live = false; clearInterval(t); };
+    const off = follow(names, put);
+    const stop = visibleInterval(pull, ROUTES_REFRESH_MS);
+    return () => { live = false; off(); stop(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   return { docs, settled: routesSettled(names, (n) => !!docs[n] || !!failed[n]) };

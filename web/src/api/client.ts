@@ -1,5 +1,6 @@
 // The one module that talks to the server: REST under /api/v1, WebSocket at /ws.
 // Same-origin cookies carry the session; every write carries `X-Aura: 1`.
+import { KEEP_ENDED } from "../state/history";
 import { normalizeEvents } from "./normalize";
 import type {
   AccountsDoc, AgentsDoc, Billing, Bootstrap, ChangesDoc, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
@@ -14,7 +15,33 @@ export class ApiError extends Error {
   }
 }
 
-async function req<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+// A GET already in flight for the same path is shared by every caller that asks before it returns, so a screen and
+// its panels asking for one document at mount send one request. Shared only until something may have changed: any
+// write, and any message from the server (an event, a session list), start fresh requests.
+const inflight = new Map<string, Promise<unknown>>();
+
+/** Requests begun before this call are no longer shared with later callers. */
+export function forgetInflight(): void {
+  inflight.clear();
+}
+
+function req<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+  if (method !== "GET") {
+    forgetInflight();
+    const p = send<T>(method, path, body);
+    p.then(forgetInflight, forgetInflight);
+    return p;
+  }
+  const have = inflight.get(path);
+  if (have) return have as Promise<T>;
+  const p = send<T>(method, path, body);
+  inflight.set(path, p);
+  const done = () => { if (inflight.get(path) === p) inflight.delete(path); };
+  p.then(done, done);
+  return p;
+}
+
+async function send<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
   if (method !== "GET") headers["X-Aura"] = "1";
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -39,6 +66,50 @@ async function req<T>(method: "GET" | "POST", path: string, body?: unknown): Pro
 }
 
 const enc = encodeURIComponent;
+
+// ---- session events: pages, and the first page fetched ahead on hover -------------------------------------------------------
+
+/** Events asked for per page. A page of an ended session shorter than this is the whole rest of its transcript. */
+export const EVENTS_PAGE = 5000;
+export interface EventsPage { events: SeqEvent[]; next: number; live?: boolean }
+
+function eventsPage(id: string, since: number): Promise<EventsPage> {
+  return req<{ events: unknown[]; next: number; live?: boolean }>("GET", `/sessions/${enc(id)}/events?since=${since}&limit=${EVENTS_PAGE}`).then(
+    (d): EventsPage => ({ ...d, events: normalizeEvents(d.events) }),
+  );
+}
+
+/** A prefetched first page is used by the next read of that session within this time, once. */
+const PREFETCH_MS = 15_000;
+const prefetched = new Map<string, { p: Promise<EventsPage>; at: number }>();
+/** Sessions whose whole transcript was read lately, newest first: the page most likely still holds them. */
+let read: string[] = [];
+const markRead = (id: string) => { read = [id, ...read.filter((x) => x !== id)].slice(0, KEEP_ENDED + 1); };
+
+/**
+ * Fetch a session's first page of events ahead of its opening (the pointer is on its row). Skipped when that session
+ * was read lately (its log is most likely still held) or a prefetch is already waiting.
+ */
+/** Drop prefetched pages nobody used in time (a page can hold thousands of events). */
+function pruneAhead(now: number): void {
+  for (const [k, v] of prefetched) if (now - v.at >= PREFETCH_MS) prefetched.delete(k);
+}
+
+export function prefetchEvents(id: string): void {
+  const now = Date.now();
+  pruneAhead(now);
+  const have = prefetched.get(id);
+  if (read.includes(id) || (have && Date.now() - have.at < PREFETCH_MS)) return;
+  const p = eventsPage(id, 0);
+  prefetched.set(id, { p, at: Date.now() });
+  p.catch(() => { if (prefetched.get(id)?.p === p) prefetched.delete(id); });
+}
+
+/** For tests: forget prefetches and reads. */
+export function resetEventsPrefetch(): void {
+  prefetched.clear();
+  read = [];
+}
 
 // ---- route normalisation: the contract shape, or the raw `aura routes --json` shape -------------
 
@@ -120,10 +191,14 @@ export const api = {
   money: (since: "today" | "7d") => req<MoneyDoc>("GET", `/money?since=${since}`),
   sessions: () => req<SessionSummary[]>("GET", "/sessions"),
   session: (id: string) => req<SessionDetail>("GET", `/sessions/${enc(id)}`),
-  events: (id: string, since: number) =>
-    req<{ events: unknown[]; next: number; live?: boolean }>("GET", `/sessions/${enc(id)}/events?since=${since}`).then(
-      (d): { events: SeqEvent[]; next: number; live?: boolean } => ({ ...d, events: normalizeEvents(d.events) }),
-    ),
+  /** A page of a session's events after `since`; the first page may come from a hover prefetch (see prefetchEvents). */
+  events: (id: string, since: number): Promise<EventsPage> => {
+    const pre = prefetched.get(id);
+    if (pre) prefetched.delete(id);
+    pruneAhead(Date.now());
+    if (since === 0) markRead(id);
+    return pre && since === 0 && Date.now() - pre.at < PREFETCH_MS ? pre.p : eventsPage(id, since);
+  },
   createSession: (b: NewSession) => req<{ id: string }>("POST", "/sessions", b),
   prompt: (id: string, text: string) => req<{ turn: number | null }>("POST", `/sessions/${enc(id)}/prompt`, { text }),
   steer: (id: string, text: string) => req<{ ok: boolean }>("POST", `/sessions/${enc(id)}/steer`, { text }),
@@ -149,6 +224,14 @@ export interface Socket {
   close(): void;
 }
 
+const taps = new Set<(m: WsMessage) => void>();
+
+/** Every message of the app's socket, before the store sees it (the query cache invalidates on it). */
+export function onWsMessage(fn: (m: WsMessage) => void): () => void {
+  taps.add(fn);
+  return () => { taps.delete(fn); };
+}
+
 /** Opens /ws (same origin) and reconnects with backoff. `onOpen` fires on every (re)connect so the
  *  caller can replay missed events with `api.events(id, since)`. */
 export function connectWs(handlers: {
@@ -171,10 +254,21 @@ export function connectWs(handlers: {
       handlers.onOpen();
     };
     ws.onmessage = (e) => {
+      let m: WsMessage;
       try {
-        handlers.onMessage(JSON.parse(String(e.data)) as WsMessage);
+        m = JSON.parse(String(e.data)) as WsMessage;
       } catch {
-        /* ignore a malformed frame */
+        return; /* ignore a malformed frame */
+      }
+      // the server says something changed: a GET begun before this message is not shared any more
+      forgetInflight();
+      for (const tap of [...taps]) {
+        try { tap(m); } catch { /* a tap never breaks the socket */ }
+      }
+      try {
+        handlers.onMessage(m);
+      } catch {
+        /* as before: a frame the store cannot apply is dropped */
       }
     };
     ws.onclose = () => {

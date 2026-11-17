@@ -530,7 +530,24 @@ fn sessions_context_is_the_endpoint_document_for_every_agent() {
         ids.push((agent, first["session"].as_str().unwrap().to_string()));
     }
     let h = home.path();
-    let web = Web::start(&[("AURA_HOME", h)], &[], repo.path());
+    // the agents' own config folders are read from the user's home: an empty one here
+    let user = tempfile::tempdir().unwrap();
+    let u = user.path();
+    let aura = |h: &Path, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_aura"))
+            .env("AURA_CODEX_RATE_LIMITS", "off")
+            .env("AURA_HOME", h)
+            .env("HOME", u)
+            .env("USERPROFILE", u)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let web = Web::start(
+        &[("AURA_HOME", h), ("HOME", u), ("USERPROFILE", u)],
+        &[],
+        repo.path(),
+    );
     for (agent, sid) in &ids {
         let cli = out_json(&aura(h, &["sessions", "context", &sid[..8], "--json"]));
         assert_eq!(
@@ -561,13 +578,17 @@ fn sessions_context_is_the_endpoint_document_for_every_agent() {
     ] {
         assert!(plain.contains(want), "{want}: {plain}");
     }
-    // Codex: built by aura, with what it does not report
+    // Codex: built by aura (its own total, aura's fill-in), with each section's source and what
+    // nobody reports
     let x = text(&aura(h, &["sessions", "context", &ids[1].1[..8]]));
     for want in [
         "built by aura",
-        "In context (agent total)",
+        "System, tools, rest",
         "tool calls: 5",
         "mcp__fake_docs__read_page",
+        "memory files: 0",
+        "skills 0 (0) · commands 0 (0)",
+        "sources: total agent · window agent · compaction aura · categories aura · memory aura",
         "not reported by codex: system_prompt",
     ] {
         assert!(x.contains(want), "{want}: {x}");

@@ -3,6 +3,7 @@
 // changes all derive from the normalized event stream.
 import type { AuraEvent, PermOption, PlanEntry, ToolKind, ToolStatus } from "../api/types";
 import { buildDiffView, type DiffView } from "./diff";
+import { cloneLive, familyOf, newLive, perCallDriver, report, reportIsPerCall, streamText, streamTool, view, type Family, type Kind, type LiveCount, type LiveView } from "./tokest";
 
 export interface TraceRow {
   /** Row number within its turn, 1-based. */
@@ -45,8 +46,17 @@ export interface Turn {
   contextEnd: number | null;
   costUsd: number | null;
   firstChunkT: number | null;
+  /** When the turn's output last grew (ms into the session): the writing speed ends here, not at the turn's end. */
+  lastGrowT: number | null;
+  /** The live count when it last changed (every chunk and report, not the chart's sparser samples). */
+  lastOut: number;
+  /** Output over the turn for the speed spark: the live count (estimate until the agent reports), at most every SAMPLE_MS. */
   samples: { t: number; out: number }[];
   files: Record<string, { added: number; removed: number }>;
+  /** The live count while the model writes (contract C4, ./tokest): real reports plus what streamed since. */
+  live: LiveCount;
+  /** What streamed last in this turn (cleared by a tool call): the working line's thinking/writing state. */
+  streaming: Kind | null;
 }
 
 export interface PendingPermission {
@@ -74,6 +84,10 @@ export interface SessionState {
   /** context_used at the very first usage event: system prompt and tools. */
   baseTokens: number | null;
   cacheRead: number | null;
+  /** The turn whose call gave `cacheRead` (a row with no per-call figure in a later turn is another call). */
+  cacheTurn: number | null;
+  /** Where the agent compacts, as a share of its window, from its own context report; null: it has not said. */
+  compactAt: number | null;
   rateLimits: Record<string, { usedPct: number; resetsAt: number | null }>;
   compactions: { before: number | null; after: number | null; turn: number }[];
   counts: Record<string, number>;
@@ -84,14 +98,19 @@ export interface SessionState {
   /** When the last model call that reported cache read or write usage happened (ms into the session); null if none did. */
   cacheT: number | null;
   lastSeq: number;
+  /** The tokenizer family of the session's model (the live estimate's bytes per token). */
+  family: Family;
+  /** The agent reports usage per API call (the Claude stream driver), not as turn snapshots. */
+  perCall: boolean;
 }
 
 export function initSession(id: string): SessionState {
   return {
     id, agent: null, build: null, route: null, modelReported: null,
     items: [], turns: [], open: null, plan: [], pending: [], decided: [],
-    context: null, baseTokens: null, cacheRead: null, rateLimits: {}, compactions: [],
+    context: null, baseTokens: null, cacheRead: null, cacheTurn: null, compactAt: null, rateLimits: {}, compactions: [],
     counts: {}, exitCode: undefined, truncated: false, lastT: 0, cacheT: null, lastSeq: 0,
+    family: "default", perCall: false,
   };
 }
 
@@ -100,7 +119,8 @@ const emptyUsage = (): TurnUsage => ({ input: 0, output: 0, thought: 0, cacheRea
 function openTurn(s: SessionState, t: number, prompt: string): void {
   s.turns.push({
     n: s.turns.length + 1, prompt, startT: t, endT: null, durationMs: null, stopReason: null,
-    usage: emptyUsage(), contextEnd: null, costUsd: null, firstChunkT: null, samples: [], files: {},
+    usage: emptyUsage(), contextEnd: null, costUsd: null, firstChunkT: null, lastGrowT: null, lastOut: 0, samples: [], files: {},
+    live: newLive(), streaming: null,
   });
   s.open = s.turns.length;
 }
@@ -154,6 +174,32 @@ function openThought(s: SessionState): TraceRow | null {
   return null;
 }
 
+/** The spark keeps a point at most this often (event time), and at most SAMPLE_CAP points per turn. */
+const SAMPLE_MS = 200;
+const SAMPLE_CAP = 400;
+
+/** Record the turn's live output for the speed spark; a real report is always kept. */
+function sample(s: SessionState, turn: Turn, t: number, force: boolean): void {
+  const out = view(turn.live, s.family).out;
+  const last = turn.samples[turn.samples.length - 1];
+  // the count last changed (grew, or the real report replaced the estimate), compared with the live count
+  if (out !== turn.lastOut) { turn.lastOut = out; turn.lastGrowT = t; }
+  if (last && last.t === t) { last.out = out; return; }
+  if (last && !force && t - last.t < SAMPLE_MS) return;
+  turn.samples.push({ t, out });
+  // a long turn keeps its shape at half the resolution instead of growing without bound
+  if (turn.samples.length > SAMPLE_CAP) turn.samples = turn.samples.filter((_, i, a) => i % 2 === 0 || i === a.length - 1);
+}
+
+/** Something the model wrote streamed (its text, or a tool input's size): count it toward the turn's live estimate. */
+function streamed(s: SessionState, turn: Turn, kind: Kind, what: string | number, t: number): void {
+  if (turn.firstChunkT === null) turn.firstChunkT = t;
+  if (typeof what === "number") streamTool(turn.live, what);
+  else streamText(turn.live, kind, what);
+  turn.streaming = kind;
+  sample(s, turn, t, false);
+}
+
 function inc(c: Record<string, number>, k: string): void {
   c[k] = (c[k] ?? 0) + 1;
 }
@@ -162,7 +208,7 @@ function cloneState(prev: SessionState): SessionState {
   return {
     ...prev,
     items: prev.items.map((it) => (it.k === "trace" ? { ...it, rows: it.rows.map((r) => ({ ...r })) } : it.k === "agent" ? { ...it } : it)),
-    turns: prev.turns.map((t) => ({ ...t, usage: { ...t.usage }, samples: t.samples.slice(), files: { ...t.files } })),
+    turns: prev.turns.map((t) => ({ ...t, usage: { ...t.usage }, samples: t.samples.slice(), files: { ...t.files }, live: cloneLive(t.live) })),
     pending: prev.pending.slice(),
     decided: prev.decided.slice(),
     compactions: prev.compactions.slice(),
@@ -190,6 +236,8 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
   switch (ev.type) {
     case "session_started":
       s.agent = ev.agent; s.build = ev.build; s.route = ev.route; s.modelReported = ev.model_reported;
+      s.family = familyOf(ev.model_reported, ev.agent);
+      s.perCall = perCallDriver(ev.agent, ev.capabilities);
       break;
 
     case "user_prompt": {
@@ -200,7 +248,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
 
     case "chunk": {
       const turn = turnOf(s, ev.t);
-      if (turn.firstChunkT === null) turn.firstChunkT = ev.t;
+      streamed(s, turn, ev.role === "thought" ? "thought" : "text", ev.text, ev.t);
       if (ev.role === "thought") {
         let row = openThought(s);
         if (!row) {
@@ -229,11 +277,20 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
           if (it.k === "user") break;
         }
       }
+      // the message is over: until something else streams the agent is busy with what it does not stream
+      if (s.turns.length > 0 && s.open === s.turns[s.turns.length - 1].n) s.turns[s.turns.length - 1].streaming = null;
+      break;
+    }
+
+    case "tool_input": {
+      // a tool call's input streaming (a file being written): counted, the call itself follows complete
+      streamed(s, turnOf(s, ev.t), "tool", ev.bytes, ev.t);
       break;
     }
 
     case "tool_call": {
       const turn = turnOf(s, ev.t);
+      turn.streaming = null;
       const rows = traceFor(s, turn.n);
       rows.push({
         n: rowCountIn(s, turn.n) + 1, id: ev.id, kind: ev.kind, title: ev.title,
@@ -274,8 +331,11 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       if (ev.thought != null) turn.usage.thought = ev.thought;
       if (ev.cache_read != null) turn.usage.cacheRead = ev.cache_read;
       if (ev.cache_write != null) turn.usage.cacheWrite = ev.cache_write;
-      if (ev.output != null) turn.samples.push({ t: ev.t, out: turn.usage.output });
+      // the live count: the real report replaces the estimate (added per call for a per-call driver)
+      report(turn.live, ev.output, ev.thought, reportIsPerCall(s.perCall, ev.cost_usd, ev.context_size));
+      if (ev.output != null) sample(s, turn, ev.t, true);
       if (ev.cost_usd != null) turn.costUsd = ev.cost_usd;
+      const prevUsedBefore = s.context?.used ?? null;
       if (ev.context_used != null) {
         turn.contextEnd = ev.context_used;
         if (s.baseTokens === null) s.baseTokens = ev.context_used;
@@ -283,7 +343,13 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       } else if (ev.context_size != null && s.context) {
         s.context = { ...s.context, size: ev.context_size };
       }
-      if (ev.cache_read != null) s.cacheRead = ev.cache_read;
+      // "From cache" is the context's: the last call's own figure. A row that says it has none (null) carries a
+      // turn's or a thread's running sum in cache_read, which is not the context's; an older row (no field) keeps the old rule.
+      // A new context (another call) with no per-call figure: the previous call's figure is not this one's.
+      // (another size, or a call of another turn: the same size is the same call only within its turn)
+      if (ev.context_cache_read != null) { s.cacheRead = ev.context_cache_read; s.cacheTurn = turn.n; }
+      else if (ev.context_cache_read === undefined && ev.cache_read != null) { s.cacheRead = ev.cache_read; s.cacheTurn = turn.n; }
+      else if (ev.context_cache_read === null && ev.context_used != null && (ev.context_used !== prevUsedBefore || s.cacheTurn !== turn.n)) s.cacheRead = null;
       if ((ev.cache_read ?? 0) > 0 || (ev.cache_write ?? 0) > 0) s.cacheT = Math.max(s.cacheT ?? 0, ev.t);
       break;
     }
@@ -301,6 +367,12 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       s.decided.push({ id: ev.id, option: ev.option, by: ev.by });
       break;
 
+    case "context_usage": {
+      // each report replaces the last one: compaction turned off, or no threshold reported, clears the marker
+      const { autocompact_threshold: at, autocompact_enabled: on, max } = ev.snapshot;
+      s.compactAt = on !== false && at != null && at > 0 && max > 0 && at <= max ? at / max : null;
+      break;
+    }
     case "compaction":
       s.compactions.push({ before: ev.before, after: ev.after, turn: s.open ?? s.turns.length });
       if (ev.after != null && s.context) s.context = { ...s.context, used: ev.after };
@@ -390,11 +462,62 @@ export function needsYou(all: Record<string, SessionState>): { session: string; 
   return out.sort((a, b) => a.perm.t - b.perm.t);
 }
 
-export function turnTokensPerSec(t: Turn, lastT: number): number | null {
-  const end = t.endT ?? lastT;
+/** A turn's output, thinking and whether either is still an estimate (shown "≈"): what the screens show. */
+export function liveOf(s: SessionState, t: Turn): LiveView {
+  return view(t.live, s.family);
+}
+
+/** Output tokens per second over the turn so far (the live count, so it moves while the model writes). */
+export function turnTokensPerSec(t: Turn, lastT: number, s?: SessionState): number | null {
+  // the writing speed: from the prompt until the output last grew, or until now while it may still grow; the wait
+  // after the reply (the agent's own wrap-up, e.g. its hooks) is not writing
+  const end = t.endT !== null || t.streaming === null ? t.lastGrowT ?? t.endT ?? lastT : lastT;
   const secs = (end - t.startT) / 1000;
-  if (secs <= 0 || t.usage.output <= 0) return null;
-  return t.usage.output / secs;
+  const out = s ? liveOf(s, t).out : t.usage.output;
+  if (secs <= 0 || out <= 0) return null;
+  return out / secs;
+}
+
+export type WorkingState = "thinking" | "writing" | "tool_input" | "tool" | "working" | "needs_you" | "done" | "stopped" | "error";
+
+/** The composer's working line: the last turn, live or just finished. */
+export interface WorkingView {
+  open: boolean;
+  n: number;
+  /** Event times (ms into the session). */
+  startT: number;
+  endT: number | null;
+  out: number;
+  think: number;
+  estimated: boolean;
+  thinkEstimated: boolean;
+  rate: number | null;
+  state: WorkingState;
+  /** The running tool's title (state "tool"). */
+  tool: string | null;
+}
+
+export function workingOf(s: SessionState): WorkingView | null {
+  const t = s.turns[s.turns.length - 1];
+  if (!t) return null;
+  const open = s.open === t.n;
+  const v = liveOf(s, t);
+  let state: WorkingState;
+  let tool: string | null = null;
+  if (!open) {
+    const r = (t.stopReason ?? "").toLowerCase();
+    state = r === "error" ? "error" : r === "cancelled" || r === "canceled" || r === "interrupted" ? "stopped" : "done";
+  } else if (s.pending.length > 0) state = "needs_you";
+  else {
+    for (let i = s.items.length - 1; i >= 0 && !tool; i--) {
+      const it = s.items[i];
+      if (it.turn < t.n) break;
+      if (it.k === "trace") for (let j = it.rows.length - 1; j >= 0; j--) { const r = it.rows[j]; if (r.kind !== "thought" && r.endMs === null) { tool = r.title || r.kind; break; } }
+    }
+    // nothing streaming after the model already wrote: the agent works on something it does not stream
+    state = tool ? "tool" : t.streaming === "tool" ? "tool_input" : t.streaming === "text" ? "writing" : t.streaming === "thought" || t.firstChunkT === null ? "thinking" : "working";
+  }
+  return { open, n: t.n, startT: t.startT, endT: t.endT, out: v.out, think: v.think, estimated: v.estimated, thinkEstimated: v.thinkEstimated, rate: turnTokensPerSec(t, s.lastT, s), state, tool };
 }
 
 /** Plain-language request title: what the agent wants to do. */

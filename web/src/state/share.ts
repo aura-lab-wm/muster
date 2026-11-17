@@ -3,6 +3,7 @@
 // `React.memo`. After a reduce, `shareState` puts the previous object back wherever the contents are the
 // same, so only the items that really changed are new.
 import type { Item, SessionState, Turn, TraceRow } from "./events";
+import type { Acc, LiveCount } from "./tokest";
 
 const sameRow = (a: TraceRow, b: TraceRow) =>
   a === b || (a.id === b.id && a.n === b.n && a.kind === b.kind && a.title === b.title && a.target === b.target && a.startMs === b.startMs
@@ -20,12 +21,19 @@ export function sameItem(a: Item, b: Item): boolean {
   }
 }
 
+const sameAcc = (a: Acc, b: Acc) => a.rest === b.rest && a.digits === b.digits && a.run === b.run;
+const sameLive = (a: LiveCount, b: LiveCount) =>
+  a === b || (a.base === b.base && a.baseThought === b.baseThought && a.calls === b.calls && a.callsThought === b.callsThought
+    && a.tool === b.tool && a.real === b.real && sameAcc(a.text, b.text) && sameAcc(a.thought, b.thought));
+
 function sameTurn(a: Turn, b: Turn): boolean {
   if (a === b) return true;
   if (a.n !== b.n || a.prompt !== b.prompt || a.startT !== b.startT || a.endT !== b.endT || a.durationMs !== b.durationMs || a.stopReason !== b.stopReason
     || a.contextEnd !== b.contextEnd || a.costUsd !== b.costUsd || a.firstChunkT !== b.firstChunkT || a.samples.length !== b.samples.length) return false;
   const u = a.usage, v = b.usage;
   if (u.input !== v.input || u.output !== v.output || u.thought !== v.thought || u.cacheRead !== v.cacheRead || u.cacheWrite !== v.cacheWrite) return false;
+  // the live count (./tokest) moves with every chunk, between spark samples too
+  if (a.streaming !== b.streaming || !sameLive(a.live, b.live)) return false;
   const fa = Object.keys(a.files), fb = Object.keys(b.files);
   return fa.length === fb.length && fa.every((k) => b.files[k] && a.files[k].added === b.files[k].added && a.files[k].removed === b.files[k].removed);
 }

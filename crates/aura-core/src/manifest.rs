@@ -146,12 +146,87 @@ pub struct Manifest {
     /// `aura_core::mcpconfig`).
     #[serde(default)]
     pub mcp_config: Vec<McpConfig>,
+    /// What the agent loads into its context window by itself, from its own documented
+    /// conventions, for aura's fill-in when the agent does not report it (`aura_core::ctxderive`).
+    #[serde(default)]
+    pub context: Option<ContextConv>,
+}
+
+/// Where an agent keeps what it loads into its context window by itself: instruction (memory)
+/// files, skills, custom agents, commands, and its compaction rule. Read by
+/// `aura_core::ctxderive`, which only ever reads file SIZES and skill/command frontmatter, never
+/// copies a file's text out.
+///
+/// Paths: `~/x` is in the user's home, `{aura}/x` in aura's home, anything else is relative to a
+/// project folder: a plain entry is looked up in every folder of the [`Walk`], `root:x` only at the
+/// project root (the cwd when there is none) and `cwd:x` only in the session's folder. `a|b` takes
+/// the first of the alternatives that exists. A last component `*.md` (or `*<suffix>`) takes every
+/// such file in that folder; `**/*<suffix>` also the folders below it (6 levels at most).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContextConv {
+    /// Instruction files outside the project, in the order the agent loads them.
+    #[serde(default)]
+    pub memory_user: Vec<String>,
+    /// Instruction files in the project, per folder of the walk (root first).
+    #[serde(default)]
+    pub memory_project: Vec<String>,
+    /// Which project folders the agent reads them in.
+    #[serde(default)]
+    pub walk: Walk,
+    /// A cap the agent applies to each instruction file (bytes): a larger file counts at the cap.
+    #[serde(default)]
+    pub memory_file_max_bytes: Option<u64>,
+    /// A cap the agent applies to all project instruction files together (bytes).
+    #[serde(default)]
+    pub memory_project_max_bytes: Option<u64>,
+    /// Skill folders: each subfolder holding a `SKILL.md` is one skill.
+    #[serde(default)]
+    pub skills: Vec<String>,
+    /// Custom agent (subagent) folders: each `.md`, `.toml` or `.yaml` file is one agent.
+    #[serde(default)]
+    pub agents: Vec<String>,
+    /// Custom command (prompt, workflow) folders: each `.md` or `.toml` file is one command.
+    #[serde(default)]
+    pub commands: Vec<String>,
+    /// The agent compacts at this share of its window (0..1)...
+    #[serde(default)]
+    pub compaction_ratio: Option<f64>,
+    /// ...or earlier, when fewer than this many tokens of the window are left.
+    #[serde(default)]
+    pub compaction_reserve: Option<u64>,
+    /// Builds aura derives nothing for (they run with a home of their own, e.g. Grok's lean build).
+    #[serde(default)]
+    pub skip_builds: Vec<String>,
+    /// Where each convention was read (PROVEN or INFERRED, the agent's version and source).
+    #[serde(default)]
+    pub proof: String,
+}
+
+/// The project folders an agent reads instruction files in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Walk {
+    /// Every folder from the project root (the nearest one holding `.git`) down to the cwd; the
+    /// cwd alone when there is no root or the root is the home folder.
+    #[default]
+    #[serde(rename = "root-to-cwd")]
+    RootToCwd,
+    /// As `root-to-cwd`, but with no project root the walk starts at the home folder when the cwd
+    /// is inside it (Qwen Code).
+    #[serde(rename = "root-or-home-to-cwd")]
+    RootOrHomeToCwd,
+    /// The project root and the cwd, nothing between (Copilot).
+    #[serde(rename = "root-and-cwd")]
+    RootAndCwd,
+    /// The cwd only.
+    #[serde(rename = "cwd")]
+    Cwd,
 }
 
 /// One MCP config file of an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpConfig {
-    /// The file (`~` is the home folder).
+    /// The file (`~` is the home folder). A relative path is in the project (see [`ContextConv`]
+    /// for `root:` and `cwd:`), read only where the session runs.
     pub path: String,
     /// `codex-toml` (`[mcp_servers.<name>]`) or `json-mcpServers` (`{"mcpServers": {<name>: ..}}`).
     pub format: String,
@@ -204,6 +279,24 @@ impl Manifest {
         for b in &self.builds {
             if !seen.insert(&b.name) {
                 bail!("manifest {}: duplicate build {}", self.name, b.name);
+            }
+        }
+        let none = ContextConv::default();
+        let c = self.context.as_ref().unwrap_or(&none);
+        if c.compaction_ratio.is_some_and(|r| !(r > 0.0 && r <= 1.0)) {
+            bail!("manifest {}: compaction_ratio must be in (0, 1]", self.name);
+        }
+        let entries = c
+            .memory_user
+            .iter()
+            .chain(&c.memory_project)
+            .chain(&c.skills)
+            .chain(&c.agents)
+            .chain(&c.commands)
+            .chain(self.mcp_config.iter().map(|m| &m.path));
+        for e in entries {
+            if let Err(why) = crate::ctxderive::check_entry(e) {
+                bail!("manifest {}: context path {e:?}: {why}", self.name);
             }
         }
         Ok(())

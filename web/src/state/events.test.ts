@@ -178,4 +178,38 @@ describe("usage semantics", () => {
     const s = reduceAll("s", [{ seq: 1, event: usage(1, { output: 2 }) }]);
     expect(s.turns).toHaveLength(1);
   });
+
+  it("'From cache' is the last call's own cache read, never a turn's running sum", () => {
+    // two calls each read 40k of a 93k context from the cache; the turn's sum (80k) follows with no per-call figure
+    const call = (t: number) => usage(t, { context_used: 93_000, cache_read: 40_000, context_cache_read: 40_000 } as never);
+    const sum = usage(3, { cache_read: 80_000, context_cache_read: null } as never);
+    const s = reduceAll("s", [{ seq: 1, event: user(0) }, { seq: 2, event: call(1) }, { seq: 3, event: call(2) }, { seq: 4, event: sum }]);
+    expect(s.cacheRead).toBe(40_000);
+    // a row recorded before the per-call field existed keeps the old rule
+    const old = reduceAll("s", [{ seq: 1, event: user(0) }, { seq: 2, event: usage(1, { cache_read: 7 }) }]);
+    expect(old.cacheRead).toBe(7);
+  });
+
+  it("the compaction point is the agent's own report, not a fixed 80%", () => {
+    const snap = (at: number | null, max: number): AuraEvent => ({ ...base, t: 9, type: "context_usage", snapshot: { autocompact_threshold: at, max } } as never);
+    expect(reduceAll("s", [{ seq: 1, event: user(0) }]).compactAt).toBeNull();
+    expect(reduceAll("s", [{ seq: 1, event: snap(967_000, 1_000_000) }]).compactAt).toBeCloseTo(0.967);
+    expect(reduceAll("s", [{ seq: 1, event: snap(null, 1_000_000) }]).compactAt).toBeNull();
+    // a later report replaces it: compaction switched off clears the marker
+    const off = { ...base, t: 10, type: "context_usage", snapshot: { autocompact_threshold: 800_000, autocompact_enabled: false, max: 1_000_000 } } as never;
+    expect(reduceAll("s", [{ seq: 1, event: snap(800_000, 1_000_000) }, { seq: 2, event: off }]).compactAt).toBeNull();
+  });
+
+  it("a call of the next turn with no per-call figure does not keep the last turn's, even at the same size", () => {
+    const a = usage(1, { context_used: 5_000, cache_read: 1_000, context_cache_read: 1_000 } as never);
+    const b = usage(5, { context_used: 5_000, cache_read: 9_000, context_cache_read: null } as never);
+    const s = reduceAll("s", [{ seq: 1, event: user(0) }, { seq: 2, event: a }, { seq: 3, event: end(2) }, { seq: 4, event: user(3) }, { seq: 5, event: b }]);
+    expect(s.cacheRead).toBeNull();
+  });
+
+  it("a new call with no per-call cache figure does not keep the previous call's", () => {
+    const a = usage(1, { context_used: 93_000, cache_read: 40_000, context_cache_read: 40_000 } as never);
+    const b = usage(2, { context_used: 1_000, cache_read: 41_000, context_cache_read: null } as never);
+    expect(reduceAll("s", [{ seq: 1, event: user(0) }, { seq: 2, event: a }, { seq: 3, event: b }]).cacheRead).toBeNull();
+  });
 });

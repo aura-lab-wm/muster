@@ -27,3 +27,18 @@ format = "json-mcpServers"
 [[mcp_config]]
 path = "~/.gemini/settings.json"
 format = "json-mcpServers"
+
+# The MCP config Antigravity documents (docs/mcp_servers.md: 'Global Configuration: ~/.gemini/config/mcp_config.json').
+[[mcp_config]]
+path = "~/.gemini/config/mcp_config.json"
+format = "json-mcpServers"
+
+# What Antigravity loads into its context window by itself, for aura's fill-in (aura_core::ctxderive).
+[context]
+memory_user = ["~/.gemini/GEMINI.md", "~/.gemini/AGENTS.md", "~/.gemini/config/GEMINI.md", "~/.gemini/config/AGENTS.md", "~/.gemini/config/rules/*.md"]
+memory_project = ["GEMINI.md", "AGENTS.md", "root:.agents/rules/*.md", "root:.agent/rules/*.md"]
+walk = "root-to-cwd"
+memory_file_max_bytes = 24000
+skills = ["~/.gemini/config/skills", ".agents/skills", ".agent/skills"]
+commands = ["~/.gemini/config/workflows", ".agents/workflows", ".agent/workflows"]
+proof = "PROVEN 2026-11-16 from Antigravity CLI 1.5.9's shipped docs (in the binary): Workspace Rules (GEMINI.md / AGENTS.md from the cwd up to the repository root, 24,000 bytes a file), Customization Discovery (.agents/ or .agent/ at the project root, ~/.gemini/config/ globally: rules/, skills/, workflows/), the changelog line on ~/.gemini/GEMINI.md, ~/.gemini/AGENTS.md and their ~/.gemini/config/ counterparts as global rules. Compaction: not documented, so none."

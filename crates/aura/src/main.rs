@@ -8,6 +8,7 @@ use aura_core::doctor;
 use aura_core::probe::{self, ProbeOpts};
 use aura_core::registry::Registry;
 mod accounts;
+mod live;
 mod money;
 mod report;
 mod sessions;
@@ -200,6 +201,10 @@ enum SessionsCmd {
         /// Ask a live session for a fresh breakdown (needs the running web UI; see the note)
         #[arg(long)]
         refresh: bool,
+        /// Follow the session live: one line per change (per API call, tool call, breakdown)
+        /// until it ends or Ctrl-C; with --json one JSON document per change
+        #[arg(long)]
+        watch: bool,
     },
     /// The rows of your Claude status line command for a Claude session (colours kept)
     Statusline {
@@ -254,7 +259,7 @@ fn run() -> Result<ExitCode> {
             println!();
         }
         Some(Cmd::Agents { json }) => {
-            let inv = doctor::inventory(&reg);
+            let inv = doctor::inventory_saved(&reg, &aura_core::paths::aura_home());
             let v = doctor::agents_json(&inv);
             if json {
                 print_json(&v);
@@ -378,8 +383,13 @@ fn run() -> Result<ExitCode> {
         }) => return report::session_info(&session, json),
         Some(Cmd::Sessions {
             json,
-            action: Some(SessionsCmd::Context { session, refresh }),
-        }) => return report::session_context(&reg, &session, json, refresh),
+            action:
+                Some(SessionsCmd::Context {
+                    session,
+                    refresh,
+                    watch,
+                }),
+        }) => return report::session_context(&reg, &session, json, refresh, watch),
         Some(Cmd::Sessions {
             json,
             action: Some(SessionsCmd::Changes { session }),

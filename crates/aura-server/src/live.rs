@@ -284,6 +284,8 @@ impl LState {
                 context_size,
                 cost_usd,
                 source,
+                // one call's figure: the turn's usage keeps the turn's (the series reads the row)
+                context_cache_read: _,
             } => {
                 if context_used.is_some() || context_size.is_some() {
                     let (u0, s0) = self.context.unwrap_or((None, None));
@@ -371,7 +373,14 @@ impl LState {
             }
             _ => {}
         }
+        let rev = self.ctx.rev();
         self.ctx.feed(&row);
+        if self.ctx.rev() != rev {
+            self.ctx.changed_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_millis() as u64);
+        }
         row
     }
 

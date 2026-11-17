@@ -73,6 +73,7 @@ dependencies = [
  "aura-drivers",
  "aura-server",
  "clap",
+ "libc",
  "serde_json",
  "tempfile",
  "tokio",
