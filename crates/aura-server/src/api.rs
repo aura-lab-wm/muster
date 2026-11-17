@@ -1081,8 +1081,10 @@ fn ingest(st: &AppState, lv: &Live, ev: &Event) {
 
 /// Drains one session's events into its log and the WebSocket.
 async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
-    // the session's context view goes to the WebSocket as it changes (context.rs, `Pusher`)
+    // the session's context view goes to the WebSocket as it changes (context.rs, `Pusher`); what
+    // the agent loads by itself is read on a blocking thread, never here
     let mut ctx = crate::context::Pusher::default();
+    ctx.derive(&st, &lv);
     loop {
         let due = ctx.due();
         tokio::select! {
@@ -1099,6 +1101,7 @@ async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
                     None => std::future::pending::<()>().await,
                 }
             } => ctx.fire(&st, &lv),
+            _ = ctx.landed() => ctx.derived_landed(&st, &lv),
         }
     }
     {
@@ -1113,6 +1116,15 @@ async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
     let st2 = st.clone();
     let _ = blocking(move || st2.refresh_recent()).await;
     st.publish_sessions();
+    // a derivation still on its way (a slow folder) is pushed when it lands
+    if ctx.deriving() {
+        ctx.landed().await;
+        ctx.derived_landed(&st, &lv);
+        if let Some(d) = ctx.due() {
+            tokio::time::sleep_until(d.into()).await;
+            ctx.fire(&st, &lv);
+        }
+    }
 }
 
 #[derive(Deserialize)]

@@ -603,3 +603,66 @@ async fn the_view_grows_during_a_turn_and_is_pushed_over_the_websocket() {
     assert_eq!(again, 0, "no second push of the same end");
     s.stop().await;
 }
+
+/// Astra's case on a real server: a repo with 32 links to `.` in `.github/instructions/` and no
+/// matching file. aura read what Copilot loads by itself on the session's event pump, at the
+/// session's first context push, and that walk (32^6 listings) never ended: nothing more of the
+/// session reached the WebSocket. The walk is bounded and runs off the pump now: the turn streams,
+/// and the pushed view and the read both carry what aura found (the repo's AGENTS.md).
+#[cfg(unix)]
+#[test]
+fn a_link_loop_in_the_repo_does_not_stop_the_session() {
+    use std::sync::mpsc::RecvTimeoutError;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // a runtime on its own thread: a hung pump fails the test by its timeout, it does not hang it
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let s = Srv::new(&[("copilot", fake("agent_acp.py", "turn"))]).await;
+            let inst = s.repo().join(".github/instructions");
+            std::fs::create_dir_all(&inst).unwrap();
+            for i in 0..32 {
+                std::os::unix::fs::symlink(".", inst.join(format!("l{i:02}"))).unwrap();
+            }
+            std::fs::write(s.repo().join("AGENTS.md"), "a".repeat(400)).unwrap();
+            let mut ws = s.ws().await;
+            let _ = ws.next().await;
+            let id = s.start_session("copilot", "bypass").await;
+            prompt(&s, &id, "one").await;
+            let mut seen = ws.until(|m| is_event(m, &id, "turn_end")).await;
+            let agents_md = |m: &Value| {
+                m["type"] == "context"
+                    && m["session"] == id.as_str()
+                    && m["view"]["latest"]["memory_files"]
+                        .as_array()
+                        .is_some_and(|f| {
+                            f.iter().any(|x| {
+                                x["path"]
+                                    .as_str()
+                                    .is_some_and(|p| p.ends_with("/AGENTS.md"))
+                            })
+                        })
+            };
+            if !seen.iter().any(agents_md) {
+                seen.extend(ws.until(agents_md).await);
+            }
+            let push = seen.iter().find(|m| agents_md(m)).unwrap();
+            assert_eq!(push["view"]["origins"]["memory"], "aura", "{push}");
+            let v = s.get_json(&format!("/api/v1/sessions/{id}/context")).await;
+            let mem = v["latest"]["memory_files"].as_array().unwrap();
+            assert_eq!(mem.len(), 1, "{mem:?}");
+            assert_eq!(mem[0]["tokens"], 100);
+            s.stop().await;
+        });
+        let _ = tx.send(());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(90)) {
+        Ok(()) => {}
+        Err(RecvTimeoutError::Timeout) => panic!("the session's events stopped: its pump hangs"),
+        Err(RecvTimeoutError::Disconnected) => panic!("the scenario failed (its panic is above)"),
+    }
+}
