@@ -4,6 +4,7 @@
 {"role":"agent","session":"sess-1","t":0,"text":"Checking","type":"chunk"}
 {"role":"agent","session":"sess-1","t":0,"text":" now\nok","type":"chunk"}
 {"role":"agent","session":"sess-1","t":0,"type":"message_end"}
+{"bytes":11,"session":"sess-1","t":0,"type":"tool_input"}
 {"id":"toolu_1","kind":"run","locations":[],"session":"sess-1","status":"pending","t":0,"title":"Bash: ls -la","tool":"Bash","type":"tool_call"}
 {"cache_read":1000,"cache_write":500,"context_size":null,"context_used":1503,"cost_usd":null,"input":3,"output":40,"session":"sess-1","source":"stream","t":0,"thought":12,"type":"usage"}
 {"diff":{"new":"two","old":"one","path":"/work/a.txt"},"id":"toolu_1","output_delta":"total 0","session":"sess-1","status":"ok","t":0,"type":"tool_update"}
