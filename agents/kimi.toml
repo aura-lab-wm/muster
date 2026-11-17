@@ -25,3 +25,27 @@ name = "default"
 description = "Kimi Code {version}, as installed"
 via = "~/.kimi-code/bin/kimi"
 proof = "PROVEN 2026-11-14: `kimi acp --help` = Run kimi-code as an Agent Client Protocol (ACP) server over stdio"
+
+# Read for server NAMES only. PROVEN 2026-11-16 from Kimi Code's bundled source (mcpConfig/configLoader.ts
+# resolveMcpJsonPaths): ~/.kimi-code/mcp.json, <project root>/.mcp.json, <cwd>/.kimi-code/mcp.json.
+[[mcp_config]]
+path = "~/.kimi-code/mcp.json"
+format = "json-mcpServers"
+
+[[mcp_config]]
+path = "root:.mcp.json"
+format = "json-mcpServers"
+
+[[mcp_config]]
+path = "cwd:.kimi-code/mcp.json"
+format = "json-mcpServers"
+
+# What Kimi Code loads into its context window by itself, for aura's fill-in (aura_core::ctxderive).
+[context]
+memory_user = ["~/.kimi-code/AGENTS.md", "~/.agents/AGENTS.md|.agents/agents.md"]
+memory_project = [".kimi-code/AGENTS.md", "AGENTS.md|agents.md"]
+walk = "root-to-cwd"
+skills = ["~/.kimi-code/skills", "~/.agents/skills", ".kimi-code/skills", ".agents/skills"]
+compaction_ratio = 0.85
+compaction_reserve = 50000
+proof = "PROVEN 2026-11-16 from Kimi Code's bundled source (in ~/.kimi-code/bin/kimi): the AGENTS.md loader (~/.kimi-code/AGENTS.md, then the first of ~/.agents/AGENTS.md and agents.md, then per folder from the git root to the cwd .kimi-code/AGENTS.md and the first of AGENTS.md and agents.md), skillRoots (skills, .agents/skills, .kimi-code/skills), DEFAULT_COMPACTION_CONFIG (triggerRatio 0.85, reservedContextSize 50,000). A [loop_control] override in its config.toml is not read."

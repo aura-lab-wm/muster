@@ -42,3 +42,14 @@ proof = "INFERRED: the launcher exists; its target was not read"
 [[mcp_config]]
 path = "~/.codex/config.toml"
 format = "codex-toml"
+
+# What Codex loads into its context window by itself, for aura's fill-in (aura_core::ctxderive):
+# file sizes and skill frontmatter only, never a file's text.
+[context]
+memory_user = ["~/.codex/AGENTS.override.md|.codex/AGENTS.md"]
+memory_project = ["AGENTS.override.md|AGENTS.md"]
+walk = "root-to-cwd"
+memory_project_max_bytes = 32768
+skills = ["~/.codex/skills", "~/.agents/skills", ".agents/skills"]
+commands = ["~/.codex/prompts"]
+proof = "PROVEN 2026-11-16 from the codex-cli 0.167.2 binary (strings): codex-home/src/instructions reads the global AGENTS.override.md, else AGENTS.md; core/src/agents_md.rs reads AGENTS.override.md, else AGENTS.md, per folder from the project root (project_root_markers, default .git) to the cwd, capped by project_doc_max_bytes = 32768 ('project doc exceeds remaining budget; truncating'); ext/skills scans .agents/skills. ~/.codex/skills/*/SKILL.md and ~/.codex/prompts/*.md: Antigravity 1.5.9's shipped migration guide; ~/.agents/skills: Kimi Code's ('Codex now stores its own skills there'). Compaction: no default in ~/.codex/models_cache.json (no auto_compact_token_limit on any model), so none."
