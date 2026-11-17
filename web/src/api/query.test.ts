@@ -1,0 +1,126 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { createQueryCache, keepSame, useQuery, visibleInterval } from "./query";
+
+const later = <T,>() => { let done: (v: T) => void = () => undefined; let fail: (e: Error) => void = () => undefined; const p = new Promise<T>((r, j) => { done = r; fail = j; }); return { p, done, fail }; };
+
+describe("the query cache", () => {
+  it("shares a request in flight with every caller", async () => {
+    const c = createQueryCache();
+    const fn = vi.fn(() => Promise.resolve({ n: 1 }));
+    const [a, b] = [c.fetch("k", fn), c.fetch("k", fn)];
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(await a).toBe(await b);
+  });
+  it("serves an answer younger than staleMs with no request, and asks again after", async () => {
+    let now = 1000;
+    const c = createQueryCache(() => now);
+    const fn = vi.fn(() => Promise.resolve(now));
+    await c.fetch("k", fn, { staleMs: 500 });
+    now += 400;
+    expect(await c.fetch("k", fn, { staleMs: 500 })).toBe(1000);
+    expect(fn).toHaveBeenCalledTimes(1);
+    now += 200;
+    expect(await c.fetch("k", fn, { staleMs: 500 })).toBe(1600);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+  it("an older request finishing after a newer one does not overwrite it (visits A, B, C)", async () => {
+    const c = createQueryCache();
+    const slow = later<string>();
+    void c.fetch("money", () => slow.p);
+    await c.fetch("money", () => Promise.resolve("newer"), { force: true });
+    slow.done("older");
+    await slow.p;
+    await Promise.resolve();
+    expect(c.peek("money")).toBe("newer");
+  });
+  it("keeps the held object when an answer has the same content, so nothing re-renders", async () => {
+    const c = createQueryCache();
+    const first = await c.fetch("k", () => Promise.resolve({ a: [1, 2] }));
+    const second = await c.fetch("k", () => Promise.resolve({ a: [1, 2] }), { force: true });
+    expect(second).toBe(first);
+    const third = await c.fetch("k", () => Promise.resolve({ a: [1, 3] }), { force: true });
+    expect(third).not.toBe(first);
+    expect(keepSame(undefined, 5)).toBe(5);
+  });
+  it("a failed request keeps the last answer and is asked again next time", async () => {
+    const c = createQueryCache();
+    await c.fetch("k", () => Promise.resolve(1));
+    await expect(c.fetch("k", () => Promise.reject(new Error("down")), { force: true })).rejects.toThrow("down");
+    expect(c.peek("k")).toBe(1);
+    expect(c.error("k")).toBe("down");
+    expect(await c.fetch("k", () => Promise.resolve(2))).toBe(2);
+    expect(c.error("k")).toBeUndefined();
+  });
+  it("invalidation asks again only for a key a screen is showing", async () => {
+    const c = createQueryCache();
+    const shown = vi.fn(() => Promise.resolve("s"));
+    const hidden = vi.fn(() => Promise.resolve("h"));
+    await c.fetch("shown", shown, { staleMs: 60_000 });
+    await c.fetch("hidden", hidden, { staleMs: 60_000 });
+    const off = c.subscribe("shown", () => undefined);
+    c.invalidate((k) => k === "shown" || k === "hidden");
+    expect(shown).toHaveBeenCalledTimes(2);
+    expect(hidden).toHaveBeenCalledTimes(1);
+    expect(c.fresh("hidden", 60_000)).toBe(false); // its next read asks
+    off();
+  });
+  it("an answer stored from elsewhere is shared and wins over a request begun before it", async () => {
+    const c = createQueryCache();
+    const slow = later<string>();
+    void c.fetch("money:today", () => slow.p);
+    const seen: unknown[] = [];
+    c.subscribe("money:today", () => seen.push(c.peek("money:today")));
+    c.set("money:today", "from the bar");
+    slow.done("late");
+    await slow.p;
+    await Promise.resolve();
+    expect(c.peek("money:today")).toBe("from the bar");
+    expect(seen).toEqual(["from the bar"]);
+  });
+});
+
+describe("a screen on the cache", () => {
+  it("paints the held answer on its first render, before any request", () => {
+    const c = createQueryCache();
+    c.set("fleet", ["claude", "codex"]);
+    const View = () => {
+      const q = useQuery<string[]>("fleet", () => new Promise(() => undefined), { cache: c });
+      return createElement("p", null, q.data ? q.data.join(",") : "skeleton");
+    };
+    expect(renderToStaticMarkup(createElement(View))).toBe("<p>claude,codex</p>");
+  });
+});
+
+describe("polls", () => {
+  const fakeDoc = () => {
+    const ls = new Set<() => void>();
+    return {
+      visibilityState: "visible" as DocumentVisibilityState,
+      addEventListener: (_: string, f: () => void) => ls.add(f),
+      removeEventListener: (_: string, f: () => void) => ls.delete(f),
+      fire() { ls.forEach((f) => f()); },
+    };
+  };
+  it("do not run while the page is hidden, and catch up once when it shows", () => {
+    vi.useFakeTimers();
+    const doc = fakeDoc();
+    const fn = vi.fn();
+    const stop = visibleInterval(fn, 1000, doc as unknown as Document);
+    vi.advanceTimersByTime(2000);
+    expect(fn).toHaveBeenCalledTimes(2);
+    doc.visibilityState = "hidden";
+    vi.advanceTimersByTime(10_000);
+    expect(fn).toHaveBeenCalledTimes(2);
+    doc.visibilityState = "visible";
+    doc.fire();
+    expect(fn).toHaveBeenCalledTimes(3); // one catch-up, not ten
+    doc.fire();
+    expect(fn).toHaveBeenCalledTimes(3);
+    stop();
+    vi.advanceTimersByTime(5000);
+    expect(fn).toHaveBeenCalledTimes(3);
+    vi.useRealTimers();
+  });
+});
