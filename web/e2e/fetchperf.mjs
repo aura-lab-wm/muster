@@ -137,18 +137,24 @@ try {
     }
   }
 
-  // ---- what a revisit shows in its first moments: a screenshot taken right after the click (FETCH_SHOTS=<dir>) --------
+  // ---- what a revisit shows while the server is slow (FETCH_SHOTS=<dir>): every API answer held back FETCH_SHOT_DELAY_MS
+  // (default 800, about a cold server's), a screenshot 300 ms after the click (after the screen's fade-in) ---------------
   if (process.env.FETCH_SHOTS) {
     fs.mkdirSync(process.env.FETCH_SHOTS, { recursive: true });
-    for (const s of SCREENS.filter((x) => x.name === "fleet" || x.name === "routes")) {
+    const delay = Number(process.env.FETCH_SHOT_DELAY_MS ?? 800);
+    const hold = (r) => (r.request().method() === "GET" ? new Promise((ok) => setTimeout(ok, delay)).then(() => r.continue()) : r.continue());
+    await page.route("**/api/v1/**", hold);
+    for (const s of SCREENS.filter((x) => ["routes", "fleet", "money", "doctor"].includes(x.name))) {
       await page.evaluate(() => { window.location.hash = "#/sessions"; });
       await page.waitForSelector(".sx-msg");
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(400);
       await page.evaluate((sel) => document.querySelector(sel).click(), s.nav);
+      await page.waitForTimeout(300);
       await page.screenshot({ path: path.join(process.env.FETCH_SHOTS, `revisit-${s.name}.png`) });
       result.shots = [...(result.shots ?? []), `revisit-${s.name}.png`];
-      await page.waitForTimeout(2000);
+      await page.waitForTimeout(delay + 1500);
     }
+    await page.unroute("**/api/v1/**", hold);
   }
 
   // ---- open an earlier session from the rail (a different one from the one shown) ----------------------------------------
