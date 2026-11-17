@@ -27,6 +27,7 @@ import { chargedLine } from "../state/charged";
 import { sessionWindows } from "../state/weekly";
 import { useAsync, useStoreActions, useStoreSel, type History, type SessionRow } from "../state/store";
 import { useClockText } from "../state/clock";
+import { changesRetryDue, useSession } from "../api/queries";
 import { answerRequest, answeringSessions, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
 import { usePending } from "../state/pending";
 import { closeSession } from "../state/closing";
@@ -620,7 +621,7 @@ function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefin
 
 /** An ended session with no stored events: say so, and still show what was recorded per turn. */
 function LegacyTurns({ summary }: { summary: SessionRow }) {
-  const { data, error } = useAsync(() => api.session(summary.id), [summary.id]);
+  const { data, error } = useSession(summary.id);
   const turns = data?.turns ?? [];
   const metered = summary.billing === "metered";
   const cols = { gridTemplateColumns: "56px repeat(4, minmax(0, 1fr))", minWidth: 0 } as const;
@@ -924,7 +925,7 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
 }, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT);
 
 function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
-  const det = useAsync(() => api.session(summary.id), [summary.id]).data;
+  const det = useSession(summary.id).data;
   const turn = log.turns[log.turns.length - 1];
   const ended = isEnded(summary);
   const live = log.open !== null && !ended;
@@ -965,7 +966,7 @@ function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
 /** Memoised: of the log it reads only the turns. */
 const MoneySec = memo(function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const money = useStoreSel((c) => c.money);
-  const det = useAsync(() => api.session(summary.id), [summary.id]).data;
+  const det = useSession(summary.id).data;
   const turn = log.turns[log.turns.length - 1];
   const ended = isEnded(summary);
   const rec = det?.turns[det.turns.length - 1];
@@ -1018,7 +1019,7 @@ const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: Session
   const { data, error } = useAsync(() => api.changes(summary.id), [summary.id, key, tick]);
   const behind = log.open === null && done > 0 && (data?.turns.length ?? 0) < done;
   useEffect(() => {
-    if (!behind || tick >= 8) return;
+    if (!changesRetryDue(behind, tick, summary.ended_at)) return;
     const t = setTimeout(() => setTick((x) => x + 1), 1500);
     return () => clearTimeout(t);
   }, [behind, tick, data]);
