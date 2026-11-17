@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ContextPoint, ContextPush, ContextView } from "../api/types";
-import { applyPush, createContextFeed, type FeedState } from "./useContextView";
+import { applyPush, createContextFeed, RETRY_MAX_MS, retryDelay, type FeedState } from "./useContextView";
 
 const ID = "0b7d6c1e-8a3f-4c52-9d10-1f2e3a4b5c6d";
 const pt = (n: number, total: number, extra: Partial<ContextPoint> = {}): ContextPoint => ({ n, turn: 1, call: n, t: n, total, cache_read: null, trimmed: false, ...extra });
@@ -40,18 +40,20 @@ describe("a context push", () => {
   });
 });
 
-/** A fake server: reads answer when `answer()` is called; pushes go through `send`. */
+/** A fake server: reads answer when `answer()` is called (or fail on `fail()`); pushes go through `send`. */
 function rig(first: ContextView) {
-  const reads: ((v: ContextView) => void)[] = [];
+  const reads: { res: (v: ContextView) => void; rej: (e: Error) => void }[] = [];
   let listener: ((m: ContextPush | null) => void) | null = null;
   const states: FeedState[] = [];
   let next = first;
-  const feed = createContextFeed(ID, () => new Promise<ContextView>((res) => reads.push(res)), (l) => { listener = l; return () => { listener = null; }; }, (s) => states.push(s));
-  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const feed = createContextFeed(ID, () => new Promise<ContextView>((res, rej) => reads.push({ res, rej })), (l) => { listener = l; return () => { listener = null; }; }, (s) => states.push(s));
+  // promise callbacks only (no timer), so it works under fake timers too
+  const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
   return {
     feed, states, reads,
     setNext: (v: ContextView) => { next = v; },
-    answer: async () => { const r = reads.shift(); r?.(next); await flush(); },
+    answer: async () => { const r = reads.shift(); r?.res(next); await flush(); },
+    fail: async (msg = "HTTP 502") => { const r = reads.shift(); r?.rej(new Error(msg)); await flush(); },
     send: (m: ContextPush | null) => listener?.(m),
     last: () => states[states.length - 1],
     subscribed: () => listener !== null,
@@ -108,5 +110,79 @@ describe("the Context window's live feed", () => {
     r.feed.refresh();
     expect(r.reads.length).toBe(0);
     expect(r.states.length).toBe(n);
+  });
+});
+
+describe("the Context window after a failed first read", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  it("a valid push reads again: one failed GET and a push is not an empty page forever", async () => {
+    vi.useFakeTimers();
+    const r = rig(doc(1, [pt(1, 10)]));
+    await r.fail("connection refused");
+    expect(r.last().view).toBeNull();
+    expect(r.last().error).toBe("connection refused");
+    r.send(push(2, 2, [pt(2, 20)]));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(r.reads.length).toBe(1);
+    await r.answer();
+    expect(r.last().view?.series.map((p) => p.total)).toEqual([10, 20]); // the read, then the push that asked for it
+    expect(r.last().error).toBeNull();
+    r.feed.close();
+  });
+  it("waits longer after each failed read, never more than RETRY_MAX_MS, and asks again only while pushes come", async () => {
+    vi.useFakeTimers();
+    expect([1, 2, 3, 4, 5, 6, 50].map(retryDelay)).toEqual([1000, 2000, 4000, 8000, 16000, RETRY_MAX_MS, RETRY_MAX_MS]);
+    const r = rig(doc(1, [pt(1, 10)]));
+    await r.fail();
+    r.send(push(2, 2, [pt(2, 20)]));
+    r.send(push(3, 3, [pt(3, 30)])); // a burst of pushes asks once
+    await vi.advanceTimersByTimeAsync(retryDelay(1) - 1);
+    expect(r.reads.length).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.reads.length).toBe(1);
+    await r.fail();
+    // no push since that read began: nothing more is asked, however long the page stays open
+    await vi.advanceTimersByTimeAsync(10 * RETRY_MAX_MS);
+    expect(r.reads.length).toBe(0);
+    r.send(push(4, 4, [pt(4, 40)]));
+    await vi.advanceTimersByTimeAsync(retryDelay(2) - 1);
+    expect(r.reads.length).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.reads.length).toBe(1);
+    // a push while that read is on its way: when it fails too, the next read is due after the third wait
+    r.send(push(5, 5, [pt(5, 50)]));
+    await r.fail();
+    await vi.advanceTimersByTimeAsync(retryDelay(3) - 1);
+    expect(r.reads.length).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(r.reads.length).toBe(1);
+    r.setNext(doc(3, [pt(1, 10), pt(2, 20), pt(3, 30)]));
+    await r.answer();
+    expect(r.last().view?.series.map((p) => p.total)).toEqual([10, 20, 30, 40, 50]);
+    r.feed.close();
+  });
+  it("Refresh during the wait reads at once and only once; close stops the wait", async () => {
+    vi.useFakeTimers();
+    const r = rig(doc(1, [pt(1, 10)]));
+    await r.fail();
+    r.send(push(2, 2, [pt(2, 20)]));
+    r.feed.refresh();
+    expect(r.reads.length).toBe(1);
+    await vi.advanceTimersByTimeAsync(RETRY_MAX_MS);
+    expect(r.reads.length).toBe(1);
+    await r.fail();
+    r.send(push(3, 3, [pt(3, 30)]));
+    r.feed.close();
+    await vi.advanceTimersByTimeAsync(RETRY_MAX_MS);
+    expect(r.reads.length).toBe(0);
+  });
+  it("another session's pushes do not ask for this one's view", async () => {
+    vi.useFakeTimers();
+    const r = rig(doc(1, [pt(1, 10)]));
+    await r.fail();
+    r.send(push(2, 2, [pt(2, 20)], 200, "other"));
+    await vi.advanceTimersByTimeAsync(RETRY_MAX_MS);
+    expect(r.reads.length).toBe(0);
+    r.feed.close();
   });
 });
