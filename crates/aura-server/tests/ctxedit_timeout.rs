@@ -30,7 +30,7 @@ async fn an_agent_that_never_answers_keeps_edits_and_turns_stopped() {
         .await;
     assert_eq!(r.status(), 409);
     let e = s.get_json(&format!("{base}/edit")).await;
-    assert_eq!(e["gate"], "blocked", "{e}");
+    assert_eq!(e["gate"], "stopped", "{e}");
     let r = s
         .post(
             &format!("{base}/apply"),

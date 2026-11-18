@@ -493,13 +493,14 @@ impl<P: Proto> Driver for ProtoDriver<P> {
         }
     }
 
+    /// Idempotent: a driver already killed (or never started) has nothing left to end.
     async fn kill(&mut self) -> Result<ExitInfo> {
         if let Some(tx) = self.cmd_tx.take() {
             let _ = tx.send(Req::Kill).await;
         }
         match self.join.take() {
             Some(j) => j.await.map_err(|e| anyhow!("session task failed: {e}")),
-            None => bail!("session not started"),
+            None => Ok(ExitInfo::default()),
         }
     }
 
@@ -746,12 +747,15 @@ async fn actor<P: Proto>(
         }
     }
 
-    // The child has exited (or is being killed). Stragglers that inherited the pipes die with
-    // the group; whatever is still buffered on stdout is read for a moment.
-    host.kill_group();
+    // The child has exited (or is being killed). While it is not reaped, stragglers that
+    // inherited the pipes die with its group; once it is reaped its pid (the group's id) may be
+    // reused, so nothing is signalled by number again (the Windows job, an owned handle, ends the
+    // stragglers in `mark_reaped`). Whatever is still buffered on stdout is read for a moment.
     if status.is_none() {
+        host.kill_group();
         status = (&mut host.exit).await.ok();
     }
+    host.mark_reaped();
     let drain_until = Instant::now() + Duration::from_millis(300);
     while stdout_open {
         match tokio::time::timeout_at(drain_until.into(), host.rx.recv()).await {

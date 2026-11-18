@@ -104,7 +104,7 @@ async fn reconcile_brings_the_original_conversation_back_and_turns_go_on() {
     // the restart and its recovery both lose the conversation: stopped
     let (st, v) = post(&s, &format!("{base}/apply"), json!({"append_prompt": "x"})).await;
     assert_eq!(st, 409, "{v}");
-    assert_eq!(edit(&s, &id).await["gate"], "blocked");
+    assert_eq!(edit(&s, &id).await["gate"], "stopped");
     let (st, v) = post(
         &s,
         &format!("/api/v1/sessions/{id}/prompt"),
@@ -146,7 +146,7 @@ async fn reconcile_never_accepts_a_lost_conversation() {
     assert_eq!(st, 409);
     let (st, v) = post(&s, &format!("{base}/reconcile"), json!({})).await;
     assert_eq!(st, 409, "{v}");
-    assert_eq!(edit(&s, &id).await["gate"], "blocked");
+    assert_eq!(edit(&s, &id).await["gate"], "stopped");
     s.stop().await;
 }
 

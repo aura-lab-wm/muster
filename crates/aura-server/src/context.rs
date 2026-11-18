@@ -118,8 +118,11 @@ pub(crate) struct ContextAgg {
     /// it: a driver sends them only when they changed, and the view never carries them (the layer
     /// drawers ask for one item at a time).
     pub(crate) details: Option<Value>,
-    /// Breakdowns received (a context edit waits for the next one).
+    /// Breakdowns received.
     pub(crate) snapshots: u64,
+    /// The last breakdowns that answered a request asked by id (`Command::ContextRequest`), with
+    /// that id: a context edit takes only the answer to its own request.
+    answers: VecDeque<(String, Value)>,
     /// The context versions the session's events announced: `{n, reason, summary, applied_via,
     /// turn, at_point, total_before, total_after, restored_from}`.
     versions: Vec<Value>,
@@ -196,6 +199,15 @@ impl ContextAgg {
     /// The agent's latest breakdown (without its itemised lists).
     pub(crate) fn latest(&self) -> Option<&Value> {
         self.latest.as_ref()
+    }
+
+    /// The breakdown that answered request `id`, if it came.
+    pub(crate) fn answer(&self, id: &str) -> Option<&Value> {
+        self.answers
+            .iter()
+            .rev()
+            .find(|(r, _)| r == id)
+            .map(|(_, v)| v)
     }
 
     /// What the agent last reported about compaction (its latest snapshot), if anything.
@@ -276,6 +288,12 @@ impl ContextAgg {
                     }
                 }
                 self.snapshots += 1;
+                if let Some(r) = snap["request"].as_str() {
+                    self.answers.push_back((r.to_string(), snap.clone()));
+                    while self.answers.len() > 8 {
+                        self.answers.pop_front();
+                    }
+                }
                 self.latest = Some(snap);
                 self.latest_in_turn = self.open;
                 true

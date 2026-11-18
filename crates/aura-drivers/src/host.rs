@@ -196,7 +196,9 @@ impl Host {
 
     /// The child has been waited on; its pid may be reused, so the group is never signalled again.
     pub fn mark_reaped(&mut self) {
-        self.reaped = true;
+        if std::mem::replace(&mut self.reaped, true) {
+            return;
+        }
         if self.pid != 0 {
             // Windows: closes the Job Object (ends any straggler); Unix: nothing.
             proc::release(self.pid);

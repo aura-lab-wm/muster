@@ -599,6 +599,8 @@ fn qwen_report(r: &Value, home: &str) -> Option<ContextSnapshot> {
     let estimated = u.get("isEstimated").and_then(Value::as_bool) == Some(true);
     Some(ContextSnapshot {
         details: None,
+        request: None,
+        mcp_answered: false,
         turn: 0,
         source: format!(
             "qwen/status/session/context_usage{}",

@@ -128,6 +128,11 @@ impl Stream {
         self.0.lock().await.opened
     }
 
+    /// The session's clock now (ms).
+    pub async fn elapsed_ms(&self) -> u64 {
+        self.0.lock().await.opened.elapsed().as_millis() as u64
+    }
+
     /// The "You" line of a prompt, in order with the agent's events.
     pub async fn user_prompt(&self, session: &str, text: &str, steer: bool) {
         let t = self.0.lock().await.opened.elapsed().as_millis() as u64;
@@ -143,13 +148,14 @@ impl Stream {
     }
 }
 
-/// One agent process of the session (the first, or one a restart started). Its `Exited` reaches
-/// the session only while it is the session's agent: an agent aura stopped to restart is
-/// `retired` (its exit is not the session's end), and a restarted one is on `probation` until the
-/// restart is confirmed (its exit is held back, then dropped if the restart is rolled back or let
-/// through when it is confirmed or given up on).
-#[derive(Default)]
+/// One agent process of the session (the first, or one a restart started): its generation.
+/// Its events reach the session only while it is the session's agent: once `retired` (aura
+/// stopped or killed it), everything it still sends, its buffered breakdowns and notices
+/// included, is dropped. A restarted one is on `probation` until the restart is confirmed: its
+/// exit is held back (then dropped if it is retired, or let through when it is confirmed), while
+/// [`AgentState`] says at once that it ended.
 struct Gen {
+    id: u64,
     retired: bool,
     probation: bool,
     parked: Option<Event>,
@@ -157,15 +163,55 @@ struct Gen {
 
 type GenRef = Arc<Mutex<Gen>>;
 
-/// Forward one agent process's events into the session, holding its exit as [`Gen`] says.
-fn relay(mut rx: mpsc::Receiver<Event>, tx: mpsc::Sender<Event>, g: GenRef) -> JoinHandle<()> {
+/// What the session's current agent process is doing, delivered apart from its (possibly held
+/// back) public exit: which generation, and whether it ended (and why, when it stopped itself on
+/// an error).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentState {
+    pub gen: u64,
+    pub ended: bool,
+    pub why: Option<String>,
+}
+
+/// Forward one agent process's events into the session, as [`Gen`] says.
+fn relay(
+    mut rx: mpsc::Receiver<Event>,
+    tx: mpsc::Sender<Event>,
+    g: GenRef,
+    state: Arc<tokio::sync::watch::Sender<AgentState>>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(e) = rx.recv().await {
+            let (id, retired) = {
+                let s = g.lock().unwrap_or_else(|x| x.into_inner());
+                (s.id, s.retired)
+            };
+            if retired {
+                continue;
+            }
+            match &e.body {
+                Body::Error {
+                    message,
+                    retryable: false,
+                    ..
+                } => state.send_if_modified(|a| {
+                    if a.gen == id && a.why.is_none() {
+                        a.why = Some(message.clone());
+                        return true;
+                    }
+                    false
+                }),
+                Body::Exited { .. } => state.send_if_modified(|a| {
+                    if a.gen == id && !a.ended {
+                        a.ended = true;
+                        return true;
+                    }
+                    false
+                }),
+                _ => false,
+            };
             if matches!(e.body, Body::Exited { .. }) {
                 let mut s = g.lock().unwrap_or_else(|x| x.into_inner());
-                if s.retired {
-                    continue;
-                }
                 if s.probation {
                     s.parked = Some(e);
                     continue;
@@ -178,18 +224,27 @@ fn relay(mut rx: mpsc::Receiver<Event>, tx: mpsc::Sender<Event>, g: GenRef) -> J
     })
 }
 
-/// A driver whose events go through its own [`relay`].
+/// A driver whose events go through its own [`relay`], as generation `id`.
 fn driver_gen(
     kind: aura_core::manifest::Driver,
     out: &mpsc::Sender<Event>,
     probation: bool,
+    id: u64,
+    state: &Arc<tokio::sync::watch::Sender<AgentState>>,
 ) -> (AnyDriver, GenRef) {
     let (tx, rx) = mpsc::channel::<Event>(1024);
     let g: GenRef = Arc::new(Mutex::new(Gen {
+        id,
+        retired: false,
         probation,
-        ..Gen::default()
+        parked: None,
     }));
-    relay(rx, out.clone(), g.clone());
+    state.send_replace(AgentState {
+        gen: id,
+        ended: false,
+        why: None,
+    });
+    relay(rx, out.clone(), g.clone(), state.clone());
     (AnyDriver::new(kind, tx), g)
 }
 
@@ -220,6 +275,10 @@ enum SCmd {
     ),
     /// The restarted agent is the session's: its exit, held back so far, is the session's end.
     ConfirmRestart(oneshot::Sender<()>),
+    /// Kill and reap the agent now (its generation retired: nothing it still sends arrives),
+    /// cancel the running turn and every queued prompt with a visible reason. The number of
+    /// prompts cancelled (the running one included).
+    KillAgent(String, oneshot::Sender<usize>),
 }
 
 /// What the forwarder tells the session task about the agent's turns.
@@ -249,6 +308,7 @@ pub struct Session {
     base: crate::LaunchSpec,
     /// The model value a confirmed switch sent (Claude's `--model` on a restart).
     model_arg: Option<String>,
+    agent_state: Arc<tokio::sync::watch::Sender<AgentState>>,
 }
 
 /// What a confirmed model switch makes the session's record: the route it now runs, how that is
@@ -276,6 +336,8 @@ struct Runner {
     drv_tx: mpsc::Sender<Event>,
     /// The running agent's process, for its exit (see [`Gen`]).
     gen: GenRef,
+    next_gen: u64,
+    agent_state: Arc<tokio::sync::watch::Sender<AgentState>>,
     native_steer: bool,
     rec: Arc<Mutex<TurnRecorder>>,
     snapshots: bool,
@@ -424,10 +486,59 @@ impl Runner {
         } else {
             self.driver.close().await
         };
-        let (d, g) = driver_gen(self.kind, &self.drv_tx, true);
+        self.next_gen += 1;
+        let (d, g) = driver_gen(
+            self.kind,
+            &self.drv_tx,
+            true,
+            self.next_gen,
+            &self.agent_state,
+        );
         self.driver = d;
         self.gen = g;
         self.driver.start(spec).await
+    }
+
+    /// See [`SCmd::KillAgent`].
+    async fn kill_agent(&mut self, why: &str) -> usize {
+        self.recorded().await;
+        self.gen.lock().unwrap_or_else(|x| x.into_inner()).retired = true;
+        let _ = self.driver.kill().await;
+        self.agent_state.send_modify(|a| a.ended = true);
+        let queued = std::mem::take(&mut self.queue).len();
+        let running = std::mem::replace(&mut self.active, false);
+        let n = queued + usize::from(running);
+        if running {
+            // the turn ends here (through the forwarder, so its row and the session's state
+            // follow), cancelled
+            let _ = self
+                .drv_tx
+                .send(Event::new(
+                    &self.session,
+                    self.stream.elapsed_ms().await,
+                    Body::TurnEnd {
+                        stop_reason: "cancelled".into(),
+                        duration_ms: 0,
+                    },
+                ))
+                .await;
+        }
+        if n > 0 {
+            let what = match (running, queued) {
+                (true, 0) => "the running turn".to_string(),
+                (true, q) => format!(
+                    "the running turn and {q} queued prompt{}",
+                    if q == 1 { "" } else { "s" }
+                ),
+                (false, q) => format!("{q} queued prompt{}", if q == 1 { "" } else { "s" }),
+            };
+            self.notice("error", format!("{what} cancelled: {why}"))
+                .await;
+        } else {
+            self.notice("warn", format!("the agent was stopped: {why}"))
+                .await;
+        }
+        n
     }
 
     /// The restarted agent is the session's own from here: an exit it held back goes out.
@@ -472,6 +583,10 @@ impl Runner {
                     }
                     Some(SCmd::Control(req, reply)) => {
                         let _ = reply.send(self.driver.control(req).await);
+                    }
+                    Some(SCmd::KillAgent(why, reply)) => {
+                        let n = self.kill_agent(&why).await;
+                        let _ = reply.send(n);
                     }
                     Some(SCmd::ConfirmRestart(reply)) => {
                         self.confirm().await;
@@ -729,7 +844,8 @@ impl Session {
             })
         };
 
-        let (mut driver, gen) = driver_gen(p.manifest.driver, &drv_tx, false);
+        let agent_state = Arc::new(tokio::sync::watch::channel(AgentState::default()).0);
+        let (mut driver, gen) = driver_gen(p.manifest.driver, &drv_tx, false, 0, &agent_state);
         let started = record::now();
         // The agent's `--version` runs next to its start, for the launch rows, instead of before it.
         let version = tokio::task::spawn_blocking(p.version_reader());
@@ -856,6 +972,8 @@ impl Session {
             kind: p.manifest.driver,
             drv_tx,
             gen,
+            next_gen: 0,
+            agent_state: agent_state.clone(),
             native_steer: p.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
             rec: rec.clone(),
             snapshots: o.snapshots,
@@ -885,6 +1003,7 @@ impl Session {
             task,
             base: spec,
             model_arg: None,
+            agent_state,
         })
     }
 
@@ -1045,6 +1164,24 @@ impl Session {
             .map_err(|_| anyhow::anyhow!("the session has ended"))??;
         self.info.pid = info.pid;
         Ok(info)
+    }
+
+    /// The current agent process: its generation and whether it ended, at once (its public exit
+    /// may be held back while a restart is not confirmed).
+    pub fn agent_state(&self) -> tokio::sync::watch::Receiver<AgentState> {
+        self.agent_state.subscribe()
+    }
+
+    /// Kill and reap the agent now, cancel its running turn and queued prompts (a notice says
+    /// why); the session stays, with no agent until a restart. The prompts cancelled.
+    pub async fn kill_agent(&mut self, why: String) -> Result<usize> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SCmd::KillAgent(why, tx))
+            .await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?;
+        rx.await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))
     }
 
     /// The restarted agent is the session's own (its exit is the session's end from here). Called

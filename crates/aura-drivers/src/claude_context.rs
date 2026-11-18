@@ -162,6 +162,9 @@ pub(crate) fn snapshot(ctx: &Value, mcp: Option<&Value>, turn: u32, home: &str) 
         messages,
         tool_calls: Vec::new(),
         details: Some(details(ctx, home)),
+        request: None,
+        // a complete answer: the call succeeded and listed its servers
+        mcp_answered: mcp.is_some_and(|m| m.get("mcpServers").is_some_and(Value::is_array)),
     }
 }
 

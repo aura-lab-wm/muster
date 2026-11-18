@@ -186,29 +186,147 @@ mod tests {
     }
 }
 
-/// Open the regular file `root/<names...>` for reading by going down from `root` one directory
-/// at a time, each opened relative to the one above and never through a link, junction or
-/// reparse point (Unix: `openat` with `O_NOFOLLOW`; Windows: each directory opened as itself and
-/// pinned): replacing a folder on the way after a check cannot redirect the open. The last name
-/// must be a regular file (a FIFO is refused at once, never waited on).
-pub fn open_read_beneath(root: &Path, names: &[&str]) -> io::Result<File> {
-    let (dirs, file) = names
-        .split_last()
-        .map(|(f, d)| (d, *f))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-    if names
-        .iter()
-        .any(|n| n.is_empty() || *n == "." || *n == ".." || n.contains(['/', '\\']))
+/// The identity of a directory (Unix: device and inode), to check that the folder opened is the
+/// one that was examined.
+#[cfg(unix)]
+pub fn dir_identity(p: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(p)?;
+    if !m.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a folder (or a link)",
+        ));
+    }
+    Ok((m.dev(), m.ino()))
+}
+
+fn plain_names(names: &[&str]) -> io::Result<()> {
+    if names.is_empty()
+        || names
+            .iter()
+            .any(|n| n.is_empty() || *n == "." || *n == ".." || n.contains(['/', '\\', '\0']))
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not a plain name",
         ));
     }
-    let chain = crate::snapshot::fsops::open_chain(root, dirs, false)
-        .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "a folder on the way is missing"))?;
-    chain.open_file(file, crate::snapshot::fsops::Open::Read)
+    Ok(())
+}
+
+/// Open the regular file `root/<names...>` for reading, anchored to the ROOT'S HANDLE: the root
+/// is opened first, never through a link (Unix `O_NOFOLLOW|O_DIRECTORY`; Windows: opened as
+/// itself, a reparse point refused, and held without delete sharing so it cannot be renamed or
+/// replaced while in use), and must be the folder `expect` names when given (Unix device and
+/// inode, taken when the root was examined: a folder swapped in since is refused). Then each name
+/// is opened relative to the folder above it, never through a link, and the last must be a
+/// regular file (a FIFO is refused at once, never waited on).
+pub fn open_read_beneath(
+    root: &Path,
+    expect: Option<(u64, u64)>,
+    names: &[&str],
+) -> io::Result<File> {
+    plain_names(names)?;
+    imp_beneath::open(root, expect, names)
+}
+
+#[cfg(unix)]
+mod imp_beneath {
+    use std::ffi::CString;
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::path::Path;
+
+    fn cstr(s: &[u8]) -> io::Result<CString> {
+        CString::new(s).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a NUL in a name"))
+    }
+
+    fn fd(r: libc::c_int) -> io::Result<OwnedFd> {
+        if r < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a fresh descriptor we own.
+        Ok(unsafe { OwnedFd::from_raw_fd(r) })
+    }
+
+    pub fn open(root: &Path, expect: Option<(u64, u64)>, names: &[&str]) -> io::Result<File> {
+        use std::os::unix::ffi::OsStrExt;
+        let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let c = cstr(root.as_os_str().as_bytes())?;
+        // SAFETY: open with a valid C string.
+        let mut cur = fd(unsafe { libc::open(c.as_ptr(), dir_flags) })?;
+        if let Some((dev, ino)) = expect {
+            use std::os::unix::fs::MetadataExt;
+            // SAFETY: the descriptor stays owned by `cur`; the File is forgotten, not closed.
+            let f = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(cur.as_raw_fd()) });
+            let m = f.metadata()?;
+            if (m.dev(), m.ino()) != (dev, ino) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the folder was replaced since it was examined",
+                ));
+            }
+        }
+        let (last, dirs) = names.split_last().expect("checked");
+        for n in dirs {
+            let c = cstr(n.as_bytes())?;
+            // SAFETY: openat relative to a descriptor we hold.
+            cur = fd(unsafe { libc::openat(cur.as_raw_fd(), c.as_ptr(), dir_flags) })?;
+        }
+        let c = cstr(last.as_bytes())?;
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        // SAFETY: openat relative to a descriptor we hold.
+        let f = File::from(fd(unsafe {
+            libc::openat(cur.as_raw_fd(), c.as_ptr(), flags)
+        })?);
+        if !f.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        Ok(f)
+    }
+}
+
+#[cfg(windows)]
+mod imp_beneath {
+    use std::fs::{File, OpenOptions};
+    use std::io;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::Path;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    pub fn open(root: &Path, _expect: Option<(u64, u64)>, names: &[&str]) -> io::Result<File> {
+        // the root as itself, never a reparse point, held without delete sharing: it cannot be
+        // renamed or replaced while the names below it are opened
+        let pin = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(root)?;
+        let m = pin.metadata()?;
+        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !m.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the folder is a link or a reparse point",
+            ));
+        }
+        let (last, dirs) = names.split_last().expect("checked");
+        let chain = crate::snapshot::fsops::open_chain(root, dirs, false)
+            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "a folder on the way is missing")
+            })?;
+        let f = chain.open_file(last, crate::snapshot::fsops::Open::Read);
+        drop(pin);
+        f
+    }
 }
 
 #[cfg(test)]
@@ -227,22 +345,51 @@ mod beneath_tests {
         let root = std::fs::canonicalize(&root).unwrap();
         let mut s = String::new();
         std::io::Read::read_to_string(
-            &mut open_read_beneath(&root, &["sub", "a.md"]).unwrap(),
+            &mut open_read_beneath(&root, None, &["sub", "a.md"]).unwrap(),
             &mut s,
         )
         .unwrap();
         assert_eq!(s, "in");
-        assert!(open_read_beneath(&root, &["..", "outside", "a.md"]).is_err());
-        assert!(open_read_beneath(&root, &["sub/../..", "a.md"]).is_err());
+        assert!(open_read_beneath(&root, None, &["..", "outside", "a.md"]).is_err());
+        assert!(open_read_beneath(&root, None, &["sub/../..", "a.md"]).is_err());
         #[cfg(unix)]
         {
             // the folder is replaced by a link to elsewhere after it was checked
             std::fs::rename(root.join("sub"), d.path().join("moved")).unwrap();
             std::os::unix::fs::symlink(&outside, root.join("sub")).unwrap();
             assert!(
-                open_read_beneath(&root, &["sub", "a.md"]).is_err(),
+                open_read_beneath(&root, None, &["sub", "a.md"]).is_err(),
                 "no link on the way"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_root_itself_is_opened_first_and_must_be_the_folder_examined() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("repo");
+        let outside = d.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("a.md"), "in").unwrap();
+        std::fs::write(outside.join("a.md"), "out").unwrap();
+        let id = super::dir_identity(&root).unwrap();
+        assert!(open_read_beneath(&root, Some(id), &["a.md"]).is_ok());
+        // the root is replaced by a link after it was examined: refused
+        std::fs::rename(&root, d.path().join("was")).unwrap();
+        std::os::unix::fs::symlink(&outside, &root).unwrap();
+        assert!(
+            open_read_beneath(&root, Some(id), &["a.md"]).is_err(),
+            "a link as the root"
+        );
+        // ... or by another real folder: refused by its identity
+        std::fs::remove_file(&root).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.md"), "swapped").unwrap();
+        assert!(
+            open_read_beneath(&root, Some(id), &["a.md"]).is_err(),
+            "a folder swapped in"
+        );
     }
 }

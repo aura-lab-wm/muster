@@ -1013,7 +1013,7 @@ impl Proto for CodexAppServer {
             }
             // Ask again (MCP status and skills, no model call); the answers make the snapshot. Before
             // the thread is open there is nothing to ask: what is known goes out as it is.
-            Command::ContextUsage => {
+            Command::ContextUsage | Command::ContextRequest { .. } => {
                 if self.thread_id.is_some() {
                     self.inventory(cx, false);
                 } else {

@@ -1633,7 +1633,7 @@ impl Proto for Acp {
                     );
                 }
             }
-            Command::ContextUsage => {
+            Command::ContextUsage | Command::ContextRequest { .. } => {
                 // a refresh: the snapshot goes out even when nothing changed
                 if self.ready {
                     self.sched.force = true;

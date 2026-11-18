@@ -81,6 +81,8 @@ struct PendingContext {
     turn: u32,
     /// Asked while a turn ran: the turn's end needs a request of its own.
     mid: bool,
+    /// Asked by id (`Command::ContextRequest`): the snapshot carries it.
+    tag: Option<String>,
 }
 
 /// The model claude names in the messages it writes itself (an API error, an interruption).
@@ -142,6 +144,8 @@ pub struct ClaudeStream {
     sent_details: Option<aura_core::event::ContextDetails>,
     /// A restart's conversation: the first init must name it.
     resume_id: Option<String>,
+    /// A request asked by id while another was in flight: sent when that one is done.
+    queued_tag: Option<String>,
 }
 
 /// The control requests aura may send for a context edit: `mcp_toggle` only (PROVEN 2.1.326,
@@ -599,7 +603,7 @@ impl ClaudeStream {
         // after every turn, once the turn end is in the stream; a mid-turn wish is superseded
         self.ctx_due = None;
         if !self.ctx_off {
-            self.request_context(cx, false);
+            self.request_context(cx, false, None);
         }
     }
 
@@ -615,7 +619,7 @@ impl ClaudeStream {
         let now = Instant::now();
         let at = self.ctx_asked.map_or(now, |a| (a + MID_TURN_GAP).max(now));
         if self.pending_ctx.is_none() && at <= now {
-            self.request_context(cx, true);
+            self.request_context(cx, true, None);
         } else {
             self.ctx_due = Some(self.ctx_due.map_or(at, |d| d.min(at)));
         }
@@ -629,7 +633,7 @@ impl ClaudeStream {
         if self.ctx_due.is_some_and(|d| d <= Instant::now()) {
             self.ctx_due = None;
             if self.outstanding > 0 && !self.ctx_off {
-                self.request_context(cx, true);
+                self.request_context(cx, true, None);
             }
         }
     }
@@ -637,11 +641,16 @@ impl ClaudeStream {
     /// Ask claude for `get_context_usage` and `mcp_status` (one request of each in flight).
     /// `mid`: asked while a turn runs (its snapshot is that turn's, and the turn's end is asked for
     /// again); otherwise after a turn's `result` (or between turns).
-    fn request_context(&mut self, cx: &mut Ctx, mid: bool) {
+    fn request_context(&mut self, cx: &mut Ctx, mid: bool, tag: Option<String>) {
         if self.drift.is_some() {
             return;
         }
         if let Some(p) = &self.pending_ctx {
+            // a request asked by id is answered by a pair of its own, sent once this one is done
+            if tag.is_some() {
+                self.queued_tag = tag;
+                return;
+            }
             // one pair in flight; a turn's end that the one in flight does not cover (asked
             // mid-turn, or for an earlier turn) is asked for again once it is done, so no turn
             // goes without its end snapshot and none is labelled with another's
@@ -677,6 +686,7 @@ impl ClaudeStream {
             deadline: Instant::now() + CONTEXT_WAIT,
             turn: if mid { self.turns + 1 } else { self.turns },
             mid,
+            tag,
         });
     }
 
@@ -707,6 +717,11 @@ impl ClaudeStream {
         };
         if rid == p.ctx_id {
             if !ok {
+                if p.tag.is_some() {
+                    // a request asked by id: its asker learns from the missing answer
+                    self.pending_ctx = None;
+                    return self.ask_again(cx);
+                }
                 let why = s(r, "error").unwrap_or("refused").to_string();
                 return self.context_unavailable(&why, cx);
             }
@@ -734,9 +749,11 @@ impl ClaudeStream {
         let Some(ctx) = p.ctx else {
             return;
         };
+        let tag = p.tag.clone();
         let home = aura_core::paths::home().to_string_lossy().into_owned();
         // the tool calls are counted by the server, from the session's `tool_call` events
         let mut snapshot = crate::claude_context::snapshot(&ctx, p.mcp.as_ref(), p.turn, &home);
+        snapshot.request = tag;
         // the lists behind the counts go out only when they changed (they are large: hundreds of
         // skills and agents) — normally once a session and after an MCP switch
         if snapshot.details.is_some() && snapshot.details == self.sent_details {
@@ -751,11 +768,16 @@ impl ClaudeStream {
     }
 
     fn ask_again(&mut self, cx: &mut Ctx) {
+        if let Some(tag) = self.queued_tag.take() {
+            let mid = self.in_turn();
+            self.request_context(cx, mid, Some(tag));
+            return;
+        }
         if std::mem::take(&mut self.ctx_follow_up) && !self.ctx_off {
             // labelled by what Claude is doing NOW: when the next turn has started meanwhile, the
             // answer is that turn's running context, not the end of the one that asked for it
             let mid = self.in_turn();
-            self.request_context(cx, mid);
+            self.request_context(cx, mid, None);
         }
         self.ask_due(cx);
     }
@@ -1078,6 +1100,7 @@ impl Proto for ClaudeStream {
             ctl_waiting: None,
             sent_details: None,
             resume_id: spec.resume_id.clone(),
+            queued_tag: None,
         }
     }
 
@@ -1249,7 +1272,11 @@ impl Proto for ClaudeStream {
             }
             Command::ContextUsage => {
                 let mid = self.outstanding > 0;
-                self.request_context(cx, mid)
+                self.request_context(cx, mid, None)
+            }
+            Command::ContextRequest { id } => {
+                let mid = self.outstanding > 0;
+                self.request_context(cx, mid, Some(id))
             }
             Command::Close => {}
         }
@@ -1327,6 +1354,11 @@ impl Proto for ClaudeStream {
         if p.ctx.is_some() {
             // the MCP answer did not come in time: the snapshot goes out without it
             self.finish_context(cx);
+        } else if p.tag.is_some() {
+            // a request asked by id that got no answer: its asker learns that (no notice for the
+            // session, and later breakdowns are still asked for)
+            self.pending_ctx = None;
+            self.ask_again(cx);
         } else {
             self.context_unavailable("no answer", cx);
         }

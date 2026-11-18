@@ -142,6 +142,14 @@ pub struct ContextSnapshot {
     /// server keeps the last ones apart from the breakdown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<ContextDetails>,
+    /// The request this snapshot answers (`Command::ContextRequest`), when aura asked for it by
+    /// id: an edit accepts only the answer to its own request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// The agent answered its MCP status completely (Claude `mcp_status`): every server's status
+    /// in `mcp.servers` is the agent's. False: the statuses are not (all) known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_answered: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

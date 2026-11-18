@@ -228,6 +228,12 @@ impl LState {
     }
 
     /// The session was closed from the UI or the API.
+    /// Queued prompts are cancelled (the agent was stopped): none waits any more.
+    pub fn cancel_waiting(&mut self) {
+        self.queued = 0;
+        self.waiting.clear();
+    }
+
     pub fn mark_closed(&mut self) {
         self.closed = true;
         self.ended_at.get_or_insert_with(now_rfc3339);
@@ -523,14 +529,19 @@ pub enum EditGate {
     /// The agent was restarted with a version's settings and checked; the version is committed
     /// when Claude's first init names the conversation it resumed.
     Confirming(Box<Confirming>),
-    /// The context is uncertain: edits and turns wait until it is reconciled. Why.
-    Blocked(String),
+    /// The context is uncertain and the agent was killed (see `ctxedit::hard_stop`): edits and
+    /// turns wait until it is reconciled. Why.
+    Stopped(String),
 }
 
 pub struct Confirming {
     pub sid: String,
     pub version: aura_core::ctxversion::ContextVersion,
     pub stream: aura_drivers::session::Stream,
+    /// The agent process generation that must confirm it.
+    pub gen: u64,
+    /// When the first prompt after the restart was admitted.
+    pub prompt_at: Option<std::time::Instant>,
 }
 
 impl Live {

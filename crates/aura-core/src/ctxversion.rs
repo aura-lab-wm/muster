@@ -148,6 +148,36 @@ pub fn load(home: &Path, id: &str) -> Vec<ContextVersion> {
         .collect()
 }
 
+/// Every version, or why the history cannot be established: a file that is not there is an empty
+/// history; one that cannot be read, holds a row that is not a version, or ends in a torn row is
+/// an error (nothing may be written over it).
+pub fn load_checked(home: &Path, id: &str) -> Result<Vec<ContextVersion>, String> {
+    let p = path_of(home, id).ok_or("not a session id")?;
+    let bytes = match std::fs::read(&p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("the versions file cannot be read ({e})")),
+    };
+    if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+        return Err("the versions file ends in a torn row".into());
+    }
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| "the versions file is not text".to_string())?;
+    let mut out = Vec::new();
+    for (i, l) in text.lines().enumerate() {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let v: ContextVersion = serde_json::from_str(l)
+            .map_err(|e| format!("row {} of the versions file is not a version ({e})", i + 1))?;
+        out.push(v);
+    }
+    if out.len() > MAX_VERSIONS {
+        return Err("the versions file holds more versions than aura keeps".into());
+    }
+    Ok(out)
+}
+
 /// Replace `<dir>/<name>` as a whole: the bytes go to a new private temporary file in the same
 /// folder, are synced, and the file is renamed over the old one (then the folder is synced), so a
 /// reader sees the old file or the new one, never a torn one. `write` writes the bytes (a test
@@ -198,7 +228,8 @@ pub fn append_with(
 ) -> std::io::Result<()> {
     let p = path_of(home, id)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a session id"))?;
-    let mut rows = load(home, id);
+    // the new file is the old one plus a row: never written over a history that cannot be read
+    let mut rows = load_checked(home, id).map_err(std::io::Error::other)?;
     if rows.len() >= MAX_VERSIONS {
         return Err(std::io::Error::other("too many context versions"));
     }
@@ -634,6 +665,74 @@ mod tests {
         assert!(leftovers.is_empty(), "no temporary file left");
         append(d.path(), ID, &v2).unwrap();
         assert_eq!(load(d.path(), ID).len(), 2);
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_read_is_never_written_over() {
+        let d = tempfile::tempdir().unwrap();
+        append(
+            d.path(),
+            ID,
+            &ContextVersion {
+                n: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        append(
+            d.path(),
+            ID,
+            &ContextVersion {
+                n: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let p = path_of(d.path(), ID).unwrap();
+        // a corrupt row
+        let good = std::fs::read(&p).unwrap();
+        std::fs::write(&p, [&good[..], b"{not a version}\n"].concat()).unwrap();
+        assert!(load_checked(d.path(), ID).is_err());
+        assert!(append(
+            d.path(),
+            ID,
+            &ContextVersion {
+                n: 3,
+                ..Default::default()
+            }
+        )
+        .is_err());
+        assert!(
+            std::fs::read(&p).unwrap().starts_with(&good),
+            "kept as it was"
+        );
+        // a torn row
+        std::fs::write(&p, [&good[..], b"{\"n\":3"].concat()).unwrap();
+        assert!(load_checked(d.path(), ID).is_err());
+        // absent is empty
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(load_checked(d.path(), ID).unwrap().len(), 0);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&p, &good).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(&p).is_err() {
+                // unreadable (not running as root): refused, and the file is not replaced
+                assert!(load_checked(d.path(), ID).is_err());
+                assert!(append(
+                    d.path(),
+                    ID,
+                    &ContextVersion {
+                        n: 3,
+                        ..Default::default()
+                    }
+                )
+                .is_err());
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+                assert_eq!(std::fs::read(&p).unwrap(), good);
+            }
+        }
     }
 
     #[test]

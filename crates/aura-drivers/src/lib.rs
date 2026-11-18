@@ -65,6 +65,11 @@ pub enum Command {
     /// `context_usage` event): Claude Code's own, an ACP agent's own report (qwen) or what it has
     /// reported so far. The Codex driver ignores it.
     ContextUsage,
+    /// [`Command::ContextUsage`] asked by id: the snapshot that answers it carries the id
+    /// (Claude); a context edit accepts only that answer.
+    ContextRequest {
+        id: String,
+    },
     Close,
 }
 
