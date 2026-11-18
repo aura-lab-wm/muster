@@ -12,6 +12,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: "0"
+
 jobs:
   bundle:
     name: bundle (${{ matrix.os }})
@@ -36,13 +39,11 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
           rustc --version
-      - uses: actions/cache@v4
+      # Swatinem/rust-cache v2.9.3, keyed on apps/desktop/Cargo.lock (the old key hashed Cargo.toml, so
+      # the cache never followed a dependency bump).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            apps/desktop/target
-          key: desktop-${{ runner.os }}-${{ hashFiles('apps/desktop/Cargo.toml', 'apps/desktop/tauri.conf.json') }}
+          workspaces: apps/desktop
       # The prebuilt CLI from npm: compiling tauri-cli from source takes 15+ minutes on Windows.
       - name: tauri-cli
         run: npm install --global @tauri-apps/cli@^2 && tauri --version
