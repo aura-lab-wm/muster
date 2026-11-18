@@ -1,5 +1,7 @@
 // Headless screenshots of every screen, light and dark, at 1440x900 and 1280x800, against the mock server.
 // Usage: node scripts/screenshots.mjs   (builds are served from web/dist by the mock on :3180)
+// Knobs: MOCK_PORT (default 3180; give parallel runs their own), SHOTS_OUT (folder, default web/screenshots),
+// SHOTS_ONLY=a,b (screen names below), SHOTS_SIZES=1512x945,1920x1080 (default 1440x900,1280x800).
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -8,9 +10,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const out = path.resolve(here, "../screenshots");
+const out = process.env.SHOTS_OUT ? path.resolve(process.env.SHOTS_OUT) : path.resolve(here, "../screenshots");
 fs.mkdirSync(out, { recursive: true });
-const PORT = 3180;
+const PORT = Number(process.env.MOCK_PORT ?? 3180);
 
 function chromePath() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
@@ -28,12 +30,18 @@ function chromePath() {
 const mock = spawn("node", [path.resolve(here, "../mock/server.mjs")], { env: { ...process.env, MOCK_PORT: String(PORT) }, stdio: "inherit" });
 await new Promise((r) => setTimeout(r, 900));
 const browser = await chromium.launch({ headless: true, executablePath: chromePath() });
-const screens = [
-  ["sessions", "#/sessions/s1"], ["start", "#/start"], ["routes", "#/routes"], ["fleet", "#/fleet"], ["money", "#/money"], ["doctor", "#/doctor"],
+// [name, path + hash, the right panel's tab]
+const all = [
+  ["sessions", "/#/sessions/s1", "session"], ["sessions-context", "/#/sessions/s1", "context"], ["context-window", "/#/context/s1", "session"],
+  ["start", "/#/start", "session"], ["routes", "/#/routes", "session"], ["fleet", "/#/fleet", "session"], ["money", "/#/money", "session"],
+  ["doctor", "/#/doctor", "session"], ["menubar", "/menubar", "session"],
 ];
+const only = (process.env.SHOTS_ONLY ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+const screens = only.length ? all.filter(([n]) => only.includes(n)) : all.filter(([n]) => !["sessions-context", "context-window", "menubar"].includes(n));
+const sizes = (process.env.SHOTS_SIZES ?? "1440x900,1280x800").split(",").map((x) => x.trim().split("x").map(Number));
 let bad = 0;
 try {
-  for (const [w, h] of [[1440, 900], [1280, 800]]) {
+  for (const [w, h] of sizes) {
     for (const theme of ["light", "dark"]) {
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, colorScheme: theme });
       await ctx.addInitScript((t) => localStorage.setItem("aura-theme", t), theme);
@@ -41,8 +49,10 @@ try {
       const errors = [];
       page.on("pageerror", (e) => errors.push(String(e)));
       page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
-      for (const [name, hash] of screens) {
-        await page.goto(`http://127.0.0.1:${PORT}/${hash}`, { waitUntil: "networkidle" });
+      for (const [name, hash, panelTab] of screens) {
+        await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "domcontentloaded" });
+        await page.evaluate((t) => { localStorage.setItem("aura-right-tab", t); }, panelTab);
+        await page.goto(`http://127.0.0.1:${PORT}${hash}`, { waitUntil: "networkidle" });
         await page.reload({ waitUntil: "networkidle" });
         await page.waitForTimeout(700);
         const over = await page.evaluate(() => ({ x: document.documentElement.scrollWidth - window.innerWidth, y: document.documentElement.scrollHeight - window.innerHeight, body: document.body.scrollWidth - window.innerWidth }));
