@@ -124,8 +124,13 @@ pub(crate) struct ContextAgg {
     /// that id: a context edit takes only the answer to its own request.
     answers: VecDeque<(String, Value)>,
     /// The context versions the session's events announced: `{n, reason, summary, applied_via,
-    /// turn, at_point, total_before, total_after, restored_from}`.
+    /// turn, at_point, total_before, total_after, restored_from}`. `turn` and `at_point` are where
+    /// the version took effect: for one applied through a restart (`applied_via` with `resume`),
+    /// the init that confirmed it, which its commit (and so its event) can trail by a whole turn.
     versions: Vec<Value>,
+    /// Turns finished and the last point at the latest agent init (`session_started`).
+    init_turns: u32,
+    init_point: u64,
     /// The latest snapshot arrived while a turn ran.
     latest_in_turn: bool,
     series: VecDeque<Point>,
@@ -299,17 +304,29 @@ impl ContextAgg {
                 true
             }
             "context_version" => {
+                // a version applied through a restart is committed from the init that confirmed
+                // it: it took effect there, before the points of the turn that init started
+                let at_init = e["applied_via"]
+                    .as_str()
+                    .is_some_and(|v| v.contains("resume"));
+                let (turn, at_point) = if at_init {
+                    (self.init_turns, self.init_point)
+                } else {
+                    (self.turns, self.next_n)
+                };
                 if self.versions.len() < aura_core::ctxversion::MAX_VERSIONS {
                     self.versions.push(json!({
                         "n": e["n"], "reason": e["reason"], "summary": e["summary"],
                         "applied_via": e["applied_via"], "restored_from": e["restored_from"],
                         "total_before": e["total_before"], "total_after": e["total_after"],
-                        "turn": self.turns, "at_point": self.next_n, "t": t,
+                        "turn": turn, "at_point": at_point, "t": t,
                     }));
                 }
                 true
             }
             "session_started" => {
+                self.init_turns = self.turns;
+                self.init_point = self.next_n;
                 self.model = e["model_reported"]
                     .as_str()
                     .and_then(aura_core::mcpconfig::safe_name);
@@ -1071,6 +1088,46 @@ mod tests {
         assert!(a.answer("aura-edit-2").is_none());
         assert!(a.answer("aura-edit-1").is_some());
         assert!(a.latest().unwrap().get("details").is_none());
+    }
+
+    /// A version applied through a restart commits from the init that confirmed it, and that
+    /// commit can land after the turn the init started has drawn its points (even after its end):
+    /// its marker sits at the init, before them. A live version sits where it was announced.
+    #[test]
+    fn a_resumed_version_is_marked_at_its_init_not_where_its_commit_landed() {
+        let mut a = ContextAgg::default();
+        let usage = |t: u64, used: u64| json!({"type": "usage", "t": t, "context_used": used});
+        let ver = |n: u32, via: &str| json!({"type": "context_version", "t": 0, "n": n, "applied_via": via, "summary": "s"});
+        a.feed(&json!({"type": "session_started", "t": 0}));
+        a.feed(&json!({"type": "user_prompt", "t": 1}));
+        a.feed(&usage(2, 1000));
+        a.feed(&json!({"type": "turn_end", "t": 3}));
+        let before = a.next_n;
+        // turn two: the restarted agent's init, its points, its end, and only then the commit
+        a.feed(&json!({"type": "user_prompt", "t": 4}));
+        a.feed(&json!({"type": "session_started", "t": 5}));
+        a.feed(&usage(6, 1500));
+        a.feed(&usage(7, 1600));
+        a.feed(&json!({"type": "turn_end", "t": 8}));
+        assert!(a.next_n > before, "turn two drew points");
+        a.feed(&ver(2, "resume"));
+        // a live change after turn two: marked where it was announced
+        a.feed(&ver(3, "live"));
+        a.feed(&ver(4, "live+resume"));
+        let v = &a.versions;
+        assert_eq!(
+            (v[0]["turn"].clone(), v[0]["at_point"].clone()),
+            (json!(1), json!(before))
+        );
+        assert_eq!(
+            (v[1]["turn"].clone(), v[1]["at_point"].clone()),
+            (json!(2), json!(a.next_n))
+        );
+        assert_eq!(
+            v[2]["at_point"],
+            json!(before),
+            "live+resume confirms at the init too"
+        );
     }
 
     use super::*;
