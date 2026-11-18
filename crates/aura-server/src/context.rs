@@ -1059,6 +1059,20 @@ pub async fn refresh(State(st): St, Path(id): Path<String>) -> Result<Response, 
 
 #[cfg(test)]
 mod tests {
+
+    /// An edit takes only the answer to its own request: a breakdown that answers another request,
+    /// or none, is never taken for it.
+    #[test]
+    fn only_the_answer_to_a_request_is_taken_for_it() {
+        let mut a = ContextAgg::default();
+        let snap = |req: Option<&str>| json!({"type": "context_usage", "t": 0, "snapshot": {"total": 1, "request": req}});
+        a.feed(&snap(None));
+        a.feed(&snap(Some("aura-edit-1")));
+        assert!(a.answer("aura-edit-2").is_none());
+        assert!(a.answer("aura-edit-1").is_some());
+        assert!(a.latest().unwrap().get("details").is_none());
+    }
+
     use super::*;
 
     fn live_grok() -> Live {

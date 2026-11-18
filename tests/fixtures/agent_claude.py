@@ -134,10 +134,14 @@ def flag(name):
 #                  thread), the later ones at once: a late mutation landing after its inverse
 #   ctxnoresume2   like ctx, but the first two --resume starts in this folder ignore it (ctxnoresume's), later
 #                  ones resume
+#   ctxwrongsid    like ctx, but a --resume start holds the conversation's history (its breakdown is right) and
+#                  names ANOTHER conversation at its first init
+#   ctxexitbeforeinit  like ctx, but a --resume start exits at its first prompt, before any init
+#   ctxhanginit    like ctx, but a --resume start never answers a prompt (no init, ever)
 # In every ctx mode a --resume <id> continues that conversation: its turns are kept in the config folder.
 import tempfile
 CTXM = ("ctx", "ctxmcp", "ctxbadprompt", "ctxnoresume", "ctxtogglenever", "ctxtoggleslow", "ctxtogglelate",
-        "ctxnoresume2")
+        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit")
 CFG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
 CFG = os.path.join(CFG_DIR, ".claude.json")
 CFG_OK = os.path.realpath(CFG).startswith(os.path.realpath(tempfile.gettempdir()))
@@ -180,6 +184,9 @@ if mode in CTXM and flag("--resume"):
                 turns = json.load(f)["turns"]
         except Exception:
             pass
+        if mode == "ctxwrongsid":
+            SID = "77777777-6666-5555-4444-333333333333"
+RESUMED = bool(flag("--resume"))
 def save_history():
     if mode in CTXM and CFG_OK:
         with open(HIST(), "w") as f:
@@ -410,6 +417,10 @@ while True:
         ctx_answer(msg)
         continue
     if msg.get("type") != "user":
+        continue
+    if RESUMED and mode == "ctxexitbeforeinit":
+        sys.exit(3)
+    if RESUMED and mode == "ctxhanginit":
         continue
     turns += 1
     # the real claude gives every tool call an id of its own; the older modes reuse one

@@ -1232,6 +1232,68 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+
+    /// A retired generation's events never reach the session, whatever they are (a buffered
+    /// breakdown, a notice, its exit); a generation on probation holds back only its exit, and its
+    /// end is known at once through the agent state.
+    #[tokio::test]
+    async fn a_retired_generation_s_events_are_dropped_and_a_probation_exit_is_known_at_once() {
+        let (out_tx, mut out_rx) = mpsc::channel(16);
+        let state = Arc::new(tokio::sync::watch::channel(AgentState::default()).0);
+        let (tx, rx) = mpsc::channel(16);
+        let g: GenRef = Arc::new(Mutex::new(Gen {
+            id: 3,
+            retired: false,
+            probation: true,
+            parked: None,
+        }));
+        state.send_replace(AgentState {
+            gen: 3,
+            ended: false,
+            why: None,
+        });
+        let relay = relay(rx, out_tx, g.clone(), state.clone());
+        let ev = |b: Body| Event::new("s", 0, b);
+        tx.send(ev(Body::Notice {
+            level: "info".into(),
+            message: "live".into(),
+        }))
+        .await
+        .unwrap();
+        tx.send(ev(Body::Exited {
+            code: Some(0),
+            signal: None,
+        }))
+        .await
+        .unwrap();
+        let got = out_rx.recv().await.unwrap();
+        assert!(matches!(got.body, Body::Notice { .. }));
+        let mut st = state.subscribe();
+        tokio::time::timeout(Duration::from_secs(2), st.wait_for(|a| a.ended))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(g.lock().unwrap().parked.is_some(), "the exit is held back");
+        g.lock().unwrap().retired = true;
+        tx.send(ev(Body::Notice {
+            level: "info".into(),
+            message: "stale".into(),
+        }))
+        .await
+        .unwrap();
+        tx.send(ev(Body::ContextUsage {
+            snapshot: Box::default(),
+        }))
+        .await
+        .unwrap();
+        drop(tx);
+        relay.await.unwrap();
+        assert!(
+            out_rx.try_recv().is_err(),
+            "nothing of a retired generation arrives"
+        );
+    }
+
     use super::*;
     use aura_core::event::Role;
     use aura_core::transcript;
