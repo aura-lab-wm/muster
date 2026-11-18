@@ -198,7 +198,8 @@ impl Host {
                     && matches!(
                         tokio::task::spawn_blocking(move || proc::wait_exited_unreaped(pid)).await,
                         Ok(Ok(()))
-                    );
+                    )
+                    && !crate::hooks::on(crate::hooks::Hook::UnreapedWaitFails);
                 let now = {
                     let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
                     // the exited leader still holds its pid (seen, not reaped), so its group is

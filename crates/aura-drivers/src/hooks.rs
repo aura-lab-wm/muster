@@ -14,6 +14,11 @@ pub enum Hook {
     FailPause,
     /// Before a confirmed version is written (`AURA_TEST_COMMIT_DELAY_MS`).
     CommitDelay,
+    /// In a generation's relay, after its retirement check and before it forwards a
+    /// non-retryable error (`AURA_TEST_RELAY_ERROR_PAUSE_MS`).
+    RelayErrorPause,
+    /// The unreaped wait for an exited leader fails (`AURA_TEST_UNREAPED_WAIT_FAILS`, any value).
+    UnreapedWaitFails,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -23,6 +28,8 @@ fn var(h: Hook) -> &'static str {
         Hook::KillDelay => "AURA_TEST_KILL_DELAY_MS",
         Hook::FailPause => "AURA_TEST_FAIL_PAUSE_MS",
         Hook::CommitDelay => "AURA_TEST_COMMIT_DELAY_MS",
+        Hook::RelayErrorPause => "AURA_TEST_RELAY_ERROR_PAUSE_MS",
+        Hook::UnreapedWaitFails => "AURA_TEST_UNREAPED_WAIT_FAILS",
     }
 }
 
@@ -37,4 +44,16 @@ pub async fn delay(h: Hook) {
     }
     #[cfg(not(feature = "test-hooks"))]
     let _ = h;
+}
+
+/// Whether the test switched `h` on (with the feature off: never).
+pub fn on(h: Hook) -> bool {
+    #[cfg(feature = "test-hooks")]
+    let on = std::env::var_os(var(h)).is_some();
+    #[cfg(not(feature = "test-hooks"))]
+    let on = {
+        let _ = h;
+        false
+    };
+    on
 }

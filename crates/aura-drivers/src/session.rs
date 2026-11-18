@@ -195,6 +195,15 @@ fn relay(
             if retired {
                 continue;
             }
+            if matches!(
+                e.body,
+                Body::Error {
+                    retryable: false,
+                    ..
+                }
+            ) {
+                crate::hooks::delay(crate::hooks::Hook::RelayErrorPause).await;
+            }
             match &e.body {
                 Body::Error {
                     message,
@@ -506,11 +515,21 @@ impl Runner {
         self.gen.lock().unwrap_or_else(|x| x.into_inner()).retired = true;
         // hard: the agent may still be applying something nobody confirmed; it is killed and
         // reaped before anything else, so nothing it does can land afterwards
-        let _ = if hard {
+        let ended = if hard {
             self.driver.kill().await
         } else {
             self.driver.close().await
         };
+        // nothing new starts next to an agent (or what it left running) not confirmed ended: the
+        // old driver stays, and the caller's recovery reports the end as unconfirmed
+        match ended {
+            Ok(info) if info.group_unconfirmed => bail!(
+                "the agent's end could not be confirmed (its exit could not be observed safely, so \
+                 what it left running may still run)"
+            ),
+            Err(e) => bail!("the agent's end could not be confirmed: {e:#}"),
+            Ok(_) => {}
+        }
         self.next_gen += 1;
         let (d, g) = driver_gen(
             self.kind,
