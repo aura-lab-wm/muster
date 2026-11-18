@@ -401,6 +401,7 @@ try {
   git(cxRepo, "add", "-A");
   git(cxRepo, "commit", "-q", "-m", "init");
   const cxUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
+  const cxHome = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-"));
   fs.mkdirSync(path.join(cxUser, ".claude"), { recursive: true });
   fs.mkdirSync(path.join(cxUser, ".grok", "skills", "commit"), { recursive: true });
   fs.writeFileSync(path.join(cxUser, ".grok", "skills", "commit", "SKILL.md"), "---\nname: commit\ndescription: write the commit message\n---\n");
@@ -413,7 +414,7 @@ try {
   current = await startAura({
     cwd: cxRepo,
     stub: ["claude", "grok", "codex"],
-    env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-")), HOME: cxUser, USERPROFILE: cxUser },
+    env: { AURA_HOME: cxHome, HOME: cxUser, USERPROFILE: cxUser },
     args: [
       "--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctx", ""])}`,
       "--test-argv", `grok=${JSON.stringify([PY, fixture, "turn", "", "grok-4.7"])}`,
@@ -508,7 +509,7 @@ try {
       assert.ok(ra.panes.top <= 1 && ra.panes.bottom <= 1, `${at}: the panel and the transcript column align top and bottom (${JSON.stringify(ra.panes)})`);
       assert.ok(ra.coverComposer === false, `${at}: nothing covers the transcript or the composer`);
       assert.ok(ra.emptyBottom <= 24, `${at}: no empty band at the panel's bottom (${ra.emptyBottom} px)`);
-      assert.equal(ra.scrolls, 0, `${at}: the Context tab fits its panel (nothing cut at its bottom)`);
+      assert.ok(ra.scrolls === 0 || /auto|scroll/.test(ra.scrollY), `${at}: the Context tab fits its panel or scrolls up and down (nothing cut at its bottom): ${JSON.stringify([ra.scrolls, ra.scrollY])}`);
       assert.ok(ra.stageW >= 640, `${at}: the transcript keeps its room beside the wide panel (${ra.stageW} px)`);
       measured.push({ at, folded, open, width: ra.width, stageW: ra.stageW, rail: ra.rail, panes: ra.panes, emptyBottom: ra.emptyBottom, scrolls: ra.scrolls });
       if (w === 1512 && theme === "light") await shot(page, "20-session-context-tab.png");
@@ -726,6 +727,300 @@ try {
       assert.equal(rects.claude.core[1], rects.claude.side[1], `the core and the side start on one line at ${size.join("x")}`);
     }
   }
+  step("context edits with versions (fake Claude): open a layer, switch an MCP server off, preview, apply (v2); add a prompt line (v3, restart on the same conversation); bring v1 back (v4)");
+  const ccKeyNow = () => { try { return JSON.parse(fs.readFileSync(path.join(cxUser, ".claude.json"), "utf8")).projects[ccKey(cxRepo)].disabledMcpServers ?? null; } catch { return null; } };
+  await cx.setViewportSize({ width: 1280, height: 860 });
+  await cx.goto(`${cxOrigin}/#/context/${cid}`, { waitUntil: "networkidle" });
+  await cx.evaluate(() => { try { localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+  await cx.reload({ waitUntil: "networkidle" });
+  const bar = cx.getByTestId("edit-bar");
+  await bar.waitFor();
+  await until(async () => /Nothing pending · v1 in force/.test(await bar.innerText()), "the bar: nothing pending, v1 in force");
+  // the same bar for an agent that cannot change anything yet
+  await cx.goto(`${cxOrigin}/#/context/${gid}`, { waitUntil: "networkidle" });
+  await until(async () => /Not changeable for Grok yet/.test(await cx.getByTestId("edit-bar").innerText()), "Grok: not changeable yet, in place");
+  await cx.goto(`${cxOrigin}/#/context/${cid}`, { waitUntil: "networkidle" });
+  await bar.waitFor();
+  // an MCP row opens its drawer: its tools with their tokens
+  await cx.getByTestId("ledger-mcp").locator("[data-open=mcp]").filter({ hasText: "claude.ai Fake Docs" }).click();
+  const drawer = cx.getByTestId("layer-drawer");
+  await drawer.waitFor();
+  await drawer.getByText("read", { exact: true }).waitFor();
+  assert.match(await drawer.innerText(), /write[\s\S]*deferred[\s\S]*2\.5k/, "the server's tools: names, loaded or deferred, tokens");
+  await drawer.getByRole("button", { name: "Switch off" }).click();
+  await drawer.getByRole("button", { name: /Pending: switch off/ }).waitFor();
+  await cx.waitForTimeout(300);
+  await shot(cx, "22-context-drawer-mcp.png");
+  await cx.keyboard.press("Escape");
+  await drawer.waitFor({ state: "detached" });
+  assert.match(await bar.innerText(), /Pending −1 MCP/, "the bar shows what is pending");
+  await bar.getByRole("button", { name: "Preview" }).click();
+  await until(async () => /−0\.85k in context, −2\.5k on demand/.test(await bar.innerText()) && /without cache/.test(await bar.innerText()), "the preview: the agent's own numbers and the cache warning");
+  assert.equal(ccKeyNow(), null, "a preview switches nothing");
+  await shot(cx, "23-context-pending.png");
+  await bar.getByRole("button", { name: "Apply" }).click();
+  await until(async () => (await bar.getByRole("button", { name: "v2" }).count()) === 1 && /v2 in force/.test(await bar.innerText()), "v2 in force");
+  assert.deepEqual(ccKeyNow(), ["claude.ai Fake Docs"], "Claude (the fake) persisted the folder's key through mcp_toggle");
+  await post(`/api/v1/sessions/${cid}/prompt`, { text: "after v2" });
+  await until(async () => (await api(page, `/sessions/${cid}`)).status === "idle" && (await api(page, `/sessions/${cid}`)).turns.length === 2, "a turn after v2, same session");
+  // the system prompt row opens the prompt drawer; a line is added and applied (a restart on the same conversation)
+  await cx.getByTestId("ledger-start").locator("[data-open=system_prompt]").first().click();
+  await drawer.waitFor();
+  await drawer.getByLabel("System prompt text").fill("Answer in French.");
+  await drawer.getByRole("button", { name: "Add to pending" }).click();
+  await cx.keyboard.press("Escape");
+  await until(async () => /prompt \+1 line/.test(await bar.innerText()), "the prompt line is pending");
+  await bar.getByRole("button", { name: "Apply" }).click();
+  // a restart is committed when Claude's next init names the conversation it resumed
+  await until(async () => /Waiting for Claude to confirm the conversation · v3/.test(await bar.innerText()), "v3 waits for the next prompt");
+  await post(`/api/v1/sessions/${cid}/prompt`, { text: "after v3" });
+  await until(async () => (await api(page, `/sessions/${cid}`)).status === "idle" && (await api(page, `/sessions/${cid}`)).turns.length === 3, "a turn after v3, same session");
+  await until(async () => /v3 in force/.test(await bar.innerText()), "v3 in force once confirmed");
+  await until(async () => (await cx.locator(".ot-v").count()) === 2, "two version horizons on the over-time chart");
+  const sp = (v) => v.latest.categories.find((c) => c.id === "system_prompt").tokens;
+  assert.ok(sp(await api(page, `/sessions/${cid}/context`)) > 5000, "the system prompt category grew");
+  // the audits again with the bar and the horizons in place: nothing overlaps, nothing leaves its card, no grey
+  let ea = await cx.evaluate(cxAudit);
+  assert.deepEqual(ea.overlaps, [], "no two labels overlap with the versions in place");
+  assert.deepEqual(ea.outside, [], "no text leaves its card with the versions in place");
+  assert.deepEqual(ea.greys, [], "no grey fills with the versions in place");
+  assert.deepEqual(ea.scrollers, [], "nothing scrolls with the versions in place");
+  await shot(cx, "24-context-versions-marks.png");
+  await bar.getByRole("button", { name: "All versions" }).click();
+  await drawer.waitFor();
+  assert.match(await drawer.innerText(), /How the session started[\s\S]*disabledMcpServers/, "the versions list with the folder's key");
+  await cx.waitForTimeout(300);
+  await shot(cx, "25-context-versions.png");
+  await drawer.locator("li").filter({ hasText: "How the session started" }).getByRole("button", { name: "Bring back" }).click();
+  await until(async () => /Waiting for Claude to confirm the conversation · v4/.test(await bar.innerText()), "v4 waits for the next prompt");
+  assert.deepEqual(ccKeyNow(), [], "the folder's key is back to v1's servers (none off)");
+  assert.equal(sp(await api(page, `/sessions/${cid}/context`)), 5000, "the system prompt is the agent's own again");
+  await cx.keyboard.press("Escape");
+  await drawer.waitFor({ state: "detached" });
+  await post(`/api/v1/sessions/${cid}/prompt`, { text: "after v4" });
+  await until(async () => /v4 in force/.test(await bar.innerText()), "v1 brought back as v4, confirmed");
+  // light and dark at both sizes: the bar, the drawer and the horizons
+  for (const [w, h, theme, name] of [[1280, 860, "dark", "26-context-drawer-dark-1280.png"], [1512, 900, "light", "27-context-drawer-1512.png"], [1512, 900, "dark", "28-context-versions-dark-1512.png"]]) {
+    await cx.setViewportSize({ width: w, height: h });
+    await cx.evaluate((t) => { try { localStorage.setItem("aura-theme", t); } catch { /* none */ } }, theme);
+    await cx.reload({ waitUntil: "networkidle" });
+    await bar.waitFor();
+    await until(async () => (await cx.locator(".ot-v").count()) === 3, `three horizons at ${w}x${h} ${theme}`);
+    ea = await cx.evaluate(cxAudit);
+    assert.deepEqual([ea.overlaps, ea.outside, ea.greys, ea.scrollers], [[], [], [], []], `audit at ${w}x${h} ${theme}`);
+    if (name.includes("versions")) await bar.getByRole("button", { name: "All versions" }).click();
+    else await cx.getByTestId("ledger-mcp").locator("[data-open=mcp]").first().click();
+    await drawer.waitFor();
+    await cx.waitForTimeout(250);
+    const clipped = await cx.evaluate(() => [...document.querySelectorAll("[data-testid=layer-drawer] .dr-row .nm, [data-testid=layer-drawer] .vt b")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).textOverflow !== "ellipsis").map((e) => e.textContent));
+    assert.deepEqual(clipped, [], `nothing cut in the drawer at ${w}x${h} ${theme}`);
+    await shot(cx, name);
+    await cx.keyboard.press("Escape");
+    await drawer.waitFor({ state: "detached" });
+  }
+  // the transcript carries each version as a horizon
+  await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, cid);
+  const cvEvents = (await api(page, `/sessions/${cid}/events`)).events.filter((e) => e.type === "context_version");
+  assert.deepEqual(cvEvents.map((e) => e.n), [2, 3, 4], "the transcript carries v2, v3, v4");
+  assert.ok(!JSON.stringify(cvEvents).includes("French"), "no prompt text in the transcript");
+  // the transcript renders what is in view: the newest version, v1 brought back, as a horizon above the composer
+  await until(async () => /Context v4[\s\S]*v1 brought back/.test((await page.locator(".sx-ver").last().innerText().catch(() => "")) || ""), "the v4 horizon in the transcript");
+  await shot(page, "29-transcript-versions.png");
+  step("the same Changes bar, drawers and versions in the session's right-panel Context tab, 1512 light and dark");
+  await page.setViewportSize({ width: 1512, height: 900 });
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, cid);
+    await page.evaluate((t) => { try { localStorage.setItem("aura-theme", t); localStorage.setItem("aura-right-tab", "context"); } catch { /* none */ } }, theme);
+    await page.reload({ waitUntil: "networkidle" });
+    const tpanel = page.getByTestId("context-panel");
+    await tpanel.waitFor();
+    const tbar = tpanel.getByTestId("edit-bar");
+    await until(async () => /v4 in force/.test(await tbar.innerText()), `${theme}: the tab's bar says what is in force`);
+    await until(async () => (await tpanel.locator(".ot-v").count()) === 3, `${theme}: three version horizons in the tab`);
+    await page.waitForTimeout(250);
+    await shot(page, `32-tab-changes-1512-${theme}.png`);
+    await tpanel.locator(".cp-fr[data-open=mcp_all]").click();
+    const tdrawer = page.getByTestId("layer-drawer");
+    await tdrawer.waitFor();
+    assert.match(await tdrawer.innerText(), /claude\.ai Fake Docs[\s\S]*plugin:fake:stdio/, `${theme}: the tab opens the MCP drawer`);
+    await page.waitForTimeout(300);
+    await shot(page, `33-tab-drawer-1512-${theme}.png`);
+    await page.keyboard.press("Escape");
+    await tdrawer.waitFor({ state: "detached" });
+    await tbar.getByRole("button", { name: "v2" }).click();
+    await tdrawer.waitFor();
+    assert.match(await tdrawer.innerText(), /How the session started/);
+    await page.waitForTimeout(300);
+    await shot(page, `34-tab-versions-1512-${theme}.png`);
+    await page.keyboard.press("Escape");
+    await tdrawer.waitFor({ state: "detached" });
+  }
+  step("the tab's Changes bar at a 1200 px window (the 394 px bar) and at 1280: three-digit versions, the busy labels, a long preview; the line wraps, the actions take their own row, nothing is clipped or overlaps, the whole line is in its title");
+  {
+    // versions up to v120 (copies of the last one, as if brought back again and again)
+    const vf = path.join(cxHome, "sessions", cid, "context-versions.jsonl");
+    const rows = fs.readFileSync(vf, "utf8").trim().split("\n");
+    const last = JSON.parse(rows[rows.length - 1]);
+    const more = [];
+    for (let n = last.n + 1; n <= 120; n++) more.push(JSON.stringify({ ...last, n, reason: "restore", restored_from: 1 }));
+    fs.appendFileSync(vf, more.join("\n") + "\n");
+  }
+  const tabBar = async (w, h) => {
+    await page.setViewportSize({ width: w, height: h });
+    await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, cid);
+    await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "context"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+    await page.reload({ waitUntil: "networkidle" });
+    const tpanel = page.getByTestId("context-panel");
+    await tpanel.waitFor();
+    return tpanel;
+  };
+  // below 1280 the Context tab's panel is 440 px wide: 394 px inside it for the bar
+  const narrow = 1200;
+  const barSizes = [];
+  for (const [w, h] of [[narrow, 900], [1280, 860]]) {
+    const tpanel = await tabBar(w, h);
+    const at = `${w}x${h}`;
+    const tbar = tpanel.getByTestId("edit-bar");
+    await until(async () => /v120 in force/.test(await tbar.innerText()), `${at}: v120 in force`);
+    await tbar.scrollIntoViewIfNeeded();
+    const checkBar = async (what) => {
+      const a = await page.evaluate(barAudit);
+      assert.deepEqual(a.clipped, [], `${at}, ${what}: nothing in the bar is clipped`);
+      assert.deepEqual(a.outside, [], `${at}, ${what}: nothing leaves the bar or the panel`);
+      assert.deepEqual(a.overlaps, [], `${at}, ${what}: nothing in the bar overlaps`);
+      assert.ok(a.ownRow, `${at}, ${what}: the actions take their own row`);
+      assert.equal(a.title, a.text, `${at}, ${what}: the whole line is in its title`);
+      const ra = await page.evaluate(rpAudit);
+      assert.deepEqual(ra.overlaps, [], `${at}, ${what}: no two texts overlap in the tab`);
+      // the session strip at the top scrolls sideways by design (this server runs several sessions); the panel never does
+      assert.deepEqual(ra.hscroll.filter((c) => c !== "sx-chs"), [], `${at}, ${what}: nothing in the panel scrolls sideways`);
+      barSizes.push({ at, what, panel: a.width, barW: a.barWidth, barH: a.height, labels: a.labels.join(" ") });
+      return a;
+    };
+    await checkBar("v120 in force");
+    // a long pending change: three MCP servers off
+    await tpanel.locator(".cp-fr[data-open=mcp_all]").click();
+    const tdrawer = page.getByTestId("layer-drawer");
+    await tdrawer.waitFor();
+    for (const n of ["claude.ai Fake Docs", "plugin:fake:stdio", "needs-login"]) await tdrawer.getByRole("button", { name: new RegExp(`^Switch (off|on) ${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }).click();
+    await page.keyboard.press("Escape");
+    await tdrawer.waitFor({ state: "detached" });
+    // the busy labels, held by the network
+    let release;
+    const held = new Promise((r) => { release = r; });
+    await page.route("**/context/preview", async (route) => { await held; await route.continue(); });
+    await tbar.getByRole("button", { name: "Preview" }).click();
+    await tbar.getByRole("button", { name: "Previewing…" }).waitFor();
+    await checkBar("Previewing…");
+    release();
+    await until(async () => /in context/.test(await tbar.innerText()), `${at}: the preview`);
+    await page.unroute("**/context/preview");
+    const pv = await checkBar("the long preview");
+    assert.match(pv.text, /in context[\s\S]*on demand/, `${at}: the whole preview is readable`);
+    if (w === narrow) { assert.ok(pv.barWidth <= 400, `${at}: the narrow bar (${pv.barWidth} px)`); await shot(page, "35-tab-bar-1200.png"); }
+    let drop;
+    const held2 = new Promise((r) => { drop = r; });
+    await page.route("**/context/apply", async (route) => { await held2; await route.abort(); });
+    await tbar.getByRole("button", { name: "Applying…" }).waitFor({ state: "detached" });
+    await tbar.getByRole("button", { name: "Apply" }).click();
+    await tbar.getByRole("button", { name: "Applying…" }).waitFor();
+    await checkBar("Applying…");
+    if (w === 1280) await shot(page, "36-tab-bar-1280-applying.png");
+    drop();
+    await until(async () => (await tbar.getByRole("button", { name: "Applying…" }).count()) === 0, `${at}: the held apply ends`);
+    await page.unroute("**/context/apply");
+    await tbar.getByRole("button", { name: "Discard" }).click();
+    await until(async () => /Nothing pending/.test(await tbar.innerText()), `${at}: discarded`);
+    // the aborted request is the browser's own console line
+    for (let i = errors.length - 1; i >= 0; i--) if (/ERR_FAILED|Failed to load resource/.test(errors[i])) errors.splice(i, 1);
+  }
+  console.log("the tab's Changes bar:", JSON.stringify(barSizes));
+  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+
+  step("an edit whose restart (and its recovery) lose the conversation stops edits and turns; Reconcile brings the original conversation back and turns go on (fake Claude that ignores its first two --resume)");
+  await cx.goto("about:blank");
+  await stopCurrent();
+  const nrUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
+  current = await startAura({
+    cwd: cxRepo,
+    stub: ["claude"],
+    env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-")), HOME: nrUser, USERPROFILE: nrUser },
+    args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctxnoresume2", ""])}`],
+  });
+  await page.goto(current.url, { waitUntil: "networkidle" });
+  const nrOrigin = new URL(current.url).origin;
+  const nid = await startOne("claude");
+  await until(async () => (await api(page, `/sessions/${nid}/context`)).latest != null, "the breakdown after the first turn");
+  const refused = await post(`/api/v1/sessions/${nid}/context/apply`, { mcp_off: [], mcp_on: [], append_prompt: "x" });
+  assert.equal(refused.status, 409, `the apply is refused: ${JSON.stringify(refused.json)}`);
+  // that refusal is the one expected console line (the browser logs a 409)
+  const e409 = errors.findIndex((m) => /status of 409/.test(m));
+  if (e409 >= 0) errors.splice(e409, 1);
+  await cx.setViewportSize({ width: 1280, height: 860 });
+  await cx.goto(`${nrOrigin}/#/context/${nid}`, { waitUntil: "networkidle" });
+  await cx.evaluate(() => { try { localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+  await cx.reload({ waitUntil: "networkidle" });
+  const nbar = cx.getByTestId("edit-bar");
+  await until(async () => /Stopped: .*does not hold the conversation/.test(await nbar.innerText()), "the bar says edits are stopped and why");
+  assert.equal(await nbar.getByRole("button", { name: "Apply" }).isDisabled(), true, "nothing applies while stopped");
+  await shot(cx, "30-context-stopped.png");
+  // no turn while the context is uncertain
+  const noTurn = await post(`/api/v1/sessions/${nid}/prompt`, { text: "no" });
+  assert.equal(noTurn.status, 409, "a prompt is refused while stopped");
+  assert.match(noTurn.json.error, /uncertain/);
+  const e409b = errors.findIndex((m) => /status of 409/.test(m));
+  if (e409b >= 0) errors.splice(e409b, 1);
+  await nbar.getByRole("button", { name: "Reconcile" }).click();
+  await until(async () => /Waiting for Claude to confirm the conversation · v2/.test(await nbar.innerText()), "reconciled: v1 is back, waiting for the next prompt");
+  const sid0 = (await api(page, `/sessions/${nid}/events`)).events.find((e) => e.type === "session_started").agent_session_id;
+  await post(`/api/v1/sessions/${nid}/prompt`, { text: "after reconcile" });
+  await until(async () => /Nothing pending · v2 in force/.test(await nbar.innerText()), "confirmed: v2 (v1 brought back) in force");
+  const starts = (await api(page, `/sessions/${nid}/events`)).events.filter((e) => e.type === "session_started").map((e) => e.agent_session_id);
+  assert.deepEqual([...new Set(starts)], [sid0], "the original conversation, before and after");
+  const nver = (await api(page, `/sessions/${nid}/context/edit`)).versions.at(-1);
+  assert.equal(nver.reason, "recover");
+  // and the session goes on: another real prompt on the original conversation
+  await post(`/api/v1/sessions/${nid}/prompt`, { text: "and on" });
+  await until(async () => (await api(page, `/sessions/${nid}`)).status === "idle" && (await api(page, `/sessions/${nid}`)).turns.length === 3, "the turns go on");
+  await shot(cx, "31-context-reconciled.png");
+
+  step("many layers in the tab (fake Claude with 24 more MCP servers, memory files, skills, agents): the tab scrolls up and down, never sideways, nothing overlaps, at 1280x860 and 1200x700 (the 394 px bar)");
+  await cx.goto("about:blank");
+  await stopCurrent();
+  const mUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
+  current = await startAura({
+    cwd: cxRepo,
+    stub: ["claude"],
+    env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-")), HOME: mUser, USERPROFILE: mUser },
+    args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctxmany", ""])}`],
+  });
+  await page.goto(current.url, { waitUntil: "networkidle" });
+  const mid = await startOne("claude");
+  await until(async () => (await api(page, `/sessions/${mid}/context`)).latest != null, "the many-layer breakdown");
+  // the tab folds its layers into rows (26 MCP servers are one row), so the window is also made short: 1200x700
+  for (const [w, h] of [[1280, 860], [narrow, 700]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, mid);
+    await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "context"); } catch { /* none */ } });
+    await page.reload({ waitUntil: "networkidle" });
+    const tpanel = page.getByTestId("context-panel");
+    await tpanel.waitFor();
+    await until(async () => /many-server-23/.test(await tpanel.innerText()) || (await tpanel.locator(".cp-fr[data-open=mcp_all]").count()) > 0, `${w}: the many layers`);
+    await page.waitForTimeout(300);
+    const at = `many layers, ${w}x${h}`;
+    const ra = await page.evaluate(rpAudit);
+    assert.deepEqual(ra.overlaps, [], `${at}: no two texts overlap`);
+    assert.deepEqual(ra.outside, [], `${at}: no text leaves the panel`);
+    assert.deepEqual(ra.hscroll, [], `${at}: nothing scrolls sideways`);
+    const sc = await page.evaluate(() => { const tp = document.querySelector("[data-testid=readout] [role=tabpanel]"); const doc = document.scrollingElement; return { tab: tp.scrollHeight - tp.clientHeight, oy: getComputedStyle(tp).overflowY, page: doc.scrollHeight - doc.clientHeight }; });
+    assert.ok((sc.tab > 0 && /auto|scroll/.test(sc.oy)) || sc.page > 0, `${at}: the tab scrolls up and down (${JSON.stringify(sc)})`);
+    const ba = await page.evaluate(barAudit);
+    assert.deepEqual([ba.clipped, ba.overlaps], [[], []], `${at}: the bar is whole`);
+    console.log(`${at}:`, JSON.stringify(sc));
+    if (w === 1280) await shot(page, "37-tab-many-layers-1280.png");
+    else await shot(page, "38-tab-many-layers-1200.png");
+  }
+  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); } catch { /* none */ } });
   await cx.close();
   assert.deepEqual(cxErrors, [], "no console errors in the context window");
 
@@ -830,6 +1125,30 @@ function cxAudit() {
   return { scrollers, overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], sec, texts: vis.length, empty: cxEmpty() };
 }
 
+/** Runs in the session screen with the Context tab open: the tab's Changes bar. Clipped parts (a label, the line, a
+ *  button), parts outside the bar or the panel, overlapping parts, whether the actions sit on a row below the line, the
+ *  line's title against its text. */
+function barAudit() {
+  const bar = document.querySelector("[data-testid=context-panel] [data-testid=edit-bar]");
+  const pr = document.querySelector("[data-testid=readout]").getBoundingClientRect(), b = bar.getBoundingClientRect();
+  const parts = [...bar.querySelectorAll(".lab, .tx, button")].filter((e) => e.getBoundingClientRect().width > 0);
+  const name = (e) => (e.textContent || "").trim().slice(0, 40);
+  const clipped = parts.filter((e) => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1).map(name);
+  const outside = parts.filter((e) => { const r = e.getBoundingClientRect(); return r.left < Math.max(pr.left, b.left) - 1 || r.right > Math.min(pr.right, b.right) + 1 || r.top < b.top - 1 || r.bottom > b.bottom + 1; }).map(name);
+  const overlaps = [];
+  for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {
+    if (parts[i].contains(parts[j]) || parts[j].contains(parts[i])) continue;
+    const x = parts[i].getBoundingClientRect(), y = parts[j].getBoundingClientRect();
+    if (Math.min(x.right, y.right) - Math.max(x.left, y.left) > 1 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 1) overlaps.push(`${name(parts[i])} × ${name(parts[j])}`);
+  }
+  const tx = bar.querySelector(".tx"), btns = [...bar.querySelectorAll("button")];
+  return {
+    clipped, outside, overlaps, title: tx.title, text: tx.textContent,
+    ownRow: btns.every((e) => e.getBoundingClientRect().top >= tx.getBoundingClientRect().bottom - 1),
+    width: Math.round(pr.width), barWidth: Math.round(b.width), height: Math.round(b.height), labels: btns.map((e) => e.textContent),
+  };
+}
+
 /** Runs in the session screen with the Context tab open: overlapping texts, text outside the panel, grey fills, sideways
  *  scrollers, the panel vs the transcript column (top, bottom), whether the panel covers the stage, the empty band at
  *  the panel's bottom, the widths. */
@@ -882,7 +1201,7 @@ function rpAudit() {
     overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], hscroll,
     panes: { top: Math.abs(pr.top - sr.top), bottom: Math.abs(pr.bottom - sr.bottom) },
     coverComposer: pr.left < sr.right - 1 && pr.right > sr.left + 1,
-    emptyBottom: Math.round(tr.bottom - bottom), width: Math.round(pr.width), stageW: Math.round(sr.width), scrolls: tp.scrollHeight - tp.clientHeight,
+    emptyBottom: Math.round(tr.bottom - bottom), width: Math.round(pr.width), stageW: Math.round(sr.width), scrolls: tp.scrollHeight - tp.clientHeight, scrollY: getComputedStyle(tp).overflowY,
     rail: document.querySelector(".sx-rail") ? "open" : document.querySelector(".sx-rail-tab") ? "folded" : "none",
   };
 }

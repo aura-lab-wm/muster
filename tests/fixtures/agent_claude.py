@@ -65,9 +65,12 @@ def record(obj):
             f.write(json.dumps(obj) + "\n")
 
 
+import threading as _th
+_OUT = _th.Lock()
 def out(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
+    with _OUT:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
 
 
 def ev(e, parent=None):
@@ -111,6 +114,178 @@ if mode in REAL and len(sys.argv) > 3:
 other = sys.argv[4] if len(sys.argv) > 4 else "claude-other-1"
 # what the real claude resolves a set_model value to (PROVEN 2.1.325, 2026-11-16: haiku, sonnet, opus, <id>[1m])
 RESOLVED = {"sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "opus": "claude-opus-5-5"}
+# ctx: context edits as the real claude 2.1.326 does them (PROVEN 2026-11-17): `mcp_toggle {serverName, enabled}`
+# switches a server and persists it as ~/.claude.json projects[<cwd>].disabledMcpServers (only that key);
+# a restart passes --resume <id>, --append-system-prompt-file / --system-prompt-file <path> and
+# --disable-slash-commands, which the breakdown shows (the prompt's size in tokens ~ chars / 4).
+FLAGS = sys.argv[3:]
+def flag(name):
+    return FLAGS[FLAGS.index(name) + 1] if name in FLAGS and FLAGS.index(name) + 1 < len(FLAGS) else None
+# the fake's own config, where the real claude keeps it: $CLAUDE_CONFIG_DIR/.claude.json, else ~/.claude.json (the
+# server tests set CLAUDE_CONFIG_DIR for the child, the e2e a temporary HOME). It is written ONLY inside the temporary
+# folder, never a real home.
+#   ctxmcp         like ctx, but the turn's tool call is the MCP tool mcp__claude_ai_Fake_Docs__read
+#   ctxbadprompt   like ctx, but a start with a system prompt file exits 1 at once (claude refusing a flag)
+#   ctxnoresume    like ctx, but --resume is ignored: a new conversation with a new id and no history
+#   ctxtogglenever like ctx, but an mcp_toggle is applied and never answered
+#   ctxtoggleslow  like ctx, but an mcp_toggle is applied and answered 1 s late (on its own thread: later
+#                  requests are handled meanwhile)
+#   ctxtogglelate  like ctx, but this process's FIRST mcp_toggle is applied and answered 1 s late (on its own
+#                  thread), the later ones at once: a late mutation landing after its inverse
+#   ctxnoresume2   like ctx, but the first two --resume starts in this folder ignore it (ctxnoresume's), later
+#                  ones resume
+#   ctxwrongsid    like ctx, but a --resume start holds the conversation's history (its breakdown is right) and
+#                  names ANOTHER conversation at its first init
+#   ctxexitbeforeinit  like ctx, but a --resume start exits at its first prompt, before any init
+#   ctxhanginit    like ctx, but a --resume start never answers a prompt (no init, ever)
+#   ctxnomcpresume like ctx, but a --resume start never answers `mcp_status`
+#   ctxhanginit1   like ctxhanginit, but only the FIRST --resume start in this folder hangs; later ones answer
+#   ctxwrongsid1   like ctxwrongsid, but only the FIRST --resume start in this folder names another conversation
+#   ctxstatusbare  like ctx, but a --resume start answers `mcp_status` with servers that carry no status
+#   ctxstatusempty like ctx, but a --resume start answers `mcp_status` with an empty server list
+#   ctxmcpchild    like ctx, and every start leaves a child of its own running (a stand-in for an MCP server,
+#                  in the agent's process group) whose pid it writes to $CLAUDE_CONFIG_DIR/.fake-mcp-child.pid
+#   ctxlateinit    like ctx, but a --resume start answers its first prompt (init included) 2.5 s late
+#   ctxerrresume   like ctx, but a --resume start fails its first turn with a non-retryable error after its init
+#   ctxmany        like ctx, with many layers: 24 more MCP servers, memory files, skills and agents
+# In every ctx mode a --resume <id> continues that conversation: its turns are kept in the config folder.
+import tempfile
+CTXM = ("ctx", "ctxmcp", "ctxbadprompt", "ctxnoresume", "ctxtogglenever", "ctxtoggleslow", "ctxtogglelate",
+        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume", "ctxmany", "ctxhanginit1", "ctxwrongsid1", "ctxstatusbare", "ctxstatusempty", "ctxmcpchild", "ctxlateinit", "ctxerrresume")
+CFG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
+CFG = os.path.join(CFG_DIR, ".claude.json")
+CFG_OK = os.path.realpath(CFG).startswith(os.path.realpath(tempfile.gettempdir()))
+FOLDER = os.path.realpath(os.getcwd()).replace("\\", "/") if os.name == "nt" else os.path.realpath(os.getcwd())
+SERVERS = ["claude.ai Fake Docs", "plugin:fake:stdio", "needs-login"]
+def read_disabled():
+    try:
+        with open(CFG) as f:
+            return set(((json.load(f).get("projects") or {}).get(FOLDER) or {}).get("disabledMcpServers") or [])
+    except Exception:
+        return set()
+DISABLED = read_disabled() if mode in CTXM else set()
+import hashlib
+def HIST():
+    return os.path.join(CFG_DIR, ".fake-claude-%s-%s.json" % (SID, hashlib.sha1(FOLDER.encode()).hexdigest()[:12]))
+if mode == "ctxbadprompt" and (flag("--append-system-prompt-file") or flag("--system-prompt-file")):
+    sys.stderr.write("Error: the system prompt file was refused\n")
+    sys.exit(1)
+def ignore_resume():
+    if mode == "ctxnoresume":
+        return True
+    if mode != "ctxnoresume2":
+        return False
+    marker = os.path.join(CFG_DIR, ".fake-noresume-%s" % hashlib.sha1(FOLDER.encode()).hexdigest()[:12])
+    try:
+        with open(marker) as f:
+            n = int(f.read() or "0")
+    except Exception:
+        n = 0
+    with open(marker, "w") as f:
+        f.write(str(n + 1))
+    return n < 2
+def nth_resume():
+    """How many --resume starts this folder saw before this one (modes ending in 1)."""
+    marker = os.path.join(CFG_DIR, ".fake-resumes-%s" % hashlib.sha1(FOLDER.encode()).hexdigest()[:12])
+    try:
+        with open(marker) as f:
+            n = int(f.read() or "0")
+    except Exception:
+        n = 0
+    with open(marker, "w") as f:
+        f.write(str(n + 1))
+    return n
+if mode == "ctxmcpchild":
+    import subprocess as _sp
+    _mcp = _sp.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    with open(os.path.join(CFG_DIR, ".fake-mcp-child.pid"), "a") as _f:
+        _f.write("%d\n" % _mcp.pid)
+FIRST_RESUME = mode in ("ctxhanginit1", "ctxwrongsid1") and bool(flag("--resume")) and nth_resume() == 0
+if mode in CTXM and flag("--resume"):
+    if ignore_resume():
+        SID = "99999999-8888-7777-6666-555555555555"
+    else:
+        SID = flag("--resume")
+        try:
+            with open(HIST()) as f:
+                turns = json.load(f)["turns"]
+        except Exception:
+            pass
+        if mode == "ctxwrongsid" or (mode == "ctxwrongsid1" and FIRST_RESUME):
+            SID = "77777777-6666-5555-4444-333333333333"
+RESUMED = bool(flag("--resume"))
+LATE_DONE = False
+def save_history():
+    if mode in CTXM and CFG_OK:
+        with open(HIST(), "w") as f:
+            json.dump({"turns": turns}, f)
+def key_of(name):
+    return "".join(c if c.isalnum() or c in "_-" else "_" for c in name)
+def prompt_extra():
+    p = flag("--append-system-prompt-file") or flag("--system-prompt-file")
+    if not p:
+        return 0
+    with open(p) as f:
+        return max(1, len(f.read()) // 4)
+import threading
+LOCK = threading.Lock()
+TOGGLES = [0]
+def write_cfg():
+    """Write the folder's key the way the real claude persists it, atomically (a temp file renamed over)."""
+    if not CFG_OK:
+        return
+    try:
+        with open(CFG) as f:
+            cfg = json.load(f)
+    except Exception:
+        cfg = {}
+    cfg.setdefault("projects", {}).setdefault(FOLDER, {})["disabledMcpServers"] = sorted(DISABLED)
+    tmp = CFG + ".tmp-%d-%d" % (os.getpid(), threading.get_ident())
+    with open(tmp, "w") as f:
+        json.dump(cfg, f)
+    os.replace(tmp, CFG)
+def apply_toggle(name, enabled, rid):
+    with LOCK:
+        if enabled:
+            DISABLED.discard(name)
+        else:
+            DISABLED.add(name)
+        write_cfg()
+        out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}})
+def toggle(msg):
+    req = msg.get("request") or {}
+    rid, name = msg.get("request_id"), req.get("serverName")
+    if name not in SERVERS:
+        out({"type": "control_response", "response": {"subtype": "error", "request_id": rid, "error": "Server not found: %s" % name}})
+        return
+    TOGGLES[0] += 1
+    late = mode == "ctxtoggleslow" or (mode == "ctxtogglelate" and TOGGLES[0] == 1)
+    if mode == "ctxtogglenever":
+        with LOCK:
+            if req.get("enabled"):
+                DISABLED.discard(name)
+            else:
+                DISABLED.add(name)
+            write_cfg()
+        return
+    if late:
+        def later():
+            time.sleep(1.0)
+            apply_toggle(name, req.get("enabled"), rid)
+        threading.Thread(target=later, daemon=True).start()
+        return
+    apply_toggle(name, req.get("enabled"), rid)
+
+
+MANY = 24 if mode == "ctxmany" else 0
+MANY_MCP = [{"name": "many-server-%02d-with-a-long-name" % i, "status": "connected", "config": {"type": "stdio", "command": "x"},
+             "transport": "stdio", "scope": "user", "source": "user"} for i in range(MANY)]
+MANY_MEM = [{"path": "/work/packages/module-%02d/deeply/nested/CLAUDE.md" % i, "type": "Project", "tokens": 40 + i} for i in range(MANY)]
+MANY_AGENTS = [{"agentType": "many-agent-%02d" % i, "source": "user", "path": "/x/m%02d.md" % i, "tokens": 30 + i} for i in range(MANY)]
+MANY_SKILLS = [{"name": "many-skill-%02d" % i, "source": "userSettings", "path": "/nowhere/s%02d/SKILL.md" % i, "tokens": 5 + i}
+               for i in range(MANY)]
+
+
 def ctx_answer(msg):
     """Answer a get_context_usage or mcp_status control request (modes ctx, ctxold, ctxnomcp, ctxlive)."""
     req = msg.get("request") or {}
@@ -120,38 +295,52 @@ def ctx_answer(msg):
         out({"type": "control_response", "response": {"subtype": "error", "request_id": rid,
                                                        "error": "Unsupported control request subtype: " + sub}})
     elif sub == "mcp_status":
-        if mode != "ctxnomcp":
+        if RESUMED and mode in ("ctxstatusbare", "ctxstatusempty"):
+            bare = [] if mode == "ctxstatusempty" else [{"name": "claude.ai Fake Docs"}, {"name": "plugin:fake:stdio"}]
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": rid,
+                                                          "response": {"mcpServers": bare}}})
+        elif mode != "ctxnomcp" and not (mode == "ctxnomcpresume" and RESUMED):
             out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
-                "mcpServers": [
+                "mcpServers": [dict(s, status="disabled") if s["name"] in DISABLED else s for s in [
                     {"name": "claude.ai Fake Docs", "status": "connected", "config": {"type": "http", "url": "https://docs.example.test"},
                      "transport": "http", "scope": "dynamic", "source": "claudeai"},
                     {"name": "plugin:fake:stdio", "status": "connected", "config": {"type": "stdio", "command": "fake"},
                      "transport": "stdio", "scope": "dynamic", "source": "plugin"},
                     {"name": "needs-login", "status": "needs-auth", "config": {"type": "http", "url": "https://login.example.test"},
-                     "transport": "http", "scope": "user", "source": "user"}]}}})
+                     "transport": "http", "scope": "user", "source": "user"}] + MANY_MCP]}}})
     else:
+        tools = [t for t in [
+                {"name": "mcp__claude_ai_Fake_Docs__read", "serverName": "claude_ai_Fake_Docs", "tokens": 150, "isLoaded": True},
+                {"name": "mcp__claude_ai_Fake_Docs__write", "serverName": "claude_ai_Fake_Docs", "tokens": 2500, "isLoaded": False},
+                {"name": "mcp__plugin_fake_stdio__ping", "serverName": "plugin_fake_stdio", "tokens": 1500, "isLoaded": False}]
+                 if t["serverName"] not in {key_of(d) for d in DISABLED}]
+        docs_off = "claude.ai Fake Docs" in DISABLED
+        sp = 5000 + prompt_extra()
+        noskills = "--disable-slash-commands" in FLAGS
+        mcp_used = 0 if docs_off else 300 + 700
         cats = [
-            {"id": "system_prompt", "name": "System prompt", "tokens": 5000, "color": "promptBorder", "kind": "used"},
-            {"id": "mcp_tools", "name": "MCP tools", "tokens": 300, "color": "claude", "kind": "used"},
-            {"id": "mcp_instructions", "name": "MCP server instructions", "tokens": 700, "color": "claude", "kind": "used"},
-            {"id": "mcp_tools_deferred", "name": "MCP tools (deferred)", "tokens": 4000, "color": "inactive", "kind": "deferred"},
+            {"id": "system_prompt", "name": "System prompt", "tokens": sp, "color": "promptBorder", "kind": "used"},
+            {"id": "mcp_tools", "name": "MCP tools", "tokens": 0 if docs_off else 300, "color": "claude", "kind": "used"},
+            {"id": "mcp_instructions", "name": "MCP server instructions", "tokens": 0 if docs_off else 700, "color": "claude", "kind": "used"},
+            {"id": "mcp_tools_deferred", "name": "MCP tools (deferred)", "tokens": sum(t["tokens"] for t in tools if not t["isLoaded"]), "color": "inactive", "kind": "deferred"},
             {"id": "memory_files", "name": "Memory files", "tokens": 9700, "color": "claude", "kind": "used"},
             {"id": "messages", "name": "Messages", "tokens": grown, "color": "purple_FOR_SUBAGENTS_ONLY", "kind": "used"},
             {"id": "autocompact_buffer", "name": "Autocompact buffer", "tokens": 33000, "color": "inactive", "kind": "buffer"},
             {"id": "free_space", "name": "Free space", "tokens": 1000000 - 15700 - grown - 33000, "color": "promptBorder", "kind": "free"}]
+        total = 15700 + grown + (sp - 5000) - (1000 - mcp_used)
         out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
-            "categories": cats, "totalTokens": 15700 + grown, "maxTokens": 1000000, "rawMaxTokens": 1000000,
+            "categories": cats, "totalTokens": total, "maxTokens": 1000000, "rawMaxTokens": 1000000,
             "autocompactSource": "model-default", "percentage": 2, "gridRows": [], "model": model,
             "memoryFiles": [{"path": os.path.expanduser("~") + "/.claude/CLAUDE.md", "type": "User", "tokens": 9700},
-                            {"path": "/work/CLAUDE.md", "type": "Project", "tokens": 120}],
-            "mcpTools": [
-                {"name": "mcp__claude_ai_Fake_Docs__read", "serverName": "claude_ai_Fake_Docs", "tokens": 150, "isLoaded": True},
-                {"name": "mcp__claude_ai_Fake_Docs__write", "serverName": "claude_ai_Fake_Docs", "tokens": 2500, "isLoaded": False},
-                {"name": "mcp__plugin_fake_stdio__ping", "serverName": "plugin_fake_stdio", "tokens": 1500, "isLoaded": False}],
-            "mcpInstructions": [{"serverName": "claude.ai Fake Docs", "tokens": 700}],
-            "agents": [{"agentType": "fake-agent", "source": "plugin", "pluginId": "fake@x", "path": "/x/a.md", "tokens": 70}],
-            "slashCommands": {"totalCommands": 12, "includedCommands": 12, "tokens": 90},
-            "skills": {"totalSkills": 5, "includedSkills": 5, "tokens": 400, "skillFrontmatter": []},
+                            {"path": "/work/CLAUDE.md", "type": "Project", "tokens": 120}] + MANY_MEM,
+            "mcpTools": tools,
+            "mcpInstructions": [] if docs_off else [{"serverName": "claude.ai Fake Docs", "tokens": 700}],
+            "agents": [{"agentType": "fake-agent", "source": "plugin", "pluginId": "fake@x", "path": "/x/a.md", "tokens": 70}] + MANY_AGENTS,
+            "slashCommands": {"totalCommands": 0 if noskills else 12, "includedCommands": 0 if noskills else 12, "tokens": 0 if noskills else 90},
+            "skills": {"totalSkills": 0 if noskills else 5, "includedSkills": 0 if noskills else 5, "tokens": 0 if noskills else 400,
+                       "skillFrontmatter": [] if noskills else [
+                           {"name": "commit", "source": "userSettings", "path": os.path.expanduser("~") + "/.claude/skills/commit/SKILL.md", "tokens": 3},
+                           {"name": "review", "source": "plugin", "path": "/nowhere/review/SKILL.md", "tokens": 4}] + MANY_SKILLS},
             "messageBreakdown": {"toolCallTokens": 38 * turns, "toolResultTokens": 25 * turns, "attachmentTokens": 500,
                                  "assistantMessageTokens": 7, "userMessageTokens": 11, "redirectedContextTokens": 2,
                                  "unattributedTokens": 3,
@@ -261,15 +450,26 @@ while True:
             if mode not in ("ctldrift", "ctlnomodel"):
                 model = resolved
         continue
-    if msg.get("type") == "control_request" and mode in ("ctx", "ctxold", "ctxnomcp", "ctxlive") \
+    if msg.get("type") == "control_request" and mode in CTXM and req.get("subtype") == "mcp_toggle":
+        toggle(msg)
+        continue
+    if msg.get("type") == "control_request" and mode in CTXM + ("ctxold", "ctxnomcp", "ctxlive") \
             and req.get("subtype") in ("get_context_usage", "mcp_status"):
         ctx_answer(msg)
         continue
     if msg.get("type") != "user":
         continue
+    if RESUMED and mode == "ctxexitbeforeinit":
+        sys.exit(3)
+    if RESUMED and (mode == "ctxhanginit" or (mode == "ctxhanginit1" and FIRST_RESUME)):
+        continue
+    if RESUMED and mode == "ctxlateinit" and not LATE_DONE:
+        LATE_DONE = True
+        time.sleep(2.5)
     turns += 1
     # the real claude gives every tool call an id of its own; the older modes reuse one
-    TID = "toolu_%d" % turns if mode in ("ctx", "ctxold", "ctxnomcp") else "toolu_1"
+    TID = "toolu_%d" % turns if mode in CTXM + ("ctxold", "ctxnomcp") else "toolu_1"
+    TOOL = "mcp__claude_ai_Fake_Docs__read" if mode == "ctxmcp" else "Bash"
     if not started:
         started = True
         out({"type": "system", "subtype": "hook_started", "hook_name": "SessionStart:startup", "session_id": SID})
@@ -310,11 +510,11 @@ while True:
     else:
         ev({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " now\nok"}})
     ev({"type": "content_block_stop", "index": 1})
-    ev({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": TID, "name": "Bash", "input": {}}})
+    ev({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": TID, "name": TOOL, "input": {}}})
     ev({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"command\":"}})
     ev({"type": "content_block_stop", "index": 2})
     out({"type": "assistant", "message": {"id": "msg_1", "model": msg_model, "content": [
-        {"type": "tool_use", "id": TID, "name": "Bash", "input": {"command": "ls -la", "description": "list"}}]}, "session_id": SID})
+        {"type": "tool_use", "id": TID, "name": TOOL, "input": {"command": "ls -la", "description": "list"}}]}, "session_id": SID})
     ev({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 40} if mode == "partial" else USAGE})
     ev({"type": "message_stop"})
     if mode == "realsub":
@@ -345,6 +545,11 @@ while True:
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["API Error: 429 rate limit"],
              "session_id": SID, "duration_ms": 5})
         continue
+    if mode == "ctxerrresume" and RESUMED:
+        out({"type": "result", "subtype": "error_during_execution", "is_error": True,
+             "errors": ["the tool runner broke"], "session_id": SID, "duration_ms": 5})
+        continue
+    save_history()
     out({"type": "result", "subtype": "success", "is_error": False, "result": "pong", "stop_reason": "end_turn",
          "session_id": SID, "duration_ms": 1234, "total_cost_usd": 0.01 * turns,
          "usage": {"input_tokens": 7, "cache_read_input_tokens": 2500, "cache_creation_input_tokens": 500, "output_tokens": 49,

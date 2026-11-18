@@ -74,6 +74,7 @@ dependencies = [
  "aura-server",
  "clap",
  "libc",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -100,6 +101,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aura-core",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",

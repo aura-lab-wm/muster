@@ -27,6 +27,8 @@ libc.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
+# the integration tests force interleavings through aura-drivers' test hooks
+aura-drivers = { path = "../aura-drivers", features = ["test-hooks"] }
 reqwest.workspace = true
 tempfile.workspace = true
 tokio-tungstenite.workspace = true

@@ -261,6 +261,7 @@ impl CodexContext {
             status,
             tools,
             tokens: 0,
+            observed: false,
         };
         match &self.listed {
             Some(list) => list
@@ -324,6 +325,9 @@ impl CodexContext {
             })
             .collect();
         ContextSnapshot {
+            details: None,
+            request: None,
+            mcp_answered: false,
             turn,
             source: self.source(),
             model: model.map(str::to_string).or_else(|| self.model.clone()),

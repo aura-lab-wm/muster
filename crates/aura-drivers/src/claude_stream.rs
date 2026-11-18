@@ -81,6 +81,8 @@ struct PendingContext {
     turn: u32,
     /// Asked while a turn ran: the turn's end needs a request of its own.
     mid: bool,
+    /// Asked by id (`Command::ContextRequest`): the snapshot carries it.
+    tag: Option<String>,
 }
 
 /// The model claude names in the messages it writes itself (an API error, an interruption).
@@ -136,6 +138,34 @@ pub struct ClaudeStream {
     /// or not the confirmation named the id Claude resolved it to), or, with no route, the model
     /// the first turn ran. `None` only before the first turn of a session with no route.
     expect: Option<(String, Expect)>,
+    /// The id of aura's control request (`aura-ctl-N`, an `mcp_toggle`) waiting for its answer.
+    ctl_waiting: Option<String>,
+    /// The itemised lists last sent (a snapshot carries them only when they changed).
+    sent_details: Option<aura_core::event::ContextDetails>,
+    /// A restart's conversation: the first init must name it.
+    resume_id: Option<String>,
+    /// A request asked by id while another was in flight: sent when that one is done.
+    queued_tag: Option<String>,
+}
+
+/// The control requests aura may send for a context edit: `mcp_toggle` only (PROVEN 2.1.326,
+/// 2026-11-17: `{"subtype":"mcp_toggle","serverName":<mcp_status name>,"enabled":bool}` switches
+/// the server in the running process and Claude persists it as the folder's
+/// `disabledMcpServers`). Anything else is refused before it is written.
+pub fn allowed_control(req: &Value) -> Result<(), String> {
+    let keys: Vec<&str> = req
+        .as_object()
+        .map(|o| o.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let ok = s(req, "subtype") == Some("mcp_toggle")
+        && s(req, "serverName").is_some_and(|n| !n.trim().is_empty() && n.len() <= 200)
+        && req.get("enabled").is_some_and(Value::is_boolean)
+        && keys.len() == 3;
+    if ok {
+        Ok(())
+    } else {
+        Err("only mcp_toggle {serverName, enabled} is sent to claude".into())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -573,7 +603,7 @@ impl ClaudeStream {
         // after every turn, once the turn end is in the stream; a mid-turn wish is superseded
         self.ctx_due = None;
         if !self.ctx_off {
-            self.request_context(cx, false);
+            self.request_context(cx, false, None);
         }
     }
 
@@ -589,7 +619,7 @@ impl ClaudeStream {
         let now = Instant::now();
         let at = self.ctx_asked.map_or(now, |a| (a + MID_TURN_GAP).max(now));
         if self.pending_ctx.is_none() && at <= now {
-            self.request_context(cx, true);
+            self.request_context(cx, true, None);
         } else {
             self.ctx_due = Some(self.ctx_due.map_or(at, |d| d.min(at)));
         }
@@ -603,7 +633,7 @@ impl ClaudeStream {
         if self.ctx_due.is_some_and(|d| d <= Instant::now()) {
             self.ctx_due = None;
             if self.outstanding > 0 && !self.ctx_off {
-                self.request_context(cx, true);
+                self.request_context(cx, true, None);
             }
         }
     }
@@ -611,11 +641,16 @@ impl ClaudeStream {
     /// Ask claude for `get_context_usage` and `mcp_status` (one request of each in flight).
     /// `mid`: asked while a turn runs (its snapshot is that turn's, and the turn's end is asked for
     /// again); otherwise after a turn's `result` (or between turns).
-    fn request_context(&mut self, cx: &mut Ctx, mid: bool) {
+    fn request_context(&mut self, cx: &mut Ctx, mid: bool, tag: Option<String>) {
         if self.drift.is_some() {
             return;
         }
         if let Some(p) = &self.pending_ctx {
+            // a request asked by id is answered by a pair of its own, sent once this one is done
+            if tag.is_some() {
+                self.queued_tag = tag;
+                return;
+            }
             // one pair in flight; a turn's end that the one in flight does not cover (asked
             // mid-turn, or for an earlier turn) is asked for again once it is done, so no turn
             // goes without its end snapshot and none is labelled with another's
@@ -651,6 +686,7 @@ impl ClaudeStream {
             deadline: Instant::now() + CONTEXT_WAIT,
             turn: if mid { self.turns + 1 } else { self.turns },
             mid,
+            tag,
         });
     }
 
@@ -681,6 +717,11 @@ impl ClaudeStream {
         };
         if rid == p.ctx_id {
             if !ok {
+                if p.tag.is_some() {
+                    // a request asked by id: its asker learns from the missing answer
+                    self.pending_ctx = None;
+                    return self.ask_again(cx);
+                }
                 let why = s(r, "error").unwrap_or("refused").to_string();
                 return self.context_unavailable(&why, cx);
             }
@@ -708,9 +749,18 @@ impl ClaudeStream {
         let Some(ctx) = p.ctx else {
             return;
         };
+        let tag = p.tag.clone();
         let home = aura_core::paths::home().to_string_lossy().into_owned();
         // the tool calls are counted by the server, from the session's `tool_call` events
-        let snapshot = crate::claude_context::snapshot(&ctx, p.mcp.as_ref(), p.turn, &home);
+        let mut snapshot = crate::claude_context::snapshot(&ctx, p.mcp.as_ref(), p.turn, &home);
+        snapshot.request = tag;
+        // the lists behind the counts go out only when they changed (they are large: hundreds of
+        // skills and agents) — normally once a session and after an MCP switch
+        if snapshot.details.is_some() && snapshot.details == self.sent_details {
+            snapshot.details = None;
+        } else if snapshot.details.is_some() {
+            self.sent_details = snapshot.details.clone();
+        }
         cx.emit(Body::ContextUsage {
             snapshot: Box::new(snapshot),
         });
@@ -718,11 +768,16 @@ impl ClaudeStream {
     }
 
     fn ask_again(&mut self, cx: &mut Ctx) {
+        if let Some(tag) = self.queued_tag.take() {
+            let mid = self.in_turn();
+            self.request_context(cx, mid, Some(tag));
+            return;
+        }
         if std::mem::take(&mut self.ctx_follow_up) && !self.ctx_off {
             // labelled by what Claude is doing NOW: when the next turn has started meanwhile, the
             // answer is that turn's running context, not the end of the one that asked for it
             let mid = self.in_turn();
-            self.request_context(cx, mid);
+            self.request_context(cx, mid, None);
         }
         self.ask_due(cx);
     }
@@ -967,6 +1022,17 @@ impl ClaudeStream {
 
     /// The first accepted init starts the session.
     fn session_started(&mut self, v: &Value, cx: &mut Ctx) {
+        if let Some(want) = &self.resume_id {
+            let got = s(v, "session_id").unwrap_or("");
+            if got != want {
+                let why = format!(
+                    "claude started conversation {} instead of resuming {}",
+                    aura_core::sanitize::clean_trunc(got, 40),
+                    aura_core::sanitize::clean_trunc(want, 40)
+                );
+                return self.stop(cx, why);
+            }
+        }
         self.started = true;
         self.info.agent_session_id = s(v, "session_id").map(str::to_string);
         let count = |k: &str| v.get(k).and_then(Value::as_array).map(Vec::len);
@@ -1015,7 +1081,7 @@ impl Proto for ClaudeStream {
             perms: HashMap::new(),
             perm_order: Vec::new(),
             next_ctl: 0,
-            turns: 0,
+            turns: spec.turns_before,
             next_ctx: 0,
             ctx_follow_up: false,
             pending_ctx: None,
@@ -1031,6 +1097,10 @@ impl Proto for ClaudeStream {
                 .clone()
                 .filter(|m| !m.trim().is_empty())
                 .map(|m| (m, Expect::Route)),
+            ctl_waiting: None,
+            sent_details: None,
+            resume_id: spec.resume_id.clone(),
+            queued_tag: None,
         }
     }
 
@@ -1096,6 +1166,19 @@ impl Proto for ClaudeStream {
                     rid.filter(|i| i.starts_with("aura-ctx-") || i.starts_with("aura-mcp-"))
                 {
                     return self.context_answer(rid, &r, cx);
+                }
+                if rid.is_some() && rid == self.ctl_waiting.as_deref() {
+                    self.ctl_waiting = None;
+                    return cx.control_done(match s(&r, "subtype") {
+                        Some("success") => Ok(r.get("response").cloned().unwrap_or(Value::Null)),
+                        _ => Err(format!(
+                            "claude refused: {}",
+                            aura_core::sanitize::mask_trunc(
+                                s(&r, "error").unwrap_or("rejected"),
+                                160
+                            )
+                        )),
+                    });
                 }
                 let waited = self
                     .switching
@@ -1189,7 +1272,11 @@ impl Proto for ClaudeStream {
             }
             Command::ContextUsage => {
                 let mid = self.outstanding > 0;
-                self.request_context(cx, mid)
+                self.request_context(cx, mid, None)
+            }
+            Command::ContextRequest { id } => {
+                let mid = self.outstanding > 0;
+                self.request_context(cx, mid, Some(id))
             }
             Command::Close => {}
         }
@@ -1213,6 +1300,25 @@ impl Proto for ClaudeStream {
 
     fn abandon_switch(&mut self) {
         self.switching = None;
+    }
+
+    fn abandon_control(&mut self) {
+        self.ctl_waiting = None;
+    }
+
+    fn control(&mut self, req: Value, cx: &mut Ctx) {
+        if self.drift.is_some() {
+            return cx.control_done(Err("the session was stopped; nothing was sent".into()));
+        }
+        if let Err(e) = allowed_control(&req) {
+            return cx.control_done(Err(e));
+        }
+        self.next_ctl += 1;
+        let id = format!("aura-ctl-{}", self.next_ctl);
+        cx.write(
+            json!({"type": "control_request", "request_id": id, "request": req}).to_string() + "\n",
+        );
+        self.ctl_waiting = Some(id);
     }
 
     fn ready(&self) -> bool {
@@ -1248,6 +1354,11 @@ impl Proto for ClaudeStream {
         if p.ctx.is_some() {
             // the MCP answer did not come in time: the snapshot goes out without it
             self.finish_context(cx);
+        } else if p.tag.is_some() {
+            // a request asked by id that got no answer: its asker learns that (no notice for the
+            // session, and later breakdowns are still asked for)
+            self.pending_ctx = None;
+            self.ask_again(cx);
         } else {
             self.context_unavailable("no answer", cx);
         }
@@ -1396,6 +1507,80 @@ mod tests {
             .iter()
             .map(|w| serde_json::from_str(w).unwrap())
             .collect()
+    }
+
+    /// aura's control requests: only `mcp_toggle {serverName, enabled}` is written; its answer (and
+    /// only its own) resolves it; a refusal is a plain error and never fails the session.
+    #[test]
+    fn only_mcp_toggle_is_sent_and_its_own_answer_resolves_it() {
+        let (mut p, mut cx) = after_init(&[]);
+        for bad in [
+            json!({"subtype": "set_permission_mode", "mode": "bypassPermissions"}),
+            json!({"subtype": "mcp_toggle", "serverName": "openalex"}),
+            json!({"subtype": "mcp_toggle", "serverName": "openalex", "enabled": true, "x": 1}),
+            json!({"subtype": "mcp_toggle", "serverName": " ", "enabled": true}),
+        ] {
+            cx.writes.clear();
+            p.control(bad.clone(), &mut cx);
+            assert!(cx.writes.is_empty(), "{bad}");
+            assert!(cx.control.take().is_some_and(|r| r.is_err()), "{bad}");
+        }
+        p.control(
+            json!({"subtype": "mcp_toggle", "serverName": "openalex", "enabled": false}),
+            &mut cx,
+        );
+        let w = writes_of(&cx);
+        let id = w[0]["request_id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("aura-ctl-"));
+        assert_eq!(w[0]["request"]["serverName"], "openalex");
+        assert!(cx.control.is_none(), "waits for the answer");
+        // another id's answer does not resolve it
+        p.frame(Frame::Other(ctx_ok("aura-99", json!({}))), &mut cx);
+        assert!(cx.control.is_none());
+        p.frame(Frame::Other(ctx_ok(&id, json!({}))), &mut cx);
+        assert_eq!(cx.control.take(), Some(Ok(json!({}))));
+        p.control(
+            json!({"subtype": "mcp_toggle", "serverName": "nope", "enabled": true}),
+            &mut cx,
+        );
+        let id2 = writes_of(&cx).last().unwrap()["request_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let refused = json!({"type": "control_response", "response": {"subtype": "error",
+            "request_id": id2, "error": "Server not found: nope"}});
+        p.frame(Frame::Other(refused), &mut cx);
+        assert!(cx
+            .control
+            .take()
+            .is_some_and(|r| r.unwrap_err().contains("not found")));
+        assert!(p.fatal().is_none());
+    }
+
+    /// A restart must resume its conversation: an init that names another conversation stops the
+    /// session (the agent lost the history), the resumed one goes on.
+    #[test]
+    fn a_restart_that_starts_another_conversation_is_stopped() {
+        let init = |sid: &str| json!({"type": "system", "subtype": "init", "model": "claude-haiku-5-5", "session_id": sid});
+        let mut s = spec(Some("haiku-5.5"));
+        s.resume_id = Some("aaaa".into());
+        let mut p = ClaudeStream::create(&s);
+        let mut cx = Ctx::new(&s);
+        p.frame(Frame::Other(init("bbbb")), &mut cx);
+        assert!(p.fatal().is_some_and(|m| m.contains("instead of resuming")));
+        let mut p = ClaudeStream::create(&s);
+        let mut cx = Ctx::new(&s);
+        p.frame(Frame::Other(init("aaaa")), &mut cx);
+        assert!(p.fatal().is_none());
+    }
+
+    /// A restarted process numbers its snapshots after the turns the session already ran.
+    #[test]
+    fn a_restart_numbers_snapshots_after_earlier_turns() {
+        let mut s = spec(Some("haiku-5.5"));
+        s.turns_before = 4;
+        let p = ClaudeStream::create(&s);
+        assert_eq!(p.turns, 4);
     }
 
     /// A context request never shares an id with a `set_model` switch being waited on: its

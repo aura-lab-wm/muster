@@ -8,8 +8,11 @@ import { memo, useEffect } from "react";
 import { tk } from "../../state/contextModel";
 import { mergeLayers } from "../../state/coreGeometry";
 import { mcpLedger, type Core } from "../../state/coreSample";
+import { layerRefOf } from "../../state/contextEdit";
+import { useStoreActions } from "../../state/store";
 import { useContextView } from "../../state/useContextView";
-import { CoreTape, coreSegs, family, Headline, NotVisible, OverTime, overTimeNote, ProvMeter, useCore, type TapeSeg } from "./Strata";
+import { EditBar, EditProvider, LayerDrawer, useContextEdit } from "./Edit";
+import { CoreTape, coreSegs, family, Headline, NotVisible, OverTime, overTimeNote, ProvMeter, useCore, useOpener, type TapeSeg } from "./Strata";
 import { useSize } from "./useSize";
 
 /** Layers the log lists at most (the oldest turns fold into one band beyond). */
@@ -17,6 +20,7 @@ const LOG_MAX = 12;
 
 /** The core's layers as a log: swatch (solid or hatched), name, tokens; bedrock first, newest turn last. */
 const LayerLog = memo(function LayerLog({ core, cols }: { core: Core; cols: number }) {
+  const opener = useOpener();
   const layers = mergeLayers(core.layers, LOG_MAX);
   const nth: Record<string, number> = {};
   // read down each column (oldest first), as many rows as the layers need
@@ -26,7 +30,7 @@ const LayerLog = memo(function LayerLog({ core, cols }: { core: Core; cols: numb
         const f = family(l.kind) === "older" ? "turn" : family(l.kind);
         const alt = (nth[f] = (nth[f] ?? -1) + 1) % 2 === 1;
         return (
-          <div className="cp-lr" key={l.id} title={`${l.label}: ${l.prov === "estimate" ? "aura estimate" : "measured"}`}>
+          <div className={`cp-lr${opener ? " act" : ""}`} key={l.id} title={`${l.label}: ${l.prov === "estimate" ? "aura estimate" : "measured"}`} {...(opener ? opener(layerRefOf(l.id, l.label, l.tokens)) : {})}>
             <i className={`cs-sw f-${family(l.kind)}${alt ? " alt" : ""}${l.prov === "estimate" ? " est" : ""}`} aria-hidden="true" />
             <span className="nm">{l.fall ? `${l.label}, ${l.fall.kind === "trim" ? "trimmed" : "compacted"}` : l.label}</span>
             <span className="num">{l.prov === "estimate" ? "≈" : ""}{l.kind === "turn" || l.kind === "older" ? "+" : ""}{tk(l.tokens)}</span>
@@ -49,6 +53,9 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
 }) {
   const { view } = useContextView(id);
   const { model, core } = useCore(view, fallbackMax);
+  // the context edits, as in the Context window: the Changes bar, the layer drawers, the versions
+  const { say } = useStoreActions();
+  const edit = useContextEdit(id, view, say);
   const thr = core?.threshold ?? null, max = core?.max ?? 0;
   useEffect(() => { onView(core ? { threshold: thr, max, total: core.total, segs: coreSegs(core), cache: core.cache } : null); }, [core, thr, max, onView]);
   const [fill, { w }] = useSize<HTMLElement>();
@@ -57,14 +64,16 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
   const tools = model?.tools ?? [];
   const calls = model?.kpis.toolCalls ?? 0;
   return (
+    <EditProvider value={edit}>
     <div id={panelId} className="cp" role="region" aria-label="Context in detail" data-testid="context-panel">
       <div className="cp-hd">
         <Headline core={core} />
         <ProvMeter core={core} who={who} />
+        <EditBar e={edit} who={who} live={view?.live ?? false} running={!!view?.running} compact />
       </div>
       <section className="cp-sec cp-time" aria-label="Over time">
         <div className="cp-lab">Over time<span>{overTimeNote(model, core, who)}</span></div>
-        <OverTime model={model} threshold={core?.threshold ?? null} core={core} />
+        <OverTime model={model} threshold={core?.threshold ?? null} core={core} versions={view?.versions} />
       </section>
       <section ref={fill} className="cp-sec cp-fill" aria-label="What fills it">
         <div className="cp-lab">What fills it<span>{core ? `the ${tk(core.total)} used, oldest at the left` : ""}</span></div>
@@ -74,10 +83,11 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
       <section className="cp-sec cp-facts" aria-label="Tools and MCP">
         <div className="cp-lab">Tools and MCP</div>
         <div className="cp-fr"><span className="k">Tool calls</span><span className="v"><b>{calls}</b>{tools.length ? ` ${tools.slice(0, 4).map((t) => `${t.label} ${t.calls}`).join(", ")}${tools.length > 4 ? `, +${tools.length - 4} more` : ""}` : ""}</span></div>
-        <div className="cp-fr"><span className="k">MCP servers</span><span className="v"><b>{g?.rows.length ?? 0}</b> up · <b>{g?.called ?? 0}</b> called</span></div>
-        <div className="cp-fr"><span className="k">Never called</span><span className="v idle">{idle.length ? <>{idle.slice(0, 6).map((r) => r.name).join(", ")}{idle.length > 6 ? ` +${idle.length - 6}` : ""}</> : g && g.rows.length ? "every MCP server was called" : "–"}</span></div>
+        <div className="cp-fr act one" role="button" tabIndex={0} data-open="mcp_all" title="Open the MCP servers" onClick={() => edit.open({ kind: "mcp_all" })} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); edit.open({ kind: "mcp_all" }); } }}><span className="k">MCP servers</span><span className="v"><b>{g?.rows.length ?? 0}</b> up · <b>{g?.called ?? 0}</b> called · {idle.length ? <span className="idle">never called: {idle.slice(0, 6).map((r) => r.name).join(", ")}{idle.length > 6 ? ` +${idle.length - 6}` : ""}</span> : g && g.rows.length ? "every one was called" : "–"}</span></div>
       </section>
       <NotVisible view={view} model={model} who={who} compact />
     </div>
+    {edit.drawer && <LayerDrawer id={id} view={view} who={who} at={edit.drawer} onClose={edit.close} onOpen={edit.open} />}
+    </EditProvider>
   );
 });

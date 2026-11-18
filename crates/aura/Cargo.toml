@@ -16,6 +16,7 @@ aura-core = { path = "../aura-core" }
 aura-drivers = { path = "../aura-drivers" }
 aura-server = { path = "../aura-server" }
 clap.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 

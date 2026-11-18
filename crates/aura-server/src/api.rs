@@ -909,6 +909,8 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     })
     .await?
     .map_err(bad)?;
+    let mut planned = planned;
+    planned.spec.env.extend(st.child_env.iter().cloned());
     aura_drivers::timing::mark(&sid, "create.planned");
 
     let m = planned.manifest.clone();
@@ -955,6 +957,16 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         billing: map_billing(&planned.billing, group.as_deref()),
     };
     let lv = Arc::new(Live::new(meta, cur));
+    // the config file this child uses: its own CLAUDE_CONFIG_DIR, else the inherited one, else
+    // the home folder it runs in
+    let _ = lv
+        .claude_config
+        .set(aura_core::ctxversion::claude_config_path(
+            &planned.spec.env,
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+            &st.claude_home,
+            &planned.spec.cwd,
+        ));
     live::lock(&st.sessions).insert(id.clone(), lv.clone());
     drop(slot);
     let (out_tx, rx) = mpsc::channel(1024);
@@ -973,6 +985,15 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         let state = match r {
             Ok(s) => {
                 *lv.session.lock().await = Some(s);
+                if lv.meta.agent == "claude" {
+                    // context v1: the folder's switched-off MCP servers as the session began,
+                    // observed or unknown (never taken for "none")
+                    let lv5 = lv.clone();
+                    let k = blocking(move || crate::ctxedit::read_key(&lv5))
+                        .await
+                        .unwrap_or_else(|_| Err("the read did not finish".into()));
+                    *lock(&lv.start_key) = Some(k);
+                }
                 OPEN
             }
             Err(_) => FAILED,
@@ -1096,6 +1117,8 @@ async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
             ev = rx.recv() => match ev {
                 Some(ev) => {
                     ingest(&st, &lv, &ev);
+                    // a restart's first init confirms the conversation it resumed
+                    crate::ctxedit::on_event(&st, &lv, &ev);
                     ctx.note(&st, &lv);
                 }
                 None => break,
@@ -1192,6 +1215,10 @@ pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) 
     let Some(sess) = g.as_mut() else {
         return Err(conflict("the session is closed"));
     };
+    // no turn on a context nobody can vouch for (checked under the lock an edit holds)
+    if let Some(why) = crate::ctxedit::prompt_refusal(&st, &lv) {
+        return Err(conflict(why));
+    }
     let started = {
         let mut s = lock(&lv.state);
         if let Some(r) = refuse_prompt(&s) {
@@ -1238,6 +1265,9 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
     let Some(sess) = g.as_mut() else {
         return Err(conflict("the session is closed"));
     };
+    if let Some(why) = crate::ctxedit::prompt_refusal(&st, &lv) {
+        return Err(conflict(why));
+    }
     let noted = {
         let mut s = lock(&lv.state);
         if let Some(r) = refuse_prompt(&s) {

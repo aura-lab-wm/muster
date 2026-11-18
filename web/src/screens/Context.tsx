@@ -17,6 +17,7 @@ import { useSession } from "../api/queries";
 import { useStore, useStoreSel } from "../state/store";
 import { useContextView } from "../state/useContextView";
 import { CoreColumn, Headline, overTimeNote, useCore, McpLedger, NotVisible, OverTime, ProvMeter, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
+import { EditBar, EditProvider, LayerDrawer, useContextEdit } from "./context/Edit";
 import { Strip } from "./context/Strip";
 import { useSize } from "./context/useSize";
 
@@ -84,8 +85,10 @@ export function ContextScreen({ id }: { id: string }) {
   const size = sizeTag(modelName, model?.max);
   const turn = model?.turn;
   const pct = core && core.max > 0 ? Math.min(100, (core.total * 100) / core.max) : null;
+  const edit = useContextEdit(id, view, say);
 
   return (
+    <EditProvider value={edit}>
     <div className="cx-page">
       <Strip sessions={sessions} current={id} agents={agents} currentPct={pct} />
       <main className="cx-main" aria-label="Context window">
@@ -109,11 +112,14 @@ export function ContextScreen({ id }: { id: string }) {
             </button>
           </div>
           <div className="cx-h2"><Headline core={core} /><ProvMeter core={core} who={agentName} /></div>
+          <EditBar e={edit} who={agentName} live={live} running={!!view?.running} />
         </header>
         <Body model={model} core={core} view={view} who={agentName} />
         <NotVisible view={view} model={model} who={agentName} />
       </main>
+      {edit.drawer && <LayerDrawer id={id} view={view} who={agentName} at={edit.drawer} onClose={edit.close} onOpen={edit.open} />}
     </div>
+    </EditProvider>
   );
 }
 
@@ -141,7 +147,7 @@ const Body = memo(function Body({ model, core, view, who }: { model: ContextMode
             {model && model.series.length > 0 && <span className="cx-leg"><span><i className="ln" />context per API call</span><span><i className="ch" />read from cache</span><span><i className="bd" />one band per turn</span></span>}
             <span className="sum">{overTimeNote(model, core, who)}</span>
           </div>
-          {!wait && <OverTime model={model} threshold={core?.threshold ?? null} core={core} />}
+          {!wait && <OverTime model={model} threshold={core?.threshold ?? null} core={core} versions={view?.versions} />}
         </section>
         <div className="cx-ledgers" data-panes="ledgers" style={{ height: ledgerH }}>
           <StartLedger model={model} view={view} core={core} />

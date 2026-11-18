@@ -276,7 +276,11 @@ fn is_uuid(s: &str) -> bool {
 /// The transcript file of Claude's own session, only when it is safe to name: the id is a
 /// canonical UUID (the agent supplies it; it never becomes a path otherwise), the file is a
 /// regular file and not a link, and its real path lies inside `~/.claude/projects`.
-fn transcript_path(claude_home: &FsPath, cwd: &str, claude_session: &str) -> Option<PathBuf> {
+pub(crate) fn transcript_path(
+    claude_home: &FsPath,
+    cwd: &str,
+    claude_session: &str,
+) -> Option<PathBuf> {
     if !is_uuid(claude_session) {
         return None;
     }

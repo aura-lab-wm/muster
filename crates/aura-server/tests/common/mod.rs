@@ -244,6 +244,69 @@ impl Ws {
     }
 }
 
+impl Ws {
+    /// Read until every one of `preds` has matched a message, in whatever order they come (two
+    /// events the server emits from different tasks, such as a version committed at a turn's
+    /// init and that turn's end, have no fixed order); every message read comes back.
+    #[allow(dead_code)]
+    pub async fn until_all(&mut self, preds: &[&dyn Fn(&Value) -> bool]) -> Vec<Value> {
+        let mut seen = Vec::new();
+        let mut left: Vec<usize> = (0..preds.len()).collect();
+        while !left.is_empty() {
+            let m = self.next().await;
+            left.retain(|&i| !preds[i](&m));
+            seen.push(m);
+        }
+        seen
+    }
+}
+
 pub fn is_event(m: &Value, session: &str, ty: &str) -> bool {
     m["type"] == "event" && m["session"] == session && m["event"]["type"] == ty
+}
+
+/// The key Claude Code files a folder under in its config `projects`: the canonical path, on
+/// Windows without the `\\?\` prefix and with `/` separators (as the server writes it).
+#[allow(dead_code)]
+pub fn claude_folder_key(p: &Path) -> String {
+    let c = std::fs::canonicalize(p)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    if !cfg!(windows) {
+        return c;
+    }
+    let plain = if let Some(rest) = c.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = c.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        c
+    };
+    plain.replace('\\', "/")
+}
+
+/// A server whose Claude is the fake in `mode`, with its OWN config folder (the child's
+/// CLAUDE_CONFIG_DIR: no test shares a config file with another).
+#[allow(dead_code)]
+pub async fn claude_srv(mode: &str) -> (Srv, tempfile::TempDir) {
+    let cfg = tempfile::tempdir().unwrap();
+    let dir = cfg.path().to_string_lossy().into_owned();
+    let mut argv = fake("agent_claude.py", mode);
+    argv.push(String::new());
+    let s = Srv::with(&[("claude", argv)], move |c| {
+        c.child_env = vec![("CLAUDE_CONFIG_DIR".into(), dir)];
+    })
+    .await;
+    (s, cfg)
+}
+
+/// The folder's `disabledMcpServers` in a config folder (`null` when not there).
+#[allow(dead_code)]
+pub fn folder_key_in(cfg: &Path, repo: &Path) -> Value {
+    let c: Value = serde_json::from_str(
+        &std::fs::read_to_string(cfg.join(".claude.json")).unwrap_or_default(),
+    )
+    .unwrap_or(Value::Null);
+    c["projects"][claude_folder_key(repo).as_str()]["disabledMcpServers"].clone()
 }

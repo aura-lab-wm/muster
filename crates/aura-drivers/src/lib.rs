@@ -15,6 +15,7 @@ pub mod claude_stream;
 pub mod codex_app_server;
 mod codex_context;
 pub mod grokhome;
+pub mod hooks;
 pub mod host;
 pub mod launch;
 pub mod proto;
@@ -65,6 +66,11 @@ pub enum Command {
     /// `context_usage` event): Claude Code's own, an ACP agent's own report (qwen) or what it has
     /// reported so far. The Codex driver ignores it.
     ContextUsage,
+    /// [`Command::ContextUsage`] asked by id: the snapshot that answers it carries the id
+    /// (Claude); a context edit accepts only that answer.
+    ContextRequest {
+        id: String,
+    },
     Close,
 }
 
@@ -108,6 +114,15 @@ pub struct LaunchSpec {
     pub handshake_timeout: Duration,
     /// After `Close`, how long the child gets to exit before its process group is killed.
     pub grace: Duration,
+    /// Turns the session already ran before this process (a restart with `--resume`): the
+    /// driver numbers its context snapshots after them.
+    pub turns_before: u32,
+    /// The session's clock: event times count from this instant (a restarted agent keeps the
+    /// session's clock). `None`: from the spawn.
+    pub clock: Option<std::time::Instant>,
+    /// The conversation a restart resumes (`--resume <id>`): the agent must name this id when it
+    /// starts, or it did not resume and the session is stopped.
+    pub resume_id: Option<String>,
 }
 
 impl std::fmt::Debug for LaunchSpec {
@@ -130,6 +145,8 @@ impl std::fmt::Debug for LaunchSpec {
             .field("raw", &self.raw)
             .field("handshake_timeout", &self.handshake_timeout)
             .field("grace", &self.grace)
+            .field("turns_before", &self.turns_before)
+            .field("resume_id", &self.resume_id)
             .finish()
     }
 }
@@ -153,6 +170,9 @@ impl LaunchSpec {
             raw: false,
             handshake_timeout: Duration::from_secs(30),
             grace: Duration::from_secs(3),
+            turns_before: 0,
+            clock: None,
+            resume_id: None,
         }
     }
 }
@@ -171,6 +191,10 @@ pub struct SessionInfo {
 pub struct ExitInfo {
     pub code: Option<i32>,
     pub signal: Option<i32>,
+    /// The leader's exit could not be observed safely, so its process group was not signalled:
+    /// whatever it left running is not confirmed ended.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub group_unconfirmed: bool,
     /// The process group had to be killed (it did not exit within the grace period).
     pub killed: bool,
     /// Payloads seen but not mapped to an event, by name. Counted, never silently dropped.
@@ -196,6 +220,11 @@ pub trait Driver: Send {
         model: String,
         expect: Option<String>,
     ) -> impl Future<Output = Result<Option<String>>> + Send;
+    /// One control request of aura's context edits (Claude's `mcp_toggle`), waited for: `Ok` is
+    /// the agent's response object. Agents with no such request refuse it.
+    fn control(&mut self, req: Value) -> impl Future<Output = Result<Value>> + Send;
+    /// Kill the agent's process group at once (no grace) and reap it.
+    fn kill(&mut self) -> impl Future<Output = Result<ExitInfo>> + Send;
     /// Graceful close, then kill the process group after the grace period; always reaps.
     fn close(&mut self) -> impl Future<Output = Result<ExitInfo>> + Send;
 }
@@ -246,6 +275,20 @@ impl Driver for AnyDriver {
             AnyDriver::Acp(d) => d.switch_model(model, expect).await,
             AnyDriver::ClaudeStream(d) => d.switch_model(model, expect).await,
             AnyDriver::CodexAppServer(d) => d.switch_model(model, expect).await,
+        }
+    }
+    async fn control(&mut self, req: Value) -> Result<Value> {
+        match self {
+            AnyDriver::Acp(d) => d.control(req).await,
+            AnyDriver::ClaudeStream(d) => d.control(req).await,
+            AnyDriver::CodexAppServer(d) => d.control(req).await,
+        }
+    }
+    async fn kill(&mut self) -> Result<ExitInfo> {
+        match self {
+            AnyDriver::Acp(d) => d.kill().await,
+            AnyDriver::ClaudeStream(d) => d.kill().await,
+            AnyDriver::CodexAppServer(d) => d.kill().await,
         }
     }
     async fn close(&mut self) -> Result<ExitInfo> {

@@ -505,6 +505,45 @@ pub struct Live {
     /// The driver session; `None` before the handshake ends and after `close`.
     pub session: tokio::sync::Mutex<Option<Session>>,
     pub ready: watch::Sender<u8>,
+    /// Claude's `projects[<folder>].disabledMcpServers` when the session opened (context v1):
+    /// observed, or why it could not be (`None` until the read is done).
+    pub start_key: Mutex<Option<Result<aura_core::ctxversion::FolderKey, String>>>,
+    /// The config file the agent's child uses (Claude: see `ctxversion::claude_config_path`).
+    pub claude_config: std::sync::OnceLock<std::path::PathBuf>,
+    /// Whether context edits (and, when blocked, turns) may run: see [`EditGate`].
+    pub edit_gate: Mutex<EditGate>,
+    /// The conversation's size (Claude's `messages` tokens) before the last edit: a restarted
+    /// agent must hold at least half of it.
+    pub history: Mutex<Option<u64>>,
+    /// An edit or a reconcile runs now (under the session lock): its record on disk is its own,
+    /// not an unfinished change.
+    pub applying: std::sync::atomic::AtomicBool,
+}
+
+/// Context edits of a live session.
+pub enum EditGate {
+    Ready,
+    /// The agent was restarted with a version's settings and checked; the version is committed
+    /// when Claude's first init names the conversation it resumed.
+    Confirming(Box<Confirming>),
+    /// The context is uncertain and the agent was killed (see `ctxedit::hard_stop`): edits and
+    /// turns wait until it is reconciled. Why.
+    Stopped(String),
+}
+
+pub struct Confirming {
+    pub sid: String,
+    pub version: aura_core::ctxversion::ContextVersion,
+    pub stream: aura_drivers::session::Stream,
+    /// The agent process generation that must confirm it.
+    pub gen: u64,
+    /// The session's agent state: an init counts only while `gen` is the running generation.
+    pub agent: tokio::sync::watch::Receiver<aura_drivers::session::AgentState>,
+    /// When the first turn after the restart reached the agent (the wait counts from there).
+    pub prompt_at: Option<std::time::Instant>,
+    /// The confirming init came and its commit runs (the gate stays "confirming" meanwhile, so
+    /// nothing reads the commit's own record as an unfinished change).
+    pub committing: bool,
 }
 
 impl Live {
@@ -517,6 +556,11 @@ impl Live {
             }),
             session: tokio::sync::Mutex::new(None),
             ready: watch::channel(STARTING).0,
+            start_key: Mutex::new(None),
+            claude_config: std::sync::OnceLock::new(),
+            edit_gate: Mutex::new(EditGate::Ready),
+            history: Mutex::new(None),
+            applying: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

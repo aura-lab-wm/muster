@@ -18,6 +18,7 @@ export function sameItem(a: Item, b: Item): boolean {
     case "trace": return b.k === "trace" && a.rows.length === b.rows.length && a.rows.every((r, i) => sameRow(r, b.rows[i]));
     case "diff": return b.k === "diff" && a.rowId === b.rowId && a.diff === b.diff;
     case "note": return b.k === "note" && a.level === b.level && a.text === b.text;
+    case "version": return b.k === "version" && a.n === b.n && a.summary === b.summary && a.via === b.via && a.from === b.from;
   }
 }
 

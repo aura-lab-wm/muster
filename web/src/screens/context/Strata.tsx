@@ -2,13 +2,32 @@
 // disagree: the core column (vertical), the core tape (sideways), the over-time chart, the headline, the provenance
 // meter, the ledgers (what loads at start, turns and tools, MCP) and the ONE "not visible" line.
 // Solid = measured by the agent, hatched = aura's estimate, the orange line = where THIS agent compacts.
-import { memo, useId, useMemo, type ReactNode } from "react";
-import type { ContextView } from "../../api/types";
+import { memo, useContext, useId, useMemo, type KeyboardEvent, type ReactNode } from "react";
+import type { ContextVersionMark, ContextView } from "../../api/types";
+import { layerRefOf, versionXs, type LayerRef } from "../../state/contextEdit";
+import { LayerOpen } from "./Edit";
 import { fillColumns, growthGeometry, type TextItem } from "../../state/contextGeometry";
 import { contextModel, tk, type ContextModel } from "../../state/contextModel";
 import { coreGeometry, stepGeometry } from "../../state/coreGeometry";
 import { coreSample, headline, mcpLedger, notVisible, provOf, type Core, type Layer, type LayerKind, type Prov } from "../../state/coreSample";
 import { useSize } from "./useSize";
+
+/** A row that opens its layer's drawer (in the Context window; plain elsewhere). */
+export function useOpener(): ((r: LayerRef) => { role: "button"; tabIndex: 0; onClick: () => void; onKeyDown: (e: KeyboardEvent) => void; "data-open": string }) | null {
+  const open = useContext(LayerOpen);
+  return useMemo(() => open && ((r: LayerRef) => ({
+    role: "button" as const, tabIndex: 0 as const, "data-open": r.kind,
+    onClick: () => open(r),
+    onKeyDown: (e: KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(r); } },
+  })), [open]);
+}
+
+/** A start-ledger row's drawer: a memory file by its path, the rest by the layer's id. */
+function startRef(k: string, label: string, tokens: number): LayerRef {
+  if (k === "mem-more") return { kind: "memory", name: "" };
+  if (k.includes("/") || k.includes("\\") || k.startsWith("~")) return { kind: "memory", name: k };
+  return layerRefOf(k, label, tokens);
+}
 
 /** A ledger row's height (px), as in context.css. */
 const ROW = 22;
@@ -43,6 +62,7 @@ const Txt = ({ t }: { t: TextItem }) => <text className={`${t.cls ?? ""}${t.mono
 // ---- the core column (the Context window) ---------------------------------------------------------------------
 
 export const CoreColumn = memo(function CoreColumn({ core }: { core: Core | null }) {
+  const opener = useOpener();
   const [ref, { w, h }] = useSize<HTMLDivElement>();
   const pid = useId().replace(/:/g, "");
   const g = coreGeometry(core, Math.max(h, 320), Math.max(w, 280));
@@ -58,7 +78,7 @@ export const CoreColumn = memo(function CoreColumn({ core }: { core: Core | null
         </g>}
         {c.bufferTop != null && c.limitY != null && <rect style={{ fill: `url(#${pid}-bedrock)` }} className="cs-buffer" x={c.x} y={c.bufferTop} width={c.w} height={c.limitY - c.bufferTop} />}
         {g.layers.map((l) => (
-          <rect key={l.id} className={`cs-l f-${family(l.kind)}${l.alt ? " alt" : ""}${l.prov === "estimate" ? " est" : ""}`} style={l.prov === "estimate" ? { fill: `url(#${pid}-${family(l.kind)})` } : undefined} x={c.x} y={l.y} width={c.w} height={l.h}>
+          <rect key={l.id} className={`cs-l f-${family(l.kind)}${l.alt ? " alt" : ""}${l.prov === "estimate" ? " est" : ""}${opener ? " act" : ""}`} style={l.prov === "estimate" ? { fill: `url(#${pid}-${family(l.kind)})` } : undefined} x={c.x} y={l.y} width={c.w} height={l.h} {...(opener ? { ...opener(layerRefOf(l.id, l.label, l.tokens)), tabIndex: -1 } : {})}>
             <title>{`${l.label}: ${l.prov === "estimate" ? "≈" : ""}${tk(l.tokens)} (${l.prov === "estimate" ? "aura estimate" : "measured"})`}</title>
           </rect>
         ))}
@@ -130,9 +150,9 @@ export function overTimeNote(model: ContextModel | null, core: Core | null, who:
 
 /** Over time: context per API call; for an agent that reports none, the core's turn layers as steps; before the first
  *  turn, nothing (the card folds to its head line). */
-export const OverTime = memo(function OverTime({ model, threshold, core = null }: { model: ContextModel | null; threshold: number | null; core?: Core | null }) {
+export const OverTime = memo(function OverTime({ model, threshold, core = null, versions }: { model: ContextModel | null; threshold: number | null; core?: Core | null; versions?: ContextVersionMark[] }) {
   if (model && model.series.length === 0 && core) return <Steps core={core} />;
-  return <PerCall model={model} threshold={threshold} />;
+  return <PerCall model={model} threshold={threshold} versions={versions} />;
 });
 
 /** The core's turn layers over turns, one step each (a merged band is one step), hatched where aura estimated them. */
@@ -159,11 +179,19 @@ const Steps = memo(function Steps({ core }: { core: Core }) {
   );
 });
 
-const PerCall = memo(function PerCall({ model, threshold }: { model: ContextModel | null; threshold: number | null }) {
+const PerCall = memo(function PerCall({ model, threshold, versions }: { model: ContextModel | null; threshold: number | null; versions?: ContextVersionMark[] }) {
+  const opener = useOpener();
   const [ref, { w, h }] = useSize<HTMLDivElement>();
   const s = model?.series ?? [];
   const W = Math.max(w, 240), H = Math.max(h, 60);
   const g = growthGeometry(s, model?.trims ?? [], W, H, threshold);
+  // the versions as horizons: a dashed line where each took effect, its number at the top
+  const vx = versions?.length ? versionXs(s, versions, g.plot) : [];
+  // a tag only where it does not touch the one before it (a version's line always shows; its title names it)
+  let lastTag = -Infinity;
+  const tags = new Set<number>();
+  for (const v of [...vx].sort((a, b) => a.x - b.x)) { if (v.x - lastTag >= 26) { tags.add(v.n); lastTag = v.x; } }
+  const tagX = (x: number) => Math.min(Math.max(x, g.plot.l + 11), W - 12);
   return (
     <div ref={ref} className="cs-time">
       {h >= 44 && <svg width={W} height={H} role="img" aria-label={s.length ? `Context per API call over ${plural(model?.turns ?? 0, "turn")}` : "No API call measured yet"}>
@@ -176,6 +204,14 @@ const PerCall = memo(function PerCall({ model, threshold }: { model: ContextMode
         {g.trims.map((t, i) => <g key={`t${i}`}><line className="ot-tl" x1={t.x} x2={t.x} y1={Math.min(t.y0, t.y) - 2} y2={t.y} /><circle className="ot-td" cx={t.x} cy={t.y} r="3" /></g>)}
         {g.compactions.map((t, i) => <g key={`c${i}`}><line className="ot-cl" x1={t.x} x2={t.x} y1={t.y0} y2={t.y} /><rect className="ot-cd" x={t.x - 3} y={t.y - 3} width="6" height="6" /></g>)}
         {g.last && <circle className="ot-last" cx={g.last.x} cy={g.last.y} r="3.5" />}
+        {vx.map((v) => (
+          <g key={`v${v.n}`} className="ot-v" data-version={v.n} {...(opener ? opener({ kind: "versions", n: v.n }) : {})}>
+            <title>{`v${v.n}: ${v.summary}`}</title>
+            <line className="ot-vl" x1={v.x} x2={v.x} y1={g.plot.t - 14} y2={g.plot.b} />
+            {tags.has(v.n) && <rect className="ot-vt" x={tagX(v.x) - 11} y={g.plot.t - 21} width={22} height={13} rx={2} />}
+            {tags.has(v.n) && <text className="ot-vn" textAnchor="middle" x={tagX(v.x)} y={g.plot.t - 11}>{`v${v.n}`}</text>}
+          </g>
+        ))}
         {g.texts.map((t) => <Txt key={t.id} t={t} />)}
         {s.length === 0 && <text className="t3" textAnchor="middle" x={W / 2} y={H / 2 + 4}>{model ? "The agent reports no context per API call" : "Each API call adds a point from the first turn on"}</text>}
       </svg>}
@@ -256,13 +292,14 @@ export function turnRowsWanted(model: ContextModel | null, core: Core | null): n
 
 /** What is in context before the first prompt: the agent's bedrock and what the session loaded; and what waits deferred. */
 export const StartLedger = memo(function StartLedger({ model, view, core }: { model: ContextModel | null; view: ContextView | null; core: Core | null }) {
+  const opener = useOpener();
   const { rows, deferred } = startRows(model, view, core);
   const total = (core?.layers ?? []).filter((l) => l.kind !== "turn" && l.kind !== "older").reduce((a, l) => a + l.tokens, 0);
   return (
     <Card cls="cx-start" label="Before the first prompt" sum={core ? `${tk(total)} in context` : null} testid="ledger-start">
       <div className="cx-rows fill">
-        {rows.map((r) => <div className="cx-r" key={r.k}><Sw kind={r.kind} prov={r.prov} /><span className="nm">{r.name}</span><span className="dt">{r.detail}</span><span className="num">{r.tokens == null ? "" : val(r.tokens, r.prov)}</span></div>)}
-        {deferred > 0 && <div className="cx-r"><i className="cs-sw ghost" aria-hidden="true" /><span className="nm">On demand</span><span className="dt">deferred, not in context</span><span className="num">{tk(deferred)}</span></div>}
+        {rows.map((r) => <div className={`cx-r${opener ? " act" : ""}`} key={r.k} {...(opener ? opener(startRef(r.k, typeof r.name === "string" ? r.name : r.k, r.tokens ?? 0)) : {})}><Sw kind={r.kind} prov={r.prov} /><span className="nm">{r.name}</span><span className="dt">{r.detail}</span><span className="num">{r.tokens == null ? "" : val(r.tokens, r.prov)}</span></div>)}
+        {deferred > 0 && <div className={`cx-r${opener ? " act" : ""}`} {...(opener ? opener({ kind: "mcp_all" }) : {})}><i className="cs-sw ghost" aria-hidden="true" /><span className="nm">On demand</span><span className="dt">deferred, not in context</span><span className="num">{tk(deferred)}</span></div>}
         {rows.length === 0 && deferred === 0 && <div className="cx-none">{model ? "Nothing reported for the session's start" : "Shows here after the first turn"}</div>}
       </div>
     </Card>
@@ -271,6 +308,7 @@ export const StartLedger = memo(function StartLedger({ model, view, core }: { mo
 
 /** Each turn's layer with its tool and MCP calls (newest first), then the tools by calls. */
 export const TurnsLedger = memo(function TurnsLedger({ model, view, core }: { model: ContextModel | null; view: ContextView | null; core: Core | null }) {
+  const opener = useOpener();
   const [ref, { h }] = useSize<HTMLDivElement>();
   const max = Math.max(2, Math.floor(h / ROW));
   const turns = (core?.layers ?? []).filter((l) => l.kind === "turn" || l.kind === "older").slice().reverse();
@@ -289,7 +327,7 @@ export const TurnsLedger = memo(function TurnsLedger({ model, view, core }: { mo
         {shownTurns.map((l) => {
           const [c, m] = callsIn(l);
           ti--;
-          return <div className="cx-r" key={l.id}><Sw kind={l.kind} prov={l.prov} alt={ti % 2 === 1} /><span className="nm">{l.fall ? `${l.label}, ${l.fall.kind === "trim" ? "trimmed" : "compacted"}` : l.label}</span><span className="dt">{c > 0 ? `${plural(c, "call")}${m > 0 ? ` · ${m} MCP` : ""}` : ""}</span><span className="num">{l.prov === "estimate" ? "≈" : ""}+{tk(l.tokens)}</span></div>;
+          return <div className={`cx-r${opener ? " act" : ""}`} key={l.id} {...(opener ? opener({ kind: "turn", label: l.label, tokens: l.tokens }) : {})}><Sw kind={l.kind} prov={l.prov} alt={ti % 2 === 1} /><span className="nm">{l.fall ? `${l.label}, ${l.fall.kind === "trim" ? "trimmed" : "compacted"}` : l.label}</span><span className="dt">{c > 0 ? `${plural(c, "call")}${m > 0 ? ` · ${m} MCP` : ""}` : ""}</span><span className="num">{l.prov === "estimate" ? "≈" : ""}+{tk(l.tokens)}</span></div>;
         })}
         {restTurns.length > 0 && <div className="cx-r more"><span className="nm">+{plural(restTurns.length, "older layer")}</span><span className="num">+{tk(restTurns.reduce((a, l) => a + l.tokens, 0))}</span></div>}
         {tools.length > 0 && nTools > 0 && <>
@@ -308,6 +346,7 @@ const STATUS: Record<string, string> = { connected: "connected", configured: "co
 
 /** The MCP ledger: what each server costs (its tool definitions) vs whether it was called this session. */
 export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxRows = 10, minRows = 2 }: { view: ContextView | null; who: string; fill?: boolean; maxRows?: number; minRows?: number }) {
+  const opener = useOpener();
   const [hd, { w }] = useSize<HTMLDivElement>();
   const [ref, { h }] = useSize<HTMLDivElement>();
   const g = view?.latest ? mcpLedger(view) : null;
@@ -330,7 +369,7 @@ export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxR
         {columns.map((col, i) => (
           <div key={i}>
             {col.map((r) => (
-              <div className={`cx-mr${r.idle ? " idle" : ""}`} key={r.name} title={`${r.name} · ${STATUS[r.status] ?? r.status}${r.idle ? " · never called this session: a candidate to switch off" : ""}`}>
+              <div className={`cx-mr${r.idle ? " idle" : ""}${opener ? " act" : ""}`} key={r.name} {...(opener ? opener({ kind: "mcp", name: r.name }) : {})} title={`${r.name} · ${STATUS[r.status] ?? r.status}${r.idle ? " · never called this session: a candidate to switch off" : ""}`}>
                 <span className="nm"><i className={`dot ${r.status === "connected" || r.status === "used" ? "on" : "cf"}`} aria-hidden="true" />{r.name}</span>
                 <span className="cnt">{r.tools > 0 ? r.tools : "–"}</span>
                 <span className="num">{r.tokens > 0 ? `${est ? "≈" : ""}${tk(r.tokens)}` : "–"}</span>

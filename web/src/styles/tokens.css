@@ -63,6 +63,8 @@
   --strata-turn: #d2b47c; --strata-turn-alt: #e6d3ab; --strata-turn-old: #b99a64; --strata-turn-soft: #f3ead6;
   --strata-ink: #3d2e14;
   --core-fill: #2fa37c;
+  /* a context version: a key bed (a thin marker horizon) across the core, the chart and the transcript */
+  --horizon: #5b4b9a; --horizon-soft: #ebe5fb;
 }
 
 :root.t-dark, .app.t-dark {
@@ -107,4 +109,5 @@
   --strata-turn: #b79a62; --strata-turn-alt: #8c7548; --strata-turn-old: #6f5c39; --strata-turn-soft: #2e2617;
   --strata-ink: #1a1408;
   --core-fill: #3fc79a;
+  --horizon: #b7a8ee; --horizon-soft: #1c1830;
 }

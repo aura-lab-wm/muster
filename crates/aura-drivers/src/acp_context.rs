@@ -487,6 +487,7 @@ impl AcpContext {
                     status: sv.status.clone(),
                     tools: sv.tools.unwrap_or(0),
                     tokens: 0,
+                    observed: false,
                 });
             }
         }
@@ -585,6 +586,7 @@ fn qwen_report(r: &Value, home: &str) -> Option<ContextSnapshot> {
                 status: "connected".into(),
                 tools: 0,
                 tokens: 0,
+                observed: false,
             });
         e.tools += 1;
         e.tokens = e.tokens.saturating_add(n(t, "tokens").unwrap_or(0));
@@ -598,6 +600,9 @@ fn qwen_report(r: &Value, home: &str) -> Option<ContextSnapshot> {
     let reported = n(u, "totalTokens").unwrap_or(0);
     let estimated = u.get("isEstimated").and_then(Value::as_bool) == Some(true);
     Some(ContextSnapshot {
+        details: None,
+        request: None,
+        mcp_answered: false,
         turn: 0,
         source: format!(
             "qwen/status/session/context_usage{}",

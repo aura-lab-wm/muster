@@ -117,6 +117,22 @@ impl Stream {
         self.emit(e).await;
     }
 
+    /// An event of aura's own (a context version), in order with the agent's events.
+    pub async fn aura_event(&self, session: &str, body: Body) -> bool {
+        let t = self.0.lock().await.opened.elapsed().as_millis() as u64;
+        self.emit(Event::new(session, t, body)).await
+    }
+
+    /// The instant the session's clock counts from.
+    pub async fn opened(&self) -> Instant {
+        self.0.lock().await.opened
+    }
+
+    /// The session's clock now (ms).
+    pub async fn elapsed_ms(&self) -> u64 {
+        self.0.lock().await.opened.elapsed().as_millis() as u64
+    }
+
     /// The "You" line of a prompt, in order with the agent's events.
     pub async fn user_prompt(&self, session: &str, text: &str, steer: bool) {
         let t = self.0.lock().await.opened.elapsed().as_millis() as u64;
@@ -132,6 +148,121 @@ impl Stream {
     }
 }
 
+/// One agent process of the session (the first, or one a restart started): its generation.
+/// Its events reach the session only while it is the session's agent: once `retired` (aura
+/// stopped or killed it), everything it still sends, its buffered breakdowns and notices
+/// included, is dropped. A restarted one is on `probation` until the restart is confirmed: its
+/// exit is held back (then dropped if it is retired, or let through when it is confirmed), while
+/// [`AgentState`] says at once that it ended.
+struct Gen {
+    id: u64,
+    retired: bool,
+    probation: bool,
+    parked: Option<Event>,
+}
+
+type GenRef = Arc<Mutex<Gen>>;
+
+/// What the session's current agent process is doing, delivered apart from its (possibly held
+/// back) public exit: which generation, and whether it ended (and why, when it stopped itself on
+/// an error).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentState {
+    pub gen: u64,
+    pub ended: bool,
+    pub why: Option<String>,
+    /// Turns handed to the agent so far (a prompt or a steer that started a turn), counted when
+    /// the agent has it, not when it was admitted.
+    pub delivered: u64,
+}
+
+/// The stop reason of the turn end aura adds when it kills the agent under a running turn.
+const CANCELLED_BY_AURA: &str = "cancelled";
+
+/// Forward one agent process's events into the session, as [`Gen`] says.
+fn relay(
+    mut rx: mpsc::Receiver<Event>,
+    tx: mpsc::Sender<Event>,
+    g: GenRef,
+    state: Arc<tokio::sync::watch::Sender<AgentState>>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(e) = rx.recv().await {
+            let (id, retired) = {
+                let s = g.lock().unwrap_or_else(|x| x.into_inner());
+                (s.id, s.retired)
+            };
+            if retired {
+                continue;
+            }
+            if matches!(
+                e.body,
+                Body::Error {
+                    retryable: false,
+                    ..
+                }
+            ) {
+                crate::hooks::delay(crate::hooks::Hook::RelayErrorPause).await;
+            }
+            match &e.body {
+                Body::Error {
+                    message,
+                    retryable: false,
+                    ..
+                } => state.send_if_modified(|a| {
+                    if a.gen == id && a.why.is_none() {
+                        a.why = Some(message.clone());
+                        return true;
+                    }
+                    false
+                }),
+                Body::Exited { .. } => state.send_if_modified(|a| {
+                    if a.gen == id && !a.ended {
+                        a.ended = true;
+                        return true;
+                    }
+                    false
+                }),
+                _ => false,
+            };
+            if matches!(e.body, Body::Exited { .. }) {
+                let mut s = g.lock().unwrap_or_else(|x| x.into_inner());
+                if s.probation {
+                    s.parked = Some(e);
+                    continue;
+                }
+            }
+            if tx.send(e).await.is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// A driver whose events go through its own [`relay`], as generation `id`.
+fn driver_gen(
+    kind: aura_core::manifest::Driver,
+    out: &mpsc::Sender<Event>,
+    probation: bool,
+    id: u64,
+    state: &Arc<tokio::sync::watch::Sender<AgentState>>,
+) -> (AnyDriver, GenRef, JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel::<Event>(1024);
+    let g: GenRef = Arc::new(Mutex::new(Gen {
+        id,
+        retired: false,
+        probation,
+        parked: None,
+    }));
+    state.send_modify(|a| {
+        a.gen = id;
+        a.ended = false;
+        a.why = None;
+    });
+    let r = relay(rx, out.clone(), g.clone(), state.clone());
+    (AnyDriver::new(kind, tx), g, r)
+}
+
 enum SCmd {
     Prompt(String, oneshot::Sender<Result<Option<u32>>>),
     Steer(String, oneshot::Sender<Result<Option<u32>>>),
@@ -144,6 +275,40 @@ enum SCmd {
         oneshot::Sender<Result<Option<String>>>,
     ),
     Close(oneshot::Sender<Result<ExitInfo>>),
+    /// One control request (a context edit), waited for.
+    Control(
+        serde_json::Value,
+        oneshot::Sender<Result<serde_json::Value>>,
+    ),
+    /// Stop the agent gracefully and start it again with this spec (`--resume` and a context
+    /// version's flags), between turns only. The same session, stream and transcript go on. The
+    /// new agent is on probation until [`SCmd::ConfirmRestart`].
+    ///
+    /// (See also [`SCmd::HoldExit`]: the running agent put on probation for a change.)
+    Restart(
+        Box<crate::LaunchSpec>,
+        bool,
+        oneshot::Sender<Result<SessionInfo>>,
+    ),
+    /// The restarted agent is the session's: its exit, held back so far, is the session's end.
+    ConfirmRestart(oneshot::Sender<()>),
+    /// Kill and reap the agent now (its generation retired: nothing it still sends arrives),
+    /// cancel the running turn and every queued prompt with a visible reason. The number of
+    /// prompts cancelled (the running one included), or why the kill was not confirmed.
+    KillAgent(String, oneshot::Sender<Result<usize, String>>),
+    /// The running agent goes on probation (a change waits on it): an exit it makes meanwhile is
+    /// held back, for the change to recover from, until [`SCmd::ConfirmRestart`] or a kill.
+    HoldExit(oneshot::Sender<()>),
+}
+
+/// How long a kill (and the turn record before it) may take before it is reported as not
+/// confirmed; `AURA_KILL_WAIT_MS` shortens it for tests.
+fn kill_wait() -> Duration {
+    std::env::var("AURA_KILL_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(10))
 }
 
 /// What the forwarder tells the session task about the agent's turns.
@@ -169,6 +334,11 @@ pub struct Session {
     stream: Stream,
     fwd: JoinHandle<()>,
     task: JoinHandle<()>,
+    /// The spec the session started with, the base of a restart.
+    base: crate::LaunchSpec,
+    /// The model value a confirmed switch sent (Claude's `--model` on a restart).
+    model_arg: Option<String>,
+    agent_state: Arc<tokio::sync::watch::Sender<AgentState>>,
 }
 
 /// What a confirmed model switch makes the session's record: the route it now runs, how that is
@@ -191,6 +361,18 @@ pub struct SwitchTo {
 /// after the prompt has gone out, under [`SnapLock`], which the turn-end snapshot also takes.
 struct Runner {
     driver: AnyDriver,
+    /// The driver kind and the sender a restarted driver writes its events to.
+    kind: aura_core::manifest::Driver,
+    drv_tx: mpsc::Sender<Event>,
+    /// The running agent's process, for its exit (see [`Gen`]).
+    gen: GenRef,
+    /// The running generation's relay, and the relays of replaced generations that have not
+    /// finished yet: a new agent starts only once every older relay has ended (nothing an old
+    /// generation still holds can land after the new one's first event).
+    relay: Option<JoinHandle<()>>,
+    old_relays: Vec<JoinHandle<()>>,
+    next_gen: u64,
+    agent_state: Arc<tokio::sync::watch::Sender<AgentState>>,
     native_steer: bool,
     rec: Arc<Mutex<TurnRecorder>>,
     snapshots: bool,
@@ -263,6 +445,7 @@ impl Runner {
             }
             timing::mark(&self.session, "turn.snapshot");
         }
+        crate::hooks::delay(crate::hooks::Hook::TurnPrep).await;
         self.active = true;
         self.note_prompt(text, steer).await;
         let sent = self
@@ -272,6 +455,9 @@ impl Runner {
             })
             .await;
         timing::mark(&self.session, "turn.sent");
+        if sent.is_ok() {
+            self.agent_state.send_modify(|a| a.delivered += 1);
+        }
         // Its commit and ref are written while the agent already works on the prompt.
         if let Some((guard, tree)) = captured {
             self.record(turn, tree, guard).await;
@@ -327,6 +513,131 @@ impl Runner {
         }
     }
 
+    /// Graceful stop of the running agent (its stdin closed, then the group after the grace
+    /// period), then the same agent started again with `spec`. Its exit is not the session's.
+    async fn restart(&mut self, spec: &crate::LaunchSpec, hard: bool) -> Result<SessionInfo> {
+        self.recorded().await;
+        self.gen.lock().unwrap_or_else(|x| x.into_inner()).retired = true;
+        // hard: the agent may still be applying something nobody confirmed; it is killed and
+        // reaped before anything else, so nothing it does can land afterwards
+        let ended = if hard {
+            self.driver.kill().await
+        } else {
+            self.driver.close().await
+        };
+        // nothing new starts next to an agent (or what it left running) not confirmed ended: the
+        // old driver stays, and the caller's recovery reports the end as unconfirmed
+        match ended {
+            Ok(info) if info.group_unconfirmed => bail!(
+                "the agent's end could not be confirmed (its exit could not be observed safely, so \
+                 what it left running may still run)"
+            ),
+            Err(e) => bail!("the agent's end could not be confirmed: {e:#}"),
+            Ok(_) => {}
+        }
+        self.next_gen += 1;
+        let (d, g, r) = driver_gen(
+            self.kind,
+            &self.drv_tx,
+            true,
+            self.next_gen,
+            &self.agent_state,
+        );
+        // the old driver (and with it the last sender to its relay) goes; its relay is drained
+        // before the new agent starts
+        drop(std::mem::replace(&mut self.driver, d));
+        self.gen = g;
+        self.old_relays.extend(self.relay.replace(r));
+        self.drain_old_relays().await?;
+        self.driver.start(spec).await
+    }
+
+    /// Wait (bounded) until every replaced generation's relay has ended. Not ended in time: the
+    /// ones left stay owned (waited for again next time) and nothing is started.
+    async fn drain_old_relays(&mut self) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + kill_wait();
+        while let Some(mut h) = self.old_relays.pop() {
+            if tokio::time::timeout_at(deadline, &mut h).await.is_err() {
+                self.old_relays.push(h);
+                bail!("the replaced agent's events did not finish arriving; nothing was started");
+            }
+        }
+        Ok(())
+    }
+
+    /// See [`SCmd::KillAgent`].
+    async fn kill_agent(&mut self, why: &str) -> Result<usize, String> {
+        let _ = tokio::time::timeout(kill_wait(), self.recorded()).await;
+        self.gen.lock().unwrap_or_else(|x| x.into_inner()).retired = true;
+        // bounded: a kill that is not confirmed in time is reported, never waited on for good
+        let killed = match tokio::time::timeout(kill_wait(), self.driver.kill()).await {
+            Ok(Ok(info)) if info.group_unconfirmed => Err(
+                "its exit could not be observed safely, so what it left running is not confirmed ended"
+                    .to_string(),
+            ),
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(e)) => Err(format!("{e:#}")),
+            Err(_) => Err(format!(
+                "it did not exit within {} ms of the kill",
+                kill_wait().as_millis()
+            )),
+        };
+        self.agent_state.send_modify(|a| a.ended = true);
+        let queued = std::mem::take(&mut self.queue).len();
+        let running = std::mem::replace(&mut self.active, false);
+        let n = queued + usize::from(running);
+        if running {
+            // the turn ends here (through the forwarder, so its row and the session's state
+            // follow), cancelled
+            let _ = self
+                .drv_tx
+                .send(Event::new(
+                    &self.session,
+                    self.stream.elapsed_ms().await,
+                    Body::TurnEnd {
+                        stop_reason: CANCELLED_BY_AURA.into(),
+                        duration_ms: 0,
+                    },
+                ))
+                .await;
+        }
+        if n > 0 {
+            let what = match (running, queued) {
+                (true, 0) => "the running turn".to_string(),
+                (true, q) => format!(
+                    "the running turn and {q} queued prompt{}",
+                    if q == 1 { "" } else { "s" }
+                ),
+                (false, q) => format!("{q} queued prompt{}", if q == 1 { "" } else { "s" }),
+            };
+            self.notice("error", format!("{what} cancelled: {why}"))
+                .await;
+        } else {
+            self.notice("warn", format!("the agent was stopped: {why}"))
+                .await;
+        }
+        if let Err(e) = &killed {
+            self.notice(
+                "error",
+                format!("the agent could not be confirmed stopped: {e}"),
+            )
+            .await;
+        }
+        killed.map(|()| n)
+    }
+
+    /// The restarted agent is the session's own from here: an exit it held back goes out.
+    async fn confirm(&mut self) {
+        let parked = {
+            let mut g = self.gen.lock().unwrap_or_else(|x| x.into_inner());
+            g.probation = false;
+            g.parked.take()
+        };
+        if let Some(e) = parked {
+            let _ = self.drv_tx.send(e).await;
+        }
+    }
+
     async fn run(
         mut self,
         mut cmd_rx: mpsc::Receiver<SCmd>,
@@ -355,13 +666,38 @@ impl Runner {
                     Some(SCmd::Switch(model, expect, reply)) => {
                         let _ = reply.send(self.driver.switch_model(model, expect).await);
                     }
+                    Some(SCmd::Control(req, reply)) => {
+                        let _ = reply.send(self.driver.control(req).await);
+                    }
+                    Some(SCmd::KillAgent(why, reply)) => {
+                        let n = self.kill_agent(&why).await;
+                        let _ = reply.send(n);
+                    }
+                    Some(SCmd::ConfirmRestart(reply)) => {
+                        self.confirm().await;
+                        let _ = reply.send(());
+                    }
+                    Some(SCmd::HoldExit(reply)) => {
+                        self.gen.lock().unwrap_or_else(|x| x.into_inner()).probation = true;
+                        let _ = reply.send(());
+                    }
+                    Some(SCmd::Restart(spec, hard, reply)) => {
+                        let r = if self.active || !self.queue.is_empty() {
+                            Err(anyhow::anyhow!("a turn is running; changes apply between turns"))
+                        } else {
+                            self.restart(&spec, hard).await
+                        };
+                        let _ = reply.send(r);
+                    }
                     Some(SCmd::Close(reply)) => {
+                        // a closing session's agent exits as the session's, on probation or not
+                        self.confirm().await;
                         self.recorded().await;
                         let r = self.driver.close().await;
                         let _ = reply.send(r);
                         return;
                     }
-                    None => { self.recorded().await; let _ = self.driver.close().await; return; }
+                    None => { self.confirm().await; self.recorded().await; let _ = self.driver.close().await; return; }
                 },
                 note = note_rx.recv() => match note {
                     Some(Note::TurnEnd) => {
@@ -418,7 +754,7 @@ impl Session {
         out_tx: mpsc::Sender<Event>,
         scope: String,
     ) -> Result<Session> {
-        let spec = p.spec.clone();
+        let mut spec = p.spec.clone();
         let (drv_tx, mut drv_rx) = mpsc::channel::<Event>(1024);
         let (note_tx, note_rx) = mpsc::unbounded_channel::<Note>();
         let rec = Arc::new(Mutex::new(TurnRecorder::default()));
@@ -432,6 +768,8 @@ impl Session {
         // Every session's events are kept (see `aura_core::transcript`), whoever started it.
         let transcript = Transcript::open(&o.home, &spec.session);
         let stream = Stream::new(out_tx, transcript.clone());
+        // the agent's events and aura's own run on one clock, across restarts too
+        spec.clock = Some(stream.opened().await);
         // Whether the folder is a git work tree is asked now, next to the agent's start, so the
         // first prompt does not wait for it; the snapshot lock orders the session's snapshots.
         let git = if o.snapshots {
@@ -452,6 +790,8 @@ impl Session {
             let mut started = false;
             // timing only: whether this turn's first chunk has been marked
             let mut chunked = false;
+            // the turn (as numbered when it began) whose end came through last
+            let mut end_seen = 0u32;
             tokio::spawn(async move {
                 let write_rows = |rows: Vec<serde_json::Value>| {
                     for r in rows {
@@ -481,6 +821,16 @@ impl Session {
                         drv_rx.recv().await
                     };
                     let Some(e) = e else { break };
+                    // A turn ends once: the cancellation aura adds when it kills an agent is
+                    // dropped if the turn's own end already came through here (it was on its way
+                    // when the generation was retired).
+                    if let Body::TurnEnd { stop_reason, .. } = &e.body {
+                        let turn = rec.lock().unwrap_or_else(|x| x.into_inner()).turn();
+                        if stop_reason == CANCELLED_BY_AURA && end_seen >= turn {
+                            continue;
+                        }
+                        end_seen = turn;
+                    }
                     if timing::enabled() {
                         match &e.body {
                             Body::Chunk { .. } if !chunked => {
@@ -595,7 +945,9 @@ impl Session {
             })
         };
 
-        let mut driver = AnyDriver::new(p.manifest.driver, drv_tx);
+        let agent_state = Arc::new(tokio::sync::watch::channel(AgentState::default()).0);
+        let (mut driver, gen, relay) =
+            driver_gen(p.manifest.driver, &drv_tx, false, 0, &agent_state);
         let started = record::now();
         // The agent's `--version` runs next to its start, for the launch rows, instead of before it.
         let version = tokio::task::spawn_blocking(p.version_reader());
@@ -638,6 +990,7 @@ impl Session {
                     let _ = record::append_jsonl(&record::launches_path(&o.home), &l.row("end"));
                 }
                 drop(driver);
+                drop(drv_tx);
                 let _ = fwd.await;
                 // after the agent's own error: what to run, in the session's events (the web
                 // transcript shows them; the HTTP start has already answered)
@@ -680,6 +1033,7 @@ impl Session {
                     ))
                     .await;
                 drop(driver); // ends the agent's process group
+                drop(drv_tx);
                 let _ = fwd.await;
                 if let Some(t) = transcript {
                     let _ = tokio::task::spawn_blocking(move || t.finish()).await;
@@ -717,6 +1071,13 @@ impl Session {
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let runner = Runner {
             driver,
+            kind: p.manifest.driver,
+            drv_tx,
+            gen,
+            relay: Some(relay),
+            old_relays: Vec::new(),
+            next_gen: 0,
+            agent_state: agent_state.clone(),
             native_steer: p.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
             rec: rec.clone(),
             snapshots: o.snapshots,
@@ -744,6 +1105,9 @@ impl Session {
             stream,
             fwd,
             task,
+            base: spec,
+            model_arg: None,
+            agent_state,
         })
     }
 
@@ -799,6 +1163,7 @@ impl Session {
     /// `Ok` is the model the session now runs: the one the agent confirmed when it named one
     /// (Claude resolves `sonnet` to `claude-sonnet-5-5`), else the one the route asked for.
     pub async fn switch_model(&mut self, model: String, to: SwitchTo) -> Result<Option<String>> {
+        let sent = model.clone();
         let (tx, rx) = oneshot::channel();
         self.cmd_tx
             .send(SCmd::Switch(model, to.expected_model.clone(), tx))
@@ -808,6 +1173,7 @@ impl Session {
             .await
             .map_err(|_| anyhow::anyhow!("the session has ended"))??;
         let now = confirmed.or_else(|| to.expected_model.clone());
+        self.model_arg = Some(sent);
         self.launch.route = Some(to.route.clone());
         self.launch.billing = to.billing;
         *self.expected.lock().unwrap_or_else(|x| x.into_inner()) = to.expected_model;
@@ -829,6 +1195,115 @@ impl Session {
         };
         self.stream.notice(&self.session, "info", message).await;
         Ok(now)
+    }
+
+    /// The agent's own id of the conversation (Claude's session id), once it has named it.
+    pub fn agent_session_id(&self) -> Option<String> {
+        self.agent_sid
+            .lock()
+            .unwrap_or_else(|x| x.into_inner())
+            .clone()
+            .or_else(|| self.info.agent_session_id.clone())
+    }
+
+    /// One control request of a context edit (Claude's `mcp_toggle`), waited for.
+    pub async fn control(&mut self, req: serde_json::Value) -> Result<serde_json::Value> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SCmd::Control(req, tx))
+            .await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?;
+        rx.await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?
+    }
+
+    /// The argv a restart runs: the start's, on the model the session runs now (a confirmed
+    /// switch replaces the `--model` value), resuming the agent's conversation, plus `extra`.
+    pub fn restart_argv(&self, resume: &str, extra: &[String]) -> Vec<String> {
+        let mut argv = self.base.argv.clone();
+        if let Some(m) = &self.model_arg {
+            if let Some(i) = argv.iter().rposition(|a| a == "--model") {
+                if i + 1 < argv.len() {
+                    argv[i + 1] = m.clone();
+                }
+            }
+        }
+        argv.extend(["--resume".to_string(), resume.to_string()]);
+        argv.extend(extra.iter().cloned());
+        argv
+    }
+
+    /// Stop the agent gracefully and start it again on the same conversation (Claude's `--resume
+    /// <agent session id>`) with `extra` flags, between turns only. The same aura session, event
+    /// stream, transcript and turn numbering go on; the agent's own exit is not recorded as the
+    /// session's end.
+    pub async fn restart(&mut self, extra: Vec<String>) -> Result<SessionInfo> {
+        self.restart_how(extra, false).await
+    }
+
+    /// [`Session::restart`], with `hard`: the running agent is killed and reaped at once instead
+    /// of stopped gracefully (its outcome is uncertain; nothing it still does may land).
+    pub async fn restart_how(&mut self, extra: Vec<String>, hard: bool) -> Result<SessionInfo> {
+        let Some(sid) = self.agent_session_id() else {
+            bail!("the agent has not started its conversation yet; send a first prompt");
+        };
+        let mut spec = self.base.clone();
+        spec.argv = self.restart_argv(&sid, &extra);
+        spec.expect_model = self
+            .expected
+            .lock()
+            .unwrap_or_else(|x| x.into_inner())
+            .clone()
+            .or(spec.expect_model);
+        spec.turns_before = self.rec.lock().unwrap_or_else(|x| x.into_inner()).ended();
+        spec.clock = Some(self.stream.opened().await);
+        spec.resume_id = Some(sid.clone());
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SCmd::Restart(Box::new(spec), hard, tx))
+            .await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?;
+        let info = rx
+            .await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))??;
+        self.info.pid = info.pid;
+        Ok(info)
+    }
+
+    /// The current agent process: its generation and whether it ended, at once (its public exit
+    /// may be held back while a restart is not confirmed).
+    pub fn agent_state(&self) -> tokio::sync::watch::Receiver<AgentState> {
+        self.agent_state.subscribe()
+    }
+
+    /// Kill and reap the agent now, cancel its running turn and queued prompts (a notice says
+    /// why); the session stays, with no agent until a restart. The prompts cancelled.
+    pub async fn kill_agent(&mut self, why: String) -> Result<usize> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SCmd::KillAgent(why, tx))
+            .await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?;
+        rx.await
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?
+            .map_err(|e| anyhow::anyhow!(e))
+    }
+
+    /// The restarted agent is the session's own (its exit is the session's end from here). Called
+    /// once a restart is verified, or given up on.
+    /// See [`SCmd::HoldExit`].
+    pub async fn hold_exit(&mut self) {
+        let (tx, rx) = oneshot::channel();
+        if self.cmd_tx.send(SCmd::HoldExit(tx)).await.is_ok() {
+            let _ = rx.await;
+        }
+    }
+
+    pub async fn confirm_restart(&mut self) {
+        let (tx, rx) = oneshot::channel();
+        if self.cmd_tx.send(SCmd::ConfirmRestart(tx)).await.is_ok() {
+            let _ = rx.await;
+        }
     }
 
     /// Close the child (graceful, then the process group), write the end launch row. The caller
@@ -870,6 +1345,69 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+
+    /// A retired generation's events never reach the session, whatever they are (a buffered
+    /// breakdown, a notice, its exit); a generation on probation holds back only its exit, and its
+    /// end is known at once through the agent state.
+    #[tokio::test]
+    async fn a_retired_generation_s_events_are_dropped_and_a_probation_exit_is_known_at_once() {
+        let (out_tx, mut out_rx) = mpsc::channel(16);
+        let state = Arc::new(tokio::sync::watch::channel(AgentState::default()).0);
+        let (tx, rx) = mpsc::channel(16);
+        let g: GenRef = Arc::new(Mutex::new(Gen {
+            id: 3,
+            retired: false,
+            probation: true,
+            parked: None,
+        }));
+        state.send_replace(AgentState {
+            gen: 3,
+            ended: false,
+            why: None,
+            delivered: 0,
+        });
+        let relay = relay(rx, out_tx, g.clone(), state.clone());
+        let ev = |b: Body| Event::new("s", 0, b);
+        tx.send(ev(Body::Notice {
+            level: "info".into(),
+            message: "live".into(),
+        }))
+        .await
+        .unwrap();
+        tx.send(ev(Body::Exited {
+            code: Some(0),
+            signal: None,
+        }))
+        .await
+        .unwrap();
+        let got = out_rx.recv().await.unwrap();
+        assert!(matches!(got.body, Body::Notice { .. }));
+        let mut st = state.subscribe();
+        tokio::time::timeout(Duration::from_secs(2), st.wait_for(|a| a.ended))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(g.lock().unwrap().parked.is_some(), "the exit is held back");
+        g.lock().unwrap().retired = true;
+        tx.send(ev(Body::Notice {
+            level: "info".into(),
+            message: "stale".into(),
+        }))
+        .await
+        .unwrap();
+        tx.send(ev(Body::ContextUsage {
+            snapshot: Box::default(),
+        }))
+        .await
+        .unwrap();
+        drop(tx);
+        relay.await.unwrap();
+        assert!(
+            out_rx.try_recv().is_err(),
+            "nothing of a retired generation arrives"
+        );
+    }
+
     use super::*;
     use aura_core::event::Role;
     use aura_core::transcript;

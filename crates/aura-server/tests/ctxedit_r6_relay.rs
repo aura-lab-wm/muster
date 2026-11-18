@@ -1,0 +1,91 @@
+//! Astra round 6 NEW 1: an old generation's error held in its relay (past its retirement check)
+//! never lands after the replacement's confirming init: the replacement is not started until
+//! the old relay has finished. Its own binary: it sets the relay hook and finds the fake agent.
+#![cfg(unix)]
+
+mod common;
+use common::*;
+use serde_json::json;
+use std::time::Duration;
+
+fn agent_pid() -> Option<i32> {
+    let me = std::process::id().to_string();
+    let out = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,command="])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
+        let mut it = l.split_whitespace();
+        let (pid, ppid) = (it.next()?, it.next()?);
+        (ppid == me && l.contains("agent_claude.py")).then(|| pid.parse().ok())?
+    })
+}
+
+#[tokio::test]
+async fn an_old_generation_s_late_error_never_marks_the_replacement() {
+    std::env::set_var("AURA_CONTROL_WAIT_MS", "1000");
+    std::env::set_var("AURA_CONFIRM_WAIT_MS", "5000");
+    let (s, _cfg) = claude_srv("ctx").await;
+    let mut ws = s.ws().await;
+    let _ = ws.next().await;
+    let id = s.start_session("claude", "bypass").await;
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "one"}),
+    )
+    .await;
+    ws.until(|m| is_event(m, &id, "turn_end")).await;
+    ws.until(|m| is_event(m, &id, "context_usage")).await;
+    // the old agent's death error is held in its relay for 18 s, past its retirement check
+    std::env::set_var("AURA_TEST_RELAY_ERROR_PAUSE_MS", "18000");
+    let leader = agent_pid().expect("the fake agent is our child");
+    assert_eq!(unsafe { libc::kill(leader, libc::SIGSTOP) }, 0);
+    let (http, url, cookie, origin) = (
+        s.http.clone(),
+        s.url(&format!("/api/v1/sessions/{id}/context/apply")),
+        s.cookie(),
+        s.origin(),
+    );
+    let apply = tokio::spawn(async move {
+        http.post(url)
+            .header("Cookie", cookie)
+            .header("Origin", origin)
+            .header("X-Aura", "1")
+            .json(&json!({"mcp_off": ["claude.ai Fake Docs"]}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(unsafe { libc::kill(leader, libc::SIGKILL) }, 0);
+    assert_eq!(apply.await.unwrap(), 409);
+    std::env::remove_var("AURA_TEST_RELAY_ERROR_PAUSE_MS");
+    // the replacement confirms at its first init; the held error is released by now
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "two"}),
+    )
+    .await;
+    let mut d = json!(null);
+    for _ in 0..150 {
+        d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
+        if d["turns"].as_array().map_or(0, |t| t.len()) == 2 && d["status"] != "streaming" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let d2 = s.get_json(&format!("/api/v1/sessions/{id}")).await;
+    let e = s
+        .get_json(&format!("/api/v1/sessions/{id}/context/edit"))
+        .await;
+    assert_eq!(e["gate"], "ready", "{e}");
+    assert_eq!(
+        d2["status"], "idle",
+        "the replacement is not marked by the old generation's error ({})",
+        d["status"]
+    );
+    s.stop().await;
+}

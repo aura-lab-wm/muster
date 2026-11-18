@@ -114,6 +114,18 @@ struct ToolAcc {
 #[derive(Default, Debug)]
 pub(crate) struct ContextAgg {
     latest: Option<Value>,
+    /// The itemised lists behind the latest breakdown (MCP tools, skills, agents), kept apart from
+    /// it: a driver sends them only when they changed, and the view never carries them (the layer
+    /// drawers ask for one item at a time).
+    pub(crate) details: Option<Value>,
+    /// Breakdowns received.
+    pub(crate) snapshots: u64,
+    /// The last breakdowns that answered a request asked by id (`Command::ContextRequest`), with
+    /// that id: a context edit takes only the answer to its own request.
+    answers: VecDeque<(String, Value)>,
+    /// The context versions the session's events announced: `{n, reason, summary, applied_via,
+    /// turn, at_point, total_before, total_after, restored_from}`.
+    versions: Vec<Value>,
     /// The latest snapshot arrived while a turn ran.
     latest_in_turn: bool,
     series: VecDeque<Point>,
@@ -184,6 +196,20 @@ fn mcp_in_title(title: &str) -> Option<(String, String)> {
 }
 
 impl ContextAgg {
+    /// The agent's latest breakdown (without its itemised lists).
+    pub(crate) fn latest(&self) -> Option<&Value> {
+        self.latest.as_ref()
+    }
+
+    /// The breakdown that answered request `id`, if it came.
+    pub(crate) fn answer(&self, id: &str) -> Option<&Value> {
+        self.answers
+            .iter()
+            .rev()
+            .find(|(r, _)| r == id)
+            .map(|(_, v)| v)
+    }
+
     /// What the agent last reported about compaction (its latest snapshot), if anything.
     pub(crate) fn reported(&self) -> Option<crate::compact::Reported> {
         self.latest.as_ref().and_then(crate::compact::reported_of)
@@ -255,8 +281,32 @@ impl ContextAgg {
         let t = e["t"].as_u64().unwrap_or(0);
         let changed = match e["type"].as_str().unwrap_or("") {
             "context_usage" => {
-                self.latest = Some(e["snapshot"].clone());
+                let mut snap = e["snapshot"].clone();
+                if let Some(d) = snap.as_object_mut().and_then(|o| o.remove("details")) {
+                    if !d.is_null() {
+                        self.details = Some(d);
+                    }
+                }
+                self.snapshots += 1;
+                if let Some(r) = snap["request"].as_str() {
+                    self.answers.push_back((r.to_string(), snap.clone()));
+                    while self.answers.len() > 8 {
+                        self.answers.pop_front();
+                    }
+                }
+                self.latest = Some(snap);
                 self.latest_in_turn = self.open;
+                true
+            }
+            "context_version" => {
+                if self.versions.len() < aura_core::ctxversion::MAX_VERSIONS {
+                    self.versions.push(json!({
+                        "n": e["n"], "reason": e["reason"], "summary": e["summary"],
+                        "applied_via": e["applied_via"], "restored_from": e["restored_from"],
+                        "total_before": e["total_before"], "total_after": e["total_after"],
+                        "turn": self.turns, "at_point": self.next_n, "t": t,
+                    }));
+                }
                 true
             }
             "session_started" => {
@@ -449,7 +499,7 @@ impl ContextAgg {
     }
 
     /// `(name, calls)` of every tool, the most called first.
-    fn calls(&self) -> Vec<(&str, u64)> {
+    pub(crate) fn calls(&self) -> Vec<(&str, u64)> {
         let mut v: Vec<(&str, u64)> = self
             .tools
             .iter()
@@ -610,6 +660,7 @@ fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Valu
         "latest_in_turn": sc.latest.is_some() && sc.latest_in_turn,
         "running": running,
         "turn_tools": sc.per_turn.iter().map(|(t, c, m)| json!({"turn": t, "calls": c, "mcp_calls": m})).collect::<Vec<_>>(),
+        "versions": sc.versions,
         "rev": sc.rev,
         "changed_at": sc.changed_at,
     })
@@ -1008,6 +1059,20 @@ pub async fn refresh(State(st): St, Path(id): Path<String>) -> Result<Response, 
 
 #[cfg(test)]
 mod tests {
+
+    /// An edit takes only the answer to its own request: a breakdown that answers another request,
+    /// or none, is never taken for it.
+    #[test]
+    fn only_the_answer_to_a_request_is_taken_for_it() {
+        let mut a = ContextAgg::default();
+        let snap = |req: Option<&str>| json!({"type": "context_usage", "t": 0, "snapshot": {"total": 1, "request": req}});
+        a.feed(&snap(None));
+        a.feed(&snap(Some("aura-edit-1")));
+        assert!(a.answer("aura-edit-2").is_none());
+        assert!(a.answer("aura-edit-1").is_some());
+        assert!(a.latest().unwrap().get("details").is_none());
+    }
+
     use super::*;
 
     fn live_grok() -> Live {

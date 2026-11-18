@@ -45,6 +45,8 @@ pub struct Ctx {
     /// The agent's answer to a model switch asked for with [`Driver::switch_model`]: on success,
     /// the model the agent confirmed, as it named it (when its answer names one).
     pub(crate) switch: Option<std::result::Result<Option<String>, SwitchError>>,
+    /// The agent's answer to a control request asked for with [`Driver::control`].
+    pub(crate) control: Option<std::result::Result<Value, String>>,
     pub unmapped: BTreeMap<String, u64>,
 }
 
@@ -52,7 +54,7 @@ impl Ctx {
     pub fn new(spec: &LaunchSpec) -> Ctx {
         Ctx {
             session: spec.session.clone(),
-            started: Instant::now(),
+            started: spec.clock.unwrap_or_else(Instant::now),
             raw: spec.raw,
             policy: spec.policy,
             writes: Vec::new(),
@@ -60,6 +62,7 @@ impl Ctx {
             sigint: false,
             close_stdin: false,
             switch: None,
+            control: None,
             unmapped: BTreeMap::new(),
         }
     }
@@ -69,6 +72,12 @@ impl Ctx {
     /// (`Uncertain`, the session is ended).
     pub fn switch_done(&mut self, r: std::result::Result<Option<String>, SwitchError>) {
         self.switch = Some(r);
+    }
+
+    /// The control request asked for with [`Driver::control`] is answered: the agent's response
+    /// object, or its refusal (plain text).
+    pub fn control_done(&mut self, r: std::result::Result<Value, String>) {
+        self.control = Some(r);
     }
 
     pub fn emit(&mut self, body: Body) {
@@ -131,6 +140,15 @@ pub trait Proto: Send + 'static {
     }
     /// The caller stopped waiting for a switch: a late answer must not apply it.
     fn abandon_switch(&mut self) {}
+    /// Send the agent one control request of aura's context edits (Claude's `mcp_toggle`) and
+    /// report its answer through [`Ctx::control_done`], now or when the agent replies. The default
+    /// refuses: the protocol has no such request.
+    fn control(&mut self, req: Value, cx: &mut Ctx) {
+        let _ = req;
+        cx.control_done(Err("this agent takes no control requests".into()));
+    }
+    /// The caller stopped waiting for a control request: a late answer must resolve nothing.
+    fn abandon_control(&mut self) {}
     /// The handshake is done and `info()` is complete.
     fn ready(&self) -> bool;
     fn in_turn(&self) -> bool;
@@ -292,7 +310,37 @@ enum Req {
         oneshot::Sender<std::result::Result<Option<String>, SwitchError>>,
     ),
     AbandonSwitch,
+    Control(Value, oneshot::Sender<std::result::Result<Value, String>>),
+    AbandonControl,
+    /// End the agent at once: its process group is killed (no grace) and reaped.
+    Kill,
 }
+
+/// How long a control request waits for the agent's answer.
+const CONTROL_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a control request waits; `AURA_CONTROL_WAIT_MS` shortens it for tests with fixture
+/// agents.
+fn control_wait() -> Duration {
+    std::env::var("AURA_CONTROL_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(CONTROL_WAIT)
+}
+
+/// A control request whose outcome is not known: it was sent and not answered in time (the agent
+/// may still apply it). The caller must look at what is really active before anything else.
+#[derive(Debug)]
+pub struct ControlUncertain(pub String);
+
+impl std::fmt::Display for ControlUncertain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ControlUncertain {}
 
 /// How long a model switch may wait for the agent's confirmation.
 const SWITCH_WAIT: Duration = Duration::from_secs(20);
@@ -320,7 +368,13 @@ fn abandon_delay() -> Duration {
 pub struct ProtoDriver<P: Proto> {
     tx: mpsc::Sender<Event>,
     cmd_tx: Option<mpsc::Sender<Req>>,
+    /// The agent's task. Kept until its end is observed, also across a kill whose wait was cut
+    /// short (it is awaited by reference, never dropped: a dropped handle would lose the agent).
     join: Option<JoinHandle<ExitInfo>>,
+    /// A process was started (so there is something whose end must be observed).
+    spawned: bool,
+    /// The agent's end, once observed.
+    ended: Option<ExitInfo>,
     _p: std::marker::PhantomData<fn() -> P>,
 }
 
@@ -330,7 +384,27 @@ impl<P: Proto> ProtoDriver<P> {
             tx,
             cmd_tx: None,
             join: None,
+            spawned: false,
+            ended: None,
             _p: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<P: Proto> ProtoDriver<P> {
+    /// Wait for the agent's task to end, by reference (a cut-short wait keeps the handle).
+    async fn observe_end(&mut self) -> Result<ExitInfo> {
+        if let Some(j) = self.join.as_mut() {
+            let r = j.await;
+            self.join = None;
+            let info = r.map_err(|e| anyhow!("session task failed: {e}"))?;
+            self.ended = Some(info.clone());
+            return Ok(info);
+        }
+        match (&self.ended, self.spawned) {
+            (Some(i), _) => Ok(i.clone()),
+            (None, false) => Ok(ExitInfo::default()),
+            (None, true) => bail!("the agent's end was never observed"),
         }
     }
 }
@@ -352,6 +426,8 @@ impl<P: Proto> Driver for ProtoDriver<P> {
             )))
         })?;
         timing::mark(&spec.session, "spawn.done");
+        self.spawned = true;
+        self.ended = None;
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let (ready_tx, ready_rx) = oneshot::channel();
         let proto = P::create(spec);
@@ -376,6 +452,7 @@ impl<P: Proto> Driver for ProtoDriver<P> {
                     Some(j) => j.await.unwrap_or_default(),
                     None => ExitInfo::default(),
                 };
+                self.ended = Some(exit.clone());
                 self.cmd_tx = None;
                 Err(anyhow::Error::new(HandshakeError { message, pid, exit }))
             }
@@ -422,14 +499,47 @@ impl<P: Proto> Driver for ProtoDriver<P> {
         }
     }
 
+    async fn control(&mut self, req: Value) -> Result<Value> {
+        let tx = self
+            .cmd_tx
+            .as_ref()
+            .ok_or_else(|| anyhow!("session not started"))?;
+        let (rtx, rrx) = oneshot::channel();
+        tx.send(Req::Control(req, rtx))
+            .await
+            .map_err(|_| anyhow!("the session has ended"))?;
+        match tokio::time::timeout(control_wait(), rrx).await {
+            Ok(Ok(r)) => r.map_err(|e| anyhow!(e)),
+            Ok(Err(_)) => bail!("the session has ended"),
+            Err(_) => {
+                // the slot is freed and a late answer resolves nothing; the request may still
+                // have taken effect, so the outcome is uncertain
+                let _ = tx.send(Req::AbandonControl).await;
+                Err(anyhow::Error::new(ControlUncertain(
+                    "the agent did not answer in time: the outcome is uncertain".into(),
+                )))
+            }
+        }
+    }
+
+    /// Idempotent, and cancel-safe: a kill whose wait is cut short keeps the agent's task, and
+    /// the next kill waits for that same end. Ok only once the end is observed (or no process was
+    /// ever started); never "nothing to wait for" while an agent may still run.
+    async fn kill(&mut self) -> Result<ExitInfo> {
+        if let Some(tx) = self.cmd_tx.take() {
+            let _ = tx.send(Req::Kill).await;
+        }
+        self.observe_end().await
+    }
+
     async fn close(&mut self) -> Result<ExitInfo> {
         if let Some(tx) = self.cmd_tx.take() {
             let _ = tx.send(Req::Cmd(Command::Close)).await;
         }
-        match self.join.take() {
-            Some(j) => j.await.map_err(|e| anyhow!("session task failed: {e}")),
-            None => bail!("session not started"),
+        if !self.spawned {
+            bail!("session not started");
         }
+        self.observe_end().await
     }
 }
 
@@ -476,6 +586,7 @@ async fn actor<P: Proto>(
     let mut switch_reply: Option<
         oneshot::Sender<std::result::Result<Option<String>, SwitchError>>,
     > = None;
+    let mut control_reply: Option<oneshot::Sender<std::result::Result<Value, String>>> = None;
     // frame kinds already marked (timing only marks the first of each)
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
 
@@ -496,6 +607,11 @@ async fn actor<P: Proto>(
     macro_rules! after_step {
         () => {
             flush(&mut cx, &host, &tx).await;
+            if let Some(r) = cx.control.take() {
+                if let Some(reply) = control_reply.take() {
+                    let _ = reply.send(r);
+                }
+            }
             if let Some(r) = cx.switch.take() {
                 let mut uncertain = match &r {
                     Err(SwitchError::Uncertain(m)) => Some(m.clone()),
@@ -591,11 +707,36 @@ async fn actor<P: Proto>(
                     closing = Some(Instant::now() + grace);
                     after_step!();
                 }
+                Some(Req::Kill) => {
+                    // nothing more from this agent: its whole group dies now, then it is reaped
+                    cmds_open = false;
+                    crate::hooks::delay(crate::hooks::Hook::KillDelay).await;
+                    host.kill_group();
+                    killed = true;
+                    if status.is_none() {
+                        let st = (&mut host.exit).await;
+                        status = Some(st.unwrap_or(Status::default()));
+                    }
+                }
                 Some(Req::Cmd(c)) => { p.command(c, &mut cx); after_step!(); }
                 Some(Req::Switch(model, expect, reply)) => {
                     switch_reply = Some(reply);
                     p.switch_model(model, expect, &mut cx);
                     after_step!();
+                }
+                Some(Req::Control(req, reply)) => {
+                    if control_reply.is_some() {
+                        let _ = reply.send(Err("a control request is already waiting".into()));
+                    } else {
+                        control_reply = Some(reply);
+                        p.control(req, &mut cx);
+                        after_step!();
+                    }
+                }
+                Some(Req::AbandonControl) => {
+                    if control_reply.take().is_some() {
+                        p.abandon_control();
+                    }
                 }
                 Some(Req::AbandonSwitch) => {
                     // The caller stopped waiting and told the user the switch is uncertain: the
@@ -608,7 +749,7 @@ async fn actor<P: Proto>(
                 }
             },
             st = &mut host.exit, if status.is_none() => {
-                status = Some(st.unwrap_or(Status { code: None, signal: None }));
+                status = Some(st.unwrap_or(Status::default()));
             },
             _ = sleep => {
                 if closing.is_some() {
@@ -617,7 +758,7 @@ async fn actor<P: Proto>(
                     closing = None; // the exit arrives next
                     if status.is_none() {
                         let st = (&mut host.exit).await;
-                        status = Some(st.unwrap_or(Status { code: None, signal: None }));
+                        status = Some(st.unwrap_or(Status::default()));
                     }
                 } else {
                     handshake_failed = Some("handshake timed out".into());
@@ -625,7 +766,7 @@ async fn actor<P: Proto>(
                     killed = true;
                     if status.is_none() {
                         let st = (&mut host.exit).await;
-                        status = Some(st.unwrap_or(Status { code: None, signal: None }));
+                        status = Some(st.unwrap_or(Status::default()));
                     }
                 }
             },
@@ -635,12 +776,15 @@ async fn actor<P: Proto>(
         }
     }
 
-    // The child has exited (or is being killed). Stragglers that inherited the pipes die with
-    // the group; whatever is still buffered on stdout is read for a moment.
-    host.kill_group();
+    // The child has exited (or is being killed). While it is not reaped, stragglers that
+    // inherited the pipes die with its group; once it is reaped its pid (the group's id) may be
+    // reused, so nothing is signalled by number again (the Windows job, an owned handle, ends the
+    // stragglers in `mark_reaped`). Whatever is still buffered on stdout is read for a moment.
     if status.is_none() {
+        host.kill_group();
         status = (&mut host.exit).await.ok();
     }
+    host.mark_reaped();
     let drain_until = Instant::now() + Duration::from_millis(300);
     while stdout_open {
         match tokio::time::timeout_at(drain_until.into(), host.rx.recv()).await {
@@ -653,10 +797,7 @@ async fn actor<P: Proto>(
         }
     }
     host.mark_reaped();
-    let st = status.unwrap_or(Status {
-        code: None,
-        signal: None,
-    });
+    let st = status.unwrap_or_default();
     let was_closing = !cmds_open;
     p.on_exit(&mut cx);
     if let Some(ready) = ready_tx.take() {
@@ -698,6 +839,7 @@ async fn actor<P: Proto>(
         code: st.code,
         signal: st.signal,
         killed,
+        group_unconfirmed: st.group_unconfirmed,
         unmapped: std::mem::take(&mut cx.unmapped),
     }
 }

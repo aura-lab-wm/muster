@@ -92,6 +92,21 @@ pub fn contain(_pid: u32, _handle: isize) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Windows: a child's tree as its owner holds it: its own Job Object and its own process handle,
+/// both closed only when this value is dropped. Killing goes to these handles, never to a pid,
+/// and while the process handle is open the pid cannot be reused. Dropping it ends whatever is
+/// still in the job (`KILL_ON_JOB_CLOSE`).
+#[cfg(windows)]
+pub use imp::OwnedTree;
+
+/// Windows: put a child created `CREATE_SUSPENDED` (its process handle `handle`) into a Job
+/// Object of its own that the caller owns, with a process handle of its own, and resume it. No
+/// registry by pid is involved. Any failure kills the child and returns the error.
+#[cfg(windows)]
+pub fn contain_owned(pid: u32, handle: isize) -> std::io::Result<OwnedTree> {
+    imp::contain_owned(pid, handle)
+}
+
 /// Test hook (Windows): make the next job assignment on this thread fail.
 #[cfg(windows)]
 #[doc(hidden)]
@@ -158,6 +173,88 @@ mod imp {
     };
 
     const STILL_ACTIVE: u32 = 259;
+
+    /// See [`super::OwnedTree`].
+    pub struct OwnedTree {
+        job: HANDLE,
+        process: HANDLE,
+    }
+    // SAFETY: job and process handles may be used from any thread; this value owns both.
+    unsafe impl Send for OwnedTree {}
+    unsafe impl Sync for OwnedTree {}
+
+    impl OwnedTree {
+        /// End the whole tree (the job), through the owned handles only.
+        pub fn kill(&self) {
+            // SAFETY: handles this value owns and has not closed.
+            unsafe {
+                TerminateJobObject(self.job, 1);
+                TerminateProcess(self.process, 1);
+            }
+        }
+    }
+
+    impl Drop for OwnedTree {
+        fn drop(&mut self) {
+            // SAFETY: closing the handles this value owns, once.
+            unsafe {
+                TerminateJobObject(self.job, 1);
+                CloseHandle(self.job);
+                CloseHandle(self.process);
+            }
+        }
+    }
+
+    pub fn contain_owned(pid: u32, handle: isize) -> std::io::Result<OwnedTree> {
+        use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let h = handle as HANDLE;
+        let fail = |e: std::io::Error| -> std::io::Result<OwnedTree> {
+            LAST_FAILED.with(|f| f.set(pid));
+            // SAFETY: terminating the (still suspended or contained) child we were handed.
+            unsafe {
+                TerminateProcess(h, 1);
+            }
+            Err(e)
+        };
+        if FORCE_FAIL.with(|f| f.get()) {
+            return fail(std::io::Error::other("forced job assignment failure"));
+        }
+        // SAFETY: plain Win32 calls on handles we create and either keep in the result or close;
+        // `h` is the process handle of a child that is alive and suspended.
+        unsafe {
+            let me = GetCurrentProcess();
+            let mut process: HANDLE = std::ptr::null_mut();
+            if DuplicateHandle(me, h, me, &mut process, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
+                return fail(std::io::Error::last_os_error());
+            }
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                let e = std::io::Error::last_os_error();
+                CloseHandle(process);
+                return fail(e);
+            }
+            let tree = OwnedTree { job, process };
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 || AssignProcessToJobObject(job, h) == 0 {
+                let e = std::io::Error::last_os_error();
+                drop(tree);
+                return fail(e);
+            }
+            if NtResumeProcess(h) < 0 {
+                drop(tree);
+                return fail(std::io::Error::other("cannot resume the contained child"));
+            }
+            Ok(tree)
+        }
+    }
 
     /// A job handle. Raw handles are plain integers; the registry owns closing them.
     struct Job(HANDLE);
@@ -290,6 +387,47 @@ mod imp {
         unsafe {
             GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid);
         }
+    }
+}
+
+/// Unix: block until the child `pid` has exited WITHOUT reaping it (`waitid` with `WNOWAIT`): its
+/// pid, and so its process group, stay taken until the caller reaps it. An error (anything but
+/// an interrupted wait) means that is NOT known: the caller must not act as if the exited child
+/// still held its pid. Elsewhere: Ok at once.
+pub fn wait_exited_unreaped(pid: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    loop {
+        // SAFETY: waitid only fills `info`; WNOWAIT leaves the child waitable.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if r != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(e);
+        }
+        // macOS also reports a STOPPED child here (SIGSTOP), though only WEXITED was asked: that
+        // is not an exit. The report is not consumed (WNOWAIT), so it is asked again shortly.
+        if matches!(
+            info.si_code,
+            libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
+        ) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        Ok(())
     }
 }
 
