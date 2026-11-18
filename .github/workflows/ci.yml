@@ -74,9 +74,12 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # cargo-nextest 0.9.152 (prebuilt binary). Each test runs in its own process, in parallel across
       # all test binaries. nextest does not run doctests, so they run on their own right after.
+      # fallback: none = install only the checksummed prebuilt binary from the action's manifest; never
+      # fall back to cargo-binstall, which would be handed the job's GitHub token.
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
           tool: nextest@0.9.152
+          fallback: none
       - name: Test
         run: cargo nextest run --workspace --no-fail-fast
       - name: Doctests
