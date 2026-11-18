@@ -695,13 +695,20 @@ async fn fail_confirmation(
     why: String,
 ) {
     let mut g = lv.session.lock().await;
-    let still = matches!(&*lock(&lv.edit_gate),
-        EditGate::Confirming(c) if c.version.n == n && c.gen == gen && c.committing == committing);
     let same_gen = g
         .as_ref()
         .is_none_or(|sess| sess.agent_state().borrow().gen == gen);
-    if !still || !same_gen {
-        return;
+    {
+        // decided and turned into the stop in ONE step, under the gate's lock (the lock an init
+        // takes to start its commit): an init after this finds the session stopping, never a
+        // confirmation it could still commit
+        let mut eg = lock(&lv.edit_gate);
+        let still = matches!(&*eg,
+            EditGate::Confirming(c) if c.version.n == n && c.gen == gen && c.committing == committing);
+        if !still || !same_gen {
+            return;
+        }
+        *eg = EditGate::Stopped(why.clone());
     }
     aura_drivers::hooks::delay(aura_drivers::hooks::Hook::FailPause).await;
     match g.as_mut() {
