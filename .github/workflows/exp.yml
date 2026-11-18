@@ -1,0 +1,55 @@
+name: exp
+on:
+  push:
+    branches: ["ci/speedup"]
+    paths: [".github/workflows/exp.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+jobs:
+  win:
+    name: win-${{ matrix.v }}
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { v: B1, debug: "line-tables-only", lld: "", threads: "" }
+          - { v: B2, debug: "line-tables-only", lld: "", threads: "" }
+          - { v: B3, debug: "line-tables-only", lld: "", threads: "" }
+          - { v: D1, debug: "line-tables-only", lld: "1", threads: "" }
+          - { v: D2, debug: "line-tables-only", lld: "1", threads: "" }
+          - { v: D3, debug: "line-tables-only", lld: "1", threads: "" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          where lld-link || true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: web
+      - run: |
+          git config --global user.name aura-ci
+          git config --global user.email aura-ci@localhost
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: nextest@0.9.152
+      - name: Build tests
+        run: |
+          [ -n "${{ matrix.debug }}" ] && export CARGO_PROFILE_DEV_DEBUG="${{ matrix.debug }}"
+          [ -n "${{ matrix.lld }}" ] && export RUSTFLAGS="-Clinker=lld-link"
+          s=$(date +%s); cargo nextest run --workspace --no-run; echo "BUILD_SECONDS=$(( $(date +%s) - s ))"
