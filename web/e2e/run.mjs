@@ -401,6 +401,7 @@ try {
   git(cxRepo, "add", "-A");
   git(cxRepo, "commit", "-q", "-m", "init");
   const cxUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
+  const cxHome = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-"));
   fs.mkdirSync(path.join(cxUser, ".claude"), { recursive: true });
   fs.mkdirSync(path.join(cxUser, ".grok", "skills", "commit"), { recursive: true });
   fs.writeFileSync(path.join(cxUser, ".grok", "skills", "commit", "SKILL.md"), "---\nname: commit\ndescription: write the commit message\n---\n");
@@ -413,7 +414,7 @@ try {
   current = await startAura({
     cwd: cxRepo,
     stub: ["claude", "grok", "codex"],
-    env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-")), HOME: cxUser, USERPROFILE: cxUser },
+    env: { AURA_HOME: cxHome, HOME: cxUser, USERPROFILE: cxUser },
     args: [
       "--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctx", ""])}`,
       "--test-argv", `grok=${JSON.stringify([PY, fixture, "turn", "", "grok-4.7"])}`,
@@ -508,7 +509,7 @@ try {
       assert.ok(ra.panes.top <= 1 && ra.panes.bottom <= 1, `${at}: the panel and the transcript column align top and bottom (${JSON.stringify(ra.panes)})`);
       assert.ok(ra.coverComposer === false, `${at}: nothing covers the transcript or the composer`);
       assert.ok(ra.emptyBottom <= 24, `${at}: no empty band at the panel's bottom (${ra.emptyBottom} px)`);
-      assert.equal(ra.scrolls, 0, `${at}: the Context tab fits its panel (nothing cut at its bottom)`);
+      assert.ok(ra.scrolls === 0 || /auto|scroll/.test(ra.scrollY), `${at}: the Context tab fits its panel or scrolls up and down (nothing cut at its bottom): ${JSON.stringify([ra.scrolls, ra.scrollY])}`);
       assert.ok(ra.stageW >= 640, `${at}: the transcript keeps its room beside the wide panel (${ra.stageW} px)`);
       measured.push({ at, folded, open, width: ra.width, stageW: ra.stageW, rail: ra.rail, panes: ra.panes, emptyBottom: ra.emptyBottom, scrolls: ra.scrolls });
       if (w === 1512 && theme === "light") await shot(page, "20-session-context-tab.png");
@@ -854,6 +855,86 @@ try {
     await page.keyboard.press("Escape");
     await tdrawer.waitFor({ state: "detached" });
   }
+  step("the tab's Changes bar at a 1200 px window (the 394 px bar) and at 1280: three-digit versions, the busy labels, a long preview; the line wraps, the actions take their own row, nothing is clipped or overlaps, the whole line is in its title");
+  {
+    // versions up to v120 (copies of the last one, as if brought back again and again)
+    const vf = path.join(cxHome, "sessions", cid, "context-versions.jsonl");
+    const rows = fs.readFileSync(vf, "utf8").trim().split("\n");
+    const last = JSON.parse(rows[rows.length - 1]);
+    const more = [];
+    for (let n = last.n + 1; n <= 120; n++) more.push(JSON.stringify({ ...last, n, reason: "restore", restored_from: 1 }));
+    fs.appendFileSync(vf, more.join("\n") + "\n");
+  }
+  const tabBar = async (w, h) => {
+    await page.setViewportSize({ width: w, height: h });
+    await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, cid);
+    await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "context"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+    await page.reload({ waitUntil: "networkidle" });
+    const tpanel = page.getByTestId("context-panel");
+    await tpanel.waitFor();
+    return tpanel;
+  };
+  // below 1280 the Context tab's panel is 440 px wide: 394 px inside it for the bar
+  const narrow = 1200;
+  const barSizes = [];
+  for (const [w, h] of [[narrow, 900], [1280, 860]]) {
+    const tpanel = await tabBar(w, h);
+    const at = `${w}x${h}`;
+    const tbar = tpanel.getByTestId("edit-bar");
+    await until(async () => /v120 in force/.test(await tbar.innerText()), `${at}: v120 in force`);
+    await tbar.scrollIntoViewIfNeeded();
+    const checkBar = async (what) => {
+      const a = await page.evaluate(barAudit);
+      assert.deepEqual(a.clipped, [], `${at}, ${what}: nothing in the bar is clipped`);
+      assert.deepEqual(a.outside, [], `${at}, ${what}: nothing leaves the bar or the panel`);
+      assert.deepEqual(a.overlaps, [], `${at}, ${what}: nothing in the bar overlaps`);
+      assert.ok(a.ownRow, `${at}, ${what}: the actions take their own row`);
+      assert.equal(a.title, a.text, `${at}, ${what}: the whole line is in its title`);
+      const ra = await page.evaluate(rpAudit);
+      assert.deepEqual(ra.overlaps, [], `${at}, ${what}: no two texts overlap in the tab`);
+      // the session strip at the top scrolls sideways by design (this server runs several sessions); the panel never does
+      assert.deepEqual(ra.hscroll.filter((c) => c !== "sx-chs"), [], `${at}, ${what}: nothing in the panel scrolls sideways`);
+      barSizes.push({ at, what, panel: a.width, barW: a.barWidth, barH: a.height, labels: a.labels.join(" ") });
+      return a;
+    };
+    await checkBar("v120 in force");
+    // a long pending change: three MCP servers off
+    await tpanel.locator(".cp-fr[data-open=mcp_all]").click();
+    const tdrawer = page.getByTestId("layer-drawer");
+    await tdrawer.waitFor();
+    for (const n of ["claude.ai Fake Docs", "plugin:fake:stdio", "needs-login"]) await tdrawer.getByRole("button", { name: new RegExp(`^Switch (off|on) ${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`) }).click();
+    await page.keyboard.press("Escape");
+    await tdrawer.waitFor({ state: "detached" });
+    // the busy labels, held by the network
+    let release;
+    const held = new Promise((r) => { release = r; });
+    await page.route("**/context/preview", async (route) => { await held; await route.continue(); });
+    await tbar.getByRole("button", { name: "Preview" }).click();
+    await tbar.getByRole("button", { name: "Previewing…" }).waitFor();
+    await checkBar("Previewing…");
+    release();
+    await until(async () => /in context/.test(await tbar.innerText()), `${at}: the preview`);
+    await page.unroute("**/context/preview");
+    const pv = await checkBar("the long preview");
+    assert.match(pv.text, /in context[\s\S]*on demand/, `${at}: the whole preview is readable`);
+    if (w === narrow) { assert.ok(pv.barWidth <= 400, `${at}: the narrow bar (${pv.barWidth} px)`); await shot(page, "35-tab-bar-1200.png"); }
+    let drop;
+    const held2 = new Promise((r) => { drop = r; });
+    await page.route("**/context/apply", async (route) => { await held2; await route.abort(); });
+    await tbar.getByRole("button", { name: "Applying…" }).waitFor({ state: "detached" });
+    await tbar.getByRole("button", { name: "Apply" }).click();
+    await tbar.getByRole("button", { name: "Applying…" }).waitFor();
+    await checkBar("Applying…");
+    if (w === 1280) await shot(page, "36-tab-bar-1280-applying.png");
+    drop();
+    await until(async () => (await tbar.getByRole("button", { name: "Applying…" }).count()) === 0, `${at}: the held apply ends`);
+    await page.unroute("**/context/apply");
+    await tbar.getByRole("button", { name: "Discard" }).click();
+    await until(async () => /Nothing pending/.test(await tbar.innerText()), `${at}: discarded`);
+    // the aborted request is the browser's own console line
+    for (let i = errors.length - 1; i >= 0; i--) if (/ERR_FAILED|Failed to load resource/.test(errors[i])) errors.splice(i, 1);
+  }
+  console.log("the tab's Changes bar:", JSON.stringify(barSizes));
   await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
 
   step("an edit whose restart (and its recovery) lose the conversation stops edits and turns; Reconcile brings the original conversation back and turns go on (fake Claude that ignores its first two --resume)");
@@ -902,6 +983,44 @@ try {
   await post(`/api/v1/sessions/${nid}/prompt`, { text: "and on" });
   await until(async () => (await api(page, `/sessions/${nid}`)).status === "idle" && (await api(page, `/sessions/${nid}`)).turns.length === 3, "the turns go on");
   await shot(cx, "31-context-reconciled.png");
+
+  step("many layers in the tab (fake Claude with 24 more MCP servers, memory files, skills, agents): the tab scrolls up and down, never sideways, nothing overlaps, at 1280x860 and 1200x700 (the 394 px bar)");
+  await cx.goto("about:blank");
+  await stopCurrent();
+  const mUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
+  current = await startAura({
+    cwd: cxRepo,
+    stub: ["claude"],
+    env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-")), HOME: mUser, USERPROFILE: mUser },
+    args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctxmany", ""])}`],
+  });
+  await page.goto(current.url, { waitUntil: "networkidle" });
+  const mid = await startOne("claude");
+  await until(async () => (await api(page, `/sessions/${mid}/context`)).latest != null, "the many-layer breakdown");
+  // the tab folds its layers into rows (26 MCP servers are one row), so the window is also made short: 1200x700
+  for (const [w, h] of [[1280, 860], [narrow, 700]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, mid);
+    await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "context"); } catch { /* none */ } });
+    await page.reload({ waitUntil: "networkidle" });
+    const tpanel = page.getByTestId("context-panel");
+    await tpanel.waitFor();
+    await until(async () => /many-server-23/.test(await tpanel.innerText()) || (await tpanel.locator(".cp-fr[data-open=mcp_all]").count()) > 0, `${w}: the many layers`);
+    await page.waitForTimeout(300);
+    const at = `many layers, ${w}x${h}`;
+    const ra = await page.evaluate(rpAudit);
+    assert.deepEqual(ra.overlaps, [], `${at}: no two texts overlap`);
+    assert.deepEqual(ra.outside, [], `${at}: no text leaves the panel`);
+    assert.deepEqual(ra.hscroll, [], `${at}: nothing scrolls sideways`);
+    const sc = await page.evaluate(() => { const tp = document.querySelector("[data-testid=readout] [role=tabpanel]"); const doc = document.scrollingElement; return { tab: tp.scrollHeight - tp.clientHeight, oy: getComputedStyle(tp).overflowY, page: doc.scrollHeight - doc.clientHeight }; });
+    assert.ok((sc.tab > 0 && /auto|scroll/.test(sc.oy)) || sc.page > 0, `${at}: the tab scrolls up and down (${JSON.stringify(sc)})`);
+    const ba = await page.evaluate(barAudit);
+    assert.deepEqual([ba.clipped, ba.overlaps], [[], []], `${at}: the bar is whole`);
+    console.log(`${at}:`, JSON.stringify(sc));
+    if (w === 1280) await shot(page, "37-tab-many-layers-1280.png");
+    else await shot(page, "38-tab-many-layers-1200.png");
+  }
+  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); } catch { /* none */ } });
   await cx.close();
   assert.deepEqual(cxErrors, [], "no console errors in the context window");
 
@@ -1006,6 +1125,30 @@ function cxAudit() {
   return { scrollers, overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], sec, texts: vis.length, empty: cxEmpty() };
 }
 
+/** Runs in the session screen with the Context tab open: the tab's Changes bar. Clipped parts (a label, the line, a
+ *  button), parts outside the bar or the panel, overlapping parts, whether the actions sit on a row below the line, the
+ *  line's title against its text. */
+function barAudit() {
+  const bar = document.querySelector("[data-testid=context-panel] [data-testid=edit-bar]");
+  const pr = document.querySelector("[data-testid=readout]").getBoundingClientRect(), b = bar.getBoundingClientRect();
+  const parts = [...bar.querySelectorAll(".lab, .tx, button")].filter((e) => e.getBoundingClientRect().width > 0);
+  const name = (e) => (e.textContent || "").trim().slice(0, 40);
+  const clipped = parts.filter((e) => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1).map(name);
+  const outside = parts.filter((e) => { const r = e.getBoundingClientRect(); return r.left < Math.max(pr.left, b.left) - 1 || r.right > Math.min(pr.right, b.right) + 1 || r.top < b.top - 1 || r.bottom > b.bottom + 1; }).map(name);
+  const overlaps = [];
+  for (let i = 0; i < parts.length; i++) for (let j = i + 1; j < parts.length; j++) {
+    if (parts[i].contains(parts[j]) || parts[j].contains(parts[i])) continue;
+    const x = parts[i].getBoundingClientRect(), y = parts[j].getBoundingClientRect();
+    if (Math.min(x.right, y.right) - Math.max(x.left, y.left) > 1 && Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top) > 1) overlaps.push(`${name(parts[i])} × ${name(parts[j])}`);
+  }
+  const tx = bar.querySelector(".tx"), btns = [...bar.querySelectorAll("button")];
+  return {
+    clipped, outside, overlaps, title: tx.title, text: tx.textContent,
+    ownRow: btns.every((e) => e.getBoundingClientRect().top >= tx.getBoundingClientRect().bottom - 1),
+    width: Math.round(pr.width), barWidth: Math.round(b.width), height: Math.round(b.height), labels: btns.map((e) => e.textContent),
+  };
+}
+
 /** Runs in the session screen with the Context tab open: overlapping texts, text outside the panel, grey fills, sideways
  *  scrollers, the panel vs the transcript column (top, bottom), whether the panel covers the stage, the empty band at
  *  the panel's bottom, the widths. */
@@ -1058,7 +1201,7 @@ function rpAudit() {
     overlaps: [...new Set(overlaps)], outside: [...new Set(outside)], greys: [...new Set(greys)], hscroll,
     panes: { top: Math.abs(pr.top - sr.top), bottom: Math.abs(pr.bottom - sr.bottom) },
     coverComposer: pr.left < sr.right - 1 && pr.right > sr.left + 1,
-    emptyBottom: Math.round(tr.bottom - bottom), width: Math.round(pr.width), stageW: Math.round(sr.width), scrolls: tp.scrollHeight - tp.clientHeight,
+    emptyBottom: Math.round(tr.bottom - bottom), width: Math.round(pr.width), stageW: Math.round(sr.width), scrolls: tp.scrollHeight - tp.clientHeight, scrollY: getComputedStyle(tp).overflowY,
     rail: document.querySelector(".sx-rail") ? "open" : document.querySelector(".sx-rail-tab") ? "folded" : "none",
   };
 }

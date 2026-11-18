@@ -2,7 +2,7 @@
 // horizons v1 v2 v3) and the layer drawer that any core-sample layer or ledger row opens (the system prompt, an MCP
 // server's tools with their tokens, skills, custom agents, commands, memory files, the versions). The same bar and
 // drawers for every agent: what an agent cannot change yet says so in place. Data: crates/aura-server/src/ctxedit.rs.
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api/client";
 import type { ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextView, EditCap } from "../../api/types";
 import { emptyPending, isEmpty, mcpPending, pendingSummary, toggleMcp, type LayerRef } from "../../state/contextEdit";
@@ -115,7 +115,8 @@ function barText(e: EditApi, who: string, live: boolean, running: boolean, compa
   return { text: <>Pending <b>{pendingSummary(e.pending)}</b>{p ? <span className="pv">{delta}{after}{cache}{p.restart ? ` · ${who} restarts on the same conversation` : ""}</span> : null}{running ? " · applies between turns" : ""}</>, can: true };
 }
 
-/** The CHANGES bar: one line, fixed height, the same for every agent. */
+/** The CHANGES bar, the same for every agent: one line in the Context screen; in the narrow tab the line wraps on top
+ *  and the actions and versions take the row (or rows) below. */
 export function EditBar({ e, who, live, running, compact = false }: { e: EditApi; who: string; live: boolean; running: boolean; /** a narrow panel: the line of text above, the buttons and versions below */ compact?: boolean }) {
   const { text, can } = barText(e, who, live, running, compact);
   const vs = e.doc?.versions ?? [];
@@ -123,10 +124,15 @@ export function EditBar({ e, who, live, running, compact = false }: { e: EditApi
   const keep = compact ? 3 : 7;
   const shown = vs.length > keep ? vs.slice(-keep) : vs;
   const has = !isEmpty(e.pending);
+  // the whole line as plain text, for the hover title (the wide bar cuts it with an ellipsis; the narrow one wraps it)
+  const txRef = useRef<HTMLSpanElement>(null);
+  const [full, setFull] = useState<string | undefined>(undefined);
+  useLayoutEffect(() => { const t = txRef.current?.textContent ?? ""; setFull((f) => (f === t ? f : t)); });
   return (
     <div className={`cx-edit${compact ? " compact" : ""}`} role="region" aria-label="Context changes" data-testid="edit-bar">
       <span className="lab">Changes</span>
-      <span className="tx" role="status" title={typeof text === "string" ? text : undefined}>{text}</span>
+      <span ref={txRef} className="tx" role="status" title={full || undefined}>{text}</span>
+      {compact && <span className="brk" aria-hidden="true" />}
       {e.doc?.blocked
         ? <button type="button" className="cx-btn go" disabled={!!e.busy} onClick={e.reconcile} aria-busy={e.busy === "reconcile" || undefined} title="Record what really runs as a new version and allow edits again">{e.busy === "reconcile" ? "Reconciling…" : "Reconcile"}</button>
         : <button type="button" className="cx-btn" disabled={!can || !has || !!e.busy} onClick={e.doPreview} aria-busy={e.busy === "preview" || undefined}>{e.busy === "preview" ? "Previewing…" : "Preview"}</button>}

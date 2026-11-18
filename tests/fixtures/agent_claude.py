@@ -139,10 +139,11 @@ def flag(name):
 #   ctxexitbeforeinit  like ctx, but a --resume start exits at its first prompt, before any init
 #   ctxhanginit    like ctx, but a --resume start never answers a prompt (no init, ever)
 #   ctxnomcpresume like ctx, but a --resume start never answers `mcp_status`
+#   ctxmany        like ctx, with many layers: 24 more MCP servers, memory files, skills and agents
 # In every ctx mode a --resume <id> continues that conversation: its turns are kept in the config folder.
 import tempfile
 CTXM = ("ctx", "ctxmcp", "ctxbadprompt", "ctxnoresume", "ctxtogglenever", "ctxtoggleslow", "ctxtogglelate",
-        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume")
+        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume", "ctxmany")
 CFG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
 CFG = os.path.join(CFG_DIR, ".claude.json")
 CFG_OK = os.path.realpath(CFG).startswith(os.path.realpath(tempfile.gettempdir()))
@@ -250,6 +251,15 @@ def toggle(msg):
     apply_toggle(name, req.get("enabled"), rid)
 
 
+MANY = 24 if mode == "ctxmany" else 0
+MANY_MCP = [{"name": "many-server-%02d-with-a-long-name" % i, "status": "connected", "config": {"type": "stdio", "command": "x"},
+             "transport": "stdio", "scope": "user", "source": "user"} for i in range(MANY)]
+MANY_MEM = [{"path": "/work/packages/module-%02d/deeply/nested/CLAUDE.md" % i, "type": "Project", "tokens": 40 + i} for i in range(MANY)]
+MANY_AGENTS = [{"agentType": "many-agent-%02d" % i, "source": "user", "path": "/x/m%02d.md" % i, "tokens": 30 + i} for i in range(MANY)]
+MANY_SKILLS = [{"name": "many-skill-%02d" % i, "source": "userSettings", "path": "/nowhere/s%02d/SKILL.md" % i, "tokens": 5 + i}
+               for i in range(MANY)]
+
+
 def ctx_answer(msg):
     """Answer a get_context_usage or mcp_status control request (modes ctx, ctxold, ctxnomcp, ctxlive)."""
     req = msg.get("request") or {}
@@ -267,7 +277,7 @@ def ctx_answer(msg):
                     {"name": "plugin:fake:stdio", "status": "connected", "config": {"type": "stdio", "command": "fake"},
                      "transport": "stdio", "scope": "dynamic", "source": "plugin"},
                     {"name": "needs-login", "status": "needs-auth", "config": {"type": "http", "url": "https://login.example.test"},
-                     "transport": "http", "scope": "user", "source": "user"}]]}}})
+                     "transport": "http", "scope": "user", "source": "user"}] + MANY_MCP]}}})
     else:
         tools = [t for t in [
                 {"name": "mcp__claude_ai_Fake_Docs__read", "serverName": "claude_ai_Fake_Docs", "tokens": 150, "isLoaded": True},
@@ -292,15 +302,15 @@ def ctx_answer(msg):
             "categories": cats, "totalTokens": total, "maxTokens": 1000000, "rawMaxTokens": 1000000,
             "autocompactSource": "model-default", "percentage": 2, "gridRows": [], "model": model,
             "memoryFiles": [{"path": os.path.expanduser("~") + "/.claude/CLAUDE.md", "type": "User", "tokens": 9700},
-                            {"path": "/work/CLAUDE.md", "type": "Project", "tokens": 120}],
+                            {"path": "/work/CLAUDE.md", "type": "Project", "tokens": 120}] + MANY_MEM,
             "mcpTools": tools,
             "mcpInstructions": [] if docs_off else [{"serverName": "claude.ai Fake Docs", "tokens": 700}],
-            "agents": [{"agentType": "fake-agent", "source": "plugin", "pluginId": "fake@x", "path": "/x/a.md", "tokens": 70}],
+            "agents": [{"agentType": "fake-agent", "source": "plugin", "pluginId": "fake@x", "path": "/x/a.md", "tokens": 70}] + MANY_AGENTS,
             "slashCommands": {"totalCommands": 0 if noskills else 12, "includedCommands": 0 if noskills else 12, "tokens": 0 if noskills else 90},
             "skills": {"totalSkills": 0 if noskills else 5, "includedSkills": 0 if noskills else 5, "tokens": 0 if noskills else 400,
                        "skillFrontmatter": [] if noskills else [
                            {"name": "commit", "source": "userSettings", "path": os.path.expanduser("~") + "/.claude/skills/commit/SKILL.md", "tokens": 3},
-                           {"name": "review", "source": "plugin", "path": "/nowhere/review/SKILL.md", "tokens": 4}]},
+                           {"name": "review", "source": "plugin", "path": "/nowhere/review/SKILL.md", "tokens": 4}] + MANY_SKILLS},
             "messageBreakdown": {"toolCallTokens": 38 * turns, "toolResultTokens": 25 * turns, "attachmentTokens": 500,
                                  "assistantMessageTokens": 7, "userMessageTokens": 11, "redirectedContextTokens": 2,
                                  "unattributedTokens": 3,
