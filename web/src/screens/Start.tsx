@@ -3,6 +3,7 @@ import { RoutesSkeleton } from "../components/Skeletons";
 import { usePending } from "../state/pending";
 import { api } from "../api/client";
 import type { AgentInfo, Route } from "../api/types";
+import { providerBrand } from "../brand";
 import { BrandIcon } from "../components/BrandIcon";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { Chip, ErrorLine, Meter } from "../components/ui";
@@ -23,6 +24,15 @@ const buildKind = (n: string): { tag: string } => {
   if (/^inj|patch/i.test(n)) return { tag: "Tree" };
   return { tag: "Launcher" };
 };
+
+/** Official mark for a route group: resolves generic "vendor" to the agent's real provider or agent mark when known. */
+function ProviderMark({ title, providerLabel, agentName, size = 18 }: { title: string; providerLabel?: string | null; agentName?: string | null; size?: number }) {
+  if (title.toLowerCase() === "vendor") {
+    if (providerLabel && providerBrand(providerLabel)) return <BrandIcon kind="provider" id={providerLabel} name={title} size={size} />;
+    if (agentName) return <BrandIcon kind="agent" id={agentName} name={title} size={size} />;
+  }
+  return <BrandIcon kind="provider" id={title} name={title} size={size} />;
+}
 
 /** The percentage a plan route reports ("5h 12% · week 6%"): the all-models week when there is one, else the highest
  *  window, for the LED meter. Null when none is quoted ("not reported for <account>" quotes none). */
@@ -64,8 +74,6 @@ export function isAbsolutePath(p: string): boolean {
   return /^(\/|[A-Za-z]:[\\/]|\\\\[^\\/])/.test(p);
 }
 
-/** Why an agent cannot be started right now, or null when it can. An agent is only unavailable
- * for a real reason: the model is always chosen by the route. */
 /** The route Start will use: the one picked, else the first that can start. An agent whose only route is its own default can start. */
 export function chooseRoute<R extends { health: string; disabled?: string | null; limit?: unknown }>(picked: R | null, visible: R[]): R | null {
   return picked && !picked.disabled ? picked : (visible.find((r) => r.health !== "down" && !r.disabled && !r.limit) ?? null);
@@ -77,7 +85,6 @@ export function agentUnavailable(a: { installed: boolean }, d?: { start_allowed:
   return null;
 }
 
-/** The folder the field starts with: the linked one when it is an absolute path, else the default. */
 /** The folder the Start screen offers when the link names none: the last session's folder, else home, else the server's. */
 export function defaultFolder(boot: { default_folder?: string; home?: string; cwd_default: string }): string {
   return boot.default_folder || userHome(boot.home) || boot.cwd_default;
@@ -197,24 +204,29 @@ export function StartScreen() {
   const binary = selBuild?.via ? tildePath(selBuild.via.split(" -> ")[0], home) : selected?.path ? tildePath(selected.path, home) : null;
   const folderText = cwd ? tildePath(cwd, home) : "…";
   const branchText = boot?.branch && cwd === boot.cwd_default ? boot.branch : null;
+  const routeWhere = route ? whereName(route) : "";
 
   return (
     <div className="st">
       <section className="st-hdr" aria-label="Start a session">
         <div className="st-title">
-          <div className="lbl st-ey">New session · <span className="code" title={cwd}>{folderText}{branchText ? ` · ${branchText}` : ""}</span></div>
+          <div className="st-ey">New session <span className="st-dot" aria-hidden="true" /> <span className="code" title={cwd}>{folderText}{branchText ? ` · ${branchText}` : ""}</span></div>
           <h1>Start a <em>session</em></h1>
         </div>
         <div className="st-stats">
-          <div><div className="v">{installed}</div><div className="lbl">Agents installed</div></div>
-          <div><div className="v">{all.length}</div><div className="lbl">{display ? `Routes for ${display}` : "Routes"}</div></div>
-          <div><div className="v"><Charged {...chargedToday(money)} /></div><div className="lbl">Charged today</div></div>
+          <div><div className="v">{installed}{agents.length > installed ? <span className="st-tot"> / {agents.length}</span> : null}</div><div className="st-slbl">Agents installed</div></div>
+          <div><div className="v">{doc ? all.length : "–"}</div><div className="st-slbl" title={display ? `Routes for ${display}` : "Routes"}>{display ? `Routes for ${display}` : "Routes"}</div></div>
+          <div><div className="v"><Charged {...chargedToday(money)} /></div><div className="st-slbl">Charged today</div></div>
         </div>
       </section>
 
       <div className="st-cols">
         <section className="st-col" aria-label="Agent rack">
-          <div className="st-ch"><span className="n">1</span><span className="lbl st-ink">Agent</span><span className="lbl r">{installed} installed</span></div>
+          <div className="st-ch">
+            <span className={`n${selected ? " lit" : ""}`}>1</span>
+            <span className="st-ct">Agent</span>
+            <span className="st-cr">{installed} installed</span>
+          </div>
           <div className="st-list" role="radiogroup" aria-label="Agent">
             {agents.length === 0 && agentsError && <ErrorLine error={`The agents could not be read: ${agentsError}`} />}
             {agents.map((a) => {
@@ -222,23 +234,28 @@ export function StartScreen() {
               const n = docs[a.name]?.routes.length;
               const on = selected?.name === a.name;
               const name = a.display && a.display.length ? a.display : a.name;
+              const acctState = stateWord(launchOf(accounts, a.name));
               return (
                 <button key={a.name} type="button" role="radio" aria-checked={on} className={`st-it${on ? " sel" : ""}${why ? " dis" : ""}`} disabled={!!why} onClick={() => pickAgent(a.name)}>
                   <i className={`st-led${on ? " on" : why ? " off" : ""}`} aria-hidden="true" />
-                  <span className="nmx"><span className="nm bi-row"><BrandIcon kind="agent" id={a.name} name={name} size={20} />{name}</span>{name.toLowerCase() !== a.name.toLowerCase() && <> <span className="code id">{a.name}</span></>}{why && <> <span className="code id">{a.name}</span></>}</span>
+                  <span className="nmx"><span className="nm bi-row"><BrandIcon kind="agent" id={a.name} name={name} size={20} />{name}</span>{name.toLowerCase() !== a.name.toLowerCase() && <> <span className="code id">{a.name}</span></>}{why && name.toLowerCase() === a.name.toLowerCase() && <> <span className="code id">{a.name}</span></>}</span>
                   <span className="ver code">{a.version}</span>
                   {why
                     ? <span className="sub"><span className="chip blk">Blocked</span> {why}</span>
-                    : <span className="sub">{driverLabel(a.driver)}{n ? <> · <b>{counted(n, "route")}</b></> : null}{stateWord(launchOf(accounts, a.name)) && <> · <span className="acct-state">{stateWord(launchOf(accounts, a.name))}</span></>}</span>}
+                    : <span className="sub">{driverLabel(a.driver)}{n ? <> · <b>{counted(n, "route")}</b></> : null}{acctState && <> · <span className="acct-state">{acctState}</span></>}</span>}
                 </button>
               );
             })}
           </div>
         </section>
 
-        <section className="st-col" aria-label="Build rack">
-          <div className="st-ch"><span className="n">2</span><span className="lbl st-ink">Build</span><span className="lbl r">{counted(selected?.builds.length ?? 0, "build")}</span></div>
-          <div className="st-list" role="radiogroup" aria-label="Build">
+        <section className="st-col st-bcol" aria-label="Build rack">
+          <div className="st-ch">
+            <span className={`n${buildName ? " lit" : ""}`}>2</span>
+            <span className="st-ct">Build</span>
+            <span className="st-cr">{counted(selected?.builds.length ?? 0, "build")}</span>
+          </div>
+          <div className="st-list st-blist" role="radiogroup" aria-label="Build">
             {selected?.builds.map((b) => {
               const k = buildKind(b.name);
               const on = buildName === b.name;
@@ -246,41 +263,45 @@ export function StartScreen() {
                 <button key={b.name} type="button" role="radio" aria-checked={on} className={`st-it${on ? " sel" : ""}`} onClick={() => setBuild(b.name)}>
                   <i className={`st-led${on ? " on" : ""}`} aria-hidden="true" />
                   <span className="nmx"><span className="nm bi-row"><BrandIcon kind="agent" id={selected.name} name={display} size={18} />{b.name}</span></span>
-                  <span className="ver lbl">{k.tag}</span>
+                  <span className="ver st-btag">{k.tag}</span>
                   <span className="sub">{buildText(b.description, selected.version) || `${display} ${selected.version ?? ""}`}</span>
                 </button>
               );
             })}
           </div>
           <div className="st-side">
-            <div className="sh"><span className="lbl st-ink">Selected build</span></div>
+            <div className="sh"><span className="st-shl">Selected build</span></div>
             <div className="kv"><span>Binary</span><b className="code" title={selBuild?.via ?? selected?.path ?? ""}>{binary ?? "–"}</b></div>
-            <div className="kv"><span>Version</span><b>{selected?.version ?? "–"}</b></div>
-            <div className="kv"><span>Driver</span><b>{selected ? driverLabel(selected.driver) : "–"}</b></div>
-            <div className="kv"><span>Routes</span><b>{all.length}</b></div>
+            <div className="kv"><span>Version · driver</span><b><span className="code">{selected?.version ?? "–"}</span>{selected ? ` · ${driverLabel(selected.driver)}` : ""}</b></div>
+            <div className="kv"><span>Routes</span><b>{doc ? all.length : "–"}</b></div>
             <div className="kv"><span>Account</span><b data-testid="start-account">{launch ? <Who label={launch.label} email={launch.account?.email} /> : "–"}</b></div>
             {launch?.fix && <div className="fine acct-warn" role="note">{launch.fix}</div>}
-            <div className="fine">Footer patches are not used here: aura draws its own stats. Prompt patches, hooks and egress still apply.</div>
+            <div className="fine">Prompt patches, hooks and egress apply; aura draws its own stats footer.</div>
           </div>
-          <div className="st-side">
-            <div className="sh"><span className="lbl st-ink">Permissions</span></div>
+          <div className="st-side st-cfg">
+            <div className="sh"><span className="st-shl">Permissions</span></div>
             <div className="st-seg" role="radiogroup" aria-label="Permissions">
               {(["bypass", "ask"] as const).map((m) => (
                 <button key={m} type="button" role="radio" aria-checked={permission === m} className={permission === m ? "on" : undefined} onClick={() => setPermission(m)}>{m === "bypass" ? "Bypass" : "Ask first"}</button>
               ))}
             </div>
-            <div className="sh"><label className="lbl st-ink" htmlFor="cwd">Working folder</label></div>
+            <div className="sh"><label className="st-shl" htmlFor="cwd">Working folder</label></div>
             <input id="cwd" className="code st-fld" value={tildePath(cwd, home)} title={cwd} onChange={(e) => setCwd(expandTilde(e.target.value, home))} spellCheck={false} />
           </div>
         </section>
 
         <section className="st-col" aria-label="Route rack">
           <div className="st-ch">
-            <span className="n">3</span><span className="lbl st-ink">Route rack</span>
-            <span className="st-legend"><span><i className="st-led on" aria-hidden="true" />Answering</span><span><i className="st-led cold" aria-hidden="true" />Cold, loads on first message</span><span><i className="st-led" aria-hidden="true" />Not answering</span></span>
+            <span className={`n${route ? " lit" : ""}`}>3</span>
+            <span className="st-ct">Route rack</span>
+            <span className="st-legend">
+              <span><i className="st-led on" aria-hidden="true" />Answering</span>
+              <span><i className="st-led cold" aria-hidden="true" />Cold, loads on first message</span>
+              <span><i className="st-led" aria-hidden="true" />Not answering</span>
+            </span>
             <div role="group" aria-label="View" className="st-view">
-              <button type="button" className={`btn sm${view === "map" ? " on" : ""}`} aria-pressed={view === "map"} onClick={() => setView("map")}>Map</button>
-              <button type="button" className={`btn sm${view === "list" ? " on" : ""}`} aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
+              <button type="button" className={`st-vb${view === "map" ? " on" : ""}`} aria-pressed={view === "map"} onClick={() => setView("map")}>Map</button>
+              <button type="button" className={`st-vb${view === "list" ? " on" : ""}`} aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
             </div>
           </div>
           <div className="st-rack">
@@ -288,33 +309,38 @@ export function StartScreen() {
             {!selected && agents.length > 0 && <div className="st-empty">No agent can start right now; the Doctor says why.</div>}
             {doc && launch?.fix && all.some((r) => r.billing === "plan") && <div className="st-more acct-warn" role="note">Plan routes may not start. {launch.fix}</div>}
             {doc && all.length === 0 && <div className="st-empty">{display} has no routes in the catalogue; it runs with its own default.</div>}
-            {doc && view === "map" && all.length > 0 && <div className="st-map"><RouteMap display={display} groups={groups} selectedId={route?.id ?? null} onPick={setRouteId} platform={boot?.platform} /></div>}
+            {doc && view === "map" && all.length > 0 && <div className="st-map"><RouteMap display={display} groups={groups} selectedId={route?.id ?? null} onPick={setRouteId} platform={boot?.platform} providerLabel={launch?.provider_label} agentName={selected?.name} /></div>}
             {doc && view === "list" && all.length > 0 && (
               <>
                 <div className="st-rh"><span /><span>Route · where it runs</span><span>Health</span><span>Billing</span><span>Price / plan</span><span>Ctx</span></div>
-                {groups.map((g) => { const forAcct = g.billing === "plan" && launch && launch.provider_label.toLowerCase() === g.title.toLowerCase() ? launch.label : null; return (
-                  <div key={g.key} role="group" aria-label={g.title}>
-                    <div className="st-grp">
-                      <span className="gt bi-row"><BrandIcon kind="provider" id={g.title} size={18} />{g.routes[0]?.where_note ?? g.title}</span><Chip billing={g.billing} platform={boot?.platform} />
-                      {forAcct && launch && <span className="gn acct-gn">for <Who label={launch.label} email={launch.account?.email} /></span>}
-                      {g.billing === "unpriced" && <span className="gn">Bills per token; its rate isn’t in the catalogue</span>}
+                {groups.map((g) => {
+                  const forAcct = g.billing === "plan" && launch && launch.provider_label.toLowerCase() === g.title.toLowerCase() ? launch.label : null;
+                  return (
+                    <div key={g.key} role="group" aria-label={g.title}>
+                      <div className="st-grp">
+                        <span className="gt bi-row"><ProviderMark title={g.title} providerLabel={launch?.provider_label} agentName={selected?.name} size={18} />{g.routes[0]?.where_note ?? g.title}</span>
+                        <Chip billing={g.billing} platform={boot?.platform} />
+                        {forAcct && launch && <span className="gn acct-gn">for <Who label={launch.label} email={launch.account?.email} /></span>}
+                        {g.billing === "unpriced" && <span className="gn">Bills per token; its rate isn’t in the catalogue</span>}
+                      </div>
+                      {g.routes.map((r) => {
+                        const pp = planPct(r);
+                        const off = !!r.disabled || r.health === "down" || !!r.limit;
+                        const active = route?.id === r.id;
+                        return (
+                          <button key={r.id} type="button" className={`st-rt${active ? " sel" : ""}${off ? " off" : ""}`} disabled={!!r.disabled} onClick={() => setRouteId(r.id)} aria-pressed={active} title={routeNote(r)}>
+                            <i className={`st-led${r.health === "ok" ? " on" : r.health === "cold" ? " cold" : ""}`} aria-hidden="true" />
+                            <span className="rn"><span className="nm bi-row"><BrandIcon kind="model" id={r.model} size={18} /><span className="t">{r.model}</span></span></span>
+                            <span className={`hl${r.limit ? " lim" : r.health === "ok" ? " ok" : ""}`}>{r.limit ? "Limit reached" : r.disabled ? "Unavailable" : HEALTH_WORD[r.health]}</span>
+                            <span><Chip billing={r.billing} platform={boot?.platform} /></span>
+                            <span className={`pr${pp != null ? " pm" : ""}`}>{pp != null ? <><Meter pct={pp} label={`${Math.round(pp)} percent of the plan window`} /><span className="t">{planNote(r.plan_use ?? "", forAcct)}</span></> : planNote(price(r), forAcct)}</span>
+                            <span className="cx code">{tokens(r.context)}</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                    {g.routes.map((r) => {
-                      const pp = planPct(r);
-                      const off = !!r.disabled || r.health === "down" || !!r.limit;
-                      return (
-                        <button key={r.id} type="button" className={`st-rt${route?.id === r.id ? " sel" : ""}${off ? " off" : ""}`} disabled={!!r.disabled} onClick={() => setRouteId(r.id)} aria-pressed={route?.id === r.id} title={routeNote(r)}>
-                          <i className={`st-led${r.health === "ok" ? " on" : r.health === "cold" ? " cold" : ""}`} aria-hidden="true" />
-                          <span className="rn"><span className="nm bi-row"><BrandIcon kind="model" id={r.model} size={18} /><span className="t">{r.model}</span></span></span>
-                          <span className="hl">{r.limit ? "Limit reached" : r.disabled ? "Unavailable" : HEALTH_WORD[r.health]}</span>
-                          <span><Chip billing={r.billing} platform={boot?.platform} /></span>
-                          <span className={`pr${pp != null ? " pm" : ""}`}>{pp != null ? <><Meter pct={pp} label={`${Math.round(pp)} percent of the plan window`} /><span className="t">{planNote(r.plan_use ?? "", forAcct)}</span></> : planNote(price(r), forAcct)}</span>
-                          <span className="cx">{tokens(r.context)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ); })}
+                  );
+                })}
               </>
             )}
             {doc && (hiddenCount > 0 || (showHidden && hiddenGroups.size > 0)) && (
@@ -328,22 +354,46 @@ export function StartScreen() {
         </section>
       </div>
 
-      <footer className="st-path" aria-label="Signal path">
+      <footer className={`st-path${route && selected ? " lit" : ""}`} aria-label="Signal path">
         {route && selected ? (
           <div className="hops">
-            <span className="hop"><BrandIcon kind="agent" id={selected.name} name={display} size={20} /><span className="t">{display} {selected.version}</span><span className="d">· {buildName}</span></span>
-            <Arrow />
-            <span className="hop"><BrandIcon kind="model" id={route.model} size={20} /><span className="t">{route.model}</span>{route.context && sizeTag(route.model, route.context) ? <span className="d">· {tokens(route.context)}</span> : null}</span>
-            <Arrow />
-            <span className="hop"><BrandIcon kind="provider" id={whereName(route)} size={20} /><span className="t">{whereName(route)}</span><Chip billing={route.billing} platform={boot?.platform} />{launch && launch.provider_label.toLowerCase() === whereName(route).toLowerCase() && route.billing === "plan" && <span className="d" data-testid="path-account">· <Who label={launch.label} email={launch.account?.email} /></span>}</span>
+            <span className="hop">
+              <i className="hop-pad" aria-hidden="true" />
+              <BrandIcon kind="agent" id={selected.name} name={display} size={18} />
+              <span className="t">{display}</span>
+              {selected.version && <span className="d code">{selected.version}</span>}
+              {buildName && <span className="d">· <span className="code">{buildName}</span></span>}
+            </span>
+            <CircuitWire />
+            <span className="hop">
+              <i className="hop-pad" aria-hidden="true" />
+              <BrandIcon kind="model" id={route.model} size={18} />
+              <span className="t">{route.model}</span>
+              {route.context && sizeTag(route.model, route.context) ? <span className="d code">· {tokens(route.context)}</span> : null}
+            </span>
+            <CircuitWire />
+            <span className="hop">
+              <i className={`hop-pad${route.limit ? " lim" : ""}`} aria-hidden="true" />
+              <ProviderMark title={routeWhere} providerLabel={launch?.provider_label} agentName={selected.name} size={18} />
+              <span className="t">{routeWhere}</span>
+              <Chip billing={route.billing} platform={boot?.platform} />
+              {launch && launch.provider_label.toLowerCase() === routeWhere.toLowerCase() && route.billing === "plan" && <span className="d" data-testid="path-account">· <Who label={launch.label} email={launch.account?.email} /></span>}
+            </span>
             <span className={`pnote${route.limit ? " lim" : ""}`}>{summaryText(route, boot?.platform)}</span>
           </div>
         ) : <div className="pnote">Pick an agent with an answering route.</div>}
-        <div className="pfold"><span className="lbl">Folder</span><span className="code" title={cwd}>{folderText}{branchText ? ` · ${branchText}` : ""}</span></div>
+        <span className={`st-bus${route && selected && !route.limit ? " on" : ""}`} aria-hidden="true">
+          <i className="st-bus-line" />
+          <svg className="st-bus-ring" width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.4 1.8" />
+            <circle cx="8" cy="8" r="2.5" fill="currentColor" />
+          </svg>
+        </span>
+        <div className="pfold"><span className="pfold-l">Folder</span><span className="code" title={cwd}>{folderText}{branchText ? ` · ${branchText}` : ""}</span></div>
         {error && <span role="alert" className="perr">{error}</span>}
         <div className="acts">
           <button type="button" className="btn" onClick={() => go("sessions")}>Cancel <kbd>esc</kbd></button>
-          <button type="button" className="btn fill" disabled={!route || !buildName || busy} aria-busy={busy || undefined} onClick={() => void start()}>{busy ? "Starting…" : "Start session"} <kbd>⏎</kbd></button>
+          <button type="button" className="btn fill st-go" disabled={!route || !buildName || busy} aria-busy={busy || undefined} onClick={() => void start()}>{busy ? "Starting…" : "Start session"} <kbd>⏎</kbd></button>
         </div>
       </footer>
       {doctor.error && <ErrorLine error={`The checks could not be read, so an agent that cannot start is not marked: ${doctor.error}`} />}
@@ -360,14 +410,19 @@ export function summaryText(r: Route, platform?: string): string {
   return billingLabel(r.billing, platform);
 }
 
-const Arrow = () => (
-  <span className="arrow" aria-hidden="true"><svg width="26" height="10" viewBox="0 0 26 10" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M0 5h24M20 1l4 4-4 4" /></svg></span>
+const CircuitWire = () => (
+  <span className="arrow" aria-hidden="true">
+    <svg width="22" height="10" viewBox="0 0 22 10" fill="none">
+      <line x1="0" y1="5" x2="17" y2="5" stroke="currentColor" strokeWidth="1.75" />
+      <path d="M14 2l4 3-4 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  </span>
 );
 
 /** The most routes a map group has with its provider drawn level with their middle. */
 export const MAP_CENTRED = 6;
 
-export function RouteMap({ display, groups, selectedId, onPick, platform }: { display: string; groups: Group[]; selectedId: string | null; onPick: (id: string) => void; platform?: string }) {
+export function RouteMap({ display, groups, selectedId, onPick, platform, providerLabel, agentName }: { display: string; groups: Group[]; selectedId: string | null; onPick: (id: string) => void; platform?: string; providerLabel?: string | null; agentName?: string | null }) {
   const ROW = 60;
   const TOP = 44;
   const { nodes, edges } = useMemo(() => {
@@ -387,17 +442,20 @@ export function RouteMap({ display, groups, selectedId, onPick, platform }: { di
         edges.push({ from: r.id, to: g.key, kind: sel ? "sel" : "avail", label: sel && r.price ? price(r).replace(" per 1M", "") : undefined });
         i++;
       }
-      // A short group's provider sits level with its middle; a long one's at its top, so it is on screen with the
-      // first routes instead of hundreds of pixels below an empty "Where it runs" column (Google's 28 routes).
       const y = TOP + (g.routes.length > MAP_CENTRED ? first : (first + i - 1) / 2) * ROW;
       const healthy = g.routes.filter((r) => r.health === "ok").length;
-      nodes.push({ id: g.key, col: 1, y, title: g.title, icon: <BrandIcon kind="provider" id={g.title} size={18} />, sub: `${g.routes.length} ${g.routes.length === 1 ? "route" : "routes"} · ${healthy} answering`, chip: g.billing, state: g.routes.some((r) => r.id === selectedId) ? "live" : healthy === 0 ? "dim" : "" });
+      nodes.push({
+        id: g.key, col: 1, y, title: g.title,
+        icon: <ProviderMark title={g.title} providerLabel={providerLabel} agentName={agentName} size={18} />,
+        sub: `${g.routes.length} ${g.routes.length === 1 ? "route" : "routes"} · ${healthy} answering`,
+        chip: g.billing, state: g.routes.some((r) => r.id === selectedId) ? "live" : healthy === 0 ? "dim" : "",
+      });
     }
     return { nodes, edges };
-  }, [groups, selectedId, platform]);
+  }, [groups, selectedId, platform, providerLabel, agentName]);
   return (
     <Circuit
-      cols={[{ title: `${display} · model`, x: 0, w: 42, ports: "r" }, { title: "Where it runs", x: 62, w: 38, ports: "l" }]}
+      cols={[{ title: `${display} · model`, x: 0, w: 44, ports: "r" }, { title: "Where it runs", x: 60, w: 40, ports: "l" }]}
       nodes={nodes} edges={edges} rowH={ROW} nodeH={52} platform={platform}
       onSelect={(id) => { if (!id.includes("|")) onPick(id); }}
     />

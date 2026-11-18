@@ -36,16 +36,22 @@ function hunksOf(unified: string): { header: string; lines: DiffView["lines"] }[
   return out.map((h) => ({ header: h.head, lines: parseUnified(h.body.join("\n")).lines }));
 }
 
+function splitPath(p: string): [string, string] {
+  const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+  return i >= 0 ? [p.slice(0, i + 1), p.slice(i + 1)] : ["", p];
+}
+
 function DiffPane({ session, turn, path }: { session: string; turn: number; path: string }) {
   const { data, error } = useAsync(() => api.diff(session, turn, path), [session, turn, path]);
   const hunks = useMemo(() => (data ? hunksOf(data.unified) : []), [data]);
   const added = hunks.reduce((a, h) => a + h.lines.filter((l) => l.kind === "add").length, 0);
   const removed = hunks.reduce((a, h) => a + h.lines.filter((l) => l.kind === "del").length, 0);
+  const [dir, base] = splitPath(path);
   return (
     <div className="sx-dpane">
       <div className="fh">
-        <span className="p">{path}</span>
-        {data && <span className="tot"><b className="plus">+{added}</b><b className="minus">−{removed}</b><span className="lbl">{hunks.length} hunk{hunks.length === 1 ? "" : "s"}</span></span>}
+        <span className="p">{dir ? <span className="dir">{dir}</span> : null}{base}</span>
+        {data && <span className="tot"><b className="plus">+{added}</b><b className="minus">−{removed}</b><span className="hkc">{hunks.length} hunk{hunks.length === 1 ? "" : "s"}</span></span>}
       </div>
       {error && <div role="alert" className="sx-derr">{error}</div>}
       {!data && !error && <DiffSkeleton />}
@@ -99,7 +105,7 @@ export function DiffDialog({ session, turn, path, onClose: close }: { session: s
         </div>
         <div className="dbody">
           <div className="turns">
-            <span className="lbl">Turns · snapshots</span>
+            <span className="turns-hd">Turns · snapshots</span>
             {changes.error && <div role="alert" className="sx-derr">{changes.error}</div>}
             {!changes.data && !changes.error && <TurnListSkeleton />}
             {turns.map((t) => {
@@ -108,10 +114,13 @@ export function DiffDialog({ session, turn, path, onClose: close }: { session: s
               const del = t.files.reduce((a, f) => a + f.removed, 0);
               return (
                 <div key={t.n} className={`tn${on ? " sel" : ""}`}>
-                  <div className="h"><span className="no">{pad2(t.n)}</span><span className="lbl">Turn</span>{t.snapshot && <span className="snap" title="Snapshot taken before this turn">{t.snapshot.split("/").pop()?.slice(0, 7)}</span>}</div>
-                  {t.files.length === 0 && <span className="none">no file changes</span>}
+                  <div className="h"><span className="no">{pad2(t.n)}</span><span className="tlbl">Turn</span>{t.snapshot && <span className="snap" title="Snapshot taken before this turn">{t.snapshot.split("/").pop()?.slice(0, 7)}</span>}</div>
+                  {t.files.length === 0 && <span className="none">No file changes</span>}
                   {t.files.map((f) => (
-                    <button key={f.path} type="button" className={`f${on && f.path === path_ ? " cur" : ""}`} aria-current={on && f.path === path_ ? "true" : undefined} onClick={() => setSel({ turn: t.n, path: f.path })}>{f.path}</button>
+                    <button key={f.path} type="button" className={`f${on && f.path === path_ ? " cur" : ""}`} aria-label={f.path} aria-current={on && f.path === path_ ? "true" : undefined} onClick={() => setSel({ turn: t.n, path: f.path })}>
+                      <span className="fp">{f.path}</span>
+                      <span className="fc" aria-hidden="true"><b className="plus">+{f.added}</b>{f.removed > 0 && <b className="minus">−{f.removed}</b>}</span>
+                    </button>
                   ))}
                   {t.files.length > 0 && <div className="d"><b className="plus">+{add}</b><b className="minus">−{del}</b><span>{t.files.length} file{t.files.length === 1 ? "" : "s"}</span></div>}
                   {on && t.files.length > 0 && <button type="button" className="btn sm" disabled={undoing} aria-busy={undoing || undefined} onClick={() => void undo()}>{undoing ? "Undoing…" : `Undo turn ${pad2(t.n)}`}</button>}
