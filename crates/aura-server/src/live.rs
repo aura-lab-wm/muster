@@ -539,7 +539,9 @@ pub struct Confirming {
     pub stream: aura_drivers::session::Stream,
     /// The agent process generation that must confirm it.
     pub gen: u64,
-    /// When the first prompt after the restart was admitted.
+    /// The session's agent state: an init counts only while `gen` is the running generation.
+    pub agent: tokio::sync::watch::Receiver<aura_drivers::session::AgentState>,
+    /// When the first turn after the restart reached the agent (the wait counts from there).
     pub prompt_at: Option<std::time::Instant>,
     /// The confirming init came and its commit runs (the gate stays "confirming" meanwhile, so
     /// nothing reads the commit's own record as an unfinished change).

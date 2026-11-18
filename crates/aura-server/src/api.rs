@@ -1219,7 +1219,6 @@ pub async fn prompt(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) 
     if let Some(why) = crate::ctxedit::prompt_refusal(&st, &lv) {
         return Err(conflict(why));
     }
-    crate::ctxedit::note_prompt(&lv);
     let started = {
         let mut s = lock(&lv.state);
         if let Some(r) = refuse_prompt(&s) {

@@ -493,15 +493,8 @@ pub(crate) fn prompt_refusal(st: &AppState, lv: &Live) -> Option<String> {
     }
 }
 
-/// A prompt was admitted: while a version waits for confirmation, its clock starts with the
-/// first prompt (the init that confirms it must come within [`confirm_wait`] of it).
-pub(crate) fn note_prompt(lv: &Live) {
-    if let EditGate::Confirming(c) = &mut *lock(&lv.edit_gate) {
-        c.prompt_at.get_or_insert_with(std::time::Instant::now);
-    }
-}
-
-/// How long a version waits, after the first prompt, for the init that confirms it.
+/// How long a version waits, after the first turn reached the agent, for the init that confirms
+/// it.
 /// `AURA_CONFIRM_WAIT_MS` shortens it for tests with fixture agents.
 fn confirm_wait() -> Duration {
     std::env::var("AURA_CONFIRM_WAIT_MS")
@@ -613,13 +606,17 @@ async fn await_confirmation(
         .map_err(|_| "the record could not be written".to_string())?
         .map_err(|e| format!("the record could not be written: {e}"))?;
     let mut agent = sess.agent_state();
-    let gen = agent.borrow().gen;
+    let (gen, delivered) = {
+        let a = agent.borrow();
+        (a.gen, a.delivered)
+    };
     let n = v.n;
     *lock(&lv.edit_gate) = EditGate::Confirming(Box::new(Confirming {
         sid,
         version: v,
         stream: sess.stream(),
         gen,
+        agent: agent.clone(),
         prompt_at: None,
         committing: false,
     }));
@@ -641,7 +638,13 @@ async fn await_confirmation(
                     "the restarted agent ended before Claude confirmed the conversation{}",
                     why.map(|w| format!(" ({w})")).unwrap_or_default()
                 );
-                return fail_confirmation(&st, &lv, n, why).await;
+                return fail_confirmation(&st, &lv, n, gen, false, why).await;
+            }
+            // the wait starts when a turn reached the agent (a prompt or a steer), not before
+            if agent.borrow().delivered > delivered {
+                if let EditGate::Confirming(c) = &mut *lock(&lv.edit_gate) {
+                    c.prompt_at.get_or_insert_with(std::time::Instant::now);
+                }
             }
             let late = match &*lock(&lv.edit_gate) {
                 EditGate::Confirming(c) => {
@@ -654,7 +657,7 @@ async fn await_confirmation(
                     "Claude did not confirm the conversation within {} s of the prompt",
                     confirm_wait().as_secs()
                 );
-                return fail_confirmation(&st, &lv, n, why).await;
+                return fail_confirmation(&st, &lv, n, gen, false, why).await;
             }
             tokio::select! {
                 r = agent.changed() => if r.is_err() { return },
@@ -666,10 +669,24 @@ async fn await_confirmation(
 }
 
 /// A version waiting for confirmation failed: the hard stop (when it is still that version).
-async fn fail_confirmation(st: &Arc<AppState>, lv: &Arc<Live>, n: u32, why: String) {
+/// `committing`: the failure is the commit's own (the init came); otherwise it is the wait's (an
+/// exit, a timeout), which loses to an init that came meanwhile. Both are checked again under the
+/// session lock, with the agent generation that must confirm it.
+async fn fail_confirmation(
+    st: &Arc<AppState>,
+    lv: &Arc<Live>,
+    n: u32,
+    gen: u64,
+    committing: bool,
+    why: String,
+) {
     let mut g = lv.session.lock().await;
-    let still = matches!(&*lock(&lv.edit_gate), EditGate::Confirming(c) if c.version.n == n);
-    if !still {
+    let still = matches!(&*lock(&lv.edit_gate),
+        EditGate::Confirming(c) if c.version.n == n && c.gen == gen && c.committing == committing);
+    let same_gen = g
+        .as_ref()
+        .is_none_or(|sess| sess.agent_state().borrow().gen == gen);
+    if !still || !same_gen {
         return;
     }
     match g.as_mut() {
@@ -835,12 +852,13 @@ pub(crate) fn on_event(st: &Arc<AppState>, lv: &Arc<Live>, ev: &aura_core::event
     else {
         return;
     };
-    let (sid, version, stream) = {
+    let (sid, version, stream, gen) = {
         let mut g = lock(&lv.edit_gate);
         match &mut *g {
-            EditGate::Confirming(c) if !c.committing => {
+            // an init of the generation that must confirm it (never of one replaced since)
+            EditGate::Confirming(c) if !c.committing && c.agent.borrow().gen == c.gen => {
                 c.committing = true;
-                (c.sid.clone(), c.version.clone(), c.stream.clone())
+                (c.sid.clone(), c.version.clone(), c.stream.clone(), c.gen)
             }
             _ => return,
         }
@@ -859,7 +877,7 @@ pub(crate) fn on_event(st: &Arc<AppState>, lv: &Arc<Live>, ev: &aura_core::event
             commit(&st, &lv, &stream, &version).await.err()
         };
         match failed {
-            Some(why) => fail_confirmation(&st, &lv, n, why).await,
+            Some(why) => fail_confirmation(&st, &lv, n, gen, true, why).await,
             None => {
                 {
                     let mut g = lock(&lv.edit_gate);

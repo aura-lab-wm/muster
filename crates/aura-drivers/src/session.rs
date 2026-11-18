@@ -171,6 +171,9 @@ pub struct AgentState {
     pub gen: u64,
     pub ended: bool,
     pub why: Option<String>,
+    /// Turns handed to the agent so far (a prompt or a steer that started a turn), counted when
+    /// the agent has it, not when it was admitted.
+    pub delivered: u64,
 }
 
 /// Forward one agent process's events into the session, as [`Gen`] says.
@@ -239,10 +242,10 @@ fn driver_gen(
         probation,
         parked: None,
     }));
-    state.send_replace(AgentState {
-        gen: id,
-        ended: false,
-        why: None,
+    state.send_modify(|a| {
+        a.gen = id;
+        a.ended = false;
+        a.why = None;
     });
     relay(rx, out.clone(), g.clone(), state.clone());
     (AnyDriver::new(kind, tx), g)
@@ -410,6 +413,13 @@ impl Runner {
             }
             timing::mark(&self.session, "turn.snapshot");
         }
+        // test hook: a slow preparation before the agent has the prompt (`AURA_TEST_TURN_PREP_MS`)
+        if let Some(ms) = std::env::var("AURA_TEST_TURN_PREP_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
         self.active = true;
         self.note_prompt(text, steer).await;
         let sent = self
@@ -419,6 +429,9 @@ impl Runner {
             })
             .await;
         timing::mark(&self.session, "turn.sent");
+        if sent.is_ok() {
+            self.agent_state.send_modify(|a| a.delivered += 1);
+        }
         // Its commit and ref are written while the agent already works on the prompt.
         if let Some((guard, tree)) = captured {
             self.record(turn, tree, guard).await;
@@ -1251,6 +1264,7 @@ mod tests {
             gen: 3,
             ended: false,
             why: None,
+            delivered: 0,
         });
         let relay = relay(rx, out_tx, g.clone(), state.clone());
         let ev = |b: Body| Event::new("s", 0, b);
