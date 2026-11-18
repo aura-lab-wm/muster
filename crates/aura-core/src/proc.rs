@@ -293,6 +293,29 @@ mod imp {
     }
 }
 
+/// Unix: block until the child `pid` has exited WITHOUT reaping it (`waitid` with `WNOWAIT`): its
+/// pid, and so its process group, stay taken until the caller reaps it. Elsewhere: returns at once.
+pub fn wait_exited_unreaped(pid: u32) {
+    #[cfg(unix)]
+    loop {
+        // SAFETY: waitid only fills `info`; WNOWAIT leaves the child waitable.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
 /// The child was reaped: drop its kill switch. Windows closes the job (ending any straggler).
 pub fn release(pid: u32) {
     imp::release(pid)

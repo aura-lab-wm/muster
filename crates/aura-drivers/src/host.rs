@@ -36,7 +36,11 @@ pub struct Host {
     /// Resolves when the child has been reaped.
     pub exit: oneshot::Receiver<Status>,
     w: mpsc::UnboundedSender<W>,
-    reaped: bool,
+    /// True from the moment the child is reaped, set under this lock BEFORE the reap: a signal
+    /// is sent only under it while false, so no numeric pid or group is ever signalled once it may
+    /// be reused.
+    reaped: Arc<Mutex<bool>>,
+    released: bool,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
@@ -170,8 +174,36 @@ impl Host {
         });
 
         let (etx, exit) = oneshot::channel();
+        let reaped = Arc::new(Mutex::new(false));
+        let gate = reaped.clone();
         tokio::spawn(async move {
-            let st = match child.wait().await {
+            // the exit is seen first without reaping (the pid stays taken), then reaped under the
+            // gate: nothing signals the pid or its group from then on
+            #[cfg(unix)]
+            let r = {
+                if pid != 0 {
+                    let _ =
+                        tokio::task::spawn_blocking(move || proc::wait_exited_unreaped(pid)).await;
+                }
+                let now = {
+                    let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
+                    *g = true;
+                    child.try_wait()
+                };
+                match now {
+                    Ok(Some(s)) => Ok(s),
+                    _ => child.wait().await,
+                }
+            };
+            // Windows: the child's handle stays open until it is dropped below, so its pid is never
+            // reused before the gate closes; the kill goes to its Job object anyway
+            #[cfg(not(unix))]
+            let r = {
+                let r = child.wait().await;
+                *gate.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                r
+            };
+            let st = match r {
                 Ok(s) => Status {
                     code: s.code(),
                     signal: proc::exit_signal(&s),
@@ -189,14 +221,16 @@ impl Host {
             rx,
             exit,
             w,
-            reaped: false,
+            reaped,
+            released: false,
             stderr_tail,
         })
     }
 
     /// The child has been waited on; its pid may be reused, so the group is never signalled again.
     pub fn mark_reaped(&mut self) {
-        if std::mem::replace(&mut self.reaped, true) {
+        *self.reaped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        if std::mem::replace(&mut self.released, true) {
             return;
         }
         if self.pid != 0 {
@@ -216,14 +250,16 @@ impl Host {
     /// SIGINT to the child itself (what Ctrl-C does to a foreground agent); on Windows,
     /// Ctrl-Break to its process group.
     pub fn sigint(&self) {
-        if self.pid != 0 && !self.reaped {
+        let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        if self.pid != 0 && !*reaped {
             proc::interrupt(self.pid);
         }
     }
 
     /// SIGKILL the whole process group.
     pub fn kill_group(&self) {
-        if self.pid != 0 && !self.reaped {
+        let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        if self.pid != 0 && !*reaped {
             proc::kill_group(self.pid);
         }
     }
@@ -246,5 +282,39 @@ impl Drop for Host {
     /// signal) takes the agent's whole process group with it.
     fn drop(&mut self) {
         self.kill_group();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn sh(script: &str) -> Host {
+        let argv = ["/bin/sh", "-c", script].map(String::from);
+        Host::spawn(&argv, &std::env::temp_dir(), &[]).unwrap()
+    }
+
+    /// The gate is shut before the child is reaped: once its exit is known, nothing may signal
+    /// its pid or group again (they can be reused), and a kill after that is a no-op on the owned
+    /// handle, never a signal by number.
+    #[tokio::test]
+    async fn no_signal_reaches_a_pid_once_it_is_reaped() {
+        let mut h = sh("exit 0");
+        let st = (&mut h.exit).await.unwrap();
+        assert_eq!(st.code, Some(0));
+        assert!(*h.reaped.lock().unwrap(), "reaped before its exit is known");
+        h.kill_group();
+        h.mark_reaped();
+        h.mark_reaped();
+
+        let mut h = sh("sleep 30");
+        assert!(!*h.reaped.lock().unwrap());
+        h.kill_group();
+        let st = tokio::time::timeout(std::time::Duration::from_secs(5), &mut h.exit)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(st.signal, Some(libc::SIGKILL));
+        assert!(*h.reaped.lock().unwrap());
     }
 }
