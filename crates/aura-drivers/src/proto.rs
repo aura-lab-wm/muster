@@ -368,7 +368,13 @@ fn abandon_delay() -> Duration {
 pub struct ProtoDriver<P: Proto> {
     tx: mpsc::Sender<Event>,
     cmd_tx: Option<mpsc::Sender<Req>>,
+    /// The agent's task. Kept until its end is observed, also across a kill whose wait was cut
+    /// short (it is awaited by reference, never dropped: a dropped handle would lose the agent).
     join: Option<JoinHandle<ExitInfo>>,
+    /// A process was started (so there is something whose end must be observed).
+    spawned: bool,
+    /// The agent's end, once observed.
+    ended: Option<ExitInfo>,
     _p: std::marker::PhantomData<fn() -> P>,
 }
 
@@ -378,7 +384,27 @@ impl<P: Proto> ProtoDriver<P> {
             tx,
             cmd_tx: None,
             join: None,
+            spawned: false,
+            ended: None,
             _p: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<P: Proto> ProtoDriver<P> {
+    /// Wait for the agent's task to end, by reference (a cut-short wait keeps the handle).
+    async fn observe_end(&mut self) -> Result<ExitInfo> {
+        if let Some(j) = self.join.as_mut() {
+            let r = j.await;
+            self.join = None;
+            let info = r.map_err(|e| anyhow!("session task failed: {e}"))?;
+            self.ended = Some(info.clone());
+            return Ok(info);
+        }
+        match (&self.ended, self.spawned) {
+            (Some(i), _) => Ok(i.clone()),
+            (None, false) => Ok(ExitInfo::default()),
+            (None, true) => bail!("the agent's end was never observed"),
         }
     }
 }
@@ -400,6 +426,8 @@ impl<P: Proto> Driver for ProtoDriver<P> {
             )))
         })?;
         timing::mark(&spec.session, "spawn.done");
+        self.spawned = true;
+        self.ended = None;
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let (ready_tx, ready_rx) = oneshot::channel();
         let proto = P::create(spec);
@@ -424,6 +452,7 @@ impl<P: Proto> Driver for ProtoDriver<P> {
                     Some(j) => j.await.unwrap_or_default(),
                     None => ExitInfo::default(),
                 };
+                self.ended = Some(exit.clone());
                 self.cmd_tx = None;
                 Err(anyhow::Error::new(HandshakeError { message, pid, exit }))
             }
@@ -493,25 +522,24 @@ impl<P: Proto> Driver for ProtoDriver<P> {
         }
     }
 
-    /// Idempotent: a driver already killed (or never started) has nothing left to end.
+    /// Idempotent, and cancel-safe: a kill whose wait is cut short keeps the agent's task, and
+    /// the next kill waits for that same end. Ok only once the end is observed (or no process was
+    /// ever started); never "nothing to wait for" while an agent may still run.
     async fn kill(&mut self) -> Result<ExitInfo> {
         if let Some(tx) = self.cmd_tx.take() {
             let _ = tx.send(Req::Kill).await;
         }
-        match self.join.take() {
-            Some(j) => j.await.map_err(|e| anyhow!("session task failed: {e}")),
-            None => Ok(ExitInfo::default()),
-        }
+        self.observe_end().await
     }
 
     async fn close(&mut self) -> Result<ExitInfo> {
         if let Some(tx) = self.cmd_tx.take() {
             let _ = tx.send(Req::Cmd(Command::Close)).await;
         }
-        match self.join.take() {
-            Some(j) => j.await.map_err(|e| anyhow!("session task failed: {e}")),
-            None => bail!("session not started"),
+        if !self.spawned {
+            bail!("session not started");
         }
+        self.observe_end().await
     }
 }
 
