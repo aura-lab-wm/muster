@@ -52,9 +52,10 @@ try {
       for (const [name, hash, panelTab] of screens) {
         await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "domcontentloaded" });
         await page.evaluate((t) => { localStorage.setItem("aura-right-tab", t); }, panelTab);
-        const resp = await page.goto(`http://127.0.0.1:${PORT}${hash}`, { waitUntil: "networkidle" });
+        await page.goto(`http://127.0.0.1:${PORT}${hash}`, { waitUntil: "networkidle" });
+        // a hash route is a same-document navigation (no response); the reload is a real load of the page
+        const resp = await page.reload({ waitUntil: "networkidle" });
         if (!resp || !resp.ok()) { bad++; console.log(`PAGE FAILED ${name} ${w}x${h} ${theme}: HTTP ${resp?.status() ?? "no response"}`); continue; }
-        await page.reload({ waitUntil: "networkidle" });
         await page.waitForTimeout(700);
         const over = await page.evaluate(() => ({ x: document.documentElement.scrollWidth - window.innerWidth, y: document.documentElement.scrollHeight - window.innerHeight, body: document.body.scrollWidth - window.innerWidth }));
         if (over.x > 0 || over.body > 0) { bad++; console.log(`HORIZONTAL OVERFLOW ${name} ${w}x${h} ${theme}`, over); }
