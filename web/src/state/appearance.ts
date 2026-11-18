@@ -22,14 +22,16 @@ export const THEME_KEY = "aura-theme";
 export const DENSITY_KEY = "aura-density";
 export const TEXT_KEY = "aura-text";
 
+// Light is the default (his choice, 2026-11-15): with nothing saved, the OS preference is NOT followed. "System" is
+// an explicit choice in the Appearance popover.
 export const DEFAULT_APPEARANCE: Readonly<Appearance> = {
-  theme: "system",
+  theme: "light",
   density: "comfortable",
   text: "default",
 };
 
 export function parseThemeMode(v: unknown): ThemeMode {
-  return v === "light" || v === "dark" || v === "system" ? v : "system";
+  return v === "light" || v === "dark" || v === "system" ? v : "light";
 }
 
 export function parseDensity(v: unknown): Density {

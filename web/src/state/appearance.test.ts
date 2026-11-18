@@ -36,6 +36,11 @@ const throwingStorage: StorageLike = {
 };
 
 describe("appearance parsing and storage safety", () => {
+  it("defaults to light, not the OS preference, when nothing is saved", () => {
+    expect(DEFAULT_APPEARANCE.theme).toBe("light");
+    expect(readAppearance(memStorage({})).theme).toBe("light");
+  });
+
   it("falls back to safe defaults when storage is missing or throws", () => {
     expect(readAppearance(null)).toEqual(DEFAULT_APPEARANCE);
     expect(readAppearance(undefined)).toEqual(DEFAULT_APPEARANCE);
@@ -51,7 +56,7 @@ describe("appearance parsing and storage safety", () => {
   it("rejects unknown or corrupted values cleanly", () => {
     const s = memStorage({ [THEME_KEY]: "<script>", [DENSITY_KEY]: "huge", [TEXT_KEY]: "99px" });
     expect(readAppearance(s)).toEqual(DEFAULT_APPEARANCE);
-    expect(parseThemeMode("neon")).toBe("system");
+    expect(parseThemeMode("neon")).toBe("light");
     expect(parseDensity("")).toBe("comfortable");
     expect(parseTextSize(null)).toBe("default");
   });

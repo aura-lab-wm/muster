@@ -21,7 +21,8 @@ import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
 import { StoreProvider, useStore } from "./state/store";
 import { useFetchAhead, useSession, useWarmAhead } from "./api/queries";
-import { applyAppearance, getAppearance, getResolvedTheme, toggleResolvedTheme } from "./state/appearance";
+import { toggleResolvedTheme } from "./state/appearance";
+import { useTheme } from "./theme";
 import { tildePath, middleEllipsis, isEnded, paletteLabel, stateText, userHome, displayOf } from "./format";
 import { useStartFolder } from "./state/folder";
 
@@ -29,9 +30,9 @@ const noop = () => undefined;
 
 function Shell() {
   const loc = useLoc();
-  const theme = getResolvedTheme();
+  // subscribed: a theme change (rare, user-made) re-renders the shell so its class and the palette's label follow
+  const [theme] = useTheme();
   const [palette, setPalette] = useState(false);
-  useEffect(() => { applyAppearance(getAppearance()); }, []);
   const { sessions, logs, boot, toast, say, conn, agents, money } = useStore();
 
   const current = useMemo(() => {
@@ -167,9 +168,8 @@ function Shell() {
 
 /** #/context/<session>: its own window, so no app nav, search or shortcuts; the same store and theme. */
 function ContextShell({ id }: { id: string }) {
-  const theme = getResolvedTheme();
+  const [theme] = useTheme();
   const { toast } = useStore();
-  useEffect(() => { applyAppearance(getAppearance()); }, []);
   return (
     <div className={`app cx-app t-${theme}`}>
       <ContextScreen id={id} />
