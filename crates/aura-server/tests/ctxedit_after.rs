@@ -132,3 +132,43 @@ async fn a_recovered_agent_does_not_inherit_the_failed_one_s_error() {
     );
     s.stop().await;
 }
+
+/// NEW 5: the version's commit fails at the confirming init while the turn's real end is already
+/// on its way: the turn ends once (one turn_end, one turn row), never twice.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_turn_ends_once_when_its_generation_is_retired_at_its_end() {
+    use std::os::unix::fs::PermissionsExt;
+    for round in 0..4 {
+        let (s, _cfg, id, _ws) = session("ctx").await;
+        let base = format!("/api/v1/sessions/{id}/context");
+        let (st, _) = post(&s, &format!("{base}/apply"), json!({"append_prompt": "x"})).await;
+        assert_eq!(st, 200);
+        let dir = s.home.path().join("sessions").join(&id);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        s.post_json(
+            &format!("/api/v1/sessions/{id}/prompt"),
+            json!({"text": "two"}),
+        )
+        .await;
+        wait_gate(&s, &id, "stopped").await;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let d = idle_with(&s, &id, 2).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        let ev = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+        let ends = ev["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "turn_end")
+            .count();
+        let d2 = s.get_json(&format!("/api/v1/sessions/{id}")).await;
+        assert_eq!(
+            (ends, d2["turns"].as_array().unwrap().len()),
+            (2, 2),
+            "round {round}: turn one and turn two end once each ({})",
+            d["status"]
+        );
+        s.stop().await;
+    }
+}

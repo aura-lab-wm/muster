@@ -176,6 +176,9 @@ pub struct AgentState {
     pub delivered: u64,
 }
 
+/// The stop reason of the turn end aura adds when it kills the agent under a running turn.
+const CANCELLED_BY_AURA: &str = "cancelled";
+
 /// Forward one agent process's events into the session, as [`Gen`] says.
 fn relay(
     mut rx: mpsc::Receiver<Event>,
@@ -530,7 +533,7 @@ impl Runner {
                     &self.session,
                     self.stream.elapsed_ms().await,
                     Body::TurnEnd {
-                        stop_reason: "cancelled".into(),
+                        stop_reason: CANCELLED_BY_AURA.into(),
                         duration_ms: 0,
                     },
                 ))
@@ -714,6 +717,8 @@ impl Session {
             let mut started = false;
             // timing only: whether this turn's first chunk has been marked
             let mut chunked = false;
+            // the turn (as numbered when it began) whose end came through last
+            let mut end_seen = 0u32;
             tokio::spawn(async move {
                 let write_rows = |rows: Vec<serde_json::Value>| {
                     for r in rows {
@@ -743,6 +748,16 @@ impl Session {
                         drv_rx.recv().await
                     };
                     let Some(e) = e else { break };
+                    // A turn ends once: the cancellation aura adds when it kills an agent is
+                    // dropped if the turn's own end already came through here (it was on its way
+                    // when the generation was retired).
+                    if let Body::TurnEnd { stop_reason, .. } = &e.body {
+                        let turn = rec.lock().unwrap_or_else(|x| x.into_inner()).turn();
+                        if stop_reason == CANCELLED_BY_AURA && end_seen >= turn {
+                            continue;
+                        }
+                        end_seen = turn;
+                    }
                     if timing::enabled() {
                         match &e.body {
                             Body::Chunk { .. } if !chunked => {
