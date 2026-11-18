@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { usePending } from "../state/pending";
 import { api } from "../api/client";
 import type { Billing, Health, Route, SessionSummary } from "../api/types";
+import { providerBrand } from "../brand";
 import { BrandIcon } from "../components/BrandIcon";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { RouteBoard, type BoardAgent } from "../components/RouteBoard";
@@ -25,28 +26,36 @@ function Led({ health }: { health: Health }) {
   return <span className={`rtx-led${health === "ok" ? " on" : health === "cold" ? " half" : ""}`} aria-hidden="true" />;
 }
 
+function WhereIcon({ title, providerLabel, agentName, size = 18 }: { title: string; providerLabel?: string | null; agentName?: string | null; size?: number }) {
+  if (title.toLowerCase() === "vendor" || title.toLowerCase() === "vendor plan") {
+    if (providerLabel && providerBrand(providerLabel)) return <BrandIcon kind="provider" id={providerLabel} name={title} size={size} />;
+    if (agentName) return <BrandIcon kind="agent" id={agentName} name={title} size={size} />;
+  }
+  return <BrandIcon kind="provider" id={title} name={title} size={size} />;
+}
+
 export function RoutesScreen() {
   const { sessions, logs, agents, agentsError, money, accounts, boot, say } = useStore();
   // Loading until every agent has answered: never "0 routes", and the board's columns (ordered by size) and the billing
   // filters land once instead of moving as each agent's routes arrive.
   const { docs, settled } = useRouteDocsSettled(agents.map((a) => a.name));
   const loadingRoutes = !settled;
+  // Opens on the live sessions and their options when any are live (the provider board is one click away, and it is the
+  // view when nothing is live); the board on a first visit cost more than this view (perf.mjs switch, 2026-11-18).
   const [modeChoice, setMode] = useState<"live" | "every">("live");
   const [on, setOn] = useState<Record<Billing, boolean>>({ plan: true, metered: true, gpu: true, free: true, local: false, unpriced: true });
   const [hon, setHon] = useState<Record<Health, boolean>>({ ok: true, cold: true, down: true });
   const [selId, setSelId] = useState<string | null>(null);
   const [alt, setAlt] = useState<string | null>(null);
-  // Every route: the board (providers side by side) gives the whole picture; the wires are one click away.
   const [view, setView] = useState<"board" | "wires">("board");
   const [expandAll, setExpandAll] = useState(false);
   const [compare, setCompare] = useState(false);
 
-
   const liveSessions = sessions.filter((s) => s.status !== "done" && s.status !== "exited");
-  // With nothing live the map would be an empty canvas: show every route and say why.
   const mode: "live" | "every" = modeChoice === "every" || liveSessions.length === 0 ? "every" : "live";
   const noneLive = liveSessions.length === 0;
-  const sel = liveSessions.find((s) => s.id === selId) ?? liveSessions.find((s) => s.needs_you) ?? liveSessions[0] ?? null;
+  // A live session is followed only in "live" mode; in "every" mode the board owns the full width until a route is picked.
+  const sel = mode === "live" ? (liveSessions.find((s) => s.id === selId) ?? liveSessions.find((s) => s.needs_you) ?? liveSessions[0] ?? null) : null;
   const dn = (name: string) => displayOf(agents, name);
 
   // Counts across the unique routes of every agent's catalogue.
@@ -75,8 +84,7 @@ export function RoutesScreen() {
     const nodes: CNode[] = [];
     const edges: CEdge[] = [];
     const whereKey = groupKey;
-    const modelY: number[] = [];
-    const whereAt = new Map<string, { title: string; billing: Billing; ys: number[]; state: CNode["state"]; sub: string; health: Health[] }>();
+    const whereAt = new Map<string, { title: string; billing: Billing; ys: number[]; state: CNode["state"]; sub: string; health: Health[]; agents: Set<string>; provLabel: string | null }>();
     let mi = 0;
     liveSessions.forEach((s) => {
       const r = routeOf(s);
@@ -90,18 +98,20 @@ export function RoutesScreen() {
         marker: <StatusGlyph status={s.status} />, icon: <BrandIcon kind="agent" id={s.agent} size={18} />,
       });
       const y = 44 + mi * ROW;
-      modelY.push(y);
       const model = r?.model ?? s.label.split("·")[1]?.trim() ?? s.route;
       const ctxPct = s.context ? Math.round(pct(s.context.used, s.context.size)) : null;
       nodes.push({ id: `m:${s.id}`, col: 1, y, title: model, icon: <BrandIcon kind="model" id={model} size={18} />, sub: `${ctxPct != null ? `${ctxPct}% used` : "idle"}${log?.cacheRead ? " · hot" : ""}`, state: st, sel: sel?.id === s.id });
       edges.push({ from: `a:${s.id}`, to: `m:${s.id}`, kind, label: undefined });
       const where = r ? whereKey(r) : `${s.label.split("·")[2]?.trim() ?? s.agent}|${s.billing}`;
-      const w = whereAt.get(where) ?? { title: r ? whereName(r) : s.label.split("·")[2]?.trim() ?? "Provider", billing: s.billing, ys: [], state: "" as CNode["state"], sub: r?.note ?? "", health: [] };
+      const sAcct = sessionAccount(s);
+      const w = whereAt.get(where) ?? { title: r ? whereName(r) : s.label.split("·")[2]?.trim() ?? "Provider", billing: s.billing, ys: [], state: "" as CNode["state"], sub: r?.note ?? "", health: [], agents: new Set<string>(), provLabel: sAcct?.provider_label ?? null };
       w.ys.push(y);
+      w.agents.add(s.agent);
       if (st === "live" || (st === "wait" && w.state !== "live")) w.state = st;
       w.health.push(r?.health ?? "ok");
       whereAt.set(where, w);
-      edges.push({ from: `m:${s.id}`, to: `w:${where}`, kind, label: kind === "live" && rate ? `${Math.round(rate)} tok/s` : kind === "wait" ? "waiting" : r?.price ? price(r).replace(" per 1M", "") : undefined });
+      const edgeLabel = kind === "live" && rate ? `${Math.round(rate)} tok/s` : kind === "wait" ? "waiting" : sel?.id === s.id && r?.price ? price(r).replace(" per 1M", "") : undefined;
+      edges.push({ from: `m:${s.id}`, to: `w:${where}`, kind, label: edgeLabel });
       mi++;
       // dim alternatives for this agent
       const d = docs[s.agent];
@@ -112,7 +122,7 @@ export function RoutesScreen() {
         nodes.push({ id, col: 1, y: ay, title: a.model, icon: <BrandIcon kind="model" id={a.model} size={18} />, sub: a.context ? tokens(a.context) : a.billing, state: "dim" });
         edges.push({ from: `a:${s.id}`, to: id, kind: "avail" });
         const k = whereKey(a);
-        const ww = whereAt.get(k) ?? { title: whereName(a), billing: a.billing, ys: [], state: "" as CNode["state"], sub: a.note, health: [] };
+        const ww = whereAt.get(k) ?? { title: whereName(a), billing: a.billing, ys: [], state: "" as CNode["state"], sub: a.note, health: [], agents: new Set<string>(), provLabel: null };
         ww.ys.push(ay);
         ww.health.push(a.health);
         whereAt.set(k, ww);
@@ -126,7 +136,12 @@ export function RoutesScreen() {
       if (y < lastY + ROW) y = lastY + ROW;
       lastY = y;
       const allDown = w.health.every((h) => h === "down");
-      nodes.push({ id: `w:${k}`, col: 2, y, title: w.title, icon: <BrandIcon kind="provider" id={w.title} size={18} />, sub: allDown ? "not answering" : w.sub, chip: w.billing, state: allDown && w.state === "" ? "dim" : w.state });
+      const oneAgent = w.agents.size === 1 ? [...w.agents][0] : null;
+      nodes.push({
+        id: `w:${k}`, col: 2, y, title: w.title,
+        icon: <WhereIcon title={w.title} providerLabel={w.provLabel} agentName={oneAgent} size={18} />,
+        sub: allDown ? "not answering" : w.sub, chip: w.billing, state: allDown && w.state === "" ? "dim" : w.state,
+      });
     }
     return { nodes, edges };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -156,172 +171,267 @@ export function RoutesScreen() {
   });
 
   const everyRoutes = unique.filter((r) => on[r.billing] && hon[r.health]);
-  /** The agents that can run any of these routes (for a board column's header). */
+  /** The agents that can run any of these routes (for a board column's header and picked detail). */
   const agentsOf = (routes: Route[]): BoardAgent[] => {
     const ids = new Set(routes.map((r) => r.id));
     return agents.filter((a) => docs[a.name]?.routes.some((r) => ids.has(r.id))).map((a) => ({ name: a.name, display: displayOf(agents, a.name) }));
   };
-  // A route picked on the catalogue map (no live session to follow): its own detail in the side panel.
+  // A route picked on the catalogue board or wires: its own detail in the side panel.
   const picked = !sel && alt ? everyRoutes.find((r) => r.id === alt) ?? null : null;
+  const pickedAgents = picked ? agentsOf([picked]) : [];
+  const pickedPlan = picked ? planPct(picked) : null;
   const selPlan = selRoute ? planPct(selRoute) : null;
   const who = sel ? `${dn(sel.agent)} · ${sel.id.slice(0, 8)}` : "";
+  const isBoardFull = mode === "every" && view === "board" && !sel && !picked;
 
   return (
     <div className="rtx">
       <section className="rtx-band" aria-label="Routes">
-        <div>
-          <div className="lbl">Routes · agent → model → where it runs</div>
+        <div className="rtx-title">
+          <div className="rtx-ey">Routes <span className="rtx-dot" aria-hidden="true" /> agent → model → where it runs</div>
           <h1>Every agent, <em>every route</em></h1>
         </div>
         <div className="rtx-stats">
-          <div className="rtx-stat"><b>{liveSessions.length}</b><span className="lbl">Live sessions</span></div>
-          <div className="rtx-stat"><b>{providers}</b><span className="lbl">Providers in use</span></div>
-          <div className="rtx-stat"><b><Charged {...chargedToday(money)} /></b><span className="lbl">Charged today</span></div>
-          <div className={`rtx-stat${waiting > 0 ? " attn" : ""}`}><b>{waiting}</b><span className="lbl">Waiting on you</span></div>
+          <div className="rtx-stat"><b>{liveSessions.length}</b><span className="rtx-slbl">Live sessions</span></div>
+          <div className="rtx-stat"><b>{providers}</b><span className="rtx-slbl">Providers in use</span></div>
+          <div className="rtx-stat"><b><Charged {...chargedToday(money)} /></b><span className="rtx-slbl">Charged today</span></div>
+          <div className={`rtx-stat${waiting > 0 ? " attn" : ""}`}><b>{waiting}</b><span className="rtx-slbl">Waiting on you</span></div>
         </div>
       </section>
-      <div className={`rtx-cols${mode === "every" && view === "board" && !sel && !picked ? " wide" : ""}`}>
+      <div className={`rtx-cols${isBoardFull ? " wide" : ""}`}>
         <aside className="rtx-pane rtx-rail" aria-label="Filters">
           <div className="rtx-sec" role="radiogroup" aria-label="Show">
-            <span className="lbl">Show</span>
-            <button type="button" role="radio" aria-checked={mode === "live"} className={`rtx-opt${mode === "live" ? " sel" : ""}`} disabled={noneLive} onClick={() => setMode("live")}><span className="sq" aria-hidden="true" />Live sessions and their options</button>
-            <button type="button" role="radio" aria-checked={mode === "every"} className={`rtx-opt${mode === "every" ? " sel" : ""}`} onClick={() => setMode("every")}><span className="sq" aria-hidden="true" />Every route<span className="n">{loadingRoutes ? "–" : unique.length}</span></button>
+            <span className="rtx-sh">Show</span>
+            <button type="button" role="radio" aria-checked={mode === "every"} className={`rtx-opt${mode === "every" ? " sel" : ""}`} onClick={() => { setMode("every"); setAlt(null); setCompare(false); }}>
+              <span className="sq" aria-hidden="true" />
+              <span className="tx">Every route</span>
+              <span className="n">{loadingRoutes ? "–" : unique.length}</span>
+            </button>
+            <button type="button" role="radio" aria-checked={mode === "live"} className={`rtx-opt${mode === "live" ? " sel" : ""}`} disabled={noneLive} onClick={() => { setMode("live"); setAlt(null); setCompare(false); }}>
+              <span className="sq" aria-hidden="true" />
+              <span className="tx">Live sessions and their options</span>
+              <span className={`n${liveSessions.length > 0 ? " live" : ""}`}>{liveSessions.length}</span>
+            </button>
           </div>
           {/* Health first: its three rows never change, while Billing's rows depend on the catalogue, so nothing moves when they land */}
           <div className="rtx-sec">
-            <span className="lbl">Health</span>
+            <span className="rtx-sh">Health</span>
             {(["ok", "cold", "down"] as Health[]).map((h) => (
-              <label key={h} className="rtx-chk"><input type="checkbox" checked={hon[h]} onChange={() => setHon((x) => ({ ...x, [h]: !x[h] }))} /><Led health={h} /><span className="tx">{HEALTH_LABEL[h]}</span><span className="n">{loadingRoutes ? "–" : hcount(h)}</span></label>
+              <label key={h} className="rtx-chk">
+                <input type="checkbox" checked={hon[h]} onChange={() => setHon((x) => ({ ...x, [h]: !x[h] }))} />
+                <Led health={h} />
+                <span className="tx">{HEALTH_LABEL[h]}</span>
+                <span className="n">{loadingRoutes ? "–" : hcount(h)}</span>
+              </label>
             ))}
           </div>
           <div className="rtx-sec">
-            <span className="lbl">Billing</span>
+            <span className="rtx-sh">Billing</span>
             {BILLINGS.filter((b) => bcount(b) > 0 || b === "plan").map((b) => (
-              <label key={b} className="rtx-chk"><input type="checkbox" checked={on[b]} onChange={() => setOn((x) => ({ ...x, [b]: !x[b] }))} /><Chip billing={b} platform={boot?.platform} /><span className="n">{bcount(b)}</span></label>
+              <label key={b} className="rtx-chk">
+                <input type="checkbox" checked={on[b]} onChange={() => setOn((x) => ({ ...x, [b]: !x[b] }))} />
+                <Chip billing={b} platform={boot?.platform} />
+                <span className="n">{loadingRoutes ? "–" : bcount(b)}</span>
+              </label>
             ))}
           </div>
-          <p className="rtx-hint">{agentsError && agents.length === 0 ? "The agents could not be read." : loadingRoutes ? "Reading every agent's routes…" : `${unique.length} routes across ${agents.length} agents.`}{mode === "live" ? " This view draws the live sessions and a few options for each." : ""}{hcount("down") > 0 ? ` ${hcount("down")} not answering, shown dimmed.` : ""}</p>
+          <p className="rtx-hint">
+            {agentsError && agents.length === 0
+              ? "The agents could not be read."
+              : loadingRoutes
+                ? "Reading every agent's routes…"
+                : `${unique.length} routes across ${agents.length} agents.`}
+            {mode === "live" ? " Live sessions with active options." : ""}
+            {!loadingRoutes && hcount("down") > 0 ? ` ${hcount("down")} not answering.` : ""}
+          </p>
         </aside>
 
-        <main className="rtx-pane rtx-centre" aria-label="Patch bay">
+        <main className={`rtx-pane rtx-centre${mode === "every" && view === "board" ? " rtx-board-main" : ""}`} aria-label="Patch bay">
           {mode === "live" ? (
             <Circuit
-              cols={[{ title: "Agent", x: 0, w: 22, ports: "r" }, { title: "Model", x: 34, w: 32, ports: "both" }, { title: "Where it runs", x: 78, w: 22, ports: "l" }]}
+              cols={[{ title: "Agent", x: 0, w: 23, ports: "r" }, { title: "Model", x: 32, w: 31, ports: "both" }, { title: "Where it runs", x: 76, w: 24, ports: "l" }]}
               nodes={circuit.nodes} edges={circuit.edges} rowH={ROW} platform={boot?.platform} minHeight={360}
               onSelect={(id) => { const m = /^[am]:(.+)$/.exec(id); if (m) { setSelId(m[1]); setAlt(null); } }}
             />
           ) : (
             <>
               <div className="rtx-viewbar">
-                <p className="rtx-note">{agentsError && agents.length === 0 ? "" : loadingRoutes ? "Reading every agent's routes…" : routesNote(everyRoutes.length, unique.length, agents.length)}{noneLive && !loadingRoutes ? " Start a session to see its own wires." : ""}</p>
-                {view === "board" && <button type="button" className="btn sm" disabled={loadingRoutes} aria-pressed={expandAll} onClick={() => setExpandAll((v) => !v)}>{expandAll ? "Collapse all" : "Expand all"}</button>}
+                <p className="rtx-note">
+                  {agentsError && agents.length === 0 ? "" : loadingRoutes ? "Reading every agent's routes…" : routesNote(everyRoutes.length, unique.length, agents.length)}
+                  {noneLive && !loadingRoutes ? " Start a session to see its own wires." : ""}
+                </p>
+                {view === "board" && (
+                  <span className="rtx-bleg" aria-hidden="true">
+                    <span><i className="dot ok" />Answering</span>
+                    <span><i className="dot cold" />Cold</span>
+                    <span><i className="dot down" />Not answering</span>
+                  </span>
+                )}
+                {view === "board" && (
+                  <button type="button" className="btn sm" disabled={loadingRoutes} aria-pressed={expandAll} onClick={() => setExpandAll((v) => !v)}>
+                    {expandAll ? "Collapse all" : "Expand all"}
+                  </button>
+                )}
                 <div className="rtx-seg" role="radiogroup" aria-label="View">
                   <button type="button" role="radio" aria-checked={view === "board"} className={view === "board" ? "on" : undefined} onClick={() => setView("board")}>Board</button>
                   <button type="button" role="radio" aria-checked={view === "wires"} className={view === "wires" ? "on" : undefined} onClick={() => setView("wires")}>Wires</button>
                 </div>
               </div>
-              {agentsError && agents.length === 0 ? <ErrorLine error={`The agents could not be read, so there are no routes to show: ${agentsError}`} /> : loadingRoutes ? (
+              {agentsError && agents.length === 0 ? (
+                <ErrorLine error={`The agents could not be read, so there are no routes to show: ${agentsError}`} />
+              ) : loadingRoutes ? (
                 <SkeletonGroup label="Loading routes" className="rtx-skel">
-                  {Array.from({ length: 8 }, (_, i) => <Skeleton key={i} h={42} w={`${44 - (i % 3) * 4}%`} />)}
+                  {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} h={210} w="100%" />)}
                 </SkeletonGroup>
               ) : view === "board" ? (
-                <RouteBoard groups={groupRoutes(everyRoutes)} agentsOf={agentsOf} accountsOf={(g) => accountsFor(accounts, g.title, agentsOf(g.routes).map((a) => a.name))} selectedId={sel?.route ?? picked?.id ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} expandAll={expandAll} />
-              ) : <RouteMap display="Every agent" groups={groupRoutes(everyRoutes)} selectedId={sel?.route ?? picked?.id ?? null} onPick={(id) => setAlt(id)} platform={boot?.platform} />}
+                <RouteBoard
+                  groups={groupRoutes(everyRoutes)}
+                  agentsOf={agentsOf}
+                  accountsOf={(g) => accountsFor(accounts, g.title, agentsOf(g.routes).map((a) => a.name))}
+                  selectedId={picked?.id ?? null}
+                  onPick={(id) => setAlt((prev) => (prev === id ? null : id))}
+                  platform={boot?.platform}
+                  expandAll={expandAll}
+                />
+              ) : (
+                <div className="rtx-wires-card">
+                  <RouteMap display="Every agent" groups={groupRoutes(everyRoutes)} selectedId={picked?.id ?? null} onPick={(id) => setAlt((prev) => (prev === id ? null : id))} platform={boot?.platform} />
+                </div>
+              )}
             </>
           )}
-          {(mode === "live" || view === "wires") && <div className="rtx-legend" role="group" aria-label="Legend">
-            <span className="lbl">Legend</span>
-            <div className="rtx-lg"><i />Live, tokens flowing</div>
-            <div className="rtx-lg"><i className="w" />Waiting on you</div>
-            <div className="rtx-lg"><i className="a" />Available</div>
-          </div>}
+          {(mode === "live" || view === "wires") && (
+            <div className="rtx-legend" role="group" aria-label="Legend">
+              <span className="rtx-sh-inline">Legend</span>
+              <div className="rtx-lg"><i />Live, tokens flowing</div>
+              <div className="rtx-lg"><i className="w" />Waiting on you</div>
+              <div className="rtx-lg"><i className="a" />Available</div>
+            </div>
+          )}
         </main>
 
-        {!(mode === "every" && view === "board" && !sel && !picked) && <aside className="rtx-pane rtx-side" aria-label="Selected route">
-          {!sel && picked ? (
-            <div className="rtx-picked">
-              <h2 className="bi-row"><BrandIcon kind="model" id={picked.model || picked.label} size={22} />{picked.model || picked.label}</h2>
-              <div className="where"><BrandIcon kind="provider" id={picked.where} size={18} />{picked.where_note ?? picked.where}<Chip billing={picked.billing} platform={boot?.platform} /></div>
-              <div className="rkv"><span className="lbl">Price</span><span className="v">{price(picked)}</span></div>
-              <div className="rkv"><span className="lbl">Context</span><span className="v">{picked.context ? tokens(picked.context) : "Not listed"}</span></div>
-              <div className="rkv"><span className="lbl">Health</span><span className="v">{HEALTH_LABEL[picked.health]}{picked.health === "down" && picked.note ? ` · ${picked.note}` : ""}</span></div>
-              {picked.plan_use && <div className="rkv"><span className="lbl">Plan use</span><span className="v">{picked.plan_use}</span></div>}
-              {picked.disabled && <div className="rkv"><span className="lbl">Limit</span><span className="v">{picked.disabled}</span></div>}
-              <div className="rkv"><span className="lbl">Route id</span><span className="v code">{picked.id}</span></div>
-              <div className="rtx-actions"><button type="button" className="btn sm" onClick={() => setAlt(null)}>Back to providers</button></div>
-            </div>
-          ) : !sel ? (
-            <div className="rtx-where">
-              <h2>Where your routes run</h2>
-              <p className="rtx-fine">Pick a route on the map to see its price, plan use and alternatives{noneLive ? ", or start a session to see its own wires" : ""}.</p>
-              <ul className="rtx-provs">
-                {!loadingRoutes && groupRoutes(everyRoutes).map((g) => {
-                  const up = g.routes.filter((r) => r.health === "ok").length;
-                  return (
-                    <li key={g.key}>
-                      <BrandIcon kind="provider" id={g.routes[0]?.where ?? g.title} name={g.title} size={22} />
-                      <span className="pv"><b>{g.title}</b><span>{g.routes.length} route{g.routes.length === 1 ? "" : "s"} · {up} answering</span></span>
-                      <Chip billing={g.billing} platform={boot?.platform} />
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          ) : (
-            <>
-              <span className="lbl">Selected route</span>
-              <h2 className="bi-row"><BrandIcon kind="model" id={selRoute?.model ?? sel.route} size={26} />{selRoute?.model ?? sel.route}</h2>
-              <div className="where">{selRoute ? <BrandIcon kind="provider" id={whereName(selRoute)} size={18} /> : <BrandIcon kind="agent" id={sel.agent} size={18} />}{selRoute ? whereName(selRoute) : dn(sel.agent)} <Chip billing={sel.billing} platform={boot?.platform} /></div>
-              <div className="rkv">
-                <span className="lbl">Route id</span><span className="v"><span className="code">{sel.route}</span></span>
-                <span className="lbl">{sel.billing === "plan" ? "Plan use" : "Price"}</span>
-                <span className="v">
-                  {sel.billing === "plan" && selPlan != null && <Meter pct={selPlan} label={`${selPlan} percent of the plan window`} />}
-                  <span>{sel.billing === "plan" ? (selRoute?.limit ? routeNote(selRoute) : selRoute?.plan_use ?? "On your plan") : selRoute ? price(selRoute) : ""}</span>
-                </span>
-                {selLaunch && sel.billing === "plan" && <><span className="lbl">Account</span><span className="v"><Who label={selLaunch.label} email={selLaunch.account?.email} /></span></>}
-                <span className="lbl">Health</span><span className="v">{selRoute ? <><Led health={selRoute.health} />{HEALTH_LABEL[selRoute.health]}{selRoute.health === "down" && selRoute.note ? ` · ${selRoute.note}` : ""}</> : "–"}</span>
-                <span className="lbl">Used by</span><span className="v bi-row bi-wrap">{sameRoute.map((s, i) => <span key={s.id} className="bi-row"><BrandIcon kind="agent" id={s.agent} size={16} />{dn(s.agent)}{i < sameRoute.length - 1 ? "," : ""}</span>)}</span>
-                <span className="lbl">Context</span><span className="v">{sel.context ? `${tokens(sel.context.used)} / ${tokens(sel.context.size)}` : "–"}</span>
-                <span className="lbl">Cache</span><span className="v" style={{ color: log?.cacheRead ? "var(--cache)" : undefined }}>{log?.cacheRead ? "HOT" : "–"}</span>
-                <span className="lbl">API value</span><span className="v">{sel.cost ? usd(sel.cost.est_usd, true) : "–"}</span>
-                {wins.length > 0 && <><span className="lbl">{wins.map((w) => w.label).join(" · ")}</span><span className="v">{wins.map((w) => `${Math.round(w.pct)}%`).join(" · ")}</span></>}
-                {wins.length === 0 && sel.billing === "plan" && selLaunch && ["anthropic", "openai"].includes(selLaunch.provider) && <><span className="lbl">Week</span><span className="v">not reported for {selLaunch.label}</span></>}
-              </div>
-              <div className="rtx-sw">
-                <span className="lbl">Switch {who} to…</span>
-                <div role="radiogroup" aria-label="Switch this session to">
-                  {alternatives.map((a) => (
-                    <button key={a.id} type="button" role="radio" aria-checked={alt === a.id} className={`rtx-alt${alt === a.id ? " on" : ""}`} disabled={!!a.disabled} onClick={() => setAlt(a.id)}>
-                      <Led health={a.health} />
-                      <BrandIcon kind="model" id={a.model} size={20} />
-                      <span className="tx"><b>{a.model}</b><span className="bi-row"><BrandIcon kind="provider" id={whereName(a)} size={14} />{whereName(a)} · {a.limit ? routeNote(a) : a.disabled ?? (a.health === "cold" ? `${price(a)} · cold, loads on first message` : price(a))}</span></span>
-                      <Chip billing={a.billing} platform={boot?.platform} />
-                      <span className="go" aria-hidden="true">→</span>
-                    </button>
-                  ))}
+        {!isBoardFull && (
+          <aside className="rtx-pane rtx-side" aria-label="Selected route">
+            {!sel && picked ? (
+              <div className="rtx-picked">
+                <span className="rtx-sh">Selected model</span>
+                <h2 className="bi-row"><BrandIcon kind="model" id={picked.model || picked.label} size={22} />{picked.model || picked.label}</h2>
+                <div className="where">
+                  <WhereIcon title={picked.where} agentName={pickedAgents.length === 1 ? pickedAgents[0].name : null} size={18} />
+                  <span>{picked.where_note ?? picked.where}</span>
+                  <Chip billing={picked.billing} platform={boot?.platform} />
                 </div>
-                {alternatives.length === 0 && <div style={{ fontSize: 13, color: "var(--ink-3)", padding: "8px 0" }}>No other routes match the filters.</div>}
+                <div className="rkv">
+                  <span className="rkv-k">Price</span><span className="v">{price(picked)}</span>
+                  <span className="rkv-k">Context</span><span className="v code">{picked.context ? tokens(picked.context) : "Not listed"}</span>
+                  <span className="rkv-k">Health</span><span className="v"><Led health={picked.health} />{HEALTH_LABEL[picked.health]}{picked.health === "down" && picked.note ? ` · ${picked.note}` : ""}</span>
+                  {picked.plan_use && (
+                    <>
+                      <span className="rkv-k">Plan use</span>
+                      <span className="v">
+                        {pickedPlan != null && <Meter pct={pickedPlan} label={`${Math.round(pickedPlan)} percent of the plan window`} />}
+                        <span>{picked.plan_use}</span>
+                      </span>
+                    </>
+                  )}
+                  {pickedAgents.length > 0 && (
+                    <>
+                      <span className="rkv-k">Used by</span>
+                      <span className="v bi-row bi-wrap">
+                        {pickedAgents.map((a, i) => (
+                          <span key={a.name} className="bi-row">
+                            <BrandIcon kind="agent" id={a.name} name={a.display} size={16} />{a.display}{i < pickedAgents.length - 1 ? "," : ""}
+                          </span>
+                        ))}
+                      </span>
+                    </>
+                  )}
+                  {picked.disabled && <><span className="rkv-k">Limit</span><span className="v">{picked.disabled}</span></>}
+                  <span className="rkv-k">Route id</span><span className="v code">{picked.id}</span>
+                </div>
+                <div className="rtx-actions"><button type="button" className="btn sm" onClick={() => setAlt(null)}>Back to providers</button></div>
               </div>
-              <div className="rtx-actions">
-                <button type="button" className="btn fill" disabled={!chosen || !!chosen.disabled || switching} aria-busy={switching || undefined} onClick={() => void doSwitch()}>{switching ? "Switching…" : "Switch route"} <kbd>⌘R</kbd></button>
-                <button type="button" className={`btn${compare ? " on" : ""}`} disabled={!chosen} aria-pressed={compare} onClick={() => setCompare((c) => !c)}>Compare</button>
+            ) : !sel ? (
+              <div className="rtx-where">
+                <h2>Where your routes run</h2>
+                <p className="rtx-fine">Pick a route on the map to see its price, plan use and agents{noneLive ? ", or start a session to see its own wires" : ""}.</p>
+                <ul className="rtx-provs">
+                  {!loadingRoutes && groupRoutes(everyRoutes).map((g) => {
+                    const up = g.routes.filter((r) => r.health === "ok").length;
+                    return (
+                      <li key={g.key}>
+                        <BrandIcon kind="provider" id={g.routes[0]?.where ?? g.title} name={g.title} size={20} />
+                        <span className="pv"><b>{g.title}</b><span>{g.routes.length} route{g.routes.length === 1 ? "" : "s"} · {up} answering</span></span>
+                        <Chip billing={g.billing} platform={boot?.platform} />
+                      </li>
+                    );
+                  })}
+                </ul>
               </div>
-              {compare && chosen && selRoute && (
-                <table className="rtx-cmp">
-                  <thead><tr><th /><th>Now</th><th>Then</th></tr></thead>
-                  <tbody>
-                    <tr><td>Model</td><td>{selRoute.model}</td><td>{chosen.model}</td></tr>
-                    <tr><td>Billing</td><td>{BILLING_LABEL[selRoute.billing]}</td><td>{BILLING_LABEL[chosen.billing]}</td></tr>
-                    <tr><td>Price</td><td>{price(selRoute)}</td><td>{price(chosen)}</td></tr>
-                    <tr><td>Context</td><td>{tokens(selRoute.context)}</td><td>{tokens(chosen.context)}</td></tr>
-                  </tbody>
-                </table>
-              )}
-              <div className="rtx-fine">Switching across providers starts a new process and resumes the session; aura carries the turns over.</div>
-            </>
-          )}
-        </aside>}
+            ) : (
+              <>
+                <span className="rtx-sh">Selected route</span>
+                <h2 className="bi-row"><BrandIcon kind="model" id={selRoute?.model ?? sel.route} size={24} />{selRoute?.model ?? sel.route}</h2>
+                <div className="where">
+                  {selRoute
+                    ? <WhereIcon title={whereName(selRoute)} providerLabel={selLaunch?.provider_label} agentName={sel.agent} size={18} />
+                    : <BrandIcon kind="agent" id={sel.agent} size={18} />}
+                  <span>{selRoute ? whereName(selRoute) : dn(sel.agent)}</span>
+                  <Chip billing={sel.billing} platform={boot?.platform} />
+                </div>
+                <div className="rkv">
+                  <span className="rkv-k">Route id</span><span className="v"><span className="code">{sel.route}</span></span>
+                  <span className="rkv-k">{sel.billing === "plan" ? "Plan use" : "Price"}</span>
+                  <span className="v">
+                    {sel.billing === "plan" && selPlan != null && <Meter pct={selPlan} label={`${selPlan} percent of the plan window`} />}
+                    <span>{sel.billing === "plan" ? (selRoute?.limit ? routeNote(selRoute) : selRoute?.plan_use ?? "On your plan") : selRoute ? price(selRoute) : ""}</span>
+                  </span>
+                  {selLaunch && sel.billing === "plan" && <><span className="rkv-k">Account</span><span className="v"><Who label={selLaunch.label} email={selLaunch.account?.email} /></span></>}
+                  <span className="rkv-k">Health</span><span className="v">{selRoute ? <><Led health={selRoute.health} />{HEALTH_LABEL[selRoute.health]}{selRoute.health === "down" && selRoute.note ? ` · ${selRoute.note}` : ""}</> : "–"}</span>
+                  <span className="rkv-k">Used by</span><span className="v bi-row bi-wrap">{sameRoute.map((s, i) => <span key={s.id} className="bi-row"><BrandIcon kind="agent" id={s.agent} size={16} />{dn(s.agent)}{i < sameRoute.length - 1 ? "," : ""}</span>)}</span>
+                  <span className="rkv-k">Context</span><span className="v code">{sel.context ? `${tokens(sel.context.used)} / ${tokens(sel.context.size)}` : "–"}</span>
+                  <span className="rkv-k">Cache</span><span className="v" style={{ color: log?.cacheRead ? "var(--cache)" : undefined }}>{log?.cacheRead ? "Hot" : "–"}</span>
+                  <span className="rkv-k">API value</span><span className="v">{sel.cost ? usd(sel.cost.est_usd, true) : "–"}</span>
+                  {wins.length > 0 && <><span className="rkv-k">{wins.map((w) => w.label).join(" · ")}</span><span className="v">{wins.map((w) => `${Math.round(w.pct)}%`).join(" · ")}</span></>}
+                  {wins.length === 0 && sel.billing === "plan" && selLaunch && ["anthropic", "openai"].includes(selLaunch.provider) && <><span className="rkv-k">Week</span><span className="v">not reported for {selLaunch.label}</span></>}
+                </div>
+                <div className="rtx-sw">
+                  <span className="rtx-sh">Switch {who} to…</span>
+                  <div role="radiogroup" aria-label="Switch this session to">
+                    {alternatives.map((a) => (
+                      <button key={a.id} type="button" role="radio" aria-checked={alt === a.id} className={`rtx-alt${alt === a.id ? " on" : ""}`} disabled={!!a.disabled} onClick={() => setAlt(a.id)}>
+                        <Led health={a.health} />
+                        <BrandIcon kind="model" id={a.model} size={18} />
+                        <span className="tx">
+                          <b>{a.model}</b>
+                          <span className="bi-row"><BrandIcon kind="provider" id={whereName(a)} size={13} />{whereName(a)} · {a.limit ? routeNote(a) : a.disabled ?? (a.health === "cold" ? `${price(a)} · cold` : price(a))}</span>
+                        </span>
+                        <Chip billing={a.billing} platform={boot?.platform} />
+                      </button>
+                    ))}
+                  </div>
+                  {alternatives.length === 0 && <div className="rtx-noalt">No other routes match the filters.</div>}
+                </div>
+                <div className="rtx-actions">
+                  <button type="button" className="btn fill" disabled={!chosen || !!chosen.disabled || switching} aria-busy={switching || undefined} onClick={() => void doSwitch()}>{switching ? "Switching…" : "Switch route"} <kbd>⌘R</kbd></button>
+                  <button type="button" className={`btn${compare ? " on" : ""}`} disabled={!chosen} aria-pressed={compare} onClick={() => setCompare((c) => !c)}>Compare</button>
+                </div>
+                {compare && chosen && selRoute && (
+                  <table className="rtx-cmp">
+                    <thead><tr><th /><th>Now</th><th>Then</th></tr></thead>
+                    <tbody>
+                      <tr><td>Model</td><td>{selRoute.model}</td><td>{chosen.model}</td></tr>
+                      <tr><td>Billing</td><td>{BILLING_LABEL[selRoute.billing]}</td><td>{BILLING_LABEL[chosen.billing]}</td></tr>
+                      <tr><td>Price</td><td>{price(selRoute)}</td><td>{price(chosen)}</td></tr>
+                      <tr><td>Context</td><td>{tokens(selRoute.context)}</td><td>{tokens(chosen.context)}</td></tr>
+                    </tbody>
+                  </table>
+                )}
+                <div className="rtx-fine">Switching across providers starts a new process and resumes the session; aura carries the turns over.</div>
+              </>
+            )}
+          </aside>
+        )}
       </div>
     </div>
   );

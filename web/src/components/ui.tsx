@@ -12,7 +12,7 @@ export function Chip({ billing, platform }: { billing: Billing; platform?: strin
   return <span className={`chip ${CHIP_CLASS[billing]}`}>{billingLabel(billing, platform)}</span>;
 }
 
-/** Small uppercase label (`.lbl`). */
+/** Section or field label (`.lbl`). */
 export function Label({ children, className, style }: { children: ReactNode; className?: string; style?: React.CSSProperties }) {
   return <span className={`lbl${className ? ` ${className}` : ""}`} style={style}>{children}</span>;
 }
@@ -72,9 +72,9 @@ export function ContextRing({ pct, label, compactAt = 80 }: { pct: number; label
     <svg width="116" height="116" viewBox="0 0 120 120" role="img" aria-label={`Context ${Math.round(pct)} percent of ${label} used; compacts at ${compactAt} percent`}>
       <circle cx="60" cy="60" r="50" fill="none" style={{ stroke: "var(--line-2)" }} strokeWidth="10" strokeDasharray="5 3.2" />
       <circle cx="60" cy="60" r="50" fill="none" style={{ stroke: "var(--cache)" }} strokeWidth="10" pathLength="100" strokeDasharray={`${pct} ${100 - pct}`} transform="rotate(-90 60 60)" />
-      <circle cx="60" cy="60" r="50" fill="none" style={{ stroke: "var(--ink)" }} strokeWidth="14" pathLength="100" strokeDasharray="0.7 99.3" strokeDashoffset={-(compactAt - 0.4)} transform="rotate(-90 60 60)" />
-      <text x="60" y="60" textAnchor="middle" style={{ fontFamily: "var(--ui)", fontWeight: 700, fontSize: 26, fill: "var(--ink)" }}>{Math.round(pct)}%</text>
-      <text x="60" y="78" textAnchor="middle" style={{ fontFamily: "var(--code)", fontSize: 8.5, letterSpacing: ".08em", fill: "var(--ink-3)" }}>OF {label}</text>
+      <circle cx="60" cy="60" r="50" fill="none" style={{ stroke: "var(--attn)" }} strokeWidth="14" pathLength="100" strokeDasharray="0.8 99.2" strokeDashoffset={-(compactAt - 0.4)} transform="rotate(-90 60 60)" />
+      <text x="60" y="59" textAnchor="middle" style={{ fontFamily: "var(--ui)", fontWeight: 700, fontSize: 26, fill: "var(--ink)" }}>{Math.round(pct)}%</text>
+      <text x="60" y="77" textAnchor="middle" style={{ fontFamily: "var(--code)", fontSize: 9.5, letterSpacing: ".02em", fill: "var(--ink-3)" }}>of {label}</text>
     </svg>
   );
 }
@@ -95,11 +95,11 @@ export function SkeletonGroup({ label, className, style, children }: { label: st
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <div style={{ padding: "28px 24px", color: "var(--ink-3)", fontSize: 14, lineHeight: 1.5 }}>{children}</div>;
+  return <div className="ui-empty">{children}</div>;
 }
 
 export function ErrorLine({ error }: { error: string }) {
-  return <div role="alert" style={{ padding: "14px 24px", color: "var(--del-ink)", background: "var(--del-bg)", fontSize: 13.5 }}>{error}</div>;
+  return <div role="alert" className="ui-err">{error}</div>;
 }
 
 /** Inline text with `code` spans and ``` fenced blocks (a block-level span, so it nests inside a paragraph). */

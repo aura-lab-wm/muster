@@ -3,7 +3,8 @@
 .sk-transcript .sk-gap { display: block; height: 14px; }
 .sk-turns { gap: 10px; margin-top: 8px; }
 .sk-readout { gap: 0; }
-.sk-sec { padding: 10px 0 12px; display: grid; gap: 8px; }
+.sk-sec { padding: 10px 0 12px; display: grid; gap: 8px; border-bottom: 1px solid var(--line); }
+.sk-sec:last-child { border-bottom: 0; }
 .sk-routes { gap: 0; }
 .sk-grp { display: grid; }
 .sk-gh { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 16px; margin-top: 2px; border-bottom: 1.5px solid var(--rule); }
@@ -15,7 +16,7 @@
 .sx-dpane .skel-grp.sk-diff { flex: 1; align-content: start; }
 .sk-sections { gap: 24px; }
 .sk-block { display: grid; }
-.sk-block .sk-gh { padding: 0 0 0; }
+.sk-block .sk-gh { padding: 0; }
 .sk-row { display: grid; align-content: center; gap: 8px; border-bottom: 1px solid var(--line); }
 .sk-rows { gap: 0; }
 .sk-rack { gap: 0; }

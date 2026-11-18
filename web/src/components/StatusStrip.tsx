@@ -45,13 +45,18 @@ export const StatusStrip = memo(function StatusStrip({ session }: { session: str
   return (
     <section className="sl" aria-label="Claude status line">
       <div className="sl-strip" ref={box} role="img" aria-label={plain ? `Status line: ${plain}` : "Status line"} data-testid="status-strip">
-        {rows.map((r, i) => (
+        {plain ? rows.map((r, i) => (
           <div className="sl-row" key={i}>
             {r.map((s, j) => (
               <span key={j} className={`${s.bold ? "b " : ""}${s.dim ? "d " : ""}${s.italic ? "i " : ""}${s.underline ? "u" : ""}`.trim() || undefined} style={s.fg ? { color: s.fg } : undefined}>{s.text}</span>
             ))}
           </div>
-        ))}
+        )) : (
+          <div className="sl-idle" aria-hidden="true">
+            <span className="sl-mark" />
+            <span>{problem ? "No status line output" : "Waiting for status line…"}</span>
+          </div>
+        )}
       </div>
       <div className="sl-cap">
         <span className="t">Your Claude status line</span>

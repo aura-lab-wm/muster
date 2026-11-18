@@ -21,6 +21,7 @@ import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
 import { StoreProvider, useStore } from "./state/store";
 import { useFetchAhead, useSession, useWarmAhead } from "./api/queries";
+import { toggleResolvedTheme } from "./state/appearance";
 import { useTheme } from "./theme";
 import { tildePath, middleEllipsis, isEnded, paletteLabel, stateText, userHome, displayOf } from "./format";
 import { useStartFolder } from "./state/folder";
@@ -29,7 +30,8 @@ const noop = () => undefined;
 
 function Shell() {
   const loc = useLoc();
-  const [theme, toggleTheme] = useTheme();
+  // subscribed: a theme change (rare, user-made) re-renders the shell so its class and the palette's label follow
+  const [theme] = useTheme();
   const [palette, setPalette] = useState(false);
   const { sessions, logs, boot, toast, say, conn, agents, money } = useStore();
 
@@ -141,7 +143,7 @@ function Shell() {
       "⌘R": () => go("routes"),
       esc: noop,
     }, desktop ? [] : ["⌘[", "⌘]"]),
-    { id: "theme", group: "Theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: toggleTheme },
+    { id: "theme", group: "Theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: toggleResolvedTheme },
     ...(current && !isEnded(current) ? [{ id: "close", group: "Session", label: "Close session", run: () => void api.close(current.id).then(() => say("Session closed")).catch((e: Error) => say(e.message)) } as Cmd] : []),
     ...routeCmds,
   ];
@@ -150,7 +152,7 @@ function Shell() {
   return (
     <div className={`app t-${theme}`}>
       <Chrome
-        screen={screen} theme={theme} onTheme={toggleTheme} onPalette={() => setPalette(true)}
+        screen={screen} theme={theme} onTheme={toggleResolvedTheme} onPalette={() => setPalette(true)}
         folder={cwd ? folder : undefined} branch={branch} status={conn ? undefined : "reconnecting…"} cash={cash}
         permission={permission}
         newSession={screen !== "start"}

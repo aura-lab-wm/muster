@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { Billing } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
+import { Charged } from "../components/Charged";
 import { PageHead, Page } from "../components/PageHead";
 import { SectionsSkeleton } from "../components/Skeletons";
 import { Button, Chip, ErrorLine, Meter, Skeleton } from "../components/ui";
-import { ago, resetDate, usd } from "../format";
+import { agentDisplay, ago, resetDate, usd } from "../format";
 import { useMoney } from "../api/queries";
 import { Who } from "../components/Who";
 import {
@@ -16,7 +17,7 @@ const BILLINGS = ["plan", "metered", "gpu", "local", "free", "unpriced"];
 
 function Head({ children, right }: { children: string; right?: string }) {
   return (
-    <div className="lbl mn-head"><span>{children}</span>{right && <span className="r">{right}</span>}</div>
+    <div className="lbl mn-head"><span className="mn-ht">{children}</span>{right && <span className="r">{right}</span>}</div>
   );
 }
 
@@ -26,14 +27,29 @@ function Breakdown({ title, rows, kind }: { title: string; rows: Row[]; kind: "a
     <section className="mn-col" aria-label={title}>
       <h3 className="lbl">{title}</h3>
       {rows.length === 0 && <div className="mn-empty">Nothing charged in this period.</div>}
-      {rows.map((r) => (
-        <div key={r.id} className="mn-brow">
-          <span className="n">{kind === "billing" && BILLINGS.includes(r.id) ? <Chip billing={r.id as Billing} /> : <span className="bi-row">{kind === "agent" ? <BrandIcon kind="agent" id={r.id} name={r.label} size={18} /> : kind === "provider" ? <BrandIcon kind="provider" id={`${r.id} ${r.label}`} name={r.label} size={18} /> : null}{r.label}</span>}</span>
-          <span className="v">{usd(r.usd)}</span>
-          <span className="bar" role="img" aria-label={`${r.label} ${usd(r.usd)}`}><i style={{ width: `${(r.usd / max) * 100}%` }} /></span>
-          {r.note && <span className="sub code">{r.note}</span>}
-        </div>
-      ))}
+      {rows.map((r) => {
+        const displayLabel = kind === "agent" ? agentDisplay(r.id, r.label !== r.id ? r.label : undefined) : r.label;
+        const zero = r.usd <= 0;
+        return (
+          <div key={r.id} className={`mn-brow${zero ? " zero" : ""}`}>
+            <span className="n">
+              {kind === "billing" && BILLINGS.includes(r.id) ? (
+                <Chip billing={r.id as Billing} />
+              ) : (
+                <span className="bi-row">
+                  {kind === "agent" ? <BrandIcon kind="agent" id={r.id} name={displayLabel} size={18} /> : kind === "provider" ? <BrandIcon kind="provider" id={`${r.id} ${r.label}`} name={r.label} size={18} /> : null}
+                  {displayLabel}
+                </span>
+              )}
+            </span>
+            <span className="v">{usd(r.usd)}</span>
+            <span className="bar" role="img" aria-label={`${displayLabel} ${usd(r.usd)}`}>
+              <i style={{ width: `${zero ? 0 : Math.max(4, (r.usd / max) * 100)}%` }} />
+            </span>
+            {r.note && <span className="sub code">{r.note}</span>}
+          </div>
+        );
+      })}
     </section>
   );
 }
@@ -47,7 +63,7 @@ const resets = (r: string | number | null) => {
 function Age({ age, stale }: { age: number | null; stale?: boolean }) {
   if (age == null) return <span>read time unknown</span>;
   const s = isStale(age, stale);
-  return <>{s && <span className="mn-stale">stale</span>}<span>read {ago(age)}</span></>;
+  return <>{s && <span className="mn-stale">Stale</span>}<span>read {ago(age)}</span></>;
 }
 
 function Windows({ d }: { d: MoneyDocX }) {
@@ -59,9 +75,17 @@ function Windows({ d }: { d: MoneyDocX }) {
       {d.plan_windows.map((w: WindowX, i) => {
         const label = w.label ?? w.window;
         const who = w.provider_label ?? w.provider;
+        const hot = w.used_pct >= 80;
         return (
-          <div key={i} className="mn-win">
-            <div className="bi-row"><BrandIcon kind="provider" id={`${w.provider} ${w.provider_label ?? ""}`} name={who} size={18} /><b>{label}</b>&nbsp;<span className="who">· {who}{w.account ? <> · <span data-testid="win-account">for <Who label={w.account.label} accountKey={w.account.key} /></span></> : <> · account not named</>}</span></div>
+          <div key={i} className={`mn-win${hot ? " hot" : ""}`}>
+            <div className="bi-row">
+              <BrandIcon kind="provider" id={`${w.provider} ${w.provider_label ?? ""}`} name={who} size={18} />
+              <b>{label}</b>&nbsp;
+              <span className="who">
+                · {who}
+                {w.account ? <> · <span data-testid="win-account">for <Who label={w.account.label} accountKey={w.account.key} /></span></> : <> · account not named</>}
+              </span>
+            </div>
             <div className="pct">{Math.round(w.used_pct)}%</div>
             <Meter pct={w.used_pct} label={`${who} ${label} ${Math.round(w.used_pct)} percent used`} />
             <div className="meta">{resets(w.resets_at) && <span>{resets(w.resets_at)} ·</span>}<Age age={w.age_s} stale={w.stale} /></div>
@@ -88,15 +112,16 @@ function Balances({ d }: { d: MoneyDocX }) {
       {d.balances.map((b: BalanceX) => {
         const left = b.cap_usd ? Math.max(0, Math.min(100, (b.usd / b.cap_usd) * 100)) : null;
         const name = b.label ?? b.provider;
+        const hot = !!b.error || (left != null && left <= 15);
         return (
-          <div key={b.provider} className="mn-win">
+          <div key={b.provider} className={`mn-win${hot ? " hot" : ""}`}>
             <div className="bi-row"><BrandIcon kind="provider" id={`${b.provider} ${b.label ?? ""}`} name={name} size={18} /><b>{name}</b></div>
             <div className="pct">{usd(b.usd)}</div>
             {left != null && <Meter pct={left} label={`${name}, ${Math.round(left)} percent of credit left`} />}
             <div className="meta">
-              {b.cap_usd != null && <span>of {usd(b.cap_usd)} credited ·</span>}
+              {b.cap_usd != null ? <span>of {usd(b.cap_usd)} credited ·</span> : <span>prepaid balance ·</span>}
               <Age age={b.age_s} stale={b.stale} />
-              {b.error && <span>· last read failed: {b.error}</span>}
+              {b.error && <span className="mn-err">· last read failed: {b.error}</span>}
             </div>
           </div>
         );
@@ -105,7 +130,7 @@ function Balances({ d }: { d: MoneyDocX }) {
   );
 }
 
-const H = 250, MIN_W = 640, PAD = { l: 84, r: 30, t: 20, b: 50 };
+const H = 236, MIN_W = 640, PAD = { l: 76, r: 26, t: 20, b: 48 };
 
 function History({ days, note }: { days: HistoryDay[]; note?: string }) {
   const [asTable, setAsTable] = useState(false);
@@ -140,7 +165,7 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
                   const y = ph - (t / max) * ph;
                   return (
                     <g key={t}>
-                      <line x1={0} x2={pw} y1={y} y2={y} stroke="var(--line-2)" strokeWidth={1} />
+                      <line x1={0} x2={pw} y1={y} y2={y} stroke="var(--line)" strokeWidth={1} />
                       <text x={-12} y={y + 4} textAnchor="end" className="mn-tick">{money(t)}</text>
                     </g>
                   );
@@ -153,11 +178,11 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
                   return (
                     <g key={b.day}>
                       <title>{`${s.weekday} ${s.date}: ${inc ? "at least " : ""}${money(b.value)} charged${inc ? " (incomplete: the meter's ledger does not cover the whole day)" : ""}, ~${money(b.est)} API value`}</title>
-                      <rect x={b.x} y={ph - top} width={b.w} height={top} fill={b.value > 0 ? "var(--bar-live)" : "var(--bar)"} />
-                      {b.est > 0 && <path d={`M${b.x - 9} ${b.estY} H${b.x + b.w + 9}`} stroke="var(--cache)" strokeWidth={2.5} strokeDasharray="5 3" />}
+                      <rect x={b.x} y={ph - top} width={b.w} height={top} rx={2} fill={b.value > 0 ? "var(--ink-3)" : "var(--seg-off)"} />
+                      {b.est > 0 && <path d={`M${b.x - 8} ${b.estY} H${b.x + b.w + 8}`} stroke="var(--cache)" strokeWidth={2} strokeDasharray="4 3" />}
                       {b.value > 0 && <text x={cx} y={b.y - 6} textAnchor="middle" className="mn-val">{money(b.value)}</text>}
-                      <text x={cx} y={ph + 20} textAnchor="middle" className="mn-day">{s.weekday} {s.date.split(" ")[1]}</text>
-                      <text x={cx} y={ph + 36} textAnchor="middle" className="mn-sub">{inc ? `≥ ${money(b.value)}` : money(b.value)}</text>
+                      <text x={cx} y={ph + 19} textAnchor="middle" className="mn-day">{s.weekday} {s.date.split(" ")[1]}</text>
+                      <text x={cx} y={ph + 35} textAnchor="middle" className="mn-sub">{inc ? `≥ ${money(b.value)}` : money(b.value)}</text>
                     </g>
                   );
                 })}
@@ -166,8 +191,8 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
           </div>
         )}
         <div className="mn-legend">
-          <span><i className="mn-sw" style={{ background: "var(--bar-live)" }} />Charged</span>
-          <span><svg className="mn-sw-line" viewBox="0 0 18 10" aria-hidden="true"><path d="M0 5 H18" stroke="var(--cache)" strokeWidth={2.5} strokeDasharray="5 3" fill="none" /></svg>~API value (estimate, not billed)</span>
+          <span><i className="mn-sw" style={{ background: "var(--ink-3)" }} />Charged (ledger)</span>
+          <span><svg className="mn-sw-line" viewBox="0 0 18 10" aria-hidden="true"><path d="M0 5 H18" stroke="var(--cache)" strokeWidth={2} strokeDasharray="4 3" fill="none" /></svg>~API value (estimate, not billed)</span>
           <Button size="sm" aria-pressed={asTable} onClick={() => setAsTable(!asTable)}>{asTable ? "Show chart" : "Show table"}</Button>
         </div>
         <div className="mn-scroll">
@@ -216,26 +241,55 @@ export function MoneyScreen() {
   const { data, error, refreshing } = useMoney(since);
   const d = data as unknown as MoneyDocX | null;
   const period = since === "today" ? "today" : "last 7 days";
-  const incomplete = d && incompleteOf(d);
-  const lead = d && (
-    <div className="ph-lead">
-      <div><div className="big">{usd(d.charged.total_usd)}</div><span className="lbl">{incomplete ? <>Charged, at least <span className="mn-stale" data-testid="mn-incomplete">Incomplete</span></> : "Charged"}</span></div>
-      <div><div className="big sm">{usd(d.est.api_value_usd, true)}</div><span className="lbl">API value (estimate)</span></div>
+  const incomplete = d ? incompleteOf(d) : null;
+  const topWin = d?.plan_windows.reduce<WindowX | null>((best, w) => (!best || w.used_pct > best.used_pct ? w : best), null) ?? null;
+  const totalCredit = d ? d.balances.reduce((s, b) => s + b.usd, 0) : 0;
+  // the two summaries carry the freshness of what they summarize: an old or failed read is said, never hidden
+  const topWinStale = !!topWin && isStale(topWin.age_s, topWin.stale);
+  const staleCredit = d ? d.balances.filter((b) => !!b.error || isStale(b.age_s, b.stale)).length : 0;
+
+  const statsAside = (
+    <div className="ph-stats">
+      <div className="ph-stat ph-stat-chg">
+        {d ? <b><Charged text={usd(d.charged.total_usd)} note={incomplete} /></b> : <Skeleton w={88} h={28} />}
+        <span className="lbl">
+          {incomplete ? <>Charged · <span className="mn-stale" data-testid="mn-incomplete">Incomplete</span></> : since === "today" ? "Charged today" : "Charged in 7 days"}
+        </span>
+      </div>
+      <div className="ph-stat">
+        {d ? <b className="muted">{usd(d.est.api_value_usd, true)}</b> : <Skeleton w={88} h={28} />}
+        <span className="lbl">API value (estimate)</span>
+      </div>
+      <div className={`ph-stat${topWin && topWin.used_pct >= 80 ? " attn" : ""}`}>
+        {d ? <b>{topWin ? `${Math.round(topWin.used_pct)}%` : "–"}</b> : <Skeleton w={64} h={28} />}
+        <span className="lbl">{topWin ? <>{`${topWin.provider_label ?? topWin.provider} ${topWin.label ?? topWin.window} used`}{topWinStale && <> · <span className="mn-stale">Stale</span></>}</> : "Peak plan window"}</span>
+      </div>
+      <div className="ph-stat">
+        {d ? <b>{d.balances.length ? usd(totalCredit) : "–"}</b> : <Skeleton w={88} h={28} />}
+        <span className="lbl">{d && d.balances.length ? <>{`Credit · ${d.balances.length} ${d.balances.length === 1 ? "provider" : "providers"}`}{staleCredit > 0 && <> · <span className="mn-stale">{staleCredit === d.balances.length ? "Stale" : `${staleCredit} stale`}</span></>}</> : "Provider credit"}</span>
+      </div>
     </div>
   );
+
   return (
     <Page refreshing={refreshing}>
       <PageHead
-        className="ph-money" title="What it" accent="costs" lead={lead ?? <div className="ph-lead" aria-hidden="true"><div><Skeleton w={150} h={58} /><Skeleton w={70} h={10} style={{ marginTop: 10 }} /></div><div><Skeleton w={110} h={32} style={{ marginTop: 26 }} /><Skeleton w={120} h={10} style={{ marginTop: 10 }} /></div></div>}
+        className="ph-money"
+        label="Spend & limits · ledgers, plans and balances"
+        title="What it"
+        accent="costs"
+        aside={statsAside}
         under={
-          <>
+          <div className="mn-toolbar">
             <div role="group" aria-label="Period" className="mn-seg">
               <button type="button" className={since === "today" ? "on" : undefined} aria-pressed={since === "today"} onClick={() => setSince("today")}>Today</button>
               <button type="button" className={since === "7d" ? "on" : undefined} aria-pressed={since === "7d"} onClick={() => setSince("7d")}>7 days</button>
             </div>
-            {d && <div className="mn-sum">Agent, provider and billing each add up to {usd(d.charged.total_usd)}</div>}
-            {incomplete && <div className="mn-sum" role="note" data-testid="mn-incomplete-note">{incomplete}</div>}
-          </>
+            <div className="mn-sum-slot">
+              {d && <span className="mn-sum">Agent, provider and billing each add up to <b>{usd(d.charged.total_usd)}</b></span>}
+              {incomplete && <span className="mn-inc" role="note" data-testid="mn-incomplete-note"> · {incomplete}</span>}
+            </div>
+          </div>
         }
       />
       <div className="mn-page">

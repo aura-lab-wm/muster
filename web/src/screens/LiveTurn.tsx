@@ -67,6 +67,16 @@ export interface WorkingLineProps {
   streaming: boolean;
 }
 
+/** Dashed-ring live LED: echoes the AURA Lab mark while a turn is actively streaming. */
+function LiveRingLed() {
+  return (
+    <svg className="sx-ring-led" width="12" height="12" viewBox="0 0 14 14" aria-hidden="true">
+      <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2.3 1.5" />
+      <circle cx="7" cy="7" r="2.6" fill="currentColor" />
+    </svg>
+  );
+}
+
 /**
  * One fixed-height line under the message box. It always takes its place (idle it shows the last turn's
  * result, before the first prompt the keys), so nothing shifts when a turn starts or ends.
@@ -79,14 +89,14 @@ export const WorkingLine = memo(function WorkingLine({ startedAt, lastT, view, s
     // before the first prompt; or a prompt just sent whose turn has no event yet
     return (
       <div className="sx-work" data-state={streaming ? "starting" : "ready"} data-open={streaming || undefined} role="status" aria-live="off">
-        <span className="sx-work-st">{streaming ? <i className="sx-led" aria-hidden="true" /> : <i className="sx-led off" aria-hidden="true" />}<span className="sx-work-w">{streaming ? "Starting…" : "Ready"}</span></span>
+        <span className="sx-work-st">{streaming ? <LiveRingLed /> : <i className="sx-led off" aria-hidden="true" />}<span className="sx-work-w">{streaming ? "Starting…" : "Ready"}</span></span>
         <span className="sx-work-keys">{streaming ? <><kbd>esc</kbd> to stop</> : <><kbd>⏎</kbd> send · <kbd>⇧⏎</kbd> new line</>}</span>
       </div>
     );
   }
   const ms = open ? Math.max(view.startT <= lastT ? lastT - view.startT : 0, now - zero - view.startT) : Math.max(0, (view.endT ?? lastT) - view.startT);
   const word = view.state === "tool" && view.tool ? `${WORD.tool} ${view.tool}` : WORD[view.state];
-  const led = view.state === "needs_you" || view.state === "error" ? <i className="sx-tri" aria-hidden="true" /> : <i className={`sx-led${open ? "" : " off"}`} aria-hidden="true" />;
+  const led = view.state === "needs_you" || view.state === "error" ? <i className="sx-tri" aria-hidden="true" /> : open ? <LiveRingLed /> : <i className="sx-led off" aria-hidden="true" />;
   return (
     <div className="sx-work" data-state={view.state} data-open={open || undefined} role="status" aria-live="off"
       aria-label={`${word} ${elapsedText(ms)}, ${view.estimated ? "about " : ""}${view.out} output tokens`}>

@@ -11,7 +11,7 @@ export interface BoardAgent { name: string; display: string }
 /** How many models a column shows before "Show all". */
 export const BOARD_SHOWN = 6;
 
-const BILLING_RANK: Record<string, number> = { plan: 0, metered: 1, free: 2, gpu: 3, mac: 4, unpriced: 5 };
+const BILLING_RANK: Record<string, number> = { plan: 0, metered: 1, free: 2, gpu: 3, local: 4, mac: 4, unpriced: 5 };
 
 /** Columns left to right: plan first, then metered, then the rest; within a billing, the bigger provider first. */
 export function boardOrder(groups: BoardGroup[]): BoardGroup[] {
@@ -47,42 +47,84 @@ export function RouteBoard({ groups, agentsOf, accountsOf, selectedId, onPick, p
   return (
     <div className="rb" role="list" aria-label="Where every route runs">
       {boardOrder(groups).map((g) => {
+        const total = g.routes.length;
         const up = g.routes.filter((r) => r.health === "ok").length;
+        const cold = g.routes.filter((r) => r.health === "cold").length;
         const isOpen = expandAll || !!open[g.key];
         const shown = shownRoutes(g.routes, isOpen, selectedId);
         const agents = agentsOf(g.routes);
         // the header names the one account a plan column runs on, so its rows do not repeat it
         const accts = g.billing === "plan" && accountsOf ? accountsOf(g) : [];
         const forAcct = accts.length === 1 ? accts[0].label : null;
+        const upPct = total > 0 ? Math.round((up / total) * 100) : 0;
+        const coldPct = total > 0 ? Math.round((cold / total) * 100) : 0;
         return (
-          <section key={g.key} className="rb-col" role="listitem" aria-label={`${g.title}: ${g.routes.length} routes, ${up} answering`}>
+          <section key={g.key} className="rb-col" role="listitem" aria-label={`${g.title}: ${total} routes, ${up} answering`}>
             <header className="rb-h">
-              <div className="rb-t"><BrandIcon kind="provider" id={g.title} name={g.title} size={22} /><b>{g.title}</b><Chip billing={g.billing} platform={platform} /></div>
-              <div className="rb-meta"><b>{g.routes.length}</b> route{g.routes.length === 1 ? "" : "s"} · {up} answering</div>
-              {g.billing === "plan" && accountsOf && accountsOf(g).length > 0 && (
-                <div className="rb-acct" data-testid="board-accounts">for {accountsOf(g).map((a, i) => <span key={a.account?.key ?? a.label}>{i > 0 ? ", " : ""}<Who label={a.label} email={a.account?.email} /></span>)}</div>
+              <div className="rb-t">
+                <BrandIcon kind="provider" id={g.routes[0]?.where ?? g.title} name={g.title} size={20} />
+                <b>{g.title}</b>
+                <Chip billing={g.billing} platform={platform} />
+              </div>
+              <div className="rb-meta">
+                <span><b>{total}</b> route{total === 1 ? "" : "s"}</span>
+                <span className="rb-sep" aria-hidden="true">·</span>
+                <span className={up > 0 ? "rb-up" : "rb-dim"}>{up} answering</span>
+                {cold > 0 && <><span className="rb-sep" aria-hidden="true">·</span><span className="rb-cold">{cold} cold</span></>}
+              </div>
+              <div className="rb-hbar" aria-hidden="true">
+                {upPct > 0 && <i className="ok" style={{ width: `${upPct}%` }} />}
+                {coldPct > 0 && <i className="cold" style={{ width: `${coldPct}%` }} />}
+              </div>
+              {accts.length > 0 && (
+                <div className="rb-acct" data-testid="board-accounts">
+                  for {accts.map((a, i) => <span key={a.account?.key ?? a.label}>{i > 0 ? ", " : ""}<Who label={a.label} email={a.account?.email} /></span>)}
+                </div>
               )}
               {agents.length > 0 && (
                 <div className="rb-agents" aria-label={`Used by ${agents.map((a) => a.display).join(", ")}`}>
-                  {agents.map((a) => <span key={a.name} title={a.display}><BrandIcon kind="agent" id={a.name} name={a.display} size={16} /></span>)}
+                  <span className="rb-ag-k" aria-hidden="true">Agents</span>
+                  <div className="rb-ag-list">
+                    {agents.map((a) => (
+                      <span key={a.name} className="rb-ag" title={a.display}>
+                        <BrandIcon kind="agent" id={a.name} name={a.display} size={15} />
+                        {agents.length <= 2 && <span className="rb-ag-n">{a.display}</span>}
+                      </span>
+                    ))}
+                  </div>
                 </div>
               )}
             </header>
+            <div className="rb-subh" aria-hidden="true">
+              <span>Model · health</span>
+              <span>Price · ctx</span>
+            </div>
             <ul className="rb-list">
-              {shown.map((r) => (
-                <li key={r.id}>
-                  <button type="button" className={`rb-m${r.id === selectedId ? " sel" : ""}${r.health === "ok" ? "" : " dim"}`} aria-pressed={r.id === selectedId} onClick={() => onPick(r.id)}>
-                    <BrandIcon kind="model" id={r.model || r.label} size={16} />
-                    <span className="rb-n" title={r.label}>{r.model || r.label}</span>
-                    <span className={`dot ${r.health}`} aria-label={r.health === "ok" ? "answering" : r.health === "cold" ? "cold" : "not answering"} />
-                    <span className="rb-s">{planNote(price(r), forAcct)}{r.context ? ` · ${tokens(r.context)}` : ""}</span>
-                  </button>
-                </li>
-              ))}
+              {shown.map((r) => {
+                const down = r.health === "down" || !!r.disabled || !!r.limit;
+                const active = r.id === selectedId;
+                const hText = r.limit ? "Limit reached" : r.disabled ? "Unavailable" : r.health === "ok" ? "Answering" : r.health === "cold" ? "Cold" : "Not answering";
+                return (
+                  <li key={r.id}>
+                    <button type="button" className={`rb-m${active ? " sel" : ""}${down ? " dim" : ""}`} aria-pressed={active} onClick={() => onPick(r.id)}>
+                      <span className="rb-r1">
+                        <span className={`dot ${r.health}`} aria-label={r.health === "ok" ? "answering" : r.health === "cold" ? "cold" : "not answering"} />
+                        <BrandIcon kind="model" id={r.model || r.label} size={16} />
+                        <span className="rb-n" title={r.label}>{r.model || r.label}</span>
+                        <span className="rb-cx code">{r.context ? tokens(r.context) : "–"}</span>
+                      </span>
+                      <span className="rb-r2">
+                        <span className={`rb-hl${r.limit ? " lim" : r.health === "ok" ? " ok" : ""}`}>{hText}</span>
+                        <span className="rb-s">{planNote(price(r), forAcct)}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
-            {g.routes.length > BOARD_SHOWN && !expandAll && (
+            {total > BOARD_SHOWN && !expandAll && (
               <button type="button" className="rb-more" aria-expanded={isOpen} onClick={() => setOpen((o) => ({ ...o, [g.key]: !o[g.key] }))}>
-                {isOpen ? "Show fewer" : `Show all ${g.routes.length}`}
+                {isOpen ? "Show fewer" : `Show all ${total}`}
               </button>
             )}
           </section>

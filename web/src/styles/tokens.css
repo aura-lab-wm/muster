@@ -1,113 +1,94 @@
-/* aura-ai Console v2: the ONE place with colour literals. Every other stylesheet and every TSX style uses var(--...).
-   Roles: neutrals carry structure; --accent = live, healthy, selected, positive; --attn (orange) = needs you and the
-   compaction limit ONLY; billing chips are one muted family; data bars are neutral with green for the live item.
-   Light is the default (the app root and :root); .t-dark switches to dark. The face is Fira Sans (bundled) and code is system mono. */
+/* aura-ai Console tokens: the ONE place with colour literals. Every stylesheet and TSX style uses var(--...).
+   Personalization sets data-theme, data-density and data-text on <html> without re-rendering React. */
 
 :root, .app {
   --ui: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --code: Menlo, Consolas, "DejaVu Sans Mono", ui-monospace, monospace;
-  --ui-size: 15px; --label-size: 11.5px; --label-track: .07em; --display-weight: 650;
+  --ui-size: 15px; --label-size: 12px; --code-size: 12.5px; --label-track: .015em; --display-weight: 600;
   --radius: 8px; --radius-sm: 5px;
+  --ctrl-h: 34px; --ctrl-sm-h: 30px; --ctrl-lg-h: 42px;
+  --space-1: 6px; --space-2: 10px; --space-3: 16px; --space-4: 24px;
+  --pad-page-x: 32px; --pad-page-y: 24px; --pad-card: 16px;
+  --row-pad-y: 13px; --row-pad-x: 18px;
 
-  /* motion: quiet and functional. Opacity and transform only; every rule is switched off under prefers-reduced-motion (base.css). */
   --dur-1: 120ms; --dur-2: 150ms; --dur-3: 180ms;
   --ease-out: cubic-bezier(.2, .7, .2, 1);
-  --rise: 6px;
+  --rise: 5px;
 
-  /* the top bar is always dark, in both themes */
-  --chrome: #050505; --on-chrome: #f2f5f3; --on-chrome-2: #bcc4bf; --on-chrome-3: #939c97;
-  --chrome-line: #1f2523; --chrome-accent: #22c98a; --chrome-attn: #f08a4b;
-  --chrome-field: #0d100e; --chrome-field-line: #2a312d; --chrome-btn-line: #2f3a34;
+  --chrome: #070a09; --on-chrome: #f3f7f5; --on-chrome-2: #c0cac5; --on-chrome-3: #929e98;
+  --chrome-line: #1e2723; --chrome-accent: #27d190; --chrome-attn: #f28c4e;
+  --chrome-field: #101614; --chrome-field-line: #27322d; --chrome-btn-line: #2d3a34; --chrome-active: #141e1a;
 
-  --bg: #e7ebe8;
-  --panel: #ffffff;
-  --raised: #ffffff;
-  --sunken: #f4f6f5;
-  --line: #e1e6e3;
-  --card-line: #d5dcd8; --hover: #f1f4f2; --shadow-xs: 0 1px 2px #0e131112;
-  --card-shadow: 0 1px 2px #0e13110d, 0 10px 28px -18px #0e131147;
-  --line-2: #c5ccc8;
-  --rule: #0e1311;
-  --ink: #0e1311; --ink-2: #3a4440; --ink-3: #5a6560;
+  --bg: #e5eae7; --panel: #ffffff; --raised: #ffffff; --sunken: #f5f7f6;
+  --line: #dfe5e2; --card-line: #ccd5d0; --hover: #f3f7f5;
+  --shadow-xs: 0 1px 2px #0b141012;
+  --card-shadow: 0 1px 2px #0b14100f, 0 8px 22px -14px #0b141036;
+  --line-2: #bbc6c0; --rule: #0d1411;
+  --ink: #0d1411; --ink-2: #35403b; --ink-3: #525f59;
 
-  --accent: #00703f;
-  --accent-fill: #00713f;
-  --on-accent: #ffffff;
-  --accent-bg: #e7f4ec;
-  --cache: #1d7a63;
-  --attn: #b93d0b;
-  --attn-fill: #c2410c; --on-attn: #ffffff;
-  --attn-bg: #fdf1ea;
-  --bar: #8a948f;
-  --bar-live: #009051;
-  --seg-off: #dfe4e1; --seg-on: #009051;
-  --focus: #c2410c;
-  --scrim: #0508068a;
-  --shadow: #0508064d;
+  --accent: #006e3e; --accent-fill: #006e3e; --accent-hover: #005c34; --on-accent: #ffffff; --accent-bg: #e6f4ec;
+  --cache: #166f5a;
+  --attn: #b53a08; --attn-fill: #bd3e0a; --attn-hover: #a33508; --on-attn: #ffffff; --attn-bg: #fef1ea;
+  --bar: #7f8c86; --bar-live: #008c4f;
+  --seg-off: #dce3df; --seg-on: #008c4f;
+  --focus: #bd3e0a; --scrim: #0509078c; --shadow: #060b0947;
 
-  --del-bg: #fcf0ef; --del-ink: #9b1c1c; --del-mark: #c0392b;
-  --add-bg: #edf7f1; --add-ink: #05603a; --add-mark: #009051;
+  --del-bg: #fcf0ef; --del-ink: #991b1b; --del-mark: #c0392b;
+  --add-bg: #edf7f1; --add-ink: #055e39; --add-mark: #008c4f;
 
-  --plan-ink: #1e3f9e; --plan-line: #a9bdf0; --plan-bg: #eef3fe;
-  --met-ink:  #87470a; --met-line:  #e5c48f; --met-bg:  #fdf6ea;
-  --unp-ink:  #3f4a45; --unp-line:  #c5ccc8; --unp-bg:  #f2f4f3;
-  --free-ink: #05603a; --free-line: #a3d8bb; --free-bg: #ecf8f1;
-  --gpu-ink:  #155e75; --gpu-line:  #a4d3e0; --gpu-bg:  #ecf6f9;
-  --mac-ink:  #4b6a24; --mac-line:  #bfd59d; --mac-bg:  #f3f8ec;
+  --plan-ink: #274472; --plan-line: #bccbe3; --plan-bg: #f1f5fb;
+  --met-ink:  #6e4715; --met-line:  #dcc7a6; --met-bg:  #faf5ec;
+  --unp-ink:  #3d4843; --unp-line:  #c5cec9; --unp-bg:  #f2f5f3;
+  --free-ink: #1f5c48; --free-line: #b4d4c8; --free-bg: #eef6f3;
+  --gpu-ink:  #1f5566; --gpu-line:  #b4cfd8; --gpu-bg:  #eef5f7;
+  --mac-ink:  #465c2b; --mac-line:  #c3cfb2; --mac-bg:  #f2f6ed;
 
-  /* the context window as a core sample (screens/context, the session's context bar). Bedrock: what the agent loads
-     itself (slate). Deposits: what the session loads at start (moss). Turn layers: sand, alternating. Each has a soft
-     ground for its hatched (estimated) form. --core-fill: how full a context is (mint, the context/cache family). */
   --strata-bedrock: #4d6a8c; --strata-bedrock-2: #6f8bad; --strata-bedrock-soft: #c9d5e3;
   --strata-deposit: #8b8a55; --strata-deposit-2: #a9a872; --strata-deposit-soft: #e1e0c4;
   --strata-turn: #d2b47c; --strata-turn-alt: #e6d3ab; --strata-turn-old: #b99a64; --strata-turn-soft: #f3ead6;
-  --strata-ink: #3d2e14;
-  --core-fill: #2fa37c;
-  /* a context version: a key bed (a thin marker horizon) across the core, the chart and the transcript */
-  --horizon: #5b4b9a; --horizon-soft: #ebe5fb;
+  --strata-ink: #3d2e14; --core-fill: #2ba079;
+  --horizon: #53468c; --horizon-soft: #ece7fa;
 }
 
-:root.t-dark, .app.t-dark {
-  --bg: #090c0b;
-  --panel: #121615;
-  --card-line: #242c29; --hover: #182019; --shadow-xs: 0 1px 2px #00000066;
-  --card-shadow: 0 1px 0 #ffffff08 inset, 0 12px 32px -18px #000000e6;
-  --raised: #191e1c;
-  --sunken: #080a09;
-  --line: #232a27;
-  --line-2: #343c39;
-  --rule: #e6ebe8;
-  --ink: #e6ebe8; --ink-2: #aab4ae; --ink-3: #87918c;
+:root.t-dark, :root[data-theme="dark"], .app.t-dark {
+  --bg: #0b0f0e; --panel: #131917; --raised: #18201d; --sunken: #0e1312;
+  --card-line: #27322e; --hover: #19221f;
+  --shadow-xs: 0 1px 2px #00000070;
+  --card-shadow: 0 1px 0 #ffffff0a inset, 0 12px 28px -16px #000000db;
+  --line: #222b28; --line-2: #35433e; --rule: #e8efec;
+  --ink: #ebf1ee; --ink-2: #b2bdb8; --ink-3: #8c9993;
 
-  --accent: #22c98a;
-  --accent-fill: #0b7a4b;
-  --on-accent: #ffffff;
-  --accent-bg: #10241b;
-  --cache: #7fcdb4;
-  --attn: #f08a4b;
-  --attn-fill: #b8460f; --on-attn: #ffffff;
-  --attn-bg: #26170e;
-  --bar: #59645f;
-  --bar-live: #22c98a;
-  --seg-off: #2a312e; --seg-on: #22c98a;
-  --focus: #f08a4b;
-  --scrim: #000000a6;
-  --shadow: #000000b3;
+  --accent: #27d190; --accent-fill: #0b7a4b; --accent-hover: #096a41; --on-accent: #ffffff; --accent-bg: #10261d;
+  --cache: #7cd1b8;
+  --attn: #f28c4e; --attn-fill: #b8440c; --attn-hover: #9e3909; --on-attn: #ffffff; --attn-bg: #261810;
+  --bar: #5d6b65; --bar-live: #27d190;
+  --seg-off: #26302d; --seg-on: #27d190;
+  --focus: #f28c4e; --scrim: #000000ab; --shadow: #000000b8;
 
-  --del-bg: #1f1314; --del-ink: #f1aaa6; --del-mark: #e5675f;
-  --add-bg: #0f1f17; --add-ink: #9fdfbd; --add-mark: #22c98a;
+  --del-bg: #211314; --del-ink: #f3ada9; --del-mark: #e5675f;
+  --add-bg: #0f2018; --add-ink: #a2e2c0; --add-mark: #27d190;
 
-  --plan-ink: #b3c6ff; --plan-line: #3d5594; --plan-bg: #121a2e;
-  --met-ink:  #f0c98a; --met-line:  #7d5a22; --met-bg:  #221a0d;
-  --unp-ink:  #c4ccc8; --unp-line:  #4a5350; --unp-bg:  #191e1c;
-  --free-ink: #9fdfbd; --free-line: #2d6e4e; --free-bg: #0f1f17;
-  --gpu-ink:  #9fd6e4; --gpu-line:  #2f6676; --gpu-bg:  #0f1d22;
-  --mac-ink:  #c4dd9c; --mac-line:  #556f34; --mac-bg:  #171f10;
+  --plan-ink: #b8c9e6; --plan-line: #364968; --plan-bg: #151d29;
+  --met-ink:  #dfc396; --met-line:  #5e4926; --met-bg:  #201a11;
+  --unp-ink:  #c2ccc7; --unp-line:  #434e49; --unp-bg:  #181f1d;
+  --free-ink: #a3d4c1; --free-line: #2d5949; --free-bg: #12211b;
+  --gpu-ink:  #a4cedb; --gpu-line:  #2e5461; --gpu-bg:  #121e23;
+  --mac-ink:  #bed1a3; --mac-line:  #485b31; --mac-bg:  #171f12;
 
   --strata-bedrock: #8fa9c9; --strata-bedrock-2: #6d87a8; --strata-bedrock-soft: #233042;
   --strata-deposit: #b5b37a; --strata-deposit-2: #95935e; --strata-deposit-soft: #302e18;
   --strata-turn: #b79a62; --strata-turn-alt: #8c7548; --strata-turn-old: #6f5c39; --strata-turn-soft: #2e2617;
-  --strata-ink: #1a1408;
-  --core-fill: #3fc79a;
-  --horizon: #b7a8ee; --horizon-soft: #1c1830;
+  --strata-ink: #1a1408; --core-fill: #3fc79a;
+  --horizon: #b5a8e8; --horizon-soft: #1c192e;
 }
+
+:root[data-density="compact"], :root[data-density="compact"] .app {
+  --radius: 6px; --radius-sm: 4px;
+  --ctrl-h: 31px; --ctrl-sm-h: 28px; --ctrl-lg-h: 38px;
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 18px;
+  --pad-page-x: 24px; --pad-page-y: 16px; --pad-card: 12px;
+  --row-pad-y: 9px; --row-pad-x: 14px;
+}
+
+:root[data-text="small"], :root[data-text="small"] .app { --ui-size: 14px; --label-size: 11.5px; --code-size: 11.5px; }
+:root[data-text="large"], :root[data-text="large"] .app { --ui-size: 16px; --label-size: 12.5px; --code-size: 13.5px; }

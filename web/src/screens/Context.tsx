@@ -16,7 +16,7 @@ import { useRoutes } from "../state/routes";
 import { useSession } from "../api/queries";
 import { useStore, useStoreSel } from "../state/store";
 import { useContextView } from "../state/useContextView";
-import { CoreColumn, Headline, overTimeNote, useCore, McpLedger, NotVisible, OverTime, ProvMeter, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
+import { CoreColumn, Headline, overTimeNote, useCore, McpLedger, NotVisible, OverTime, ProvMeter, ROW, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
 import { EditBar, EditProvider, LayerDrawer, useContextEdit } from "./context/Edit";
 import { Strip } from "./context/Strip";
 import { useSize } from "./context/useSize";
@@ -104,17 +104,17 @@ export function ContextScreen({ id }: { id: string }) {
               <span className="cx-where code">{[cwd, detail.data?.branch].filter(Boolean).join(" · ")}</span>
             </span>
             <span className="cx-live" role="status">
-              <i className={`cx-dot${live ? "" : " off"}`} aria-hidden="true" />
+              <i className={`cx-dot${!live ? " off" : error && !view ? " warn" : ""}`} aria-hidden="true" />
               {error && !view ? `Could not read: ${error}` : turn != null ? live ? <>updated {view?.latest_in_turn ? "during" : "after"} turn {turn} · <Ago since={changedAt} /></> : `ended after turn ${turn}` : live ? "waiting for the first turn" : view ? "session ended" : "reading…"}
             </span>
             <button type="button" className="cx-btn" onClick={() => void onRefresh()} disabled={busy || !live} aria-busy={busy || undefined} title={!live ? "The session has ended" : undefined}>
               <RefreshIcon />{busy ? "Refreshing…" : "Refresh"}
             </button>
           </div>
-          <div className="cx-h2"><Headline core={core} /><ProvMeter core={core} who={agentName} /></div>
-          <EditBar e={edit} who={agentName} live={live} running={!!view?.running} />
+          <div className="cx-h2"><Headline core={core} fallbackMax={fallbackMax} /><ProvMeter core={core} who={agentName} /></div>
+          <EditBar e={edit} who={agentName} live={live} running={!!view?.running} viewLoaded={view !== null} />
         </header>
-        <Body model={model} core={core} view={view} who={agentName} />
+        <Body model={model} core={core} view={view} who={agentName} fallbackMax={fallbackMax} />
         <NotVisible view={view} model={model} who={agentName} />
       </main>
       {edit.drawer && <LayerDrawer id={id} view={view} who={agentName} at={edit.drawer} onClose={edit.close} onOpen={edit.open} />}
@@ -124,36 +124,36 @@ export function ContextScreen({ id }: { id: string }) {
 }
 
 /** The same regions for every agent and every state; each sized to what the agent reports inside its region. */
-const Body = memo(function Body({ model, core, view, who }: { model: ContextModel | null; core: Core | null; view: ContextView | null; who: string }) {
-  // every card is as tall as what it holds; over time takes the rest (before the first turn it folds to its line)
+const Body = memo(function Body({ model, core, view, who, fallbackMax }: { model: ContextModel | null; core: Core | null; view: ContextView | null; who: string; fallbackMax: number | null }) {
+  // every card is as tall as what it holds; over time takes the rest (before turn 1, calm standby plots hold the exact same frame)
   const wait = !model;
   const s = startRows(model, view, core);
-  const rows = Math.min(8, Math.max(wait ? 1 : 3, s.rows.length + (s.deferred > 0 ? 1 : 0), wait ? 1 : turnRowsWanted(model, core)));
-  // card padding (9 + 10) + borders (2) + head (20 + 6) + the rows
-  const ledgerH = 47 + rows * 22;
+  const rows = Math.min(8, Math.max(wait ? 4 : 3, s.rows.length + (s.deferred > 0 ? 1 : 0), wait ? 4 : turnRowsWanted(model, core)));
+  // card padding (9 + 10) + borders (2) + head (24 + 6) + the rows
+  const ledgerH = 51 + rows * ROW;
   const [side, { h: sideH }] = useSize<HTMLDivElement>();
-  // the MCP list gets what is left after over time's minimum (120), the ledgers, the gaps and its own chrome (~92)
-  const mcpRows = Math.max(2, Math.min(12, Math.floor((sideH - 120 - ledgerH - 24 - 92) / 22)));
+  // the MCP list gets what is left after over time's minimum (160), the ledgers, the gaps and its own chrome (~102)
+  const mcpRows = Math.max(2, Math.min(10, Math.floor((sideH - 160 - ledgerH - 24 - 102) / ROW)));
   return (
     <div className="cx-body" data-panes="body">
       <section className="cx-card cx-core" aria-label="Core sample">
         <div className="cx-ct"><span className="lab">Core sample</span><span className="sum">oldest at the bottom</span></div>
         <CoreColumn core={core} />
       </section>
-      <div ref={side} className={`cx-side${wait ? " wait" : ""}`}>
+      <div ref={side} className="cx-side">
         <section className="cx-card cx-time" aria-label="Over time">
           <div className="cx-ct">
             <span className="lab">Over time</span>
-            {model && model.series.length > 0 && <span className="cx-leg"><span><i className="ln" />context per API call</span><span><i className="ch" />read from cache</span><span><i className="bd" />one band per turn</span></span>}
+            <span className="cx-leg"><span><i className="ln" />context per API call</span><span><i className="ch" />read from cache</span><span><i className="bd" />one band per turn</span></span>
             <span className="sum">{overTimeNote(model, core, who)}</span>
           </div>
-          {!wait && <OverTime model={model} threshold={core?.threshold ?? null} core={core} versions={view?.versions} />}
+          <OverTime model={model} threshold={core?.threshold ?? null} core={core} versions={view?.versions} fallbackMax={fallbackMax} />
         </section>
         <div className="cx-ledgers" data-panes="ledgers" style={{ height: ledgerH }}>
           <StartLedger model={model} view={view} core={core} />
           <TurnsLedger model={model} view={view} core={core} />
         </div>
-        <McpLedger view={view} who={who} maxRows={mcpRows} minRows={wait ? 1 : 2} />
+        <McpLedger view={view} who={who} maxRows={mcpRows} minRows={2} />
       </div>
     </div>
   );
