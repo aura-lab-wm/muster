@@ -193,21 +193,21 @@ const Steps = memo(function Steps({ core }: { core: Core }) {
   );
 });
 
+/** One shared empty list, so a missing series or trim list keeps the memoized geometry. */
+const NO_POINTS: never[] = [];
+
 const PerCall = memo(function PerCall({ model, threshold, versions, fallbackMax }: { model: ContextModel | null; threshold: number | null; versions?: ContextVersionMark[]; fallbackMax?: number | null }) {
   const opener = useOpener();
   const [ref, { w, h }] = useSize<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
   const pid = useId().replace(/:/g, "");
-  const s = model?.series ?? [];
+  const s = model?.series ?? NO_POINTS;
+  const trims = model?.trims ?? NO_POINTS;
   const W = Math.max(w, 240), H = Math.max(h, 60);
-  const g = growthGeometry(s, model?.trims ?? [], W, H, threshold);
+  // the geometry and every static mark are computed once per data or size change; hovering only redraws the crosshair
+  const g = useMemo(() => growthGeometry(s, trims, W, H, threshold), [s, trims, W, H, threshold]);
   // the versions as horizons: a dashed line where each took effect, its number at the top
-  const vx = versions?.length ? versionXs(s, versions, g.plot) : [];
-  // a tag only where it does not touch the one before it (a version's line always shows; its title names it)
-  let lastTag = -Infinity;
-  const tags = new Set<number>();
-  for (const v of [...vx].sort((a, b) => a.x - b.x)) { if (v.x - lastTag >= 30) { tags.add(v.n); lastTag = v.x; } }
-  const tagX = (x: number) => Math.min(Math.max(x, g.plot.l + 14), W - 14);
+  const vx = useMemo(() => (versions?.length ? versionXs(s, versions, g.plot) : []), [s, versions, g]);
   const n = s.length;
   const xAt = (i: number) => (n <= 1 ? g.plot.r : g.plot.l + (i / (n - 1)) * (g.plot.r - g.plot.l));
   const yAt = (v: number) => (g.top > 0 ? g.plot.t + (1 - Math.min(v, g.top) / g.top) * (g.plot.b - g.plot.t) : g.plot.b);
@@ -228,58 +228,70 @@ const PerCall = memo(function PerCall({ model, threshold, versions, fallbackMax 
   const tipText = hp ? `Turn ${hp.turn} · call ${(hi ?? 0) + 1}/${n} · ${tk(hp.total)}${hp.cache_read != null ? ` · ${tk(hp.cache_read)} cache` : ""}${hp.trimmed ? " · trimmed" : ""}` : "";
   const tipW = tipText ? Math.min(pw - 8, Math.max(120, tipText.length * 6.5 + 16)) : 0;
   const tipX = tipText ? Math.max(g.plot.l + 4, Math.min(g.plot.r - tipW - 4, hx - tipW / 2)) : 0;
+  const marks = useMemo(() => {
+    // a tag only where it does not touch the one before it (a version's line always shows; its title names it)
+    let lastTag = -Infinity;
+    const tags = new Set<number>();
+    for (const v of [...vx].sort((a, b) => a.x - b.x)) { if (v.x - lastTag >= 30) { tags.add(v.n); lastTag = v.x; } }
+    const tagX = (x: number) => Math.min(Math.max(x, g.plot.l + 14), W - 14);
+    return (
+      <>
+          <defs>
+            <linearGradient id={`${pid}-ot-ar`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" style={{ stopColor: "var(--core-fill)", stopOpacity: 0.24 }} />
+              <stop offset="100%" style={{ stopColor: "var(--core-fill)", stopOpacity: 0.02 }} />
+            </linearGradient>
+          </defs>
+          {g.bands.map((b, i) => (
+            <g key={b.turn}>
+              <rect className={`ot-band${b.alt ? " alt" : ""}`} x={b.x1} y={g.plot.t} width={Math.max(0, b.x2 - b.x1)} height={Math.max(0, ph)} />
+              {i > 0 && <line className="ot-bsep" x1={b.x1} x2={b.x1} y1={g.plot.t} y2={g.plot.b} />}
+            </g>
+          ))}
+          {n === 0 && ph >= 24 && <g aria-hidden="true">
+            {[0.25, 0.5, 0.75, 1].map((f) => <line key={f} className="ot-gr" x1={g.plot.l} x2={g.plot.r} y1={g.plot.b - ph * f} y2={g.plot.b - ph * f} />)}
+            {[0.25, 0.5, 0.75].map((f) => <line key={f} className="ot-bsep" x1={g.plot.l + pw * f} x2={g.plot.l + pw * f} y1={g.plot.t} y2={g.plot.b} />)}
+          </g>}
+          {g.grid.map((y, i) => <line key={i} className={i === 0 ? "ot-axis" : "ot-gr"} x1={g.plot.l} x2={g.plot.r} y1={y} y2={y} />)}
+          {g.limitY != null && <line className="cs-limit" x1={g.plot.l} x2={g.plot.r} y1={g.limitY} y2={g.limitY} />}
+          {g.area && <path className="ot-ar" style={{ fill: `url(#${pid}-ot-ar)` }} d={g.area} />}
+          {g.cache && <path className="ot-cache" d={g.cache} />}
+          {g.line && <path className="ot-line" d={g.line} />}
+          {n >= 2 && n <= 40 && s.slice(0, -1).map((p, i) => <circle key={`p${i}`} className="ot-pt" cx={xAt(i)} cy={yAt(p.total)} r="2" />)}
+          {g.trims.map((t, i) => <g key={`t${i}`}><line className="ot-tl" x1={t.x} x2={t.x} y1={Math.min(t.y0, t.y) - 2} y2={t.y} /><circle className="ot-td" cx={t.x} cy={t.y} r="3" /></g>)}
+          {g.compactions.map((t, i) => <g key={`c${i}`}><line className="ot-cl" x1={t.x} x2={t.x} y1={t.y0} y2={t.y} /><rect className="ot-cd" x={t.x - 3} y={t.y - 3} width="6" height="6" /></g>)}
+          {g.last && <g>
+            <circle className="ot-last-ring" cx={g.last.x} cy={g.last.y} r="6" />
+            <circle className="ot-last" cx={g.last.x} cy={g.last.y} r="3.2" />
+          </g>}
+          {vx.map((v) => (
+            <g key={`v${v.n}`} className="ot-v" data-version={v.n} {...(opener ? opener({ kind: "versions", n: v.n }) : {})}>
+              <title>{`v${v.n}: ${v.summary}`}</title>
+              <line className="ot-vl" x1={v.x} x2={v.x} y1={g.plot.t - 6} y2={g.plot.b} />
+              <circle className="ot-vd" cx={v.x} cy={g.plot.b} r="2.2" />
+              {tags.has(v.n) && <rect className="ot-vt" x={tagX(v.x) - 13} y={g.plot.t - 21} width={26} height={15} rx={3} />}
+              {tags.has(v.n) && <text className="ot-vn" textAnchor="middle" x={tagX(v.x)} y={g.plot.t - 10}>{`v${v.n}`}</text>}
+            </g>
+          ))}
+          {g.texts.map((t) => <Txt key={t.id} t={t} />)}
+          {n === 0 && <>
+            {ph >= 28 && <text className="t3" textAnchor="end" x={g.plot.l - 6} y={g.plot.b + 3}>0</text>}
+            {ph >= 36 && standbyMax != null && <text className="t3" textAnchor="end" x={g.plot.l - 6} y={g.plot.t + 4}>{tk(standbyMax)}</text>}
+            {ph >= 64 && <g aria-hidden="true">
+              <line className="ot-bsep" x1={cx - 34} x2={cx - 13} y1={cy - 10} y2={cy - 10} />
+              <line className="ot-bsep" x1={cx + 13} x2={cx + 34} y1={cy - 10} y2={cy - 10} />
+              <circle className="ot-empty-ring" cx={cx} cy={cy - 10} r="9" />
+              <circle className="ot-empty-dot" cx={cx} cy={cy - 10} r="2.5" />
+            </g>}
+            <text className="t3" textAnchor="middle" x={cx} y={ph >= 64 ? cy + 14 : cy + 4}>{model ? "No per-call context reported" : "API calls & cache reads plot from turn 1"}</text>
+          </>}
+      </>
+    );
+  }, [g, vx, n, s, W, pid, opener, model, standbyMax, ph, pw, cx, cy]); // xAt / yAt read only g and n; hover is not a dependency
   return (
     <div ref={ref} className="cs-time">
       {h >= 44 && <svg width={W} height={H} role="img" aria-label={s.length ? `Context per API call over ${plural(model?.turns ?? 0, "turn")}` : "No API call measured yet"} onPointerMove={n > 0 ? onMove : undefined} onPointerLeave={hover !== null ? () => setHover(null) : undefined}>
-        <defs>
-          <linearGradient id={`${pid}-ot-ar`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" style={{ stopColor: "var(--core-fill)", stopOpacity: 0.24 }} />
-            <stop offset="100%" style={{ stopColor: "var(--core-fill)", stopOpacity: 0.02 }} />
-          </linearGradient>
-        </defs>
-        {g.bands.map((b, i) => (
-          <g key={b.turn}>
-            <rect className={`ot-band${b.alt ? " alt" : ""}`} x={b.x1} y={g.plot.t} width={Math.max(0, b.x2 - b.x1)} height={Math.max(0, ph)} />
-            {i > 0 && <line className="ot-bsep" x1={b.x1} x2={b.x1} y1={g.plot.t} y2={g.plot.b} />}
-          </g>
-        ))}
-        {n === 0 && ph >= 24 && <g aria-hidden="true">
-          {[0.25, 0.5, 0.75, 1].map((f) => <line key={f} className="ot-gr" x1={g.plot.l} x2={g.plot.r} y1={g.plot.b - ph * f} y2={g.plot.b - ph * f} />)}
-          {[0.25, 0.5, 0.75].map((f) => <line key={f} className="ot-bsep" x1={g.plot.l + pw * f} x2={g.plot.l + pw * f} y1={g.plot.t} y2={g.plot.b} />)}
-        </g>}
-        {g.grid.map((y, i) => <line key={i} className={i === 0 ? "ot-axis" : "ot-gr"} x1={g.plot.l} x2={g.plot.r} y1={y} y2={y} />)}
-        {g.limitY != null && <line className="cs-limit" x1={g.plot.l} x2={g.plot.r} y1={g.limitY} y2={g.limitY} />}
-        {g.area && <path className="ot-ar" style={{ fill: `url(#${pid}-ot-ar)` }} d={g.area} />}
-        {g.cache && <path className="ot-cache" d={g.cache} />}
-        {g.line && <path className="ot-line" d={g.line} />}
-        {n >= 2 && n <= 40 && s.slice(0, -1).map((p, i) => <circle key={`p${i}`} className="ot-pt" cx={xAt(i)} cy={yAt(p.total)} r="2" />)}
-        {g.trims.map((t, i) => <g key={`t${i}`}><line className="ot-tl" x1={t.x} x2={t.x} y1={Math.min(t.y0, t.y) - 2} y2={t.y} /><circle className="ot-td" cx={t.x} cy={t.y} r="3" /></g>)}
-        {g.compactions.map((t, i) => <g key={`c${i}`}><line className="ot-cl" x1={t.x} x2={t.x} y1={t.y0} y2={t.y} /><rect className="ot-cd" x={t.x - 3} y={t.y - 3} width="6" height="6" /></g>)}
-        {g.last && <g>
-          <circle className="ot-last-ring" cx={g.last.x} cy={g.last.y} r="6" />
-          <circle className="ot-last" cx={g.last.x} cy={g.last.y} r="3.2" />
-        </g>}
-        {vx.map((v) => (
-          <g key={`v${v.n}`} className="ot-v" data-version={v.n} {...(opener ? opener({ kind: "versions", n: v.n }) : {})}>
-            <title>{`v${v.n}: ${v.summary}`}</title>
-            <line className="ot-vl" x1={v.x} x2={v.x} y1={g.plot.t - 6} y2={g.plot.b} />
-            <circle className="ot-vd" cx={v.x} cy={g.plot.b} r="2.2" />
-            {tags.has(v.n) && <rect className="ot-vt" x={tagX(v.x) - 13} y={g.plot.t - 21} width={26} height={15} rx={3} />}
-            {tags.has(v.n) && <text className="ot-vn" textAnchor="middle" x={tagX(v.x)} y={g.plot.t - 10}>{`v${v.n}`}</text>}
-          </g>
-        ))}
-        {g.texts.map((t) => <Txt key={t.id} t={t} />)}
-        {n === 0 && <>
-          {ph >= 28 && <text className="t3" textAnchor="end" x={g.plot.l - 6} y={g.plot.b + 3}>0</text>}
-          {ph >= 36 && standbyMax != null && <text className="t3" textAnchor="end" x={g.plot.l - 6} y={g.plot.t + 4}>{tk(standbyMax)}</text>}
-          {ph >= 64 && <g aria-hidden="true">
-            <line className="ot-bsep" x1={cx - 34} x2={cx - 13} y1={cy - 10} y2={cy - 10} />
-            <line className="ot-bsep" x1={cx + 13} x2={cx + 34} y1={cy - 10} y2={cy - 10} />
-            <circle className="ot-empty-ring" cx={cx} cy={cy - 10} r="9" />
-            <circle className="ot-empty-dot" cx={cx} cy={cy - 10} r="2.5" />
-          </g>}
-          <text className="t3" textAnchor="middle" x={cx} y={ph >= 64 ? cy + 14 : cy + 4}>{model ? "No per-call context reported" : "API calls & cache reads plot from turn 1"}</text>
-        </>}
+        {marks}
         {hp && <g className="ot-hv" pointerEvents="none">
           <line className="ot-hv-ln" x1={hx} x2={hx} y1={g.plot.t} y2={g.plot.b} />
           <circle className="ot-hv-pt" cx={hx} cy={hy} r="5" />

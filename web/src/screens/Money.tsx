@@ -244,6 +244,9 @@ export function MoneyScreen() {
   const incomplete = d ? incompleteOf(d) : null;
   const topWin = d?.plan_windows.reduce<WindowX | null>((best, w) => (!best || w.used_pct > best.used_pct ? w : best), null) ?? null;
   const totalCredit = d ? d.balances.reduce((s, b) => s + b.usd, 0) : 0;
+  // the two summaries carry the freshness of what they summarize: an old or failed read is said, never hidden
+  const topWinStale = !!topWin && isStale(topWin.age_s, topWin.stale);
+  const staleCredit = d ? d.balances.filter((b) => !!b.error || isStale(b.age_s, b.stale)).length : 0;
 
   const statsAside = (
     <div className="ph-stats">
@@ -259,11 +262,11 @@ export function MoneyScreen() {
       </div>
       <div className={`ph-stat${topWin && topWin.used_pct >= 80 ? " attn" : ""}`}>
         {d ? <b>{topWin ? `${Math.round(topWin.used_pct)}%` : "–"}</b> : <Skeleton w={64} h={28} />}
-        <span className="lbl">{topWin ? `${topWin.provider_label ?? topWin.provider} ${topWin.label ?? topWin.window} used` : "Peak plan window"}</span>
+        <span className="lbl">{topWin ? <>{`${topWin.provider_label ?? topWin.provider} ${topWin.label ?? topWin.window} used`}{topWinStale && <> · <span className="mn-stale">Stale</span></>}</> : "Peak plan window"}</span>
       </div>
       <div className="ph-stat">
         {d ? <b>{d.balances.length ? usd(totalCredit) : "–"}</b> : <Skeleton w={88} h={28} />}
-        <span className="lbl">{d && d.balances.length ? `Credit · ${d.balances.length} ${d.balances.length === 1 ? "provider" : "providers"}` : "Provider credit"}</span>
+        <span className="lbl">{d && d.balances.length ? <>{`Credit · ${d.balances.length} ${d.balances.length === 1 ? "provider" : "providers"}`}{staleCredit > 0 && <> · <span className="mn-stale">{staleCredit === d.balances.length ? "Stale" : `${staleCredit} stale`}</span></>}</> : "Provider credit"}</span>
       </div>
     </div>
   );

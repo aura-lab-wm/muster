@@ -41,7 +41,7 @@ export function RoutesScreen() {
   const { docs, settled } = useRouteDocsSettled(agents.map((a) => a.name));
   const loadingRoutes = !settled;
   // Default to "every" so #/routes immediately presents the full-width provider & model overview at a glance.
-  const [modeChoice, setMode] = useState<"live" | "every">("every");
+  const [modeChoice, setMode] = useState<"live" | "every">("live");
   const [on, setOn] = useState<Record<Billing, boolean>>({ plan: true, metered: true, gpu: true, free: true, local: false, unpriced: true });
   const [hon, setHon] = useState<Record<Health, boolean>>({ ok: true, cold: true, down: true });
   const [selId, setSelId] = useState<string | null>(null);

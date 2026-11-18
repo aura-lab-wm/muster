@@ -82,7 +82,7 @@
   --horizon: #b5a8e8; --horizon-soft: #1c192e;
 }
 
-:root[data-density="compact"] {
+:root[data-density="compact"], :root[data-density="compact"] .app {
   --radius: 6px; --radius-sm: 4px;
   --ctrl-h: 31px; --ctrl-sm-h: 28px; --ctrl-lg-h: 38px;
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 18px;
@@ -90,5 +90,5 @@
   --row-pad-y: 9px; --row-pad-x: 14px;
 }
 
-:root[data-text="small"] { --ui-size: 14px; --label-size: 11.5px; --code-size: 11.5px; }
-:root[data-text="large"] { --ui-size: 16px; --label-size: 12.5px; --code-size: 13.5px; }
+:root[data-text="small"], :root[data-text="small"] .app { --ui-size: 14px; --label-size: 11.5px; --code-size: 11.5px; }
+:root[data-text="large"], :root[data-text="large"] .app { --ui-size: 16px; --label-size: 12.5px; --code-size: 13.5px; }

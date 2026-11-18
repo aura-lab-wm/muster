@@ -159,20 +159,22 @@
 .sx-thead .t { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 .sx-thead .hz-line { flex: 1 1 24px; height: 1px; background: var(--line-2); }
 .sx-thead .ts { font-family: var(--code); font-size: 11.5px; color: var(--ink-3); }
-.sx-msg { display: grid; grid-template-columns: minmax(80px, max-content) minmax(0, 1fr); gap: 14px; margin-bottom: 12px; }
+.sx-msg { display: grid; grid-template-columns: minmax(80px, max-content) minmax(0, 1fr); gap: 14px; margin-bottom: 10px; }
 .sx-msg .w { padding-top: 2px; display: grid; white-space: nowrap; text-transform: none; letter-spacing: 0; font-size: 13px; font-weight: 600; color: var(--ink-2); align-self: start; }
 .sx-msg .w > * { grid-area: 1 / 1; }
 .sx-ghost { visibility: hidden; height: 0; overflow: hidden; }
 /* the live end stays where the reader scrolled to; this puts them back on it */
 .sx-jump { position: sticky; bottom: 10px; display: flex; align-items: center; gap: 6px; margin: 8px auto 0; background: var(--raised); border: 1px solid var(--accent); color: var(--ink); box-shadow: 0 4px 14px var(--shadow); z-index: 2; }
-.sx-msg.user { margin: 4px 0 14px; }
+.sx-msg.user { margin: 2px 0 10px; }
 .sx-msg.user .w { color: var(--ink); font-weight: 650; }
 .sx-msg.user.steer .w { color: var(--attn); }
 .sx-msg .usr { padding: 1px 0 1px 12px; border-left: 2.5px solid var(--ink-3); min-width: 0; }
 .sx-msg.steer .usr { border-left-color: var(--attn); }
-.sx-msg .usr p { margin: 0; font-size: 15.5px; font-weight: 500; line-height: 1.5; color: var(--ink); max-width: 78ch; }
+.sx-msg .usr p { margin: 0; font-size: 15px; font-weight: 500; line-height: 1.55; color: var(--ink); }
 .sx-msg .w.cl { color: var(--ink); }
-.sx-msg p { margin: 0 0 9px; line-height: 1.6; font-size: 15px; color: var(--ink); white-space: pre-wrap; max-width: 78ch; }
+/* the transcript uses the stage's full width (no prose measure: empty gutters read as wasted space, and narrower lines
+   make a long history taller and slower to lay out) */
+.sx-msg p { margin: 0 0 8px; line-height: 1.55; font-size: 15px; color: var(--ink); white-space: pre-wrap; }
 .sx-msg .ag > p:last-child { margin-bottom: 2px; }
 .sx-msg .ag p { color: var(--ink); }
 .sx-msg code.c { font-size: 12.5px; padding: 1px 5px; border-radius: 3px; border: 1px solid var(--line); }
