@@ -90,18 +90,25 @@ async fn an_old_generation_s_late_error_never_marks_the_replacement() {
         at(&held, "held error") < at(&started, "replacement start"),
         "the old generation's error landed after the replacement started"
     );
-    let mut d = json!(null);
-    for _ in 0..50 {
+    // the replacement's version commits from its init, asynchronously: it can land after the
+    // turn's end, so wait for it, then for the session to settle (idle, two turns, gate ready)
+    let committed = |m: &Value| is_event(m, &id, "context_version");
+    if !seen.iter().any(committed) {
+        ws.until(committed).await;
+    }
+    let (mut d, mut e) = (json!(null), json!(null));
+    for _ in 0..100 {
         d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
-        if d["status"] != "streaming" {
+        e = s
+            .get_json(&format!("/api/v1/sessions/{id}/context/edit"))
+            .await;
+        let turns = d["turns"].as_array().map_or(0, |t| t.len());
+        if d["status"] != "streaming" && turns == 2 && e["gate"] == "ready" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(d["turns"].as_array().map_or(0, |t| t.len()), 2, "{d}");
-    let e = s
-        .get_json(&format!("/api/v1/sessions/{id}/context/edit"))
-        .await;
     assert_eq!(e["gate"], "ready", "{e}");
     assert_eq!(
         d["status"], "idle",
