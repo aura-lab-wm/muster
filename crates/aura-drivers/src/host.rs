@@ -187,6 +187,11 @@ impl Host {
                 }
                 let now = {
                     let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
+                    // the exited leader still holds its pid (seen, not reaped), so its group is
+                    // still its own: whatever it left running in it (MCP servers, tools) goes now
+                    if pid != 0 && !*g {
+                        proc::kill_group(pid);
+                    }
                     *g = true;
                     child.try_wait()
                 };
@@ -292,6 +297,60 @@ mod tests {
     fn sh(script: &str) -> Host {
         let argv = ["/bin/sh", "-c", script].map(String::from);
         Host::spawn(&argv, &std::env::temp_dir(), &[]).unwrap()
+    }
+
+    fn gone(pid: i32) -> bool {
+        // SAFETY: signal 0 only asks whether the pid exists
+        (0..100).any(|_| {
+            let dead = unsafe { libc::kill(pid, 0) } != 0;
+            if !dead {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            dead
+        })
+    }
+
+    fn spawned_child(marker: &std::path::Path) -> i32 {
+        for _ in 0..100 {
+            if let Ok(s) = std::fs::read_to_string(marker) {
+                if let Ok(p) = s.trim().parse() {
+                    return p;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the descendant never wrote its pid");
+    }
+
+    /// A leader that exits on its own leaves no descendant of its group running: the group is
+    /// killed while the exited leader still holds its pid (seen, not yet reaped), then it is
+    /// reaped. Also when a kill races the exit.
+    #[tokio::test]
+    async fn an_exited_leader_takes_its_descendants_along() {
+        let d = tempfile::tempdir().unwrap();
+        for (i, race) in [false, true].into_iter().enumerate() {
+            let marker = d.path().join(format!("child{i}.pid"));
+            let mut h = sh(&format!(
+                "sleep 30 & echo $! > '{}'; sleep 0.2; exit 0",
+                marker.display()
+            ));
+            let child = spawned_child(&marker);
+            if race {
+                for _ in 0..20 {
+                    h.kill_group();
+                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                }
+            }
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut h.exit)
+                .await
+                .expect("the leader's exit is seen");
+            h.mark_reaped();
+            h.kill_group();
+            assert!(
+                gone(child),
+                "race={race}: the descendant {child} outlived its leader"
+            );
+        }
     }
 
     /// The gate is shut before the child is reaped: once its exit is known, nothing may signal
