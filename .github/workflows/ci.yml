@@ -42,6 +42,12 @@ jobs:
           python-version: "3.12"
       - name: Fixture interpreter
         run: python --version
+      # Windows only: link with LLVM's lld-link (preinstalled on windows-latest) instead of link.exe.
+      # Measured on windows-latest, `cargo nextest run --no-run` of the workspace (cold): link.exe 256 s
+      # vs lld-link 197 s with the same debug setting. Set before rust-cache so it is part of the cache key.
+      - name: Use lld-link
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-Clinker=lld-link" >> "$GITHUB_ENV"
       # Swatinem/rust-cache v2.9.3. Keyed on Cargo.lock, the toolchain and the CARGO_* env, and it drops
       # the workspace crates' own artifacts before saving, so the saved cache holds third-party
       # dependencies only. The e2e job restores this same cache (shared-key) and does not save.
@@ -99,6 +105,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # Windows only: link with LLVM's lld-link (preinstalled on windows-latest) instead of link.exe.
+      # Measured (see the rust job) on windows-latest, `cargo nextest run --no-run` of the workspace (cold): link.exe 256 s
+      # vs lld-link 197 s with the same debug setting. Set before rust-cache so it is part of the cache key.
+      - name: Use lld-link
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-Clinker=lld-link" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: dev
