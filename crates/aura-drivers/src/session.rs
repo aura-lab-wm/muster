@@ -246,7 +246,7 @@ fn driver_gen(
     probation: bool,
     id: u64,
     state: &Arc<tokio::sync::watch::Sender<AgentState>>,
-) -> (AnyDriver, GenRef) {
+) -> (AnyDriver, GenRef, JoinHandle<()>) {
     let (tx, rx) = mpsc::channel::<Event>(1024);
     let g: GenRef = Arc::new(Mutex::new(Gen {
         id,
@@ -259,8 +259,8 @@ fn driver_gen(
         a.ended = false;
         a.why = None;
     });
-    relay(rx, out.clone(), g.clone(), state.clone());
-    (AnyDriver::new(kind, tx), g)
+    let r = relay(rx, out.clone(), g.clone(), state.clone());
+    (AnyDriver::new(kind, tx), g, r)
 }
 
 enum SCmd {
@@ -366,6 +366,11 @@ struct Runner {
     drv_tx: mpsc::Sender<Event>,
     /// The running agent's process, for its exit (see [`Gen`]).
     gen: GenRef,
+    /// The running generation's relay, and the relays of replaced generations that have not
+    /// finished yet: a new agent starts only once every older relay has ended (nothing an old
+    /// generation still holds can land after the new one's first event).
+    relay: Option<JoinHandle<()>>,
+    old_relays: Vec<JoinHandle<()>>,
     next_gen: u64,
     agent_state: Arc<tokio::sync::watch::Sender<AgentState>>,
     native_steer: bool,
@@ -531,16 +536,33 @@ impl Runner {
             Ok(_) => {}
         }
         self.next_gen += 1;
-        let (d, g) = driver_gen(
+        let (d, g, r) = driver_gen(
             self.kind,
             &self.drv_tx,
             true,
             self.next_gen,
             &self.agent_state,
         );
-        self.driver = d;
+        // the old driver (and with it the last sender to its relay) goes; its relay is drained
+        // before the new agent starts
+        drop(std::mem::replace(&mut self.driver, d));
         self.gen = g;
+        self.old_relays.extend(self.relay.replace(r));
+        self.drain_old_relays().await?;
         self.driver.start(spec).await
+    }
+
+    /// Wait (bounded) until every replaced generation's relay has ended. Not ended in time: the
+    /// ones left stay owned (waited for again next time) and nothing is started.
+    async fn drain_old_relays(&mut self) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + kill_wait();
+        while let Some(mut h) = self.old_relays.pop() {
+            if tokio::time::timeout_at(deadline, &mut h).await.is_err() {
+                self.old_relays.push(h);
+                bail!("the replaced agent's events did not finish arriving; nothing was started");
+            }
+        }
+        Ok(())
     }
 
     /// See [`SCmd::KillAgent`].
@@ -924,7 +946,8 @@ impl Session {
         };
 
         let agent_state = Arc::new(tokio::sync::watch::channel(AgentState::default()).0);
-        let (mut driver, gen) = driver_gen(p.manifest.driver, &drv_tx, false, 0, &agent_state);
+        let (mut driver, gen, relay) =
+            driver_gen(p.manifest.driver, &drv_tx, false, 0, &agent_state);
         let started = record::now();
         // The agent's `--version` runs next to its start, for the launch rows, instead of before it.
         let version = tokio::task::spawn_blocking(p.version_reader());
@@ -1051,6 +1074,8 @@ impl Session {
             kind: p.manifest.driver,
             drv_tx,
             gen,
+            relay: Some(relay),
+            old_relays: Vec::new(),
             next_gen: 0,
             agent_state: agent_state.clone(),
             native_steer: p.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
