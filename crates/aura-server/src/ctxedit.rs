@@ -892,6 +892,13 @@ pub(crate) fn on_event(st: &Arc<AppState>, lv: &Arc<Live>, ev: &aura_core::event
             _ => return,
         }
     };
+    // The replacement's init on the conversation it resumed: an error the session holds came
+    // from before it (the replaced generation; a retired generation's later events never arrive),
+    // so it is cleared HERE, at this event's place in the stream. The replacement's own errors
+    // come after it and are kept. (The error stays in the transcript.)
+    if agent_session_id.as_deref() == Some(sid.as_str()) {
+        lock(&lv.state).fatal = false;
+    }
     let (st, lv) = (st.clone(), lv.clone());
     let got = agent_session_id.clone();
     let n = version.n;
@@ -914,9 +921,6 @@ pub(crate) fn on_event(st: &Arc<AppState>, lv: &Arc<Live>, ev: &aura_core::event
                         *g = EditGate::Ready;
                     }
                 }
-                // a verified replacement runs now: the failed generation's error stays in the
-                // transcript, not in the session's state
-                lock(&lv.state).fatal = false;
                 // the restarted agent is the session's from here (its exit is the session's end)
                 if let Some(sess) = lv.session.lock().await.as_mut() {
                     sess.confirm_restart().await;
