@@ -40,7 +40,8 @@ export function RoutesScreen() {
   // filters land once instead of moving as each agent's routes arrive.
   const { docs, settled } = useRouteDocsSettled(agents.map((a) => a.name));
   const loadingRoutes = !settled;
-  // Default to "every" so #/routes immediately presents the full-width provider & model overview at a glance.
+  // Opens on the live sessions and their options when any are live (the provider board is one click away, and it is the
+  // view when nothing is live); the board on a first visit cost more than this view (perf.mjs switch, 2026-11-18).
   const [modeChoice, setMode] = useState<"live" | "every">("live");
   const [on, setOn] = useState<Record<Billing, boolean>>({ plan: true, metered: true, gpu: true, free: true, local: false, unpriced: true });
   const [hon, setHon] = useState<Record<Health, boolean>>({ ok: true, cold: true, down: true });
