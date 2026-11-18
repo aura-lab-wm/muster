@@ -530,6 +530,10 @@ impl Runner {
         self.gen.lock().unwrap_or_else(|x| x.into_inner()).retired = true;
         // bounded: a kill that is not confirmed in time is reported, never waited on for good
         let killed = match tokio::time::timeout(kill_wait(), self.driver.kill()).await {
+            Ok(Ok(info)) if info.group_unconfirmed => Err(
+                "its exit could not be observed safely, so what it left running is not confirmed ended"
+                    .to_string(),
+            ),
             Ok(Ok(_)) => Ok(()),
             Ok(Err(e)) => Err(format!("{e:#}")),
             Err(_) => Err(format!(

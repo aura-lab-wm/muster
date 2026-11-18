@@ -191,6 +191,10 @@ pub struct SessionInfo {
 pub struct ExitInfo {
     pub code: Option<i32>,
     pub signal: Option<i32>,
+    /// The leader's exit could not be observed safely, so its process group was not signalled:
+    /// whatever it left running is not confirmed ended.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub group_unconfirmed: bool,
     /// The process group had to be killed (it did not exit within the grace period).
     pub killed: bool,
     /// Payloads seen but not mapped to an event, by name. Counted, never silently dropped.

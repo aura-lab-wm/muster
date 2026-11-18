@@ -391,8 +391,10 @@ mod imp {
 }
 
 /// Unix: block until the child `pid` has exited WITHOUT reaping it (`waitid` with `WNOWAIT`): its
-/// pid, and so its process group, stay taken until the caller reaps it. Elsewhere: returns at once.
-pub fn wait_exited_unreaped(pid: u32) {
+/// pid, and so its process group, stay taken until the caller reaps it. An error (anything but
+/// an interrupted wait) means that is NOT known: the caller must not act as if the exited child
+/// still held its pid. Elsewhere: Ok at once.
+pub fn wait_exited_unreaped(pid: u32) -> std::io::Result<()> {
     #[cfg(unix)]
     loop {
         // SAFETY: waitid only fills `info`; WNOWAIT leaves the child waitable.
@@ -406,10 +408,11 @@ pub fn wait_exited_unreaped(pid: u32) {
             )
         };
         if r != 0 {
-            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
-            return;
+            return Err(e);
         }
         // macOS also reports a STOPPED child here (SIGSTOP), though only WEXITED was asked: that
         // is not an exit. The report is not consumed (WNOWAIT), so it is asked again shortly.
@@ -417,12 +420,15 @@ pub fn wait_exited_unreaped(pid: u32) {
             info.si_code,
             libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
         ) {
-            return;
+            return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     #[cfg(not(unix))]
-    let _ = pid;
+    {
+        let _ = pid;
+        Ok(())
+    }
 }
 
 /// The child was reaped: drop its kill switch. Windows closes the job (ending any straggler).

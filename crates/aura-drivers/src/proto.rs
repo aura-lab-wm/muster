@@ -715,7 +715,7 @@ async fn actor<P: Proto>(
                     killed = true;
                     if status.is_none() {
                         let st = (&mut host.exit).await;
-                        status = Some(st.unwrap_or(Status { code: None, signal: None }));
+                        status = Some(st.unwrap_or(Status::default()));
                     }
                 }
                 Some(Req::Cmd(c)) => { p.command(c, &mut cx); after_step!(); }
@@ -749,7 +749,7 @@ async fn actor<P: Proto>(
                 }
             },
             st = &mut host.exit, if status.is_none() => {
-                status = Some(st.unwrap_or(Status { code: None, signal: None }));
+                status = Some(st.unwrap_or(Status::default()));
             },
             _ = sleep => {
                 if closing.is_some() {
@@ -758,7 +758,7 @@ async fn actor<P: Proto>(
                     closing = None; // the exit arrives next
                     if status.is_none() {
                         let st = (&mut host.exit).await;
-                        status = Some(st.unwrap_or(Status { code: None, signal: None }));
+                        status = Some(st.unwrap_or(Status::default()));
                     }
                 } else {
                     handshake_failed = Some("handshake timed out".into());
@@ -766,7 +766,7 @@ async fn actor<P: Proto>(
                     killed = true;
                     if status.is_none() {
                         let st = (&mut host.exit).await;
-                        status = Some(st.unwrap_or(Status { code: None, signal: None }));
+                        status = Some(st.unwrap_or(Status::default()));
                     }
                 }
             },
@@ -797,10 +797,7 @@ async fn actor<P: Proto>(
         }
     }
     host.mark_reaped();
-    let st = status.unwrap_or(Status {
-        code: None,
-        signal: None,
-    });
+    let st = status.unwrap_or_default();
     let was_closing = !cmds_open;
     p.on_exit(&mut cx);
     if let Some(ready) = ready_tx.take() {
@@ -842,6 +839,7 @@ async fn actor<P: Proto>(
         code: st.code,
         signal: st.signal,
         killed,
+        group_unconfirmed: st.group_unconfirmed,
         unmapped: std::mem::take(&mut cx.unmapped),
     }
 }

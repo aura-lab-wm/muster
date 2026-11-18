@@ -19,10 +19,13 @@ pub enum In {
     Eof,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Status {
     pub code: Option<i32>,
     pub signal: Option<i32>,
+    /// The leader's exit could not be observed before its reap (the unreaped wait failed), so its
+    /// process group was NOT signalled: whatever it left running is not confirmed ended.
+    pub group_unconfirmed: bool,
 }
 
 enum W {
@@ -186,19 +189,25 @@ impl Host {
         tokio::spawn(async move {
             // the exit is seen first without reaping (the pid stays taken), then reaped under the
             // gate: nothing signals the pid or its group from then on
+            let unconfirmed: bool;
             #[cfg(unix)]
             let r = {
-                if pid != 0 {
-                    let _ =
-                        tokio::task::spawn_blocking(move || proc::wait_exited_unreaped(pid)).await;
-                }
+                // seen exited and still unreaped: only then does the pid (and so the group) stay
+                // the leader's; a failed wait leaves that unknown
+                let seen = pid != 0
+                    && matches!(
+                        tokio::task::spawn_blocking(move || proc::wait_exited_unreaped(pid)).await,
+                        Ok(Ok(()))
+                    );
                 let now = {
                     let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
                     // the exited leader still holds its pid (seen, not reaped), so its group is
-                    // still its own: whatever it left running in it (MCP servers, tools) goes now
-                    if pid != 0 && !*g {
+                    // still its own: whatever it left running in it (MCP servers, tools) goes now.
+                    // Not seen: no signal by number (fail closed: the group is unconfirmed)
+                    if seen && !*g {
                         proc::kill_group(pid);
                     }
+                    unconfirmed = pid != 0 && !seen;
                     *g = true;
                     child.try_wait()
                 };
@@ -211,6 +220,7 @@ impl Host {
             // until the Host lets go of it; the kill goes to its own Job object
             #[cfg(not(unix))]
             let r = {
+                unconfirmed = false;
                 let r = child.wait().await;
                 *gate.lock().unwrap_or_else(|e| e.into_inner()) = true;
                 r
@@ -219,10 +229,11 @@ impl Host {
                 Ok(s) => Status {
                     code: s.code(),
                     signal: proc::exit_signal(&s),
+                    group_unconfirmed: unconfirmed,
                 },
                 Err(_) => Status {
-                    code: None,
-                    signal: None,
+                    group_unconfirmed: unconfirmed,
+                    ..Status::default()
                 },
             };
             let _ = etx.send(st);
@@ -341,6 +352,19 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("the descendant never wrote its pid");
+    }
+
+    /// The unreaped wait says when it could not wait: a pid that is not our child is an error,
+    /// never a quiet "it exited" (the group of a pid we do not hold must not be signalled).
+    #[test]
+    fn the_unreaped_wait_reports_what_it_could_not_observe() {
+        assert!(proc::wait_exited_unreaped(1).is_err());
+        let mut c = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        assert!(proc::wait_exited_unreaped(c.id()).is_ok());
+        let _ = c.wait();
     }
 
     /// A leader that exits on its own leaves no descendant of its group running: the group is
