@@ -104,6 +104,9 @@ export interface SessionState {
   family: Family;
   /** The agent reports usage per API call (the Claude stream driver), not as turn snapshots. */
   perCall: boolean;
+  /** Where the latest agent init came: the transcript position right after it and its turn. A context version applied
+   *  through a restart is confirmed there, and its commit (so its event) can trail that turn. */
+  initAt: { item: number; turn: number } | null;
 }
 
 export function initSession(id: string): SessionState {
@@ -112,7 +115,7 @@ export function initSession(id: string): SessionState {
     items: [], turns: [], open: null, plan: [], pending: [], decided: [],
     context: null, baseTokens: null, cacheRead: null, cacheTurn: null, compactAt: null, rateLimits: {}, compactions: [],
     counts: {}, exitCode: undefined, truncated: false, lastT: 0, cacheT: null, lastSeq: 0,
-    family: "default", perCall: false,
+    family: "default", perCall: false, initAt: null,
   };
 }
 
@@ -240,6 +243,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       s.agent = ev.agent; s.build = ev.build; s.route = ev.route; s.modelReported = ev.model_reported;
       s.family = familyOf(ev.model_reported, ev.agent);
       s.perCall = perCallDriver(ev.agent, ev.capabilities);
+      s.initAt = { item: s.items.length, turn: s.open ?? s.turns.length };
       break;
 
     case "user_prompt": {
@@ -422,9 +426,16 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: ev.level, text: ev.message });
       break;
 
-    case "context_version":
-      s.items.push({ k: "version", turn: s.open ?? s.turns.length, n: ev.n, summary: ev.summary, via: ev.applied_via, from: ev.restored_from ?? null });
+    case "context_version": {
+      const row: Item = { k: "version", turn: s.open ?? s.turns.length, n: ev.n, summary: ev.summary, via: ev.applied_via, from: ev.restored_from ?? null };
+      // applied through a restart: confirmed by the agent's init, before whatever that turn did after it
+      const at = s.initAt;
+      if (ev.applied_via.includes("resume") && at !== null && at.item <= s.items.length) {
+        s.items.splice(at.item, 0, { ...row, turn: at.turn });
+        s.initAt = { item: at.item + 1, turn: at.turn };
+      } else s.items.push(row);
       break;
+    }
 
     case "exited":
       s.exitCode = ev.code;

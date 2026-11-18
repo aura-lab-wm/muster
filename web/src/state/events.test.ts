@@ -270,3 +270,26 @@ describe("folded bar and panel agree on the cache (seen on a real Claude-via-roc
     expect(s.cacheRead).toBe(48_763);
   });
 });
+
+describe("context version rows", () => {
+  const ev = (o: Record<string, unknown>) => ({ session: "s", ...o }) as AuraEvent;
+  const init = (t: number) => ev({ t, type: "session_started", agent: "claude", build: "standard", route: null, model_reported: "m", agent_session_id: "a", capabilities: null });
+  const ver = (t: number, n: number, via: string) => ev({ t, type: "context_version", n, reason: "apply", summary: `v${n}`, applied_via: via, total_before: null, total_after: null });
+  const turn = (t: number, text: string) => [ev({ t, type: "user_prompt", text }), ev({ t: t + 2, type: "chunk", role: "agent", text: `answer ${text}` }), ev({ t: t + 3, type: "message_end", role: "agent" }), ev({ t: t + 4, type: "turn_end", duration_ms: 4, stop_reason: "end_turn" })];
+  const order = (s: ReturnType<typeof reduceAll>) => s.items.map((i) => (i.k === "version" ? `v${i.n}@${i.turn}` : i.k === "user" ? `user@${i.turn}` : i.k === "agent" ? `agent@${i.turn}` : i.k));
+
+  it("puts a version applied through a restart at the init that confirmed it, even when its commit lands after the turn", () => {
+    const [p2, c2, e2, end2] = turn(20, "two");
+    const s = reduceAll("s", [init(0), ...turn(1, "one"), p2, init(21), c2, e2, end2, ver(30, 2, "resume")].map((event) => ({ event })));
+    expect(order(s)).toEqual(["user@1", "agent@1", "user@2", "v2@2", "agent@2"]);
+  });
+
+  it("keeps a live version where it was announced, and a commit inside the turn does not split the answer", () => {
+    const [p2, c2, e2, end2] = turn(20, "two");
+    const more = ev({ t: 22, type: "chunk", role: "agent", text: " more" });
+    const s = reduceAll("s", [init(0), ...turn(1, "one"), p2, init(21), c2, ver(21, 2, "live+resume"), more, e2, end2, ver(40, 3, "live")].map((event) => ({ event })));
+    expect(order(s)).toEqual(["user@1", "agent@1", "user@2", "v2@2", "agent@2", "v3@2"]);
+    const answer = s.items.find((i) => i.k === "agent" && i.turn === 2);
+    expect(answer && answer.k === "agent" ? answer.text : "").toBe("answer two more");
+  });
+});
