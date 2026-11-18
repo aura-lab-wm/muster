@@ -542,6 +542,9 @@ pub struct Confirming {
     pub gen: u64,
     /// When the first prompt after the restart was admitted.
     pub prompt_at: Option<std::time::Instant>,
+    /// The confirming init came and its commit runs (the gate stays "confirming" meanwhile, so
+    /// nothing reads the commit's own record as an unfinished change).
+    pub committing: bool,
 }
 
 impl Live {

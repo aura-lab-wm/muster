@@ -489,6 +489,14 @@ async fn hard_stop(st: &AppState, lv: &Live, sess: &mut Session, why: String) ->
     lock(&lv.state).cancel_waiting();
     let _ = sess.kill_agent(why.clone()).await;
     *lock(&lv.edit_gate) = EditGate::Stopped(why.clone());
+    // the cancelled turn's end travels through the forwarder: once it is in, the stopped
+    // session is idle (Reconcile can run at once)
+    for _ in 0..250 {
+        if !lock(&lv.state).active {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     st.publish_sessions();
     why
 }
@@ -583,12 +591,14 @@ async fn await_confirmation(
         stream: sess.stream(),
         gen,
         prompt_at: None,
+        committing: false,
     }));
     let (st, lv) = (st.clone(), lv.clone());
     tokio::spawn(async move {
         loop {
-            let waiting =
-                matches!(&*lock(&lv.edit_gate), EditGate::Confirming(c) if c.version.n == n);
+            // the confirming init came: its commit decides from here
+            let waiting = matches!(&*lock(&lv.edit_gate),
+                EditGate::Confirming(c) if c.version.n == n && !c.committing);
             if !waiting {
                 return;
             }
@@ -795,35 +805,38 @@ pub(crate) fn on_event(st: &Arc<AppState>, lv: &Arc<Live>, ev: &aura_core::event
     else {
         return;
     };
-    let c = {
+    let (sid, version, stream) = {
         let mut g = lock(&lv.edit_gate);
-        match std::mem::replace(&mut *g, EditGate::Ready) {
-            EditGate::Confirming(c) => c,
-            other => {
-                *g = other;
-                return;
+        match &mut *g {
+            EditGate::Confirming(c) if !c.committing => {
+                c.committing = true;
+                (c.sid.clone(), c.version.clone(), c.stream.clone())
             }
+            _ => return,
         }
     };
     let (st, lv) = (st.clone(), lv.clone());
     let got = agent_session_id.clone();
-    let n = c.version.n;
+    let n = version.n;
     tokio::spawn(async move {
-        let failed = if got.as_deref() != Some(c.sid.as_str()) {
+        let failed = if got.as_deref() != Some(sid.as_str()) {
             Some(format!(
                 "Claude started conversation {} instead of resuming {}",
                 got.as_deref().unwrap_or("?"),
-                c.sid
+                sid
             ))
         } else {
-            commit(&st, &lv, &c.stream, &c.version).await.err()
+            commit(&st, &lv, &stream, &version).await.err()
         };
         match failed {
-            Some(why) => {
-                *lock(&lv.edit_gate) = EditGate::Confirming(c);
-                fail_confirmation(&st, &lv, n, why).await;
-            }
+            Some(why) => fail_confirmation(&st, &lv, n, why).await,
             None => {
+                {
+                    let mut g = lock(&lv.edit_gate);
+                    if matches!(&*g, EditGate::Confirming(c) if c.version.n == n) {
+                        *g = EditGate::Ready;
+                    }
+                }
                 // the restarted agent is the session's from here (its exit is the session's end)
                 if let Some(sess) = lv.session.lock().await.as_mut() {
                     sess.confirm_restart().await;
@@ -1501,10 +1514,14 @@ mod tests {
 
     #[test]
     fn the_running_agent_must_agree_with_the_version_server_by_server() {
-        let v = json!({"mcp": {"servers": [
+        let mut v = json!({"mcp_answered": true, "mcp": {"servers": [
             {"name": "a", "status": "connected"}, {"name": "b", "status": "disabled"},
             {"name": "c", "status": "needs-auth"}]}});
         assert!(mcp_agrees(&v, &["b".into()]).is_ok());
+        // the same list without a complete mcp_status answer behind it is not agreement
+        v["mcp_answered"] = json!(false);
+        assert!(mcp_agrees(&v, &["b".into()]).is_err());
+        v["mcp_answered"] = json!(true);
         let e = mcp_agrees(&v, &[]).unwrap_err();
         assert!(e.contains("b is off"), "{e}");
         let e = mcp_agrees(&v, &["a".into(), "b".into()]).unwrap_err();

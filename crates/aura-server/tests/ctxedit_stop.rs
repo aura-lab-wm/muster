@@ -53,8 +53,17 @@ async fn wait_gate(s: &Srv, id: &str, want: &str) -> Value {
     panic!("the gate never became {want}: {}", edit(s, id).await);
 }
 
-fn events(s_events: &Value) -> Vec<Value> {
-    s_events["events"].as_array().cloned().unwrap_or_default()
+/// The session's status once it settles (the cancelled turn's end travels through the
+/// forwarder, after the notice).
+async fn settled(s: &Srv, id: &str) -> Value {
+    for _ in 0..100 {
+        let d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
+        if d["status"] != "streaming" {
+            return d;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    s.get_json(&format!("/api/v1/sessions/{id}")).await
 }
 
 #[cfg(unix)]
@@ -103,21 +112,22 @@ async fn a_failure_before_the_recovery_record_still_kills_the_uncertain_agent() 
     s.stop().await;
 }
 
-/// NEW 1: the version's commit fails after the confirming prompt started (with two more queued):
-/// the running turn and the queue are cancelled, and the session is stopped.
+/// NEW 1: the version's commit fails after the confirming prompt started: the running turn is
+/// cancelled (a notice says why), nothing runs, and the session is stopped.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_commit_that_fails_during_the_confirming_turn_cancels_it_and_its_queue() {
+async fn a_commit_that_fails_during_the_confirming_turn_cancels_it() {
     let (s, _cfg, id, mut ws) = session("ctx").await;
     let base = format!("/api/v1/sessions/{id}/context");
     let (st, v) = post(&s, &format!("{base}/apply"), json!({"append_prompt": "x"})).await;
     assert_eq!((st, v["confirming"].clone()), (200, json!(true)), "{v}");
     let dir = s.home.path().join("sessions").join(&id);
     set_mode(&dir, 0o500);
-    for t in ["two", "three", "four"] {
-        s.post_json(&format!("/api/v1/sessions/{id}/prompt"), json!({"text": t}))
-            .await;
-    }
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text": "two"}),
+    )
+    .await;
     let e = wait_gate(&s, &id, "stopped").await;
     set_mode(&dir, 0o700);
     assert!(
@@ -132,11 +142,11 @@ async fn a_commit_that_fails_during_the_confirming_turn_cancels_it_and_its_queue
             && m["event"]["message"]
                 .as_str()
                 .unwrap_or("")
-                .contains("cancelled")
+                .contains("the running turn cancelled")
     })
     .await;
-    let d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
-    assert_eq!(d["status"], "idle", "nothing runs: {d}");
+    let d = settled(&s, &id).await;
+    assert_eq!(d["status"], "idle", "nothing runs: {}", d["status"]);
     let (st, v) = post(
         &s,
         &format!("/api/v1/sessions/{id}/prompt"),
@@ -191,19 +201,18 @@ async fn an_exit_before_the_init_stops() {
     s.stop().await;
 }
 
-/// NEW 2: no init comes after the prompt: the wait is bounded, then the session is stopped and
-/// the hanging turn cancelled.
+/// NEW 2: no init comes after the prompt: the wait is bounded, then the session is stopped, and
+/// the hanging turn and the prompts queued behind it are cancelled (a notice says so).
 #[tokio::test]
-async fn a_confirmation_that_never_comes_times_out_and_stops() {
+async fn a_confirmation_that_never_comes_times_out_and_cancels_the_queue() {
     let (s, _cfg, id, mut ws) = session("ctxhanginit").await;
     let base = format!("/api/v1/sessions/{id}/context");
     let (st, _) = post(&s, &format!("{base}/apply"), json!({"append_prompt": "x"})).await;
     assert_eq!(st, 200);
-    s.post_json(
-        &format!("/api/v1/sessions/{id}/prompt"),
-        json!({"text": "two"}),
-    )
-    .await;
+    for t in ["two", "three", "four"] {
+        s.post_json(&format!("/api/v1/sessions/{id}/prompt"), json!({"text": t}))
+            .await;
+    }
     let e = wait_gate(&s, &id, "stopped").await;
     assert!(
         e["blocked"]
@@ -217,9 +226,17 @@ async fn a_confirmation_that_never_comes_times_out_and_stops() {
             && m["event"]["message"]
                 .as_str()
                 .unwrap_or("")
-                .contains("the running turn")
+                .contains("the running turn and 2 queued prompts cancelled")
     })
     .await;
+    let d = settled(&s, &id).await;
+    assert_eq!(
+        (d["status"].clone(), d["queued"].clone()),
+        (json!("idle"), json!(0)),
+        "nothing runs or waits"
+    );
+    let (st, v) = post(&s, &format!("{base}/reconcile"), json!({})).await;
+    assert_eq!(st, 200, "Reconcile works from the stopped state: {v}");
     s.stop().await;
 }
 
@@ -227,14 +244,9 @@ async fn a_confirmation_that_never_comes_times_out_and_stops() {
 /// session is stopped.
 #[tokio::test]
 async fn an_incomplete_mcp_status_is_never_agreement() {
-    let (s, _cfg, id, _ws) = session("ctxnomcp").await;
+    let (s, _cfg, id, _ws) = session("ctxnomcpresume").await;
     let base = format!("/api/v1/sessions/{id}/context");
-    let (st, v) = post(
-        &s,
-        &format!("{base}/apply"),
-        json!({"mcp_off": ["claude.ai Fake Docs"]}),
-    )
-    .await;
+    let (st, v) = post(&s, &format!("{base}/apply"), json!({"append_prompt": "x"})).await;
     assert_eq!(st, 409, "{v}");
     assert!(
         v["error"].as_str().unwrap_or("").contains("MCP status"),
@@ -300,6 +312,5 @@ async fn a_history_that_cannot_be_read_is_never_replaced() {
     set_mode(&f, 0o600);
     assert_eq!(st, 409, "{v}");
     assert_eq!(std::fs::read(&f).unwrap(), before, "the history is kept");
-    let _ = events(&json!({}));
     s.stop().await;
 }

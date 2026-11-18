@@ -138,10 +138,11 @@ def flag(name):
 #                  names ANOTHER conversation at its first init
 #   ctxexitbeforeinit  like ctx, but a --resume start exits at its first prompt, before any init
 #   ctxhanginit    like ctx, but a --resume start never answers a prompt (no init, ever)
+#   ctxnomcpresume like ctx, but a --resume start never answers `mcp_status`
 # In every ctx mode a --resume <id> continues that conversation: its turns are kept in the config folder.
 import tempfile
 CTXM = ("ctx", "ctxmcp", "ctxbadprompt", "ctxnoresume", "ctxtogglenever", "ctxtoggleslow", "ctxtogglelate",
-        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit")
+        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume")
 CFG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
 CFG = os.path.join(CFG_DIR, ".claude.json")
 CFG_OK = os.path.realpath(CFG).startswith(os.path.realpath(tempfile.gettempdir()))
@@ -258,7 +259,7 @@ def ctx_answer(msg):
         out({"type": "control_response", "response": {"subtype": "error", "request_id": rid,
                                                        "error": "Unsupported control request subtype: " + sub}})
     elif sub == "mcp_status":
-        if mode != "ctxnomcp":
+        if mode != "ctxnomcp" and not (mode == "ctxnomcpresume" and RESUMED):
             out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
                 "mcpServers": [dict(s, status="disabled") if s["name"] in DISABLED else s for s in [
                     {"name": "claude.ai Fake Docs", "status": "connected", "config": {"type": "http", "url": "https://docs.example.test"},
