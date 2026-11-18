@@ -41,12 +41,13 @@ describe("the right panel's tab", () => {
 
 describe("width per display class", () => {
   it("one width for both tabs, growing with the window; stacked below 901", () => {
-    expect([900, 1024, 1280, 1512, 1920, 2560].map(panelWidth)).toEqual([null, 400, 440, 500, 600, 720]);
+    expect([900, 1024, 1280, 1512, 1920, 2560].map(panelWidth)).toEqual([null, 440, 440, 500, 600, 720]);
   });
   it("the rail folds by window width while the panel is shown, never by tab", () => {
     for (const w of [1024, 1280, 1440, 1512, 1600, 1920, 2560]) expect(railFolds(w, false)).toBe(false);
     expect(railFolds(1280, true)).toBe(true);
-    expect(railFolds(1440, true)).toBe(true);
+    expect(railFolds(1400, true)).toBe(true);
+    expect(railFolds(1440, true)).toBe(false);
     expect(railFolds(1512, true)).toBe(false);
     expect(railFolds(1920, true)).toBe(false);
     expect(railFolds(2560, true)).toBe(false);

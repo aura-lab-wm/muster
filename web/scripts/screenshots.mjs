@@ -52,7 +52,8 @@ try {
       for (const [name, hash, panelTab] of screens) {
         await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "domcontentloaded" });
         await page.evaluate((t) => { localStorage.setItem("aura-right-tab", t); }, panelTab);
-        await page.goto(`http://127.0.0.1:${PORT}${hash}`, { waitUntil: "networkidle" });
+        const resp = await page.goto(`http://127.0.0.1:${PORT}${hash}`, { waitUntil: "networkidle" });
+        if (!resp || !resp.ok()) { bad++; console.log(`PAGE FAILED ${name} ${w}x${h} ${theme}: HTTP ${resp?.status() ?? "no response"}`); continue; }
         await page.reload({ waitUntil: "networkidle" });
         await page.waitForTimeout(700);
         const over = await page.evaluate(() => ({ x: document.documentElement.scrollWidth - window.innerWidth, y: document.documentElement.scrollHeight - window.innerHeight, body: document.body.scrollWidth - window.innerWidth }));
@@ -67,5 +68,5 @@ try {
   await browser.close();
   mock.kill();
 }
-console.log(bad ? `overflow on ${bad} screens` : "no horizontal overflow on any screen");
+console.log(bad ? `${bad} screens overflow or failed to load` : "no horizontal overflow on any screen");
 process.exit(bad ? 1 : 0);
