@@ -103,8 +103,8 @@ pub use imp::OwnedTree;
 /// Object of its own that the caller owns, with a process handle of its own, and resume it. No
 /// registry by pid is involved. Any failure kills the child and returns the error.
 #[cfg(windows)]
-pub fn contain_owned(handle: isize) -> std::io::Result<OwnedTree> {
-    imp::contain_owned(handle)
+pub fn contain_owned(pid: u32, handle: isize) -> std::io::Result<OwnedTree> {
+    imp::contain_owned(pid, handle)
 }
 
 /// Test hook (Windows): make the next job assignment on this thread fail.
@@ -205,11 +205,12 @@ mod imp {
         }
     }
 
-    pub fn contain_owned(handle: isize) -> std::io::Result<OwnedTree> {
+    pub fn contain_owned(pid: u32, handle: isize) -> std::io::Result<OwnedTree> {
         use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
         let h = handle as HANDLE;
         let fail = |e: std::io::Error| -> std::io::Result<OwnedTree> {
+            LAST_FAILED.with(|f| f.set(pid));
             // SAFETY: terminating the (still suspended or contained) child we were handed.
             unsafe {
                 TerminateProcess(h, 1);

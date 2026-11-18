@@ -84,7 +84,7 @@ impl Host {
         #[cfg(windows)]
         let tree = {
             let r = match child.raw_handle() {
-                Some(h) if pid != 0 => proc::contain_owned(h as isize),
+                Some(h) if pid != 0 => proc::contain_owned(pid, h as isize),
                 _ => Err(std::io::Error::other("no process handle to contain")),
             };
             match r {
