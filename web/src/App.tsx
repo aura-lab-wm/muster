@@ -21,7 +21,7 @@ import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
 import { StoreProvider, useStore } from "./state/store";
 import { useFetchAhead, useSession, useWarmAhead } from "./api/queries";
-import { useTheme } from "./theme";
+import { applyAppearance, getAppearance, getResolvedTheme, toggleResolvedTheme } from "./state/appearance";
 import { tildePath, middleEllipsis, isEnded, paletteLabel, stateText, userHome, displayOf } from "./format";
 import { useStartFolder } from "./state/folder";
 
@@ -29,8 +29,9 @@ const noop = () => undefined;
 
 function Shell() {
   const loc = useLoc();
-  const [theme, toggleTheme] = useTheme();
+  const theme = getResolvedTheme();
   const [palette, setPalette] = useState(false);
+  useEffect(() => { applyAppearance(getAppearance()); }, []);
   const { sessions, logs, boot, toast, say, conn, agents, money } = useStore();
 
   const current = useMemo(() => {
@@ -141,7 +142,7 @@ function Shell() {
       "⌘R": () => go("routes"),
       esc: noop,
     }, desktop ? [] : ["⌘[", "⌘]"]),
-    { id: "theme", group: "Theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: toggleTheme },
+    { id: "theme", group: "Theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: toggleResolvedTheme },
     ...(current && !isEnded(current) ? [{ id: "close", group: "Session", label: "Close session", run: () => void api.close(current.id).then(() => say("Session closed")).catch((e: Error) => say(e.message)) } as Cmd] : []),
     ...routeCmds,
   ];
@@ -150,7 +151,7 @@ function Shell() {
   return (
     <div className={`app t-${theme}`}>
       <Chrome
-        screen={screen} theme={theme} onTheme={toggleTheme} onPalette={() => setPalette(true)}
+        screen={screen} theme={theme} onTheme={toggleResolvedTheme} onPalette={() => setPalette(true)}
         folder={cwd ? folder : undefined} branch={branch} status={conn ? undefined : "reconnecting…"} cash={cash}
         permission={permission}
         newSession={screen !== "start"}
@@ -166,8 +167,9 @@ function Shell() {
 
 /** #/context/<session>: its own window, so no app nav, search or shortcuts; the same store and theme. */
 function ContextShell({ id }: { id: string }) {
-  const [theme] = useTheme();
+  const theme = getResolvedTheme();
   const { toast } = useStore();
+  useEffect(() => { applyAppearance(getAppearance()); }, []);
   return (
     <div className={`app cx-app t-${theme}`}>
       <ContextScreen id={id} />

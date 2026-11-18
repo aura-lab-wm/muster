@@ -93,7 +93,7 @@ export function EditProvider({ value, children }: { value: EditApi; children: Re
 }
 
 /** What the bar's middle says: why nothing can change, what is pending (with the preview), or what is in force. */
-function barText(e: EditApi, who: string, live: boolean, running: boolean, compact = false): { text: ReactNode; can: boolean } {
+function barText(e: EditApi, who: string, live: boolean, running: boolean, compact = false, viewLoaded = true): { text: ReactNode; can: boolean } {
   const caps = e.doc?.caps;
   const anyCap = !!caps && Object.values(caps).some((c) => c.ok);
   const cur = e.doc?.versions.find((v) => v.n === e.doc?.current) ?? e.doc?.versions[e.doc.versions.length - 1] ?? null;
@@ -101,6 +101,7 @@ function barText(e: EditApi, who: string, live: boolean, running: boolean, compa
   if (e.doc?.gate === "confirming") return { text: <>Waiting for Claude to confirm the conversation · <b>v{e.doc.confirming}</b> is committed at the next prompt</>, can: false };
   if (e.doc?.blocked) return { text: <span className="err" title={`Stopped: ${e.doc.blocked}`}>Stopped: {e.doc.blocked}</span>, can: false };
   if (e.error) return { text: <span className="err">{e.error}</span>, can: anyCap && live };
+  if (!viewLoaded && !e.doc) return { text: <>Waiting for {who}'s context · versions and edits appear here</>, can: false };
   if (!live) return { text: "The session has ended: its layers and versions open read-only", can: false };
   if (!anyCap) return { text: <>Not changeable for {who} yet · every layer opens read-only</>, can: false };
   if (isEmpty(e.pending)) return { text: <>Nothing pending · <b>v{cur?.n ?? 1}</b> in force{cur && cur.n > 1 ? ` (${cur.summary})` : ""}{compact ? "" : " · open any layer to change it"}</>, can: true };
@@ -118,25 +119,28 @@ function barText(e: EditApi, who: string, live: boolean, running: boolean, compa
 
 /** The CHANGES bar, the same for every agent: one line in the Context screen; in the narrow tab the line wraps on top
  *  and the actions and versions take the row (or rows) below. */
-export function EditBar({ e, who, live, running, compact = false }: { e: EditApi; who: string; live: boolean; running: boolean; /** a narrow panel: the line of text above, the buttons and versions below */ compact?: boolean }) {
-  const { text, can } = barText(e, who, live, running, compact);
+export function EditBar({ e, who, live, running, compact = false, viewLoaded = true }: { e: EditApi; who: string; live: boolean; running: boolean; /** a narrow panel: the line of text above, the buttons and versions below */ compact?: boolean; viewLoaded?: boolean }) {
+  const { text, can } = barText(e, who, live, running, compact, viewLoaded);
   const vs = e.doc?.versions ?? [];
   const cur = e.doc?.current ?? (vs.length ? vs[vs.length - 1].n : 1);
   const keep = compact ? 3 : 7;
   const shown = vs.length > keep ? vs.slice(-keep) : vs;
   const has = !isEmpty(e.pending);
+  const blocked = !!(e.doc?.blocked || e.error);
+  const confirming = e.doc?.gate === "confirming" || e.doc?.gate === "applying";
   // the whole line as plain text, for the hover title (the wide bar cuts it with an ellipsis; the narrow one wraps it)
   const txRef = useRef<HTMLSpanElement>(null);
   const [full, setFull] = useState<string | undefined>(undefined);
   useLayoutEffect(() => { const t = txRef.current?.textContent ?? ""; setFull((f) => (f === t ? f : t)); });
+  const stateCls = blocked ? " is-blocked" : has ? " has-pending" : confirming ? " is-confirming" : "";
   return (
-    <div className={`cx-edit${compact ? " compact" : ""}`} role="region" aria-label="Context changes" data-testid="edit-bar">
+    <div className={`cx-edit${compact ? " compact" : ""}${stateCls}`} role="region" aria-label="Context changes" data-testid="edit-bar">
       <span className="lab">Changes</span>
       <span ref={txRef} className="tx" role="status" title={full || undefined}>{text}</span>
       {compact && <span className="brk" aria-hidden="true" />}
       {e.doc?.blocked
         ? <button type="button" className="cx-btn go" disabled={!!e.busy} onClick={e.reconcile} aria-busy={e.busy === "reconcile" || undefined} title="Record what really runs as a new version and allow edits again">{e.busy === "reconcile" ? "Reconciling…" : "Reconcile"}</button>
-        : <button type="button" className="cx-btn" disabled={!can || !has || !!e.busy} onClick={e.doPreview} aria-busy={e.busy === "preview" || undefined}>{e.busy === "preview" ? "Previewing…" : "Preview"}</button>}
+        : <button type="button" className={`cx-btn${has && can ? " ready" : ""}`} disabled={!can || !has || !!e.busy} onClick={e.doPreview} aria-busy={e.busy === "preview" || undefined}>{e.busy === "preview" ? "Previewing…" : "Preview"}</button>}
       <button type="button" className="cx-btn go" disabled={!can || !has || running || !!e.busy} onClick={e.apply} aria-busy={e.busy === "apply" || undefined} title={running ? "Applies between turns" : undefined}>{e.busy === "apply" ? "Applying…" : "Apply"}</button>
       <button type="button" className="cx-btn" disabled={!has || !!e.busy} onClick={e.discard}>Discard</button>
       <span className="sep" aria-hidden="true" />
@@ -309,10 +313,12 @@ function McpAll({ view, e, who, onOpen }: { view: ContextView | null; e: EditApi
       {servers.map((s) => {
         const p = mcpPending(e.pending, s.name);
         const off = s.status === "disabled";
+        const up = s.status === "connected" || s.status === "used";
+        const warn = s.status === "needs-auth" || s.status === "failed";
         return (
-          <div className={`dr-row mcp${off ? " off" : ""}`} key={s.name}>
-            <button type="button" className="nm lnk" onClick={() => onOpen({ kind: "mcp", name: s.name })}>{s.name}</button>
-            <span className="dt">{s.status}</span>
+          <div className={`dr-row mcp${off ? " off" : ""}${p ? " pending" : ""}`} key={s.name}>
+            <button type="button" className="nm lnk" onClick={() => onOpen({ kind: "mcp", name: s.name })}><i className={`dr-sdot${up ? " on" : warn ? " warn" : ""}`} aria-hidden="true" />{s.name}</button>
+            <span className={`dt${warn ? " warn" : ""}`}>{s.status}</span>
             <span className="num">{s.tokens > 0 ? tk(s.tokens) : "–"}</span>
             {cap?.ok ? <button type="button" className={`sw${p ? " on" : ""}`} aria-pressed={!!p} aria-label={`${off ? "Switch on" : "Switch off"} ${s.name}`} onClick={() => e.setPending(toggleMcp(e.pending, s.name, off))}>{p ? `→ ${p}` : off ? "On" : "Off"}</button> : <span />}
           </div>
