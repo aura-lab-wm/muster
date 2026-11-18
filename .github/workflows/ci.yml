@@ -8,6 +8,15 @@ on:
 permissions:
   contents: read
 
+env:
+  # CI builds are fresh or restored from a cache, never edited in place: incremental state only costs
+  # disk and cache upload time.
+  CARGO_INCREMENTAL: "0"
+  # Test and debug builds keep file/line backtraces but skip the variable-level debug info, which
+  # dominates link time (PDB on Windows) and target size. Release builds are not affected.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+
 jobs:
   rust:
     name: rust (${{ matrix.os }})
@@ -33,13 +42,18 @@ jobs:
           python-version: "3.12"
       - name: Fixture interpreter
         run: python --version
-      - uses: actions/cache@v4
+      # Windows only: link with LLVM's lld-link (preinstalled on windows-latest) instead of link.exe.
+      # Measured on windows-latest, `cargo nextest run --no-run` of the workspace (cold): link.exe 256 s
+      # vs lld-link 197 s with the same debug setting. Set before rust-cache so it is part of the cache key.
+      - name: Use lld-link
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-Clinker=lld-link" >> "$GITHUB_ENV"
+      # Swatinem/rust-cache v2.9.3. Keyed on Cargo.lock, the toolchain and the CARGO_* env, and it drops
+      # the workspace crates' own artifacts before saving, so the saved cache holds third-party
+      # dependencies only. The e2e job restores this same cache (shared-key) and does not save.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          shared-key: dev
       # The UI is built first so aura-server embeds web/dist (build.rs). Without web/dist the crate
       # still compiles and serves a placeholder page; that path is what a plain checkout gets.
       - uses: actions/setup-node@v4
@@ -58,8 +72,18 @@ jobs:
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # cargo-nextest 0.9.152 (prebuilt binary). Each test runs in its own process, in parallel across
+      # all test binaries. nextest does not run doctests, so they run on their own right after.
+      # fallback: none = install only the checksummed prebuilt binary from the action's manifest; never
+      # fall back to cargo-binstall, which would be handed the job's GitHub token.
+      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+        with:
+          tool: nextest@0.9.152
+          fallback: none
       - name: Test
-        run: cargo test --workspace
+        run: cargo nextest run --workspace --no-fail-fast
+      - name: Doctests
+        run: cargo test --doc --workspace
 
   # The headless browser end to end: the REAL `aura web` with a fake ACP agent, driven by
   # playwright-core on its headless Chromium shell. Nothing visible is ever launched.
@@ -84,13 +108,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: actions/cache@v4
+      # Windows only: link with LLVM's lld-link (preinstalled on windows-latest) instead of link.exe.
+      # Measured (see the rust job) on windows-latest, `cargo nextest run --no-run` of the workspace (cold): link.exe 256 s
+      # vs lld-link 197 s with the same debug setting. Set before rust-cache so it is part of the cache key.
+      - name: Use lld-link
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-Clinker=lld-link" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: e2e-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          shared-key: dev
+          save-if: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
