@@ -601,13 +601,13 @@ try {
       await rp.getByTestId("context-panel").waitFor();
       await rp.waitForTimeout(400);
       const t1 = await tail();
-      assert.ok(t1.width < t0.width - 200 && t1.height > t0.height, `the Context tab narrows the transcript and its reply wraps longer (${JSON.stringify([t0, t1])})`);
-      check(t1.gap <= 1 && t1.lastBelow <= 1, `the reader at the latest message stays there when the transcript narrows (${JSON.stringify(t1)})`);
+      assert.ok(Math.abs(t1.width - t0.width) <= 1, `the Context tab keeps the panel's width: the transcript does not change size (${JSON.stringify([t0, t1])})`);
+      check(t1.gap <= 1 && t1.lastBelow <= 1, `the reader at the latest message stays there when the Context tab opens (${JSON.stringify(t1)})`);
       await rp.keyboard.press("Escape");
       await rp.getByTestId("context-panel").waitFor({ state: "detached" });
       await rp.waitForTimeout(400);
       const t2 = await tail();
-      check(t2.gap <= 1 && t2.lastBelow <= 1, `and when it widens again (${JSON.stringify(t2)})`);
+      check(t2.gap <= 1 && t2.lastBelow <= 1 && Math.abs(t2.width - t0.width) <= 1, `and when it closes again (${JSON.stringify(t2)})`);
       // streamed text does not render the Context tab again (its view does not change): under 100 chunks the fake agent sends text only
       await rp.locator(".sx-tape-in").click();
       await rp.getByTestId("context-panel").waitFor();
@@ -620,13 +620,14 @@ try {
       console.log("Context tab renders during a 95-chunk text-only stream (no tool call):", JSON.stringify(rr));
       assert.ok(rr.commits >= 20, `the stream committed (${rr.commits})`);
       check(rr.panel <= 2 * rr.pushes + 1, `the Context tab rendered ${rr.panel} times in ${rr.commits} streamed commits, for ${rr.pushes} context pushes (budget: two per push, one more)`);
-      // the rail folds when the wide Context tab needs the room and unfolds when it is back; the keyboard focus goes along
-      await rp.setViewportSize({ width: 1600, height: 900 });
+      // the rail folds when the window gets too narrow for it beside the panel and unfolds when the room is back (never
+      // because of the tab); the keyboard focus goes along
+      await rp.setViewportSize({ width: 1440, height: 900 });
       await rp.locator(".sx-rail .sx-ch").first().focus();
-      await rp.setViewportSize({ width: 1563, height: 900 });
+      await rp.setViewportSize({ width: 1400, height: 900 });
       await rp.locator(".sx-rail-tab").waitFor();
       check(await rp.evaluate(() => document.activeElement?.classList.contains("sx-rail-tab")), "the rail folds: the focus moves to its fold button");
-      await rp.setViewportSize({ width: 1600, height: 900 });
+      await rp.setViewportSize({ width: 1440, height: 900 });
       await rp.locator(".sx-rail").waitFor();
       check(await rp.evaluate(() => !!document.activeElement?.closest(".sx-rail")), "the rail unfolds: the focus goes back into it");
       // stacked below 901 px: the Context panel is the full width of the column

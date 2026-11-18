@@ -8,7 +8,7 @@ import { Chip, Meter, Rich } from "../components/ui";
 import { StatusStrip } from "../components/StatusStrip";
 import { openContext } from "../state/contextOpen";
 import { barFigures, compactShare, fitCache, sessionCompactShare, tapeLayers } from "../state/coreSample";
-import { contextWidth, railFolds, rightPanel, setPanelView, tabForKey, usePanelView, useRightPanel, useWindowWidth, type RightTab } from "../state/rightPanel";
+import { panelWidth, railFolds, rightPanel, setPanelView, tabForKey, usePanelView, useRightPanel, useWindowWidth, type RightTab } from "../state/rightPanel";
 import { CorePanel, type PanelView } from "./context/CorePanel";
 import { CoreTape, type TapeSeg } from "./context/Strata";
 import { shellKind } from "../state/menubar";
@@ -164,10 +164,10 @@ const Rail = memo(function Rail({ current }: { current: string | null }) {
   const earlier = useMemo(() => sessions.filter(isEnded), [sessions]);
   // On a narrow window the rail starts folded so the stage keeps room for the composer.
   const [open, setOpenState] = useState(() => typeof window === "undefined" || window.innerWidth >= 1280);
-  // while the wide Context tab is open and the transcript would get too narrow, the rail folds (unfolding it then is
-  // the reader's choice and holds until the room comes back)
-  const { tab, shown: panelShown } = useRightPanel();
-  const squeezed = railFolds(useWindowWidth(), panelShown && tab === "context");
+  // while the right panel is shown and the transcript would get too narrow, the rail folds (unfolding it then is the
+  // reader's choice and holds until the room comes back). The window decides, never the panel's tab.
+  const { shown: panelShown } = useRightPanel();
+  const squeezed = railFolds(useWindowWidth(), panelShown);
   const [force, setForce] = useState(false);
   useEffect(() => { if (!squeezed) setForce(false); }, [squeezed]);
   const setOpen = (v: boolean) => { setOpenState(v); setForce(v && squeezed); };
@@ -944,7 +944,7 @@ const Readout = memo(function Readout({ summary, log: given, hist }: { summary: 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === "Escape" && ctx && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); pick("session"); }
   };
-  const w = ctx ? contextWidth(width) : null;
+  const w = panelWidth(width); // the same on both tabs: switching tabs never resizes the panel
   const size = log.context?.size ?? summary.context?.size ?? null;
   // the tab's figure is the bar's: the open panel's own core while it is open, the session's usage otherwise
   const p = ctx && pv && pv.max > 0 ? Math.round(pct(pv.total, pv.max)) : size ? Math.round(pct(log.context?.used ?? summary.context?.used ?? 0, size)) : null;

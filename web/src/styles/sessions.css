@@ -54,7 +54,7 @@
 /* ---- body: stage + readout ---- */
 .sx-body { flex: 1; min-height: 0; display: flex; gap: 16px; min-width: 0; padding: 16px; }
 .sx-stage { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); overflow: hidden; }
-.sx-readout { flex: none; width: 360px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); padding: 0; }
+.sx-readout { flex: none; width: 500px; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); padding: 0; }
 .sx-eyebrow { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 22px; height: 38px; background: var(--sunken); border-bottom: 1px solid var(--line); color: var(--ink-2); }
 .sx-routeln { flex: none; display: flex; align-items: center; gap: 6px; padding: 0 22px; height: 48px; border-bottom: 1px solid var(--line); min-width: 0; position: relative; }
 /* The line gives way in order, across all three hops: the versions, build and size first, then the wires down to a
@@ -402,7 +402,7 @@
 .sx-comp .in { flex-wrap: wrap; }
 .sx-comp textarea { min-width: 220px; }
 /* 901 to 1279 px: the narrower rail and panel; below that the screen stacks and the panel is the column's full width */
-@media (min-width: 901px) and (max-width: 1279px) { .sx-rail { flex-basis: 250px; } .sx-readout { width: 300px; } }
+@media (min-width: 901px) and (max-width: 1279px) { .sx-rail { flex-basis: 250px; } }
 
 /* the Claude status line under the composer: a dark strip in both themes, a caption beside it; fixed size, nothing moves */
 .sl { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, 220px); gap: 14px; align-items: center; margin: -6px 16px 14px; }

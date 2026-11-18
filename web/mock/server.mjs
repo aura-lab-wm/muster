@@ -439,7 +439,7 @@ const server = http.createServer(async (req, res) => {
   if (!okOrigin(req)) return json(res, 403, { error: "bad origin" });
   try {
     if (url.pathname.startsWith("/api/v1/")) return await api(req, res, url);
-    let file = url.pathname === "/" ? "/index.html" : url.pathname;
+    let file = url.pathname === "/" || url.pathname === "/menubar" ? "/index.html" : url.pathname; // the menu bar popover is the same page
     const full = path.join(DIST, path.normalize(file).replace(/^(\.\.[/\\])+/, ""));
     if (!full.startsWith(DIST) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
       if (!fs.existsSync(DIST)) return json(res, 404, { error: "web/dist missing: run `npm run build`, or use the Vite dev server" });

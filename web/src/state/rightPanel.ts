@@ -31,30 +31,28 @@ export function tabForKey(key: string, cur: RightTab): RightTab | null {
 }
 
 // ---- width per display class ----------------------------------------------------------------------------------------
-// The Context tab needs room: the panel widens with the window. Below 901 px the session screen stacks (the panel is
-// full width under the stage), so no width is set there.
-/** The panel's width while the Context tab is open, per display class (px); null: the stacked narrow layout. */
-export function contextWidth(w: number): number | null {
+// ONE width for the panel, whichever tab is open: switching Session <-> Context never changes its size or folds the
+// rail. The width grows with the window (the Context tab needs room); below 901 px the session screen stacks (the panel
+// is full width under the stage), so no width is set there.
+/** The right panel's width (px), the same on both tabs, per display class; null: the stacked narrow layout. */
+export function panelWidth(w: number): number | null {
   if (w <= 900) return null;
-  if (w < 1280) return 440;
-  if (w < 1512) return 480;
-  if (w < 1920) return 560;
-  if (w < 2560) return 640;
-  return 760;
+  if (w < 1512) return 440;
+  if (w < 1920) return 500;
+  if (w < 2560) return 600;
+  return 720;
 }
-/** The session panel's width (styles/sessions.css .sx-readout): 300 below 1280, else 360. */
-export const sessionWidth = (w: number): number => (w < 1280 ? 300 : 360);
 /** The open rail's width (styles/sessions.css .sx-rail): 250 below 1280, else 300. */
 export const railWidth = (w: number): number => (w < 1280 ? 250 : 300);
-/** The narrowest the transcript column may get beside the wide Context tab before the rail folds. */
-export const STAGE_MIN = 640;
+/** The narrowest the transcript column may get beside the panel before the rail folds. */
+export const STAGE_MIN = 620;
 /** The screen's fixed horizontal chrome with the rail open: its left margin, the body's padding and the gap (4 × 16). */
 const CHROME = 64;
-/** Does the earlier-sessions rail fold to give the transcript room? Only while the Context tab is open and the
- *  transcript would get narrower than STAGE_MIN beside the rail and the wide panel. */
-export function railFolds(w: number, contextOpen: boolean): boolean {
-  const c = contextWidth(w);
-  if (!contextOpen || c == null) return false;
+/** Does the earlier-sessions rail fold to give the transcript room? Only while the panel is shown and the transcript
+ *  would get narrower than STAGE_MIN beside the rail and the panel. It depends on the window, never on the tab. */
+export function railFolds(w: number, panelShown: boolean): boolean {
+  const c = panelWidth(w);
+  if (!panelShown || c == null) return false;
   return w - railWidth(w) - c - CHROME < STAGE_MIN;
 }
 
