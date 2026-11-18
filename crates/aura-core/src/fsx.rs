@@ -296,42 +296,170 @@ mod imp_beneath {
     use std::fs::{File, OpenOptions};
     use std::io;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
     use std::path::Path;
+    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        NtCreateFile, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+        FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+    };
+    use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, HANDLE, UNICODE_STRING};
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    // Test hook: runs once the root handle is validated, before anything below it is opened.
+    #[cfg(test)]
+    thread_local! {
+        pub static AFTER_ROOT: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn denied(what: &str) -> io::Error {
+        io::Error::new(io::ErrorKind::PermissionDenied, what.to_string())
+    }
+
+    /// Open `name` (one component) relative to the directory handle `dir`, never following a
+    /// reparse point: the name is resolved from that handle, not from a path, so nothing done to
+    /// the directory's own name or attributes since it was opened can redirect it.
+    fn open_at(dir: &File, name: &str, want_dir: bool) -> io::Result<File> {
+        if name.is_empty() || name == "." || name == ".." || name.contains(['\\', '/', ':']) {
+            return Err(denied("not a plain name"));
+        }
+        let mut wide: Vec<u16> = name.encode_utf16().collect();
+        let bytes = (wide.len() * 2) as u16;
+        let us = UNICODE_STRING {
+            Length: bytes,
+            MaximumLength: bytes,
+            Buffer: wide.as_mut_ptr(),
+        };
+        let oa = OBJECT_ATTRIBUTES {
+            Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: dir.as_raw_handle() as HANDLE,
+            ObjectName: &us,
+            Attributes: 0x40, // OBJ_CASE_INSENSITIVE
+            SecurityDescriptor: std::ptr::null(),
+            SecurityQualityOfService: std::ptr::null(),
+        };
+        let mut h: HANDLE = std::ptr::null_mut();
+        // SAFETY: an all-zero IO_STATUS_BLOCK is valid; NtCreateFile only writes it.
+        let mut iosb: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        let kind = if want_dir {
+            FILE_DIRECTORY_FILE
+        } else {
+            FILE_NON_DIRECTORY_FILE
+        };
+        // a folder on the way is held without write or delete sharing; the file is read
+        let share = if want_dir {
+            FILE_SHARE_READ
+        } else {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        };
+        // SAFETY: every pointer is to a live local; `h` is ours to close (moved into the File).
+        let st = unsafe {
+            NtCreateFile(
+                &mut h,
+                FILE_GENERIC_READ,
+                &oa,
+                &mut iosb,
+                std::ptr::null(),
+                0,
+                share,
+                FILE_OPEN,
+                FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | kind,
+                std::ptr::null(),
+                0,
+            )
+        };
+        if st < 0 {
+            // SAFETY: a plain status conversion
+            let code = unsafe { RtlNtStatusToDosError(st) };
+            return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        // SAFETY: a handle NtCreateFile just opened for us
+        let f = unsafe { File::from_raw_handle(h as RawHandle) };
+        let m = f.metadata()?;
+        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || m.is_dir() != want_dir {
+            return Err(denied(
+                "a link, a reparse point, or the wrong kind of entry",
+            ));
+        }
+        Ok(f)
+    }
 
     pub fn open(root: &Path, _expect: Option<(u64, u64)>, names: &[&str]) -> io::Result<File> {
-        // the root as itself, never a reparse point, held without delete sharing: it cannot be
-        // renamed or replaced while the names below it are opened
+        // ONE handle on the root, validated and then traversed from: held without write or
+        // delete sharing (nobody can open it to change it meanwhile), opened as itself (never
+        // through a reparse point) and refused if it is one
         let pin = OpenOptions::new()
             .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .share_mode(FILE_SHARE_READ)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(root)?;
         let m = pin.metadata()?;
         if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !m.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "the folder is a link or a reparse point",
-            ));
+            return Err(denied("the folder is a link or a reparse point"));
         }
+        #[cfg(test)]
+        AFTER_ROOT.with(|h| {
+            if let Some(f) = h.borrow_mut().as_mut() {
+                f();
+            }
+        });
         let (last, dirs) = names.split_last().expect("checked");
-        let chain = crate::snapshot::fsops::open_chain(root, dirs, false)
-            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?
-            .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "a folder on the way is missing")
-            })?;
-        let f = chain.open_file(last, crate::snapshot::fsops::Open::Read);
-        drop(pin);
-        f
+        let mut held = Vec::with_capacity(dirs.len());
+        for d in dirs {
+            let next = open_at(held.last().unwrap_or(&pin), d, true)?;
+            held.push(next);
+        }
+        open_at(held.last().unwrap_or(&pin), last, false)
     }
 }
 
 #[cfg(test)]
 mod beneath_tests {
     use super::open_read_beneath;
+
+    /// Windows: between the root's validation and the traversal below it, nobody can open the
+    /// root to change it (its one handle denies write and delete sharing), and what is read
+    /// comes from below that same handle.
+    #[cfg(windows)]
+    #[test]
+    fn the_validated_root_cannot_be_changed_before_its_traversal() {
+        let d = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join("a.md"), "in").unwrap();
+        let tried = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (r2, t2) = (root.clone(), tried.clone());
+        super::imp_beneath::AFTER_ROOT.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                use std::os::windows::fs::OpenOptionsExt;
+                // a writer that would set a reparse point on the root (needs a write handle)
+                let w = std::fs::OpenOptions::new()
+                    .write(true)
+                    .share_mode(7)
+                    .custom_flags(0x0200_0000 | 0x0020_0000)
+                    .open(&r2);
+                *t2.lock().unwrap() = Some(w.is_ok());
+            }))
+        });
+        let mut s = String::new();
+        std::io::Read::read_to_string(
+            &mut open_read_beneath(&root, None, &["sub", "a.md"]).unwrap(),
+            &mut s,
+        )
+        .unwrap();
+        super::imp_beneath::AFTER_ROOT.with(|h| *h.borrow_mut() = None);
+        assert_eq!(s, "in");
+        assert_eq!(
+            *tried.lock().unwrap(),
+            Some(false),
+            "nobody can open the validated root for writing before the traversal"
+        );
+    }
 
     #[test]
     fn a_folder_on_the_way_that_is_a_link_is_never_followed() {
