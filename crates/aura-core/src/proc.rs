@@ -92,6 +92,21 @@ pub fn contain(_pid: u32, _handle: isize) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Windows: a child's tree as its owner holds it: its own Job Object and its own process handle,
+/// both closed only when this value is dropped. Killing goes to these handles, never to a pid,
+/// and while the process handle is open the pid cannot be reused. Dropping it ends whatever is
+/// still in the job (`KILL_ON_JOB_CLOSE`).
+#[cfg(windows)]
+pub use imp::OwnedTree;
+
+/// Windows: put a child created `CREATE_SUSPENDED` (its process handle `handle`) into a Job
+/// Object of its own that the caller owns, with a process handle of its own, and resume it. No
+/// registry by pid is involved. Any failure kills the child and returns the error.
+#[cfg(windows)]
+pub fn contain_owned(handle: isize) -> std::io::Result<OwnedTree> {
+    imp::contain_owned(handle)
+}
+
 /// Test hook (Windows): make the next job assignment on this thread fail.
 #[cfg(windows)]
 #[doc(hidden)]
@@ -158,6 +173,87 @@ mod imp {
     };
 
     const STILL_ACTIVE: u32 = 259;
+
+    /// See [`super::OwnedTree`].
+    pub struct OwnedTree {
+        job: HANDLE,
+        process: HANDLE,
+    }
+    // SAFETY: job and process handles may be used from any thread; this value owns both.
+    unsafe impl Send for OwnedTree {}
+    unsafe impl Sync for OwnedTree {}
+
+    impl OwnedTree {
+        /// End the whole tree (the job), through the owned handles only.
+        pub fn kill(&self) {
+            // SAFETY: handles this value owns and has not closed.
+            unsafe {
+                TerminateJobObject(self.job, 1);
+                TerminateProcess(self.process, 1);
+            }
+        }
+    }
+
+    impl Drop for OwnedTree {
+        fn drop(&mut self) {
+            // SAFETY: closing the handles this value owns, once.
+            unsafe {
+                TerminateJobObject(self.job, 1);
+                CloseHandle(self.job);
+                CloseHandle(self.process);
+            }
+        }
+    }
+
+    pub fn contain_owned(handle: isize) -> std::io::Result<OwnedTree> {
+        use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let h = handle as HANDLE;
+        let fail = |e: std::io::Error| -> std::io::Result<OwnedTree> {
+            // SAFETY: terminating the (still suspended or contained) child we were handed.
+            unsafe {
+                TerminateProcess(h, 1);
+            }
+            Err(e)
+        };
+        if FORCE_FAIL.with(|f| f.get()) {
+            return fail(std::io::Error::other("forced job assignment failure"));
+        }
+        // SAFETY: plain Win32 calls on handles we create and either keep in the result or close;
+        // `h` is the process handle of a child that is alive and suspended.
+        unsafe {
+            let me = GetCurrentProcess();
+            let mut process: HANDLE = std::ptr::null_mut();
+            if DuplicateHandle(me, h, me, &mut process, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
+                return fail(std::io::Error::last_os_error());
+            }
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                let e = std::io::Error::last_os_error();
+                CloseHandle(process);
+                return fail(e);
+            }
+            let tree = OwnedTree { job, process };
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            if ok == 0 || AssignProcessToJobObject(job, h) == 0 {
+                let e = std::io::Error::last_os_error();
+                drop(tree);
+                return fail(e);
+            }
+            if NtResumeProcess(h) < 0 {
+                drop(tree);
+                return fail(std::io::Error::other("cannot resume the contained child"));
+            }
+            Ok(tree)
+        }
+    }
 
     /// A job handle. Raw handles are plain integers; the registry owns closing them.
     struct Job(HANDLE);

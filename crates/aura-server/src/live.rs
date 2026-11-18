@@ -228,8 +228,6 @@ impl LState {
     }
 
     /// The session was closed from the UI or the API.
-    /// Queued prompts are cancelled (the agent was stopped): none waits any more.
-
     pub fn mark_closed(&mut self) {
         self.closed = true;
         self.ended_at.get_or_insert_with(now_rfc3339);

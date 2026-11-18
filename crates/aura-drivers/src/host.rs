@@ -42,6 +42,10 @@ pub struct Host {
     reaped: Arc<Mutex<bool>>,
     released: bool,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
+    /// Windows: the child's own Job Object and process handle (killed and closed through these,
+    /// never through its pid; the pid cannot be reused while they are held).
+    #[cfg(windows)]
+    tree: Option<proc::OwnedTree>,
 }
 
 const MAX_LINE: usize = 8 << 20;
@@ -78,16 +82,19 @@ impl Host {
         let mut child = c.spawn()?;
         let pid = child.id().unwrap_or(0);
         #[cfg(windows)]
-        {
+        let tree = {
             let r = match child.raw_handle() {
-                Some(h) if pid != 0 => proc::contain(pid, h as isize),
+                Some(h) if pid != 0 => proc::contain_owned(h as isize),
                 _ => Err(std::io::Error::other("no process handle to contain")),
             };
-            if let Err(e) = r {
-                let _ = child.start_kill();
-                return Err(e);
+            match r {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    let _ = child.start_kill();
+                    return Err(e);
+                }
             }
-        }
+        };
         let mut stdout = child.stdout.take().expect("piped");
         let mut stderr = child.stderr.take().expect("piped");
         let mut stdin = child.stdin.take().expect("piped");
@@ -200,8 +207,8 @@ impl Host {
                     _ => child.wait().await,
                 }
             };
-            // Windows: the child's handle stays open until it is dropped below, so its pid is never
-            // reused before the gate closes; the kill goes to its Job object anyway
+            // Windows: the Host's own process handle (its tree) keeps the pid from being reused
+            // until the Host lets go of it; the kill goes to its own Job object
             #[cfg(not(unix))]
             let r = {
                 let r = child.wait().await;
@@ -229,19 +236,23 @@ impl Host {
             reaped,
             released: false,
             stderr_tail,
+            #[cfg(windows)]
+            tree,
         })
     }
 
     /// The child has been waited on; its pid may be reused, so the group is never signalled again.
     pub fn mark_reaped(&mut self) {
         *self.reaped.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        if std::mem::replace(&mut self.released, true) {
-            return;
+        let first = !std::mem::replace(&mut self.released, true);
+        // Windows: closes its own Job Object (ends any straggler) and process handle; Unix: the
+        // group was killed when the leader's exit was seen
+        #[cfg(windows)]
+        if first {
+            drop(self.tree.take());
         }
-        if self.pid != 0 {
-            // Windows: closes the Job Object (ends any straggler); Unix: nothing.
-            proc::release(self.pid);
-        }
+        #[cfg(unix)]
+        let _ = first;
     }
 
     pub fn write(&self, line: String) {
@@ -264,8 +275,18 @@ impl Host {
     /// SIGKILL the whole process group.
     pub fn kill_group(&self) {
         let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(unix)]
         if self.pid != 0 && !*reaped {
             proc::kill_group(self.pid);
+        }
+        // Windows: its own job and process handles, whatever the gate says (they are the
+        // child's until the Host drops them; no pid is involved)
+        #[cfg(windows)]
+        {
+            let _ = &reaped;
+            if let Some(t) = &self.tree {
+                t.kill();
+            }
         }
     }
 
@@ -386,5 +407,41 @@ mod tests {
             .expect("a stopped child's exit is seen")
             .unwrap();
         assert_eq!(st.signal, Some(libc::SIGKILL));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod win_tests {
+    use super::*;
+    use std::os::windows::io::AsRawHandle;
+
+    /// A host ends only its own tree, through its own handles: a job registered later under
+    /// the same pid number (as if the pid were reused by a new child) survives the old host's
+    /// cleanup.
+    #[tokio::test]
+    async fn cleanup_never_ends_a_job_registered_under_a_reused_pid() {
+        let argv = ["cmd", "/c", "exit 0"].map(String::from);
+        let mut a = Host::spawn(&argv, &std::env::temp_dir(), &[]).unwrap();
+        let a_pid = a.pid;
+        let _ = (&mut a.exit).await;
+        // another child, put in the pid registry under A's number
+        let mut c = proc::command(&[
+            "cmd".into(),
+            "/c".into(),
+            "ping -n 30 127.0.0.1 >NUL".into(),
+        ]);
+        let mut b = c.spawn().unwrap();
+        proc::contain(a_pid, b.as_raw_handle() as isize).unwrap();
+        a.mark_reaped();
+        a.kill_group();
+        drop(a);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let alive = b.try_wait().unwrap().is_none();
+        proc::release(a_pid);
+        let _ = b.wait();
+        assert!(
+            alive,
+            "the old host's cleanup ended a tree that was not its own"
+        );
     }
 }
