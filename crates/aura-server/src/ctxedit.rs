@@ -1102,6 +1102,9 @@ async fn run_edit_here(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiRes
     }
 
     // ---- the change ----
+    // the agent is on probation from here: if it dies meanwhile, its exit is the change's to
+    // recover from (killed, restarted on its conversation, verified), not the session's end
+    sess.hold_exit().await;
     let before = fresh_snapshot(lv, sess).await;
     let total_before = before
         .as_ref()
@@ -1146,6 +1149,8 @@ async fn run_edit_here(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiRes
     if let Err(e) = commit(st, lv, &sess.stream(), &v).await {
         return Err(conflict(recover(st, lv, sess, e).await));
     }
+    // verified and committed: the agent's exit is the session's again
+    sess.confirm_restart().await;
     Ok(Json(json!({"ok": true, "version": version_json(&v)})))
 }
 

@@ -274,6 +274,8 @@ enum SCmd {
     /// Stop the agent gracefully and start it again with this spec (`--resume` and a context
     /// version's flags), between turns only. The same session, stream and transcript go on. The
     /// new agent is on probation until [`SCmd::ConfirmRestart`].
+    ///
+    /// (See also [`SCmd::HoldExit`]: the running agent put on probation for a change.)
     Restart(
         Box<crate::LaunchSpec>,
         bool,
@@ -285,6 +287,9 @@ enum SCmd {
     /// cancel the running turn and every queued prompt with a visible reason. The number of
     /// prompts cancelled (the running one included), or why the kill was not confirmed.
     KillAgent(String, oneshot::Sender<Result<usize, String>>),
+    /// The running agent goes on probation (a change waits on it): an exit it makes meanwhile is
+    /// held back, for the change to recover from, until [`SCmd::ConfirmRestart`] or a kill.
+    HoldExit(oneshot::Sender<()>),
 }
 
 /// How long a kill (and the turn record before it) may take before it is reported as not
@@ -631,6 +636,10 @@ impl Runner {
                     }
                     Some(SCmd::ConfirmRestart(reply)) => {
                         self.confirm().await;
+                        let _ = reply.send(());
+                    }
+                    Some(SCmd::HoldExit(reply)) => {
+                        self.gen.lock().unwrap_or_else(|x| x.into_inner()).probation = true;
                         let _ = reply.send(());
                     }
                     Some(SCmd::Restart(spec, hard, reply)) => {
@@ -1240,6 +1249,14 @@ impl Session {
 
     /// The restarted agent is the session's own (its exit is the session's end from here). Called
     /// once a restart is verified, or given up on.
+    /// See [`SCmd::HoldExit`].
+    pub async fn hold_exit(&mut self) {
+        let (tx, rx) = oneshot::channel();
+        if self.cmd_tx.send(SCmd::HoldExit(tx)).await.is_ok() {
+            let _ = rx.await;
+        }
+    }
+
     pub async fn confirm_restart(&mut self) {
         let (tx, rx) = oneshot::channel();
         if self.cmd_tx.send(SCmd::ConfirmRestart(tx)).await.is_ok() {

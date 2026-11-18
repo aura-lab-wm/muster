@@ -143,11 +143,13 @@ def flag(name):
 #   ctxwrongsid1   like ctxwrongsid, but only the FIRST --resume start in this folder names another conversation
 #   ctxstatusbare  like ctx, but a --resume start answers `mcp_status` with servers that carry no status
 #   ctxstatusempty like ctx, but a --resume start answers `mcp_status` with an empty server list
+#   ctxmcpchild    like ctx, and every start leaves a child of its own running (a stand-in for an MCP server,
+#                  in the agent's process group) whose pid it writes to $CLAUDE_CONFIG_DIR/.fake-mcp-child.pid
 #   ctxmany        like ctx, with many layers: 24 more MCP servers, memory files, skills and agents
 # In every ctx mode a --resume <id> continues that conversation: its turns are kept in the config folder.
 import tempfile
 CTXM = ("ctx", "ctxmcp", "ctxbadprompt", "ctxnoresume", "ctxtogglenever", "ctxtoggleslow", "ctxtogglelate",
-        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume", "ctxmany", "ctxhanginit1", "ctxwrongsid1", "ctxstatusbare", "ctxstatusempty")
+        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume", "ctxmany", "ctxhanginit1", "ctxwrongsid1", "ctxstatusbare", "ctxstatusempty", "ctxmcpchild")
 CFG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
 CFG = os.path.join(CFG_DIR, ".claude.json")
 CFG_OK = os.path.realpath(CFG).startswith(os.path.realpath(tempfile.gettempdir()))
@@ -191,6 +193,11 @@ def nth_resume():
     with open(marker, "w") as f:
         f.write(str(n + 1))
     return n
+if mode == "ctxmcpchild":
+    import subprocess as _sp
+    _mcp = _sp.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    with open(os.path.join(CFG_DIR, ".fake-mcp-child.pid"), "a") as _f:
+        _f.write("%d\n" % _mcp.pid)
 FIRST_RESUME = mode in ("ctxhanginit1", "ctxwrongsid1") and bool(flag("--resume")) and nth_resume() == 0
 if mode in CTXM and flag("--resume"):
     if ignore_resume():
