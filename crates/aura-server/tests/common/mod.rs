@@ -244,6 +244,23 @@ impl Ws {
     }
 }
 
+impl Ws {
+    /// Read until every one of `preds` has matched a message, in whatever order they come (two
+    /// events the server emits from different tasks, such as a version committed at a turn's
+    /// init and that turn's end, have no fixed order); every message read comes back.
+    #[allow(dead_code)]
+    pub async fn until_all(&mut self, preds: &[&dyn Fn(&Value) -> bool]) -> Vec<Value> {
+        let mut seen = Vec::new();
+        let mut left: Vec<usize> = (0..preds.len()).collect();
+        while !left.is_empty() {
+            let m = self.next().await;
+            left.retain(|&i| !preds[i](&m));
+            seen.push(m);
+        }
+        seen
+    }
+}
+
 pub fn is_event(m: &Value, session: &str, ty: &str) -> bool {
     m["type"] == "event" && m["session"] == session && m["event"]["type"] == ty
 }

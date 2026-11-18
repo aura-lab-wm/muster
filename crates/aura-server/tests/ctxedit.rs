@@ -41,6 +41,9 @@ fn category(v: &Value, id: &str) -> u64 {
 
 #[tokio::test]
 async fn versions_switch_mcp_live_restart_for_the_prompt_and_bring_v1_back() {
+    // a confirming commit that lands after its turn ended (what a loaded machine does at
+    // random): the version's event and the turn's end may come in either order
+    std::env::set_var("AURA_TEST_COMMIT_DELAY_MS", "600");
     let (s, id, mut ws, cfgdir) = claude().await;
     let user = cfgdir.path();
     turn(&s, &mut ws, &id, "one").await;
@@ -138,14 +141,17 @@ async fn versions_switch_mcp_live_restart_for_the_prompt_and_bring_v1_back() {
         json!({"text": "three"}),
     )
     .await;
+    // the version (committed at the turn's init) and the turn's end, in either order
     let seen = ws
-        .until(|m| is_event(m, &id, "context_version") && m["event"]["n"] == 3)
+        .until_all(&[
+            &|m| is_event(m, &id, "context_version") && m["event"]["n"] == 3,
+            &|m| is_event(m, &id, "turn_end"),
+        ])
         .await;
     assert!(
         !seen.iter().any(|m| is_event(m, &id, "exited")),
         "the agent aura restarted is not the session's end"
     );
-    ws.until(|m| is_event(m, &id, "turn_end")).await;
     let d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
     assert_eq!(d["turns"].as_array().unwrap().len(), 3, "{d}");
 
@@ -192,9 +198,11 @@ async fn versions_switch_mcp_live_restart_for_the_prompt_and_bring_v1_back() {
         json!({"text": "four"}),
     )
     .await;
-    ws.until(|m| is_event(m, &id, "context_version") && m["event"]["n"] == 4)
-        .await;
-    ws.until(|m| is_event(m, &id, "turn_end")).await;
+    ws.until_all(&[
+        &|m| is_event(m, &id, "context_version") && m["event"]["n"] == 4,
+        &|m| is_event(m, &id, "turn_end"),
+    ])
+    .await;
     // the view carries the versions for the markers
     let v = s.get_json(&base).await;
     let marks = v["versions"].as_array().unwrap();
