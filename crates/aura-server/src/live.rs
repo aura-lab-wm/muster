@@ -521,6 +521,9 @@ pub struct Live {
     /// The conversation's size (Claude's `messages` tokens) before the last edit: a restarted
     /// agent must hold at least half of it.
     pub history: Mutex<Option<u64>>,
+    /// An edit or a reconcile runs now (under the session lock): its record on disk is its own,
+    /// not an unfinished change.
+    pub applying: std::sync::atomic::AtomicBool,
 }
 
 /// Context edits of a live session.
@@ -561,6 +564,7 @@ impl Live {
             claude_config: std::sync::OnceLock::new(),
             edit_gate: Mutex::new(EditGate::Ready),
             history: Mutex::new(None),
+            applying: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

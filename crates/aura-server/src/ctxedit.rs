@@ -155,6 +155,7 @@ pub async fn edit_state(State(st): St, Path(id): Path<String>) -> ApiResult {
     .await?;
     let (gate, blocked, confirming) = match gate_now(&st, &lv) {
         GateNow::Ready => ("ready", None, None),
+        GateNow::Applying => ("applying", None, None),
         GateNow::Confirming(n) => ("confirming", None, Some(n)),
         GateNow::Stopped(w) => ("stopped", Some(w), None),
     };
@@ -428,8 +429,24 @@ pub(crate) fn mcp_agrees(latest: &Value, want_off: &[String]) -> Result<(), Stri
 /// behind, or a partial one, stops edits as surely as the gate does).
 pub(crate) enum GateNow {
     Ready,
+    /// An edit or a reconcile runs now.
+    Applying,
     Confirming(u32),
     Stopped(String),
+}
+
+/// Marks the session's edit as running until it is dropped (whatever way the edit ends).
+struct Applying<'a>(&'a std::sync::atomic::AtomicBool);
+impl<'a> Applying<'a> {
+    fn set(f: &'a std::sync::atomic::AtomicBool) -> Self {
+        f.store(true, std::sync::atomic::Ordering::SeqCst);
+        Applying(f)
+    }
+}
+impl Drop for Applying<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 pub(crate) fn gate_now(st: &AppState, lv: &Live) -> GateNow {
@@ -437,6 +454,9 @@ pub(crate) fn gate_now(st: &AppState, lv: &Live) -> GateNow {
         EditGate::Stopped(w) => return GateNow::Stopped(w.clone()),
         EditGate::Confirming(c) => return GateNow::Confirming(c.version.n),
         EditGate::Ready => {}
+    }
+    if lv.applying.load(std::sync::atomic::Ordering::SeqCst) {
+        return GateNow::Applying;
     }
     match cv::read_op(&st.home, &lv.meta.id) {
         cv::OpRecord::None => GateNow::Ready,
@@ -847,7 +867,16 @@ pub(crate) fn on_event(st: &Arc<AppState>, lv: &Arc<Live>, ev: &aura_core::event
     });
 }
 
+/// An edit runs to its end in a task of its own: a caller that stops waiting (a closed tab, a CLI
+/// whose request timed out) never cuts a change or its recovery in half.
 async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
+    let (st, lv) = (st.clone(), lv.clone());
+    tokio::spawn(async move { run_edit_here(&st, &lv, edit).await })
+        .await
+        .unwrap_or_else(|e| Err(conflict(format!("the change stopped: {e}"))))
+}
+
+async fn run_edit_here(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
     lv.wait_open().await.map_err(conflict)?;
     if lv.meta.agent != CLAUDE {
         return Err(conflict(format!(
@@ -862,6 +891,7 @@ async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
     };
     match gate_now(st, lv) {
         GateNow::Ready => {}
+        GateNow::Applying => return Err(conflict("another change is being applied")),
         GateNow::Confirming(n) => {
             return Err(conflict(format!(
                 "v{n} waits for Claude to confirm the conversation: send a prompt first"
@@ -883,6 +913,7 @@ async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
         }
         s.turns.len() as u32
     };
+    let _applying = Applying::set(&lv.applying);
 
     // ---- preflight: everything that can fail before a change ----
     let (st2, lv2) = (st.clone(), lv.clone());
@@ -1072,6 +1103,13 @@ async fn run_edit(st: &Arc<AppState>, lv: &Arc<Live>, edit: Edit) -> ApiResult {
 /// turns may run (that confirms it) and edits wait.
 pub async fn reconcile(State(st): St, Path(id): Path<String>) -> ApiResult {
     let lv = get_live(&st, &id)?;
+    // to its end in a task of its own, like an edit
+    tokio::spawn(async move { reconcile_here(st, lv).await })
+        .await
+        .unwrap_or_else(|e| Err(conflict(format!("the reconcile stopped: {e}"))))
+}
+
+async fn reconcile_here(st: Arc<AppState>, lv: Arc<Live>) -> ApiResult {
     lv.wait_open().await.map_err(conflict)?;
     let mut g = lv.session.lock().await;
     let Some(sess) = g.as_mut() else {
@@ -1089,7 +1127,9 @@ pub async fn reconcile(State(st): St, Path(id): Path<String>) -> ApiResult {
                 "nothing to reconcile: the version in force is what runs",
             ))
         }
+        GateNow::Applying => return Err(conflict("a change is being applied")),
     };
+    let _applying = Applying::set(&lv.applying);
     {
         let s = lock(&lv.state);
         if s.closed || s.exited {

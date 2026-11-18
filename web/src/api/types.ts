@@ -380,7 +380,7 @@ export interface ContextEditDoc {
   folder_key?: { path: string; disabledMcpServers: string[] | null } | { error: string } | null;
   /** "ready", "confirming" (a version waits for Claude's next init to name the conversation it
    *  resumed) or "stopped" (the context was uncertain: the agent was killed; edits and turns wait for Reconcile). */
-  gate?: "ready" | "confirming" | "stopped";
+  gate?: "ready" | "applying" | "confirming" | "stopped";
   /** Edits and turns are stopped until the context is reconciled: why. */
   blocked?: string | null;
   /** The version waiting for Claude to confirm the conversation. */

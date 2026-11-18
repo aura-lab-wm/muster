@@ -308,9 +308,21 @@ pub fn wait_exited_unreaped(pid: u32) {
                 libc::WEXITED | libc::WNOWAIT,
             )
         };
-        if r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+        if r != 0 {
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
             return;
         }
+        // macOS also reports a STOPPED child here (SIGSTOP), though only WEXITED was asked: that
+        // is not an exit. The report is not consumed (WNOWAIT), so it is asked again shortly.
+        if matches!(
+            info.si_code,
+            libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED
+        ) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     #[cfg(not(unix))]
     let _ = pid;

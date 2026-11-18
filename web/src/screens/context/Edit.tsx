@@ -97,6 +97,7 @@ function barText(e: EditApi, who: string, live: boolean, running: boolean, compa
   const caps = e.doc?.caps;
   const anyCap = !!caps && Object.values(caps).some((c) => c.ok);
   const cur = e.doc?.versions.find((v) => v.n === e.doc?.current) ?? e.doc?.versions[e.doc.versions.length - 1] ?? null;
+  if (e.doc?.gate === "applying" && !e.busy) return { text: <>A change is being applied…</>, can: false };
   if (e.doc?.gate === "confirming") return { text: <>Waiting for Claude to confirm the conversation · <b>v{e.doc.confirming}</b> is committed at the next prompt</>, can: false };
   if (e.doc?.blocked) return { text: <span className="err" title={`Stopped: ${e.doc.blocked}`}>Stopped: {e.doc.blocked}</span>, can: false };
   if (e.error) return { text: <span className="err">{e.error}</span>, can: anyCap && live };

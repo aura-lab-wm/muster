@@ -316,5 +316,16 @@ mod tests {
             .unwrap();
         assert_eq!(st.signal, Some(libc::SIGKILL));
         assert!(*h.reaped.lock().unwrap());
+
+        // a stopped child (SIGSTOP: it runs nothing) is killed and reaped all the same
+        let mut h = sh("sleep 30");
+        assert_eq!(unsafe { libc::kill(h.pid as i32, libc::SIGSTOP) }, 0);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        h.kill_group();
+        let st = tokio::time::timeout(std::time::Duration::from_secs(5), &mut h.exit)
+            .await
+            .expect("a stopped child's exit is seen")
+            .unwrap();
+        assert_eq!(st.signal, Some(libc::SIGKILL));
     }
 }
