@@ -5,7 +5,7 @@
 
 mod common;
 use common::*;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::time::Duration;
 
 fn agent_pid() -> Option<i32> {
@@ -62,30 +62,57 @@ async fn an_old_generation_s_late_error_never_marks_the_replacement() {
     assert_eq!(unsafe { libc::kill(leader, libc::SIGKILL) }, 0);
     assert_eq!(apply.await.unwrap(), 409);
     std::env::remove_var("AURA_TEST_RELAY_ERROR_PAUSE_MS");
-    // the replacement confirms at its first init; the held error is released by now
+    // The replacement runs a turn. Read until both the old agent's held death error and that
+    // turn's end are out, in whatever order they come: asserting before the held error is
+    // released (18 s) would pass even with no barrier.
     s.post_json(
         &format!("/api/v1/sessions/{id}/prompt"),
         json!({"text": "two"}),
     )
     .await;
-    let mut d = json!(null);
-    for _ in 0..150 {
+    let held = |m: &Value| {
+        is_event(m, &id, "error")
+            && m["event"]["message"]
+                .as_str()
+                .is_some_and(|t| t.contains("the agent exited"))
+    };
+    let ended = |m: &Value| is_event(m, &id, "turn_end");
+    let seen = ws.until_all(&[&held, &ended]).await;
+    let at = |p: &dyn Fn(&Value) -> bool, what: &str| {
+        seen.iter()
+            .position(p)
+            .unwrap_or_else(|| panic!("no {what} in {seen:?}"))
+    };
+    let started = |m: &Value| is_event(m, &id, "session_started");
+    // the barrier itself: everything the old generation held is out before the new one's first
+    // event
+    assert!(
+        at(&held, "held error") < at(&started, "replacement start"),
+        "the old generation's error landed after the replacement started"
+    );
+    // the replacement's version commits from its init, asynchronously: it can land after the
+    // turn's end, so wait for it, then for the session to settle (idle, two turns, gate ready)
+    let committed = |m: &Value| is_event(m, &id, "context_version");
+    if !seen.iter().any(committed) {
+        ws.until(committed).await;
+    }
+    let (mut d, mut e) = (json!(null), json!(null));
+    for _ in 0..100 {
         d = s.get_json(&format!("/api/v1/sessions/{id}")).await;
-        if d["turns"].as_array().map_or(0, |t| t.len()) == 2 && d["status"] != "streaming" {
+        e = s
+            .get_json(&format!("/api/v1/sessions/{id}/context/edit"))
+            .await;
+        let turns = d["turns"].as_array().map_or(0, |t| t.len());
+        if d["status"] != "streaming" && turns == 2 && e["gate"] == "ready" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let d2 = s.get_json(&format!("/api/v1/sessions/{id}")).await;
-    let e = s
-        .get_json(&format!("/api/v1/sessions/{id}/context/edit"))
-        .await;
+    assert_eq!(d["turns"].as_array().map_or(0, |t| t.len()), 2, "{d}");
     assert_eq!(e["gate"], "ready", "{e}");
     assert_eq!(
-        d2["status"], "idle",
-        "the replacement is not marked by the old generation's error ({})",
-        d["status"]
+        d["status"], "idle",
+        "the replacement is not marked by the old generation's error"
     );
     s.stop().await;
 }
