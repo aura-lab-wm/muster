@@ -510,7 +510,12 @@ fn confirm_wait() -> Duration {
 /// Every failure after a change goes through here.
 async fn hard_stop(st: &AppState, lv: &Live, sess: &mut Session, why: String) -> String {
     lock(&lv.state).note_cancel();
-    let _ = sess.kill_agent(why.clone()).await;
+    // stopped whatever the kill does (it is bounded; a kill not confirmed is said)
+    *lock(&lv.edit_gate) = EditGate::Stopped(why.clone());
+    let why = match kill_bounded(sess, &why).await {
+        Ok(()) => why,
+        Err(e) => format!("{why}; the agent could not be confirmed stopped ({e})"),
+    };
     *lock(&lv.edit_gate) = EditGate::Stopped(why.clone());
     // the cancelled turn's end travels through the forwarder: once it is in, the stopped
     // session is idle (Reconcile can run at once)
@@ -522,6 +527,15 @@ async fn hard_stop(st: &AppState, lv: &Live, sess: &mut Session, why: String) ->
     }
     st.publish_sessions();
     why
+}
+
+/// Kill and reap the agent, within a bounded time (the session's own bound, and a margin here).
+async fn kill_bounded(sess: &mut Session, why: &str) -> Result<(), String> {
+    match tokio::time::timeout(Duration::from_secs(30), sess.kill_agent(why.to_string())).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) => Err(format!("{e:#}")),
+        Err(_) => Err("the kill did not return".into()),
+    }
 }
 
 /// Bring the running agent to `want_off` (and, with `restart`, start it again with the flags
@@ -705,7 +719,13 @@ async fn fail_confirmation(
 /// to tell the caller.
 async fn recover(st: &Arc<AppState>, lv: &Arc<Live>, sess: &mut Session, why: String) -> String {
     lock(&lv.state).note_cancel();
-    let _ = sess.kill_agent(why.clone()).await;
+    if let Err(e) = kill_bounded(sess, &why).await {
+        // nothing is started next to an agent that may still run
+        let why = format!("{why}; the agent could not be confirmed stopped ({e})");
+        *lock(&lv.edit_gate) = EditGate::Stopped(why.clone());
+        st.publish_sessions();
+        return why;
+    }
     let (st2, lv2) = (st.clone(), lv.clone());
     let durable = match crate::api::blocking(move || durable_versions(&st2, &lv2)).await {
         Ok(Ok(v)) => v.last().cloned().unwrap_or_else(|| start_version(lv)),

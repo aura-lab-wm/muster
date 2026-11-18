@@ -283,8 +283,18 @@ enum SCmd {
     ConfirmRestart(oneshot::Sender<()>),
     /// Kill and reap the agent now (its generation retired: nothing it still sends arrives),
     /// cancel the running turn and every queued prompt with a visible reason. The number of
-    /// prompts cancelled (the running one included).
-    KillAgent(String, oneshot::Sender<usize>),
+    /// prompts cancelled (the running one included), or why the kill was not confirmed.
+    KillAgent(String, oneshot::Sender<Result<usize, String>>),
+}
+
+/// How long a kill (and the turn record before it) may take before it is reported as not
+/// confirmed; `AURA_KILL_WAIT_MS` shortens it for tests.
+fn kill_wait() -> Duration {
+    std::env::var("AURA_KILL_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(10))
 }
 
 /// What the forwarder tells the session task about the agent's turns.
@@ -516,10 +526,18 @@ impl Runner {
     }
 
     /// See [`SCmd::KillAgent`].
-    async fn kill_agent(&mut self, why: &str) -> usize {
-        self.recorded().await;
+    async fn kill_agent(&mut self, why: &str) -> Result<usize, String> {
+        let _ = tokio::time::timeout(kill_wait(), self.recorded()).await;
         self.gen.lock().unwrap_or_else(|x| x.into_inner()).retired = true;
-        let _ = self.driver.kill().await;
+        // bounded: a kill that is not confirmed in time is reported, never waited on for good
+        let killed = match tokio::time::timeout(kill_wait(), self.driver.kill()).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(e)) => Err(format!("{e:#}")),
+            Err(_) => Err(format!(
+                "it did not exit within {} ms of the kill",
+                kill_wait().as_millis()
+            )),
+        };
         self.agent_state.send_modify(|a| a.ended = true);
         let queued = std::mem::take(&mut self.queue).len();
         let running = std::mem::replace(&mut self.active, false);
@@ -554,7 +572,14 @@ impl Runner {
             self.notice("warn", format!("the agent was stopped: {why}"))
                 .await;
         }
-        n
+        if let Err(e) = &killed {
+            self.notice(
+                "error",
+                format!("the agent could not be confirmed stopped: {e}"),
+            )
+            .await;
+        }
+        killed.map(|()| n)
     }
 
     /// The restarted agent is the session's own from here: an exit it held back goes out.
@@ -1209,7 +1234,8 @@ impl Session {
             .await
             .map_err(|_| anyhow::anyhow!("the session has ended"))?;
         rx.await
-            .map_err(|_| anyhow::anyhow!("the session has ended"))
+            .map_err(|_| anyhow::anyhow!("the session has ended"))?
+            .map_err(|e| anyhow::anyhow!(e))
     }
 
     /// The restarted agent is the session's own (its exit is the session's end from here). Called

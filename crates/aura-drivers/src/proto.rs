@@ -682,6 +682,13 @@ async fn actor<P: Proto>(
                 Some(Req::Kill) => {
                     // nothing more from this agent: its whole group dies now, then it is reaped
                     cmds_open = false;
+                    // test hook: a kill that takes long (`AURA_TEST_KILL_DELAY_MS`)
+                    if let Some(ms) = std::env::var("AURA_TEST_KILL_DELAY_MS")
+                        .ok()
+                        .and_then(|v| v.parse::<u64>().ok())
+                    {
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                    }
                     host.kill_group();
                     killed = true;
                     if status.is_none() {
