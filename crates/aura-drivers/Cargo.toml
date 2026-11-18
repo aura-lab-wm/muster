@@ -14,6 +14,10 @@ serde_json.workspace = true
 tokio.workspace = true
 toml.workspace = true
 
+[features]
+# delays tests inject through the environment (see src/hooks.rs); never in a shipped build
+test-hooks = []
+
 [dev-dependencies]
 tempfile.workspace = true
 

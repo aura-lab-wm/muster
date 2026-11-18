@@ -703,6 +703,7 @@ async fn fail_confirmation(
     if !still || !same_gen {
         return;
     }
+    aura_drivers::hooks::delay(aura_drivers::hooks::Hook::FailPause).await;
     match g.as_mut() {
         Some(sess) => {
             hard_stop(st, lv, sess, why).await;
@@ -827,6 +828,7 @@ async fn commit(
     stream: &aura_drivers::session::Stream,
     v: &ContextVersion,
 ) -> Result<(), String> {
+    aura_drivers::hooks::delay(aura_drivers::hooks::Hook::CommitDelay).await;
     let (home, sid, v2, v1) = (
         st.home.clone(),
         lv.meta.id.clone(),

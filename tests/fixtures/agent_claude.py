@@ -145,11 +145,13 @@ def flag(name):
 #   ctxstatusempty like ctx, but a --resume start answers `mcp_status` with an empty server list
 #   ctxmcpchild    like ctx, and every start leaves a child of its own running (a stand-in for an MCP server,
 #                  in the agent's process group) whose pid it writes to $CLAUDE_CONFIG_DIR/.fake-mcp-child.pid
+#   ctxlateinit    like ctx, but a --resume start answers its first prompt (init included) 2.5 s late
+#   ctxerrresume   like ctx, but a --resume start fails its first turn with a non-retryable error after its init
 #   ctxmany        like ctx, with many layers: 24 more MCP servers, memory files, skills and agents
 # In every ctx mode a --resume <id> continues that conversation: its turns are kept in the config folder.
 import tempfile
 CTXM = ("ctx", "ctxmcp", "ctxbadprompt", "ctxnoresume", "ctxtogglenever", "ctxtoggleslow", "ctxtogglelate",
-        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume", "ctxmany", "ctxhanginit1", "ctxwrongsid1", "ctxstatusbare", "ctxstatusempty", "ctxmcpchild")
+        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume", "ctxmany", "ctxhanginit1", "ctxwrongsid1", "ctxstatusbare", "ctxstatusempty", "ctxmcpchild", "ctxlateinit", "ctxerrresume")
 CFG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
 CFG = os.path.join(CFG_DIR, ".claude.json")
 CFG_OK = os.path.realpath(CFG).startswith(os.path.realpath(tempfile.gettempdir()))
@@ -212,6 +214,7 @@ if mode in CTXM and flag("--resume"):
         if mode == "ctxwrongsid" or (mode == "ctxwrongsid1" and FIRST_RESUME):
             SID = "77777777-6666-5555-4444-333333333333"
 RESUMED = bool(flag("--resume"))
+LATE_DONE = False
 def save_history():
     if mode in CTXM and CFG_OK:
         with open(HIST(), "w") as f:
@@ -460,6 +463,9 @@ while True:
         sys.exit(3)
     if RESUMED and (mode == "ctxhanginit" or (mode == "ctxhanginit1" and FIRST_RESUME)):
         continue
+    if RESUMED and mode == "ctxlateinit" and not LATE_DONE:
+        LATE_DONE = True
+        time.sleep(2.5)
     turns += 1
     # the real claude gives every tool call an id of its own; the older modes reuse one
     TID = "toolu_%d" % turns if mode in CTXM + ("ctxold", "ctxnomcp") else "toolu_1"
@@ -538,6 +544,10 @@ while True:
         # the shape the installed claude uses for execution failures: an `errors` list, no `result`
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["API Error: 429 rate limit"],
              "session_id": SID, "duration_ms": 5})
+        continue
+    if mode == "ctxerrresume" and RESUMED:
+        out({"type": "result", "subtype": "error_during_execution", "is_error": True,
+             "errors": ["the tool runner broke"], "session_id": SID, "duration_ms": 5})
         continue
     save_history()
     out({"type": "result", "subtype": "success", "is_error": False, "result": "pong", "stop_reason": "end_turn",

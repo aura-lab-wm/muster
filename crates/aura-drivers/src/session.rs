@@ -431,13 +431,7 @@ impl Runner {
             }
             timing::mark(&self.session, "turn.snapshot");
         }
-        // test hook: a slow preparation before the agent has the prompt (`AURA_TEST_TURN_PREP_MS`)
-        if let Some(ms) = std::env::var("AURA_TEST_TURN_PREP_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-        {
-            tokio::time::sleep(Duration::from_millis(ms)).await;
-        }
+        crate::hooks::delay(crate::hooks::Hook::TurnPrep).await;
         self.active = true;
         self.note_prompt(text, steer).await;
         let sent = self

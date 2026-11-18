@@ -15,6 +15,7 @@ pub mod claude_stream;
 pub mod codex_app_server;
 mod codex_context;
 pub mod grokhome;
+pub mod hooks;
 pub mod host;
 pub mod launch;
 pub mod proto;
