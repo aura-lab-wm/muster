@@ -487,6 +487,7 @@ impl AcpContext {
                     status: sv.status.clone(),
                     tools: sv.tools.unwrap_or(0),
                     tokens: 0,
+                    observed: false,
                 });
             }
         }
@@ -585,6 +586,7 @@ fn qwen_report(r: &Value, home: &str) -> Option<ContextSnapshot> {
                 status: "connected".into(),
                 tools: 0,
                 tokens: 0,
+                observed: false,
             });
         e.tools += 1;
         e.tokens = e.tokens.saturating_add(n(t, "tokens").unwrap_or(0));

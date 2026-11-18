@@ -261,6 +261,7 @@ impl CodexContext {
             status,
             tools,
             tokens: 0,
+            observed: false,
         };
         match &self.listed {
             Some(list) => list

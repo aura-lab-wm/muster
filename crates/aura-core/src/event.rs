@@ -236,6 +236,10 @@ pub struct McpServerState {
     /// Tokens of this server's tool schemas (loaded or deferred).
     #[serde(default)]
     pub tokens: u64,
+    /// The status is the agent's own answer for this server (`mcp_status`), not inferred from
+    /// its tools for display. Only observed statuses verify a version.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub observed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -969,6 +973,7 @@ mod tests {
                             status: "connected".into(),
                             tools: 3,
                             tokens: 100,
+                            observed: false,
                         }],
                         ..ContextMcp::default()
                     },

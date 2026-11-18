@@ -314,3 +314,22 @@ async fn a_history_that_cannot_be_read_is_never_replaced() {
     assert_eq!(std::fs::read(&f).unwrap(), before, "the history is kept");
     s.stop().await;
 }
+
+/// R4 NEW 4: a successful `mcp_status` answer that leaves statuses out (servers listed bare, or no
+/// servers at all while the breakdown lists their tools) is incomplete: recovery never infers
+/// "connected" from tools, it stops.
+#[tokio::test]
+async fn an_mcp_status_without_statuses_is_never_agreement() {
+    for mode in ["ctxstatusbare", "ctxstatusempty"] {
+        let (s, _cfg, id, _ws) = session(mode).await;
+        let base = format!("/api/v1/sessions/{id}/context");
+        let (st, v) = post(&s, &format!("{base}/apply"), json!({"append_prompt": "x"})).await;
+        assert_eq!(st, 409, "{mode}: {v}");
+        assert!(
+            v["error"].as_str().unwrap_or("").contains("MCP status"),
+            "{mode}: {v}"
+        );
+        assert_eq!(edit(&s, &id).await["gate"], "stopped", "{mode}");
+        s.stop().await;
+    }
+}

@@ -410,9 +410,19 @@ pub(crate) fn mcp_agrees(latest: &Value, want_off: &[String]) -> Result<(), Stri
                 status
             ));
         }
+        if s["observed"] != true {
+            return Err(format!(
+                "the agent's MCP status did not include {name} (only inferred from its tools)"
+            ));
+        }
         let off = status == "disabled";
         if off != want_off.iter().any(|w| w == name) {
             wrong.push(format!("{name} is {}", if off { "off" } else { "on" }));
+        }
+    }
+    for w in want_off {
+        if !servers.iter().any(|s| s["name"] == w.as_str()) {
+            wrong.push(format!("{w} was not reported"));
         }
     }
     if wrong.is_empty() {
@@ -1557,18 +1567,40 @@ mod tests {
 
     #[test]
     fn the_running_agent_must_agree_with_the_version_server_by_server() {
-        let mut v = json!({"mcp_answered": true, "mcp": {"servers": [
+        // through the real conversion of Claude's raw answers (get_context_usage + mcp_status)
+        let ctx = json!({"categories": [], "mcpTools": [
+            {"serverName": "a", "name": "mcp__a__x", "tokens": 5, "isLoaded": true}]});
+        let seen = |status: Option<Value>| {
+            serde_json::to_value(aura_drivers::claude_context::snapshot(
+                &ctx,
+                status.as_ref(),
+                1,
+                "/home/u",
+            ))
+            .unwrap()
+        };
+        let v = seen(Some(json!({"mcpServers": [
             {"name": "a", "status": "connected"}, {"name": "b", "status": "disabled"},
-            {"name": "c", "status": "needs-auth"}]}});
+            {"name": "c", "status": "needs-auth"}]})));
         assert!(mcp_agrees(&v, &["b".into()]).is_ok());
-        // the same list without a complete mcp_status answer behind it is not agreement
-        v["mcp_answered"] = json!(false);
-        assert!(mcp_agrees(&v, &["b".into()]).is_err());
-        v["mcp_answered"] = json!(true);
         let e = mcp_agrees(&v, &[]).unwrap_err();
         assert!(e.contains("b is off"), "{e}");
         let e = mcp_agrees(&v, &["a".into(), "b".into()]).unwrap_err();
         assert!(e.contains("a is on"), "{e}");
+        let e = mcp_agrees(&v, &["b".into(), "z".into()]).unwrap_err();
+        assert!(e.contains("z was not reported"), "{e}");
+        // a server listed without a status, an empty list while tools are listed, no answer:
+        // nothing is inferred "connected" for verification
+        for status in [
+            Some(json!({"mcpServers": [{"name": "a"}]})),
+            Some(json!({"mcpServers": []})),
+            Some(json!({"mcpServers": [{"name": "b", "status": "disabled"}]})),
+            None,
+        ] {
+            let v = seen(status.clone());
+            assert!(mcp_agrees(&v, &[]).is_err(), "{status:?}: {v}");
+            assert!(mcp_agrees(&v, &["b".into()]).is_err(), "{status:?}");
+        }
         assert!(
             mcp_agrees(&json!({}), &[]).is_err(),
             "no MCP state: not agreed"

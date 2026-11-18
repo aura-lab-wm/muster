@@ -141,11 +141,13 @@ def flag(name):
 #   ctxnomcpresume like ctx, but a --resume start never answers `mcp_status`
 #   ctxhanginit1   like ctxhanginit, but only the FIRST --resume start in this folder hangs; later ones answer
 #   ctxwrongsid1   like ctxwrongsid, but only the FIRST --resume start in this folder names another conversation
+#   ctxstatusbare  like ctx, but a --resume start answers `mcp_status` with servers that carry no status
+#   ctxstatusempty like ctx, but a --resume start answers `mcp_status` with an empty server list
 #   ctxmany        like ctx, with many layers: 24 more MCP servers, memory files, skills and agents
 # In every ctx mode a --resume <id> continues that conversation: its turns are kept in the config folder.
 import tempfile
 CTXM = ("ctx", "ctxmcp", "ctxbadprompt", "ctxnoresume", "ctxtogglenever", "ctxtoggleslow", "ctxtogglelate",
-        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume", "ctxmany", "ctxhanginit1", "ctxwrongsid1")
+        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume", "ctxmany", "ctxhanginit1", "ctxwrongsid1", "ctxstatusbare", "ctxstatusempty")
 CFG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
 CFG = os.path.join(CFG_DIR, ".claude.json")
 CFG_OK = os.path.realpath(CFG).startswith(os.path.realpath(tempfile.gettempdir()))
@@ -283,7 +285,11 @@ def ctx_answer(msg):
         out({"type": "control_response", "response": {"subtype": "error", "request_id": rid,
                                                        "error": "Unsupported control request subtype: " + sub}})
     elif sub == "mcp_status":
-        if mode != "ctxnomcp" and not (mode == "ctxnomcpresume" and RESUMED):
+        if RESUMED and mode in ("ctxstatusbare", "ctxstatusempty"):
+            bare = [] if mode == "ctxstatusempty" else [{"name": "claude.ai Fake Docs"}, {"name": "plugin:fake:stdio"}]
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": rid,
+                                                          "response": {"mcpServers": bare}}})
+        elif mode != "ctxnomcp" and not (mode == "ctxnomcpresume" and RESUMED):
             out({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {
                 "mcpServers": [dict(s, status="disabled") if s["name"] in DISABLED else s for s in [
                     {"name": "claude.ai Fake Docs", "status": "connected", "config": {"type": "http", "url": "https://docs.example.test"},

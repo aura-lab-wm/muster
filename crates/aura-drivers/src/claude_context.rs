@@ -78,7 +78,7 @@ pub(crate) fn tilde(path: &str, home: &str) -> String {
 
 /// `ctx`: the inner object of a `get_context_usage` success. `mcp`: the inner object of an
 /// `mcp_status` success, when it answered in time.
-pub(crate) fn snapshot(ctx: &Value, mcp: Option<&Value>, turn: u32, home: &str) -> ContextSnapshot {
+pub fn snapshot(ctx: &Value, mcp: Option<&Value>, turn: u32, home: &str) -> ContextSnapshot {
     let categories: Vec<ContextCategory> = arr(ctx, "categories")
         .iter()
         .map(|c| {
@@ -136,6 +136,7 @@ pub(crate) fn snapshot(ctx: &Value, mcp: Option<&Value>, turn: u32, home: &str) 
         autocompact_threshold: ctx.get("autoCompactThreshold").and_then(Value::as_u64),
         autocompact_enabled: ctx.get("isAutoCompactEnabled").and_then(Value::as_bool),
         mcp: mcp_state(ctx, mcp, &categories),
+        mcp_answered: mcp_complete(ctx, mcp),
         agents: {
             let a = arr(ctx, "agents");
             (!a.is_empty()).then(|| ContextCount {
@@ -163,8 +164,6 @@ pub(crate) fn snapshot(ctx: &Value, mcp: Option<&Value>, turn: u32, home: &str) 
         tool_calls: Vec::new(),
         details: Some(details(ctx, home)),
         request: None,
-        // a complete answer: the call succeeded and listed its servers
-        mcp_answered: mcp.is_some_and(|m| m.get("mcpServers").is_some_and(Value::is_array)),
     }
 }
 
@@ -208,6 +207,30 @@ fn details(ctx: &Value, home: &str) -> ContextDetails {
             .map(|x| item(s(x, "agentType").unwrap_or(""), x))
             .collect(),
     }
+}
+
+/// Whether the `mcp_status` answer is complete, judged on the raw answer: it succeeded, listed
+/// its servers, gave every one a name and a status of its own, and named every server whose
+/// tools the breakdown lists. An answer that leaves anything out verifies nothing.
+fn mcp_complete(ctx: &Value, status: Option<&Value>) -> bool {
+    let Some(list) = status
+        .and_then(|m| m.get("mcpServers"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    let mut named = std::collections::BTreeSet::new();
+    for sv in list {
+        match (s(sv, "name"), s(sv, "status")) {
+            (Some(n), Some(st)) if !n.is_empty() && !st.is_empty() => {
+                named.insert(mcp_key(n));
+            }
+            _ => return false,
+        }
+    }
+    arr(ctx, "mcpTools")
+        .iter()
+        .all(|t| named.contains(&mcp_key(s(t, "serverName").unwrap_or(""))))
 }
 
 fn mcp_state(ctx: &Value, status: Option<&Value>, categories: &[ContextCategory]) -> ContextMcp {
@@ -258,6 +281,7 @@ fn mcp_state(ctx: &Value, status: Option<&Value>, categories: &[ContextCategory]
         .map(|a| McpServerState {
             // a server with tools in the list is connected (Claude lists no tools of any other);
             // with no `mcp_status` answer and no tools, nothing is known
+            observed: a.status.is_some(),
             status: a.status.unwrap_or_else(|| {
                 if a.tools > 0 {
                     "connected".into()
