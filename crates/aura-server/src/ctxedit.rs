@@ -506,7 +506,7 @@ fn confirm_wait() -> Duration {
 /// notice in the transcript says so and why), and stop: no edit and no turn until Reconcile.
 /// Every failure after a change goes through here.
 async fn hard_stop(st: &AppState, lv: &Live, sess: &mut Session, why: String) -> String {
-    lock(&lv.state).cancel_waiting();
+    lock(&lv.state).note_cancel();
     let _ = sess.kill_agent(why.clone()).await;
     *lock(&lv.edit_gate) = EditGate::Stopped(why.clone());
     // the cancelled turn's end travels through the forwarder: once it is in, the stopped
@@ -677,7 +677,7 @@ async fn fail_confirmation(st: &Arc<AppState>, lv: &Arc<Live>, n: u32, why: Stri
 /// conversation at its next init. Anything that fails on the way is the hard stop. Returns what
 /// to tell the caller.
 async fn recover(st: &Arc<AppState>, lv: &Arc<Live>, sess: &mut Session, why: String) -> String {
-    lock(&lv.state).cancel_waiting();
+    lock(&lv.state).note_cancel();
     let _ = sess.kill_agent(why.clone()).await;
     let (st2, lv2) = (st.clone(), lv.clone());
     let durable = match crate::api::blocking(move || durable_versions(&st2, &lv2)).await {
@@ -857,6 +857,9 @@ pub(crate) fn on_event(st: &Arc<AppState>, lv: &Arc<Live>, ev: &aura_core::event
                         *g = EditGate::Ready;
                     }
                 }
+                // a verified replacement runs now: the failed generation's error stays in the
+                // transcript, not in the session's state
+                lock(&lv.state).fatal = false;
                 // the restarted agent is the session's from here (its exit is the session's end)
                 if let Some(sess) = lv.session.lock().await.as_mut() {
                     sess.confirm_restart().await;

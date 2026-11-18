@@ -139,11 +139,13 @@ def flag(name):
 #   ctxexitbeforeinit  like ctx, but a --resume start exits at its first prompt, before any init
 #   ctxhanginit    like ctx, but a --resume start never answers a prompt (no init, ever)
 #   ctxnomcpresume like ctx, but a --resume start never answers `mcp_status`
+#   ctxhanginit1   like ctxhanginit, but only the FIRST --resume start in this folder hangs; later ones answer
+#   ctxwrongsid1   like ctxwrongsid, but only the FIRST --resume start in this folder names another conversation
 #   ctxmany        like ctx, with many layers: 24 more MCP servers, memory files, skills and agents
 # In every ctx mode a --resume <id> continues that conversation: its turns are kept in the config folder.
 import tempfile
 CTXM = ("ctx", "ctxmcp", "ctxbadprompt", "ctxnoresume", "ctxtogglenever", "ctxtoggleslow", "ctxtogglelate",
-        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume", "ctxmany")
+        "ctxnoresume2", "ctxwrongsid", "ctxexitbeforeinit", "ctxhanginit", "ctxnomcpresume", "ctxmany", "ctxhanginit1", "ctxwrongsid1")
 CFG_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~")
 CFG = os.path.join(CFG_DIR, ".claude.json")
 CFG_OK = os.path.realpath(CFG).startswith(os.path.realpath(tempfile.gettempdir()))
@@ -176,6 +178,18 @@ def ignore_resume():
     with open(marker, "w") as f:
         f.write(str(n + 1))
     return n < 2
+def nth_resume():
+    """How many --resume starts this folder saw before this one (modes ending in 1)."""
+    marker = os.path.join(CFG_DIR, ".fake-resumes-%s" % hashlib.sha1(FOLDER.encode()).hexdigest()[:12])
+    try:
+        with open(marker) as f:
+            n = int(f.read() or "0")
+    except Exception:
+        n = 0
+    with open(marker, "w") as f:
+        f.write(str(n + 1))
+    return n
+FIRST_RESUME = mode in ("ctxhanginit1", "ctxwrongsid1") and bool(flag("--resume")) and nth_resume() == 0
 if mode in CTXM and flag("--resume"):
     if ignore_resume():
         SID = "99999999-8888-7777-6666-555555555555"
@@ -186,7 +200,7 @@ if mode in CTXM and flag("--resume"):
                 turns = json.load(f)["turns"]
         except Exception:
             pass
-        if mode == "ctxwrongsid":
+        if mode == "ctxwrongsid" or (mode == "ctxwrongsid1" and FIRST_RESUME):
             SID = "77777777-6666-5555-4444-333333333333"
 RESUMED = bool(flag("--resume"))
 def save_history():
@@ -431,7 +445,7 @@ while True:
         continue
     if RESUMED and mode == "ctxexitbeforeinit":
         sys.exit(3)
-    if RESUMED and mode == "ctxhanginit":
+    if RESUMED and (mode == "ctxhanginit" or (mode == "ctxhanginit1" and FIRST_RESUME)):
         continue
     turns += 1
     # the real claude gives every tool call an id of its own; the older modes reuse one

@@ -229,10 +229,6 @@ impl LState {
 
     /// The session was closed from the UI or the API.
     /// Queued prompts are cancelled (the agent was stopped): none waits any more.
-    pub fn cancel_waiting(&mut self) {
-        self.queued = 0;
-        self.waiting.clear();
-    }
 
     pub fn mark_closed(&mut self) {
         self.closed = true;
