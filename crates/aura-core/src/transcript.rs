@@ -400,8 +400,10 @@ pub fn read(home: &Path, id: &str, since: u64, limit: usize) -> Option<Page> {
             previous.saturating_add(step)
         });
         if row["type"] == "log_gap" {
-            row["from"] = json!(previous.max(since).saturating_add(1));
+            let cursor = previous.max(since);
+            row["from"] = json!(cursor.saturating_add(1));
             row["to"] = json!(seq);
+            row["dropped"] = json!(seq.saturating_sub(cursor));
         }
         if row["type"] == "log_truncated" {
             truncated = true;
@@ -586,6 +588,27 @@ mod tests {
         }
         assert!(Transcript::open(Path::new("/h"), "../x").is_none());
         assert!(read(Path::new("/h"), "../../etc/passwd", 0, 10).is_none());
+    }
+
+    #[test]
+    fn resuming_inside_a_gap_counts_only_the_unavailable_suffix() {
+        let home = tempfile::tempdir().unwrap();
+        let t = Transcript::open(home.path(), ID).unwrap();
+        t.append(&chunk("first"));
+        t.finish();
+        let path = path_of(home.path(), ID).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(b"{\"type\":\"log_gap\",\"dropped\":5}\n")
+            .unwrap();
+        let page = read(home.path(), ID, 4, 1).unwrap();
+        assert_eq!(
+            page.events,
+            vec![json!({"type":"log_gap","seq":6,"from":5,"to":6,"dropped":2})]
+        );
+        assert_eq!(page.next, 6);
     }
 
     #[test]
