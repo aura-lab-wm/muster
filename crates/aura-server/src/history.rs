@@ -16,11 +16,13 @@ struct Source {
     handle: Handle,
     len: u64,
     modified: Option<SystemTime>,
+    // A short ledger can be overwritten within one filesystem timestamp tick.
+    tail: Vec<u8>,
 }
 
 impl Source {
     fn open(path: &Path) -> io::Result<Option<Self>> {
-        let file = match File::open(path) {
+        let mut file = match File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
@@ -32,8 +34,13 @@ impl Source {
                 "expected a ledger file",
             ));
         }
+        let tail_start = meta.len().saturating_sub(512);
+        let mut tail = vec![0; (meta.len() - tail_start) as usize];
+        file.seek(SeekFrom::Start(tail_start))?;
+        file.read_exact(&mut tail)?;
         Ok(Some(Self {
             handle: Handle::from_file(file)?,
+            tail,
             len: meta.len(),
             modified: meta.modified().ok(),
         }))
@@ -55,7 +62,8 @@ impl Cursor {
             (Some(old), Some(new)) => {
                 old.handle != new.handle
                     || new.len < old.len
-                    || (old.len == new.len && old.modified != new.modified)
+                    || (old.len == new.len
+                        && (old.modified != new.modified || old.tail != new.tail))
                     || (self.unsealed && old.len != new.len)
             }
             (Some(_), None) => true,
@@ -236,7 +244,14 @@ mod tests {
         std::fs::rename(&turns, home.join("archive")).unwrap();
         std::fs::write(&turns, b"{\"session\":\"b\"}\n").unwrap();
         assert!(history.records(home)["a"].turns.is_empty());
+        let same_tick = std::fs::metadata(&launches).unwrap().modified().unwrap();
         std::fs::write(&launches, b"{\"session\":\"b\"}\n").unwrap();
+        File::options()
+            .write(true)
+            .open(&launches)
+            .unwrap()
+            .set_modified(same_tick)
+            .unwrap();
         assert_eq!(history.records(home)["b"].turns.len(), 1);
     }
 }
