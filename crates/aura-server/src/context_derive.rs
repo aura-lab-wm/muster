@@ -720,6 +720,7 @@ mod tests {
                 count: 3,
                 tokens: 300,
             }),
+            memory_paths: Default::default(),
             skill_items: Vec::new(),
             agent_items: Vec::new(),
             command_items: Vec::new(),

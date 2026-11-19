@@ -1594,8 +1594,16 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                 .ok_or_else(|| not_found("not a memory file the agent loads"))?;
             let home = st.claude_home.clone();
             let cwd = PathBuf::from(&lv.meta.cwd);
-            let path = aura_core::paths::expand_in(&name, &home);
-            let content = crate::api::blocking(move || read_markdown(&path, &[home, cwd])).await?;
+            let source = match derived.memory_paths.get(&name) {
+                Some(path) => path.clone(),
+                None => Some(aura_core::paths::expand_in(&name, &home)),
+            };
+            let content = crate::api::blocking(move || {
+                let path =
+                    source.ok_or_else(|| "multiple files have the same masked path".to_string())?;
+                read_markdown(&path, &[home, cwd])
+            })
+            .await?;
             let (content, why) = match content {
                 Ok(t) => (Some(t), None),
                 Err(e) => (None, Some(e)),

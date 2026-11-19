@@ -59,6 +59,8 @@ pub fn est_tokens(n: u64) -> u64 {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Derived {
     pub memory: Option<Vec<ContextFile>>,
+    /// Disk paths behind display labels, kept off the wire. None means two files share a masked label.
+    pub memory_paths: BTreeMap<String, Option<PathBuf>>,
     pub skills: Option<ContextCount>,
     pub skill_items: Vec<ContextItem>,
     pub agent_items: Vec<ContextItem>,
@@ -734,7 +736,7 @@ fn derive_with(
         return d;
     };
     if !c.memory_user.is_empty() || !c.memory_project.is_empty() {
-        d.memory = Some(memory(c, &b, w));
+        d.memory = Some(memory(c, &b, w, &mut d.memory_paths));
     }
     (d.skills, d.skill_items) = inventory(&c.skills, Kind::Skills, &b, w);
     (d.agents, d.agent_items) = inventory(&c.agents, Kind::Agents, &b, w);
@@ -743,7 +745,12 @@ fn derive_with(
     d
 }
 
-fn memory(c: &ContextConv, b: &Bases, w: &Budget) -> Vec<ContextFile> {
+fn memory(
+    c: &ContextConv,
+    b: &Bases,
+    w: &Budget,
+    paths: &mut BTreeMap<String, Option<PathBuf>>,
+) -> Vec<ContextFile> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out: Vec<ContextFile> = Vec::new();
     let file_cap = c.memory_file_max_bytes.unwrap_or(u64::MAX);
@@ -789,11 +796,16 @@ fn memory(c: &ContextConv, b: &Bases, w: &Budget) -> Vec<ContextFile> {
                 }
                 // a folder or file name from a repo is untrusted text: control sequences and
                 // secrets are cleaned, and a path naming the denylisted family is not shown
-                let raw = shown(&on_disk_name(path, w), b.home.as_deref());
+                let disk_path = on_disk_name(path, w);
+                let raw = shown(&disk_path, b.home.as_deref());
                 if crate::denylist::is_banned(&raw) {
                     continue;
                 }
                 let shown = crate::sanitize::mask_trunc(&raw, 400);
+                paths
+                    .entry(shown.clone())
+                    .and_modify(|p| *p = None)
+                    .or_insert(Some(disk_path));
                 out.push(ContextFile {
                     path: shown,
                     kind: if user { "User" } else { "Project" }.into(),
