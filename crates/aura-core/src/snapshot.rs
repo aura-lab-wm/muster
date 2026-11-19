@@ -1313,22 +1313,42 @@ mod tests {
 
     #[test]
     fn undo_never_writes_through_a_symlinked_directory_either() {
-        let d = repo();
-        let p = d.path();
-        let outside = tempfile::tempdir().unwrap();
-        snapshot(p, "s", "1").unwrap(); // has sub/b.txt
-        fs::remove_dir_all(p.join("sub")).unwrap();
-        snapshot(p, "s", "1-end").unwrap();
-        link_dir(outside.path(), &p.join("sub"));
-        // the work tree now differs from every snapshot, so force; the restore replaces the symlink
-        undo(p, "s", "1", true).unwrap();
-        assert!(
-            fs::read_dir(outside.path()).unwrap().next().is_none(),
-            "nothing written outside"
-        );
-        assert_eq!(read(p, "sub/b.txt").unwrap(), "bee\n");
-        assert!(!is_link(&p.join("sub")));
-        assert!(fs::metadata(p.join("sub")).unwrap().is_dir());
+        for exclude_link in [false, true] {
+            let d = repo();
+            let p = d.path();
+            let outside = tempfile::tempdir().unwrap();
+            snapshot(p, "s", "1").unwrap(); // has sub/b.txt
+            fs::remove_dir_all(p.join("sub")).unwrap();
+            snapshot(p, "s", "1-end").unwrap();
+            if exclude_link {
+                fs::write(p.join(".git/info/exclude"), "sub\n").unwrap();
+            }
+            link_dir(outside.path(), &p.join("sub"));
+            let result = undo(p, "s", "1", true);
+            // Git on Unix lists the directory symlink as a leaf. Git for Windows can enumerate
+            // a junction as a directory, leaving no link entry in the captured recovery tree.
+            let saved = sh(p, &["ls-tree", "refs/aura/s/undo-1", "--", "sub"]);
+            if exclude_link {
+                assert!(saved.is_empty(), "the excluded link cannot be recovered");
+            }
+            match saved.split_whitespace().next() {
+                Some("120000") => {
+                    result.unwrap();
+                    assert!(!is_link(&p.join("sub")));
+                    assert_eq!(read(p, "sub/b.txt").unwrap(), "bee\n");
+                }
+                None => {
+                    let error = result.unwrap_err().to_string();
+                    assert!(error.contains("refusing to go through"), "{error}");
+                    assert!(is_link(&p.join("sub")), "the unrecorded link must survive");
+                }
+                other => panic!("unexpected recovery entry for the link: {other:?}"),
+            }
+            assert!(
+                fs::read_dir(outside.path()).unwrap().next().is_none(),
+                "nothing written outside"
+            );
+        }
     }
 
     /// A directory link that is not a regular directory: a symlink on Unix, a junction on
