@@ -255,12 +255,20 @@ fn tree_at(top: &Path, root: &Dir) -> Result<String> {
 
     let mut index_info = Vec::new();
     let mut batch = Vec::new();
+    #[cfg(windows)]
+    let mut pinned_dirs = Vec::new();
     for p in paths {
-        match read_entry(root, &p)? {
+        let mut parents = Vec::new();
+        match capture_entry(root, &p, &mut parents)? {
             Some(BlobInput::File(file)) => {
                 batch.push((p, file));
+                // Windows hashes these names while every component is pinned against replacement.
+                #[cfg(windows)]
+                pinned_dirs.append(&mut parents);
                 if batch.len() == 32 {
                     index_files(top, &mut batch, &mut index_info)?;
+                    #[cfg(windows)]
+                    pinned_dirs.clear();
                 }
             }
             Some(BlobInput::Link(target)) => {
@@ -294,9 +302,12 @@ enum BlobInput {
 }
 
 fn read_entry(root: &Dir, path: &[u8]) -> Result<Option<BlobInput>> {
+    capture_entry(root, path, &mut Vec::new())
+}
+
+fn capture_entry(root: &Dir, path: &[u8], chain: &mut Vec<Dir>) -> Result<Option<BlobInput>> {
     let parts = components(path)?;
     let (leaf, parents) = parts.split_last().expect("validated path");
-    let mut chain = Vec::new();
     for parent in parents {
         let Some(dir) = chain.last().unwrap_or(root).capture_parent(parent)? else {
             return Ok(None);
@@ -336,8 +347,8 @@ fn hash_file(cwd: &Path, file: std::fs::File, write: bool) -> Result<String> {
     Ok(std::str::from_utf8(&out.stdout)?.trim().to_owned())
 }
 
-/// Batch common Unix files without reopening workspace names. Only the pinned handles in this
-/// batch are passed to the child. Other platforms hash directly from each handle on stdin.
+/// Unix passes open descriptors to Git. Windows keeps the root, each ancestor and each leaf
+/// pinned without write/delete sharing until the batch exits, so Git can read their names.
 fn index_files(
     cwd: &Path,
     batch: &mut Vec<(Vec<u8>, std::fs::File)>,
@@ -383,9 +394,32 @@ fn index_files(
         }
     }
     #[cfg(windows)]
-    for (path, file) in batch.drain(..) {
-        let mode = file_mode(&file)?;
-        index_entry(out, mode, &hash_file(cwd, file, true)?, &path);
+    {
+        // Git accepts C-quoted names on stdin, avoiding the Windows command-line length limit.
+        use std::io::Write;
+        let mut names = Vec::new();
+        for (path, _) in batch.iter() {
+            names.push(b'"');
+            for &b in path {
+                match b {
+                    b'"' | b'\\' | 0..=31 | 127 => write!(names, "\\{b:03o}")?,
+                    _ => names.push(b),
+                }
+            }
+            names.extend_from_slice(b"\"\n");
+        }
+        let ids = run_git(
+            cwd,
+            &["hash-object", "-w", "--no-filters", "--stdin-paths"],
+            &[],
+            Some(&names),
+        )?;
+        if ids.lines().count() != batch.len() {
+            bail!("git did not return an id for every pinned file");
+        }
+        for ((path, file), sha) in batch.drain(..).zip(ids.lines()) {
+            index_entry(out, file_mode(&file)?, sha, &path);
+        }
     }
     Ok(())
 }
