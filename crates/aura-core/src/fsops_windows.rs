@@ -28,7 +28,7 @@
 //! renamed on NTFS); the root itself is whatever path the caller named: pinned, but not required
 //! to be free of reparse points (a user may legitimately keep a project under a junction).
 
-use super::{components, BlobInput, Kind};
+use super::{components, BlobInput, Kind, LeafGuard};
 use anyhow::{anyhow, bail, Result};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -232,7 +232,12 @@ fn clear_readonly(path: &Path, md: &std::fs::Metadata) {
 
 /// Remove `path` (a file or link) below `root`, then any directories that became empty.
 /// Every ancestor is opened as itself and refused if it is a reparse point.
+#[cfg(test)]
 pub(super) fn remove_below(root: &Dir, path: impl AsRef<[u8]>) -> Result<()> {
+    remove_checked(root, path, &LeafGuard::unchecked())
+}
+
+pub(super) fn remove_checked(root: &Dir, path: impl AsRef<[u8]>, guard: &LeafGuard) -> Result<()> {
     let bytes = path.as_ref();
     let path = String::from_utf8_lossy(bytes);
     let comps = components(bytes)?;
@@ -242,11 +247,12 @@ pub(super) fn remove_below(root: &Dir, path: impl AsRef<[u8]>) -> Result<()> {
         let parent = chain.last().unwrap_or(root);
         match parent.open_sub(c)? {
             Some(d) => chain.push(d),
-            None => return Ok(()), // already gone
+            None => bail!("parent directory disappeared since undo was planned"),
         }
     }
     mid_op();
     let parent = chain.last().unwrap_or(root);
+    guard.verify(parent, leaf)?;
     parent
         .unlink(leaf, false)
         .map_err(|e| anyhow!("cannot remove {path}: {e}"))?;
@@ -264,11 +270,22 @@ pub(super) fn remove_below(root: &Dir, path: impl AsRef<[u8]>) -> Result<()> {
 }
 
 /// Create `path` below `root` with `data`, replacing whatever is there, never through a link.
+#[cfg(test)]
 pub(super) fn write_below(
     root: &Dir,
     path: impl AsRef<[u8]>,
     kind: Kind,
     data: &[u8],
+) -> Result<()> {
+    write_checked(root, path, kind, data, &LeafGuard::unchecked())
+}
+
+pub(super) fn write_checked(
+    root: &Dir,
+    path: impl AsRef<[u8]>,
+    kind: Kind,
+    data: &[u8],
+    guard: &LeafGuard,
 ) -> Result<()> {
     let bytes = path.as_ref();
     let path = String::from_utf8_lossy(bytes);
@@ -290,7 +307,8 @@ pub(super) fn write_below(
     }
     mid_op();
     let parent = chain.last().unwrap_or(root);
-    replace_leaf(parent, leaf, kind, data).map_err(|e| anyhow!("cannot restore {path}: {e}"))?;
+    replace_leaf(parent, leaf, kind, data, guard)
+        .map_err(|e| anyhow!("cannot restore {path}: {e}"))?;
     Ok(())
 }
 
@@ -365,7 +383,7 @@ fn after_rename() {
 /// is on another volume, and silently moving the file into the current directory when it is not.
 /// The native call passes `FILE_RENAME_INFORMATION` straight to the file system, which gives the
 /// MS-FSA same-directory semantics above.
-fn rename_over(h: &File, leaf: &str) -> std::io::Result<()> {
+fn rename_over(h: &File, leaf: &str, replace: bool) -> std::io::Result<()> {
     if leaf.is_empty() || leaf.contains(['\\', '/', ':']) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -406,9 +424,14 @@ fn rename_over(h: &File, leaf: &str) -> std::io::Result<()> {
     };
     #[cfg(test)]
     if FORCE_FALLBACK.with(|f| f.get()) {
-        return call(FileRenameInformation, 1);
+        return call(FileRenameInformation, u32::from(replace));
     }
-    match call(FileRenameInformationEx, RENAME_REPLACE | RENAME_POSIX) {
+    let flags = if replace {
+        RENAME_REPLACE | RENAME_POSIX
+    } else {
+        0
+    };
+    match call(FileRenameInformationEx, flags) {
         Err(e)
             if matches!(
                 e.raw_os_error(),
@@ -416,7 +439,35 @@ fn rename_over(h: &File, leaf: &str) -> std::io::Result<()> {
                 Some(87) | Some(1) | Some(50)
             ) =>
         {
-            call(FileRenameInformation, 1)
+            call(FileRenameInformation, u32::from(replace))
+        }
+        r => r,
+    }
+}
+
+fn publish_staged(
+    h: &File,
+    parent: &Dir,
+    leaf_s: &str,
+    leaf: &[u8],
+    guard: &LeafGuard,
+) -> std::io::Result<()> {
+    inject("before_rename")?;
+    guard.verify(parent, leaf)?;
+    if !guard.replace {
+        return rename_over(h, leaf_s, false);
+    }
+    let target = parent.path.join(leaf_s);
+    if let Ok(md) = std::fs::symlink_metadata(&target) {
+        if !is_reparse(md.file_attributes()) {
+            clear_readonly(&target, &md);
+        }
+    }
+    match rename_over(h, leaf_s, true) {
+        Err(_) if std::fs::symlink_metadata(&target).is_ok_and(|m| is_dir(m.file_attributes())) => {
+            guard.verify(parent, leaf)?;
+            parent.unlink(leaf, true)?;
+            rename_over(h, leaf_s, false)
         }
         r => r,
     }
@@ -430,6 +481,7 @@ fn replace_with_symlink(
     leaf_s: &str,
     leaf: &[u8],
     data: &[u8],
+    guard: &LeafGuard,
 ) -> Option<std::io::Result<()>> {
     let target = String::from_utf8_lossy(data).into_owned();
     let tmp_path = parent
@@ -442,20 +494,7 @@ fn replace_with_symlink(
             .share_mode(TEMP_SHARE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&tmp_path)?;
-        inject("before_rename")?;
-        if let Ok(md) = std::fs::symlink_metadata(parent.path.join(leaf_s)) {
-            clear_readonly(&parent.path.join(leaf_s), &md);
-        }
-        let r = match rename_over(&h, leaf_s) {
-            Err(_)
-                if std::fs::symlink_metadata(parent.path.join(leaf_s))
-                    .is_ok_and(|m| is_dir(m.file_attributes())) =>
-            {
-                parent.unlink(leaf, true)?;
-                rename_over(&h, leaf_s)
-            }
-            r => r,
-        };
+        let r = publish_staged(&h, parent, leaf_s, leaf, guard);
         // The handle is still open here (see TEMP_SHARE): the hook lets a test read the new
         // target in exactly this window.
         if r.is_ok() {
@@ -473,10 +512,16 @@ fn replace_with_symlink(
 /// it under a fresh unpredictable name in the SAME pinned directory (`CREATE_NEW`, reparse points
 /// opened as themselves, written, flushed), then rename that open handle over the target. The temp
 /// entry is removed on every error path.
-fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::Result<()> {
+fn replace_leaf(
+    parent: &Dir,
+    leaf: &[u8],
+    kind: Kind,
+    data: &[u8],
+    guard: &LeafGuard,
+) -> std::io::Result<()> {
     let leaf_s = std::str::from_utf8(leaf).map_err(|_| std::io::ErrorKind::InvalidInput)?;
     if let Kind::Symlink = kind {
-        if let Some(r) = replace_with_symlink(parent, leaf_s, leaf, data) {
+        if let Some(r) = replace_with_symlink(parent, leaf_s, leaf, data, guard) {
             return r;
         }
     }
@@ -511,25 +556,7 @@ fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::
         tmp.write_all(&body)?;
         inject("after_write")?;
         tmp.sync_all()?;
-        inject("before_rename")?;
-        // a read-only target blocks the replace
-        if let Ok(md) = std::fs::symlink_metadata(parent.path.join(leaf_s)) {
-            clear_readonly(&parent.path.join(leaf_s), &md);
-        }
-        let renamed = match rename_over(&tmp, leaf_s) {
-            Ok(()) => Ok(()),
-            Err(_)
-                if std::fs::symlink_metadata(parent.path.join(leaf_s))
-                    .is_ok_and(|m| is_dir(m.file_attributes())) =>
-            {
-                // a directory (or directory link) sits at the name: remove that entry itself
-                // (empty directories only; a link is removed, not followed), then swap in
-                parent.unlink(leaf, true)?;
-                rename_over(&tmp, leaf_s)
-            }
-            Err(e) => Err(e),
-        };
-        renamed?;
+        publish_staged(&tmp, parent, leaf_s, leaf, guard)?;
         // still holding the handle: the target must already be readable by others (TEMP_SHARE)
         after_rename();
         Ok(())

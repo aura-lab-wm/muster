@@ -301,10 +301,6 @@ enum BlobInput {
     Special,
 }
 
-fn read_entry(root: &Dir, path: &[u8]) -> Result<Option<BlobInput>> {
-    capture_entry(root, path, &mut Vec::new())
-}
-
 fn capture_entry(root: &Dir, path: &[u8], chain: &mut Vec<Dir>) -> Result<Option<BlobInput>> {
     let parts = components(path)?;
     let (leaf, parents) = parts.split_last().expect("validated path");
@@ -637,7 +633,48 @@ pub(crate) mod fsops;
 #[path = "fsops_windows.rs"]
 pub(crate) mod fsops;
 
-use fsops::{remove_below, write_below, Dir};
+#[cfg(test)]
+use fsops::write_below;
+use fsops::{remove_checked, write_checked, Dir};
+
+type CheckLeaf<'a> = dyn Fn(&Dir, &[u8]) -> Result<()> + 'a;
+
+struct LeafGuard<'a> {
+    replace: bool,
+    check: &'a CheckLeaf<'a>,
+}
+
+impl LeafGuard<'_> {
+    fn verify(&self, parent: &Dir, leaf: &[u8]) -> std::io::Result<()> {
+        (self.check)(parent, leaf).map_err(std::io::Error::other)
+    }
+
+    #[cfg(test)]
+    fn unchecked() -> Self {
+        Self {
+            replace: true,
+            check: &|_, _| Ok(()),
+        }
+    }
+}
+
+fn check_expected_leaf(cwd: &Path, parent: &Dir, leaf: &[u8], mode: &str, sha: &str) -> Result<()> {
+    let same = match parent.capture_leaf(leaf)? {
+        None => mode == "000000",
+        Some(BlobInput::Special) => false,
+        Some(BlobInput::Link(target)) => {
+            mode == "120000"
+                && run_git(cwd, &["hash-object", "--stdin"], &[], Some(&target))?.trim() == sha
+        }
+        Some(BlobInput::File(file)) => {
+            file_mode(&file)? == mode && hash_file(cwd, file, false)? == sha
+        }
+    };
+    if !same {
+        bail!("file, mode or symlink changed since undo was planned");
+    }
+    Ok(())
+}
 
 fn components<P: AsRef<[u8]> + ?Sized>(path: &P) -> Result<Vec<&[u8]>> {
     let bytes = path.as_ref();
@@ -798,28 +835,18 @@ pub fn undo_with(
     between();
     let (mut restored, mut removed) = (0, 0);
     for (path, mode, sha, contents) in &changes {
-        let apply = || -> Result<()> {
-            let same = match read_entry(&root, path)? {
-                None => *mode == "000000",
-                Some(BlobInput::Special) => false,
-                Some(BlobInput::Link(target)) => {
-                    *mode == "120000"
-                        && run_git(&top, &["hash-object", "--stdin"], &[], Some(&target))?.trim()
-                            == *sha
-                }
-                Some(BlobInput::File(file)) => {
-                    file_mode(&file)? == *mode && hash_file(&top, file, false)? == *sha
-                }
-            };
-            if !same {
-                bail!("file, mode or symlink changed since undo was planned");
-            }
-            match contents {
-                Some((kind, data)) => write_below(&root, path, *kind, data),
-                None => remove_below(&root, path),
-            }
+        // The filesystem operation checks the same pinned parent it will mutate, after staging
+        // the replacement. An uncoordinated writer can still race the final check and syscall
+        // for an existing destination. For an absent destination the syscall enforces no-clobber.
+        let guard = LeafGuard {
+            replace: *mode != "000000",
+            check: &|parent, leaf| check_expected_leaf(&top, parent, leaf, mode, sha),
         };
-        if let Err(e) = apply() {
+        let applied = match contents {
+            Some((kind, data)) => write_checked(&root, path, *kind, data, &guard),
+            None => remove_checked(&root, path, &guard),
+        };
+        if let Err(e) = applied {
             bail!("undo stopped at {:?}: {e:#}. Restored {restored}, removed {removed}. The pre-undo tree is saved as {name}", String::from_utf8_lossy(path));
         }
         if contents.is_some() {
@@ -1468,6 +1495,66 @@ mod tests {
         // a symlink restore replaces atomically too
         write_below(&root, "b", Kind::Symlink, b"a").unwrap();
         assert_eq!(fs::read_link(p.join("b")).unwrap(), Path::new("a"));
+    }
+
+    #[test]
+    fn an_editor_save_during_staging_survives_undo() {
+        let d = repo();
+        let root = Dir::worktree_root(d.path()).unwrap();
+        let sha = sh(d.path(), &["hash-object", "--no-filters", "a.txt"]);
+        let target = d.path().join("a.txt");
+        let is_staged = || {
+            fs::read_dir(d.path()).unwrap().flatten().any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".aura-restore-")
+            })
+        };
+        let guard = LeafGuard {
+            replace: true,
+            check: &|parent, leaf| {
+                assert!(is_staged(), "verification must follow staging");
+                fs::write(&target, b"editor save")?;
+                check_expected_leaf(d.path(), parent, leaf, "100644", &sha)
+            },
+        };
+        let result = write_checked(
+            &root,
+            "a.txt",
+            Kind::File { exec: false },
+            b"restore",
+            &guard,
+        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("changed since undo"));
+        assert_eq!(fs::read(target).unwrap(), b"editor save");
+        assert!(!is_staged());
+    }
+
+    #[test]
+    fn an_absent_restore_never_overwrites_a_concurrent_creation() {
+        let d = repo();
+        let root = Dir::worktree_root(d.path()).unwrap();
+        let target = d.path().join("new");
+        for kind in [Kind::File { exec: false }, Kind::Symlink] {
+            let guard = LeafGuard {
+                replace: false,
+                check: &|parent, leaf| {
+                    check_expected_leaf(d.path(), parent, leaf, "000000", "")?;
+                    fs::write(&target, b"new user file")?;
+                    Ok(())
+                },
+            };
+            assert!(write_checked(&root, "new", kind, b"a.txt", &guard).is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"new user file");
+            fs::remove_file(&target).unwrap();
+            assert!(!fs::read_dir(d.path()).unwrap().flatten().any(|e| e
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".aura-restore-")));
+        }
     }
 
     #[test]

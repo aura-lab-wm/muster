@@ -1,7 +1,7 @@
 //! Unix file operations that cannot be redirected by a symlink: every directory is held by file
 //! descriptor and every component is opened relative to it with `O_NOFOLLOW`.
 
-use super::{components, BlobInput, Kind};
+use super::{components, BlobInput, Kind, LeafGuard};
 use anyhow::{anyhow, bail, Result};
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -196,7 +196,7 @@ impl Dir {
 
 /// Remove `path` (a file or symlink) below `root`, then any directories that became empty.
 /// Every ancestor is opened with `O_NOFOLLOW`; a symlinked ancestor is an error, not followed.
-pub(super) fn remove_below(root: &Dir, path: impl AsRef<[u8]>) -> Result<()> {
+pub(super) fn remove_checked(root: &Dir, path: impl AsRef<[u8]>, guard: &LeafGuard) -> Result<()> {
     let bytes = path.as_ref();
     let path = String::from_utf8_lossy(bytes);
     let comps = components(bytes)?;
@@ -206,10 +206,11 @@ pub(super) fn remove_below(root: &Dir, path: impl AsRef<[u8]>) -> Result<()> {
         let parent = chain.last().unwrap_or(root);
         match parent.open_sub(c)? {
             Some(d) => chain.push(d),
-            None => return Ok(()), // already gone
+            None => bail!("parent directory disappeared since undo was planned"),
         }
     }
     let parent = chain.last().unwrap_or(root);
+    guard.verify(parent, leaf)?;
     match parent.unlink(leaf, false) {
         Ok(()) => {}
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
@@ -225,11 +226,22 @@ pub(super) fn remove_below(root: &Dir, path: impl AsRef<[u8]>) -> Result<()> {
 }
 
 /// Create `path` below `root` with `data`, replacing whatever is there, never through a symlink.
+#[cfg(test)]
 pub(super) fn write_below(
     root: &Dir,
     path: impl AsRef<[u8]>,
     kind: Kind,
     data: &[u8],
+) -> Result<()> {
+    write_checked(root, path, kind, data, &LeafGuard::unchecked())
+}
+
+pub(super) fn write_checked(
+    root: &Dir,
+    path: impl AsRef<[u8]>,
+    kind: Kind,
+    data: &[u8],
+    guard: &LeafGuard,
 ) -> Result<()> {
     let bytes = path.as_ref();
     let path = String::from_utf8_lossy(bytes);
@@ -250,7 +262,8 @@ pub(super) fn write_below(
         chain.push(d);
     }
     let parent = chain.last().unwrap_or(root);
-    replace_leaf(parent, leaf, kind, data).map_err(|e| anyhow!("cannot restore {path}: {e}"))?;
+    replace_leaf(parent, leaf, kind, data, guard)
+        .map_err(|e| anyhow!("cannot restore {path}: {e}"))?;
     Ok(())
 }
 
@@ -284,7 +297,13 @@ fn random_hex() -> std::io::Result<String> {
 /// one, never a missing or partial file: build it under a fresh unpredictable name in the SAME
 /// directory (`O_CREAT|O_EXCL|O_NOFOLLOW`, written, `fsync`ed), then `renameat` it over the
 /// target. The temp entry is removed on every error path. All of it is relative to `parent`.
-fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::Result<()> {
+fn replace_leaf(
+    parent: &Dir,
+    leaf: &[u8],
+    kind: Kind,
+    data: &[u8],
+    guard: &LeafGuard,
+) -> std::io::Result<()> {
     let target = CString::new(leaf).map_err(|_| std::io::ErrorKind::InvalidInput)?;
     let mut attempts = 0;
     let (tmp_name, tmp) = loop {
@@ -341,6 +360,10 @@ fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::
             f.sync_all()?;
         }
         inject("before_rename")?;
+        guard.verify(parent, leaf)?;
+        if !guard.replace {
+            return publish_absent(parent, &tmp_name, &target);
+        }
         let rename = || {
             // SAFETY: renameat inside one held directory fd; replaces the entry, never follows.
             if unsafe {
@@ -355,8 +378,9 @@ fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::
         match rename() {
             Err(e) if e.raw_os_error() == Some(libc::EISDIR) => {
                 // a directory sits at the name: remove it (empty only), then swap in
+                guard.verify(parent, leaf)?;
                 parent.unlink(leaf, true)?;
-                rename()
+                publish_absent(parent, &tmp_name, &target)
             }
             r => r,
         }
@@ -369,6 +393,44 @@ fn replace_leaf(parent: &Dir, leaf: &[u8], kind: Kind, data: &[u8]) -> std::io::
         unsafe { libc::fsync(parent.fd()) };
     }
     built
+}
+
+/// Publish a staged file or symlink only if its destination is absent.
+fn publish_absent(parent: &Dir, staged: &CString, target: &CString) -> std::io::Result<()> {
+    let dir = parent.fd();
+    // SAFETY: the names are NUL-terminated and relative to the held directory.
+    #[cfg(target_vendor = "apple")]
+    let result = unsafe {
+        libc::renameatx_np(
+            dir,
+            staged.as_ptr(),
+            dir,
+            target.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            dir,
+            staged.as_ptr(),
+            dir,
+            target.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    let result = unsafe {
+        // linkat with zero flags links the staged entry itself, including a symlink.
+        libc::linkat(dir, staged.as_ptr(), dir, target.as_ptr(), 0)
+    };
+    if result != 0 {
+        return Err(errno());
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    parent.unlink(staged.as_bytes(), false)?;
+    Ok(())
 }
 
 /// How [`Chain::open_file`] opens a file.
