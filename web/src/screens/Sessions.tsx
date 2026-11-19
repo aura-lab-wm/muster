@@ -23,7 +23,7 @@ import { liveRate, liveTokens, WorkingLine } from "./LiveTurn";
 import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
-import { inboxOf, pickShown, selectRequest, stepRequest, useInboxSel, type Req } from "../state/inbox";
+import { inboxOf, pickShown, selectRequest, selectSessionInbox, stepRequest, useInboxSel, type Req } from "../state/inbox";
 import { useRoutes } from "../state/routes";
 import { emptyView } from "../state/emptyView";
 import { isFolded } from "../state/fold";
@@ -117,7 +117,7 @@ export const SessionsScreen = memo(function SessionsScreen({ id, onPalette }: { 
   useEffect(() => {
     select(currentId);
     // Opening a session brings its own open request up in the needs-you bar.
-    if (currentId) selectRequest({ session: currentId });
+    if (currentId) selectSessionInbox(currentId);
   }, [currentId, select]);
 
   return (

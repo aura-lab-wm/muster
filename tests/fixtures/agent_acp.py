@@ -13,6 +13,7 @@
   secreterr session/new answers an error that echoes fake credentials
   initerr   initialize answers an error that echoes fake credentials (header, camelCase field, array value)
   nomodel   session/new reports no model
+  permpair  requests two independent permissions at once and reports each decision
   permedit  like perm, and like edit: it edits a.txt and new.txt, then asks permission
   shelledit like edit, but the tool call carries no structured diff (a shell edit), so only the snapshot sees the change
   edit      like turn, but rewrites a.txt and creates new.txt in its cwd first
@@ -393,20 +394,25 @@ while True:
         chunk(SID, "agent_thought_chunk", "thinking...")
         chunk(SID, "agent_message_chunk", "po")
         chunk(SID, "agent_message_chunk", "ng\nline2")
-        if mode in ("perm", "permedit"):
-            out({"jsonrpc": "2.0", "id": "perm-1", "method": "session/request_permission", "params": {
-                "sessionId": SID,
-                "toolCall": {"toolCallId": "t1", "title": "rm build", "kind": "execute", "status": "pending"},
-                "options": [
-                    {"optionId": "ok-once", "name": "Allow once", "kind": "allow_once"},
-                    {"optionId": "ok-always", "name": "Always allow", "kind": "allow_always"},
-                    {"optionId": "no-once", "name": "Reject", "kind": "reject_once"}]}})
-            while True:
+        if mode in ("perm", "permedit", "permpair"):
+            requests = [("perm-1", "t1", "rm build")]
+            if mode == "permpair":
+                requests.append(("perm-2", "t2", "read manifest"))
+            pending = {req for req, _, _ in requests}
+            for req, tool, title in requests:
+                out({"jsonrpc": "2.0", "id": req, "method": "session/request_permission", "params": {
+                    "sessionId": SID,
+                    "toolCall": {"toolCallId": tool, "title": title, "kind": "execute", "status": "pending"},
+                    "options": [
+                        {"optionId": "ok-once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "ok-always", "name": "Always allow", "kind": "allow_always"},
+                        {"optionId": "no-once", "name": "Reject", "kind": "reject_once"}]}})
+            while pending:
                 nxt = read()
-                if nxt.get("id") == "perm-1":
+                if nxt.get("id") in pending:
+                    pending.remove(nxt["id"])
                     o = nxt["result"]["outcome"]
                     chunk(SID, "agent_message_chunk", "chose:" + (o.get("optionId") or o["outcome"]))
-                    break
         update(SID, {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "ls -la", "kind": "execute",
                      "status": "pending", "locations": [{"path": "/work/a.txt", "line": 3}]})
         update(SID, {"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress"})

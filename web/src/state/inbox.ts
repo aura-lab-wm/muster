@@ -35,6 +35,10 @@ export function selectRequest(next: InboxSel): void {
   sel = next;
   subs.forEach((f) => f());
 }
+/** A session navigation keeps an exact request already chosen by Previous/Next. */
+export function selectSessionInbox(session: string): void {
+  if (sel?.session !== session) selectRequest({ session });
+}
 export function useInboxSel(): InboxSel {
   return useSyncExternalStore((f) => { subs.add(f); return () => { subs.delete(f); }; }, () => sel);
 }

@@ -195,6 +195,57 @@ try {
   };
   const stopCurrent = async () => { await page.goto("about:blank"); const ex = new Promise((r) => current.child.once("exit", r)); stopAura(current.child); await ex; };
 
+  step("Previous and Next keep the exact request across sessions with two permissions each");
+  await stopCurrent();
+  current = await startAura(second("permpair"));
+  await page.goto(current.url, { waitUntil: "networkidle" });
+  {
+    const first = await startGrok("request two permissions in the first session");
+    const need = page.getByRole("region", { name: "Needs you" });
+    await need.getByText(/of 2$/).waitFor();
+    const secondId = await startGrok("request two permissions in the second session");
+    await need.getByText(/of 4$/).waitFor();
+    const pos = need.locator(".of");
+    let selected;
+    for (const [button, direction] of [["Previous request", -1], ["Next request", 1]]) {
+      const seen = new Set();
+      for (let i = 0; i < 4; i++) {
+        const currentIndex = Number((await pos.innerText()).split(" ")[0]) - 1;
+        const nextIndex = (currentIndex + direction + 4) % 4;
+        await need.getByRole("button", { name: button }).click();
+        await need.getByText(`${nextIndex + 1} of 4`, { exact: true }).waitFor();
+        const session = await need.getAttribute("data-session");
+        const perm = await need.getAttribute("data-perm");
+        assert.ok(page.url().endsWith(`/sessions/${session}`));
+        seen.add(`${session}:${perm}`);
+        if (perm === "perm-2") selected = { session, perm };
+      }
+      assert.equal(seen.size, 4, `${button} reaches all four requests`);
+    }
+    assert.ok(selected, "the second permission was reached");
+    for (let i = 0; i < 4; i++) {
+      if (await need.getAttribute("data-session") === selected.session && await need.getAttribute("data-perm") === selected.perm) break;
+      await need.getByRole("button", { name: "Next request" }).click();
+    }
+    assert.equal(await need.getAttribute("data-session"), selected.session);
+    assert.equal(await need.getAttribute("data-perm"), selected.perm);
+    await page.keyboard.press("Control+Enter");
+    await until(async () => (await api(page, `/sessions/${selected.session}/events`)).events.some(e => e.type === "permission_decided" && e.id === selected.perm && e.by === "user"), "the server answered the selected second permission");
+    await need.getByText(/of 3$/).waitFor();
+    for (const id of [first, secondId]) {
+      await page.evaluate(id => { location.hash = `#/sessions/${id}`; }, id);
+      const remaining = id === selected.session ? 1 : 2;
+      for (let i = 0; i < remaining; i++) {
+        const request = page.locator(`[data-session="${id}"][data-perm]`);
+        const perm = await request.getAttribute("data-perm");
+        await request.getByRole("button", { name: "Reject", exact: true }).click();
+        await until(async () => (await api(page, `/sessions/${id}/events`)).events.some(e => e.type === "permission_decided" && e.id === perm), "the remaining request was rejected");
+      }
+      await until(async () => (await api(page, `/sessions/${id}`)).status === "idle", "both requests settled");
+      await closeSession(page, id);
+    }
+  }
+
   step("two pending permission requests: both reachable, the shortcut answers the one shown");
   await stopCurrent();
   const bArgs = second("permedit");
@@ -871,6 +922,25 @@ try {
     await shot(page, `34-tab-versions-1512-${theme}.png`);
     await page.keyboard.press("Escape");
     await tdrawer.waitFor({ state: "detached" });
+  }
+  step("on a phone Escape closes the Context layer drawer and retains the staged edit in Details");
+  await page.setViewportSize({ width: 390, height: 844 });
+  {
+    const sheet = page.getByRole("dialog", { name: "Session details" });
+    await sheet.waitFor();
+    const opener = sheet.locator(".cp-fr[data-open=mcp_all]");
+    await opener.click();
+    const drawer = sheet.getByTestId("layer-drawer");
+    await drawer.getByRole("button", { name: "Switch off claude.ai Fake Docs" }).click();
+    await page.keyboard.press("Escape");
+    await drawer.waitFor({ state: "detached" });
+    await sheet.waitFor();
+    assert.ok(await opener.evaluate(el => el === document.activeElement), "focus returns to the layer row");
+    const bar = sheet.getByTestId("edit-bar");
+    assert.match(await bar.innerText(), /Pending −1 MCP/);
+    await bar.getByRole("button", { name: "Discard" }).click();
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
   }
   step("the tab's Changes bar at a 1200 px window (the 394 px bar) and at 1280: three-digit versions, the busy labels, a long preview; the line wraps, the actions take their own row, nothing is clipped or overlaps, the whole line is in its title");
   {
