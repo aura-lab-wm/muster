@@ -627,7 +627,7 @@ fn mcp_of(calls: &[(&str, u64)], configured: &[String]) -> Value {
 }
 
 /// The document without its series (what a push carries as `view`).
-fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Value {
+pub(crate) fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Value {
     let configured = d.mcp.clone().unwrap_or_default();
     let calls = sc.calls();
     let fill = crate::context_derive::Fill {

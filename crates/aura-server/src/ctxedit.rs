@@ -1459,6 +1459,27 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
     let agent = lv.meta.agent.clone();
     let name = q.name.clone();
     let caps = caps(&st, &agent);
+    // Reuse the same bounded, cached inventory as the context summary. Agent lists take precedence.
+    let derived = if matches!(q.kind.as_str(), "skills" | "skill") && agent != CLAUDE {
+        let state = st.clone();
+        let session = lv.clone();
+        Some(
+            crate::api::blocking(move || {
+                let m = &session.meta;
+                crate::context_derive::derived(
+                    &state.reg,
+                    &m.agent,
+                    &m.build,
+                    FsPath::new(&m.cwd),
+                    &state.claude_home,
+                    &state.home,
+                )
+            })
+            .await?,
+        )
+    } else {
+        None
+    };
     let doc = match q.kind.as_str() {
         "mcp" => {
             let key = aura_drivers::claude_context::mcp_key(&name);
@@ -1495,16 +1516,35 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
             } else {
                 "agents"
             };
-            let it = details
-                .as_ref()
-                .and_then(|d| d[list].as_array())
-                .and_then(|a| a.iter().find(|x| x["name"] == name.as_str()).cloned())
-                .ok_or_else(|| not_found("not in the agent's list"))?;
-            let (home, cwd) = (aura_core::paths::home(), PathBuf::from(&lv.meta.cwd));
-            let path = it["path"].as_str().unwrap_or("").to_string();
+            let reported = details.as_ref().and_then(|d| d[list].as_array());
+            let (mut it, home, path) = if let Some(rows) = reported {
+                let it = rows
+                    .iter()
+                    .find(|x| x["name"] == name.as_str())
+                    .ok_or_else(|| not_found("not in the agent's list"))?;
+                (
+                    it.clone(),
+                    aura_core::paths::home(),
+                    aura_core::paths::expand(it["path"].as_str().unwrap_or("")),
+                )
+            } else {
+                let it = derived
+                    .as_ref()
+                    .and_then(|d| d.skill_items.iter().find(|it| it.name == name))
+                    .ok_or_else(|| not_found("no such item in this session's list"))?;
+                let home = st.claude_home.clone();
+                let path = it
+                    .path
+                    .strip_prefix("~/")
+                    .map_or_else(|| PathBuf::from(&it.path), |p| home.join(p));
+                (json!(it), home, path)
+            };
+            if let Some(path) = it["path"].as_str() {
+                it["path"] = json!(aura_core::sanitize::mask_trunc(path, 4096));
+            }
+            let cwd = PathBuf::from(&lv.meta.cwd);
             let desc = crate::api::blocking(move || {
-                let p = aura_core::paths::expand(&path);
-                read_markdown(&p, &[home, cwd])
+                read_markdown(&path, &[home, cwd])
                     .ok()
                     .and_then(|t| description_of(&t))
             })
@@ -1532,19 +1572,31 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                    "change": caps["memory"]})
         }
         "skills" | "agents" => {
-            let items: Vec<Value> = details
-                .as_ref()
-                .and_then(|d| d[q.kind.as_str()].as_array().cloned())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|x| json!({"name": x["name"], "source": x["source"], "tokens": x["tokens"]}))
-                .collect();
-            let count = if q.kind == "skills" {
-                latest["skills"].clone()
+            let reported = details.as_ref().and_then(|d| d[q.kind.as_str()].as_array());
+            let inventory = derived.as_ref().filter(|d| d.skills.is_some());
+            let (items, list_origin): (Vec<Value>, _) = if let Some(rows) = reported {
+                (rows.iter().map(|x| json!({"name": x["name"], "source": x["source"], "tokens": x["tokens"]})).collect(), "agent")
+            } else if let Some(d) = inventory {
+                (
+                    d.skill_items
+                        .iter()
+                        .map(|x| json!({"name": x.name, "source": x.source, "tokens": x.tokens}))
+                        .collect(),
+                    "aura",
+                )
             } else {
-                latest["agents"].clone()
+                (Vec::new(), "none")
             };
-            json!({"kind": q.kind, "items": items, "listed": details.is_some(), "count": count,
+            let (count, count_origin) = if let Some(d) = &derived {
+                let view = crate::context::head(&lock(&lv.state).ctx, &id, &agent, true, d);
+                (
+                    view["latest"]["skills"].clone(),
+                    view["origins"]["skills"].clone(),
+                )
+            } else {
+                (latest[q.kind.as_str()].clone(), json!("agent"))
+            };
+            json!({"kind": q.kind, "items": items, "listed": list_origin != "none", "list_origin": list_origin, "count_origin": count_origin, "count": count,
                    "change": if q.kind == "skills" { caps["skills"].clone() } else { caps["agents"].clone() }})
         }
         "commands" => json!({"kind": "commands", "count": latest["slash_commands"],

@@ -2,7 +2,7 @@
 // horizons v1 v2 v3) and the layer drawer that any core-sample layer or ledger row opens (the system prompt, an MCP
 // server's tools with their tokens, skills, custom agents, commands, memory files, the versions). The same bar and
 // drawers for every agent: what an agent cannot change yet says so in place. Data: crates/aura-server/src/ctxedit.rs.
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api/client";
 import { useEscape } from "../../components/overlay";
 import type { ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextView, EditCap } from "../../api/types";
@@ -255,9 +255,17 @@ function DrawerBody({ id, view, who, at, e, onOpen }: { id: string; view: Contex
     case "skills": case "agents": {
       const isSk = item.kind === "skills";
       return <>
-        <dl className="dr-kv"><dt>Loaded</dt><dd>{item.count ? `${pl(item.count.count, isSk ? "skill" : "agent")} · ${tk(item.count.tokens)}` : "not reported"}</dd></dl>
-        {detail && <SkillDetail id={id} kind={isSk ? "skill" : "agent"} name={detail} />}
-        <div className="dr-list">{item.items.map((x) => <button type="button" className={`dr-row${detail === x.name ? " on" : ""}`} key={x.name} onClick={() => setDetail(x.name)}><span className="nm">{x.name}</span><span className="dt">{x.source}</span><span className="num">{tk(x.tokens)}</span></button>)}{!item.listed && <p className="dr-p">{who} reports no list, only the count</p>}</div>
+        <dl className="dr-kv"><dt>{item.count_origin === "aura" ? "Found locally" : "Loaded"}</dt><dd>{item.count ? `${pl(item.count.count, isSk ? "skill" : "agent")} · ${tk(item.count.tokens)}` : "not reported"}</dd></dl>
+        {item.list_origin === "aura" && <p className="dr-p">Aura found these skills in {who}’s configured folders. Token sizes are estimates.</p>}
+        <div className="dr-list">
+          {item.items.map((x) => <Fragment key={x.name}>
+            <button type="button" className={`dr-row${detail === x.name ? " on" : ""}`} aria-expanded={detail === x.name} onClick={() => setDetail(detail === x.name ? null : x.name)}>
+              <span className="nm">{x.name}</span><span className="dt">{x.source}</span><span className="num">{tk(x.tokens)}</span>
+            </button>
+            {detail === x.name && <SkillDetail id={id} kind={isSk ? "skill" : "agent"} name={x.name} />}
+          </Fragment>)}
+          {!item.listed && <p className="dr-p">{item.count ? `${who} reported a count without individual names.` : `No item list is available for ${who}.`}</p>}
+        </div>
         <Change cap={item.change} who={who}>{isSk && <SkillsToggle e={e} />}</Change>
       </>;
     }

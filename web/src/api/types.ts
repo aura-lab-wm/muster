@@ -412,7 +412,7 @@ export interface ContextPreview {
 export type ContextItemDoc =
   | { kind: "mcp"; name: string; server: { name: string; status: string; tools: number; tokens: number }; tools: { server: string; name: string; tokens: number; loaded: boolean }[]; tools_known: boolean; instructions_tokens: number; calls: number; change: EditCap }
   | { kind: "skill" | "agent"; item: { name: string; source: string; path: string; tokens: number }; description: string | null; change: EditCap }
-  | { kind: "skills" | "agents"; items: { name: string; source: string; tokens: number }[]; listed: boolean; count: { count: number; tokens: number } | null; change: EditCap }
+  | { kind: "skills" | "agents"; items: { name: string; source: string; tokens: number }[]; listed: boolean; list_origin?: "agent" | "aura" | "none"; count_origin?: "agent" | "aura" | "none"; count: { count: number; tokens: number } | null; change: EditCap }
   | { kind: "memory"; file: { path: string; kind: string; tokens: number }; content: string | null; content_note: string | null; change: EditCap }
   | { kind: "commands"; count: { count: number; tokens: number } | null; note: string; change: EditCap }
   | { kind: "system_prompt"; tokens: number | null; text: string | null; from: string | null; missing: string | null; change: EditCap };

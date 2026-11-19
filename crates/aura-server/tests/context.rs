@@ -664,3 +664,40 @@ fn a_link_loop_in_the_repo_does_not_stop_the_session() {
         Err(RecvTimeoutError::Disconnected) => panic!("the scenario failed (its panic is above)"),
     }
 }
+
+#[tokio::test]
+async fn antigravity_skills_drawer_uses_the_inventory_counted_by_context() {
+    let user = tempfile::tempdir().unwrap();
+    let dir = user.path().join(".gemini/config/skills/commit");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: commit\ndescription: Prepare a commit\n---\n",
+    )
+    .unwrap();
+    let s = Srv::with(&[("agy", fake("agent_acp.py", "turn"))], |c| {
+        c.claude_home = user.path().to_owned();
+    })
+    .await;
+    let mut ws = s.ws().await;
+    let _ = ws.next().await;
+    let id = s.start_session("agy", "bypass").await;
+    prompt(&s, &id, "one").await;
+    ws.until(|m| is_event(m, &id, "turn_end")).await;
+    let path = format!("/api/v1/sessions/{id}/context");
+    let view = s.get_json(&path).await;
+    let list = s.get_json(&format!("{path}/item?kind=skills")).await;
+    assert_eq!(view["latest"]["skills"]["count"], 1, "{view}");
+    assert_eq!(list["count"], view["latest"]["skills"], "{list}");
+    assert_eq!(list["items"][0]["name"], "commit");
+    assert_eq!(list["list_origin"], "aura");
+    let detail = s
+        .get_json(&format!("{path}/item?kind=skill&name=commit"))
+        .await;
+    assert_eq!(detail["description"], "Prepare a commit");
+    assert_eq!(
+        detail["item"]["path"],
+        "~/.gemini/config/skills/commit/SKILL.md"
+    );
+    s.stop().await;
+}

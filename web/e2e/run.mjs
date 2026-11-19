@@ -806,6 +806,12 @@ try {
   // the same bar for an agent that cannot change anything yet
   await cx.goto(`${cxOrigin}/#/context/${gid}`, { waitUntil: "networkidle" });
   await until(async () => /Not changeable for Grok yet/.test(await cx.getByTestId("edit-bar").innerText()), "Grok: not changeable yet, in place");
+  await cx.locator('[data-open="skills"]').first().click();
+  const localSkills = cx.getByTestId("layer-drawer");
+  await localSkills.getByText("Found locally", { exact: true }).waitFor();
+  await localSkills.getByRole("button", { name: /^commit/ }).click();
+  await localSkills.getByText("write the commit message", { exact: true }).waitFor();
+  await localSkills.getByText("~/.grok/skills/commit/SKILL.md", { exact: true }).waitFor();
   await cx.goto(`${cxOrigin}/#/context/${cid}`, { waitUntil: "networkidle" });
   await bar.waitFor();
   // an MCP row opens its drawer: its tools with their tokens
