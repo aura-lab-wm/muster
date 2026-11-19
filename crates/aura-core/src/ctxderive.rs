@@ -25,7 +25,7 @@
 use crate::event::{ContextCount, ContextFile, ContextItem};
 use crate::manifest::{ContextConv, McpConfig, Walk};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -61,6 +61,8 @@ pub struct Derived {
     pub memory: Option<Vec<ContextFile>>,
     pub skills: Option<ContextCount>,
     pub skill_items: Vec<ContextItem>,
+    pub agent_items: Vec<ContextItem>,
+    pub command_items: Vec<ContextItem>,
     pub agents: Option<ContextCount>,
     pub commands: Option<ContextCount>,
     /// MCP server names from the agent's config files.
@@ -516,81 +518,77 @@ fn value_of<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
+    Skills,
     Agents,
     Commands,
 }
 
-/// Skills by folder name, keeping the first match in manifest order.
-fn skill_items(entries: &[String], b: &Bases, w: &Budget) -> Vec<ContextItem> {
-    let mut found = std::collections::BTreeMap::new();
-    for entry in entries {
-        for (dir, confine) in b.folders(entry) {
-            for (name, p) in w.list(&dir) {
-                if found.len() >= MAX_ITEMS {
-                    break;
-                }
-                if name.starts_with('.') || found.contains_key(&name) {
-                    continue;
-                }
-                let Some(dir) = folder(&p, &confine) else {
-                    continue;
-                };
-                let Some((file, _)) = regular_file(&dir.join("SKILL.md"), &confine) else {
-                    continue;
-                };
-                let item = ContextItem {
-                    name: crate::sanitize::mask_trunc(&name, 256),
-                    source: if entry.starts_with("~/") {
-                        "User"
-                    } else if entry.starts_with("{aura}") {
-                        "Aura"
-                    } else {
-                        "Project"
-                    }
-                    .into(),
-                    path: shown(&file, b.home.as_deref()),
-                    tokens: listing_tokens(&file, &name),
-                };
-                found.insert(name, item);
-            }
-        }
-    }
-    found.into_values().collect()
-}
-
-fn items(entries: &[String], kind: Kind, b: &Bases, w: &Budget) -> Option<ContextCount> {
+/// Keep the exact entries behind each count, including the first match in manifest order.
+fn inventory(
+    entries: &[String],
+    kind: Kind,
+    b: &Bases,
+    w: &Budget,
+) -> (Option<ContextCount>, Vec<ContextItem>) {
     if entries.is_empty() {
-        return None;
+        return (None, Vec::new());
     }
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut tokens = 0u64;
-    for e in entries {
-        for (dir, confine) in b.folders(e) {
-            let exts: &[&str] = if kind == Kind::Agents {
-                &["md", "toml", "yaml", "yml"]
-            } else {
-                &["md", "toml"]
+    let mut found = BTreeMap::new();
+    for entry in entries {
+        let source = if entry.starts_with("~/") {
+            "User"
+        } else if entry.starts_with("{aura}") {
+            "Aura"
+        } else {
+            "Project"
+        };
+        for (dir, confine) in b.folders(entry) {
+            let (exts, depth): (&[&str], usize) = match kind {
+                Kind::Skills => {
+                    for (name, p) in w.list(&dir) {
+                        if found.len() >= MAX_ITEMS {
+                            break;
+                        }
+                        if name.starts_with('.') || found.contains_key(&name) {
+                            continue;
+                        }
+                        if let Some((file, _)) = folder(&p, &confine)
+                            .and_then(|d| regular_file(&d.join("SKILL.md"), &confine))
+                        {
+                            found.insert(name.clone(), inventory_item(&name, &file, source, b));
+                        }
+                    }
+                    continue;
+                }
+                Kind::Agents => (&["md", "toml", "yaml", "yml"], 0),
+                Kind::Commands => (&["md", "toml"], COMMAND_DEPTH),
             };
-            let depth = if kind == Kind::Agents {
-                0
-            } else {
-                COMMAND_DEPTH
-            };
-            let mut walk = Files {
+            Files {
                 exts,
                 confine: &confine,
                 w,
                 visited: Visited::new(),
-                seen: &mut seen,
-                tokens: &mut tokens,
-            };
-            walk.files_in(&dir, "", depth);
+                found: &mut found,
+                source,
+                bases: b,
+            }
+            .files_in(&dir, "", depth);
         }
     }
-    Some(ContextCount {
-        count: seen.len() as u64,
-        tokens,
-    })
+    let count = ContextCount {
+        count: found.len() as u64,
+        tokens: found.values().map(|x| x.tokens).sum(),
+    };
+    (Some(count), found.into_values().collect())
+}
+
+fn inventory_item(name: &str, file: &Path, source: &str, b: &Bases) -> ContextItem {
+    ContextItem {
+        name: crate::sanitize::mask_trunc(name, 256),
+        source: source.into(),
+        path: shown(file, b.home.as_deref()),
+        tokens: listing_tokens(file, name),
+    }
 }
 
 /// One walk of an agents or commands folder: files with one of `exts`, by name (`git:commit` for
@@ -600,8 +598,9 @@ struct Files<'a> {
     confine: &'a Path,
     w: &'a Budget,
     visited: Visited,
-    seen: &'a mut BTreeSet<String>,
-    tokens: &'a mut u64,
+    found: &'a mut BTreeMap<String, ContextItem>,
+    source: &'a str,
+    bases: &'a Bases,
 }
 
 impl Files<'_> {
@@ -610,7 +609,7 @@ impl Files<'_> {
             return;
         }
         for (name, p) in self.w.list(dir) {
-            if self.seen.len() >= MAX_ITEMS {
+            if self.found.len() >= MAX_ITEMS {
                 return;
             }
             if name.starts_with('.') {
@@ -623,10 +622,10 @@ impl Files<'_> {
             });
             if let Some(stem) = stem {
                 let key = format!("{prefix}{}", stem.trim_end_matches(".agent"));
-                if !self.seen.contains(&key) {
+                if !self.found.contains_key(&key) {
                     if let Some((f, _)) = regular_file(&p, self.confine) {
-                        *self.tokens += listing_tokens(&f, &key);
-                        self.seen.insert(key);
+                        let item = inventory_item(&key, &f, self.source, self.bases);
+                        self.found.insert(key, item);
                     }
                 }
             } else if depth > 0 {
@@ -737,15 +736,9 @@ fn derive_with(
     if !c.memory_user.is_empty() || !c.memory_project.is_empty() {
         d.memory = Some(memory(c, &b, w));
     }
-    if !c.skills.is_empty() {
-        d.skill_items = skill_items(&c.skills, &b, w);
-        d.skills = Some(ContextCount {
-            count: d.skill_items.len() as u64,
-            tokens: d.skill_items.iter().map(|item| item.tokens).sum(),
-        });
-    }
-    d.agents = items(&c.agents, Kind::Agents, &b, w);
-    d.commands = items(&c.commands, Kind::Commands, &b, w);
+    (d.skills, d.skill_items) = inventory(&c.skills, Kind::Skills, &b, w);
+    (d.agents, d.agent_items) = inventory(&c.agents, Kind::Agents, &b, w);
+    (d.commands, d.command_items) = inventory(&c.commands, Kind::Commands, &b, w);
     d.compaction = c.compaction_ratio.map(|r| (r, c.compaction_reserve));
     d
 }

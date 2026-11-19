@@ -48,6 +48,7 @@ export type LayerRef =
   | { kind: "agents" }
   | { kind: "commands" }
   | { kind: "memory"; name: string }
+  | { kind: "category"; label: string; tokens: number }
   | { kind: "turn"; label: string; tokens: number }
   | { kind: "versions"; n?: number };
 
@@ -59,7 +60,8 @@ export function layerRefOf(id: string, label: string, tokens: number): LayerRef 
   if (id === "custom_agents" || id === "agents") return { kind: "agents" };
   if (id === "slash_commands" || id === "commands") return { kind: "commands" };
   if (id === "memory_files") return { kind: "memory", name: "" };
-  return { kind: "turn", label, tokens };
+  if (id === "turns" || /^(turn|older)-\d/.test(id)) return { kind: "turn", label, tokens };
+  return { kind: "category", label, tokens };
 }
 
 /** Each version's x on the over-time chart: after the last point it followed (`at_point`), halfway to the next one;

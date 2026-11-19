@@ -721,6 +721,8 @@ mod tests {
                 tokens: 300,
             }),
             skill_items: Vec::new(),
+            agent_items: Vec::new(),
+            command_items: Vec::new(),
             agents: None,
             commands: Some(ContextCount {
                 count: 0,

@@ -1269,6 +1269,14 @@ fn budget(text: &str) -> String {
 /// (checked on the resolved path), not a credential file by name; opened once, and the OPENED
 /// handle must be that same regular file, at most [`MAX_READ`] bytes. Masked, within budget.
 fn read_markdown(path: &FsPath, roots: &[PathBuf]) -> Result<String, String> {
+    read_layer_file(path, roots, &["md"])
+}
+
+fn read_layer_file(
+    path: &FsPath,
+    roots: &[PathBuf],
+    extensions: &[&str],
+) -> Result<String, String> {
     let no = |why: &str| Err(why.to_string());
     let lmeta = std::fs::symlink_metadata(path).map_err(|_| "the file is not there".to_string())?;
     if lmeta.file_type().is_symlink() {
@@ -1279,7 +1287,7 @@ fn read_markdown(path: &FsPath, roots: &[PathBuf]) -> Result<String, String> {
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    if !name.ends_with(".md") {
+    if !extensions.contains(&name.rsplit_once('.').map_or("", |(_, ext)| ext)) {
         return no("not a Markdown file");
     }
     const DENY: [&str; 8] = [
@@ -1334,17 +1342,33 @@ fn read_markdown(path: &FsPath, roots: &[PathBuf]) -> Result<String, String> {
     )))
 }
 
-/// `description:` of a Markdown file's frontmatter.
-fn description_of(text: &str) -> Option<String> {
-    let body = text.strip_prefix("---")?;
-    let end = body.find("\n---")?;
-    for line in body[..end].lines() {
-        if let Some(d) = line.trim().strip_prefix("description:") {
-            let d = d.trim().trim_matches(['"', '\'']);
-            return (!d.is_empty()).then(|| aura_core::sanitize::mask_trunc(d, 600));
-        }
+fn layer_description(text: &str, ext: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        description: String,
     }
-    None
+    let metadata: Metadata = match ext {
+        "toml" => toml::from_str(text).ok()?,
+        "yaml" | "yml" => serde_yaml::from_str(text).ok()?,
+        _ => {
+            let mut lines = text.lines();
+            if lines.next()?.trim_end() != "---" {
+                return None;
+            }
+            let mut header = String::new();
+            loop {
+                let line = lines.next()?;
+                if line.trim_end() == "---" {
+                    break;
+                }
+                header.push_str(line);
+                header.push('\n');
+            }
+            serde_yaml::from_str(&header).ok()?
+        }
+    };
+    let description = aura_core::sanitize::mask_trunc(metadata.description.trim(), 600);
+    (!description.is_empty()).then_some(description)
 }
 
 /// Every line of `r` up to [`MAX_SCAN`] bytes, a line longer than [`MAX_LINE`] skipped (never
@@ -1438,7 +1462,29 @@ fn recorded_system_prompt(
 
 pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>) -> ApiResult {
     let lv = get_live(&st, &id)?;
-    let (latest, details, agent_sid, calls_by_tool) = {
+    let agent = lv.meta.agent.clone();
+    let name = q.name.clone();
+    let caps = caps(&st, &agent);
+    // Reuse the same bounded, cached inventory as the context summary. Agent lists take precedence.
+    let derived = if agent != CLAUDE {
+        let state = st.clone();
+        let session = lv.clone();
+        crate::api::blocking(move || {
+            let m = &session.meta;
+            crate::context_derive::derived(
+                &state.reg,
+                &m.agent,
+                &m.build,
+                FsPath::new(&m.cwd),
+                &state.claude_home,
+                &state.home,
+            )
+        })
+        .await?
+    } else {
+        Default::default()
+    };
+    let (latest, origins, details, agent_sid, calls_by_tool) = {
         let s = lock(&lv.state);
         let sid = s
             .log
@@ -1446,7 +1492,7 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
             .rev()
             .find(|r| r["type"] == "session_started")
             .and_then(|r| r["agent_session_id"].as_str().map(str::to_string));
-        let latest = s.ctx.latest().cloned().unwrap_or(Value::Null);
+        let mut head = crate::context::head(&s.ctx, &id, &agent, true, &derived);
         // the session's own count of calls per tool (the aggregate, not the agent's snapshot)
         let calls: Vec<(String, u64)> = s
             .ctx
@@ -1454,32 +1500,25 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
             .into_iter()
             .map(|(n, c)| (n.to_string(), c))
             .collect();
-        (latest, s.ctx.details.clone(), sid, calls)
-    };
-    let agent = lv.meta.agent.clone();
-    let name = q.name.clone();
-    let caps = caps(&st, &agent);
-    // Reuse the same bounded, cached inventory as the context summary. Agent lists take precedence.
-    let derived = if matches!(q.kind.as_str(), "skills" | "skill") && agent != CLAUDE {
-        let state = st.clone();
-        let session = lv.clone();
-        Some(
-            crate::api::blocking(move || {
-                let m = &session.meta;
-                crate::context_derive::derived(
-                    &state.reg,
-                    &m.agent,
-                    &m.build,
-                    FsPath::new(&m.cwd),
-                    &state.claude_home,
-                    &state.home,
-                )
-            })
-            .await?,
+        (
+            head["latest"].take(),
+            head["origins"].take(),
+            s.ctx.details.clone(),
+            sid,
+            calls,
         )
-    } else {
-        None
     };
+    let list = match q.kind.as_str() {
+        "agent" | "agents" => "agents",
+        "command" | "commands" => "commands",
+        _ => "skills",
+    };
+    let local = match list {
+        "agents" => derived.agents.as_ref().map(|_| &derived.agent_items),
+        "commands" => derived.commands.as_ref().map(|_| &derived.command_items),
+        _ => derived.skills.as_ref().map(|_| &derived.skill_items),
+    };
+    let reported = details.as_ref().and_then(|d| d[list].as_array());
     let doc = match q.kind.as_str() {
         "mcp" => {
             let key = aura_drivers::claude_context::mcp_key(&name);
@@ -1507,16 +1546,10 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                 .sum();
             let (_, _, _, instr) = server_tokens(details.as_ref(), &name);
             json!({"kind": "mcp", "name": name, "server": server, "tools": tools,
-                   "tools_known": details.is_some(), "instructions_tokens": instr, "calls": calls,
+                   "tools_known": details.as_ref().is_some_and(|d| d["mcp_tools"].is_array()), "instructions_tokens": instr, "calls": server["calls"].as_u64().unwrap_or(calls),
                    "change": caps["mcp"]})
         }
-        "skill" | "agent" => {
-            let list = if q.kind == "skill" {
-                "skills"
-            } else {
-                "agents"
-            };
-            let reported = details.as_ref().and_then(|d| d[list].as_array());
+        "skill" | "agent" | "command" => {
             let (mut it, home, path) = if let Some(rows) = reported {
                 let it = rows
                     .iter()
@@ -1528,41 +1561,41 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                     aura_core::paths::expand(it["path"].as_str().unwrap_or("")),
                 )
             } else {
-                let it = derived
-                    .as_ref()
-                    .and_then(|d| d.skill_items.iter().find(|it| it.name == name))
+                let it = local
+                    .and_then(|rows| rows.iter().find(|it| it.name == name))
                     .ok_or_else(|| not_found("no such item in this session's list"))?;
                 let home = st.claude_home.clone();
-                let path = it
-                    .path
-                    .strip_prefix("~/")
-                    .map_or_else(|| PathBuf::from(&it.path), |p| home.join(p));
+                let path = aura_core::paths::expand_in(&it.path, &home);
                 (json!(it), home, path)
             };
             if let Some(path) = it["path"].as_str() {
                 it["path"] = json!(aura_core::sanitize::mask_trunc(path, 4096));
             }
             let cwd = PathBuf::from(&lv.meta.cwd);
+            let from_disk = reported.is_none();
             let desc = crate::api::blocking(move || {
-                read_markdown(&path, &[home, cwd])
-                    .ok()
-                    .and_then(|t| description_of(&t))
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                let roots = [home, cwd];
+                let text = if from_disk && matches!(ext, "toml" | "yaml" | "yml") {
+                    read_layer_file(&path, &roots, &["toml", "yaml", "yml"]).ok()?
+                } else {
+                    read_markdown(&path, &roots).ok()?
+                };
+                layer_description(&text, ext)
             })
             .await?;
             json!({"kind": q.kind, "item": it, "description": desc,
-                   "change": if q.kind == "skill" { caps["skills"].clone() } else { caps["agents"].clone() }})
+                   "change": if list == "agents" { &caps["agents"] } else { &caps["skills"] }})
         }
         "memory" => {
             let f = latest["memory_files"]
                 .as_array()
                 .and_then(|a| a.iter().find(|x| x["path"] == name.as_str()).cloned())
                 .ok_or_else(|| not_found("not a memory file the agent loads"))?;
-            let (home, cwd) = (aura_core::paths::home(), PathBuf::from(&lv.meta.cwd));
-            let path = name.clone();
-            let content = crate::api::blocking(move || {
-                read_markdown(&aura_core::paths::expand(&path), &[home, cwd])
-            })
-            .await?;
+            let home = st.claude_home.clone();
+            let cwd = PathBuf::from(&lv.meta.cwd);
+            let path = aura_core::paths::expand_in(&name, &home);
+            let content = crate::api::blocking(move || read_markdown(&path, &[home, cwd])).await?;
             let (content, why) = match content {
                 Ok(t) => (Some(t), None),
                 Err(e) => (None, Some(e)),
@@ -1571,15 +1604,12 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                    "content_note": why.map(|w| format!("not shown: {w} (aura reads only Markdown files under your home or the session's folder, up to 256 KB, never credential files)")),
                    "change": caps["memory"]})
         }
-        "skills" | "agents" => {
-            let reported = details.as_ref().and_then(|d| d[q.kind.as_str()].as_array());
-            let inventory = derived.as_ref().filter(|d| d.skills.is_some());
+        "skills" | "agents" | "commands" => {
             let (items, list_origin): (Vec<Value>, _) = if let Some(rows) = reported {
                 (rows.iter().map(|x| json!({"name": x["name"], "source": x["source"], "tokens": x["tokens"]})).collect(), "agent")
-            } else if let Some(d) = inventory {
+            } else if let Some(rows) = local {
                 (
-                    d.skill_items
-                        .iter()
+                    rows.iter()
                         .map(|x| json!({"name": x.name, "source": x.source, "tokens": x.tokens}))
                         .collect(),
                     "aura",
@@ -1587,21 +1617,15 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
             } else {
                 (Vec::new(), "none")
             };
-            let (count, count_origin) = if let Some(d) = &derived {
-                let view = crate::context::head(&lock(&lv.state).ctx, &id, &agent, true, d);
-                (
-                    view["latest"]["skills"].clone(),
-                    view["origins"]["skills"].clone(),
-                )
+            let count_key = if list == "commands" {
+                "slash_commands"
             } else {
-                (latest[q.kind.as_str()].clone(), json!("agent"))
+                list
             };
-            json!({"kind": q.kind, "items": items, "listed": list_origin != "none", "list_origin": list_origin, "count_origin": count_origin, "count": count,
-                   "change": if q.kind == "skills" { caps["skills"].clone() } else { caps["agents"].clone() }})
+            json!({"kind": list, "items": items, "listed": list_origin != "none", "list_origin": list_origin,
+                   "count_origin": origins[list], "count": latest[count_key],
+                   "change": if list == "agents" { &caps["agents"] } else { &caps["skills"] }})
         }
-        "commands" => json!({"kind": "commands", "count": latest["slash_commands"],
-                             "note": "the agent reports only how many commands load and their tokens",
-                             "change": caps["skills"]}),
         "system_prompt" => {
             let tokens = latest["categories"]
                 .as_array()
@@ -1621,11 +1645,7 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                        if agent == CLAUDE { " (Claude records it after the first request)" } else { "" })),
                    "change": caps["prompt"]})
         }
-        _ => {
-            return Err(bad(
-                "kind is mcp, skill, agent, memory, commands or system_prompt",
-            ))
-        }
+        _ => return Err(bad("unknown context item kind")),
     };
     Ok(Json(doc))
 }
@@ -1642,7 +1662,7 @@ mod tests {
         let ok = root.join("CLAUDE.md");
         std::fs::write(&ok, "---\ndescription: Does a thing\n---\nbody").unwrap();
         let t = read_markdown(&ok, std::slice::from_ref(&root)).unwrap();
-        assert_eq!(description_of(&t).as_deref(), Some("Does a thing"));
+        assert_eq!(layer_description(&t, "md").as_deref(), Some("Does a thing"));
         let creds = root.join("credentials.md");
         std::fs::write(&creds, "x").unwrap();
         assert!(read_markdown(&creds, std::slice::from_ref(&root)).is_err());

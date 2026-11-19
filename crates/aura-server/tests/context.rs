@@ -390,6 +390,14 @@ async fn aura_fills_what_grok_does_not_report_from_its_own_conventions() {
         "[mcp_servers.docs]\ncommand = 'x'\nenv = { K = 'FAKE-TOKEN-1' }\n",
     );
     put(u.join("outside.md"), "not the repo's");
+    put(
+        u.join(".grok/agents/reviewer.md"),
+        "---\ndescription: Review changes\n---\n",
+    );
+    put(
+        u.join(".grok/commands/git/commit.toml"),
+        "description = \"Prepare a commit\"\n",
+    );
     let home = u.clone();
     let s = Srv::with(&[("grok", fake("agent_acp.py", "turn"))], move |c| {
         c.claude_home = home
@@ -436,6 +444,33 @@ async fn aura_fills_what_grok_does_not_report_from_its_own_conventions() {
         .map(|x| x["name"].as_str().unwrap())
         .collect();
     assert_eq!(servers, ["docs"]);
+    for (kind, count, name) in [
+        ("commands", "slash_commands", "git:commit"),
+        ("agents", "agents", "reviewer"),
+    ] {
+        let list = s.get_json(&format!("{path}/item?kind={kind}")).await;
+        assert_eq!(
+            list["count"], l[count],
+            "{kind} must use the visible context count"
+        );
+        assert_eq!(list["items"][0]["name"], name, "{kind}");
+        let detail_kind = kind.trim_end_matches('s');
+        let detail = s
+            .get_json(&format!("{path}/item?kind={detail_kind}&name={name}"))
+            .await;
+        assert_eq!(detail["item"]["name"], name);
+        assert!(detail["description"].is_string(), "{detail}");
+    }
+    let memory = s
+        .get_json(&format!("{path}/item?kind=memory&name=~/.grok/AGENTS.md"))
+        .await;
+    assert_eq!(
+        memory["content"].as_str().unwrap().trim_end(),
+        "g".repeat(800)
+    );
+    let mcp = s.get_json(&format!("{path}/item?kind=mcp&name=docs")).await;
+    assert_eq!(mcp["server"]["name"], "docs");
+    assert_eq!(mcp["tools_known"], false);
     assert!(!v.to_string().contains("FAKE-TOKEN"));
     // Grok's own numbers stay Grok's; its documented 85% rule gives the compaction line
     assert_eq!(
