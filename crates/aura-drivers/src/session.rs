@@ -427,7 +427,13 @@ struct Runner {
     git: GitCheck,
     snap_lock: SnapLock,
     /// Held from prompt admission until the final tree has been captured.
-    turn_lease: Arc<Mutex<Option<std::fs::File>>>,
+    turn_lease: Arc<Mutex<Option<Arc<std::fs::File>>>>,
+    /// An accepted next turn keeps the same lock through the prior turn's end snapshot.
+    queued_lease: Option<Arc<std::fs::File>>,
+    /// The current generation already has a lease held until its group ends.
+    termination_guarded: bool,
+    #[cfg(unix)]
+    uncertainty_recorded: bool,
     /// The last turn's snapshot still being recorded (its commit and ref).
     recording: Option<JoinHandle<()>>,
 }
@@ -469,14 +475,58 @@ impl Runner {
         self.stream.user_prompt(&self.session, text, steer).await;
     }
 
+    async fn lease(&mut self) -> Result<Option<Arc<std::fs::File>>> {
+        let current = self
+            .turn_lease
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(lease) = self.queued_lease.clone().or(current) {
+            return Ok(Some(lease));
+        }
+        if !self.git.get().await {
+            return Ok(None);
+        }
+        let cwd = self.cwd.clone();
+        let lease = tokio::task::spawn_blocking(move || snapshot::turn_lease(&cwd)).await??;
+        Ok(Some(Arc::new(lease)))
+    }
+
+    async fn enqueue(&mut self, text: String, steer: bool) -> Result<Option<u32>> {
+        self.queued_lease = self.lease().await?;
+        self.queue.push_back((text, steer));
+        Ok(None)
+    }
+
+    /// Cancellation can announce a turn end before a slow kill is confirmed. Keep a separate
+    /// reference through the actual process generation's end, even if the session closes.
+    async fn guard_termination(&mut self) {
+        if self.termination_guarded {
+            return;
+        }
+        if let (Some(end), Ok(Some(lease))) = (self.driver.termination(), self.lease().await) {
+            end.hold_until_confirmed(lease);
+            self.termination_guarded = true;
+        }
+    }
+
+    async fn record_uncertain_group(&mut self) {
+        #[cfg(unix)]
+        if !self.uncertainty_recorded && self.git.get().await {
+            if let Some(end) = self.driver.termination() {
+                match end.persist(self.cwd.clone()).await {
+                    Ok(()) => self.uncertainty_recorded = true,
+                    Err(e) => self.notice("error", format!("could not save the worktree guard for the unconfirmed process group: {e:#}")).await,
+                }
+            }
+        }
+    }
+
     async fn start_turn(&mut self, text: &str, steer: bool) -> Result<u32> {
         timing::mark(&self.session, "turn.begin");
-        let in_tree = self.git.get().await;
-        if in_tree {
-            let cwd = self.cwd.clone();
-            let lease = tokio::task::spawn_blocking(move || snapshot::turn_lease(&cwd)).await??;
-            *self.turn_lease.lock().unwrap_or_else(|e| e.into_inner()) = Some(lease);
-        }
+        let lease = self.lease().await?;
+        let in_tree = lease.is_some();
+        *self.turn_lease.lock().unwrap_or_else(|e| e.into_inner()) = lease;
         let turn = self
             .rec
             .lock()
@@ -559,11 +609,15 @@ impl Runner {
                     .await;
             }
         }
+        if self.queue.is_empty() {
+            self.queued_lease = None;
+        }
     }
 
     /// Graceful stop of the running agent (its stdin closed, then the group after the grace
     /// period), then the same agent started again with `spec`. Its exit is not the session's.
     async fn restart(&mut self, spec: &crate::LaunchSpec, hard: bool) -> Result<SessionInfo> {
+        self.guard_termination().await;
         self.recorded().await;
         self.gen.lock().unwrap_or_else(|x| x.into_inner()).retired = true;
         // hard: the agent may still be applying something nobody confirmed; it is killed and
@@ -575,6 +629,9 @@ impl Runner {
         };
         // nothing new starts next to an agent (or what it left running) not confirmed ended: the
         // old driver stays, and the caller's recovery reports the end as unconfirmed
+        if !ended.as_ref().is_ok_and(|info| !info.group_unconfirmed) {
+            self.record_uncertain_group().await;
+        }
         match ended {
             Ok(info) if info.group_unconfirmed => bail!(
                 "the agent's end could not be confirmed (its exit could not be observed safely, so \
@@ -595,6 +652,11 @@ impl Runner {
         // before the new agent starts
         drop(std::mem::replace(&mut self.driver, d));
         self.gen = g;
+        self.termination_guarded = false;
+        #[cfg(unix)]
+        {
+            self.uncertainty_recorded = false;
+        }
         self.old_relays.extend(self.relay.replace(r));
         self.drain_old_relays().await?;
         self.driver.start(spec).await
@@ -615,6 +677,7 @@ impl Runner {
 
     /// See [`SCmd::KillAgent`].
     async fn kill_agent(&mut self, why: &str) -> Result<usize, String> {
+        self.guard_termination().await;
         let _ = tokio::time::timeout(kill_wait(), self.recorded()).await;
         self.gen.lock().unwrap_or_else(|x| x.into_inner()).retired = true;
         // bounded: a kill that is not confirmed in time is reported, never waited on for good
@@ -630,7 +693,11 @@ impl Runner {
                 kill_wait().as_millis()
             )),
         };
+        if killed.is_err() {
+            self.record_uncertain_group().await;
+        }
         self.agent_state.send_modify(|a| a.ended = true);
+        self.queued_lease = None;
         let queued = std::mem::take(&mut self.queue).len();
         let running = std::mem::replace(&mut self.active, false);
         let n = queued + usize::from(running);
@@ -686,6 +753,17 @@ impl Runner {
         }
     }
 
+    async fn close_driver(&mut self) -> Result<ExitInfo> {
+        self.guard_termination().await;
+        self.confirm().await;
+        self.recorded().await;
+        let r = self.driver.close().await;
+        if !r.as_ref().is_ok_and(|info| !info.group_unconfirmed) {
+            self.record_uncertain_group().await;
+        }
+        r
+    }
+
     async fn run(
         mut self,
         mut cmd_rx: mpsc::Receiver<SCmd>,
@@ -695,7 +773,7 @@ impl Runner {
             tokio::select! {
                 cmd = cmd_rx.recv() => match cmd {
                     Some(SCmd::Prompt(t, reply)) => {
-                        let r = if self.active { self.queue.push_back((t, false)); Ok(None) }
+                        let r = if self.active { self.enqueue(t, false).await }
                                 else { self.start_turn(&t, false).await.map(Some) };
                         let _ = reply.send(r);
                     }
@@ -704,11 +782,11 @@ impl Runner {
                                 else if self.native_steer {
                                     self.note_prompt(&t, true).await;
                                     self.driver.send(Command::Steer { text: t }).await.map(|_| None)
-                                } else { self.queue.push_back((t, true)); Ok(None) };
+                                } else { self.enqueue(t, true).await };
                         let _ = reply.send(r);
                     }
                     Some(SCmd::Other(c, reply)) => {
-                        if matches!(c, Command::Cancel) { self.queue.clear(); }
+                        if matches!(c, Command::Cancel) { self.queue.clear(); self.queued_lease = None; }
                         let _ = reply.send(self.driver.send(c).await);
                     }
                     Some(SCmd::Switch(model, expect, reply)) => {
@@ -739,13 +817,11 @@ impl Runner {
                     }
                     Some(SCmd::Close(reply)) => {
                         // a closing session's agent exits as the session's, on probation or not
-                        self.confirm().await;
-                        self.recorded().await;
-                        let r = self.driver.close().await;
+                        let r = self.close_driver().await;
                         let _ = reply.send(r);
                         return;
                     }
-                    None => { self.confirm().await; self.recorded().await; let _ = self.driver.close().await; return; }
+                    None => { let _ = self.close_driver().await; return; }
                 },
                 note = note_rx.recv() => match note {
                     Some(Note::TurnEnd) => {
@@ -754,7 +830,13 @@ impl Runner {
                         self.git = GitCheck::start(&self.cwd);
                         self.next_queued().await;
                     }
-                    Some(Note::Exited) => { self.active = false; self.queue.clear(); }
+                    Some(Note::Exited) => {
+                        self.guard_termination().await;
+                        self.turn_lease.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        self.active = false;
+                        self.queue.clear();
+                        self.queued_lease = None;
+                    }
                     None => {}
                 },
             }
@@ -988,7 +1070,7 @@ impl Session {
                     }
                     let (turn_end, exited) =
                         (e.is_turn_end(), matches!(e.body, Body::Exited { .. }));
-                    if turn_end || exited {
+                    if turn_end {
                         turn_lease.lock().unwrap_or_else(|e| e.into_inner()).take();
                     }
                     let mut open = stream.emit(e).await;
@@ -1162,6 +1244,10 @@ impl Session {
             git,
             snap_lock,
             turn_lease,
+            queued_lease: None,
+            termination_guarded: false,
+            #[cfg(unix)]
+            uncertainty_recorded: false,
             recording: None,
         };
         let task = tokio::spawn(runner.run(cmd_rx, note_rx));
@@ -1408,10 +1494,18 @@ impl Session {
             l.exit =
                 Some(serde_json::json!({"code": x.code, "signal": x.signal, "killed": x.killed}));
         }
+        let r = r.and_then(|info| {
+            if info.group_unconfirmed {
+                bail!("the agent's process group could not be confirmed stopped");
+            }
+            Ok(info)
+        });
         if let Err(error) = &r {
-            l.exit = Some(
-                serde_json::json!({"close_error": aura_core::sanitize::clean_trunc(&aura_core::sanitize::mask_secrets(&format!("{error:#}")), 240)}),
-            );
+            let exit = l.exit.get_or_insert_with(|| serde_json::json!({}));
+            exit["close_error"] = serde_json::json!(aura_core::sanitize::clean_trunc(
+                &aura_core::sanitize::mask_secrets(&format!("{error:#}")),
+                240
+            ));
         }
         // The terminal row retains recording problems even when the transcript itself failed.
         if let Some(t) = self.transcript.clone() {

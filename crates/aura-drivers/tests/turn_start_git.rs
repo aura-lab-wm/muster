@@ -219,6 +219,7 @@ async fn a_running_turn_blocks_undo_until_its_end() {
     .await
     .unwrap();
     session.prompt("start").await.unwrap();
+    assert_eq!(session.prompt("next").await.unwrap(), None);
     let why = snapshot::undo(repo.path(), "older", "1", false)
         .unwrap_err()
         .to_string();
@@ -230,6 +231,23 @@ async fn a_running_turn_blocks_undo_until_its_end() {
             }
         }
         panic!("event stream closed before turn end");
+    })
+    .await
+    .unwrap();
+    let why = snapshot::undo(repo.path(), "older", "1", false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("a turn or undo is running"),
+        "queued handoff: {why}"
+    );
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(event) = rx.recv().await {
+            if event.is_turn_end() {
+                return;
+            }
+        }
+        panic!("event stream closed before queued turn end");
     })
     .await
     .unwrap();

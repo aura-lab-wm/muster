@@ -157,6 +157,81 @@ fn git_dir(cwd: &Path) -> Result<PathBuf> {
     git_directory(cwd, "--absolute-git-dir")
 }
 
+#[cfg(unix)]
+const UNCONFIRMED_GROUP: &str = "aura-unconfirmed-group-";
+
+/// Signal zero observes group membership without sending a signal. A recycled group id can
+/// delay recovery, but cannot release the guard while the original members are still present.
+#[cfg(unix)]
+pub fn process_group_gone(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    if pid <= 1 {
+        return false;
+    }
+    // SAFETY: a positive, range-checked process group, signal zero, no pointers.
+    unsafe {
+        libc::kill(-pid, 0) < 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+}
+
+/// An unconfirmed process group can outlive the server holding its lease. Record its id in
+/// this worktree's Git directory so a later Undo observes the same guard.
+#[cfg(unix)]
+pub fn mark_unconfirmed_group(cwd: &Path, pid: u32) -> Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if pid <= 1 || pid > i32::MAX as u32 {
+        bail!("invalid agent process group");
+    }
+    let dir = git_dir(cwd)?;
+    let name = format!(
+        "{UNCONFIRMED_GROUP}{pid}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let chain = fsops::open_chain(&dir, &[], false)?.context("missing Git directory")?;
+    chain.open_file(&name, fsops::Open::Append)?;
+    Ok(dir.join(name))
+}
+
+#[cfg(unix)]
+fn check_unconfirmed_groups(dir: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let file = entry.file_name();
+        let Some(suffix) = file
+            .to_str()
+            .and_then(|s| s.strip_prefix(UNCONFIRMED_GROUP))
+        else {
+            continue;
+        };
+        let mut parts = suffix.split('-');
+        let (Some(pid), Some(owner), Some(seq), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let (Ok(pid), Ok(_), Ok(_)) =
+            (pid.parse::<u32>(), owner.parse::<u32>(), seq.parse::<u64>())
+        else {
+            continue;
+        };
+        if !process_group_gone(pid) {
+            bail!("an agent process group could not be confirmed stopped in this worktree");
+        }
+        // A watcher in another process can remove the same expired guard.
+        if let Err(e) = std::fs::remove_file(entry.path()) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// All sessions in one Git worktree share this lock across processes. Turns may overlap each
 /// other. An undo requires exclusive ownership, including while its recovery ref is created.
 fn worktree_lock(cwd: &Path, exclusive: bool) -> Result<std::fs::File> {
@@ -169,7 +244,13 @@ fn worktree_lock(cwd: &Path, exclusive: bool) -> Result<std::fs::File> {
         file.try_lock_shared()
     };
     match lock {
-        Ok(()) => Ok(file),
+        Ok(()) => {
+            #[cfg(unix)]
+            if exclusive {
+                check_unconfirmed_groups(&dir)?;
+            }
+            Ok(file)
+        }
         Err(std::fs::TryLockError::WouldBlock) => {
             bail!("a turn or undo is running in this worktree")
         }
@@ -1090,6 +1171,31 @@ mod tests {
         assert_eq!(read(p, "a.txt").as_deref(), Some("one\n"));
         assert_eq!(read(p, "sub/b.txt").as_deref(), Some("saved in editor"));
         assert_eq!(sh(p, &["rev-parse", "refs/aura/s/undo-1^{tree}"]), end.tree);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_undo_observes_an_unconfirmed_group_after_its_owner_exits() {
+        use std::os::unix::process::CommandExt;
+        let d = repo();
+        snapshot(d.path(), "s", "1").unwrap();
+        let mut child = Command::new("sh")
+            .args(["-c", "read hold"])
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        // No in-memory lease or watcher exists. This is what a new invocation sees.
+        let marker = mark_unconfirmed_group(d.path(), child.id()).unwrap();
+        let stopped = undo(d.path(), "s", "1", false).unwrap_err().to_string();
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(
+            stopped.contains("could not be confirmed stopped"),
+            "{stopped}"
+        );
+        undo(d.path(), "s", "1", false).unwrap();
+        assert!(!marker.exists(), "expired marker was not collected");
     }
 
     #[test]

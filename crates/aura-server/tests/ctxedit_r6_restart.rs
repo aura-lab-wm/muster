@@ -76,6 +76,19 @@ async fn an_unconfirmed_end_on_a_graceful_restart_starts_no_second_agent() {
     let e = s
         .get_json(&format!("/api/v1/sessions/{id}/context/edit"))
         .await;
+    let path = format!("/api/v1/sessions/{id}/close");
+    let closed = s.post(&path, json!({})).await;
+    let retried = s.post(&path, json!({})).await;
+    let repo = s.repo();
+    let persisted = std::fs::read_dir(repo.join(".git"))
+        .unwrap()
+        .flatten()
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("aura-unconfirmed-group-")
+        });
+    let while_alive = aura_core::snapshot::undo(&repo, &id, "1", false);
     // the stand-in this test's fixture started is ended here, by its exact pid
     for p in &all {
         if alive(*p) {
@@ -101,5 +114,37 @@ async fn an_unconfirmed_end_on_a_graceful_restart_starts_no_second_agent() {
         "{}",
         e["blocked"]
     );
+    assert!(
+        persisted,
+        "new Aura processes must see the unconfirmed group"
+    );
+    assert_eq!(closed.status().as_u16(), 409);
+    assert_eq!(retried.status().as_u16(), 409);
+    assert!(while_alive
+        .unwrap_err()
+        .to_string()
+        .contains("a turn or undo is running"));
+    let terminal = aura_core::record::read_jsonl(&aura_core::record::launches_path(s.home.path()))
+        .into_iter()
+        .find(|row| row["session"] == id && row["phase"] == "end")
+        .unwrap();
+    assert!(terminal["exit"]["close_error"]
+        .as_str()
+        .unwrap()
+        .contains("could not be confirmed"));
+    // A failed close remains visible while independent group observation can lift the lease.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match aura_core::snapshot::undo(&repo, &id, "1", false) {
+                Ok(_) => break,
+                Err(e) if e.to_string().contains("a turn or undo is running") => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(e) => panic!("undo after group exit failed: {e:#}"),
+            }
+        }
+    })
+    .await
+    .expect("lease released after the group disappeared");
     s.stop().await;
 }
