@@ -12,6 +12,8 @@ anyhow.workspace = true
 aura-core = { path = "../aura-core" }
 aura-drivers = { path = "../aura-drivers" }
 axum.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+same-file = "1"
 futures-util.workspace = true
 getrandom.workspace = true
 mime_guess.workspace = true

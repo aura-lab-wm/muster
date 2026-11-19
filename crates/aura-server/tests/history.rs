@@ -176,3 +176,147 @@ async fn a_session_whose_process_is_gone_without_an_end_row_reads_as_ended() {
     assert!(d["ended_at"].is_string(), "{d}");
     s.stop().await;
 }
+
+#[tokio::test]
+async fn a_natural_exit_finishes_once_and_releases_the_slot() {
+    let s = Srv::with(&[("grok", fake("agent_acp.py", "crash"))], |c| {
+        c.max_live = 1
+    })
+    .await;
+    let id = s.start_session("grok", "bypass").await;
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text":"go"}),
+    )
+    .await;
+    let second = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let r = s
+                .post("/api/v1/sessions", json!({"agent":"grok","cwd":s.repo()}))
+                .await;
+            if r.status().is_success() {
+                break r.json::<serde_json::Value>().await.unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+            }
+            assert_eq!(r.status(), 409);
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            s.post(&format!("/api/v1/sessions/{id}/close"), json!({}))
+                .await
+                .status(),
+            200
+        );
+    }
+    let launches = aura_core::record::read_jsonl(&aura_core::record::launches_path(s.home.path()));
+    assert_eq!(
+        launches
+            .iter()
+            .filter(|r| r["session"] == id && r["phase"] == "end")
+            .count(),
+        1
+    );
+    let page = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+    assert!(page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["type"] == "exited"));
+    s.post_json(&format!("/api/v1/sessions/{second}/close"), json!({}))
+        .await;
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn failed_recordings_preserve_live_events_and_the_close_result() {
+    let s = Srv::new(&[("grok", fake("agent_acp.py", "turn"))]).await;
+    // Directories where regular files are required fail on all three supported OSes.
+    for name in ["launches.jsonl", "turns.jsonl"] {
+        std::fs::create_dir(s.home.path().join(name)).unwrap();
+    }
+    std::fs::write(s.home.path().join("sessions"), "cannot hold transcripts").unwrap();
+    let id = s.start_session("grok", "bypass").await;
+    let mut ws = s.ws().await;
+    s.post_json(
+        &format!("/api/v1/sessions/{id}/prompt"),
+        json!({"text":"hello"}),
+    )
+    .await;
+    ws.until(|m| is_event(m, &id, "turn_end")).await;
+    let url = format!("/api/v1/sessions/{id}/close");
+    for _ in 0..2 {
+        let r = s.post(&url, json!({})).await;
+        assert_eq!(r.status(), 409);
+        assert!(r
+            .text()
+            .await
+            .unwrap()
+            .contains("could not save the session end"));
+    }
+    let page = s.get_json(&format!("/api/v1/sessions/{id}/events")).await;
+    assert_eq!(page["recorded"], false);
+    let events = page["events"].as_array().unwrap();
+    assert!(events.iter().any(|e| e["type"] == "turn_end"));
+    for store in ["launches", "turns", "transcript"] {
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["type"] == "recording_issue" && e["store"] == store)
+                .count(),
+            1,
+            "{page}"
+        );
+    }
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn disconnecting_during_close_still_finishes_the_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let trace = tmp.path().join("close.jsonl");
+    let mut argv = fake("agent_acp.py", "waitclose");
+    argv.push(trace.to_str().unwrap().into());
+    let s = Srv::new(&[("grok", argv)]).await;
+    let id = s.start_session("grok", "bypass").await;
+    let url = format!("/api/v1/sessions/{id}/close");
+    {
+        let req = s.post(&url, json!({}));
+        tokio::pin!(req);
+        let closing = async {
+            loop {
+                if std::fs::read_to_string(&trace).is_ok_and(|t| t.contains("\"closing\": true")) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            _ = req.as_mut() => panic!("the close returned before the fixture was released"),
+            r = tokio::time::timeout(std::time::Duration::from_secs(10), closing) => r.unwrap(),
+        }
+    }
+    std::fs::write(tmp.path().join("close.jsonl.release"), "").unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let rows =
+                aura_core::record::read_jsonl(&aura_core::record::launches_path(s.home.path()));
+            if rows
+                .iter()
+                .any(|r| r["session"] == id && r["phase"] == "end")
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(s.post(&url, json!({})).await.status(), 200);
+    s.stop().await;
+}

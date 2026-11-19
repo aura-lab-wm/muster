@@ -4,6 +4,7 @@
 // drawers for every agent: what an agent cannot change yet says so in place. Data: crates/aura-server/src/ctxedit.rs.
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api/client";
+import { useEscape } from "../../components/overlay";
 import type { ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextView, EditCap } from "../../api/types";
 import { emptyPending, isEmpty, mcpPending, pendingSummary, toggleMcp, type LayerRef } from "../../state/contextEdit";
 import { tk } from "../../state/contextModel";
@@ -187,13 +188,12 @@ export function LayerDrawer({ id, view, who, at, onClose, onOpen }: { id: string
   const e = useContext(EditCtx)!;
   const ref = useRef<HTMLElement>(null);
   const back = useRef<Element | null>(document.activeElement);
+  useEscape(true, onClose);
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>("button, [tabindex]")?.focus();
-    const k = (ev: KeyboardEvent) => { if (ev.key === "Escape") { ev.stopPropagation(); onClose(); } };
-    window.addEventListener("keydown", k, true);
     const b = back.current;
-    return () => { window.removeEventListener("keydown", k, true); if (b instanceof HTMLElement) b.focus(); };
-  }, [onClose]);
+    return () => { if (b instanceof HTMLElement && b.isConnected) b.focus(); };
+  }, []);
   const title = at.kind === "mcp" ? at.name : at.kind === "turn" ? at.label : at.kind === "memory" && at.name ? at.name.replace(/^.*[\\/]/, "") : TITLE[at.kind];
   return (
     <div className="cx-drawer-wrap">

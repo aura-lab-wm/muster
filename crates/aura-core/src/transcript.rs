@@ -110,6 +110,8 @@ struct Queue {
     closed: bool,
     /// The file is full or cannot be written: nothing more is accepted.
     stopped: bool,
+    writing: bool,
+    failure: Option<&'static str>,
     /// Test hook: the writer waits while this is set.
     paused: bool,
 }
@@ -125,9 +127,12 @@ impl Shared {
     }
 
     /// The writer stops for good: what is queued is dropped and producers stop enqueueing.
-    fn stop(&self) {
+    fn stop(&self, reason: &'static str) {
         let mut q = self.lock();
         q.stopped = true;
+        q.failure = Some(reason);
+        q.writing = false;
+        self.cv.notify_all();
         q.rows.clear();
         q.bytes = 0;
     }
@@ -162,45 +167,49 @@ impl Writer {
                     q.bytes = q.bytes.saturating_sub(r.len() + 1);
                     batch.extend(q.rows.pop_front());
                 }
+                q.writing = true;
                 batch
             };
             if out.is_none() {
                 match open_for_append(&self.home, &self.id) {
                     Ok((f, len)) => out = Some((std::io::BufWriter::new(f), len)),
                     Err(_) => {
-                        self.sh.stop();
-                        continue;
+                        self.sh.stop("The transcript could not be opened. Check the state directory’s permissions and free space.");
+                        break;
                     }
                 }
             }
             let Some((w, bytes)) = out.as_mut() else {
                 continue;
             };
-            let mut stop = false;
+            let mut stop = None;
             for line in batch {
                 let n = line.len() as u64 + 1;
                 if *bytes >= self.cap {
-                    stop = true;
+                    stop = Some("The saved transcript reached its size limit. Later events are available only in the live session.");
                     break;
                 }
                 if *bytes + n > self.cap {
                     let _ = writeln!(w, "{TRUNCATED_LINE}");
                     *bytes = self.cap;
-                    stop = true;
+                    stop = Some("The saved transcript reached its size limit. Later events are available only in the live session.");
                     break;
                 }
                 if writeln!(w, "{line}").is_err() {
-                    stop = true;
+                    stop = Some("The transcript write failed. Check the state directory’s permissions and free space.");
                     break;
                 }
                 *bytes += n;
             }
             if w.flush().is_err() {
-                stop = true;
+                stop = Some("The transcript write failed. Check the state directory’s permissions and free space.");
             }
-            if stop {
-                self.sh.stop();
+            if let Some(reason) = stop {
+                self.sh.stop(reason);
+                break;
             }
+            self.sh.lock().writing = false;
+            self.sh.cv.notify_all();
         }
         if let Some((w, _)) = out.as_mut() {
             let _ = w.flush();
@@ -290,6 +299,10 @@ impl Transcript {
     }
 
     /// Whether the file is full or unwritable (nothing more is accepted).
+    pub fn failure(&self) -> Option<&'static str> {
+        self.0.sh.lock().failure
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.0.sh.lock().stopped
     }
@@ -299,6 +312,15 @@ impl Transcript {
     pub fn pause_writer(&self, on: bool) {
         self.0.sh.lock().paused = on;
         self.0.sh.cv.notify_all();
+    }
+
+    /// Observe final write failures before storing the launch outcome. Keep the writer
+    /// available to record a subsequent ledger warning.
+    pub fn flush_pending(&self) {
+        let mut q = self.0.sh.lock();
+        while !q.stopped && (q.writing || !q.rows.is_empty()) {
+            q = self.0.sh.cv.wait(q).unwrap_or_else(|e| e.into_inner());
+        }
     }
 
     /// Stop accepting rows and wait for the writer to drain what is queued.
@@ -368,7 +390,21 @@ pub fn read(home: &Path, id: &str, since: u64, limit: usize) -> Option<Page> {
         let Ok(mut row) = serde_json::from_slice::<Value>(&buf) else {
             continue;
         };
-        seq = row["seq"].as_u64().unwrap_or(seq + 1);
+        let previous = seq;
+        seq = row["seq"].as_u64().unwrap_or_else(|| {
+            let step = if row["type"] == "log_gap" {
+                row["dropped"].as_u64().unwrap_or(1)
+            } else {
+                1
+            };
+            previous.saturating_add(step)
+        });
+        if row["type"] == "log_gap" {
+            let cursor = previous.max(since);
+            row["from"] = json!(cursor.saturating_add(1));
+            row["to"] = json!(seq);
+            row["dropped"] = json!(seq.saturating_sub(cursor));
+        }
         if row["type"] == "log_truncated" {
             truncated = true;
         }
@@ -552,6 +588,27 @@ mod tests {
         }
         assert!(Transcript::open(Path::new("/h"), "../x").is_none());
         assert!(read(Path::new("/h"), "../../etc/passwd", 0, 10).is_none());
+    }
+
+    #[test]
+    fn resuming_inside_a_gap_counts_only_the_unavailable_suffix() {
+        let home = tempfile::tempdir().unwrap();
+        let t = Transcript::open(home.path(), ID).unwrap();
+        t.append(&chunk("first"));
+        t.finish();
+        let path = path_of(home.path(), ID).unwrap();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(b"{\"type\":\"log_gap\",\"dropped\":5}\n")
+            .unwrap();
+        let page = read(home.path(), ID, 4, 1).unwrap();
+        assert_eq!(
+            page.events,
+            vec![json!({"type":"log_gap","seq":6,"from":5,"to":6,"dropped":2})]
+        );
+        assert_eq!(page.next, 6);
     }
 
     #[test]

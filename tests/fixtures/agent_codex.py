@@ -120,9 +120,24 @@ while True:
             out({"id": msg["id"], "result": {"data": [server("fake docs", "connected", "bearerToken", ["read_page", "search"]),
                                                       server("needs login", "authenticationRequired", "notLoggedIn", [])],
                                              "nextCursor": "page-2"}})
+    elif m == "turn/interrupt" and mode.startswith("earlycancel-"):
+        out({"id": msg["id"], "result": {}})
+        note("turn/completed", {"threadId": TID, "turn": {"id": msg["params"]["turnId"], "status": "interrupted"}})
     elif m == "turn/start":
         turns += 1
         turn_id = f"turn-{turns}"
+        if mode.startswith("earlycancel-") and turns == 1:
+            import time
+            until = time.monotonic() + 10
+            while not os.path.exists(log + ".release") and time.monotonic() < until:
+                time.sleep(0.01)
+            turn = {"id": turn_id, "status": "inProgress"}
+            if mode == "earlycancel-notification":
+                note("turn/started", {"threadId": TID, "turn": turn})
+            out({"id": msg["id"], "result": {"turn": turn}})
+            if mode == "earlycancel-response":
+                note("turn/started", {"threadId": TID, "turn": turn})
+            continue
         out({"id": msg["id"], "result": {"turn": {"id": turn_id, "status": "inProgress", "items": []}}})
         note("turn/started", {"threadId": TID, "turn": {"id": turn_id, "status": "inProgress"}})
         note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "userMessage", "id": "u1"}})

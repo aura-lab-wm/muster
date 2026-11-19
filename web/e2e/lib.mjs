@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 export const here = path.dirname(fileURLToPath(import.meta.url));
 export const root = path.resolve(here, "../..");
-export const shots = path.join(here, "screenshots");
+export const shots = process.env.E2E_SHOTS_OUT || path.join(here, "screenshots");
 fs.mkdirSync(shots, { recursive: true });
 
 /** The Python the fake agents run under: `python3` on macOS/Linux, `python` on Windows runners. */
@@ -110,4 +110,16 @@ export async function closeSession(page, sid) {
 export function stopAura(child) {
   // by the exact pid of the child we started
   try { process.kill(child.pid, "SIGTERM"); } catch { /* gone */ }
+}
+
+export async function chooseLaunch(page, field, option) {
+  await page.getByRole("button", { name: `Choose ${field.toLowerCase()}`, exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("radiogroup", { name: field, exact: true }).getByRole("radio", { name: option }).first().click();
+  await dialog.getByRole("button", { name: "Done", exact: true }).click();
+}
+
+export async function showSessionDetails(page) {
+  const toggle = page.getByRole("button", { name: "Session details", exact: true });
+  if (await toggle.getAttribute("aria-pressed") === "false") await toggle.click();
 }

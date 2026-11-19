@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
-import { startAura, stopAura, chromePath, git, root, here, PY, until } from "./lib.mjs";
+import { chooseLaunch, showSessionDetails, startAura, stopAura, chromePath, git, root, here, PY, until } from "./lib.mjs";
 
 const OUT = process.env.STATES_OUT || fs.mkdtempSync(path.join(os.tmpdir(), "aura-states-"));
 fs.mkdirSync(OUT, { recursive: true });
@@ -133,11 +133,11 @@ try {
       await p.close();
     };
     const hash = (h) => (p) => p.evaluate((h) => { location.hash = h; }, h);
-    await held("sessions", /\/api\/v1\/sessions\/[^/]+\/(events|changes)/, hash(`#/sessions/${done}`), (p) => p.getByRole("button", { name: "Open diff" }).waitFor({ timeout: 8000 }));
+    await held("sessions", /\/api\/v1\/sessions\/[^/]+\/(events|changes)/, async (p) => { await hash(`#/sessions/${done}`)(p); await showSessionDetails(p); }, (p) => p.getByRole("button", { name: "Open diff" }).waitFor({ timeout: 8000 }));
     await held("start-routes", /\/api\/v1\/routes/, async (p) => {
       await p.evaluate(() => { location.hash = "#/start"; });
-      await p.getByRole("radiogroup", { name: "Agent" }).waitFor();
-      await p.getByRole("radio", { name: /^Grok/ }).click();
+      await chooseLaunch(p, "Agent", /^Grok/);
+      await p.getByRole("button", { name: "Choose route" }).click();
     });
     await held("fleet", /\/api\/v1\/fleet/, hash("#/fleet"));
     await held("money", /\/api\/v1\/money/, hash("#/money"));
@@ -147,6 +147,7 @@ try {
       const p = await ctx.newPage();
       track(p, `${theme}/diff-skeleton`);
       await p.goto(`${A.url}#/sessions/${done}`, { waitUntil: "networkidle" });
+      await showSessionDetails(p);
       await p.getByRole("button", { name: "Open diff" }).waitFor();
       const g = await gate(p, /\/api\/v1\/sessions\/[^/]+\/(changes|diff)/);
       await p.getByRole("button", { name: "Open diff" }).click();
@@ -159,6 +160,7 @@ try {
 
     // ---- the palette (shortcut hints), the diff dialog, three toasts ----------------------------------------------
     await page.goto(`${A.url}#/sessions/${done}`, { waitUntil: "networkidle" });
+    await showSessionDetails(page);
     await page.getByRole("button", { name: "Open diff" }).waitFor();
     await page.keyboard.press("Control+k");
     const pal = page.getByRole("dialog", { name: "Command palette" });

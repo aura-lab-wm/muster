@@ -241,6 +241,14 @@ pub enum AnyDriver {
 }
 
 impl AnyDriver {
+    pub(crate) fn termination(&self) -> Option<proto::Termination> {
+        match self {
+            Self::Acp(d) => d.termination.clone(),
+            Self::ClaudeStream(d) => d.termination.clone(),
+            Self::CodexAppServer(d) => d.termination.clone(),
+        }
+    }
+
     pub fn new(kind: aura_core::manifest::Driver, tx: mpsc::Sender<Event>) -> AnyDriver {
         use aura_core::manifest::Driver as K;
         match kind {

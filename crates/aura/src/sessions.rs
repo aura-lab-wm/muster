@@ -132,6 +132,9 @@ impl Printer {
             Body::Error { kind, message, .. } => {
                 live.err_line(&mut er, &format!("[error {kind:?}] {message}"))
             }
+            Body::RecordingIssue { message, .. } => {
+                live.err_line(&mut er, &format!("[recording] {message}"))
+            }
             Body::Notice { level, message } => {
                 live.err_line(&mut er, &format!("[{level}] {message}"))
             }
@@ -860,7 +863,10 @@ fn render_transcript(
             "error" => {
                 let _ = writeln!(o, "error: {}", e["message"].as_str().unwrap_or(""));
             }
-            "notice" => {
+            "log_gap" => {
+                let _ = writeln!(o, "(transcript gap: {} events unavailable)", e["dropped"]);
+            }
+            "recording_issue" | "notice" => {
                 let _ = writeln!(o, "notice: {}", e["message"].as_str().unwrap_or(""));
             }
             "exited" => {

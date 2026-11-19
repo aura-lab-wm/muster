@@ -11,6 +11,7 @@ mod compact;
 mod context;
 mod context_derive;
 mod ctxedit;
+mod history;
 mod live;
 mod money;
 mod recent;
@@ -39,7 +40,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch};
 
-pub use security::{csp, COOKIE};
+pub use security::{cookie_name, csp};
 
 /// The `/api/v1/money` document for the CLI (`aura money`): the same code path as the endpoint.
 pub fn money_report(home: &std::path::Path, since: &str) -> Result<Value, String> {
@@ -115,6 +116,7 @@ pub(crate) struct Cache {
     read_inventory: Arc<dyn Fn(Reuse) -> invcache::Outcome + Send + Sync>,
     pub gateway: Arc<swr::Swr<Gateway>>,
     pub tools: Arc<swr::Swr<money::Tools>>,
+    pub route_windows: Arc<swr::Swr<Vec<Value>>>,
 }
 
 pub struct AppState {
@@ -136,6 +138,9 @@ pub struct AppState {
     pub sessions: Mutex<BTreeMap<String, Arc<live::Live>>>,
     pub tx: broadcast::Sender<Arc<str>>,
     pub recent: Mutex<Vec<Value>>,
+    /// Recent close failures can have no end row if the store itself failed.
+    pub(crate) close_errors: Mutex<std::collections::VecDeque<(String, String)>>,
+    history: Mutex<history::History>,
     pub(crate) cache: Cache,
     pub shutdown: watch::Sender<bool>,
 }
@@ -164,8 +169,14 @@ impl AppState {
         self.broadcast(&json!({"type": "sessions", "sessions": self.sessions_list()}));
     }
 
+    fn records(&self) -> Arc<BTreeMap<String, recent::Rec>> {
+        live::lock(&self.history).records(&self.home)
+    }
+
     pub fn refresh_recent(&self) {
-        *live::lock(&self.recent) = recent::summaries(&self.reg, &self.home, 50);
+        let mut history = live::lock(&self.history);
+        let summaries = history.summaries(&self.reg, &self.home, 50);
+        *live::lock(&self.recent) = summaries;
     }
 
     pub fn live(&self, id: &str) -> Option<Arc<live::Live>> {
@@ -257,11 +268,10 @@ impl ServerHandle {
         let _ = self.state.shutdown.send(true);
         let live: Vec<Arc<live::Live>> =
             live::lock(&self.state.sessions).values().cloned().collect();
-        let closers = live.into_iter().map(|l| async move {
-            let s = l.session.lock().await.take();
-            if let Some(s) = s {
-                live::lock(&l.state).closed = true;
-                let _ = tokio::time::timeout(Duration::from_secs(8), s.close()).await;
+        let closers = live.into_iter().map(|l| {
+            let mut result = api::finalize(&self.state, &l, true);
+            async move {
+                let _ = result.wait_for(Option::is_some).await;
             }
         });
         futures_util::future::join_all(closers).await;
@@ -370,15 +380,22 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
         sessions: Mutex::new(BTreeMap::new()),
         tx,
         recent: Mutex::new(Vec::new()),
+        close_errors: Default::default(),
+        history: Mutex::default(),
         cache: Cache {
             inventory: swr::Swr::new(Duration::from_secs(20)),
             read_inventory,
             gateway: swr::Swr::new(Duration::from_secs(60)),
+            route_windows: swr::Swr::new(Duration::from_secs(2)),
             tools: swr::Swr::new(Duration::from_secs(20)),
         },
         shutdown,
     });
-    st.refresh_recent();
+    let history = Arc::clone(&st);
+    tokio::task::spawn_blocking(move || {
+        history.refresh_recent();
+        history.publish_sessions();
+    });
     if cfg.warm {
         warm(&st);
     }

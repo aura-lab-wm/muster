@@ -9,7 +9,8 @@ import { Circuit, type CEdge, type CNode } from "../components/Circuit";
 import { Chip, ErrorLine, Meter } from "../components/ui";
 import { Charged } from "../components/Charged";
 import { chargedToday } from "../state/charged";
-import { billingLabel, buildText, counted, driverLabel, planNote, sizeTag, expandTilde, price, routeNote, tildePath, tokens, userHome, whereName } from "../format";
+import { PickerSheet, radioKeys } from "../components/PickerSheet";
+import { HEALTH_LABEL, billingLabel, buildText, counted, driverLabel, planNote, expandTilde, price, routeNote, tildePath, tokens, userHome, whereName } from "../format";
 import { go } from "../route";
 import { setStartFolder } from "../state/folder";
 import { routesBuild, useBuildRoutes, useRouteDocs } from "../state/routes";
@@ -48,8 +49,6 @@ export function planPct(r: Pick<Route, "plan_use" | "billing">): number | null {
 export function stateWord(l: { state?: string } | null | undefined): string | null {
   return l?.state === "not_signed_in" ? "Not signed in" : l?.state === "no_licence" ? "No licence" : null;
 }
-
-const HEALTH_WORD: Record<Route["health"], string> = { ok: "Answering", cold: "Cold", down: "Not answering" };
 
 interface Group { key: string; title: string; billing: Route["billing"]; routes: Route[] }
 
@@ -112,6 +111,7 @@ export function StartScreen() {
   const [agent, setAgent] = useState<string | null>(null);
   const [build, setBuild] = useState<string | null>(null);
   const [routeId, setRouteId] = useState<string | null>(null);
+  const [picker, setPicker] = useState<"Agent" | "Build" | "Route" | null>(null);
   const [view, setView] = useState<"map" | "list">("list");
   const [showHidden, setShowHidden] = useState(false);
   const [permission, setPermission] = useState<"bypass" | "ask">("bypass");
@@ -163,6 +163,7 @@ export function StartScreen() {
   const groups = groupRoutes(visible);
   const picked = all.find((r) => r.id === routeId) ?? null;
   const route = chooseRoute(picked, visible);
+  const focusRoute = route ?? visible.find((r) => !r.disabled);
   // The linked route, once this agent's routes have loaded.
   useEffect(() => {
     const want = pre.current.route;
@@ -198,36 +199,58 @@ export function StartScreen() {
     return () => { window.removeEventListener("aura:start", s); window.removeEventListener("aura:cancel", c); };
   });
 
-  const installed = agents.filter((a) => a.installed).length;
   const display = selected?.display ?? selected?.name ?? "";
   const selBuild = selected?.builds.find((b) => b.name === buildName);
   const binary = selBuild?.via ? tildePath(selBuild.via.split(" -> ")[0], home) : selected?.path ? tildePath(selected.path, home) : null;
-  const folderText = cwd ? tildePath(cwd, home) : "…";
-  const branchText = boot?.branch && cwd === boot.cwd_default ? boot.branch : null;
   const routeWhere = route ? whereName(route) : "";
+  const fields = { Agent: display, Build: buildName, Route: route?.model };
+  const pickerTitles = { Agent: "Choose an agent", Build: "Choose a build", Route: "Choose a route" };
 
   return (
-    <div className="st">
-      <section className="st-hdr" aria-label="Start a session">
-        <div className="st-title">
-          <div className="st-ey">New session <span className="st-dot" aria-hidden="true" /> <span className="code" title={cwd}>{folderText}{branchText ? ` · ${branchText}` : ""}</span></div>
-          <h1>Start a <em>session</em></h1>
+    <main className="st launch">
+      <div className="launch-work">
+        <h1>Start a session</h1>
+        <div className="launch-path" role="group" aria-label="Signal path">
+          {selected && <span className="launch-hop"><BrandIcon kind="agent" id={selected.name} size={18} /><span>{display}</span></span>}
+          {route && <>
+            <span className="launch-hop"><span className="launch-arrow" aria-hidden="true">→</span><BrandIcon kind="model" id={route.model} size={18} /><span>{route.model}</span></span>
+            <span className="launch-hop"><span className="launch-arrow" aria-hidden="true">→</span><ProviderMark title={routeWhere} agentName={selected?.name} providerLabel={launch?.provider_label} /><span>{routeWhere}</span><Chip billing={route.billing} platform={boot?.platform} /></span>
+          </>}
         </div>
-        <div className="st-stats">
-          <div><div className="v">{installed}{agents.length > installed ? <span className="st-tot"> / {agents.length}</span> : null}</div><div className="st-slbl">Agents installed</div></div>
-          <div><div className="v">{doc ? all.length : "–"}</div><div className="st-slbl" title={display ? `Routes for ${display}` : "Routes"}>{display ? `Routes for ${display}` : "Routes"}</div></div>
-          <div><div className="v"><Charged {...chargedToday(money)} /></div><div className="st-slbl">Charged today</div></div>
-        </div>
-      </section>
-
-      <div className="st-cols">
-        <section className="st-col" aria-label="Agent rack">
-          <div className="st-ch">
-            <span className={`n${selected ? " lit" : ""}`}>1</span>
-            <span className="st-ct">Agent</span>
-            <span className="st-cr">{installed} installed</span>
+        <div className="launch-fields">
+          {(["Agent", "Build", "Route"] as const).map((field) => (
+            <button type="button" className="launch-choice" key={field} aria-haspopup="dialog" aria-label={`Choose ${field.toLowerCase()}`} aria-describedby={`selection-${field}`} onClick={() => setPicker(field)}>
+              <span>{field}</span><b id={`selection-${field}`}>{fields[field] || pickerTitles[field]}</b><span aria-hidden="true">⌄</span>
+            </button>
+          ))}
+          {route && <div className="launch-note">{summaryText(route, boot?.platform)}{launch && route.billing === "plan" && launch.provider_label.toLowerCase() === routeWhere.toLowerCase() && <> · <span data-testid="path-account"><Who label={launch.label} email={launch.account?.email} /></span></>}</div>}
+          <div className="st-side st-cfg">
+            <div className="sh"><span className="st-shl">Permissions</span></div>
+            <div className="st-seg" role="radiogroup" aria-label="Permissions" onKeyDown={radioKeys}>
+              {(["bypass", "ask"] as const).map((m) => (
+                <button key={m} type="button" role="radio" aria-checked={permission === m} tabIndex={permission === m ? 0 : -1} className={permission === m ? "on" : undefined} onClick={() => setPermission(m)}>{m === "bypass" ? "Bypass" : "Ask first"}</button>
+              ))}
+            </div>
+            <div className="sh"><label className="st-shl" htmlFor="cwd">Working folder</label></div>
+            <input id="cwd" className="code st-fld" value={tildePath(cwd, home)} title={cwd} onChange={(e) => setCwd(expandTilde(e.target.value, home))} spellCheck={false} />
           </div>
-          <div className="st-list" role="radiogroup" aria-label="Agent">
+        </div>
+        {launch?.fix && <p>{launch.fix}</p>}
+        {!selected && agents.length > 0 && <p>No agents are ready. <a href="#/doctor">Check installation in Doctor</a>.</p>}
+        {agentsError && <ErrorLine error={agentsError} />}
+      {doctor.error && <ErrorLine error={`The checks could not be read, so an agent that cannot start is not marked: ${doctor.error}`} />}
+      </div>
+      <footer className="launch-footer">
+        <span className="launch-charge">Charged today <Charged {...chargedToday(money)} /></span>
+        {error && <span role="alert" className="perr">{error}</span>}
+        <div className="acts">
+          <button type="button" className="btn" onClick={() => go("sessions")}>Cancel <kbd>esc</kbd></button>
+          <button type="button" className="btn fill st-go" disabled={!route || !buildName || busy} aria-busy={busy || undefined} onClick={() => void start()}>{busy ? "Starting…" : "Start session"} <kbd>⏎</kbd></button>
+        </div>
+      </footer>
+      {picker && <PickerSheet title={pickerTitles[picker]} close={() => setPicker(null)}>
+        {picker === "Agent" && <>
+          <div className="st-list" role="radiogroup" aria-label="Agent" onKeyDown={radioKeys}>
             {agents.length === 0 && agentsError && <ErrorLine error={`The agents could not be read: ${agentsError}`} />}
             {agents.map((a) => {
               const why = guard(a);
@@ -236,7 +259,7 @@ export function StartScreen() {
               const name = a.display && a.display.length ? a.display : a.name;
               const acctState = stateWord(launchOf(accounts, a.name));
               return (
-                <button key={a.name} type="button" role="radio" aria-checked={on} className={`st-it${on ? " sel" : ""}${why ? " dis" : ""}`} disabled={!!why} onClick={() => pickAgent(a.name)}>
+                <button key={a.name} type="button" role="radio" aria-checked={on} tabIndex={on ? 0 : -1} className={`st-it${on ? " sel" : ""}${why ? " dis" : ""}`} disabled={!!why} onClick={() => pickAgent(a.name)}>
                   <i className={`st-led${on ? " on" : why ? " off" : ""}`} aria-hidden="true" />
                   <span className="nmx"><span className="nm bi-row"><BrandIcon kind="agent" id={a.name} name={name} size={20} />{name}</span>{name.toLowerCase() !== a.name.toLowerCase() && <> <span className="code id">{a.name}</span></>}{why && name.toLowerCase() === a.name.toLowerCase() && <> <span className="code id">{a.name}</span></>}</span>
                   <span className="ver code">{a.version}</span>
@@ -247,20 +270,15 @@ export function StartScreen() {
               );
             })}
           </div>
-        </section>
-
-        <section className="st-col st-bcol" aria-label="Build rack">
-          <div className="st-ch">
-            <span className={`n${buildName ? " lit" : ""}`}>2</span>
-            <span className="st-ct">Build</span>
-            <span className="st-cr">{counted(selected?.builds.length ?? 0, "build")}</span>
-          </div>
-          <div className="st-list st-blist" role="radiogroup" aria-label="Build">
+          <a href="#/doctor">Check unavailable agents in Doctor</a>
+        </>}
+        {picker === "Build" && <>
+          <div className="st-list st-blist" role="radiogroup" aria-label="Build" onKeyDown={radioKeys}>
             {selected?.builds.map((b) => {
               const k = buildKind(b.name);
               const on = buildName === b.name;
               return (
-                <button key={b.name} type="button" role="radio" aria-checked={on} className={`st-it${on ? " sel" : ""}`} onClick={() => setBuild(b.name)}>
+                <button key={b.name} type="button" role="radio" aria-checked={on} tabIndex={on ? 0 : -1} className={`st-it${on ? " sel" : ""}`} onClick={() => setBuild(b.name)}>
                   <i className={`st-led${on ? " on" : ""}`} aria-hidden="true" />
                   <span className="nmx"><span className="nm bi-row"><BrandIcon kind="agent" id={selected.name} name={display} size={18} />{b.name}</span></span>
                   <span className="ver st-btag">{k.tag}</span>
@@ -278,33 +296,15 @@ export function StartScreen() {
             {launch?.fix && <div className="fine acct-warn" role="note">{launch.fix}</div>}
             <div className="fine">Prompt patches, hooks and egress apply; aura draws its own stats footer.</div>
           </div>
-          <div className="st-side st-cfg">
-            <div className="sh"><span className="st-shl">Permissions</span></div>
-            <div className="st-seg" role="radiogroup" aria-label="Permissions">
-              {(["bypass", "ask"] as const).map((m) => (
-                <button key={m} type="button" role="radio" aria-checked={permission === m} className={permission === m ? "on" : undefined} onClick={() => setPermission(m)}>{m === "bypass" ? "Bypass" : "Ask first"}</button>
-              ))}
-            </div>
-            <div className="sh"><label className="st-shl" htmlFor="cwd">Working folder</label></div>
-            <input id="cwd" className="code st-fld" value={tildePath(cwd, home)} title={cwd} onChange={(e) => setCwd(expandTilde(e.target.value, home))} spellCheck={false} />
-          </div>
-        </section>
-
-        <section className="st-col" aria-label="Route rack">
+        </>}
+        {picker === "Route" && <>
           <div className="st-ch">
-            <span className={`n${route ? " lit" : ""}`}>3</span>
-            <span className="st-ct">Route rack</span>
-            <span className="st-legend">
-              <span><i className="st-led on" aria-hidden="true" />Answering</span>
-              <span><i className="st-led cold" aria-hidden="true" />Cold, loads on first message</span>
-              <span><i className="st-led" aria-hidden="true" />Not answering</span>
-            </span>
             <div role="group" aria-label="View" className="st-view">
               <button type="button" className={`st-vb${view === "map" ? " on" : ""}`} aria-pressed={view === "map"} onClick={() => setView("map")}>Map</button>
               <button type="button" className={`st-vb${view === "list" ? " on" : ""}`} aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
             </div>
           </div>
-          <div className="st-rack">
+          <div className="st-rack" role={view === "list" ? "radiogroup" : undefined} aria-label="Route" onKeyDown={view === "list" ? radioKeys : undefined}>
             {selected && !doc && <RoutesSkeleton />}
             {!selected && agents.length > 0 && <div className="st-empty">No agent can start right now; the Doctor says why.</div>}
             {doc && launch?.fix && all.some((r) => r.billing === "plan") && <div className="st-more acct-warn" role="note">Plan routes may not start. {launch.fix}</div>}
@@ -312,7 +312,6 @@ export function StartScreen() {
             {doc && view === "map" && all.length > 0 && <div className="st-map"><RouteMap display={display} groups={groups} selectedId={route?.id ?? null} onPick={setRouteId} platform={boot?.platform} providerLabel={launch?.provider_label} agentName={selected?.name} /></div>}
             {doc && view === "list" && all.length > 0 && (
               <>
-                <div className="st-rh"><span /><span>Route · where it runs</span><span>Health</span><span>Billing</span><span>Price / plan</span><span>Ctx</span></div>
                 {groups.map((g) => {
                   const forAcct = g.billing === "plan" && launch && launch.provider_label.toLowerCase() === g.title.toLowerCase() ? launch.label : null;
                   return (
@@ -328,10 +327,10 @@ export function StartScreen() {
                         const off = !!r.disabled || r.health === "down" || !!r.limit;
                         const active = route?.id === r.id;
                         return (
-                          <button key={r.id} type="button" className={`st-rt${active ? " sel" : ""}${off ? " off" : ""}`} disabled={!!r.disabled} onClick={() => setRouteId(r.id)} aria-pressed={active} title={routeNote(r)}>
+                          <button key={r.id} type="button" className={`st-rt${active ? " sel" : ""}${off ? " off" : ""}`} disabled={!!r.disabled} onClick={() => setRouteId(r.id)} role="radio" aria-checked={active} tabIndex={r.id === focusRoute?.id ? 0 : -1} title={routeNote(r)}>
                             <i className={`st-led${r.health === "ok" ? " on" : r.health === "cold" ? " cold" : ""}`} aria-hidden="true" />
                             <span className="rn"><span className="nm bi-row"><BrandIcon kind="model" id={r.model} size={18} /><span className="t">{r.model}</span></span></span>
-                            <span className={`hl${r.limit ? " lim" : r.health === "ok" ? " ok" : ""}`}>{r.limit ? "Limit reached" : r.disabled ? "Unavailable" : HEALTH_WORD[r.health]}</span>
+                            <span className={`hl${r.limit ? " lim" : r.health === "ok" ? " ok" : ""}`}>{r.limit ? "Limit reached" : r.disabled ? "Unavailable" : HEALTH_LABEL[r.health]}</span>
                             <span><Chip billing={r.billing} platform={boot?.platform} /></span>
                             <span className={`pr${pp != null ? " pm" : ""}`}>{pp != null ? <><Meter pct={pp} label={`${Math.round(pp)} percent of the plan window`} /><span className="t">{planNote(r.plan_use ?? "", forAcct)}</span></> : planNote(price(r), forAcct)}</span>
                             <span className="cx code">{tokens(r.context)}</span>
@@ -351,53 +350,9 @@ export function StartScreen() {
               </div>
             )}
           </div>
-        </section>
-      </div>
-
-      <footer className={`st-path${route && selected ? " lit" : ""}`} aria-label="Signal path">
-        {route && selected ? (
-          <div className="hops">
-            <span className="hop">
-              <i className="hop-pad" aria-hidden="true" />
-              <BrandIcon kind="agent" id={selected.name} name={display} size={18} />
-              <span className="t">{display}</span>
-              {selected.version && <span className="d code">{selected.version}</span>}
-              {buildName && <span className="d">· <span className="code">{buildName}</span></span>}
-            </span>
-            <CircuitWire />
-            <span className="hop">
-              <i className="hop-pad" aria-hidden="true" />
-              <BrandIcon kind="model" id={route.model} size={18} />
-              <span className="t">{route.model}</span>
-              {route.context && sizeTag(route.model, route.context) ? <span className="d code">· {tokens(route.context)}</span> : null}
-            </span>
-            <CircuitWire />
-            <span className="hop">
-              <i className={`hop-pad${route.limit ? " lim" : ""}`} aria-hidden="true" />
-              <ProviderMark title={routeWhere} providerLabel={launch?.provider_label} agentName={selected.name} size={18} />
-              <span className="t">{routeWhere}</span>
-              <Chip billing={route.billing} platform={boot?.platform} />
-              {launch && launch.provider_label.toLowerCase() === routeWhere.toLowerCase() && route.billing === "plan" && <span className="d" data-testid="path-account">· <Who label={launch.label} email={launch.account?.email} /></span>}
-            </span>
-            <span className={`pnote${route.limit ? " lim" : ""}`}>{summaryText(route, boot?.platform)}</span>
-          </div>
-        ) : <div className="pnote">Pick an agent with an answering route.</div>}
-        <span className={`st-bus${route && selected && !route.limit ? " on" : ""}`} aria-hidden="true">
-          <i className="st-bus-line" />
-          <svg className="st-bus-ring" width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.4 1.8" />
-            <circle cx="8" cy="8" r="2.5" fill="currentColor" />
-          </svg>
-        </span>
-        <div className="pfold"><span className="pfold-l">Folder</span><span className="code" title={cwd}>{folderText}{branchText ? ` · ${branchText}` : ""}</span></div>
-        {error && <span role="alert" className="perr">{error}</span>}
-        <div className="acts">
-          <button type="button" className="btn" onClick={() => go("sessions")}>Cancel <kbd>esc</kbd></button>
-          <button type="button" className="btn fill st-go" disabled={!route || !buildName || busy} aria-busy={busy || undefined} onClick={() => void start()}>{busy ? "Starting…" : "Start session"} <kbd>⏎</kbd></button>
-        </div>
-      </footer>
-      {doctor.error && <ErrorLine error={`The checks could not be read, so an agent that cannot start is not marked: ${doctor.error}`} />}
-    </div>
+        </>}
+      </PickerSheet>}
+    </main>
   );
 }
 
@@ -409,15 +364,6 @@ export function summaryText(r: Route, platform?: string): string {
   if (r.billing === "gpu" || r.billing === "local") return "$0 · never capped";
   return billingLabel(r.billing, platform);
 }
-
-const CircuitWire = () => (
-  <span className="arrow" aria-hidden="true">
-    <svg width="22" height="10" viewBox="0 0 22 10" fill="none">
-      <line x1="0" y1="5" x2="17" y2="5" stroke="currentColor" strokeWidth="1.75" />
-      <path d="M14 2l4 3-4 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  </span>
-);
 
 /** The most routes a map group has with its provider drawn level with their middle. */
 export const MAP_CENTRED = 6;

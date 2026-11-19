@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { launch, startAura, stopAura, closeSession, shot, api, until, git, root, PY } from "./lib.mjs";
+import { chooseLaunch, showSessionDetails, shots, launch, startAura, stopAura, closeSession, shot, api, until, git, root, PY } from "./lib.mjs";
 
 const repo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-"));
@@ -33,13 +33,13 @@ try {
   await page.goto(aura.url, { waitUntil: "networkidle" });
   assert.equal(new URL(page.url()).search, "", "the token is gone from the address bar");
   await page.getByRole("button", { name: /New session/ }).first().click();
-  await page.getByRole("radiogroup", { name: "Agent" }).waitFor();
+
 
   step("Start screen: pick agent, build, route, ask first");
-  await page.getByRole("radio", { name: /^Grok/ }).click();
-  await page.getByRole("radiogroup", { name: "Build" }).getByRole("radio", { name: /default/ }).click();
+  await chooseLaunch(page, "Agent", /^Grok/);
+  await chooseLaunch(page, "Build", /default/);
   await page.getByRole("radio", { name: "Ask first" }).click();
-  await page.getByRole("button", { name: /grok-4\.7/ }).first().click();
+  await chooseLaunch(page, "Route", /grok-4\.7/);
   // Windows: the server shows the canonical `\\?\C:\...` long path; compare without the prefix
   // no session has run yet, so the folder offered is the user's home, never the server's own working folder
   const offered = (await page.locator("#cwd").inputValue()).replace(/^\\\\\?\\/, "");
@@ -87,6 +87,7 @@ try {
   await shot(page, "04b-after-reload.png");
 
   step("Changes in the readout, Undo turn");
+  await showSessionDetails(page);
   await until(async () => (await api(page, `/sessions/${sid}/changes`)).turns.length === 1, "the end-of-turn snapshot");
   await shot(page, "05-changes.png");
   step("Changes dialog and the palette");
@@ -106,6 +107,15 @@ try {
   await shot(page, "05c-palette.png");
   await page.keyboard.press("Escape");
   await pal.waitFor({ state: "detached" });
+  // The server can refuse a restore after a conflicting edit. Keep the message and permit a retry.
+  const undoUrl = `**/sessions/${sid}/undo`;
+  const message = "Worktree changed. Review the file before retrying Undo.";
+  await page.route(undoUrl, (route) => route.fulfill({ status: 409, json: { error: message } }), { times: 1 });
+  await page.getByRole("button", { name: /Undo turn 01/ }).click();
+  await page.getByText(message, { exact: true }).waitFor();
+  assert.equal(fs.readFileSync(path.join(repo, "a.txt"), "utf8"), "agent edit\n");
+  const expectedConflict = errors.findIndex((error) => /409.*Conflict/.test(error));
+  if (expectedConflict >= 0) errors.splice(expectedConflict, 1);
   await page.getByRole("button", { name: /Undo turn 01/ }).click();
   // Undo swaps the file in atomically: the poll must never find it missing or partial.
   await until(() => fs.readFileSync(path.join(repo, "a.txt"), "utf8") === "one\n", "a.txt restored");
@@ -146,8 +156,11 @@ try {
   const stored = await api(page, `/sessions/${sid}/events`);
   assert.equal(stored.live, false, "served from the stored transcript");
   assert.ok(stored.events.some((e) => e.type === "permission_decided"), "the stored events include the permission decision");
-  // an ended session lives in the Earlier rail (the live strip only shows sessions that run)
-  await page.getByRole("complementary", { name: "Earlier sessions" }).getByText("edit the file").first().waitFor();
+  // Finished sessions remain reachable through the grouped switcher.
+  await page.getByRole("button", { name: "Switch session" }).click();
+  await page.getByRole("dialog", { name: "Switch session" }).getByText("edit the file").first().waitFor();
+  await page.keyboard.press("Escape");
+  await showSessionDetails(page);
   await page.locator("summary", { hasText: "Events" }).click();
   await page.getByText(/aura sessions show/).waitFor();
   await page.getByText("Last turn", { exact: true }).waitFor();
@@ -167,11 +180,11 @@ try {
   };
   const startGrok = async (prompt) => {
     await page.getByRole("button", { name: /New session/ }).first().click();
-    await page.getByRole("radiogroup", { name: "Agent" }).waitFor();
-    await page.getByRole("radio", { name: /^Grok/ }).click();
-    await page.getByRole("radiogroup", { name: "Build" }).getByRole("radio", { name: /default/ }).click();
+
+    await chooseLaunch(page, "Agent", /^Grok/);
+    await chooseLaunch(page, "Build", /default/);
     await page.getByRole("radio", { name: "Ask first" }).click();
-    await page.getByRole("button", { name: /grok-4\.7/ }).first().click();
+    await chooseLaunch(page, "Route", /grok-4\.7/);
     await page.locator("#cwd").fill(fs.realpathSync.native(current.cwd)); // the offered folder is the last session's or home
     await page.getByRole("button", { name: /Start session/ }).click();
     await page.waitForURL(/#\/sessions\/[0-9a-f-]{36}/);
@@ -181,6 +194,57 @@ try {
     return id;
   };
   const stopCurrent = async () => { await page.goto("about:blank"); const ex = new Promise((r) => current.child.once("exit", r)); stopAura(current.child); await ex; };
+
+  step("Previous and Next keep the exact request across sessions with two permissions each");
+  await stopCurrent();
+  current = await startAura(second("permpair"));
+  await page.goto(current.url, { waitUntil: "networkidle" });
+  {
+    const first = await startGrok("request two permissions in the first session");
+    const need = page.getByRole("region", { name: "Needs you" });
+    await need.getByText(/of 2$/).waitFor();
+    const secondId = await startGrok("request two permissions in the second session");
+    await need.getByText(/of 4$/).waitFor();
+    const pos = need.locator(".of");
+    let selected;
+    for (const [button, direction] of [["Previous request", -1], ["Next request", 1]]) {
+      const seen = new Set();
+      for (let i = 0; i < 4; i++) {
+        const currentIndex = Number((await pos.innerText()).split(" ")[0]) - 1;
+        const nextIndex = (currentIndex + direction + 4) % 4;
+        await need.getByRole("button", { name: button }).click();
+        await need.getByText(`${nextIndex + 1} of 4`, { exact: true }).waitFor();
+        const session = await need.getAttribute("data-session");
+        const perm = await need.getAttribute("data-perm");
+        assert.ok(page.url().endsWith(`/sessions/${session}`));
+        seen.add(`${session}:${perm}`);
+        if (perm === "perm-2") selected = { session, perm };
+      }
+      assert.equal(seen.size, 4, `${button} reaches all four requests`);
+    }
+    assert.ok(selected, "the second permission was reached");
+    for (let i = 0; i < 4; i++) {
+      if (await need.getAttribute("data-session") === selected.session && await need.getAttribute("data-perm") === selected.perm) break;
+      await need.getByRole("button", { name: "Next request" }).click();
+    }
+    assert.equal(await need.getAttribute("data-session"), selected.session);
+    assert.equal(await need.getAttribute("data-perm"), selected.perm);
+    await page.keyboard.press("Control+Enter");
+    await until(async () => (await api(page, `/sessions/${selected.session}/events`)).events.some(e => e.type === "permission_decided" && e.id === selected.perm && e.by === "user"), "the server answered the selected second permission");
+    await need.getByText(/of 3$/).waitFor();
+    for (const id of [first, secondId]) {
+      await page.evaluate(id => { location.hash = `#/sessions/${id}`; }, id);
+      const remaining = id === selected.session ? 1 : 2;
+      for (let i = 0; i < remaining; i++) {
+        const request = page.locator(`[data-session="${id}"][data-perm]`);
+        const perm = await request.getAttribute("data-perm");
+        await request.getByRole("button", { name: "Reject", exact: true }).click();
+        await until(async () => (await api(page, `/sessions/${id}/events`)).events.some(e => e.type === "permission_decided" && e.id === perm), "the remaining request was rejected");
+      }
+      await until(async () => (await api(page, `/sessions/${id}`)).status === "idle", "both requests settled");
+      await closeSession(page, id);
+    }
+  }
 
   step("two pending permission requests: both reachable, the shortcut answers the one shown");
   await stopCurrent();
@@ -204,17 +268,20 @@ try {
   await page.keyboard.press("Control+Enter"); // answers the request shown, the second one
   await until(async () => (await api(page, `/sessions/${secondShown}`)).status === "idle", "the shown (second) request was answered");
   assert.equal((await api(page, `/sessions/${firstShown}`)).status, "waiting", "the first request is still open");
+  await page.getByRole("link", { name: /Review request from/ }).click();
   await need.getByText(/^1 of 1$/).waitFor();
   assert.equal(await need.getAttribute("data-session"), firstShown, "the bar now shows the remaining request");
   // choosing a channel shows its own request: nothing else is pending here, so answer it from the bar
   await need.getByRole("button", { name: /Allow once/ }).click();
   await until(async () => (await api(page, `/sessions/${firstShown}`)).status === "idle", "the remaining request answered");
 
-  step("live channels carry the task title in the strip and in their accessible name");
+  step("session switcher lists the task title and its accessible name");
+  await page.getByRole("button", { name: "Switch session" }).click();
   const strip = page.getByRole("navigation", { name: "Sessions" });
   assert.equal(await strip.getByRole("link", { name: /edit the first file/ }).count(), 1);
   assert.equal(await strip.getByRole("link", { name: /edit the second file/ }).count(), 1);
   await strip.getByText("edit the second file").first().waitFor();
+  await page.keyboard.press("Escape");
 
   step("below 900px the More menu with Close session stays reachable; the palette closes a session too");
   await page.setViewportSize({ width: 800, height: 900 });
@@ -295,6 +362,7 @@ try {
   await until(async () => { const d = await api(page, `/sessions/${s3}`); return d.status === "idle" && d.turns.length === 1; }, "the shell-edit turn to end");
   const types3 = new Set((await api(page, `/sessions/${s3}/events`)).events.filter((e) => e.type === "tool_update").map((e) => (e.diff ? "diff" : "nodiff")));
   assert.deepEqual([...types3], ["nodiff"], "this turn emitted no structured diff");
+  await showSessionDetails(page);
   await page.getByRole("button", { name: /Undo turn 01/ }).waitFor({ timeout: 20000 });
   await page.getByRole("button", { name: "Open diff" }).click();
   const dlg3 = page.getByRole("dialog", { name: /Changes/ });
@@ -467,7 +535,7 @@ try {
   // bar spans the stage and its figures row ends on the bar's right edge (the operator: "the contextbutton is not aligned")
   const ctxAlign = () => page.evaluate(() => {
     const r = (sel) => document.querySelector(sel)?.getBoundingClientRect();
-    const btn = r(".sx-acts .sx-ctxbtn"), split = r(".sx-acts .sx-ib[aria-label='Split view']"), more = r(".sx-acts .sx-ib[aria-label='More']");
+    const btn = r(".sx-acts .sx-ctxbtn"), split = r(".sx-acts .sx-ib[aria-label='Session details']"), more = r(".sx-acts .sx-ib[aria-label='More']");
     const tape = r(".sx-tape .cs-tape"), det = r(".sx-tape .sx-det"), sec = r(".sx-tape");
     const pad = parseFloat(getComputedStyle(document.querySelector(".sx-tape")).paddingRight);
     return { top: Math.abs(btn.top - split.top), bottom: Math.abs(btn.bottom - split.bottom), h: Math.abs(btn.height - split.height), gap: Math.abs((split.left - btn.right) - (more.left - split.right)), det: Math.abs(det.right - tape.right), span: Math.abs(sec.right - pad - tape.right) };
@@ -488,6 +556,7 @@ try {
       await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); } catch { /* none */ } });
       await setTheme(theme);
       const at = `${w}x${h} ${theme}`;
+      await showSessionDetails(page);
       const folded = await checkAlign(`${at}, Session tab`);
       const top0 = await scrollTop();
       assert.equal(await tabSel("Session").getAttribute("aria-selected"), "true", `${at}: the Session tab by default`);
@@ -516,6 +585,7 @@ try {
       if (w === 1512 && theme === "dark") await shot(page, "21-session-context-tab-dark.png");
       // the tab is remembered; Esc in the Context tab goes back to Session (and the focus to its tab)
       await page.reload({ waitUntil: "networkidle" });
+      await showSessionDetails(page);
       await ctxPanel.waitFor();
       assert.equal(await tabSel("Context").getAttribute("aria-selected"), "true", `${at}: the tab choice is remembered`);
       await tabSel("Context").focus();
@@ -537,7 +607,7 @@ try {
   // server of its own: the reader pinned at the latest message stays there when the Context tab narrows the transcript;
   // the Context tab does not render again for streamed text; the rail's automatic fold and unfold keep the keyboard focus;
   // below 901 px the stacked Context panel is the full width
-  step("Context tab on a long streamed reply: the latest message stays in view, no render per chunk, the rail keeps focus, full width when stacked");
+  step("Context details preserve the latest message and switcher focus while streaming and resizing");
   {
     // every check of this block is collected, so a failing run names all of them
     const failed = [];
@@ -595,6 +665,7 @@ try {
         const sc = document.querySelector(".sx-scroll"), last = [...sc.querySelectorAll(".sx-msg")].pop();
         return { gap: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight), lastBelow: Math.round(last.getBoundingClientRect().bottom - sc.getBoundingClientRect().bottom), width: Math.round(sc.clientWidth), height: sc.scrollHeight };
       });
+      await showSessionDetails(rp);
       const t0 = await tail();
       assert.ok(t0.gap <= 1 && t0.height > t0.width, `the long reply fills the transcript, which is at its end (${JSON.stringify(t0)})`);
       await rp.locator(".sx-tape-in").click();
@@ -620,22 +691,16 @@ try {
       console.log("Context tab renders during a 95-chunk text-only stream (no tool call):", JSON.stringify(rr));
       assert.ok(rr.commits >= 20, `the stream committed (${rr.commits})`);
       check(rr.panel <= 2 * rr.pushes + 1, `the Context tab rendered ${rr.panel} times in ${rr.commits} streamed commits, for ${rr.pushes} context pushes (budget: two per push, one more)`);
-      // the rail folds when the window gets too narrow for it beside the panel and unfolds when the room is back (never
-      // because of the tab); the keyboard focus goes along
-      await rp.setViewportSize({ width: 1440, height: 900 });
-      await rp.locator(".sx-rail .sx-ch").first().focus();
-      await rp.setViewportSize({ width: 1400, height: 900 });
-      await rp.locator(".sx-rail-tab").waitFor();
-      check(await rp.evaluate(() => document.activeElement?.classList.contains("sx-rail-tab")), "the rail folds: the focus moves to its fold button");
-      await rp.setViewportSize({ width: 1440, height: 900 });
-      await rp.locator(".sx-rail").waitFor();
-      check(await rp.evaluate(() => !!document.activeElement?.closest(".sx-rail")), "the rail unfolds: the focus goes back into it");
-      // stacked below 901 px: the Context panel is the full width of the column
+      await rp.getByRole("button", { name: "Switch session" }).click();
+      await rp.getByRole("dialog").getByRole("heading", { name: "Earlier sessions" }).waitFor();
+      await rp.keyboard.press("Escape");
+      check(await rp.getByRole("button", { name: "Switch session" }).evaluate((e) => document.activeElement === e), "session switcher returns focus");
       await rp.setViewportSize({ width: 880, height: 900 });
-      await rp.waitForTimeout(300);
-      const stack = await rp.evaluate(() => { const r = document.querySelector("[data-testid=readout]").getBoundingClientRect(), s = document.querySelector(".sx-stage").getBoundingClientRect(); return { readout: Math.round(r.width), stage: Math.round(s.width), below: r.top >= s.bottom - 1 }; });
-      check(stack.below && Math.abs(stack.readout - stack.stage) <= 1, `stacked, the Context panel is the column's full width (${JSON.stringify(stack)})`);
-      await rp.screenshot({ path: path.join(root, "web/e2e/screenshots/20c-session-context-stacked-880.png"), fullPage: true });
+      const sheet = rp.getByRole("dialog", { name: "Session details" });
+      await sheet.getByTestId("context-panel").waitFor();
+      await sheet.getByRole("button", { name: "Done" }).click();
+      check(await rp.getByLabel("Message to the agent").isVisible(), "the composer returns when details close");
+      await rp.screenshot({ path: path.join(shots, "20c-session-context-stacked-880.png"), fullPage: true });
     } finally {
       await rCtx.close();
       stopAura(rAura.child);
@@ -645,6 +710,7 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await setTheme("light");
+  await showSessionDetails(page);
   await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, gid);
   await page.getByRole("button", { name: "Open the context window" }).waitFor();
   assert.equal(await page.getByTestId("status-strip").count(), 0, "the status line is Claude's only");
@@ -834,6 +900,7 @@ try {
     await page.evaluate((t) => { try { localStorage.setItem("aura-theme", t); localStorage.setItem("aura-right-tab", "context"); } catch { /* none */ } }, theme);
     await page.reload({ waitUntil: "networkidle" });
     const tpanel = page.getByTestId("context-panel");
+    await showSessionDetails(page);
     await tpanel.waitFor();
     const tbar = tpanel.getByTestId("edit-bar");
     await until(async () => /v4 in force/.test(await tbar.innerText()), `${theme}: the tab's bar says what is in force`);
@@ -856,6 +923,25 @@ try {
     await page.keyboard.press("Escape");
     await tdrawer.waitFor({ state: "detached" });
   }
+  step("on a phone Escape closes the Context layer drawer and retains the staged edit in Details");
+  await page.setViewportSize({ width: 390, height: 844 });
+  {
+    const sheet = page.getByRole("dialog", { name: "Session details" });
+    await sheet.waitFor();
+    const opener = sheet.locator(".cp-fr[data-open=mcp_all]");
+    await opener.click();
+    const drawer = sheet.getByTestId("layer-drawer");
+    await drawer.getByRole("button", { name: "Switch off claude.ai Fake Docs" }).click();
+    await page.keyboard.press("Escape");
+    await drawer.waitFor({ state: "detached" });
+    await sheet.waitFor();
+    assert.ok(await opener.evaluate(el => el === document.activeElement), "focus returns to the layer row");
+    const bar = sheet.getByTestId("edit-bar");
+    assert.match(await bar.innerText(), /Pending −1 MCP/);
+    await bar.getByRole("button", { name: "Discard" }).click();
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached" });
+  }
   step("the tab's Changes bar at a 1200 px window (the 394 px bar) and at 1280: three-digit versions, the busy labels, a long preview; the line wraps, the actions take their own row, nothing is clipped or overlaps, the whole line is in its title");
   {
     // versions up to v120 (copies of the last one, as if brought back again and again)
@@ -872,6 +958,7 @@ try {
     await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "context"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
     await page.reload({ waitUntil: "networkidle" });
     const tpanel = page.getByTestId("context-panel");
+    await showSessionDetails(page);
     await tpanel.waitFor();
     return tpanel;
   };
@@ -1005,6 +1092,7 @@ try {
     await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "context"); } catch { /* none */ } });
     await page.reload({ waitUntil: "networkidle" });
     const tpanel = page.getByTestId("context-panel");
+    await showSessionDetails(page);
     await tpanel.waitFor();
     await until(async () => /many-server-23/.test(await tpanel.innerText()) || (await tpanel.locator(".cp-fr[data-open=mcp_all]").count()) > 0, `${w}: the many layers`);
     await page.waitForTimeout(300);
@@ -1013,8 +1101,18 @@ try {
     assert.deepEqual(ra.overlaps, [], `${at}: no two texts overlap`);
     assert.deepEqual(ra.outside, [], `${at}: no text leaves the panel`);
     assert.deepEqual(ra.hscroll, [], `${at}: nothing scrolls sideways`);
-    const sc = await page.evaluate(() => { const tp = document.querySelector("[data-testid=readout] [role=tabpanel]"); const doc = document.scrollingElement; return { tab: tp.scrollHeight - tp.clientHeight, oy: getComputedStyle(tp).overflowY, page: doc.scrollHeight - doc.clientHeight }; });
-    assert.ok((sc.tab > 0 && /auto|scroll/.test(sc.oy)) || sc.page > 0, `${at}: the tab scrolls up and down (${JSON.stringify(sc)})`);
+    const sc = await tpanel.evaluate((panel) => {
+      const tab = panel.closest('[role="tabpanel"]');
+      tab.scrollTop = tab.scrollHeight;
+      const bottom = tab.scrollTop + tab.clientHeight;
+      const reachedEnd = bottom >= tab.scrollHeight - 1 && panel.getBoundingClientRect().bottom <= tab.getBoundingClientRect().bottom + 1;
+      const scrolled = tab.scrollTop;
+      tab.scrollTop = 0;
+      return { reachedEnd, scrolled, overflow: getComputedStyle(tab).overflowY };
+    });
+    assert.ok(sc.reachedEnd, `${at}: every layer is reachable (${JSON.stringify(sc)})`);
+    assert.match(sc.overflow, /auto|scroll/, `${at}: the panel scrolls whenever the layers need more space`);
+    if (h === 700) assert.ok(sc.scrolled > 0, `${at}: the shorter panel scrolled`);
     const ba = await page.evaluate(barAudit);
     assert.deepEqual([ba.clipped, ba.overlaps], [[], []], `${at}: the bar is whole`);
     console.log(`${at}:`, JSON.stringify(sc));

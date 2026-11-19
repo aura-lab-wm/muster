@@ -365,6 +365,56 @@ fn abandon_delay() -> Duration {
         .unwrap_or(Duration::ZERO)
 }
 
+/// The end of one concrete process generation, independent of callers waiting on the driver.
+#[derive(Clone)]
+pub(crate) struct Termination {
+    #[cfg(unix)]
+    pid: u32,
+    observed: tokio::sync::watch::Receiver<Option<bool>>,
+}
+
+impl Termination {
+    async fn wait(mut self) {
+        let confirmed = self
+            .observed
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|r| *r)
+            .unwrap_or(false);
+        #[cfg(unix)]
+        if !confirmed {
+            while !aura_core::snapshot::process_group_gone(self.pid) {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+        }
+        #[cfg(windows)]
+        let _ = confirmed; // The actor's owned Job Object terminates the group on drop.
+    }
+
+    pub(crate) fn hold_until_confirmed(self, lease: std::sync::Arc<std::fs::File>) {
+        tokio::spawn(async move {
+            self.wait().await;
+            drop(lease);
+        });
+    }
+
+    #[cfg(unix)]
+    pub(crate) async fn persist(self, cwd: std::path::PathBuf) -> Result<()> {
+        let pid = self.pid;
+        let marker = tokio::task::spawn_blocking(move || {
+            aura_core::snapshot::mark_unconfirmed_group(&cwd, pid)
+        })
+        .await??;
+        tokio::spawn(async move {
+            self.wait().await;
+            // A later CLI or server can also collect this marker after the group is gone.
+            let _ = std::fs::remove_file(marker);
+        });
+        Ok(())
+    }
+}
+
 pub struct ProtoDriver<P: Proto> {
     tx: mpsc::Sender<Event>,
     cmd_tx: Option<mpsc::Sender<Req>>,
@@ -375,6 +425,7 @@ pub struct ProtoDriver<P: Proto> {
     spawned: bool,
     /// The agent's end, once observed.
     ended: Option<ExitInfo>,
+    pub(crate) termination: Option<Termination>,
     _p: std::marker::PhantomData<fn() -> P>,
 }
 
@@ -386,6 +437,7 @@ impl<P: Proto> ProtoDriver<P> {
             join: None,
             spawned: false,
             ended: None,
+            termination: None,
             _p: std::marker::PhantomData,
         }
     }
@@ -432,7 +484,13 @@ impl<P: Proto> Driver for ProtoDriver<P> {
         let (ready_tx, ready_rx) = oneshot::channel();
         let proto = P::create(spec);
         let cx = Ctx::new(spec);
-        let join = tokio::spawn(actor(
+        let (finished, observed) = tokio::sync::watch::channel(None);
+        self.termination = Some(Termination {
+            #[cfg(unix)]
+            pid: host.pid,
+            observed,
+        });
+        let actor = actor(
             proto,
             host,
             cx,
@@ -441,7 +499,12 @@ impl<P: Proto> Driver for ProtoDriver<P> {
             ready_tx,
             spec.handshake_timeout,
             spec.grace,
-        ));
+        );
+        let join = tokio::spawn(async move {
+            let end = actor.await;
+            finished.send_replace(Some(!end.group_unconfirmed));
+            end
+        });
         self.cmd_tx = Some(cmd_tx);
         self.join = Some(join);
         match ready_rx.await {

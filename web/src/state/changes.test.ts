@@ -70,3 +70,16 @@ describe("undo when the snapshot record cannot be read", () => {
     expect(msg).toBe("Undid turn 02 (1 file). Redo ref r2");
   });
 });
+
+it("keeps Undo unavailable for a reported edit with no complete snapshot", () => {
+  expect(pickUndo([{ n: 1, files: { "a.txt": { added: 1, removed: 0 } } }], [])).toEqual({ kind: "unreadable" });
+});
+
+it("places unavailable replay intervals and recording failures in the transcript", () => {
+  const log = reduceAll("s", [
+    { seq: 4, event: { session: "s", t: 0, type: "log_gap", from: 1, to: 4, dropped: 4 } },
+    { seq: 5, event: { session: "s", t: 1, type: "recording_issue", store: "turns", turn: 1, message: "Could not save turn usage." } },
+  ]);
+  expect(log.lastSeq).toBe(5);
+  expect(log.items.map(i => i.k === "note" && i.text)).toEqual(["Events 1–4 are unavailable.", "Could not save turn usage."]);
+});

@@ -119,6 +119,7 @@ pub struct LState {
     pub closed: bool,
     pub exited: bool,
     pub fatal: bool,
+    pub recording_issues: BTreeMap<String, Option<u32>>,
     pub active: bool,
     pub queued: u32,
     pub seq: u64,
@@ -154,6 +155,7 @@ impl Default for LState {
             closed: false,
             exited: false,
             fatal: false,
+            recording_issues: Default::default(),
             active: false,
             queued: 0,
             seq: 0,
@@ -365,6 +367,9 @@ impl LState {
             Body::Error {
                 retryable: false, ..
             } => self.fatal = true,
+            Body::RecordingIssue { store, turn, .. } => {
+                self.recording_issues.insert(store.clone(), *turn);
+            }
             Body::Exited { .. } => {
                 self.exited = true;
                 self.ended_at.get_or_insert_with(now_rfc3339);
@@ -467,6 +472,7 @@ pub fn summary(m: &Meta, s: &LState) -> Value {
         "started_at": m.started_at,
         "turns": s.turns.len() + usize::from(s.active),
         "ended_at": s.ended_at, "cwd": m.cwd, "title": s.first_title,
+        "recording_issues": s.recording_issues,
         "account": m.launch.as_ref().map(aura_core::accounts::Launch::to_json),
     })
 }
@@ -489,7 +495,6 @@ pub fn detail(m: &Meta, s: &LState) -> Value {
     v["permission"] = json!(m.permission);
     v["model_reported"] = json!(s.model_reported);
     v["queued"] = json!(s.queued);
-    v["recorded"] = json!(true);
     v["pending_permissions"] = json!(s.pending);
     v["turns"] = json!(s
         .turns
@@ -505,6 +510,9 @@ pub struct Live {
     /// The driver session; `None` before the handshake ends and after `close`.
     pub session: tokio::sync::Mutex<Option<Session>>,
     pub ready: watch::Sender<u8>,
+    /// Every close caller observes the same server-owned operation.
+    pub finalization: std::sync::OnceLock<watch::Receiver<Option<Result<(), String>>>>,
+    pub drained: watch::Sender<bool>,
     /// Claude's `projects[<folder>].disabledMcpServers` when the session opened (context v1):
     /// observed, or why it could not be (`None` until the read is done).
     pub start_key: Mutex<Option<Result<aura_core::ctxversion::FolderKey, String>>>,
@@ -556,6 +564,8 @@ impl Live {
             }),
             session: tokio::sync::Mutex::new(None),
             ready: watch::channel(STARTING).0,
+            finalization: Default::default(),
+            drained: watch::channel(false).0,
             start_key: Mutex::new(None),
             claude_config: std::sync::OnceLock::new(),
             edit_gate: Mutex::new(EditGate::Ready),

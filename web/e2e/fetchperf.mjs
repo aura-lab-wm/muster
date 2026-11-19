@@ -100,7 +100,7 @@ const SCREENS = [
   { name: "fleet", nav: '.nav a[href="#/fleet"]', ready: '.rk-row[role="row"]:not(.rk-hdr) .rk-nm' },
   { name: "money", nav: '.nav a[href="#/money"]', ready: ".mn-sec" },
   { name: "doctor", nav: '.nav a[href="#/doctor"]', ready: ".dr-rw" },
-  { name: "start", hash: "#/start", ready: '[aria-label="Route rack"] [role="group"] button' },
+  { name: "start", hash: "#/start", ready: '.launch-path .chip' },
   { name: "sessions", nav: '.nav a[href="#/sessions"]', ready: ".sx-msg" },
 ];
 
@@ -162,7 +162,9 @@ try {
 
   // ---- open an earlier session from the rail (a different one from the one shown) ----------------------------------------
   {
+    await page.getByRole("button", { name: "Switch session" }).click();
     const target = await page.evaluate(() => { const a = [...document.querySelectorAll("a.sx-ch:not(.sel)")][0]; return a ? a.getAttribute("href") : null; });
+    await page.keyboard.press("Escape");
     if (target) {
       for (const visit of [1, 2]) {
         if (visit === 2) { await page.evaluate(() => { window.location.hash = "#/routes"; }); await page.waitForTimeout(1500); }
@@ -172,7 +174,7 @@ try {
           const t = performance.now();
           window.location.hash = href;
           const id = href.split("/").pop();
-          const ok = () => !!document.querySelector(`a.sx-ch.sel[href$="${id}"]`) && !!document.querySelector(".sx-msg");
+          const ok = () => !!document.querySelector(`.sx-stage[data-session-id="${id}"]`) && !!document.querySelector(".sx-msg");
           const step = () => (ok() ? requestAnimationFrame(() => res(+(performance.now() - t).toFixed(1))) : requestAnimationFrame(step));
           step();
         }), { href: target });
@@ -228,9 +230,10 @@ try {
     await run("fleet_hover_then_click", SCREENS[1], SCREENS[1].nav);
     await run("doctor_hover_then_click", SCREENS[3], SCREENS[3].nav);
     await run("sessions_click", SCREENS[5]);
+    await ep.getByRole("button", { name: "Switch session" }).click();
     const row = await ep.evaluate(() => { const a = [...document.querySelectorAll("a.sx-ch:not(.sel)")].at(-1); return a ? a.getAttribute("href") : null; });
     if (row) {
-      await run("session_row_hover_then_click", { nav: `a.sx-ch[href="${row}"]`, ready: `.sx:has(a.sx-ch.sel[href="${row}"]) .sx-msg` }, `a.sx-ch[href="${row}"]`);
+      await run("session_row_hover_then_click", { nav: `a.sx-ch[href="${row}"]`, ready: `.sx-stage[data-session-id="${row.split("/").pop()}"] .sx-msg` }, `a.sx-ch[href="${row}"]`);
     }
     result.early = early;
     await ectx.close();

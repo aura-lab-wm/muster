@@ -40,11 +40,14 @@ fn aura_web_prints_only_the_link_and_serves_it() {
 
     let r = get(port, &format!("/?t={token}"), "");
     assert!(r.starts_with("HTTP/1.1 303"), "{r}");
-    assert!(r.contains("set-cookie: aura_session="), "{r}");
+    assert!(
+        r.contains(&format!("set-cookie: aura_session_{port}=")),
+        "{r}"
+    );
     let r = get(
         port,
         "/api/v1/bootstrap",
-        &format!("Cookie: aura_session={token}\r\n"),
+        &format!("Cookie: aura_session_{port}={token}\r\n"),
     );
     assert!(r.starts_with("HTTP/1.1 200"), "{r}");
     assert!(r.contains(&format!("\"port\":{port}")), "{r}");

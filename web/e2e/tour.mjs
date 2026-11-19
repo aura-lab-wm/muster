@@ -141,6 +141,7 @@ try {
       // Start: every agent (never pressing Start or Enter)
       await visit("#/start");
       await shoot("start");
+      await page.getByRole("button", { name: "Choose agent" }).click();
       const agents = page.getByRole("radiogroup", { name: "Agent" }).getByRole("radio");
       const n = await agents.count();
       for (let i = 0; i < n; i++) {
@@ -148,11 +149,17 @@ try {
         if ((await a.getAttribute("class"))?.includes("dis")) continue;
         const nm = (await a.getAttribute("aria-label")) ?? (await a.innerText()).replace(/\s+/g, " ").trim().split(" ").slice(0, 2).join("-").replace(/[^A-Za-z0-9-]+/g, "").toLowerCase();
         await a.click();
+        await page.getByRole("button", { name: "Done", exact: true }).click();
+        await page.getByRole("button", { name: "Choose route" }).click();
         await page.waitForTimeout(600);
         await shoot(`start-${i + 1}-${nm}`);
         const more = page.getByRole("link", { name: /Show them/ });
         if (await more.count()) { await more.click(); await page.waitForTimeout(300); await shoot(`start-${i + 1}-${nm}-all`); }
+        await page.getByRole("button", { name: "Done", exact: true }).click();
+        await page.getByRole("button", { name: "Choose agent" }).click();
       }
+      await page.getByRole("button", { name: "Done", exact: true }).click();
+      await page.getByRole("button", { name: "Choose route" }).click();
       await page.getByRole("button", { name: "Map", exact: true }).click();
       await page.waitForTimeout(400);
       await shoot("start-map");

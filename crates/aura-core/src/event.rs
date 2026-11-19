@@ -392,6 +392,12 @@ pub enum Body {
         #[serde(default)]
         total_after: Option<u64>,
     },
+    /// A store lost data while the session was running.
+    RecordingIssue {
+        store: String,
+        turn: Option<u32>,
+        message: String,
+    },
     /// Not in the step-2 table: a non-fatal banner (a model mismatch, a launch warning).
     Notice {
         level: String,
@@ -573,6 +579,10 @@ impl Event {
             Body::TurnEnd { stop_reason, .. } => *stop_reason = c(stop_reason),
             Body::Error { message, .. } => *message = sanitize::mask_secrets(&c(message)),
             Body::Exited { .. } => {}
+            Body::RecordingIssue { store, message, .. } => {
+                *store = c(store);
+                *message = sanitize::mask_secrets(&c(message));
+            }
             Body::Notice { level, message } => {
                 *level = c(level);
                 *message = sanitize::mask_secrets(&c(message));
@@ -693,6 +703,7 @@ impl EventMasker {
                     | Body::Compaction { .. }
                     | Body::SessionStarted { .. }
                     | Body::ContextVersion { .. }
+                    | Body::RecordingIssue { .. }
                     | Body::Notice { .. }
             );
             if !passive {

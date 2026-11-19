@@ -19,32 +19,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// A git path (bytes, `/`-separated) as a native path.
-fn path_from_bytes(b: &[u8]) -> PathBuf {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        PathBuf::from(std::ffi::OsStr::from_bytes(b))
-    }
-    #[cfg(not(unix))]
-    {
-        PathBuf::from(String::from_utf8_lossy(b).into_owned())
-    }
-}
-
-/// An OS string as bytes (a symlink target hashed as text).
-fn os_bytes(s: &std::ffi::OsStr) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        s.as_bytes().to_vec()
-    }
-    #[cfg(not(unix))]
-    {
-        s.to_string_lossy().replace('\\', "/").into_bytes()
-    }
-}
-
 /// Does the file carry an execute bit? Windows has none (git there records 100644 unless told).
 fn is_exec(md: &std::fs::Metadata) -> bool {
     #[cfg(unix)]
@@ -77,12 +51,7 @@ fn ref_name(session: &str, label: &str) -> Result<String> {
     Ok(format!("refs/aura/{session}/{label}"))
 }
 
-fn run_git_bytes(
-    cwd: &Path,
-    args: &[&str],
-    env: &[(&str, &str)],
-    stdin: Option<&[u8]>,
-) -> Result<Vec<u8>> {
+fn git_command(cwd: &Path) -> Command {
     let mut c = Command::new("git");
     c.arg("-C")
         .arg(cwd)
@@ -101,7 +70,6 @@ fn run_git_bytes(
             "-c",
             "gc.auto=0",
         ])
-        .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_ATTR_NOSYSTEM", "1")
@@ -112,12 +80,22 @@ fn run_git_bytes(
         .env("GIT_COMMITTER_NAME", "aura")
         .env("GIT_COMMITTER_EMAIL", "aura@localhost")
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        });
+        .stderr(Stdio::piped());
+    c
+}
+
+fn run_git_bytes(
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let mut c = git_command(cwd);
+    c.args(args).stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     for (k, v) in env {
         c.env(k, v);
     }
@@ -162,15 +140,127 @@ pub fn in_work_tree(cwd: &Path) -> bool {
     git(cwd, &["rev-parse", "--is-inside-work-tree"]).is_ok_and(|s| s == "true")
 }
 
+fn git_directory(cwd: &Path, arg: &str) -> Result<PathBuf> {
+    let bytes = run_git_bytes(cwd, &["rev-parse", arg], &[], None)?;
+    let path = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    // The temporary index path is also passed to Git through an environment value.
+    Ok(PathBuf::from(
+        std::str::from_utf8(path).context("Git directory is not representable as UTF-8")?,
+    ))
+}
+
 fn toplevel(cwd: &Path) -> Result<PathBuf> {
-    Ok(PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"])?))
+    git_directory(cwd, "--show-toplevel")
 }
 
 fn git_dir(cwd: &Path) -> Result<PathBuf> {
-    Ok(PathBuf::from(git(
-        cwd,
-        &["rev-parse", "--absolute-git-dir"],
-    )?))
+    git_directory(cwd, "--absolute-git-dir")
+}
+
+#[cfg(unix)]
+const UNCONFIRMED_GROUP: &str = "aura-unconfirmed-group-";
+
+/// Signal zero observes group membership without sending a signal. A recycled group id can
+/// delay recovery, but cannot release the guard while the original members are still present.
+#[cfg(unix)]
+pub fn process_group_gone(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    if pid <= 1 {
+        return false;
+    }
+    // SAFETY: a positive, range-checked process group, signal zero, no pointers.
+    unsafe {
+        libc::kill(-pid, 0) < 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    }
+}
+
+/// An unconfirmed process group can outlive the server holding its lease. Record its id in
+/// this worktree's Git directory so a later Undo observes the same guard.
+#[cfg(unix)]
+pub fn mark_unconfirmed_group(cwd: &Path, pid: u32) -> Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if pid <= 1 || pid > i32::MAX as u32 {
+        bail!("invalid agent process group");
+    }
+    let dir = git_dir(cwd)?;
+    let name = format!(
+        "{UNCONFIRMED_GROUP}{pid}-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    );
+    let chain = fsops::open_chain(&dir, &[], false)?.context("missing Git directory")?;
+    chain.open_file(&name, fsops::Open::Append)?;
+    Ok(dir.join(name))
+}
+
+#[cfg(unix)]
+fn check_unconfirmed_groups(dir: &Path) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let file = entry.file_name();
+        let Some(suffix) = file
+            .to_str()
+            .and_then(|s| s.strip_prefix(UNCONFIRMED_GROUP))
+        else {
+            continue;
+        };
+        let mut parts = suffix.split('-');
+        let (Some(pid), Some(owner), Some(seq), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let (Ok(pid), Ok(_), Ok(_)) =
+            (pid.parse::<u32>(), owner.parse::<u32>(), seq.parse::<u64>())
+        else {
+            continue;
+        };
+        if !process_group_gone(pid) {
+            bail!("an agent process group could not be confirmed stopped in this worktree");
+        }
+        // A watcher in another process can remove the same expired guard.
+        if let Err(e) = std::fs::remove_file(entry.path()) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// All sessions in one Git worktree share this lock across processes. Turns may overlap each
+/// other. An undo requires exclusive ownership, including while its recovery ref is created.
+fn worktree_lock(cwd: &Path, exclusive: bool) -> Result<std::fs::File> {
+    let dir = git_dir(cwd)?;
+    let chain = fsops::open_chain(&dir, &[], false)?.context("missing Git directory")?;
+    let file = chain.open_file("aura-worktree.lock", fsops::Open::Append)?;
+    let lock = if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    match lock {
+        Ok(()) => {
+            #[cfg(unix)]
+            if exclusive {
+                check_unconfirmed_groups(&dir)?;
+            }
+            Ok(file)
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {
+            bail!("a turn or undo is running in this worktree")
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Hold this handle from before delivering a turn to the agent until its end is recorded.
+pub fn turn_lease(cwd: &Path) -> Result<std::fs::File> {
+    worktree_lock(cwd, false)
 }
 
 struct TempIndex(PathBuf);
@@ -206,10 +296,15 @@ fn nul_split(b: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// Files are hashed without filters, so what is stored is what is on disk.
 pub fn work_tree_id(cwd: &Path) -> Result<String> {
     let top = toplevel(cwd)?;
+    let root = Dir::worktree_root(&top)?;
+    tree_at(&top, &root)
+}
+
+fn tree_at(top: &Path, root: &Dir) -> Result<String> {
     // (mode, blob) for paths we do not hash ourselves (submodule commits).
     let mut gitlinks: BTreeMap<Vec<u8>, String> = BTreeMap::new();
     let mut paths: Vec<Vec<u8>> = Vec::new();
-    let cached = run_git_bytes(&top, &["ls-files", "-z", "-s"], &[], None)?;
+    let cached = run_git_bytes(top, &["ls-files", "-z", "-s"], &[], None)?;
     for rec in nul_split(&cached) {
         // "<mode> <sha> <stage>\t<path>"
         let Some(tab) = rec.iter().position(|c| *c == b'\t') else {
@@ -226,7 +321,7 @@ pub fn work_tree_id(cwd: &Path) -> Result<String> {
         }
     }
     let others = run_git_bytes(
-        &top,
+        top,
         &["ls-files", "-z", "--others", "--exclude-standard"],
         &[],
         None,
@@ -239,89 +334,171 @@ pub fn work_tree_id(cwd: &Path) -> Result<String> {
     paths.sort();
     paths.dedup();
 
-    // (mode, path) for files to hash from disk, symlinks hashed from their target text.
-    let mut files: Vec<(&'static str, Vec<u8>)> = Vec::new();
-    let mut links: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    for p in &paths {
-        let full = top.join(path_from_bytes(p));
-        let Ok(md) = std::fs::symlink_metadata(&full) else {
-            continue; // deleted
-        };
-        if md.file_type().is_symlink() {
-            if let Ok(t) = std::fs::read_link(&full) {
-                links.push((p.clone(), os_bytes(t.as_os_str())));
+    let mut index_info = Vec::new();
+    let mut batch = Vec::new();
+    #[cfg(windows)]
+    let mut pinned_dirs = Vec::new();
+    for p in paths {
+        let mut parents = Vec::new();
+        match capture_entry(root, &p, &mut parents)? {
+            Some(BlobInput::File(file)) => {
+                batch.push((p, file));
+                // Windows hashes these names while every component is pinned against replacement.
+                #[cfg(windows)]
+                pinned_dirs.append(&mut parents);
+                if batch.len() == 32 {
+                    index_files(top, &mut batch, &mut index_info)?;
+                    #[cfg(windows)]
+                    pinned_dirs.clear();
+                }
             }
-        } else if md.file_type().is_file() {
-            files.push((if is_exec(&md) { "100755" } else { "100644" }, p.clone()));
+            Some(BlobInput::Link(target)) => {
+                let sha = run_git(top, &["hash-object", "-w", "--stdin"], &[], Some(&target))?;
+                index_entry(&mut index_info, "120000", sha.trim(), &p);
+            }
+            None | Some(BlobInput::Special) => {}
         }
     }
-
-    let mut index_info: Vec<u8> = Vec::new();
-    let mut put = |mode: &str, sha: &str, path: &[u8]| {
-        index_info.extend_from_slice(format!("{mode} {sha}\t").as_bytes());
-        index_info.extend_from_slice(path);
-        index_info.push(0);
-    };
-    let (plain, odd): (Vec<_>, Vec<_>) = files
-        .into_iter()
-        .partition(|(_, p)| !p.contains(&b'\n') && !p.starts_with(b"\""));
-    if !plain.is_empty() {
-        let mut list = Vec::new();
-        for (_, p) in &plain {
-            list.extend_from_slice(p);
-            list.push(b'\n');
-        }
-        let out = run_git(
-            &top,
-            &["hash-object", "-w", "--no-filters", "--stdin-paths"],
-            &[],
-            Some(&list),
-        )?;
-        let shas: Vec<&str> = out.lines().collect();
-        if shas.len() != plain.len() {
-            bail!(
-                "git hash-object returned {} ids for {} files",
-                shas.len(),
-                plain.len()
-            );
-        }
-        for ((mode, p), sha) in plain.iter().zip(shas) {
-            put(mode, sha, p);
-        }
-    }
-    for (mode, p) in &odd {
-        let full = top.join(path_from_bytes(p));
-        let sha = run_git(
-            &top,
-            &[
-                "hash-object",
-                "-w",
-                "--no-filters",
-                "--",
-                full.to_str().ok_or_else(|| anyhow!("non-utf8 path"))?,
-            ],
-            &[],
-            None,
-        )?;
-        put(mode, sha.trim(), p);
-    }
-    for (p, target) in &links {
-        let sha = run_git(&top, &["hash-object", "-w", "--stdin"], &[], Some(target))?;
-        put("120000", sha.trim(), p);
-    }
+    index_files(top, &mut batch, &mut index_info)?;
     for (p, sha) in &gitlinks {
-        put("160000", sha, p);
+        components(p)?;
+        index_entry(&mut index_info, "160000", sha, p);
     }
-    let idx = TempIndex::new(cwd)?;
+    let idx = TempIndex::new(top)?;
     run_git(
-        &top,
+        top,
         &["update-index", "--add", "-z", "--index-info"],
         &idx.env(),
         Some(&index_info),
     )?;
-    Ok(run_git(&top, &["write-tree"], &idx.env(), None)?
+    Ok(run_git(top, &["write-tree"], &idx.env(), None)?
         .trim()
         .to_string())
+}
+
+enum BlobInput {
+    File(std::fs::File),
+    Link(Vec<u8>),
+    Special,
+}
+
+fn capture_entry(root: &Dir, path: &[u8], chain: &mut Vec<Dir>) -> Result<Option<BlobInput>> {
+    let parts = components(path)?;
+    let (leaf, parents) = parts.split_last().expect("validated path");
+    for parent in parents {
+        let Some(dir) = chain.last().unwrap_or(root).capture_parent(parent)? else {
+            return Ok(None);
+        };
+        chain.push(dir);
+    }
+    chain.last().unwrap_or(root).capture_leaf(leaf)
+}
+
+fn index_entry(out: &mut Vec<u8>, mode: &str, sha: &str, path: &[u8]) {
+    out.extend_from_slice(format!("{mode} {sha}\t").as_bytes());
+    out.extend_from_slice(path);
+    out.push(0);
+}
+
+fn file_mode(file: &std::fs::File) -> Result<&'static str> {
+    Ok(if is_exec(&file.metadata()?) {
+        "100755"
+    } else {
+        "100644"
+    })
+}
+
+fn hash_file(cwd: &Path, file: std::fs::File, write: bool) -> Result<String> {
+    let mut git = git_command(cwd);
+    git.arg("hash-object");
+    if write {
+        git.arg("-w");
+    }
+    let out = git.args(["--no-filters", "--stdin"]).stdin(file).output()?;
+    if !out.status.success() {
+        bail!(
+            "git could not hash an opened file: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(std::str::from_utf8(&out.stdout)?.trim().to_owned())
+}
+
+/// Unix passes open descriptors to Git. Windows keeps the root, each ancestor and each leaf
+/// pinned without write/delete sharing until the batch exits, so Git can read their names.
+fn index_files(
+    cwd: &Path,
+    batch: &mut Vec<(Vec<u8>, std::fs::File)>,
+    out: &mut Vec<u8>,
+) -> Result<()> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        let mut git = git_command(cwd);
+        git.args(["hash-object", "-w", "--no-filters", "--"]);
+        let fds: Vec<_> = batch.iter().map(|(_, f)| f.as_raw_fd()).collect();
+        for fd in &fds {
+            git.arg(format!("/dev/fd/{fd}"));
+        }
+        // SAFETY: fcntl is async-signal-safe; each fd is owned through output(), and CLOEXEC
+        // is cleared only in the child process, without touching any unrelated descriptors.
+        unsafe {
+            git.pre_exec(move || {
+                for fd in &fds {
+                    if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+        let result = git.stdin(Stdio::null()).output()?;
+        if !result.status.success() {
+            bail!(
+                "git could not hash opened files: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let ids: Vec<_> = std::str::from_utf8(&result.stdout)?.lines().collect();
+        if ids.len() != batch.len() {
+            bail!("git did not return an id for every opened file");
+        }
+        for ((path, file), sha) in batch.drain(..).zip(ids) {
+            index_entry(out, file_mode(&file)?, sha, &path);
+        }
+    }
+    #[cfg(windows)]
+    {
+        // Git accepts C-quoted names on stdin, avoiding the Windows command-line length limit.
+        use std::io::Write;
+        let mut names = Vec::new();
+        for (path, _) in batch.iter() {
+            names.push(b'"');
+            for &b in path {
+                match b {
+                    b'"' | b'\\' | 0..=31 | 127 => write!(names, "\\{b:03o}")?,
+                    _ => names.push(b),
+                }
+            }
+            names.extend_from_slice(b"\"\n");
+        }
+        let ids = run_git(
+            cwd,
+            &["hash-object", "-w", "--no-filters", "--stdin-paths"],
+            &[],
+            Some(&names),
+        )?;
+        if ids.lines().count() != batch.len() {
+            bail!("git did not return an id for every pinned file");
+        }
+        for ((path, file), sha) in batch.drain(..).zip(ids.lines()) {
+            index_entry(out, file_mode(&file)?, sha, &path);
+        }
+    }
+    Ok(())
 }
 
 fn commit_tree(cwd: &Path, tree: &str, message: &str) -> Result<String> {
@@ -454,7 +631,7 @@ fn tree_id(t: &str) -> Result<&str> {
 /// count 0 and 0. Read-only, and run with the same hardening as every other git call here.
 pub fn diff_stat(cwd: &Path, from_tree: &str, to_tree: &str) -> Result<Vec<(String, u64, u64)>> {
     let (a, b) = (tree_id(from_tree)?, tree_id(to_tree)?);
-    let out = run_git(
+    let out = run_git_bytes(
         cwd,
         &[
             "diff-tree",
@@ -470,6 +647,8 @@ pub fn diff_stat(cwd: &Path, from_tree: &str, to_tree: &str) -> Result<Vec<(Stri
         None,
     )?;
     let mut v = Vec::new();
+    let out = std::str::from_utf8(&out)
+        .context("a changed path cannot be represented in the text diff")?;
     for rec in out.split('\0').filter(|r| !r.is_empty()) {
         let mut p = rec.splitn(3, '\t');
         if let (Some(add), Some(del), Some(path)) = (p.next(), p.next(), p.next()) {
@@ -535,24 +714,75 @@ pub(crate) mod fsops;
 #[path = "fsops_windows.rs"]
 pub(crate) mod fsops;
 
-use fsops::{remove_below, write_below, Dir};
+#[cfg(test)]
+use fsops::write_below;
+use fsops::{remove_checked, write_checked, Dir};
 
-fn components(path: &str) -> Result<Vec<&[u8]>> {
-    let comps: Vec<&[u8]> = path.as_bytes().split(|c| *c == b'/').collect();
+type CheckLeaf<'a> = dyn Fn(&Dir, &[u8]) -> Result<()> + 'a;
+
+struct LeafGuard<'a> {
+    replace: bool,
+    check: &'a CheckLeaf<'a>,
+}
+
+impl LeafGuard<'_> {
+    fn verify(&self, parent: &Dir, leaf: &[u8]) -> std::io::Result<()> {
+        (self.check)(parent, leaf).map_err(std::io::Error::other)
+    }
+
+    #[cfg(test)]
+    fn unchecked() -> Self {
+        Self {
+            replace: true,
+            check: &|_, _| Ok(()),
+        }
+    }
+}
+
+fn check_expected_leaf(cwd: &Path, parent: &Dir, leaf: &[u8], mode: &str, sha: &str) -> Result<()> {
+    let same = match parent.capture_leaf(leaf)? {
+        None => mode == "000000",
+        Some(BlobInput::Special) => false,
+        Some(BlobInput::Link(target)) => {
+            mode == "120000"
+                && run_git(cwd, &["hash-object", "--stdin"], &[], Some(&target))?.trim() == sha
+        }
+        Some(BlobInput::File(file)) => {
+            file_mode(&file)? == mode && hash_file(cwd, file, false)? == sha
+        }
+    };
+    if !same {
+        bail!("file, mode or symlink changed since undo was planned");
+    }
+    Ok(())
+}
+
+fn components<P: AsRef<[u8]> + ?Sized>(path: &P) -> Result<Vec<&[u8]>> {
+    let bytes = path.as_ref();
+    #[cfg(any(windows, target_vendor = "apple"))]
+    std::str::from_utf8(bytes).context("snapshot path cannot be represented on this platform")?;
+    let comps: Vec<&[u8]> = bytes.split(|c| *c == b'/').collect();
     if comps
         .iter()
-        .any(|c| c.is_empty() || *c == b"." || *c == b".." || *c == b".git")
+        .any(|c| c.is_empty() || c.contains(&0) || *c == b"." || *c == b".." || *c == b".git")
     {
-        bail!("refusing a snapshot path that leaves the work tree: {path:?}");
+        bail!(
+            "refusing a snapshot path that leaves the work tree: {:?}",
+            String::from_utf8_lossy(bytes)
+        );
     }
     #[cfg(windows)]
     for c in &comps {
         // Names a Windows path would reinterpret: drive letters / alternate data streams (`:`),
         // separators, wildcards, and trailing dots or spaces (silently stripped by Win32).
-        let bad = c.iter().any(|b| b"\\:*?\"<>|\0".contains(b))
+        let bad = c.eq_ignore_ascii_case(b".git")
+            || c.iter().any(|b| b"\\:*?\"<>|\0".contains(b))
             || c.last().is_some_and(|b| *b == b'.' || *b == b' ');
         if bad {
-            bail!("refusing a snapshot path that Windows would reinterpret: {path:?}");
+            bail!(
+                "refusing a snapshot path that Windows would reinterpret: {:?}",
+                String::from_utf8_lossy(bytes)
+            );
         }
     }
     Ok(comps)
@@ -592,6 +822,7 @@ pub fn undo_with(
     force: bool,
     between: &mut dyn FnMut(),
 ) -> Result<UndoReport> {
+    let _lease = worktree_lock(cwd, true)?;
     let target_ref = ref_name(session, target)?;
     if is_symref(cwd, &target_ref) {
         bail!("{target_ref} is a symbolic ref, not a snapshot");
@@ -607,31 +838,23 @@ pub fn undo_with(
     )
     .map_err(|_| anyhow!("no snapshot {target:?} for session {session}"))?;
     let known = list(cwd, Some(session))?;
-    let cur_tree = work_tree_id(cwd)?;
+    let top = toplevel(cwd)?;
+    let root = Dir::worktree_root(&top)?;
+    let cur_tree = tree_at(&top, &root)?;
     if !force && !known.iter().any(|r| r.tree == cur_tree) {
         bail!(
             "the work tree has changes that no snapshot of session {session} contains \
              (edits aura did not see); re-run with --force to undo anyway (they are saved first)"
         );
     }
-    // Save the current state so this undo can itself be undone.
-    let k = known
-        .iter()
-        .filter(|r| r.label.starts_with("undo-"))
-        .count()
-        + 1;
-    let pre_label = format!("undo-{k}");
-    let pre = snapshot(cwd, session, &pre_label)?;
-    debug_assert_eq!(pre.tree, cur_tree);
-
-    let top = toplevel(cwd)?;
-    let diff = run_git(
+    let diff = run_git_bytes(
         &top,
         &[
             "diff-tree",
             "-r",
             "--no-renames",
-            "--name-status",
+            "--raw",
+            "--no-abbrev",
             "-z",
             &cur_tree,
             &snap_tree,
@@ -639,69 +862,85 @@ pub fn undo_with(
         &[],
         None,
     )?;
-    let mut to_write: Vec<String> = Vec::new();
-    let mut to_delete: Vec<String> = Vec::new();
-    let mut it = diff.split('\0').filter(|s| !s.is_empty());
-    while let (Some(status), Some(path)) = (it.next(), it.next()) {
-        components(path)?; // validated before anything is touched
-        match status {
-            "D" => to_delete.push(path.to_string()),
-            _ => to_write.push(path.to_string()),
+    let mut fields = nul_split(&diff);
+    let mut changes = Vec::new();
+    while let Some(meta) = fields.next() {
+        let path = fields.next().context("missing path in Git diff")?;
+        components(path)?;
+        let meta = std::str::from_utf8(meta)?
+            .strip_prefix(':')
+            .context("invalid Git diff header")?;
+        let parts: Vec<_> = meta.split_ascii_whitespace().collect();
+        let [before, after, old_sha, new_sha, _status] = parts.as_slice() else {
+            bail!("invalid Git diff metadata");
+        };
+        let contents = match *after {
+            "000000" => None,
+            "160000" => bail!("cannot restore submodule changes"),
+            mode => {
+                let kind = match mode {
+                    "120000" => Kind::Symlink,
+                    "100755" => Kind::File { exec: true },
+                    "100644" => Kind::File { exec: false },
+                    _ => bail!("unsupported snapshot mode {mode}"),
+                };
+                Some((
+                    kind,
+                    run_git_bytes(&top, &["cat-file", "blob", new_sha], &[], None)?,
+                ))
+            }
+        };
+        if *before == "160000" {
+            bail!("cannot restore submodule changes");
         }
+        changes.push((path, *before, *old_sha, contents));
     }
-    // What to write: mode and blob of each path in the snapshot tree.
-    let ls = run_git_bytes(
-        &top,
-        &["ls-tree", "-r", "-z", "--full-tree", &snap_tree],
-        &[],
-        None,
+    // Delete old leaves before creating replacements, including file-to-directory changes.
+    changes.sort_by_key(|(_, _, _, contents)| contents.is_some());
+
+    let last = known
+        .iter()
+        .filter_map(|r| r.label.strip_prefix("undo-")?.parse::<u64>().ok())
+        .max()
+        .unwrap_or(0);
+    let seq = last.checked_add(1).context("no available undo reference")?;
+    let pre_label = format!("undo-{seq}");
+    let name = ref_name(session, &pre_label)?;
+    let commit = commit_tree(
+        cwd,
+        &cur_tree,
+        &format!("aura snapshot {session} {pre_label}"),
     )?;
-    let mut entries: BTreeMap<String, (String, String)> = BTreeMap::new();
-    for rec in nul_split(&ls) {
-        // "<mode> blob <sha>\t<path>"
-        let Some(tab) = rec.iter().position(|c| *c == b'\t') else {
-            continue;
-        };
-        let meta = String::from_utf8_lossy(&rec[..tab]).into_owned();
-        let mut f = meta.split(' ');
-        let (mode, _ty, sha) = (f.next().unwrap_or(""), f.next(), f.next().unwrap_or(""));
-        entries.insert(
-            String::from_utf8_lossy(&rec[tab + 1..]).into_owned(),
-            (mode.to_string(), sha.to_string()),
-        );
-    }
-    let mut blobs: Vec<(String, Kind, Vec<u8>)> = Vec::new();
-    for p in &to_write {
-        let Some((mode, sha)) = entries.get(p) else {
-            continue;
-        };
-        let kind = match mode.as_str() {
-            "120000" => Kind::Symlink,
-            "100755" => Kind::File { exec: true },
-            "100644" => Kind::File { exec: false },
-            _ => continue, // submodules cannot be restored from a snapshot
-        };
-        blobs.push((
-            p.clone(),
-            kind,
-            run_git_bytes(&top, &["cat-file", "blob", sha], &[], None)?,
-        ));
-    }
-
+    // Empty old value means create only. Reuse the tree actually checked above for recovery.
+    git(cwd, &["update-ref", "--no-deref", &name, &commit, ""])?;
     between();
-
-    let root = Dir::root(&top)?;
-    for p in &to_delete {
-        remove_below(&root, p)?;
-    }
-    for (p, kind, data) in &blobs {
-        write_below(&root, p, *kind, data)?;
+    let (mut restored, mut removed) = (0, 0);
+    for (path, mode, sha, contents) in &changes {
+        // The filesystem operation checks the same pinned parent it will mutate, after staging
+        // the replacement. An uncoordinated writer can still race the final check and syscall
+        // for an existing destination. For an absent destination the syscall enforces no-clobber.
+        let guard = LeafGuard {
+            replace: *mode != "000000",
+            check: &|parent, leaf| check_expected_leaf(&top, parent, leaf, mode, sha),
+        };
+        let applied = match contents {
+            Some((kind, data)) => write_checked(&root, path, *kind, data, &guard),
+            None => remove_checked(&root, path, &guard),
+        };
+        if let Err(e) = applied {
+            bail!("undo stopped at {:?}: {e:#}. Restored {restored}, removed {removed}. The pre-undo tree is saved as {name}", String::from_utf8_lossy(path));
+        }
+        if contents.is_some() {
+            restored += 1;
+        } else {
+            removed += 1;
+        }
     }
     Ok(UndoReport {
         target: target.to_string(),
-        restored: blobs.len(),
-        removed: to_delete.len(),
-        pre_undo: pre.ref_name,
+        restored,
+        removed,
+        pre_undo: name,
         pre_undo_label: pre_label,
     })
 }
@@ -838,6 +1077,166 @@ mod tests {
         assert_eq!(read(p, "a.txt").unwrap(), "the user's own edit\n");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_replaced_by_a_link_is_stored_as_link_text() {
+        let d = repo();
+        fs::rename(d.path().join("sub"), d.path().join("new-location")).unwrap();
+        std::os::unix::fs::symlink("new-location", d.path().join("sub")).unwrap();
+        let tree = capture(d.path()).unwrap();
+        assert_eq!(
+            sh(d.path(), &["show", &format!("{tree}:sub")]),
+            "new-location"
+        );
+        assert_eq!(
+            sh(d.path(), &["show", &format!("{tree}:new-location/b.txt")]),
+            "bee"
+        );
+        let files = sh(d.path(), &["ls-tree", "-r", "--name-only", &tree]);
+        assert!(!files.lines().any(|name| name == "sub/b.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn distinct_native_names_round_trip_without_aliasing() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = repo();
+        let raw = d.path().join(std::ffi::OsStr::from_bytes(b"changed-\xff"));
+        let neighbor = d.path().join("changed-\u{fffd}");
+        #[cfg(target_vendor = "apple")]
+        if fs::write(&raw, b"before").is_err_and(|e| e.raw_os_error() == Some(libc::EILSEQ)) {
+            // APFS cannot create this name, but Git can receive it in an old snapshot.
+            // Include an ordinary change in the target and ensure preflight rejects the whole undo.
+            fs::write(&neighbor, "neighbor").unwrap();
+            let before = snapshot(d.path(), "s", "2").unwrap();
+            let idx = TempIndex::new(d.path()).unwrap();
+            run_git(d.path(), &["read-tree", &before.tree], &idx.env(), None).unwrap();
+            let sha = run_git(
+                d.path(),
+                &["hash-object", "-w", "--stdin"],
+                &[],
+                Some(b"target"),
+            )
+            .unwrap();
+            let mut items = Vec::new();
+            index_entry(&mut items, "100644", sha.trim(), b"a.txt");
+            index_entry(&mut items, "100644", sha.trim(), b"changed-\xff");
+            run_git(
+                d.path(),
+                &["update-index", "--add", "-z", "--index-info"],
+                &idx.env(),
+                Some(&items),
+            )
+            .unwrap();
+            let target = run_git(d.path(), &["write-tree"], &idx.env(), None).unwrap();
+            record(d.path(), "s", "1", target.trim()).unwrap();
+            assert!(undo(d.path(), "s", "1", false)
+                .unwrap_err()
+                .to_string()
+                .contains("represented"));
+            assert_eq!(fs::read(&neighbor).unwrap(), b"neighbor");
+            assert_eq!(fs::read(d.path().join("a.txt")).unwrap(), b"one\n");
+            return;
+        }
+        fs::write(&raw, b"before").unwrap();
+        fs::write(&neighbor, b"neighbor").unwrap();
+        snapshot(d.path(), "s", "1").unwrap();
+        fs::write(&raw, b"after").unwrap();
+        snapshot(d.path(), "s", "1-end").unwrap();
+        undo(d.path(), "s", "1", false).unwrap();
+        assert_eq!(fs::read(&raw).unwrap(), b"before");
+        assert_eq!(fs::read(&neighbor).unwrap(), b"neighbor");
+        undo(d.path(), "s", "undo-1", false).unwrap();
+        assert_eq!(fs::read(&raw).unwrap(), b"after");
+        assert_eq!(fs::read(&neighbor).unwrap(), b"neighbor");
+    }
+
+    #[test]
+    fn an_independent_editor_save_survives_a_partial_undo() {
+        let d = repo();
+        let p = d.path();
+        snapshot(p, "s", "1").unwrap();
+        fs::write(p.join("a.txt"), "agent-a").unwrap();
+        fs::write(p.join("sub/b.txt"), "agent-b").unwrap();
+        let end = snapshot(p, "s", "1-end").unwrap();
+        let e = undo_with(p, "s", "1", false, &mut || {
+            fs::write(p.join("sub/b.txt"), "saved in editor").unwrap();
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            e.contains("Restored 1, removed 0") && e.contains("refs/aura/s/undo-1"),
+            "{e}"
+        );
+        assert_eq!(read(p, "a.txt").as_deref(), Some("one\n"));
+        assert_eq!(read(p, "sub/b.txt").as_deref(), Some("saved in editor"));
+        assert_eq!(sh(p, &["rev-parse", "refs/aura/s/undo-1^{tree}"]), end.tree);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_undo_observes_an_unconfirmed_group_after_its_owner_exits() {
+        use std::os::unix::process::CommandExt;
+        let d = repo();
+        snapshot(d.path(), "s", "1").unwrap();
+        let mut child = Command::new("sh")
+            .args(["-c", "read hold"])
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        // No in-memory lease or watcher exists. This is what a new invocation sees.
+        let marker = mark_unconfirmed_group(d.path(), child.id()).unwrap();
+        let stopped = undo(d.path(), "s", "1", false).unwrap_err().to_string();
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(
+            stopped.contains("could not be confirmed stopped"),
+            "{stopped}"
+        );
+        undo(d.path(), "s", "1", false).unwrap();
+        assert!(!marker.exists(), "expired marker was not collected");
+    }
+
+    #[test]
+    fn turns_and_restores_coordinate_across_subdirectories() {
+        const CHILD_DIR: &str = "AURA_TEST_LOCKED_WORKTREE";
+        if let Some(dir) = std::env::var_os(CHILD_DIR) {
+            let dir = Path::new(&dir);
+            assert!(turn_lease(dir).is_err());
+            assert!(undo(dir, "s", "1", true).is_err());
+            return;
+        }
+        let d = repo();
+        let p = d.path();
+        snapshot(p, "s", "1").unwrap();
+        let turn = turn_lease(&p.join("sub")).unwrap();
+        let second_turn = turn_lease(p).unwrap();
+        assert!(undo(p, "s", "1", true).is_err());
+        drop((turn, second_turn));
+        let first = undo_with(p, "s", "1", false, &mut || {
+            assert!(turn_lease(&p.join("sub")).is_err());
+            assert!(undo(p, "s", "1", true).is_err());
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "snapshot::tests::turns_and_restores_coordinate_across_subdirectories",
+                ])
+                .env(CHILD_DIR, p.join("sub"))
+                .output()
+                .unwrap();
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stdout)
+            );
+        })
+        .unwrap();
+        let second = undo(p, "s", "1", false).unwrap();
+        assert_eq!(first.pre_undo_label, "undo-1");
+        assert_eq!(second.pre_undo_label, "undo-2");
+    }
+
     #[test]
     fn undo_handles_a_file_becoming_a_directory() {
         let d = repo();
@@ -914,22 +1313,42 @@ mod tests {
 
     #[test]
     fn undo_never_writes_through_a_symlinked_directory_either() {
-        let d = repo();
-        let p = d.path();
-        let outside = tempfile::tempdir().unwrap();
-        snapshot(p, "s", "1").unwrap(); // has sub/b.txt
-        fs::remove_dir_all(p.join("sub")).unwrap();
-        snapshot(p, "s", "1-end").unwrap();
-        link_dir(outside.path(), &p.join("sub"));
-        // the work tree now differs from every snapshot, so force; the restore replaces the symlink
-        undo(p, "s", "1", true).unwrap();
-        assert!(
-            fs::read_dir(outside.path()).unwrap().next().is_none(),
-            "nothing written outside"
-        );
-        assert_eq!(read(p, "sub/b.txt").unwrap(), "bee\n");
-        assert!(!is_link(&p.join("sub")));
-        assert!(fs::metadata(p.join("sub")).unwrap().is_dir());
+        for exclude_link in [false, true] {
+            let d = repo();
+            let p = d.path();
+            let outside = tempfile::tempdir().unwrap();
+            snapshot(p, "s", "1").unwrap(); // has sub/b.txt
+            fs::remove_dir_all(p.join("sub")).unwrap();
+            snapshot(p, "s", "1-end").unwrap();
+            if exclude_link {
+                fs::write(p.join(".git/info/exclude"), "sub\n").unwrap();
+            }
+            link_dir(outside.path(), &p.join("sub"));
+            let result = undo(p, "s", "1", true);
+            // Git on Unix lists the directory symlink as a leaf. Git for Windows can enumerate
+            // a junction as a directory, leaving no link entry in the captured recovery tree.
+            let saved = sh(p, &["ls-tree", "refs/aura/s/undo-1", "--", "sub"]);
+            if exclude_link {
+                assert!(saved.is_empty(), "the excluded link cannot be recovered");
+            }
+            match saved.split_whitespace().next() {
+                Some("120000") => {
+                    result.unwrap();
+                    assert!(!is_link(&p.join("sub")));
+                    assert_eq!(read(p, "sub/b.txt").unwrap(), "bee\n");
+                }
+                None => {
+                    let error = result.unwrap_err().to_string();
+                    assert!(error.contains("refusing to go through"), "{error}");
+                    assert!(is_link(&p.join("sub")), "the unrecorded link must survive");
+                }
+                other => panic!("unexpected recovery entry for the link: {other:?}"),
+            }
+            assert!(
+                fs::read_dir(outside.path()).unwrap().next().is_none(),
+                "nothing written outside"
+            );
+        }
     }
 
     /// A directory link that is not a regular directory: a symlink on Unix, a junction on
@@ -1202,6 +1621,66 @@ mod tests {
         // a symlink restore replaces atomically too
         write_below(&root, "b", Kind::Symlink, b"a").unwrap();
         assert_eq!(fs::read_link(p.join("b")).unwrap(), Path::new("a"));
+    }
+
+    #[test]
+    fn an_editor_save_during_staging_survives_undo() {
+        let d = repo();
+        let root = Dir::worktree_root(d.path()).unwrap();
+        let sha = sh(d.path(), &["hash-object", "--no-filters", "a.txt"]);
+        let target = d.path().join("a.txt");
+        let is_staged = || {
+            fs::read_dir(d.path()).unwrap().flatten().any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".aura-restore-")
+            })
+        };
+        let guard = LeafGuard {
+            replace: true,
+            check: &|parent, leaf| {
+                assert!(is_staged(), "verification must follow staging");
+                fs::write(&target, b"editor save")?;
+                check_expected_leaf(d.path(), parent, leaf, "100644", &sha)
+            },
+        };
+        let result = write_checked(
+            &root,
+            "a.txt",
+            Kind::File { exec: false },
+            b"restore",
+            &guard,
+        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("changed since undo"));
+        assert_eq!(fs::read(target).unwrap(), b"editor save");
+        assert!(!is_staged());
+    }
+
+    #[test]
+    fn an_absent_restore_never_overwrites_a_concurrent_creation() {
+        let d = repo();
+        let root = Dir::worktree_root(d.path()).unwrap();
+        let target = d.path().join("new");
+        for kind in [Kind::File { exec: false }, Kind::Symlink] {
+            let guard = LeafGuard {
+                replace: false,
+                check: &|parent, leaf| {
+                    check_expected_leaf(d.path(), parent, leaf, "000000", "")?;
+                    fs::write(&target, b"new user file")?;
+                    Ok(())
+                },
+            };
+            assert!(write_checked(&root, "new", kind, b"a.txt", &guard).is_err());
+            assert_eq!(fs::read(&target).unwrap(), b"new user file");
+            fs::remove_file(&target).unwrap();
+            assert!(!fs::read_dir(d.path()).unwrap().flatten().any(|e| e
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".aura-restore-")));
+        }
     }
 
     #[test]

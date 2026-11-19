@@ -63,6 +63,27 @@ async fn a_kill_that_does_not_finish_still_stops_the_session_in_bounded_time() {
         "{}",
         e["blocked"]
     );
+    // The synthetic turn end releases the UI, while a CLI Undo on the same worktree
+    // must wait for the delayed process-group kill itself.
+    let repo = s.repo();
+    ws.until(|m| is_event(m, &id, "turn_end")).await;
+    let why = aura_core::snapshot::undo(&repo, &id, "1", false)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("a turn or undo is running"), "{why}");
     std::env::remove_var("AURA_TEST_KILL_DELAY_MS");
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            match aura_core::snapshot::undo(&repo, &id, "1", false) {
+                Ok(_) => break,
+                Err(e) if e.to_string().contains("a turn or undo is running") => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(e) => panic!("undo after confirmed kill failed: {e:#}"),
+            }
+        }
+    })
+    .await
+    .expect("the confirmed kill releases Undo without a Reconcile");
     s.stop().await;
 }

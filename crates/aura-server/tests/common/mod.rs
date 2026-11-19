@@ -110,7 +110,7 @@ impl Srv {
     }
 
     pub fn cookie(&self) -> String {
-        format!("aura_session={}", self.token)
+        format!("{}={}", aura_server::cookie_name(self.port), self.token)
     }
 
     /// A GET as the page itself would send it.

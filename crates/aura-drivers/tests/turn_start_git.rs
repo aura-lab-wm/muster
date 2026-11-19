@@ -196,3 +196,63 @@ async fn a_prompt_outside_a_work_tree_does_not_wait_for_git() {
     s.close().await.unwrap();
     let _ = drain.await;
 }
+
+/// A running agent and an undo in a second caller use the same worktree lease, even when
+/// the session does not record turn snapshots.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_turn_blocks_undo_until_its_end() {
+    let _g = PATH_LOCK.lock().await;
+    let repo = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    snapshot::snapshot(repo.path(), "older", "1").unwrap();
+    let p = planned("holdend", repo.path());
+    let (tx, mut rx) = mpsc::channel(1024);
+    let mut session = Session::open(
+        p,
+        SessionOpts {
+            home: home.path().to_path_buf(),
+            snapshots: false,
+        },
+        tx,
+    )
+    .await
+    .unwrap();
+    session.prompt("start").await.unwrap();
+    assert_eq!(session.prompt("next").await.unwrap(), None);
+    let why = snapshot::undo(repo.path(), "older", "1", false)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("a turn or undo is running"), "{why}");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(event) = rx.recv().await {
+            if event.is_turn_end() {
+                return;
+            }
+        }
+        panic!("event stream closed before turn end");
+    })
+    .await
+    .unwrap();
+    let why = snapshot::undo(repo.path(), "older", "1", false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("a turn or undo is running"),
+        "queued handoff: {why}"
+    );
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(event) = rx.recv().await {
+            if event.is_turn_end() {
+                return;
+            }
+        }
+        panic!("event stream closed before queued turn end");
+    })
+    .await
+    .unwrap();
+    snapshot::undo(repo.path(), "older", "1", false).unwrap();
+    let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    session.close().await.unwrap();
+    drain.await.unwrap();
+}

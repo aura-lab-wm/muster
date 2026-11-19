@@ -104,7 +104,7 @@ const enc = encodeURIComponent;
 
 /** Events asked for per page. A page of an ended session shorter than this is the whole rest of its transcript. */
 export const EVENTS_PAGE = 5000;
-export interface EventsPage { events: SeqEvent[]; next: number; live?: boolean }
+export interface EventsPage { events: SeqEvent[]; next: number; live?: boolean; recorded?: boolean }
 
 function eventsPage(id: string, since: number): Promise<EventsPage> {
   return req<{ events: unknown[]; next: number; live?: boolean }>("GET", `/sessions/${enc(id)}/events?since=${since}&limit=${EVENTS_PAGE}`).then(

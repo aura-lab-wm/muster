@@ -378,12 +378,13 @@ try {
     const times = { long: [], other: [] };
     for (let i = 0; i < 6; i++) {
       for (const [which, id] of [["other", otherSid], ["long", sid]]) {
+        await page.getByRole("button", { name: "Switch session" }).click();
         const ms = await page.evaluate(async (id) => {
           const a = document.querySelector(`a.sx-ch[href$="${id}"]`);
           if (!a) return null;
           const t0 = performance.now();
           a.click();
-          const ok = await window.__perf.until(`a.sx-ch[aria-current="true"][href$="${id}"]`);
+          const ok = await window.__perf.until(`.sx-stage[data-session-id="${id}"]`);
           await window.__perf.until(".sx-stage .sx-comp, .sx-stage .sx-endbar");
           await window.__perf.raf2();
           return ok ? performance.now() - t0 : null;

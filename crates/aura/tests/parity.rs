@@ -57,8 +57,8 @@ impl Web {
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         write!(
             s,
-            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: aura_session={}\r\nConnection: close\r\n\r\n",
-            self.port, self.token
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: aura_session_{}={}\r\nConnection: close\r\n\r\n",
+            self.port, self.port, self.token
         )
         .unwrap();
         let mut out = String::new();

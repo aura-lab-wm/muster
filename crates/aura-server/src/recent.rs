@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[derive(Clone)]
 pub struct Rec {
     pub launch: Value,
     pub turns: Vec<Value>,
@@ -58,7 +59,7 @@ pub fn billing_of(l: &Value) -> &'static str {
 fn status_of(l: &Value) -> &'static str {
     if l["end"].is_null() {
         "exited"
-    } else if l["exit"]["error"].is_string() {
+    } else if l["exit"]["error"].is_string() || l["exit"]["close_error"].is_string() {
         "error"
     } else {
         "done"
@@ -136,6 +137,7 @@ pub fn summary(reg: &aura_core::registry::Registry, home: &Path, id: &str, rec: 
     json!({
         "id": id, "agent": l["agent"], "build": l["build"], "route": l["route"].as_str().unwrap_or("default"), "label": label,
         "billing": billing_of(l), "status": status_of(l), "needs_you": false,
+        "recording_issues": l["recording_issues"],
         "context": ctx.map(|t| {
             let agent = l["agent"].as_str().unwrap_or("");
             let rule = crate::compact::rule(reg, agent, l["build"].as_str().unwrap_or(""));
@@ -213,21 +215,6 @@ pub fn detail(reg: &aura_core::registry::Registry, home: &Path, id: &str, rec: &
 pub fn clip_title(s: &str) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     aura_core::sanitize::clean_trunc(&one, 120)
-}
-
-pub fn summaries(reg: &aura_core::registry::Registry, home: &Path, limit: usize) -> Vec<Value> {
-    let all = load(home);
-    let mut order: Vec<(&String, &Rec)> = all.iter().collect();
-    order.sort_by(|a, b| {
-        b.1.launch["start"]
-            .as_str()
-            .cmp(&a.1.launch["start"].as_str())
-    });
-    order.truncate(limit);
-    order
-        .into_iter()
-        .map(|(id, r)| summary(reg, home, id, r))
-        .collect()
 }
 
 #[cfg(test)]

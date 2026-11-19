@@ -59,9 +59,14 @@ pub fn doctor_report(reg: &Registry, aura_home: &Path) -> Value {
 pub fn fleet_report(reg: &Registry, aura_home: &Path) -> Value {
     let gw = std::cell::OnceCell::new();
     let (inv, tools) = inventory_and_tools(reg, aura_home);
-    api::fleet_doc(reg, &inv, aura_home, &tools, &|| {
-        gw.get_or_init(routes::load_gateway).clone()
-    })
+    api::fleet_doc(
+        reg,
+        &inv,
+        aura_home,
+        &tools,
+        &crate::recent::load(aura_home),
+        &|| gw.get_or_init(routes::load_gateway).clone(),
+    )
 }
 
 /// What `aura routes` lists: the gateway catalogue, the plan windows, and per agent the
@@ -173,7 +178,9 @@ pub fn session_summaries(aura_home: &Path) -> BTreeMap<String, Value> {
 
 /// `GET /api/v1/sessions/{id}` of a recorded session.
 pub fn session_detail(aura_home: &Path, id: &str) -> Option<Value> {
-    api::recorded_detail(&cli_registry(), aura_home, id)
+    crate::recent::load(aura_home)
+        .get(id)
+        .map(|r| api::recorded_detail(&cli_registry(), aura_home, id, r))
 }
 
 /// `GET /api/v1/sessions/{id}/context` of a recorded session.

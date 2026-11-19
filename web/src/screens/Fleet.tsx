@@ -76,7 +76,7 @@ export function FleetScreen() {
               <div key={r.agent} role="rowgroup" className={`mod${isOk ? "" : " down"}${activeCount > 0 ? " active" : ""}`}>
                 <div className="rk-row" role="row">
                   <span aria-hidden="true" />
-                  <span className={`led${isOk ? " on" : ""}`} role="cell" aria-label={isOk ? "Status: answering" : "Status: not answering"}>
+                  <span className={`led${isOk ? " on" : ""}`} role="cell" aria-label={`Status: ${label}`}>
                     <StatusRing ok={isOk} active={activeCount > 0} />
                   </span>
                   <div className="rk-nm" role="cell">
