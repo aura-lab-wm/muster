@@ -72,7 +72,8 @@ function Shell() {
   }, [current, logs, say, pending]);
 
   // The request the needs-you bar shows (answered ones are already gone), which is the one the shortcut answers.
-  const shownReq = pickShown(withoutHidden(inboxOf(sessions, logs), hidden), chosen)?.req ?? null;
+  const visibleRequest = pickShown(withoutHidden(inboxOf(sessions, logs), hidden), chosen)?.req;
+  const shownReq = loc.screen !== "sessions" || current?.id === visibleRequest?.session ? visibleRequest : null;
   const allowShown = useCallback(() => {
     if (shownReq && shownReq.perm.options.includes("allow_once")) void pending.run(`${shownReq.session}:${shownReq.perm.id}:allow_once`, () => answerRequest(api.permission, shownReq.session, shownReq.perm.id, shownReq.perm.t, "allow_once", say));
   }, [shownReq, pending, say]);
@@ -90,7 +91,7 @@ function Shell() {
       const t = e.target as HTMLElement | null;
       const typing = isTyping(t);
       const dialogOpen = !!document.querySelector("[role=dialog]");
-      if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette((p) => !p); return; }
+      if (mod && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) { e.preventDefault(); setPalette((p) => !p); return; }
       if (palette || dialogOpen) return;
       if (mod && e.key.toLowerCase() === "t") { e.preventDefault(); go("start"); return; }
       if (mod && e.key === "Enter" && !(t && t.hasAttribute("data-composer"))) {

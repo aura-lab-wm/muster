@@ -10,16 +10,16 @@ import { useDoctor } from "../api/queries";
 import { useStore } from "../state/store";
 
 function Check({
-  ok, label, detail, headline, fix, recheck, checking,
+  ok, label, detail, headline, fix, recheck, checking, verdict,
 }: {
-  ok: boolean; label: ReactNode; detail?: ReactNode; headline?: string; fix?: string | null; recheck?: () => void; checking?: boolean;
+  ok: boolean; verdict?: string; label: ReactNode; detail?: ReactNode; headline?: string; fix?: string | null; recheck?: () => void; checking?: boolean;
 }) {
   const fixLine = fix ? fix.replace(/^([A-Z])([a-z])/, (_, a, b) => a.toLowerCase() + b) : null;
   return (
     <div className={`dr-rw${ok ? "" : " bad"}`}>
       <span className={`dr-verdict ${ok ? "pass" : "fail"}`}>
         <span className="dr-led" aria-hidden="true" />
-        {ok ? "Pass" : "Fail"}
+        {verdict ?? (ok ? "Pass" : "Fail")}
       </span>
       <span className="dr-nm">{label}</span>
       <span className="dr-det">
@@ -117,7 +117,7 @@ export function DoctorScreen() {
               />
             </section>
             <section className="dr-sec" aria-label="Agents">
-              <Head right={agentFails > 0 ? `${ready} pass · ${agentFails} fail` : `All ${ready} pass`} bad={agentFails > 0}>Agents</Head>
+              <Head right={agentFails > 0 ? `${ready} ready · ${agentFails} blocked` : `All ${ready} ready`} bad={agentFails > 0}>Agents</Head>
               {d.agents.map((a) => {
                 const ok = isReady(a);
                 const rawDetail = a.patch?.detail?.replace(/\b(\w+)\s+\1\b/gi, "$1");
@@ -133,6 +133,7 @@ export function DoctorScreen() {
                   <Check
                     key={a.name}
                     ok={ok}
+                    verdict={ok ? "Ready" : "Blocked"}
                     recheck={recheck}
                     checking={checking}
                     label={

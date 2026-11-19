@@ -9,8 +9,8 @@
 use anyhow::{anyhow, bail, Context, Result};
 use aura_core::ctxversion::{self as cv, Pending};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
 use std::process::ExitCode;
+use std::time::Duration;
 
 fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
@@ -159,52 +159,41 @@ fn server_of(link: Option<String>) -> Result<(u16, String)> {
 
 /// One POST to the local server, as the page sends it (cookie, Origin, X-Aura).
 fn post(port: u16, token: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
-    let mut s = std::net::TcpStream::connect(("127.0.0.1", port))
-        .with_context(|| format!("no aura web on 127.0.0.1:{port}"))?;
-    s.set_read_timeout(Some(std::time::Duration::from_secs(120)))?;
-    let b = body.to_string();
-    let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nX-Aura: 1\r\nCookie: aura_session={token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
-        b.len()
-    );
-    s.write_all(req.as_bytes())?;
-    let mut out = Vec::new();
-    s.read_to_end(&mut out)?;
-    let text = String::from_utf8_lossy(&out);
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-    let status: u16 = head
-        .split_whitespace()
-        .nth(1)
-        .and_then(|c| c.parse().ok())
-        .unwrap_or(0);
-    let chunked = head
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked");
-    let body = if chunked {
-        dechunk(body)
-    } else {
-        body.to_string()
-    };
-    Ok((
-        status,
-        serde_json::from_str(&body).unwrap_or(json!({"error": body.trim()})),
-    ))
-}
-
-fn dechunk(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let Ok(n) = usize::from_str_radix(size.trim(), 16) else {
-            break;
-        };
-        if n == 0 || after.len() < n {
-            break;
-        }
-        out.push_str(&after[..n]);
-        rest = after[n..].trim_start_matches("\r\n");
-    }
-    out
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let origin = format!("http://127.0.0.1:{port}");
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(120))
+                .build()?;
+            let mut response = client
+                .post(format!("{origin}{path}"))
+                .header("Origin", origin)
+                .header("X-Aura", "1")
+                .header(
+                    "Cookie",
+                    format!("{}={token}", aura_server::cookie_name(port)),
+                )
+                .json(body)
+                .send()
+                .await
+                .context("could not reach aura web")?;
+            let status = response.status().as_u16();
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
+                    bail!("aura web response exceeded 4 MiB");
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            let value = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| json!({"error": String::from_utf8_lossy(&bytes).trim()}));
+            Ok((status, value))
+        })
 }
 
 fn report(status: u16, v: &Value, json_out: bool) -> Result<ExitCode> {
@@ -333,7 +322,22 @@ mod tests {
     }
 
     #[test]
-    fn a_chunked_body_is_joined() {
-        assert_eq!(dechunk("4\r\n{\"a\"\r\n3\r\n:1}\r\n0\r\n\r\n"), "{\"a\":1}");
+    fn chunked_json_can_split_a_unicode_character() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            peer.read_exact(&mut buf[..1]).unwrap();
+            peer.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n\"\xc3\r\n2\r\n\xa9\"\r\n0\r\n\r\n").unwrap();
+            peer.shutdown(std::net::Shutdown::Write).unwrap();
+            let _ = std::io::copy(&mut peer, &mut std::io::sink());
+        });
+        assert_eq!(
+            post(port, "test", "/", &json!({})).unwrap(),
+            (200, json!("é"))
+        );
+        server.join().unwrap();
     }
 }

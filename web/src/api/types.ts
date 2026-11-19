@@ -156,6 +156,7 @@ export interface FleetRow {
 }
 
 export interface SessionSummary {
+  recording_issues?: Record<string, number | null> | null;
   id: string;
   agent: string;
   build: string;
@@ -480,6 +481,8 @@ export type AuraEvent = Base &
     | { type: "turn_end"; stop_reason: string; duration_ms: number }
     | { type: "error"; kind: string; message: string; retryable: boolean }
     | { type: "exited"; code: number | null; signal: number | null }
+    | { type: "recording_issue"; store: string; turn: number | null; message: string }
+    | { type: "log_gap"; from?: number; to?: number; dropped: number }
     | { type: "notice"; level: string; message: string }
     /** aura changed what the agent's context holds: version `n` is in force from here (no prompt text). */
     | { type: "context_version"; n: number; reason: string; restored_from?: number | null; summary: string; applied_via: string; total_before: number | null; total_after: number | null }

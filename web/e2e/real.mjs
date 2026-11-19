@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { launch, startAura, stopAura, shot, api, until } from "./lib.mjs";
+import { chooseLaunch, launch, startAura, stopAura, shot, api, until } from "./lib.mjs";
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "aura-real-"));
 const aura = await startAura({ cwd: work });
@@ -15,9 +15,9 @@ const { browser, page, errors } = await launch();
 try {
   await page.goto(aura.url, { waitUntil: "networkidle" });
   await page.getByRole("button", { name: /New session/ }).first().click();
-  await page.getByRole("radiogroup", { name: "Agent" }).waitFor();
-  await page.getByRole("radio", { name: /^Claude/ }).click();
-  await page.getByRole("button", { name: /Haiku 5\.5/ }).first().click();
+
+  await chooseLaunch(page, "Agent", /^Claude/);
+  await chooseLaunch(page, "Route", /Haiku 5\.5/);
   await shot(page, "real-1-start.png");
   await page.locator("#cwd").fill(fs.realpathSync(work)); // the offered folder is the last session's or home
   await page.getByRole("button", { name: /Start session/ }).click();

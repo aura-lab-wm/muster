@@ -1,7 +1,5 @@
 //! Small helpers: time, tokens, constant-time compare, error replies.
 
-#[cfg(windows)]
-use aura_core::clock::days_from_civil;
 pub use aura_core::clock::parse_rfc3339;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -47,55 +45,39 @@ pub fn now_rfc3339() -> String {
 
 /// The offset of local time from UTC at `now`, in seconds (east is positive).
 pub fn local_offset_secs(now: u64) -> i64 {
-    #[cfg(unix)]
-    {
-        // SAFETY: localtime_r writes only into `tm`, which is zeroed and owned here.
-        unsafe {
-            let t = now as libc::time_t;
-            let mut tm: libc::tm = std::mem::zeroed();
-            if !libc::localtime_r(&t, &mut tm).is_null() {
-                return tm.tm_gmtoff as i64;
-            }
-        }
-        0
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::SYSTEMTIME;
-        use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-        // SAFETY: GetLocalTime fills the zeroed struct it is given.
-        let st = unsafe {
-            let mut st: SYSTEMTIME = std::mem::zeroed();
-            GetLocalTime(&mut st);
-            st
-        };
-        let local = days_from_civil(st.wYear as i64, st.wMonth as i64, st.wDay as i64) * 86400
-            + st.wHour as i64 * 3600
-            + st.wMinute as i64 * 60
-            + st.wSecond as i64;
-        // a second may tick between the two clocks: zone offsets are multiples of 15 minutes
-        let raw = local - now as i64;
-        ((raw as f64 / 900.0).round() as i64) * 900
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = now;
-        0
-    }
+    chrono::DateTime::from_timestamp(now as i64, 0)
+        .map(|utc| utc.with_timezone(&chrono::Local).offset().local_minus_utc() as i64)
+        .unwrap_or(0)
 }
 
 /// The start of the local day containing `now`, as epoch seconds, for a zone `offset` seconds
 /// east of UTC.
+#[cfg(test)]
 pub fn midnight_at(now: u64, offset: i64) -> u64 {
     let local = now as i64 + offset;
     (local - local.rem_euclid(86400) - offset).max(0) as u64
 }
 
-/// Local midnight today, as epoch seconds (the platform's own zone, on every OS).
-#[allow(dead_code)] // the clock-injected `midnight_at` is what /money uses now
-pub fn local_midnight() -> u64 {
-    let now = now_secs();
-    midnight_at(now, local_offset_secs(now))
+/// UTC boundaries of consecutive local dates. Some local midnights do not exist
+/// when clocks advance, so find the first instant belonging to each date.
+pub(crate) fn day_boundaries(now: u64, offset: impl Fn(u64) -> i64) -> ([u64; 8], i64) {
+    let local_day = |ts: u64| (ts as i64 + offset(ts)).div_euclid(86400);
+    let first = local_day(now) - 6;
+    let starts = std::array::from_fn(|i| {
+        let day = first + i as i64;
+        let mut lo = ((day - 1) * 86400).max(0) as u64;
+        let mut hi = ((day + 1) * 86400).max(0) as u64;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if local_day(mid) < day {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    });
+    (starts, first)
 }
 
 /// Open a small regular file for reading without following a link in the final component and
@@ -324,7 +306,7 @@ mod tests {
         let now = now_secs();
         let off = local_offset_secs(now);
         assert!(off.abs() <= 14 * 3600 && off % 900 == 0, "offset {off}");
-        let m = local_midnight();
+        let m = day_boundaries(now, local_offset_secs).0[6];
         assert!(m <= now && now - m < 86400 + 3600, "midnight {m} now {now}");
     }
 

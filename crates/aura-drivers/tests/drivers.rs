@@ -911,6 +911,45 @@ async fn codex_full_turn_matches_the_golden_stream() {
 }
 
 #[tokio::test]
+async fn codex_remembers_cancel_until_either_start_frame_identifies_the_turn() {
+    for mode in ["earlycancel-notification", "earlycancel-response"] {
+        let mut r = rig(Kind::Codex);
+        r.driver.start(&r.spec(Kind::Codex, mode)).await.unwrap();
+        r.driver
+            .send(Command::Prompt {
+                text: "first".into(),
+            })
+            .await
+            .unwrap();
+        r.driver.send(Command::Cancel).await.unwrap();
+        r.driver.send(Command::Cancel).await.unwrap();
+        std::fs::write(r.log.with_extension("log.release"), []).unwrap();
+        let events = r.until(is_end).await;
+        assert!(events.iter().any(
+            |e| matches!(&e.body, Body::TurnEnd { stop_reason, .. } if stop_reason == "interrupted")
+        ));
+        r.driver
+            .send(Command::Prompt {
+                text: "second".into(),
+            })
+            .await
+            .unwrap();
+        let events = r.until(is_end).await;
+        assert!(events.iter().any(
+            |e| matches!(&e.body, Body::TurnEnd { stop_reason, .. } if stop_reason == "completed")
+        ));
+        r.driver.close().await.unwrap();
+        let ids: Vec<_> = r
+            .logged()
+            .into_iter()
+            .filter(|v| v["method"] == "turn/interrupt")
+            .map(|v| v["params"]["turnId"].clone())
+            .collect();
+        assert_eq!(ids, [serde_json::json!("turn-1")]);
+    }
+}
+
+#[tokio::test]
 async fn codex_usage_is_per_turn_not_the_thread_total() {
     let mut r = rig(Kind::Codex);
     let spec = r.spec(Kind::Codex, "turn");

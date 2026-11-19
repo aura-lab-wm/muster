@@ -381,6 +381,10 @@ async function api(req, res, url) {
         const events = s.log.filter((x) => x.seq > since);
         return json(res, 200, { events, next: s.log.length, live: !s.exited });
       }
+      if (parts[2] === "statusline") {
+        const reason = s.exited ? "the session has ended" : s.agent === "claude" ? "no statusLine command in your Claude settings" : "only Claude Code has a status line";
+        return json(res, 200, { supported: false, reason, command: null, refresh_ms: 0, ansi: "", error: null, t: Date.now() });
+      }
       if (parts[2] === "changes") return json(res, 200, s.changes());
       if (parts[2] === "diff") {
         const d = s.diffFor(Number(url.searchParams.get("turn")), url.searchParams.get("path"));

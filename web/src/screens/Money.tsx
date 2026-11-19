@@ -21,12 +21,12 @@ function Head({ children, right }: { children: string; right?: string }) {
   );
 }
 
-function Breakdown({ title, rows, kind }: { title: string; rows: Row[]; kind: "agent" | "provider" | "billing" }) {
+function Breakdown({ title, rows, kind, incomplete }: { incomplete: string | null; title: string; rows: Row[]; kind: "agent" | "provider" | "billing" }) {
   const max = Math.max(...rows.map((r) => r.usd), 0.0001);
   return (
     <section className="mn-col" aria-label={title}>
       <h3 className="lbl">{title}</h3>
-      {rows.length === 0 && <div className="mn-empty">Nothing charged in this period.</div>}
+      {rows.length === 0 && <div className="mn-empty">{incomplete ? "No charges in the recorded portion of this period." : "Nothing charged in this period."}</div>}
       {rows.map((r) => {
         const displayLabel = kind === "agent" ? agentDisplay(r.id, r.label !== r.id ? r.label : undefined) : r.label;
         const zero = r.usd <= 0;
@@ -42,8 +42,8 @@ function Breakdown({ title, rows, kind }: { title: string; rows: Row[]; kind: "a
                 </span>
               )}
             </span>
-            <span className="v">{usd(r.usd)}</span>
-            <span className="bar" role="img" aria-label={`${displayLabel} ${usd(r.usd)}`}>
+            <span className="v"><Charged text={usd(r.usd)} note={incomplete} /></span>
+            <span className="bar" role="img" aria-label={`${displayLabel} ${incomplete ? "at least " : ""}${usd(r.usd)}`}>
               <i style={{ width: `${zero ? 0 : Math.max(4, (r.usd / max) * 100)}%` }} />
             </span>
             {r.note && <span className="sub code">{r.note}</span>}
@@ -159,7 +159,7 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
       <div className="mn-chartwrap">
         {!asTable && (
           <div className="mn-scroll" ref={box}>
-            <svg className="mn-chart" width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Charged per day for the last 7 days, ${money(total)} in total; the table has the values`}>
+            <svg className="mn-chart" width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Charged per day for the last 7 days, ${partly ? "at least " : ""}${money(total)} in total; the table has the values`}>
               <g transform={`translate(${PAD.l} ${PAD.t})`}>
                 {ticks.map((t) => {
                   const y = ph - (t / max) * ph;
@@ -180,7 +180,7 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
                       <title>{`${s.weekday} ${s.date}: ${inc ? "at least " : ""}${money(b.value)} charged${inc ? " (incomplete: the meter's ledger does not cover the whole day)" : ""}, ~${money(b.est)} API value`}</title>
                       <rect x={b.x} y={ph - top} width={b.w} height={top} rx={2} fill={b.value > 0 ? "var(--ink-3)" : "var(--seg-off)"} />
                       {b.est > 0 && <path d={`M${b.x - 8} ${b.estY} H${b.x + b.w + 8}`} stroke="var(--cache)" strokeWidth={2} strokeDasharray="4 3" />}
-                      {b.value > 0 && <text x={cx} y={b.y - 6} textAnchor="middle" className="mn-val">{money(b.value)}</text>}
+                      {b.value > 0 && <text x={cx} y={b.y - 6} textAnchor="middle" className="mn-val">{inc ? "≥ " : ""}{money(b.value)}</text>}
                       <text x={cx} y={ph + 19} textAnchor="middle" className="mn-day">{s.weekday} {s.date.split(" ")[1]}</text>
                       <text x={cx} y={ph + 35} textAnchor="middle" className="mn-sub">{inc ? `≥ ${money(b.value)}` : money(b.value)}</text>
                     </g>
@@ -300,9 +300,9 @@ export function MoneyScreen() {
             <section className="mn-sec">
               <Head right="Real money from ledgers">{`Breakdown · charged ${period}`}</Head>
               <div className="mn-three">
-                <Breakdown title="Charged by agent" rows={rowsOf(d, "agent")} kind="agent" />
-                <Breakdown title="Charged by provider" rows={rowsOf(d, "provider")} kind="provider" />
-                <Breakdown title="Charged by billing" rows={rowsOf(d, "billing")} kind="billing" />
+                <Breakdown incomplete={incomplete} title="Charged by agent" rows={rowsOf(d, "agent")} kind="agent" />
+                <Breakdown incomplete={incomplete} title="Charged by provider" rows={rowsOf(d, "provider")} kind="provider" />
+                <Breakdown incomplete={incomplete} title="Charged by billing" rows={rowsOf(d, "billing")} kind="billing" />
               </div>
             </section>
             {d.history && <History days={d.history.days} note={d.history.note} />}

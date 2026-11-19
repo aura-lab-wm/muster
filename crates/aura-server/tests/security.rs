@@ -40,6 +40,52 @@ async fn ws_status(s: &Srv, origin: Option<&str>, cookie: Option<&str>) -> Optio
 }
 
 #[tokio::test]
+async fn two_instances_keep_independent_browser_cookies() {
+    let first = Srv::new(&[]).await;
+    let second = Srv::new(&[]).await;
+    let mut jar = std::collections::BTreeMap::new();
+    for srv in [&first, &second] {
+        let response = srv
+            .http
+            .get(srv.url(&format!("/?t={}", srv.token)))
+            .send()
+            .await
+            .unwrap();
+        let field = response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let (name, value) = field.split_once('=').unwrap();
+        jar.insert(name.to_owned(), value.to_owned());
+    }
+    let cookies = jar
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    for srv in [&first, &second] {
+        assert_eq!(
+            srv.http
+                .get(srv.url("/api/v1/bootstrap"))
+                .header("cookie", &cookies)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            ws_status(srv, Some(&srv.origin()), Some(&cookies)).await,
+            None
+        );
+    }
+    first.stop().await;
+    second.stop().await;
+}
+
+#[tokio::test]
 async fn hostile_origin_gets_403_on_get_post_and_ws() {
     let s = Srv::new(&[]).await;
     // even with a valid cookie
@@ -105,7 +151,7 @@ async fn the_popover_page_exchanges_the_token_too_and_nothing_else_does() {
     assert!(r.headers()["set-cookie"]
         .to_str()
         .unwrap()
-        .starts_with(&format!("aura_session={};", s.token)));
+        .starts_with(&format!("{};", s.cookie())));
     // a wrong token on it sets nothing; any other path never exchanges
     let r = s.http.get(s.url("/menubar?t=nope")).send().await.unwrap();
     assert_eq!(r.status(), 401);
@@ -157,7 +203,7 @@ async fn a_missing_or_wrong_token_gets_401() {
     let r = s
         .http
         .get(s.url("/api/v1/bootstrap"))
-        .header("Cookie", "aura_session=wrong")
+        .header("Cookie", &format!("aura_session_{}=wrong", s.port))
         .send()
         .await
         .unwrap();
@@ -176,7 +222,12 @@ async fn a_missing_or_wrong_token_gets_401() {
     // WebSocket: pinned Origin but no or wrong cookie
     assert_eq!(ws_status(&s, Some(&s.origin()), None).await, Some(401));
     assert_eq!(
-        ws_status(&s, Some(&s.origin()), Some("aura_session=wrong")).await,
+        ws_status(
+            &s,
+            Some(&s.origin()),
+            Some(&format!("aura_session_{}=wrong", s.port))
+        )
+        .await,
         Some(401)
     );
     // WebSocket without an Origin is refused even with the cookie
@@ -298,7 +349,7 @@ async fn the_token_exchange_sets_a_strict_http_only_cookie_and_csp_is_on_html() 
     assert_eq!(r.status(), 303);
     assert_eq!(r.headers()["location"], "/");
     let c = r.headers()["set-cookie"].to_str().unwrap().to_string();
-    assert!(c.starts_with(&format!("aura_session={}", s.token)), "{c}");
+    assert!(c.starts_with(&s.cookie()), "{c}");
     for part in ["HttpOnly", "SameSite=Strict", "Path=/"] {
         assert!(c.contains(part), "{c}");
     }

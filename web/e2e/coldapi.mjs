@@ -73,7 +73,7 @@ async function server(home) {
   const a = await startAura({ cwd: scratch, env: { ...env, AURA_HOME: home } });
   links.push(performance.now() - t0);
   const u = new URL(a.url);
-  return { a, base: `${u.protocol}//${u.host}`, cookie: `aura_session=${u.searchParams.get("t")}` };
+  return { a, base: `${u.protocol}//${u.host}`, cookie: `aura_session_${u.port}=${u.searchParams.get("t")}` };
 }
 
 async function stop(a) {

@@ -16,7 +16,7 @@ use crate::api::blocking;
 use crate::live::{self, group_of_route_id};
 use crate::recent::{self, Rec};
 use crate::util::{
-    bad, local_offset_secs, midnight_at, now_secs, parse_rfc3339, rfc3339, ApiResult,
+    bad, day_boundaries, local_offset_secs, now_secs, parse_rfc3339, rfc3339, ApiResult,
 };
 use crate::AppState;
 use aura_core::plan_windows::{self, window_json};
@@ -292,12 +292,13 @@ pub struct Input<'a> {
     pub since: &'a str,
     pub now: u64,
     /// Seconds east of UTC.
-    pub offset: i64,
+    pub offset: Option<i64>,
 }
 
 pub fn compute(i: &Input) -> Result<Value, String> {
     let (since, now) = (i.since, i.now);
-    let midnight = midnight_at(now, i.offset);
+    let offset_at = |ts| i.offset.unwrap_or_else(|| local_offset_secs(ts));
+    let (starts, first_date) = day_boundaries(now, offset_at);
     // "7 days" is the seven local days the chart shows (today and the six before it), the same
     // days `rocco-meter spend --since <date>` counts; a rolling 168 hours would add part of an
     // eighth day the chart does not show
@@ -307,9 +308,11 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         _ => return Err("since must be today or 7d".into()),
     };
     let tools = i.tools;
-    let hist_start = midnight.saturating_sub(6 * 86400);
-    let day_of =
-        |ts: u64| (ts >= hist_start).then(|| (((ts - hist_start) / 86400) as usize).min(6));
+    let hist_start = starts[0];
+    let day_of = |ts: u64| {
+        (ts >= hist_start && ts < starts[7])
+            .then(|| starts.partition_point(|start| *start <= ts) - 1)
+    };
 
     type Maps = (
         BTreeMap<String, f64>,
@@ -378,8 +381,8 @@ pub fn compute(i: &Input) -> Result<Value, String> {
             for (d, slot) in meter_day.iter_mut().enumerate() {
                 // a day that ended before the read starts is not known to the ledger; a day it
                 // starts inside is known only from that moment on
-                let start = hist_start + d as u64 * 86400;
-                if l.covers_from < start + 86400 {
+                let start = starts[d];
+                if l.covers_from < starts[d + 1] {
                     *slot = Some((0.0, BTreeMap::new()));
                 }
                 incomplete[d] = l.covers_from > start;
@@ -399,7 +402,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
             }
             ledger_today = meter_day[6].as_ref().map(|m| m.0);
             let partial = l.covers_from > hist_start;
-            let from = rfc3339((l.covers_from.min(now) as i64 + i.offset).max(0) as u64);
+            let from = rfc3339((l.covers_from.min(now) as i64 + offset_at(l.covers_from.min(now))).max(0) as u64);
             ledger_from = Some(from[..16].to_string());
             sources.push(json!({
                 "name": "meter spend.jsonl", "kind": "ledger", "gives": "ledger", "used": true, "rows": n,
@@ -428,7 +431,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     // The meter's report covers ONE day. It stands in for today's aura rows only when that day is
     // today in aura's own zone (the same offset that places midnight); a report for any other
     // day, or one that names none, would count that day's spend again beside aura's earlier rows.
-    let today_day = rfc3339((now as i64 + i.offset).max(0) as u64)[..10].to_string();
+    let today_day = rfc3339(((first_date + 6) * 86400).max(0) as u64)[..10].to_string();
     let meter = tools
         .meter
         .as_ref()
@@ -616,19 +619,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     };
 
     // plan windows: one shared collection (live events, the hub, Codex's app-server and files)
-    let pw = plan_windows::collect(&plan_windows::Inputs {
-        live: i.live_windows.clone(),
-        hub: match &tools.hub {
-            Some(h) => Ok(h),
-            None => Err(tools.hub_error.as_deref()),
-        },
-        codex_live: match &tools.codex_live {
-            Some(c) => Ok(c),
-            None => Err(tools.codex_live_error.as_deref()),
-        },
-        disk_home: i.disk_home.as_deref(),
-        now,
-    });
+    let pw = collect_windows(tools, i.live_windows.clone(), i.disk_home.as_deref(), now);
     sources.extend(pw.sources);
     let (windows, missing) = (pw.windows, pw.missing);
 
@@ -673,8 +664,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     };
     let days: Vec<Value> = (0..7)
         .map(|d| {
-            let day =
-                rfc3339(((hist_start + d as u64 * 86400) as i64 + i.offset + 12 * 3600) as u64);
+            let day = rfc3339(((first_date + d as i64) * 86400).max(0) as u64);
             json!({"day": &day[..10], "charged_usd": h_charged[d],
                    "by_billing": {"metered": h_charged[d]}, "api_value_usd": h_est[d],
                    "incomplete": incomplete[d]})
@@ -741,7 +731,66 @@ pub fn report(home: &Path, since: &str) -> Result<Value, String> {
         disk_home: Some(paths::home()),
         since,
         now,
-        offset: local_offset_secs(now),
+        offset: None,
+    })
+}
+
+fn collect_windows(
+    tools: &Tools,
+    live_windows: Vec<Value>,
+    disk_home: Option<&Path>,
+    now: u64,
+) -> plan_windows::Collected {
+    plan_windows::collect(&plan_windows::Inputs {
+        live: live_windows,
+        hub: match &tools.hub {
+            Some(h) => Ok(h),
+            None => Err(tools.hub_error.as_deref()),
+        },
+        codex_live: match &tools.codex_live {
+            Some(c) => Ok(c),
+            None => Err(tools.codex_live_error.as_deref()),
+        },
+        disk_home,
+        now,
+    })
+}
+
+fn session_windows(st: &AppState, now: u64) -> Vec<Value> {
+    let live_sessions: Vec<Arc<live::Live>> = live::lock(&st.sessions).values().cloned().collect();
+    let mut live_windows = Vec::new();
+    for l in &live_sessions {
+        let provider = providers::display_name(&l.meta.agent);
+        // a live reading belongs to the account the session launched with, captured when it
+        // started; never looked up again for a session that is already running
+        let who = l.meta.launch.as_ref().and_then(|x| x.identity.clone());
+        for w in live::rate_json(&live::lock(&l.state), &provider, now) {
+            let mut j = [window_json(
+                &provider,
+                w["window"].as_str().unwrap_or("?"),
+                w["used_pct"].as_f64().unwrap_or(0.0),
+                w["resets_at"].clone(),
+                w["age_s"].as_u64(),
+                "rate_limit event",
+            )];
+            plan_windows::tag_account(&mut j, who.as_ref());
+            live_windows.extend(j);
+        }
+    }
+    live_windows
+}
+
+pub(crate) fn route_windows(st: &Arc<AppState>) -> Vec<Value> {
+    let state = st.clone();
+    st.cache.route_windows.get(move || {
+        let now = now_secs();
+        collect_windows(
+            &cached_tools(&state),
+            session_windows(&state, now),
+            state.external_tools.then(paths::home).as_deref(),
+            now,
+        )
+        .windows
     })
 }
 
@@ -753,29 +802,9 @@ pub async fn money(State(st): State<Arc<AppState>>, Query(q): Query<MoneyQ>) -> 
     blocking(move || {
         let now = now_secs();
         let tools = cached_tools(&st);
-        let live_sessions: Vec<Arc<live::Live>> =
-            live::lock(&st.sessions).values().cloned().collect();
-        let mut live_windows = Vec::new();
-        for l in &live_sessions {
-            let provider = providers::display_name(&l.meta.agent);
-            // a live reading belongs to the account the session launched with, captured when it
-            // started; never looked up again for a session that is already running
-            let who = l.meta.launch.as_ref().and_then(|x| x.identity.clone());
-            for w in live::rate_json(&live::lock(&l.state), &provider, now) {
-                let mut j = [window_json(
-                    &provider,
-                    w["window"].as_str().unwrap_or("?"),
-                    w["used_pct"].as_f64().unwrap_or(0.0),
-                    w["resets_at"].clone(),
-                    w["age_s"].as_u64(),
-                    "rate_limit event",
-                )];
-                plan_windows::tag_account(&mut j, who.as_ref());
-                live_windows.extend(j);
-            }
-        }
+        let live_windows = session_windows(&st, now);
         compute(&Input {
-            rec: &recent::load(&st.home),
+            rec: &st.records(),
             tools: &tools,
             balances: if st.external_tools {
                 load_balances()
@@ -786,7 +815,7 @@ pub async fn money(State(st): State<Arc<AppState>>, Query(q): Query<MoneyQ>) -> 
             disk_home: st.external_tools.then(paths::home),
             since: &since,
             now,
-            offset: local_offset_secs(now),
+            offset: None,
         })
         .map(Json)
         .map_err(|e| bad(&e))
@@ -810,6 +839,23 @@ fn source_line(s: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::util::midnight_at;
+
+    #[test]
+    fn reporting_days_follow_both_clock_changes() {
+        let t = |day| super::parse_rfc3339(day).unwrap();
+        for (change, now, before, after, hours) in [
+            ("2026-03-08T07:00:00Z", "2026-03-08T17:00:00Z", -5, -4, 23),
+            ("2026-11-01T06:00:00Z", "2026-11-01T17:00:00Z", -4, -5, 25),
+        ] {
+            let (starts, _) = super::day_boundaries(t(now), |ts| {
+                3600 * if ts < t(change) { before } else { after }
+            });
+            assert_eq!(starts[7] - starts[6], hours * 3600);
+            assert_eq!(starts[6] % 86400, (-before * 3600) as u64);
+        }
+    }
+
     use super::*;
     use aura_core::plan_windows::window_meta;
 
@@ -878,7 +924,7 @@ mod tests {
             disk_home: None,
             since,
             now: NOW,
-            offset: 0,
+            offset: Some(0),
         })
         .unwrap()
     }
@@ -1006,7 +1052,7 @@ mod tests {
             disk_home: None,
             since,
             now: parse_rfc3339(now).unwrap(),
-            offset,
+            offset: Some(offset),
         })
         .unwrap()
     }
@@ -1649,7 +1695,7 @@ mod tests {
             disk_home: None,
             since: "today",
             now: NOW,
-            offset: 0,
+            offset: Some(0),
         })
         .unwrap();
         let text = out["balances"].to_string();
@@ -1688,7 +1734,7 @@ mod tests {
             disk_home: None,
             since: "today",
             now: NOW,
-            offset: 0,
+            offset: Some(0),
         })
         .unwrap();
         let bs = d["balances"].as_array().unwrap();
@@ -1733,7 +1779,7 @@ mod tests {
             disk_home: Some(t.path().to_path_buf()),
             since: "today",
             now: NOW,
-            offset: 0,
+            offset: Some(0),
         })
         .unwrap();
         let w = d["plan_windows"]
@@ -1776,7 +1822,7 @@ mod tests {
             disk_home: None,
             since: "today",
             now: NOW,
-            offset: 0,
+            offset: Some(0),
         })
         .unwrap();
         let w = d["plan_windows"]
@@ -1809,7 +1855,7 @@ mod tests {
             disk_home: None,
             since: "today",
             now: NOW,
-            offset: 0,
+            offset: Some(0),
         })
         .unwrap();
         assert!(d["sources"].as_array().unwrap().iter().any(|s| s

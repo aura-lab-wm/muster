@@ -34,7 +34,7 @@ const TURN_CTX_WAIT: Duration = Duration::from_millis(1500);
 enum Pending {
     Initialize,
     ThreadStart,
-    TurnStart,
+    TurnStart(u64),
     Steer,
     Interrupt,
     /// Context inventory, no model call: `config/read`, `skills/list`, one page of
@@ -58,6 +58,13 @@ struct Totals {
     cache_write: u64,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CancelState {
+    None,
+    WaitingForId,
+    Sent,
+}
+
 pub struct CodexAppServer {
     agent: String,
     build: String,
@@ -73,6 +80,8 @@ pub struct CodexAppServer {
     info: SessionInfo,
     turn_id: Option<String>,
     turn_active: bool,
+    turn_generation: u64,
+    cancel: CancelState,
     turn_started: Option<Instant>,
     queue: VecDeque<String>,
     open: Option<(String, Role)>,
@@ -385,6 +394,9 @@ impl CodexAppServer {
             );
         };
         self.turn_active = true;
+        self.turn_id = None;
+        self.turn_generation += 1;
+        self.cancel = CancelState::None;
         self.turn_started = Some(Instant::now());
         self.base = self.last;
         let mut params = json!({
@@ -394,7 +406,29 @@ impl CodexAppServer {
         if let Some(m) = &self.model {
             params["model"] = json!(m);
         }
-        self.request(cx, Pending::TurnStart, "turn/start", params);
+        self.request(
+            cx,
+            Pending::TurnStart(self.turn_generation),
+            "turn/start",
+            params,
+        );
+    }
+
+    fn accept_turn_id(&mut self, id: &str, cx: &mut Ctx) {
+        if self.turn_active && self.turn_id.is_none() {
+            self.turn_id = Some(id.to_owned());
+            self.interrupt_if_ready(cx);
+        }
+    }
+
+    fn interrupt_if_ready(&mut self, cx: &mut Ctx) {
+        if self.cancel == CancelState::WaitingForId {
+            if let (Some(thread), Some(turn)) = (&self.thread_id, &self.turn_id) {
+                let params = json!({"threadId": thread, "turnId": turn});
+                self.cancel = CancelState::Sent;
+                self.request(cx, Pending::Interrupt, "turn/interrupt", params);
+            }
+        }
     }
 
     fn fail(&mut self, cx: &mut Ctx, err: &Value, what: &str) {
@@ -473,7 +507,9 @@ impl CodexAppServer {
                 self.ctx.thread(&r);
                 self.inventory(cx, true);
             }
-            Pending::TurnStart => match error {
+            Pending::TurnStart(generation)
+                if generation != self.turn_generation || !self.turn_active => {}
+            Pending::TurnStart(_) => match error {
                 Some(e) => {
                     self.turn_active = false;
                     self.turn_started = None;
@@ -488,7 +524,7 @@ impl CodexAppServer {
                         .and_then(|r| r.pointer("/turn/id"))
                         .and_then(Value::as_str)
                     {
-                        self.turn_id = Some(t.to_string());
+                        self.accept_turn_id(t, cx);
                     }
                 }
             },
@@ -778,7 +814,7 @@ impl CodexAppServer {
             "model/rerouted" => self.rerouted(p, cx),
             "turn/started" => {
                 if let Some(t) = p.pointer("/turn/id").and_then(Value::as_str) {
-                    self.turn_id = Some(t.to_string());
+                    self.accept_turn_id(t, cx);
                 }
             }
             "turn/completed" => {
@@ -895,6 +931,8 @@ impl Proto for CodexAppServer {
             info: SessionInfo::default(),
             turn_id: None,
             turn_active: false,
+            turn_generation: 0,
+            cancel: CancelState::None,
             turn_started: None,
             queue: VecDeque::new(),
             open: None,
@@ -977,13 +1015,9 @@ impl Proto for CodexAppServer {
                 _ => self.queue.push_back(text),
             },
             Command::Cancel => {
-                if let (Some(tid), Some(turn)) = (self.thread_id.clone(), self.turn_id.clone()) {
-                    self.request(
-                        cx,
-                        Pending::Interrupt,
-                        "turn/interrupt",
-                        json!({"threadId": tid, "turnId": turn}),
-                    );
+                if self.turn_active && self.cancel == CancelState::None {
+                    self.cancel = CancelState::WaitingForId;
+                    self.interrupt_if_ready(cx);
                 }
                 for rid in std::mem::take(&mut self.perm_order) {
                     if let Some(p) = self.perms.remove(&rid) {

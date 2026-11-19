@@ -422,6 +422,18 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: "error", text: ev.message });
       break;
 
+    case "recording_issue":
+      s.items.push({ k: "note", turn: ev.turn ?? s.open ?? s.turns.length, level: "warn", text: ev.message });
+      break;
+
+    case "log_gap": {
+      const range = ev.from !== undefined && ev.to !== undefined
+        ? `Events ${ev.from}–${ev.to} are unavailable.`
+        : `${ev.dropped} events are unavailable.`;
+      s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: "warn", text: range });
+      break;
+    }
+
     case "notice":
       s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: ev.level, text: ev.message });
       break;

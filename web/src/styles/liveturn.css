@@ -25,3 +25,10 @@
   .sx-work-n { padding-left: 8px; }
   .sx-work-n[data-k="think"], .sx-work-keys { display: none; }
 }
+
+@container (max-width: 530px) {
+  .sx-work { flex-wrap: wrap; height: auto; min-height: 32px; gap: 3px 7px; padding: 4px 8px; }
+  .sx-work-st { min-width: 0; }
+  .sx-work-n[data-k] { min-width: 0; padding-left: 7px; }
+  .sx-work-n[data-k="think"]:not(:empty) { display: inline; }
+}

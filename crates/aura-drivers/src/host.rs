@@ -75,6 +75,27 @@ impl Host {
             .kill_on_drop(true);
         #[cfg(unix)]
         c.process_group(0);
+        #[cfg(target_os = "macos")]
+        {
+            // Darwin's pipe() and setting FD_CLOEXEC are separate operations. Another
+            // thread can spawn this long-lived agent between them, keeping an unrelated
+            // command's output pipe open forever. Only the agent's stdio is inherited.
+            // SAFETY: sysconf has no pointer arguments. In the post-fork child fcntl is
+            // async-signal-safe. Mark (do not close) Rust's exec-error pipe as well.
+            let limit = unsafe { libc::sysconf(libc::_SC_OPEN_MAX) };
+            let limit = i32::try_from(limit)
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| std::io::Error::other("cannot determine the descriptor limit"))?;
+            unsafe {
+                c.pre_exec(move || {
+                    for fd in 3..limit {
+                        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                    }
+                    Ok(())
+                });
+            }
+        }
         #[cfg(windows)]
         // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_SUSPENDED: the child only runs once
         // `proc::contain` has put it in its Job Object (and fails closed if it cannot).
@@ -326,6 +347,27 @@ impl Drop for Host {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn the_agent_inherits_only_its_stdio() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let file = tempfile::tempfile().unwrap();
+        // F_DUPFD creates a descriptor without FD_CLOEXEC, as in the window between
+        // another thread's pipe() and its fcntl(). Holding it removes all scheduling luck.
+        let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 100) };
+        assert!(fd >= 100);
+        // SAFETY: the successful duplicate is owned by this test.
+        let held = unsafe { OwnedFd::from_raw_fd(fd) };
+        let argv = vec![
+            "python3".to_string(), "-c".to_string(),
+            "import os, sys\ntry: os.fstat(int(sys.argv[1]))\nexcept OSError: sys.exit(0)\nsys.exit(1)".to_string(),
+            fd.to_string(),
+        ];
+        let mut host = Host::spawn(&argv, &std::env::temp_dir(), &[]).unwrap();
+        drop(held);
+        assert_eq!((&mut host.exit).await.unwrap().code, Some(0));
+    }
 
     fn sh(script: &str) -> Host {
         let argv = ["/bin/sh", "-c", script].map(String::from);

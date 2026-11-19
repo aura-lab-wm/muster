@@ -1,6 +1,5 @@
 // The session screen's right panel: which tab it shows (Session: today's readout; Context: the core sample in full),
-// whether it is shown at all (the split-view button), how wide it is per display class, and when the earlier-sessions
-// rail folds to make room. One small store, so the context bar (in the stage), the panel beside it and the rail agree.
+// whether it is shown at all (the split-view button), how wide it is per display class, including the narrow details sheet. One small store, so the context bar (in the stage), the panel beside it agree.
 // The tab is remembered in this browser; storage can be missing or throw (a private window, blocked site data), then
 // nothing is remembered and the Session tab is the default.
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -32,9 +31,8 @@ export function tabForKey(key: string, cur: RightTab): RightTab | null {
 
 // ---- width per display class ----------------------------------------------------------------------------------------
 // ONE width for the panel, whichever tab is open: switching Session <-> Context never changes its size or folds the
-// rail. The width grows with the window (the Context tab needs room); below 901 px the session screen stacks (the panel
-// is full width under the stage), so no width is set there.
-/** The right panel's width (px), the same on both tabs, per display class; null: the stacked narrow layout. */
+// rail. The width grows with the window (the Context tab needs room); below 901 px details open in a sheet.
+/** The right panel's width (px), the same on both tabs, per display class; null for the narrow details sheet. */
 export function panelWidth(w: number): number | null {
   if (w <= 900) return null;
   if (w < 1512) return 440;
@@ -42,23 +40,9 @@ export function panelWidth(w: number): number | null {
   if (w < 2560) return 600;
   return 720;
 }
-/** The open rail's width (styles/sessions.css .sx-rail): 250 below 1280, else 300. */
-export const railWidth = (w: number): number => (w < 1280 ? 250 : 300);
-/** The narrowest the transcript column may get beside the panel before the rail folds. */
-export const STAGE_MIN = 620;
-/** The screen's fixed horizontal chrome with the rail open: its left margin, the body's padding and the gap (4 × 16). */
-const CHROME = 64;
-/** Does the earlier-sessions rail fold to give the transcript room? Only while the panel is shown and the transcript
- *  would get narrower than STAGE_MIN beside the rail and the panel. It depends on the window, never on the tab. */
-export function railFolds(w: number, panelShown: boolean): boolean {
-  const c = panelWidth(w);
-  if (!panelShown || c == null) return false;
-  return w - railWidth(w) - c - CHROME < STAGE_MIN;
-}
-
 // ---- the store ------------------------------------------------------------------------------------------------------
 interface State { tab: RightTab; shown: boolean; /** bumps when the context bar asks for the Context tab's focus */ focus: number }
-let state: State = { tab: readTab(), shown: true, focus: 0 };
+let state: State = { tab: readTab(), shown: false, focus: 0 };
 const subs = new Set<() => void>();
 const set = (next: Partial<State>) => { state = { ...state, ...next }; subs.forEach((f) => f()); };
 const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f); }; };

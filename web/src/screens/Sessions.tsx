@@ -4,11 +4,12 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { api, ApiError } from "../api/client";
 import type { PermOption, Route, SessionStatus } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
+import { PickerSheet } from "../components/PickerSheet";
 import { Chip, Meter, Rich } from "../components/ui";
 import { StatusStrip } from "../components/StatusStrip";
 import { openContext } from "../state/contextOpen";
 import { barFigures, compactShare, fitCache, sessionCompactShare, tapeLayers } from "../state/coreSample";
-import { panelWidth, railFolds, rightPanel, setPanelView, tabForKey, usePanelView, useRightPanel, useWindowWidth, type RightTab } from "../state/rightPanel";
+import { panelWidth, rightPanel, setPanelView, tabForKey, usePanelView, useRightPanel, useWindowWidth, type RightTab } from "../state/rightPanel";
 import { CorePanel, type PanelView } from "./context/CorePanel";
 import { CoreTape, type TapeSeg } from "./context/Strata";
 import { shellKind } from "../state/menubar";
@@ -121,9 +122,8 @@ export const SessionsScreen = memo(function SessionsScreen({ id, onPalette }: { 
 
   return (
     <div className="sx">
-      <Rail current={current?.id ?? null} />
       <div className="sx-main">
-        <Strip current={current?.id ?? null} />
+        <SessionSwitcher current={current} />
         {current ? (
           <Fragment key={current.id}>
             <div className="sx-body">
@@ -134,7 +134,6 @@ export const SessionsScreen = memo(function SessionsScreen({ id, onPalette }: { 
         ) : (
           <NoSession gone={emptyView(id, sessions) === "gone"} />
         )}
-        <NeedsYouBar />
       </div>
     </div>
   );
@@ -164,92 +163,43 @@ function NoSession({ gone }: { gone: boolean }) {
   );
 }
 
-// ---- earlier sessions: a full-height rail on the left ---------------------------------------
-const Rail = memo(function Rail({ current }: { current: string | null }) {
-  const sessions = useStoreSel((c) => c.sessions);
+function SessionSwitcher({ current }: { current: SessionRow | null }) {
+  const [open, setOpen] = useState(false);
   const agents = useStoreSel((c) => c.agents);
-  const earlier = useMemo(() => sessions.filter(isEnded), [sessions]);
-  // On a narrow window the rail starts folded so the stage keeps room for the composer.
-  const [open, setOpenState] = useState(() => typeof window === "undefined" || window.innerWidth >= 1280);
-  // while the right panel is shown and the transcript would get too narrow, the rail folds (unfolding it then is the
-  // reader's choice and holds until the room comes back). The window decides, never the panel's tab.
-  const { shown: panelShown } = useRightPanel();
-  const squeezed = railFolds(useWindowWidth(), panelShown);
-  const [force, setForce] = useState(false);
-  useEffect(() => { if (!squeezed) setForce(false); }, [squeezed]);
-  const setOpen = (v: boolean) => { setOpenState(v); setForce(v && squeezed); };
-  const [all, setAll] = useState(false);
-  // Folding swaps the list for a button (and back): when the keyboard focus was in the node going away, it moves to the
-  // one that replaces it (the fold button; unfolded, the selected session or the collapse button), never to the page.
-  const folded = !open || (squeezed && !force);
-  const node = useRef<HTMLElement | null>(null);
-  const was = useRef(folded);
-  const carry = useRef(false);
-  if (was.current !== folded) {
-    was.current = folded;
-    carry.current = !!node.current && typeof document !== "undefined" && node.current.contains(document.activeElement);
-  }
-  useLayoutEffect(() => {
-    if (!carry.current) return;
-    carry.current = false;
-    const el = node.current;
-    const to = !el ? null : folded ? el : (el.querySelector<HTMLElement>(".sx-ch[aria-current]") ?? el.querySelector<HTMLElement>(".sx-rail-h button"));
-    to?.focus({ preventScroll: true });
-  }, [folded]);
-  const shown = all || earlier.length <= EARLIER_CAP ? earlier : earlier.slice(0, EARLIER_CAP);
-  // the logs of the rows shown (an ended session rarely has one): a streamed chunk elsewhere does not render the rail
-  const logs = useStoreSel((c) => shown.map((s) => c.logs[s.id]), sameList);
-  const dn = (name: string) => displayOf(agents, name);
-  // With no finished sessions there is nothing to list: the screen gets the whole width.
-  if (earlier.length === 0) return null;
-  if (folded) {
-    return (
-      <button ref={(el) => { node.current = el; }} type="button" className="sx-rail-tab" aria-expanded="false" aria-label={`Earlier sessions, ${earlier.length}`} onClick={() => setOpen(true)}>
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
-        <span>Earlier {earlier.length}</span>
-      </button>
-    );
-  }
+  const sessions = useStoreSel((c) => c.sessions);
+  if (sessions.length === 0) return null;
+  const waiting = sessions.filter((s) => s.needs_you);
+  const nextRequest = waiting.find((s) => s.id !== current?.id) ?? waiting[0];
   return (
-    <aside ref={(el) => { node.current = el; }} className="sx-rail" aria-label="Earlier sessions">
-      <div className="sx-rail-h">
-        <span className="sx-rail-t">Earlier <span className="cnt">{earlier.length}</span></span>
-        <button type="button" className="sx-ib" aria-label={`Earlier sessions, ${earlier.length}, collapse`} onClick={() => setOpen(false)}>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m10 3-5 5 5 5" /></svg>
-        </button>
-      </div>
-      <div className="sx-rail-list">
-        {earlier.length === 0 && <div className="sx-rail-none">Finished sessions appear here.</div>}
-        {shown.map((s, i) => <Channel key={s.id} s={s} sel={s.id === current} name={dn(s.agent)} log={logs[i]} />)}
-        {earlier.length > EARLIER_CAP && (
-          <button type="button" className="btn sm sx-earlier-more" aria-expanded={all} onClick={() => setAll((v) => !v)}>{all ? "Show fewer" : `Show all ${earlier.length}`}</button>
-        )}
-      </div>
-    </aside>
+    <header className="sx-heading">
+      <button type="button" className="btn" aria-label="Switch session" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>Sessions ▾</button>
+      {current && <h1>{current.title?.trim() || `${displayOf(agents, current.agent)} session`}</h1>}
+      {nextRequest && <a className="btn sx-waiting" href={href("sessions", nextRequest.id)} aria-label={`Review request from ${displayOf(agents, nextRequest.agent)}`}>{waiting.length} waiting</a>}
+      {open && <PickerSheet title="Switch session" close={() => setOpen(false)}><SessionGroups current={current?.id ?? null} close={() => setOpen(false)} /></PickerSheet>}
+    </header>
   );
-});
+}
 
-// ---- live channel strip: only when something is running -------------------------------------
-const Strip = memo(function Strip({ current }: { current: string | null }) {
+function SessionGroups({ current, close }: { current: string | null; close: () => void }) {
   const sessions = useStoreSel((c) => c.sessions);
   const agents = useStoreSel((c) => c.agents);
+  const [all, setAll] = useState(false);
+  const live = sessions.filter((s) => !isEnded(s));
+  const earlier = sessions.filter(isEnded);
+  const listed = [...live, ...(all ? earlier : earlier.slice(0, EARLIER_CAP))];
+  const logs = useStoreSel((c) => listed.map((s) => c.logs[s.id]), sameList);
   const inbox = useStoreSel((c) => inboxOf(c.sessions, c.logs), sameReqs);
-  const hidden = useHiddenRequests();
-  // A session whose requests were all just answered reads "Answering…" until the server confirms.
-  const answering = answeringSessions(inbox, hidden);
-  const live = useMemo(() => sessions.filter((s) => !isEnded(s)), [sessions]);
-  const logs = useStoreSel((c) => live.map((s) => c.logs[s.id]), sameList);
-  const dn = (name: string) => displayOf(agents, name);
-  if (live.length === 0) return null;
-  return (
-    <nav className="sx-strip" aria-label="Sessions">
-      <div className="sx-chs">
-        {live.map((s, i) => <Channel key={s.id} s={s} n={i + 1} sel={s.id === current} name={dn(s.agent)} log={logs[i]} answering={answering.has(s.id)} />)}
-      </div>
-      <button type="button" className="sx-new" onClick={() => go("start")}><b aria-hidden="true">+</b><span>New session <kbd>⌘T</kbd></span></button>
-    </nav>
-  );
-});
+  const answering = answeringSessions(inbox, useHiddenRequests());
+  return <nav className="sx-switchlist" aria-label="Sessions" onClick={(e) => { if ((e.target as HTMLElement).closest("a")) close(); }}>
+    {listed.map((s, i) => (
+      <Fragment key={s.id}>
+        {(i === 0 || i === live.length) && <h3>{isEnded(s) ? "Earlier sessions" : "Live sessions"}</h3>}
+        <Channel s={s} n={isEnded(s) ? undefined : i + 1} sel={s.id === current} name={displayOf(agents, s.agent)} log={logs[i]} answering={answering.has(s.id)} />
+      </Fragment>
+    ))}
+    {earlier.length > EARLIER_CAP && <button className="btn" onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${earlier.length} earlier sessions`}</button>}
+  </nav>;
+}
 
 /** One session row. Memoised: it renders again only when its own session, log or selection changes. */
 const Channel = memo(function Channel({ s, n, sel, name, log, answering = false }: { s: SessionRow; n?: number; sel: boolean; name: string; log: SessionState | undefined; answering?: boolean }) {
@@ -316,7 +266,7 @@ const Channel = memo(function Channel({ s, n, sel, name, log, answering = false 
 });
 
 // ---- needs-you bar ---------------------------------------------------------------------------
-const NeedsYouBar = memo(function NeedsYouBar() {
+const NeedsYouBar = memo(function NeedsYouBar({ current }: { current: string }) {
   const sessions = useStoreSel((c) => c.sessions);
   const agents = useStoreSel((c) => c.agents);
   const { say } = useStoreActions();
@@ -335,11 +285,12 @@ const NeedsYouBar = memo(function NeedsYouBar() {
   const name = sum ? displayOf(agents, sum.agent) : session;
   const liveSessions = sessions.filter((s) => !isEnded(s));
   const idx = liveSessions.findIndex((s) => s.id === session);
+  if (session !== current) return null;
   const opts = perm.options;
   const decide = (opt: PermOption) => void pending.run(`${session}:${perm.id}:${opt}`, () => answerRequest(api.permission, session, perm.id, perm.t, opt, say));
   const anyBusy = pending.busy();
   const label = (opt: PermOption, text: string) => (pending.busy(`${session}:${perm.id}:${opt}`) ? pendingWord(opt) : text);
-  const go_ = (dir: 1 | -1) => { const r = stepRequest(inbox, shown.index, dir); if (r) selectRequest({ session: r.session, perm: r.perm.id }); };
+  const go_ = (dir: 1 | -1) => { const r = stepRequest(inbox, shown.index, dir); if (r) { selectRequest({ session: r.session, perm: r.perm.id }); if (r.session !== current) go("sessions", r.session); } };
   return (
     <section className={`sx-need${leaving ? " leaving" : ""}`} aria-label="Needs you" aria-hidden={leaving || undefined} data-perm={perm.id} data-session={session}>
       <span className="tri" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 1.5 15 14H1z" fill="currentColor" /><rect x="7.2" y="6" width="1.6" height="4.2" fill="var(--panel)" /><rect x="7.2" y="11" width="1.6" height="1.6" fill="var(--panel)" /></svg></span>
@@ -373,13 +324,14 @@ function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState 
   const ended = isEnded(summary);
   const turnN = ended ? Math.max(summary.turns, log?.turns.length ?? 0) : (log?.turns.length ?? summary.turns);
   return (
-    <main className="sx-stage" aria-label={`Session ${displayOf(agents, summary.agent)}`}>
+    <main className="sx-stage" data-session-id={summary.id} aria-label={`Session ${displayOf(agents, summary.agent)}`}>
       {ended && (
         <div className="sx-eyebrow lbl" data-testid="ended-head"><i className="sx-led off" aria-hidden="true" /><span>{sessionHeadline(summary, turnN)}</span></div>
       )}
       <RouteLine summary={summary} route={route} agentName={displayOf(agents, summary.agent)} version={agent?.version ?? null} log={log} />
       <Tape summary={summary} log={log} />
       <Transcript summary={summary} log={log} hist={hist} agentName={displayOf(agents, summary.agent).split(" ")[0]} />
+      <NeedsYouBar current={summary.id} />
       {ended ? <EndedBar summary={summary} route={route} /> : <Composer summary={summary} log={log} routes={doc?.routes ?? NO_ROUTES} route={route} />}
       {!ended && summary.agent === "claude" && <StatusStrip key={summary.id} session={summary.id} />}
     </main>
@@ -389,8 +341,9 @@ function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState 
 function SplitToggle() {
   const { shown } = useRightPanel();
   return (
-    <button type="button" className={`sx-ib${shown ? " on" : ""}`} aria-label="Split view" aria-pressed={shown} title="Split view ⌘\" onClick={() => rightPanel.toggleShown()}>
+    <button type="button" className={`sx-ib${shown ? " on" : ""}`} aria-label="Session details" aria-pressed={shown} title="Session details" onClick={() => rightPanel.toggleShown()}>
       <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><rect x="2" y="3" width="12" height="10" /><path d="M9.5 3v10" /></svg>
+      <span>Details</span>
     </button>
   );
 }
@@ -687,6 +640,7 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
 /** What the transcript pane shows while there is no log: loading, no transcript, or the turn records. */
 function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefined }) {
   const ended = isEnded(summary);
+  if (hist === "empty") return <section className="sx-pane" aria-label="Transcript">The transcript contains no events.</section>;
   if (hist === "error") return <section className="sx-pane" aria-label="Transcript">The transcript could not be loaded. It loads again when the connection is back.</section>;
   if (!ended) {
     return hist === "none" ? <section className="sx-pane" aria-label="Transcript">No messages yet. Send a prompt below.</section> : <TranscriptSkeleton />;
@@ -704,7 +658,9 @@ function LegacyTurns({ summary }: { summary: SessionRow }) {
   return (
     <section className="sx-pane" aria-label="Transcript">
       <div data-testid="no-transcript" style={{ padding: "12px 14px", background: "var(--sunken)", boxShadow: "inset 3px 0 0 var(--line-2)", color: "var(--ink-2)", fontSize: 14, lineHeight: 1.5 }}>
-        No transcript was recorded for this session; it ran before aura kept transcripts.
+        {summary.recording_issues && "transcript" in summary.recording_issues
+          ? "The transcript could not be saved. Turn records are shown below."
+          : "No saved transcript is available for this session."}
       </div>
       <div className="lbl" style={{ margin: "22px 0 8px", color: "var(--ink)" }}>Turns that were recorded</div>
       {error && <div role="alert" style={{ color: "var(--del-ink)", fontSize: 13.5 }}>{error}</div>}
@@ -800,7 +756,7 @@ function TraceTable({ rows, turn, lastT, over: sessionOver = false }: { rows: Tr
   const over = sessionOver || turn.endT != null;
   const span = (turn.endT ?? lastT) - turn.startT;
   return (
-    <div className="sx-tt" role="table" aria-label="Steps this turn">
+    <div className="sx-tt sx-trace" role="table" aria-label="Steps this turn">
       <div role="row" className="row h">
         <span role="columnheader">#</span><span role="columnheader">Step</span><span role="columnheader">Target</span>
         <span role="columnheader">Time · {seconds(span)}</span><span role="columnheader" style={{ textAlign: "right" }}>Result</span>
@@ -812,16 +768,16 @@ function TraceTable({ rows, turn, lastT, over: sessionOver = false }: { rows: Tr
         const lv = r.endMs == null && !over;
         return (
           <div role="row" className={`row${th ? " th" : ""}${lv ? " lv" : ""}`} key={r.id}>
-            <span className="a">{pad2(r.n)}</span>
-            <span className={`sk${th ? " dim" : ""}`}>{stepOf(r)}</span>
+            <span role="cell" className="a">{pad2(r.n)}</span>
+            <span role="cell" className={`sk${th ? " dim" : ""}`}>{stepOf(r)}</span>
             {r.kind === "thought"
-              ? <span className="tg it" title={r.title}>{r.title}</span>
-              : <span className="tg" title={r.title}>{r.target}</span>}
-            <span className="tc">
+              ? <span role="cell" className="tg it" title={r.title}>{r.title}</span>
+              : <span role="cell" className="tg" title={r.title}>{r.target}</span>}
+            <span role="cell" className="tc">
               <span className="sx-trk" aria-hidden="true"><i className={lv ? "lv" : undefined} style={{ left: `${g.left * 100 * (1 - g.width)}%`, width: `${g.width * 100}%` }} /></span>
               <span className="dur">{seconds(Math.max(0, dur))}</span>
             </span>
-            <span className="r">{resultOf(r, over)}</span>
+            <span role="cell" className="r">{resultOf(r, over)}</span>
           </div>
         );
       })}
@@ -958,7 +914,7 @@ const Readout = memo(function Readout({ summary, log: given, hist }: { summary: 
   useEffect(() => () => setPanelView(summary.id, null), [summary.id]);
   const onView = useCallback((v: PanelView | null) => setPanelView(summary.id, v), [summary.id]);
   const pv = usePanelView(summary.id);
-  if (!shown) return <aside className="sx-readout" aria-label="Readout" style={{ width: 0, padding: 0, borderLeft: 0 }} />;
+  if (!shown) return null;
   const ctx = tab === "context";
   const pick = (t: RightTab) => { rightPanel.setTab(t); tabs.current[t]?.focus({ preventScroll: true }); };
   const onKey = (e: React.KeyboardEvent) => {
@@ -968,7 +924,7 @@ const Readout = memo(function Readout({ summary, log: given, hist }: { summary: 
   const size = log.context?.size ?? summary.context?.size ?? null;
   // the tab's figure is the bar's: the open panel's own core while it is open, the session's usage otherwise
   const p = ctx && pv && pv.max > 0 ? Math.round(pct(pv.total, pv.max)) : size ? Math.round(pct(log.context?.used ?? summary.context?.used ?? 0, size)) : null;
-  return (
+  const panel = (
     <aside className={`sx-readout${ctx ? " ctx" : ""}`} aria-label="Readout" style={w != null ? { width: w } : undefined} onKeyDown={onKey} data-testid="readout">
       <div className="sx-tabs" role="tablist" aria-label="Side panel">
         {(["session", "context"] as const).map((t) => (
@@ -998,6 +954,7 @@ const Readout = memo(function Readout({ summary, log: given, hist }: { summary: 
       )}
     </aside>
   );
+  return w === null ? <PickerSheet title="Session details" close={() => rightPanel.toggleShown()}>{panel}</PickerSheet> : panel;
 });
 
 /** The cache, on the shared clock: `text(left ms | null)` re-renders its reader only when it changes, and the clock
@@ -1237,7 +1194,6 @@ function EventsSec({ log, summary, recorded }: { log: SessionState; summary: Ses
       </summary>
       {!recorded && <div className="sx-fine">No events were recorded for this session.</div>}
       {open && <div className="sx-ev-grid">{counts.sort((a, b) => b[1] - a[1]).map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11.5 }}>{k}</span><b>{COUNT.format(n)}</b></div>)}</div>}
-      <div className="sx-fine">Nothing an agent sends is dropped; unknown events are counted here.</div>
       {recorded && isEnded(summary) && <div className="code sx-fine" style={{ overflowWrap: "anywhere" }}>aura sessions show {summary.id.slice(0, 8)}</div>}
     </details>
   );

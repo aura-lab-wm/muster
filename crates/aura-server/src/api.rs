@@ -33,11 +33,11 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 pub async fn bootstrap(State(st): St) -> ApiResult {
     let cwd = st.cwd_default.clone();
-    let aura_home = st.home.clone();
+    let source = st.clone();
     let (branch, folder) = blocking(move || {
         (
             crate::util::git_branch(&cwd),
-            recent::default_folder(&recent::load(&aura_home), &aura_core::paths::home()),
+            recent::default_folder(&source.records(), &aura_core::paths::home()),
         )
     })
     .await?;
@@ -51,19 +51,6 @@ pub async fn bootstrap(State(st): St) -> ApiResult {
         "branch": branch,
         "theme": "system",
     })))
-}
-
-/// The plan windows `/money` reports, read through the same handler so the two cannot disagree.
-async fn money_windows(st: &Arc<AppState>) -> Vec<Value> {
-    let Ok(q) =
-        Query::<crate::money::MoneyQ>::try_from_uri(&axum::http::Uri::from_static("/?since=today"))
-    else {
-        return Vec::new();
-    };
-    let Ok(Json(v)) = crate::money::money(State(st.clone()), q).await else {
-        return Vec::new();
-    };
-    v["plan_windows"].as_array().cloned().unwrap_or_default()
 }
 
 pub async fn agents(State(st): St) -> ApiResult {
@@ -216,9 +203,9 @@ pub async fn routes(State(st): St, Query(q): Query<RoutesQ>) -> ApiResult {
     let Some(name) = q.agent else {
         return Err(bad("agent is required"));
     };
-    let windows = money_windows(&st).await;
     let build_q = q.build;
     blocking(move || {
+        let windows = crate::money::route_windows(&st);
         let m = st.reg.get(&name).ok_or_else(|| {
             not_found(format!(
                 "unknown agent {}",
@@ -670,6 +657,7 @@ pub async fn fleet(State(st): St) -> ApiResult {
             &st.inventory(),
             &st.home,
             &tools,
+            &st.records(),
             &|| st.gateway(),
         ))
     })
@@ -683,6 +671,7 @@ pub(crate) fn fleet_doc(
     inv: &doctor::Inventory,
     aura_home: &FsPath,
     tools: &crate::money::Tools,
+    rec: &std::collections::BTreeMap<String, recent::Rec>,
     gateway: &dyn Fn() -> routes::Gateway,
 ) -> Value {
     {
@@ -691,7 +680,6 @@ pub(crate) fn fleet_doc(
             .as_ref()
             .and_then(aura_core::accounts::hub_identity);
         let acct_env = aura_core::accounts::Env::from_process();
-        let rec = recent::load(aura_home);
         let week_ago = now_secs().saturating_sub(7 * 86400);
         let rows: Vec<Value> = reg
             .agents
@@ -772,12 +760,22 @@ pub async fn session_detail(State(st): St, Path(id): Path<String>) -> ApiResult 
     if let Some(l) = st.live(&id) {
         let mut v = detail(&l.meta, &lock(&l.state));
         let cwd = PathBuf::from(l.meta.cwd.clone());
-        v["branch"] = json!(blocking(move || crate::util::git_branch(&cwd)).await?);
+        let home = st.home.clone();
+        let (branch, recorded) = blocking(move || {
+            (
+                crate::util::git_branch(&cwd),
+                transcript::exists(&home, &id),
+            )
+        })
+        .await?;
+        v["branch"] = json!(branch);
+        v["recorded"] = json!(recorded);
         return Ok(Json(v));
     }
-    let (home, reg) = (st.home.clone(), st.reg.clone());
     blocking(move || {
-        recorded_detail(&reg, &home, &id)
+        st.records()
+            .get(&id)
+            .map(|r| recorded_detail(&st.reg, &st.home, &id, r))
             .map(Json)
             .ok_or_else(|| not_found("no such session"))
     })
@@ -790,14 +788,49 @@ pub(crate) fn recorded_detail(
     reg: &aura_core::registry::Registry,
     home: &FsPath,
     id: &str,
-) -> Option<Value> {
-    recent::load(home).get(id).map(|r| {
-        let mut v = recent::detail(reg, home, id, r);
-        if let Some(c) = v["cwd"].as_str() {
-            v["branch"] = json!(crate::util::git_branch(FsPath::new(c)));
+    r: &recent::Rec,
+) -> Value {
+    let mut v = recent::detail(reg, home, id, r);
+    if let Some(c) = v["cwd"].as_str() {
+        v["branch"] = json!(crate::util::git_branch(FsPath::new(c)));
+    }
+    v
+}
+
+/// A disk prefix and the captured live tail share sequence numbers. The tail is
+/// authoritative where they overlap. Represent holes with an item whose cursor is the
+/// last unavailable event, so even a one-item page can advance across a gap.
+fn merge_replay(since: u64, limit: usize, disk: Vec<Value>, tail: Vec<Value>) -> Vec<Value> {
+    let first_live = tail
+        .first()
+        .and_then(|e| e["seq"].as_u64())
+        .unwrap_or(u64::MAX);
+    let prefix = disk
+        .into_iter()
+        .take_while(|e| e["seq"].as_u64().is_some_and(|s| s < first_live))
+        .filter(|e| e["type"] != "log_truncated");
+    let mut cursor = since;
+    let mut rows = Vec::new();
+    for row in prefix.chain(tail) {
+        let Some(seq) = row["seq"].as_u64().filter(|n| *n > cursor) else {
+            continue;
+        };
+        let gap = row["type"] == "log_gap";
+        let end = if gap { seq } else { seq - 1 };
+        if cursor < end {
+            rows.push(
+                json!({"type":"log_gap","seq":end,"from":cursor+1,"to":end,"dropped":end-cursor}),
+            );
         }
-        v
-    })
+        if !gap && rows.len() < limit {
+            rows.push(row);
+        }
+        if rows.len() == limit {
+            break;
+        }
+        cursor = seq;
+    }
+    rows
 }
 
 #[derive(Deserialize)]
@@ -814,29 +847,49 @@ pub async fn session_events(
     let since = q.since.unwrap_or(0);
     let limit = q.limit.unwrap_or(5000).clamp(1, 20_000);
     if let Some(l) = st.live(&id) {
-        let s = lock(&l.state);
-        let events: Vec<Value> = s
-            .log
-            .iter()
-            .filter(|e| e["seq"].as_u64().unwrap_or(0) > since)
-            .take(limit)
-            .cloned()
-            .collect();
+        let tail: Vec<Value> = {
+            let state = lock(&l.state);
+            state
+                .log
+                .iter()
+                .filter(|e| e["seq"].as_u64().unwrap_or(0) > since)
+                .take(limit)
+                .cloned()
+                .collect()
+        };
+        let missing = tail
+            .first()
+            .and_then(|r| r["seq"].as_u64())
+            .is_some_and(|first| first > since.saturating_add(1));
+        let home = st.home.clone();
+        let (recorded, disk) = blocking(move || {
+            if missing {
+                let page = transcript::read(&home, &id, since, limit + 1);
+                (page.is_some(), page.map(|p| p.events).unwrap_or_default())
+            } else {
+                (transcript::exists(&home, &id), Vec::new())
+            }
+        })
+        .await?;
+        let events = merge_replay(since, limit, disk, tail);
+        let truncated = events.iter().any(|r| r["type"] == "log_gap");
         let next = events
             .last()
             .and_then(|e| e["seq"].as_u64())
             .unwrap_or(since);
         return Ok(Json(
-            json!({"events": events, "next": next, "live": true, "recorded": true, "truncated": false}),
+            json!({"events": events, "next": next, "live": true, "recorded": recorded, "truncated": truncated}),
         ));
     }
     // A session from an earlier process: its events come from the transcript file, with the same
     // paging and shape as a live one. `recorded: false` = it ran before aura kept transcripts.
-    let home = st.home.clone();
     let page = blocking(move || {
-        recent::load(&home)
-            .contains_key(&id)
-            .then(|| transcript::read(&home, &id, since, limit))
+        // A readable transcript remains recoverable even when its launch ledger write failed.
+        if let Some(page) = transcript::read(&st.home, &id, since, limit) {
+            Some(Some(page))
+        } else {
+            st.records().contains_key(&id).then_some(None)
+        }
     })
     .await?;
     match page {
@@ -967,7 +1020,13 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
             &st.claude_home,
             &planned.spec.cwd,
         ));
-    live::lock(&st.sessions).insert(id.clone(), lv.clone());
+    {
+        let mut sessions = live::lock(&st.sessions);
+        if *st.shutdown.borrow() {
+            return Err(conflict("the server is stopping"));
+        }
+        sessions.insert(id.clone(), lv.clone());
+    }
     drop(slot);
     let (out_tx, rx) = mpsc::channel(1024);
     tokio::spawn(pump(st.clone(), lv.clone(), rx));
@@ -1000,6 +1059,9 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         };
         lock(&lv.state).opened = state;
         lv.ready.send_replace(state);
+        if state == FAILED {
+            finalize(&st4, &lv, false);
+        }
         st4.publish_sessions();
     });
     st.publish_sessions();
@@ -1054,7 +1116,7 @@ impl Drop for Slot {
 fn prune_closed_in(m: &mut std::collections::BTreeMap<String, Arc<Live>>) {
     let dead: Vec<String> = m
         .iter()
-        .filter(|(_, l)| matches!(lock(&l.state).status(), "done" | "exited" | "error"))
+        .filter(|(_, l)| l.finalization.get().is_some_and(|r| r.borrow().is_some()))
         .map(|(k, _)| k.clone())
         .collect();
     for k in dead {
@@ -1120,6 +1182,10 @@ async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
                     // a restart's first init confirms the conversation it resumed
                     crate::ctxedit::on_event(&st, &lv, &ev);
                     ctx.note(&st, &lv);
+                    // A restart on probation withholds its exit until the driver confirms it.
+                    if matches!(ev.body, aura_core::event::Body::Exited { .. }) {
+                        finalize(&st, &lv, false);
+                    }
                 }
                 None => break,
             },
@@ -1139,6 +1205,7 @@ async fn pump(st: Arc<AppState>, lv: Arc<Live>, mut rx: mpsc::Receiver<Event>) {
             s.active = false;
         }
     }
+    lv.drained.send_replace(true);
     // the session ended: `live` changed
     ctx.fire(&st, &lv);
     let st2 = st.clone();
@@ -1400,39 +1467,85 @@ pub async fn set_model(State(st): St, Path(id): Path<String>, Json(b): Json<Mode
     Ok(Json(json!({"ok": true, "route": new_id})))
 }
 
+/// Start once and let callers wait independently of the lifetime of their HTTP request.
+pub(crate) fn finalize(
+    st: &Arc<AppState>,
+    lv: &Arc<Live>,
+    explicit: bool,
+) -> tokio::sync::watch::Receiver<Option<Result<(), String>>> {
+    lv.finalization
+        .get_or_init(|| {
+            let (tx, rx) = tokio::sync::watch::channel(None);
+            let (st, lv) = (st.clone(), lv.clone());
+            tokio::spawn(async move {
+                let mut ready = lv.ready.subscribe();
+                let _ = ready.wait_for(|v| *v != live::STARTING).await;
+                let session = lv.session.lock().await.take();
+                let result = match session {
+                    Some(s) => s.close().await.map(|_| ()).map_err(|e| format!("{e:#}")),
+                    None => Ok(()), // the handshake already ended and drained its own driver
+                };
+                let mut drained = lv.drained.subscribe();
+                let _ = drained.wait_for(|v| *v).await;
+                {
+                    let mut state = lock(&lv.state);
+                    if result.is_err() {
+                        state.fatal = true;
+                        state.exited = true;
+                    } else if explicit && !state.fatal && state.opened == OPEN {
+                        state.mark_closed();
+                    }
+                }
+                let st2 = st.clone();
+                let _ = blocking(move || st2.refresh_recent()).await;
+                if let Err(error) = &result {
+                    let mut errors = lock(&st.close_errors);
+                    errors.push_back((lv.meta.id.clone(), error.clone()));
+                    if errors.len() > 100 {
+                        errors.pop_front();
+                    }
+                }
+                tx.send_replace(Some(result));
+                st.publish_sessions();
+            });
+            rx
+        })
+        .clone()
+}
+
 pub async fn close(State(st): St, Path(id): Path<String>) -> ApiResult {
-    let lv = get_live(&st, &id)?;
-    let taken = lv.session.lock().await.take();
-    let Some(s) = taken else {
-        // Nothing to close once the session has ended: closed already, the agent exited, or it
-        // never opened (a failed start). A quiet 200, so a client that closes twice never errors.
-        let ended = {
-            let g = lock(&lv.state);
-            g.closed || g.exited || g.opened == crate::live::FAILED
-        };
-        return if ended {
-            Ok(Json(json!({"ok": true})))
-        } else {
-            Err(conflict("the session is not open"))
-        };
-    };
-    lock(&lv.state).mark_closed();
-    st.publish_sessions();
-    let r = tokio::time::timeout(std::time::Duration::from_secs(20), s.close()).await;
-    let st2 = st.clone();
-    let _ = blocking(move || st2.refresh_recent()).await;
-    st.publish_sessions();
-    match r {
-        Ok(_) => Ok(Json(json!({"ok": true}))),
-        Err(_) => Err(conflict("the agent did not exit in time")),
+    if let Some(lv) = st.live(&id) {
+        let mut rx = finalize(&st, &lv, true);
+        let result = rx
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| conflict("session finalization stopped"))?
+            .clone()
+            .expect("waited for finalization");
+        result.map_err(conflict)?;
+    } else {
+        if let Some((_, error)) = lock(&st.close_errors).iter().find(|(key, _)| key == &id) {
+            return Err(conflict(error));
+        }
+        // A retry after the live entry was evicted sees its durable terminal result.
+        let row = blocking(move || st.records().get(&id).map(|r| r.launch.clone()))
+            .await?
+            .filter(|r| !r["end"].is_null())
+            .ok_or_else(|| not_found("no such ended session"))?;
+        if let Some(error) = row["exit"]["close_error"].as_str() {
+            return Err(conflict(error));
+        }
     }
+    Ok(Json(json!({"ok": true})))
 }
 
 fn session_cwd(st: &AppState, id: &str) -> Option<PathBuf> {
     if let Some(l) = st.live(id) {
         return Some(PathBuf::from(&l.meta.cwd));
     }
-    recorded_cwd(&st.home, id)
+    st.records().get(id)?.launch["cwd"]
+        .as_str()
+        .map(PathBuf::from)
 }
 
 /// The folder a recorded session ran in, from its launch row.
@@ -1557,10 +1670,39 @@ pub async fn undo(State(st): St, Path(id): Path<String>, Json(b): Json<UndoBody>
                 cwd.display()
             )));
         }
+        // The exclusive worktree lease inside undo covers other sessions and CLI processes.
         let r = snapshot::undo(&cwd, &id, &b.turn.to_string(), false).map_err(ge)?;
         Ok(Json(
             json!({"ok": true, "redo_ref": r.pre_undo_label, "restored": r.restored, "removed": r.removed}),
         ))
     })
     .await?
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+
+    fn events(seqs: &[u64]) -> Vec<Value> {
+        seqs.iter()
+            .map(|n| json!({"type":"chunk","seq":n}))
+            .collect()
+    }
+
+    #[test]
+    fn replay_backfills_the_prefix_and_only_reports_unrecoverable_intervals() {
+        let disk = events(&[1, 2, 3, 4]);
+        let tail = events(&[3, 4, 5]);
+        assert_eq!(merge_replay(0, 10, disk, tail), events(&[1, 2, 3, 4, 5]));
+        let mut disk = events(&[2]);
+        disk.push(json!({"seq":3, "type":"log_truncated"}));
+        let recovered = merge_replay(1, 10, disk, events(&[5, 6]));
+        assert_eq!(
+            recovered[1],
+            json!({"type":"log_gap", "seq":4, "from":3, "to":4, "dropped":2})
+        );
+        assert_eq!(recovered[2..], events(&[5, 6]));
+        assert_eq!(merge_replay(2, 1, vec![], events(&[5]))[0]["seq"], 4);
+        assert_eq!(merge_replay(4, 1, vec![], events(&[5])), events(&[5]));
+    }
 }

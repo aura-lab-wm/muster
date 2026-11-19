@@ -75,7 +75,8 @@ jobs:
           code=$?
           cat selftest.out
           echo "SELFTEST_EXIT=$code"
-          exit $code
+          if [ "$code" -ne 0 ]; then exit "$code"; fi
+          grep -q "^server: aura-server on " selftest.out
       # macOS only: creates the menu bar item (no window, no Dock icon), cycles its three states, exits 0.
       - name: Selftest the menu bar item (no window is created)
         if: runner.os == 'macOS'

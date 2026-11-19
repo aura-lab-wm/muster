@@ -73,3 +73,13 @@
   .chrome .nav { overflow-x: auto; order: 5; flex: 1 0 100%; height: 42px; margin: 0 -12px; padding: 0 8px; border-top: 1px solid var(--chrome-line); }
   .chrome .nav a { height: 32px; white-space: nowrap; }
 }
+
+@media (max-width: 900px) {
+  .chrome .search { display: inline-flex; flex: 0 0 38px; align-items: center; justify-content: center; padding: 0; height: 36px; }
+  .chrome .search span, .chrome .search kbd { display: none; }
+}
+@media (max-width: 480px) {
+  .chrome { column-gap: 6px; }
+  .chrome > .btn { padding-inline: 8px; }
+  .chrome > .btn kbd { display: none; }
+}

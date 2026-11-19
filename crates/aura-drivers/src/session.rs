@@ -15,7 +15,7 @@ fn acp_route_is(want: &str, got: &str) -> bool {
     !want.trim().is_empty() && !aura_core::denylist::is_banned(got) && canon(want) == canon(got)
 }
 use crate::{timing, AnyDriver, Command, Driver, ExitInfo, SessionInfo};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use aura_core::event::{Body, ErrorKind, Event, EventMasker};
 use aura_core::record::{self, Launch, TurnRecorder};
 use aura_core::snapshot;
@@ -47,7 +47,8 @@ struct Hub {
     seq: u64,
     masker: EventMasker,
     transcript: Option<Transcript>,
-    out: mpsc::Sender<Event>,
+    out: Option<mpsc::Sender<Event>>,
+    recording_issues: std::collections::BTreeMap<String, Option<u32>>,
     opened: Instant,
 }
 
@@ -60,7 +61,11 @@ impl Hub {
             if let Some(t) = &self.transcript {
                 t.append(&e);
             }
-            open &= self.out.send(e).await.is_ok();
+            if let Some(out) = &self.out {
+                open &= out.send(e).await.is_ok();
+            } else {
+                return false;
+            }
         }
         open
     }
@@ -72,13 +77,50 @@ impl Stream {
             seq: 0,
             masker: EventMasker::new(),
             transcript,
-            out,
+            out: Some(out),
+            recording_issues: Default::default(),
             opened: Instant::now(),
         })))
     }
 
+    /// Keep a bounded warning per store, including the first affected turn when known.
+    async fn recording_issue(&self, session: &str, store: &str, turn: Option<u32>, message: &str) {
+        let mut h = self.0.lock().await;
+        if h.recording_issues.contains_key(store) {
+            return;
+        }
+        h.recording_issues.insert(store.into(), turn);
+        let t = h.opened.elapsed().as_millis() as u64;
+        let event = Event::new(
+            session,
+            t,
+            Body::RecordingIssue {
+                store: store.into(),
+                turn,
+                message: message.into(),
+            },
+        );
+        let rows = h.masker.push(event);
+        h.deliver(rows).await;
+    }
+
+    async fn check_transcript(&self, session: &str) {
+        let reason = self
+            .0
+            .lock()
+            .await
+            .transcript
+            .as_ref()
+            .and_then(Transcript::failure);
+        if let Some(reason) = reason {
+            self.recording_issue(session, "transcript", None, reason)
+                .await;
+        }
+    }
+
     /// Mask, number, record and deliver one event. `false` = nobody receives events any more.
     pub async fn emit(&self, e: Event) -> bool {
+        self.check_transcript(&e.session).await;
         let mut h = self.0.lock().await;
         let evs = h.masker.push(e);
         h.deliver(evs).await
@@ -384,6 +426,8 @@ struct Runner {
     /// Whether `cwd` is a git work tree: the answer, or the check still running.
     git: GitCheck,
     snap_lock: SnapLock,
+    /// Held from prompt admission until the final tree has been captured.
+    turn_lease: Arc<Mutex<Option<std::fs::File>>>,
     /// The last turn's snapshot still being recorded (its commit and ref).
     recording: Option<JoinHandle<()>>,
 }
@@ -427,6 +471,12 @@ impl Runner {
 
     async fn start_turn(&mut self, text: &str, steer: bool) -> Result<u32> {
         timing::mark(&self.session, "turn.begin");
+        let in_tree = self.git.get().await;
+        if in_tree {
+            let cwd = self.cwd.clone();
+            let lease = tokio::task::spawn_blocking(move || snapshot::turn_lease(&cwd)).await??;
+            *self.turn_lease.lock().unwrap_or_else(|e| e.into_inner()) = Some(lease);
+        }
         let turn = self
             .rec
             .lock()
@@ -435,13 +485,13 @@ impl Runner {
         // The work tree as the turn finds it, read before the agent has the prompt; the snapshot
         // lock is held from here until that tree is recorded.
         let mut captured = None;
-        if self.snapshots && self.git.get().await {
+        if self.snapshots && in_tree {
             let guard = self.snap_lock.clone().lock_owned().await;
             let c = self.cwd.clone();
             match tokio::task::spawn_blocking(move || snapshot::capture(&c)).await {
                 Ok(Ok(tree)) => captured = Some((guard, tree)),
-                Ok(Err(e)) => self.notice("warn", format!("snapshot failed: {e:#}")).await,
-                Err(e) => self.notice("warn", format!("snapshot failed: {e}")).await,
+                _ => self.stream.recording_issue(&self.session, "snapshots", Some(turn),
+                    "Could not capture the turn’s start snapshot. Check the worktree and free space.").await,
             }
             timing::mark(&self.session, "turn.snapshot");
         }
@@ -463,6 +513,10 @@ impl Runner {
             self.record(turn, tree, guard).await;
         }
         if let Err(e) = sent {
+            self.turn_lease
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
             self.active = false;
             return Err(e);
         }
@@ -483,15 +537,9 @@ impl Runner {
             })
             .await;
             drop(guard);
-            let why = match r {
-                Ok(Ok(_)) => None,
-                Ok(Err(e)) => Some(format!("{e:#}")),
-                Err(e) => Some(e.to_string()),
-            };
-            if let Some(why) = why {
-                stream
-                    .notice(&s, "warn", format!("snapshot failed: {why}"))
-                    .await;
+            if !matches!(r, Ok(Ok(_))) {
+                stream.recording_issue(&s, "snapshots", Some(turn),
+                    "Could not save the turn’s start snapshot. Check the worktree and free space.").await;
             }
             timing::mark(&s, "turn.recorded");
         }));
@@ -703,9 +751,7 @@ impl Runner {
                     Some(Note::TurnEnd) => {
                         self.active = false;
                         // asked again for the next prompt (the folder may have become a work tree)
-                        if self.snapshots {
-                            self.git = GitCheck::start(&self.cwd);
-                        }
+                        self.git = GitCheck::start(&self.cwd);
                         self.next_queued().await;
                     }
                     Some(Note::Exited) => { self.active = false; self.queue.clear(); }
@@ -768,15 +814,22 @@ impl Session {
         // Every session's events are kept (see `aura_core::transcript`), whoever started it.
         let transcript = Transcript::open(&o.home, &spec.session);
         let stream = Stream::new(out_tx, transcript.clone());
+        if transcript.is_none() {
+            stream
+                .recording_issue(
+                    &spec.session,
+                    "transcript",
+                    None,
+                    "Could not start the transcript writer. Check available system resources.",
+                )
+                .await;
+        }
         // the agent's events and aura's own run on one clock, across restarts too
         spec.clock = Some(stream.opened().await);
         // Whether the folder is a git work tree is asked now, next to the agent's start, so the
         // first prompt does not wait for it; the snapshot lock orders the session's snapshots.
-        let git = if o.snapshots {
-            GitCheck::start(&spec.cwd)
-        } else {
-            GitCheck::Known(false)
-        };
+        let git = GitCheck::start(&spec.cwd);
+        let turn_lease = Arc::new(Mutex::new(None));
         let snap_lock: SnapLock = Arc::new(tokio::sync::Mutex::new(()));
 
         let fwd = {
@@ -785,6 +838,7 @@ impl Session {
             let (home, cwd, session) = (o.home.clone(), spec.cwd.clone(), spec.session.clone());
             let snaps = o.snapshots;
             let snap_lock = snap_lock.clone();
+            let turn_lease = turn_lease.clone();
             let expected = expected.clone();
             let (manifest, auth) = (p.manifest.clone(), p.auth);
             let mut started = false;
@@ -793,9 +847,13 @@ impl Session {
             // the turn (as numbered when it began) whose end came through last
             let mut end_seen = 0u32;
             tokio::spawn(async move {
-                let write_rows = |rows: Vec<serde_json::Value>| {
+                let write_rows = async |rows: Vec<serde_json::Value>| {
                     for r in rows {
-                        let _ = record::append_jsonl(&record::turns_path(&home), &r);
+                        if record::append_jsonl(&record::turns_path(&home), &r).is_err() {
+                            let turn = r["turn"].as_u64().and_then(|v| u32::try_from(v).ok());
+                            stream.recording_issue(&session, "turns", turn,
+                                "Could not save turn usage and costs. Check the state directory’s permissions and free space.").await;
+                        }
                     }
                 };
                 loop {
@@ -809,7 +867,7 @@ impl Session {
                             Err(_) => {
                                 if held {
                                     let row = rec.lock().unwrap_or_else(|x| x.into_inner()).flush();
-                                    write_rows(row.into_iter().collect());
+                                    write_rows(row.into_iter().collect()).await;
                                 }
                                 if text_held {
                                     stream.release_idle().await;
@@ -908,7 +966,7 @@ impl Session {
                         }
                     }
                     let rows = rec.lock().unwrap_or_else(|x| x.into_inner()).feed(&e);
-                    write_rows(rows);
+                    write_rows(rows).await;
                     // The turn-end snapshot comes first, so a viewer that reads the changes when
                     // it sees the turn end finds them.
                     if e.is_turn_end() && snaps {
@@ -916,15 +974,23 @@ impl Session {
                         let _order = snap_lock.lock().await;
                         let turn = rec.lock().unwrap_or_else(|x| x.into_inner()).ended();
                         let (c, s) = (cwd.clone(), session.clone());
-                        let _ = tokio::task::spawn_blocking(move || {
+                        let saved = tokio::task::spawn_blocking(move || {
                             if snapshot::in_work_tree(&c) {
-                                let _ = snapshot::snapshot(&c, &s, &format!("{turn}-end"));
+                                snapshot::snapshot(&c, &s, &format!("{turn}-end"))?;
                             }
+                            Ok::<_, anyhow::Error>(())
                         })
                         .await;
+                        if !matches!(saved, Ok(Ok(()))) {
+                            stream.recording_issue(&session, "snapshots", Some(turn),
+                                "Could not save the turn’s end snapshot. Undo is unavailable for this turn. Check the worktree and free space.").await;
+                        }
                     }
                     let (turn_end, exited) =
                         (e.is_turn_end(), matches!(e.body, Body::Exited { .. }));
+                    if turn_end || exited {
+                        turn_lease.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    }
                     let mut open = stream.emit(e).await;
                     for x in extra {
                         open &= stream.emit(x).await;
@@ -941,7 +1007,7 @@ impl Session {
                 }
                 stream.flush().await;
                 let row = rec.lock().unwrap_or_else(|x| x.into_inner()).flush();
-                write_rows(row.into_iter().collect());
+                write_rows(row.into_iter().collect()).await;
             })
         };
 
@@ -987,7 +1053,11 @@ impl Session {
                         })),
                         agent_session_id: None,
                     };
-                    let _ = record::append_jsonl(&record::launches_path(&o.home), &l.row("end"));
+                    if record::append_jsonl(&record::launches_path(&o.home), &l.row("end")).is_err()
+                    {
+                        stream.recording_issue(&spec.session, "launches", None,
+                            "Could not save the failed start. Check the state directory’s permissions and free space.").await;
+                    }
                 }
                 drop(driver);
                 drop(drv_tx);
@@ -1059,10 +1129,13 @@ impl Session {
         // The start row is written once the version is read (it ran next to the spawn): the
         // session is ready now, not after it. `close` waits for it before the end row.
         let start_row = {
-            let (mut l, home) = (launch.clone(), o.home.clone());
+            let (mut l, home, stream) = (launch.clone(), o.home.clone(), stream.clone());
             tokio::spawn(async move {
                 l.version = version.await.ok().flatten();
-                let _ = record::append_jsonl(&record::launches_path(&home), &l.row("start"));
+                if record::append_jsonl(&record::launches_path(&home), &l.row("start")).is_err() {
+                    stream.recording_issue(&l.session, "launches", None,
+                        "Could not save the session start. Check the state directory’s permissions and free space.").await;
+                }
                 l.version
             })
         };
@@ -1088,6 +1161,7 @@ impl Session {
             queue: VecDeque::new(),
             git,
             snap_lock,
+            turn_lease,
             recording: None,
         };
         let task = tokio::spawn(runner.run(cmd_rx, note_rx));
@@ -1319,10 +1393,6 @@ impl Session {
         };
         let _ = self.task.await;
         let _ = self.fwd.await;
-        if let Some(t) = self.transcript {
-            // Waits for the writer thread: the file is complete when `close` returns.
-            let _ = tokio::task::spawn_blocking(move || t.finish()).await;
-        }
         let mut l = self.launch;
         if let Some(h) = self.start_row {
             l.version = h.await.ok().flatten();
@@ -1338,7 +1408,31 @@ impl Session {
             l.exit =
                 Some(serde_json::json!({"code": x.code, "signal": x.signal, "killed": x.killed}));
         }
-        let _ = record::append_jsonl(&record::launches_path(&self.home), &l.row("end"));
+        if let Err(error) = &r {
+            l.exit = Some(
+                serde_json::json!({"close_error": aura_core::sanitize::clean_trunc(&aura_core::sanitize::mask_secrets(&format!("{error:#}")), 240)}),
+            );
+        }
+        // The terminal row retains recording problems even when the transcript itself failed.
+        if let Some(t) = self.transcript.clone() {
+            let _ = tokio::task::spawn_blocking(move || t.flush_pending()).await;
+        }
+        self.stream.check_transcript(&self.session).await;
+        let mut row = l.row("end");
+        row["recording_issues"] = serde_json::json!(self.stream.0.lock().await.recording_issues);
+        let end = record::append_jsonl(&record::launches_path(&self.home), &row);
+        if end.is_err() {
+            self.stream.recording_issue(&self.session, "launches", None,
+                "Could not save the session end. Check the state directory’s permissions and free space.").await;
+        }
+        if let Some(t) = self.transcript {
+            let _ = tokio::task::spawn_blocking(move || t.finish()).await;
+            self.stream.check_transcript(&self.session).await;
+        }
+        // Context watchers may still hold a Stream clone. Close the shared sender so the
+        // server can drain this session even while those watchers finish.
+        self.stream.0.lock().await.out.take();
+        end.context("could not save the session end")?;
         r
     }
 }

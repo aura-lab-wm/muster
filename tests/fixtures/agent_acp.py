@@ -106,6 +106,11 @@ def out(obj):
 def read():
     line = sys.stdin.readline()
     if not line:
+        if mode == "waitclose" and log:
+            record({"closing": True})
+            deadline = time.monotonic() + 5
+            while not os.path.exists(log + ".release") and time.monotonic() < deadline:
+                time.sleep(0.01)
         if mode in ("stubborn", "pfstub"):
             time.sleep(60)
         sys.exit(0)

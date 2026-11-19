@@ -1,7 +1,7 @@
 //! Unix file operations that cannot be redirected by a symlink: every directory is held by file
 //! descriptor and every component is opened relative to it with `O_NOFOLLOW`.
 
-use super::{components, Kind};
+use super::{components, BlobInput, Kind};
 use anyhow::{anyhow, bail, Result};
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -23,12 +23,20 @@ pub(crate) struct Dir(OwnedFd);
 
 impl Dir {
     pub(crate) fn root(p: &Path) -> Result<Dir> {
+        Self::open_root(p, 0)
+    }
+
+    pub(super) fn worktree_root(p: &Path) -> Result<Dir> {
+        Self::open_root(p, libc::O_NOFOLLOW)
+    }
+
+    fn open_root(p: &Path, extra: libc::c_int) -> Result<Dir> {
         let c = cstr(p.as_os_str().as_bytes())?;
         // SAFETY: plain open(2) on a NUL-terminated path.
         let fd = unsafe {
             libc::open(
                 c.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | extra,
             )
         };
         if fd < 0 {
@@ -42,10 +50,9 @@ impl Dir {
         self.0.as_raw_fd()
     }
 
-    /// Open a subdirectory without following a symlink. `Ok(None)` = it does not exist.
-    fn open_sub(&self, name: &[u8]) -> Result<Option<Dir>> {
-        let c = cstr(name)?;
-        // SAFETY: openat relative to a held directory fd.
+    fn open_dir_at(&self, name: &[u8]) -> std::io::Result<Dir> {
+        let c = CString::new(name).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+        // SAFETY: openat relative to a held directory fd, with a NUL-terminated name.
         let fd = unsafe {
             libc::openat(
                 self.fd(),
@@ -53,19 +60,107 @@ impl Dir {
                 libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             )
         };
-        if fd >= 0 {
-            // SAFETY: fresh descriptor.
-            return Ok(Some(Dir(unsafe { OwnedFd::from_raw_fd(fd) })));
+        if fd < 0 {
+            return Err(errno());
         }
-        let e = errno();
-        match e.raw_os_error() {
-            Some(libc::ENOENT) => Ok(None),
-            // ELOOP: a symlink is there. ENOTDIR: a file is there.
-            Some(libc::ELOOP) | Some(libc::ENOTDIR) => bail!(
+        // SAFETY: this call owns the descriptor returned by openat.
+        Ok(Dir(unsafe { OwnedFd::from_raw_fd(fd) }))
+    }
+
+    fn open_sub(&self, name: &[u8]) -> Result<Option<Dir>> {
+        match self.open_dir_at(name) {
+            Ok(dir) => Ok(Some(dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => bail!(
                 "refusing to go through {:?}: it is a symlink or a file, not a directory",
                 String::from_utf8_lossy(name)
             ),
-            _ => bail!("cannot open {:?}: {e}", String::from_utf8_lossy(name)),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub(super) fn capture_parent(&self, name: &[u8]) -> Result<Option<Dir>> {
+        // A tracked directory may now be a file or a link. Its former children are absent.
+        match self.open_dir_at(name) {
+            Ok(dir) => Ok(Some(dir)),
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub(super) fn capture_leaf(&self, name: &[u8]) -> Result<Option<BlobInput>> {
+        let c = cstr(name)?;
+        // SAFETY: fstatat initializes stat on success and never follows the leaf link.
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        if unsafe {
+            libc::fstatat(
+                self.fd(),
+                c.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } < 0
+        {
+            let e = errno();
+            return if e.kind() == std::io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(e.into())
+            };
+        }
+        // SAFETY: fstatat succeeded above.
+        let mode = unsafe { stat.assume_init() }.st_mode & libc::S_IFMT;
+        match mode {
+            libc::S_IFLNK => {
+                let mut target = vec![0u8; 256];
+                loop {
+                    // SAFETY: writable buffer of the supplied length; readlinkat reads link text.
+                    let size = unsafe {
+                        libc::readlinkat(
+                            self.fd(),
+                            c.as_ptr(),
+                            target.as_mut_ptr().cast(),
+                            target.len(),
+                        )
+                    };
+                    if size < 0 {
+                        return Err(errno().into());
+                    }
+                    if (size as usize) < target.len() {
+                        target.truncate(size as usize);
+                        return Ok(Some(BlobInput::Link(target)));
+                    }
+                    target.resize(target.len() * 2, 0);
+                }
+            }
+            libc::S_IFREG => {
+                // SAFETY: openat is relative to the pinned parent; an exchanged link is refused.
+                let fd = unsafe {
+                    libc::openat(
+                        self.fd(),
+                        c.as_ptr(),
+                        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if fd < 0 {
+                    return Err(errno().into());
+                }
+                // SAFETY: this openat returned a fresh descriptor.
+                let file = unsafe { std::fs::File::from_raw_fd(fd) };
+                if !file.metadata()?.is_file() {
+                    bail!("snapshot entry changed while opening it");
+                }
+                Ok(Some(BlobInput::File(file)))
+            }
+            libc::S_IFDIR => Ok(None),
+            _ => Ok(Some(BlobInput::Special)),
         }
     }
 
@@ -101,8 +196,10 @@ impl Dir {
 
 /// Remove `path` (a file or symlink) below `root`, then any directories that became empty.
 /// Every ancestor is opened with `O_NOFOLLOW`; a symlinked ancestor is an error, not followed.
-pub(super) fn remove_below(root: &Dir, path: &str) -> Result<()> {
-    let comps = components(path)?;
+pub(super) fn remove_below(root: &Dir, path: impl AsRef<[u8]>) -> Result<()> {
+    let bytes = path.as_ref();
+    let path = String::from_utf8_lossy(bytes);
+    let comps = components(bytes)?;
     let (leaf, dirs) = comps.split_last().expect("non-empty");
     let mut chain: Vec<Dir> = Vec::new();
     for c in dirs {
@@ -128,26 +225,22 @@ pub(super) fn remove_below(root: &Dir, path: &str) -> Result<()> {
 }
 
 /// Create `path` below `root` with `data`, replacing whatever is there, never through a symlink.
-pub(super) fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Result<()> {
-    let comps = components(path)?;
+pub(super) fn write_below(
+    root: &Dir,
+    path: impl AsRef<[u8]>,
+    kind: Kind,
+    data: &[u8],
+) -> Result<()> {
+    let bytes = path.as_ref();
+    let path = String::from_utf8_lossy(bytes);
+    let comps = components(bytes)?;
     let (leaf, dirs) = comps.split_last().expect("non-empty");
     let mut chain: Vec<Dir> = Vec::new();
     for c in dirs {
         let parent = chain.last().unwrap_or(root);
-        let d = match parent.open_sub(c) {
-            Ok(Some(d)) => d,
-            Ok(None) => {
-                parent.mkdir(c)?;
-                parent
-                    .open_sub(c)?
-                    .ok_or_else(|| anyhow!("directory vanished"))?
-            }
-            Err(_) => {
-                // a symlink or file sits where the snapshot has a directory: replace that entry
-                // itself (unlinkat does not follow it), then make the directory.
-                parent
-                    .unlink(c, false)
-                    .map_err(|e| anyhow!("cannot replace {:?}: {e}", String::from_utf8_lossy(c)))?;
+        let d = match parent.open_sub(c)? {
+            Some(d) => d,
+            None => {
                 parent.mkdir(c)?;
                 parent
                     .open_sub(c)?

@@ -186,3 +186,9 @@
   .rb { grid-template-columns: minmax(0, 1fr); }
   .rtx-viewbar { flex-wrap: wrap; }
 }
+
+@media (max-width: 900px) {
+  .rtx-cols > .rtx-side { order: -2; }
+  .rtx-cols > .rtx-centre { order: -1; }
+  .rtx-side h2, .rtx-side .rkv .v, .rtx-alt .tx b { overflow-wrap: anywhere; white-space: normal; }
+}

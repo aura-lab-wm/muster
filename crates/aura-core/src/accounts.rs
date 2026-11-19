@@ -1539,41 +1539,60 @@ fn entry_key(agent: &str, scope: &str) -> String {
 /// scope; any other error leaves everything alone. Only the masked, cut reason is stored, never
 /// the raw error.
 pub fn note_start(aura_home: &Path, agent: &str, scope: &str, result: Result<(), &str>) {
-    let p = state_path(aura_home);
-    let mut m: BTreeMap<String, Value> = read_json(&p).unwrap_or_default();
     let key = entry_key(agent, scope);
-    match result {
-        Ok(()) => {
-            if m.remove(&key).is_none() {
-                return;
-            }
-        }
+    let failure = match result {
+        Ok(()) => None,
         Err(e) => match classify_start_error(e) {
-            Some((state, reason)) => {
-                let now = now_s();
-                m.retain(|_, r| {
-                    r["at"]
-                        .as_u64()
-                        .is_some_and(|t| now.saturating_sub(t) <= START_ERROR_TTL_S)
-                });
-                m.insert(
-                    key,
-                    json!({"state": state, "reason": reason, "at": now, "scope": scope}),
-                );
-            }
+            Some(f) => Some(f),
             None => return,
         },
-    }
-    write_state(&p, &m);
+    };
+    update_start_state(aura_home, |m| {
+        if let Some((state, reason)) = failure {
+            let now = now_s();
+            m.retain(|_, r| {
+                r["at"]
+                    .as_u64()
+                    .is_some_and(|t| now.saturating_sub(t) <= START_ERROR_TTL_S)
+            });
+            m.insert(
+                key,
+                json!({"state": state, "reason": reason, "at": now, "scope": scope}),
+            );
+            true
+        } else {
+            m.remove(&key).is_some()
+        }
+    });
 }
 
-fn write_state(p: &Path, m: &BTreeMap<String, Value>) {
-    if let Ok(b) = serde_json::to_vec_pretty(m) {
-        if let Some(d) = p.parent() {
-            let _ = crate::fsx::create_private_dir_all(d);
+fn update_start_state(home: &Path, change: impl FnOnce(&mut BTreeMap<String, Value>) -> bool) {
+    let write = || -> std::io::Result<()> {
+        let path = state_path(home);
+        let dir = path.parent().expect("state file has a parent");
+        crate::fsx::create_private_dir_all(dir)?;
+        let lock = crate::fsx::private_open_options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("lock"))?;
+        lock.lock()?;
+        let mut state = match std::fs::File::open(&path) {
+            Ok(file) => serde_json::from_reader(file)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => return Err(e),
+        };
+        if change(&mut state) {
+            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+            serde_json::to_writer_pretty(&mut temp, &state)?;
+            temp.as_file().sync_all()?;
+            temp.persist(&path)?;
         }
-        let _ = std::fs::write(p, b);
-        let _ = crate::fsx::set_private_file(p);
+        Ok(())
+    };
+    if let Err(err) = write() {
+        eprintln!("aura: could not update account start history: {err}");
     }
 }
 
@@ -1581,14 +1600,12 @@ fn write_state(p: &Path, m: &BTreeMap<String, Value>) {
 /// on the agent's OWN credential (its plan login, or the hub for `dsh`). The refresh probes with
 /// that login, so it says nothing about a gateway key or about another build.
 pub fn clear_start_error(aura_home: &Path, agent: &str, build: &str) {
-    let p = state_path(aura_home);
-    let mut m: BTreeMap<String, Value> = read_json(&p).unwrap_or_default();
     let prefix = format!("{agent}|{build}|{}|", AuthSource::own(agent).tag());
-    let before = m.len();
-    m.retain(|k, _| !k.starts_with(&prefix));
-    if m.len() != before {
-        write_state(&p, &m);
-    }
+    update_start_state(aura_home, |m| {
+        let before = m.len();
+        m.retain(|k, _| !k.starts_with(&prefix));
+        m.len() != before
+    });
 }
 
 /// The agent's recorded start failure for THIS build, credential source, account and credential
@@ -1830,6 +1847,28 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(keys, IDENTITY_KEYS);
         assert!(!j.to_string().contains(FAKE_SECRET));
+    }
+
+    #[test]
+    fn concurrent_start_failures_preserve_every_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|threads| {
+            for n in 0..8 {
+                let (home, barrier) = (dir.path(), &barrier);
+                threads.spawn(move || {
+                    barrier.wait();
+                    note_start(
+                        home,
+                        "claude",
+                        &n.to_string(),
+                        Err("Authentication required"),
+                    );
+                });
+            }
+        });
+        let saved: BTreeMap<String, Value> = read_json(&state_path(dir.path())).unwrap();
+        assert_eq!(saved.len(), 8);
     }
 
     #[test]

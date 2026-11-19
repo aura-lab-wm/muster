@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { launch, startAura, stopAura, closeSession, api, until, here, PY } from "./lib.mjs";
+import { chooseLaunch, showSessionDetails, launch, startAura, stopAura, closeSession, api, until, here, PY } from "./lib.mjs";
 
 const real = process.env.REAL === "1";
 const check = (process.env.CHECK ?? (real ? "0" : "1")) === "1";
@@ -37,13 +37,14 @@ try {
   await page.evaluate((t) => localStorage.setItem("aura-theme", t), theme);
   await page.reload({ waitUntil: "networkidle" });
   await page.getByRole("button", { name: /New session/ }).first().click();
-  await page.getByRole("radiogroup", { name: "Agent" }).waitFor();
-  await page.getByRole("radio", { name: new RegExp(`^${agent}`) }).click();
-  await page.getByRole("button", { name: route }).first().click();
+
+  await chooseLaunch(page, "Agent", new RegExp(`^${agent}`));
+  await chooseLaunch(page, "Route", route);
   await page.locator("#cwd").fill(fs.realpathSync.native(work));
   await page.getByRole("button", { name: /Start session/ }).click();
   await page.waitForURL(/#\/sessions\/[0-9a-f-]{36}/);
   sid = page.url().split("/").pop();
+  await showSessionDetails(page);
   console.log("session", sid);
 
   // the sampler runs in the page: every 100 ms, the cells a person reads

@@ -4,7 +4,7 @@
 :root, .app {
   --ui: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --code: Menlo, Consolas, "DejaVu Sans Mono", ui-monospace, monospace;
-  --ui-size: 15px; --label-size: 12px; --code-size: 12.5px; --label-track: .015em; --display-weight: 600;
+  --ui-size: 15px; --label-size: 12px; --code-size: 13px; --label-track: .015em; --display-weight: 600;
   --radius: 8px; --radius-sm: 5px;
   --ctrl-h: 34px; --ctrl-sm-h: 30px; --ctrl-lg-h: 42px;
   --space-1: 6px; --space-2: 10px; --space-3: 16px; --space-4: 24px;
@@ -90,5 +90,5 @@
   --row-pad-y: 9px; --row-pad-x: 14px;
 }
 
-:root[data-text="small"], :root[data-text="small"] .app { --ui-size: 14px; --label-size: 11.5px; --code-size: 11.5px; }
-:root[data-text="large"], :root[data-text="large"] .app { --ui-size: 16px; --label-size: 12.5px; --code-size: 13.5px; }
+:root[data-text="small"], :root[data-text="small"] .app { --ui-size: 14px; --label-size: 11.5px; --code-size: 12px; }
+:root[data-text="large"], :root[data-text="large"] .app { --ui-size: 16px; --label-size: 12.5px; --code-size: 14px; }

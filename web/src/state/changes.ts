@@ -56,7 +56,9 @@ export function pickUndo(
 ): UndoPick {
   if (snapTurns === null) return { kind: "unreadable" };
   const u = lastUndoable(logTurns, snapTurns);
-  return u ? { kind: "ok", undoable: u } : { kind: "none" };
+  if (!u) return { kind: "none" };
+  if (!snapTurns?.some((t) => t.n === u.n && t.files.length)) return { kind: "unreadable" };
+  return { kind: "ok", undoable: u };
 }
 
 /** Undo the last turn with file changes and return the toast. A failed read undoes nothing. */

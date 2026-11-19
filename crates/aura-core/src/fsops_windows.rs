@@ -28,7 +28,7 @@
 //! renamed on NTFS); the root itself is whatever path the caller named: pinned, but not required
 //! to be free of reparse points (a user may legitimately keep a project under a junction).
 
-use super::{components, Kind};
+use super::{components, BlobInput, Kind};
 use anyhow::{anyhow, bail, Result};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -114,6 +114,14 @@ impl Dir {
         })
     }
 
+    pub(super) fn worktree_root(p: &Path) -> Result<Dir> {
+        let root = Self::root(p)?;
+        if is_reparse(root._pin.metadata()?.file_attributes()) {
+            bail!("refusing a reparse point at the worktree root");
+        }
+        Ok(root)
+    }
+
     /// Open a subdirectory without following a link. `Ok(None)` = it does not exist.
     fn open_sub(&self, name: &[u8]) -> Result<Option<Dir>> {
         let n = name_str(name)?;
@@ -131,6 +139,42 @@ impl Dir {
             );
         }
         Ok(Some(Dir { path, _pin: f }))
+    }
+
+    pub(super) fn capture_parent(&self, name: &[u8]) -> Result<Option<Dir>> {
+        let path = self.path.join(name_str(name)?);
+        let f = match open_dir_pinned(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let attrs = f.metadata()?.file_attributes();
+        Ok((is_dir(attrs) && !is_reparse(attrs)).then_some(Dir { path, _pin: f }))
+    }
+
+    pub(super) fn capture_leaf(&self, name: &[u8]) -> Result<Option<BlobInput>> {
+        let path = self.path.join(name_str(name)?);
+        let f = match open_dir_pinned(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let md = f.metadata()?;
+        if is_reparse(md.file_attributes()) {
+            // The leaf itself is pinned against replacement until its link text has been read.
+            let target = std::fs::read_link(&path)?;
+            let text = target
+                .to_str()
+                .ok_or_else(|| anyhow!("unrepresentable link target"))?;
+            return Ok(Some(BlobInput::Link(text.replace('\\', "/").into_bytes())));
+        }
+        Ok(if md.is_file() {
+            Some(BlobInput::File(f))
+        } else if md.is_dir() {
+            None
+        } else {
+            Some(BlobInput::Special)
+        })
     }
 
     /// Remove the entry `name` itself (a file, a symlink, a junction or an empty directory when
@@ -188,8 +232,10 @@ fn clear_readonly(path: &Path, md: &std::fs::Metadata) {
 
 /// Remove `path` (a file or link) below `root`, then any directories that became empty.
 /// Every ancestor is opened as itself and refused if it is a reparse point.
-pub(super) fn remove_below(root: &Dir, path: &str) -> Result<()> {
-    let comps = components(path)?;
+pub(super) fn remove_below(root: &Dir, path: impl AsRef<[u8]>) -> Result<()> {
+    let bytes = path.as_ref();
+    let path = String::from_utf8_lossy(bytes);
+    let comps = components(bytes)?;
     let (leaf, dirs) = comps.split_last().expect("non-empty");
     let mut chain: Vec<Dir> = Vec::new();
     for c in dirs {
@@ -218,26 +264,22 @@ pub(super) fn remove_below(root: &Dir, path: &str) -> Result<()> {
 }
 
 /// Create `path` below `root` with `data`, replacing whatever is there, never through a link.
-pub(super) fn write_below(root: &Dir, path: &str, kind: Kind, data: &[u8]) -> Result<()> {
-    let comps = components(path)?;
+pub(super) fn write_below(
+    root: &Dir,
+    path: impl AsRef<[u8]>,
+    kind: Kind,
+    data: &[u8],
+) -> Result<()> {
+    let bytes = path.as_ref();
+    let path = String::from_utf8_lossy(bytes);
+    let comps = components(bytes)?;
     let (leaf, dirs) = comps.split_last().expect("non-empty");
     let mut chain: Vec<Dir> = Vec::new();
     for c in dirs {
         let parent = chain.last().unwrap_or(root);
-        let d = match parent.open_sub(c) {
-            Ok(Some(d)) => d,
-            Ok(None) => {
-                parent.mkdir(c)?;
-                parent
-                    .open_sub(c)?
-                    .ok_or_else(|| anyhow!("directory vanished"))?
-            }
-            Err(_) => {
-                // a link or file sits where the snapshot has a directory: replace that entry
-                // itself (never following it), then make the directory.
-                parent
-                    .unlink(c, false)
-                    .map_err(|e| anyhow!("cannot replace {:?}: {e}", String::from_utf8_lossy(c)))?;
+        let d = match parent.open_sub(c)? {
+            Some(d) => d,
+            None => {
                 parent.mkdir(c)?;
                 parent
                     .open_sub(c)?

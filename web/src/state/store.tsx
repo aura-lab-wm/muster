@@ -37,7 +37,7 @@ export type SessionRow = SessionSummary & {
 };
 
 /** Where a session's transcript is: being fetched, fetched (there is a log), or none exists. */
-export type History = "loading" | "loaded" | "none" | "error";
+export type History = "loading" | "loaded" | "empty" | "none" | "error";
 
 interface State {
   sessions: SessionRow[];
@@ -175,16 +175,21 @@ export function createApp(): { store: AppStore; start: () => () => void } {
     inflight.add(id);
     if (!store.get().logs[id]) dispatch({ t: "hist", session: id, v: "loading" });
     try {
+      let recorded = false;
       // At most MAX_FETCHES transcripts are requested at a time.
       await fetchSlot(() =>
         catchUpPages(
-          (since) => api.events(id, since),
+          async (since) => {
+            const page = await api.events(id, since);
+            recorded ||= page.recorded === true;
+            return page;
+          },
           () => store.get().logs[id]?.lastSeq ?? 0,
           (evs) => dispatch({ t: "events", session: id, evs }),
         ),
       );
       // Settled: there is a log now, or the server has no events for this session.
-      dispatch({ t: "hist", session: id, v: store.get().logs[id] ? "loaded" : "none" });
+      dispatch({ t: "hist", session: id, v: store.get().logs[id] ? "loaded" : recorded ? "empty" : "none" });
       return true;
     } catch {
       /* the next reconnect, resync or event retries */

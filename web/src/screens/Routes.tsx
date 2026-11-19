@@ -370,13 +370,13 @@ export function RoutesScreen() {
               </div>
             ) : (
               <>
-                <span className="rtx-sh">Selected route</span>
+                <span className="rtx-sh">Selected route · {dn(sel.agent)}</span>
                 <h2 className="bi-row"><BrandIcon kind="model" id={selRoute?.model ?? sel.route} size={24} />{selRoute?.model ?? sel.route}</h2>
                 <div className="where">
                   {selRoute
                     ? <WhereIcon title={whereName(selRoute)} providerLabel={selLaunch?.provider_label} agentName={sel.agent} size={18} />
                     : <BrandIcon kind="agent" id={sel.agent} size={18} />}
-                  <span>{selRoute ? whereName(selRoute) : dn(sel.agent)}</span>
+                  <span>{selRoute ? whereName(selRoute) : "Provider not reported"}</span>
                   <Chip billing={sel.billing} platform={boot?.platform} />
                 </div>
                 <div className="rkv">

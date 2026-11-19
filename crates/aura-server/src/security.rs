@@ -5,7 +5,7 @@
 //!    Methods other than GET and HEAD also need that `Origin` present and `X-Aura: 1` -> 403.
 //!    A WebSocket upgrade needs the pinned `Origin` present.
 //! 3. `GET /?t=<token>` (or `GET /menubar?t=<token>`, the desktop popover's own page) exchanges
-//!    the per-launch token for the `aura_session` cookie and redirects to the same path without it.
+//!    the per-launch token for the instance’s port-named cookie and redirects to the same path without it.
 //! 4. `/api/*` and `/ws` need the cookie -> 401; so does everything else (the plain page at `/`).
 //!
 //! No CORS header is ever set (any `Access-Control-*` header is stripped from every response).
@@ -20,7 +20,9 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use std::sync::Arc;
 
-pub const COOKIE: &str = "aura_session";
+pub fn cookie_name(port: u16) -> String {
+    format!("aura_session_{port}")
+}
 /// The CSP of every HTML response. WebKit may not match `connect-src 'self'` against `ws:`, so the
 /// WebSocket origins are named, with the port the server actually bound.
 pub fn csp(port: u16) -> String {
@@ -54,13 +56,13 @@ pub fn html(status: StatusCode, body: &'static str) -> Response {
         .into_response()
 }
 
-fn cookie_value(h: &HeaderMap) -> Option<String> {
+fn cookie_value(h: &HeaderMap, name: &str) -> Option<String> {
     h.get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|kv| kv.trim().split_once('='))
-        .find(|(k, _)| *k == COOKIE)
+        .find(|(k, _)| *k == name)
         .map(|(_, v)| v.to_string())
 }
 
@@ -152,7 +154,11 @@ async fn check(st: &AppState, req: Request, next: Next) -> Response {
                 .header(header::LOCATION, path.as_str())
                 .header(
                     header::SET_COOKIE,
-                    format!("{COOKIE}={}; HttpOnly; SameSite=Strict; Path=/", st.token),
+                    format!(
+                        "{}={}; HttpOnly; SameSite=Strict; Path=/",
+                        cookie_name(port),
+                        st.token
+                    ),
                 )
                 .header(header::CACHE_CONTROL, "no-store")
                 .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -161,7 +167,7 @@ async fn check(st: &AppState, req: Request, next: Next) -> Response {
         }
     }
 
-    let authed = cookie_value(h).is_some_and(|c| ct_eq(&c, &st.token));
+    let authed = cookie_value(h, &cookie_name(port)).is_some_and(|c| ct_eq(&c, &st.token));
     if !authed {
         return if path.starts_with("/api/") || ws {
             unauthorized_json()
