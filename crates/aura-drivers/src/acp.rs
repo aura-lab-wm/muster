@@ -39,6 +39,12 @@ struct PendingPerm {
     options: Vec<(PermKind, String)>,
 }
 
+struct CompactionLifecycle {
+    id: String,
+    has_summary: bool,
+    finished: bool,
+}
+
 pub struct Acp {
     agent: String,
     build: String,
@@ -94,6 +100,8 @@ pub struct Acp {
     turns_ended: u32,
     /// What the agent reported about its context window, and when the next snapshot goes out.
     ctx: AcpContext,
+    // ACP upserts one lifecycle per ID. Track summary presence without retaining its contents.
+    compactions: VecDeque<CompactionLifecycle>,
     sched: Sched,
     home: String,
 }
@@ -624,9 +632,18 @@ impl Acp {
         if !force && self.sched.last.as_ref() == Some(&s) {
             return;
         }
-        self.sched.last = Some(s.clone());
+        let mut outgoing = s.clone();
+        if let Some(last) = &self.sched.last {
+            if last.details == s.details {
+                outgoing.details = None;
+            } else if s.details.is_none() {
+                // On the wire an absent details field means reuse the last inventory.
+                outgoing.details = Some(Default::default());
+            }
+        }
+        self.sched.last = Some(s);
         cx.emit(Body::ContextUsage {
-            snapshot: Box::new(s),
+            snapshot: Box::new(outgoing),
         });
     }
 
@@ -1131,15 +1148,72 @@ impl Acp {
                 self.ctx_changed();
             }
             "available_commands_update" => {
-                if self.ctx.commands(&up) {
+                if self.ctx.commands(&up, &self.home) {
                     self.ctx_changed();
                 }
             }
-            "compaction_update" => cx.emit(Body::Compaction {
+            "compaction_update" | "compaction_summary_chunk" => self.compaction(&up, kind, cx),
+            other => cx.unmapped(&format!("session/update:{other}"), &up),
+        }
+    }
+
+    fn compaction(&mut self, update: &Value, kind: &str, cx: &mut Ctx) {
+        let status = update["status"].as_str();
+        // A status-free notice is preserved for legacy agents. Its outcome is unknown.
+        if status.is_none() && kind == "compaction_update" && update["compactionId"].is_null() {
+            cx.emit(Body::Compaction {
                 before: None,
                 after: None,
-            }),
-            other => cx.unmapped(&format!("session/update:{other}"), &up),
+                evidence: None,
+            });
+            return;
+        }
+        let Some(id) = update["compactionId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+        else {
+            return;
+        };
+        let index = self.compactions.iter().position(|entry| entry.id == id);
+        let row = match index {
+            Some(i) => &mut self.compactions[i],
+            None => {
+                if self.compactions.len() >= 128 {
+                    self.compactions.pop_front();
+                }
+                self.compactions.push_back(CompactionLifecycle {
+                    id: id.to_owned(),
+                    has_summary: false,
+                    finished: false,
+                });
+                self.compactions.back_mut().unwrap()
+            }
+        };
+        if row.finished {
+            return;
+        }
+        if kind == "compaction_summary_chunk" {
+            row.has_summary |= update["content"].is_object();
+            return;
+        }
+        if let Some(summary) = update.get("summary") {
+            row.has_summary = summary.as_array().is_some_and(|a| !a.is_empty());
+        }
+        match status {
+            Some("completed") => {
+                row.finished = true;
+                let evidence = aura_core::compaction::Evidence {
+                    retained_summary: row.has_summary,
+                    ..Default::default()
+                };
+                cx.emit(Body::Compaction {
+                    before: None,
+                    after: None,
+                    evidence: Some(Box::new(evidence)),
+                });
+            }
+            Some("failed" | "cancelled") => row.finished = true,
+            _ => {}
         }
     }
 
@@ -1439,18 +1513,16 @@ impl Proto for Acp {
             turns_started: 0,
             turns_ended: 0,
             ctx: AcpContext::default(),
+            compactions: VecDeque::new(),
             sched: Sched::default(),
             home: aura_core::paths::home().to_string_lossy().into_owned(),
         }
     }
 
     fn begin(&mut self, cx: &mut Ctx) {
-        self.request(
-            cx,
-            Pending::Initialize,
-            "initialize",
-            acp_initialize_params(),
-        );
+        let mut params = acp_initialize_params();
+        params["clientCapabilities"]["session"] = json!({"compaction": {}});
+        self.request(cx, Pending::Initialize, "initialize", params);
     }
 
     fn frame(&mut self, f: Frame, cx: &mut Ctx) {
@@ -1756,5 +1828,40 @@ impl Proto for Acp {
         if self.sched.due().is_some_and(|d| d <= now) {
             self.ctx_emit(cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+
+    #[test]
+    fn compaction_lifecycle_emits_one_completed_boundary_without_summary_text() {
+        let spec = LaunchSpec::new("test", "test", "test", std::env::temp_dir(), Vec::new());
+        let mut acp = Acp::create(&spec);
+        let mut cx = Ctx::new(&spec);
+        for (id, status) in [("f", "failed"), ("c", "cancelled"), ("ok", "in_progress")] {
+            acp.compaction(
+                &json!({"compactionId":id,"status":status}),
+                "compaction_update",
+                &mut cx,
+            );
+        }
+        acp.compaction(
+            &json!({"compactionId":"ok","content":{"type":"text","text":"secret"}}),
+            "compaction_summary_chunk",
+            &mut cx,
+        );
+        for _ in 0..2 {
+            acp.compaction(
+                &json!({"compactionId":"ok","status":"completed"}),
+                "compaction_update",
+                &mut cx,
+            );
+        }
+        assert_eq!(cx.events.len(), 1);
+        let row = serde_json::to_value(&cx.events[0]).unwrap();
+        assert_eq!(row["evidence"]["retained_summary"], true);
+        assert!(!row.to_string().contains("secret"));
     }
 }

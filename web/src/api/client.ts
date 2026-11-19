@@ -3,7 +3,7 @@
 import { KEEP_ENDED } from "../state/history";
 import { normalizeEvents } from "./normalize";
 import type {
-  AccountsDoc, AgentsDoc, Billing, Bootstrap, ChangesDoc, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
+  AccountsDoc, AgentsDoc, Billing, Bootstrap, ChangesDoc, ContextChangesReport, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
   Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, StatusLineView, WsMessage,
 } from "./types";
 
@@ -245,6 +245,7 @@ export const api = {
     req<{ unified: string }>("GET", `/sessions/${enc(id)}/diff?turn=${turn}&path=${enc(path)}`),
   context: (id: string) => req<ContextView>("GET", `/sessions/${enc(id)}/context`),
   /** Ask a live Claude session for a fresh breakdown (202; the answer arrives as a context_usage event). */
+  compactions: (id: string) => req<ContextChangesReport>("GET", `/sessions/${enc(id)}/context/compactions`),
   contextRefresh: (id: string) => req<{ ok?: boolean }>("POST", `/sessions/${enc(id)}/context/refresh`),
   /** Context edits with versions: what can change, the versions, one layer, a preview, apply, bring a version back. */
   contextEdit: (id: string) => req<ContextEditDoc>("GET", `/sessions/${enc(id)}/context/edit`),

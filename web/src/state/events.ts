@@ -12,6 +12,11 @@ export interface TraceRow {
   kind: "thought" | ToolKind;
   title: string;
   target: string;
+  /** Sequence of the original event, for events that share a millisecond. */
+  seq?: number;
+  tool?: string | null;
+  /** The transcript closed this step at turn end without a completion from the agent. */
+  inferredEnd?: boolean;
   startMs: number;
   endMs: number | null;
   status: ToolStatus;
@@ -20,13 +25,13 @@ export interface TraceRow {
 }
 
 export type Item =
-  | { k: "user"; turn: number; text: string; steer: boolean }
-  | { k: "agent"; turn: number; text: string; done: boolean }
+  | { k: "user"; turn: number; text: string; steer: boolean; t?: number; seq?: number }
+  | { k: "agent"; turn: number; text: string; done: boolean; startT?: number; lastT?: number; seq?: number }
   | { k: "trace"; turn: number; rows: TraceRow[] }
   | { k: "diff"; turn: number; rowId: string; diff: DiffView }
-  | { k: "note"; turn: number; level: string; text: string }
+  | { k: "note"; turn: number; level: string; text: string; t?: number; seq?: number }
   /** aura changed the agent's context: version `n` is in force from here (a horizon in the transcript). */
-  | { k: "version"; turn: number; n: number; summary: string; via: string; from: number | null };
+  | { k: "version"; turn: number; n: number; summary: string; via: string; from: number | null; t?: number; seq?: number };
 
 export interface TurnUsage {
   input: number;
@@ -91,7 +96,7 @@ export interface SessionState {
   /** Where the agent compacts, as a share of its window, from its own context report; null: it has not said. */
   compactAt: number | null;
   rateLimits: Record<string, { usedPct: number; resetsAt: number | null }>;
-  compactions: { before: number | null; after: number | null; turn: number }[];
+  compactions: { before: number | null; after: number | null; turn: number; t: number; seq?: number }[];
   counts: Record<string, number>;
   exitCode: number | null | undefined;
   /** The stored transcript hit its size cap: what follows the last event was not kept. */
@@ -248,7 +253,12 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
 
     case "user_prompt": {
       if (s.open === null) openTurn(s, ev.t, ev.text);
-      s.items.push({ k: "user", turn: s.open as number, text: ev.text, steer: !!ev.steer });
+      else if (!ev.steer && s.open === 1 && !s.items.length && s.turns[0].firstChunkT == null) {
+        // A baseline usage report can precede the first prompt by minutes.
+        s.turns[0].startT = ev.t;
+        s.turns[0].prompt = ev.text;
+      }
+      s.items.push({ k: "user", turn: s.open as number, text: ev.text, steer: !!ev.steer, t: ev.t, seq });
       break;
     }
 
@@ -259,15 +269,17 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
         let row = openThought(s);
         if (!row) {
           const rows = traceFor(s, turn.n);
-          row = { n: rowCountIn(s, turn.n) + 1, id: `thought-${turn.n}-${rowCountIn(s, turn.n) + 1}`, kind: "thought", title: "", target: "", startMs: ev.t, endMs: null, status: "running", output: "", diff: null };
+          row = { n: rowCountIn(s, turn.n) + 1, id: `thought-${turn.n}-${rowCountIn(s, turn.n) + 1}`, seq, kind: "thought", title: "", target: "", startMs: ev.t, endMs: null, status: "running", output: "", diff: null };
           rows.push(row);
         }
         row.title += ev.text;
         row.target = row.title;
       } else {
         const last = s.items[s.items.length - 1];
-        if (last && last.k === "agent" && !last.done && last.turn === turn.n) last.text += ev.text;
-        else s.items.push({ k: "agent", turn: turn.n, text: ev.text, done: false });
+        if (last && last.k === "agent" && !last.done && last.turn === turn.n) {
+          last.text += ev.text;
+          last.lastT = ev.t;
+        } else s.items.push({ k: "agent", turn: turn.n, text: ev.text, done: false, startT: ev.t, lastT: ev.t, seq });
       }
       break;
     }
@@ -279,7 +291,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       } else {
         for (let i = s.items.length - 1; i >= 0; i--) {
           const it = s.items[i];
-          if (it.k === "agent") { it.done = true; break; }
+          if (it.k === "agent") { if (!it.done) it.lastT = ev.t; it.done = true; break; }
           if (it.k === "user") break;
         }
       }
@@ -299,7 +311,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       turn.streaming = null;
       const rows = traceFor(s, turn.n);
       rows.push({
-        n: rowCountIn(s, turn.n) + 1, id: ev.id, kind: ev.kind, title: ev.title,
+        n: rowCountIn(s, turn.n) + 1, id: ev.id, kind: ev.kind, title: ev.title, tool: ev.tool, seq,
         target: ev.locations[0] ?? ev.title, startMs: ev.t, endMs: ev.status === "ok" || ev.status === "failed" ? ev.t : null,
         status: ev.status, output: "", diff: null,
       });
@@ -311,7 +323,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       if (!row) break;
       row.status = ev.status;
       if (ev.output_delta) row.output += ev.output_delta;
-      if (ev.status === "ok" || ev.status === "failed") row.endMs = ev.t;
+      if (ev.status === "ok" || ev.status === "failed") { row.endMs = ev.t; row.inferredEnd = false; }
       if (ev.diff) {
         const view = buildDiffView(ev.diff.path, ev.diff);
         row.diff = view;
@@ -392,7 +404,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
     }
     case "compaction": {
       const turn = s.open ?? s.turns.length;
-      s.compactions.push({ before: ev.before, after: ev.after, turn });
+      s.compactions.push({ before: ev.before, after: ev.after, turn, t: ev.t, seq });
       if (ev.after != null && s.context) s.context = { ...s.context, used: ev.after };
       // what was read from cache belonged to the context the compaction replaced
       s.cacheRead = null;
@@ -410,7 +422,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
         turn.stopReason = ev.stop_reason;
         for (const it of s.items) {
           if (it.k === "trace" && it.turn === turn.n)
-            for (const r of it.rows) if (r.endMs === null) { r.endMs = ev.t; if (r.status === "running" || r.status === "pending") r.status = "ok"; }
+            for (const r of it.rows) if (r.endMs === null) { r.inferredEnd = true; r.endMs = ev.t; if (r.status === "running" || r.status === "pending") r.status = "ok"; }
           if (it.k === "agent" && it.turn === turn.n) it.done = true;
         }
         s.open = null;
@@ -419,27 +431,27 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
     }
 
     case "error":
-      s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: "error", text: ev.message });
+      s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: "error", text: ev.message, t: ev.t, seq });
       break;
 
     case "recording_issue":
-      s.items.push({ k: "note", turn: ev.turn ?? s.open ?? s.turns.length, level: "warn", text: ev.message });
+      s.items.push({ k: "note", turn: ev.turn ?? s.open ?? s.turns.length, level: "warn", text: ev.message, t: ev.t, seq });
       break;
 
     case "log_gap": {
       const range = ev.from !== undefined && ev.to !== undefined
         ? `Events ${ev.from}–${ev.to} are unavailable.`
         : `${ev.dropped} events are unavailable.`;
-      s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: "warn", text: range });
+      s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: "warn", text: range, t: ev.t, seq });
       break;
     }
 
     case "notice":
-      s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: ev.level, text: ev.message });
+      s.items.push({ k: "note", turn: s.open ?? s.turns.length, level: ev.level, text: ev.message, t: ev.t, seq });
       break;
 
     case "context_version": {
-      const row: Item = { k: "version", turn: s.open ?? s.turns.length, n: ev.n, summary: ev.summary, via: ev.applied_via, from: ev.restored_from ?? null };
+      const row: Item = { k: "version", turn: s.open ?? s.turns.length, n: ev.n, summary: ev.summary, via: ev.applied_via, from: ev.restored_from ?? null, t: ev.t, seq };
       // applied through a restart: confirmed by the agent's init, before whatever that turn did after it
       const at = s.initAt;
       if (ev.applied_via.includes("resume") && at !== null && at.item <= s.items.length) {

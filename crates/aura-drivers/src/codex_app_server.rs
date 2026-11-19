@@ -706,6 +706,7 @@ impl CodexAppServer {
                 cx.emit(Body::Compaction {
                     before: None,
                     after: None,
+                    evidence: None,
                 });
             }
             Some(t) if tool_item(t, item).is_some() => {
@@ -815,6 +816,7 @@ impl CodexAppServer {
             "thread/compacted" => cx.emit(Body::Compaction {
                 before: None,
                 after: None,
+                evidence: None,
             }),
             "error" => {
                 let e = p.get("error").cloned().unwrap_or(Value::Null);

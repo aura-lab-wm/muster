@@ -295,7 +295,35 @@ export interface ContextPoint {
 }
 
 /** GET /api/v1/sessions/{id}/context. The same shape for EVERY agent (the UI never branches on the agent). */
+export interface ContextChange {
+  seq?: number;
+  id: number;
+  turn: number;
+  t: number;
+  kind: "compaction" | "clearing" | "decrease";
+  completion_unknown?: boolean;
+  trigger: "auto" | "manual" | null;
+  before: number | null;
+  after: number | null;
+  before_inventory?: string[];
+  before_source: "reported" | "observed" | "estimate" | null;
+  after_source: "reported" | "observed" | "estimate" | null;
+  removed: string[];
+  summarized: string[];
+  retained: string[];
+  sections: { id: string; before: number; after: number; estimated?: boolean }[];
+}
+
+export interface ContextChangesReport {
+  session: string;
+  events: ContextChange[];
+  omitted: number;
+  incomplete: boolean;
+}
+
 export interface ContextView {
+  compactions_rev?: number;
+  inventory_rev?: number;
   session: string;
   agent: string;
   live: boolean;
@@ -411,8 +439,8 @@ export interface ContextPreview {
 /** GET .../context/item: one layer for its drawer (the shape depends on `kind`). */
 export type ContextItemDoc =
   | { kind: "mcp"; name: string; server: { name: string; status: string; tools: number; tokens: number }; tools: { server: string; name: string; tokens: number; loaded: boolean }[]; tools_known: boolean; instructions_tokens: number; calls: number; change: EditCap }
-  | { kind: "skill" | "agent" | "command"; item: { name: string; source: string; path: string; tokens: number }; description: string | null; change: EditCap }
-  | { kind: "skills" | "agents" | "commands"; items: { name: string; source: string; tokens: number }[]; listed: boolean; list_origin?: "agent" | "aura" | "none"; count_origin?: "agent" | "aura" | "none"; count: { count: number; tokens: number } | null; change: EditCap }
+  | { kind: "skill" | "agent" | "command"; item: { name: string; source: string; path?: string | null; tokens?: number | null; loaded?: boolean | null; tokens_estimated?: boolean | null }; description: string | null; change: EditCap }
+  | { kind: "skills" | "agents" | "commands"; items: { name: string; source: string; tokens?: number | null; path?: string | null; loaded?: boolean | null; tokens_estimated?: boolean | null }[]; listed: boolean; list_origin?: "agent" | "aura" | "none"; count_origin?: "agent" | "aura" | "none"; count: { count: number; tokens: number } | null; change: EditCap }
   | { kind: "memory"; file: { path: string; kind: string; tokens: number }; content: string | null; content_note: string | null; change: EditCap }
   | { kind: "system_prompt"; tokens: number | null; text: string | null; from: string | null; missing: string | null; change: EditCap };
 

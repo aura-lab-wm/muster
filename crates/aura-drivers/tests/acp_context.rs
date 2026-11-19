@@ -236,6 +236,11 @@ async fn qwen_breakdown_comes_from_its_own_context_report() {
         s0.skills.as_ref().map(|k| (k.count, k.tokens)),
         Some((2, 8300))
     );
+    let skills = s0.details.as_ref().unwrap().skills.as_ref().unwrap();
+    assert_eq!(
+        (skills[0].name.as_str(), skills[0].loaded, skills[0].tokens),
+        ("skill-a", Some(false), Some(40))
+    );
     assert_eq!(s0.slash_commands.as_ref().map(|k| k.count), Some(4));
     assert_eq!(
         (s0.mcp.servers[0].name.as_str(), s0.mcp.servers[0].tools),
@@ -252,6 +257,10 @@ async fn qwen_breakdown_comes_from_its_own_context_report() {
     let s1 = snap(after.last().unwrap()).unwrap();
     assert_eq!((s1.turn, s1.total), (1, 21500));
     assert!(!s1.source.contains("estimate"), "{}", s1.source);
+    assert!(
+        s1.details.is_none(),
+        "unchanged names and load states are already recorded"
+    );
 
     // a refresh asks again and answers even though nothing changed
     r.driver.send(Command::ContextUsage).await.unwrap();
@@ -278,6 +287,11 @@ async fn an_agent_without_a_context_report_still_gets_what_it_reported() {
     assert!(s0.categories.is_empty());
     assert_eq!(s0.slash_commands.as_ref().map(|k| k.count), Some(4));
     assert_eq!(s0.skills.as_ref().map(|k| k.count), Some(2));
+    let skills = s0.details.as_ref().unwrap().skills.as_ref().unwrap();
+    assert_eq!(
+        (skills[1].name.as_str(), skills[1].loaded, skills[1].tokens),
+        ("skill-b", None, None)
+    );
     r.turn().await;
     let after = r.until(is_snap).await;
     let s1 = snap(after.last().unwrap()).unwrap();

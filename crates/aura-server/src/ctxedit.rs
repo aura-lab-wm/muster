@@ -1461,13 +1461,53 @@ fn recorded_system_prompt(
 }
 
 pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>) -> ApiResult {
-    let lv = get_live(&st, &id)?;
-    crate::api::blocking(move || item_doc(&st, &lv, q)).await?
+    crate::api::blocking(move || {
+        if let Some(lv) = st.live(&id) {
+            let source = ItemSource::Live(&lv);
+            return item_doc(&st, source, &lv.meta.agent, &lv.meta.build, &lv.meta.cwd, q);
+        }
+        let rec = crate::recent::load(&st.home);
+        let launch = &rec
+            .get(&id)
+            .ok_or_else(|| not_found("no such session"))?
+            .launch;
+        let field = |key: &str| launch[key].as_str().unwrap_or("");
+        let archive = crate::context::archived_aggregate(&st.home, &id);
+        item_doc(
+            &st,
+            ItemSource::Archive(&archive),
+            field("agent"),
+            field("build"),
+            field("cwd"),
+            q,
+        )
+    })
+    .await?
 }
 
-/// Keep both the file reads and rendering large inventories off the async worker.
-fn item_doc(st: &AppState, lv: &Live, q: ItemQ) -> ApiResult {
-    let agent = &lv.meta.agent;
+enum ItemSource<'a> {
+    Live(&'a Live),
+    Archive(&'a crate::context::ContextAgg),
+}
+
+impl ItemSource<'_> {
+    fn with_context<T>(&self, f: impl FnOnce(&crate::context::ContextAgg) -> T) -> T {
+        match self {
+            Self::Live(lv) => f(&lock(&lv.state).ctx),
+            Self::Archive(ctx) => f(ctx),
+        }
+    }
+}
+
+/// Keep file reads and inventory formatting off the async worker and outside the session lock.
+fn item_doc(
+    st: &AppState,
+    source: ItemSource<'_>,
+    agent: &str,
+    build: &str,
+    cwd: &str,
+    q: ItemQ,
+) -> ApiResult {
     let name = q.name;
     let caps = caps(st, agent);
     let list = match q.kind.as_str() {
@@ -1476,56 +1516,63 @@ fn item_doc(st: &AppState, lv: &Live, q: ItemQ) -> ApiResult {
         _ => "skills",
     };
     let single = matches!(q.kind.as_str(), "skill" | "agent" | "command");
-    let direct_details = if single {
-        lock(&lv.state).ctx.details.clone()
+    let count_key = if list == "commands" {
+        "slash_commands"
     } else {
-        None
+        list
     };
-    let agent_lists_item = direct_details.as_ref().is_some_and(|d| d[list].is_array());
-    let derived = if agent != CLAUDE && !agent_lists_item {
-        let m = &lv.meta;
+    let (details, count) = source.with_context(|ctx| {
+        (
+            ctx.details.clone(),
+            ctx.latest().and_then(|s| s[count_key]["count"].as_u64()),
+        )
+    });
+    let reported = details
+        .as_ref()
+        .and_then(|d| d[list].as_array())
+        .filter(|rows| !rows.is_empty() || count == Some(0));
+    let derived = if agent != CLAUDE && !(single && reported.is_some()) {
         crate::context_derive::derived(
             &st.reg,
             agent,
-            &m.build,
-            FsPath::new(&m.cwd),
+            build,
+            FsPath::new(cwd),
             &st.claude_home,
             &st.home,
         )
     } else {
         Default::default()
     };
-    let (latest, origins, details, agent_sid, calls_by_tool) = if single {
-        (Value::Null, Value::Null, direct_details, None, Vec::new())
+    let agent_sid = match &source {
+        ItemSource::Live(lv) if q.kind == "system_prompt" && agent == CLAUDE => lock(&lv.state)
+            .log
+            .iter()
+            .rev()
+            .find(|r| r["type"] == "session_started")
+            .and_then(|r| r["agent_session_id"].as_str().map(str::to_string)),
+        _ => None,
+    };
+    let (latest, origins, calls_by_tool) = if single {
+        (Value::Null, Value::Null, Vec::new())
     } else {
-        let s = lock(&lv.state);
-        let sid = (q.kind == "system_prompt" && agent == CLAUDE)
-            .then(|| {
-                s.log
-                    .iter()
-                    .rev()
-                    .find(|r| r["type"] == "session_started")
-                    .and_then(|r| r["agent_session_id"].as_str().map(str::to_string))
-            })
-            .flatten();
-        let (latest, origins, _) = crate::context::breakdown(&s.ctx, agent, &derived);
-        let calls: Vec<(String, u64)> = if q.kind == "mcp" {
-            s.ctx
-                .calls()
-                .into_iter()
-                .map(|(n, c)| (n.to_string(), c))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        (latest, origins, s.ctx.details.clone(), sid, calls)
+        source.with_context(|ctx| {
+            let (latest, origins, _) = crate::context::breakdown(ctx, agent, &derived);
+            let calls: Vec<(String, u64)> = if q.kind == "mcp" {
+                ctx.calls()
+                    .into_iter()
+                    .map(|(n, c)| (n.to_string(), c))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (latest, origins, calls)
+        })
     };
     let local = match list {
         "agents" => derived.agents.as_ref().map(|_| &derived.agent_items),
         "commands" => derived.commands.as_ref().map(|_| &derived.command_items),
         _ => derived.skills.as_ref().map(|_| &derived.skill_items),
     };
-    let reported = details.as_ref().and_then(|d| d[list].as_array());
     let doc = match q.kind.as_str() {
         "mcp" => {
             let key = aura_drivers::claude_context::mcp_key(&name);
@@ -1583,7 +1630,7 @@ fn item_doc(st: &AppState, lv: &Live, q: ItemQ) -> ApiResult {
             if let Some(path) = it["path"].as_str() {
                 it["path"] = json!(aura_core::sanitize::mask_trunc(path, 4096));
             }
-            let cwd = PathBuf::from(&lv.meta.cwd);
+            let cwd = PathBuf::from(cwd);
             let from_disk = reported.is_none();
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
             let roots = [home, cwd];
@@ -1602,7 +1649,7 @@ fn item_doc(st: &AppState, lv: &Live, q: ItemQ) -> ApiResult {
                 .and_then(|a| a.iter().find(|x| x["path"] == name.as_str()).cloned())
                 .ok_or_else(|| not_found("not a memory file the agent loads"))?;
             let home = st.claude_home.clone();
-            let cwd = PathBuf::from(&lv.meta.cwd);
+            let cwd = PathBuf::from(cwd);
             let source = match derived.memory_paths.get(&name) {
                 Some(path) => path.clone(),
                 None => Some(aura_core::paths::expand_in(&name, &home)),
@@ -1620,21 +1667,16 @@ fn item_doc(st: &AppState, lv: &Live, q: ItemQ) -> ApiResult {
         }
         "skills" | "agents" | "commands" => {
             let (items, list_origin): (Vec<Value>, _) = if let Some(rows) = reported {
-                (rows.iter().map(|x| json!({"name": x["name"], "source": x["source"], "tokens": x["tokens"]})).collect(), "agent")
+                (rows.iter().map(|x| json!({"name": x["name"], "source": x["source"], "tokens": x["tokens"], "loaded": x["loaded"], "tokens_estimated": x["tokens_estimated"], "path": x["path"].as_str().map(|p| aura_core::sanitize::mask_trunc(p,4096))})).collect(), "agent")
             } else if let Some(rows) = local {
                 (
                     rows.iter()
-                        .map(|x| json!({"name": x.display_name(), "source": x.source, "tokens": x.tokens}))
+                        .map(|x| json!({"name": x.display_name(), "source": x.source, "tokens": x.tokens, "path": aura_core::sanitize::mask_trunc(&x.path,4096)}))
                         .collect(),
                     "aura",
                 )
             } else {
                 (Vec::new(), "none")
-            };
-            let count_key = if list == "commands" {
-                "slash_commands"
-            } else {
-                list
             };
             json!({"kind": list, "items": items, "listed": list_origin != "none", "list_origin": list_origin,
                    "count_origin": origins[list], "count": latest[count_key],
@@ -1645,8 +1687,8 @@ fn item_doc(st: &AppState, lv: &Live, q: ItemQ) -> ApiResult {
                 .as_array()
                 .and_then(|a| a.iter().find(|c| c["id"] == "system_prompt"))
                 .map(|c| c["tokens"].clone());
-            let rec = match (&agent_sid, agent.as_str()) {
-                (Some(sid), CLAUDE) => recorded_system_prompt(&st.claude_home, &lv.meta.cwd, sid),
+            let rec = match (&agent_sid, agent) {
+                (Some(sid), CLAUDE) => recorded_system_prompt(&st.claude_home, cwd, sid),
                 _ => None,
             };
             let (text, from) = rec.map_or((None, None), |(t, f)| (Some(t), Some(f)));

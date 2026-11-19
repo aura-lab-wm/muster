@@ -4,7 +4,7 @@
 // left); 2. What fills it: bedrock, what loaded at start, then the turn layers, each with its tokens, solid when
 // measured, hatched when aura's estimate; 3. the tool and MCP counts, the MCP servers never called; and ONE "not
 // visible" line. It reads the view only while the tab is open (useContextView); the bar above the transcript reads nothing.
-import { memo, useEffect } from "react";
+import { memo, useEffect, useMemo } from "react";
 import { tk } from "../../state/contextModel";
 import { mergeLayers } from "../../state/coreGeometry";
 import { mcpInventoryNote, mcpLedger, type Core } from "../../state/coreSample";
@@ -12,16 +12,17 @@ import { layerRefOf, type LayerRef } from "../../state/contextEdit";
 import { useStoreActions } from "../../state/store";
 import { useContextView } from "../../state/useContextView";
 import { EditBar, EditProvider, LayerDrawer, useContextEdit } from "./Edit";
-import { CoreTape, coreSegs, family, Headline, NotVisible, OverTime, overTimeNote, ProvMeter, useCore, useOpener, type TapeSeg } from "./Strata";
+import { CoreTape, coreSegs, family, Headline, NotVisible, OverTime, overTimeNote, ProvMeter, useCore, type TapeSeg } from "./Strata";
 import { useSize } from "./useSize";
 
 /** Layers the log lists at most (the oldest turns fold into one band beyond). */
 const LOG_MAX = 12;
 
 /** The core's layers as a log: swatch (solid or hatched), name, tokens; bedrock first, newest turn last. */
-const LayerLog = memo(function LayerLog({ core, cols }: { core: Core; cols: number }) {
-  const opener = useOpener();
-  const layers = mergeLayers(core.layers, LOG_MAX);
+type DisplayLayer = Core["layers"][number];
+const LayerLog = memo(function LayerLog({ layers, cols, open, skills }: {
+  layers: DisplayLayer[]; cols: number; open: (r: LayerRef) => void; skills?: number;
+}) {
   const nth: Record<string, number> = {};
   // read down each column (oldest first), as many rows as the layers need (28 px hit target per row)
   return (
@@ -29,12 +30,15 @@ const LayerLog = memo(function LayerLog({ core, cols }: { core: Core; cols: numb
       {layers.map((l) => {
         const f = family(l.kind) === "older" ? "turn" : family(l.kind);
         const alt = (nth[f] = (nth[f] ?? -1) + 1) % 2 === 1;
+        const target = layerRefOf(l.id, l.label, l.tokens);
         return (
-          <div className={`cp-lr${opener ? " act" : ""}`} key={l.id} title={`${l.label}: ${l.prov === "estimate" ? "aura estimate" : "measured"}`} {...(opener ? opener(layerRefOf(l.id, l.label, l.tokens)) : {})}>
+          <button type="button" className="cp-lr act" key={l.id} data-open={target.kind}
+            aria-haspopup="dialog" title={`Inspect ${l.label} · ${l.prov === "estimate" ? "aura estimate" : "measured"}`}
+            onClick={() => open(target)}>
             <i className={`cs-sw f-${family(l.kind)}${alt ? " alt" : ""}${l.prov === "estimate" ? " est" : ""}`} aria-hidden="true" />
-            <span className="nm">{l.fall ? `${l.label}, ${l.fall.kind === "trim" ? "trimmed" : "compacted"}` : l.label}</span>
+            <span className="nm">{l.fall ? `${l.label}, ${l.fall.kind === "trim" ? "trimmed" : "compacted"}` : l.label}{l.id === "skills" && skills != null && ` (${skills})`}</span>
             <span className="num">{l.prov === "estimate" ? "≈" : ""}{l.kind === "turn" || l.kind === "older" ? "+" : ""}{tk(l.tokens)}</span>
-          </div>
+          </button>
         );
       })}
     </div>
@@ -86,7 +90,8 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
     { layer: "slash_commands", label: "Commands", count: model?.commands?.count, target: { kind: "commands" } },
     { layer: "memory_files", label: "Memory files", count: model?.memory.length || undefined, target: { kind: "memory", name: "" } },
   ];
-  const unlayered = inventory.filter((i) => i.count != null && !core?.layers.some((l) => l.id === i.layer));
+  const visibleLayers = useMemo(() => core ? mergeLayers(core.layers, LOG_MAX) : [], [core]);
+  const unlayered = inventory.filter((i) => i.count != null && !visibleLayers.some((l) => l.id === i.layer));
   const logCols = w >= 600 ? 3 : w >= 350 ? 2 : 1;
   return (
     <EditProvider value={edit}>
@@ -105,9 +110,9 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
         {core
           ? <CoreTape segs={coreSegs(core)} size={Math.max(1, core.total)} compactAt={null} label={`${tk(core.total)} in context: bedrock, then what loaded at start, then one layer per turn`} />
           : <div className="cs-tape standby" role="img" aria-label="Context breakdown appears after the first turn"><span className="cs-seg st-b">Bedrock</span><span className="cs-seg st-d">Loaded at start</span><span className="cs-seg st-t">Turn layers</span></div>}
-        {core ? <LayerLog core={core} cols={logCols} /> : <StandbyLog cols={logCols} />}
+        {core ? <LayerLog layers={visibleLayers} cols={logCols} open={edit.open} skills={model?.skills?.count} /> : <StandbyLog cols={logCols} />}
         {unlayered.length > 0 && <div className="cp-inventory" role="group" aria-label="Inventories">
-          {unlayered.map((i) => <button type="button" className="cx-btn" key={i.layer} data-open={i.target.kind} onClick={() => edit.open(i.target)}>{i.label} ({i.count})</button>)}
+          {unlayered.map((i) => <button type="button" className="cx-btn" key={i.layer} data-open={i.target.kind} aria-haspopup="dialog" onClick={() => edit.open(i.target)}>{i.label} ({i.count})</button>)}
         </div>}
       </section>
       <section className="cp-sec cp-facts" aria-label="Tools and MCP">

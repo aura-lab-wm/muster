@@ -53,10 +53,11 @@
 use crate::launch::{is_claude_family, model_matches};
 use crate::proto::{classify_error, Ctx, Proto, SwitchError};
 use crate::{Command, LaunchSpec, Policy, SessionInfo};
+use aura_core::compaction::{self, KeptMessages, MessageKind};
 use aura_core::event::*;
 use aura_core::rpc::Frame;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// How long the `mcp_status` answer is waited for once the context answer is in.
@@ -107,6 +108,11 @@ pub struct ClaudeStream {
     ctx_used: Option<u64>,
     /// The usage object of the current API call's `message_start`: its input and cache numbers.
     call_usage: Option<Value>,
+    // Native frame IDs are kept in memory solely to identify explicitly preserved messages.
+    message_ids: HashMap<String, (u32, MessageKind)>,
+    message_order: VecDeque<String>,
+    main_call: Option<String>,
+    cleared_calls: VecDeque<String>,
     /// Tool-input bytes streamed (`input_json_delta`) and not yet reported as `ToolInput`.
     tool_bytes: u64,
     prev_total_cost: f64,
@@ -355,10 +361,15 @@ impl ClaudeStream {
                 if !self.message_model_allowed(ev.pointer("/message/model"), parent, cx) {
                     return;
                 }
+                if parent.is_none() {
+                    self.main_call = s(&ev["message"], "id")
+                        .filter(|id| id.len() <= 200)
+                        .map(str::to_owned);
+                }
                 if let Some(id) = ev.pointer("/message/id").and_then(Value::as_str) {
                     self.streamed.insert(id.to_string());
                 }
-                if let Some(u) = ev.pointer("/message/usage") {
+                if let Some(u) = ev.pointer("/message/usage").filter(|_| parent.is_none()) {
                     self.ctx_used = context_used(u);
                     self.call_usage = Some(u.clone());
                 }
@@ -425,7 +436,11 @@ impl ClaudeStream {
                 }
                 // what streamed is counted before the call's real usage replaces the estimate
                 self.flush_tool_input(cx);
-                if let Some(u) = ev.get("usage") {
+                if parent.is_none() {
+                    let call = self.main_call.clone();
+                    self.context_cleared(&ev["context_management"], call.as_deref(), cx);
+                }
+                if let Some(u) = ev.get("usage").filter(|_| parent.is_none()) {
                     // One complete record per API call: Claude's `message_delta` usage may hold only
                     // the output tokens, so the call's input and cache numbers come from its
                     // `message_start`, and the delta's own numbers win where it has them.
@@ -452,11 +467,91 @@ impl ClaudeStream {
         }
     }
 
+    fn context_cleared(&mut self, management: &Value, call: Option<&str>, cx: &mut Ctx) {
+        let Some(cleared) = compaction::Cleared::from_response(management) else {
+            return;
+        };
+        let Some(call) = call.filter(|id| !id.is_empty() && id.len() <= 200) else {
+            return;
+        };
+        if self.cleared_calls.iter().any(|id| id == call) {
+            return;
+        }
+        if self.cleared_calls.len() == 128 {
+            self.cleared_calls.pop_front();
+        }
+        self.cleared_calls.push_back(call.into());
+        cx.emit(Body::ContextCleared { cleared });
+    }
+
+    fn remember_message(&mut self, v: &Value, kind: MessageKind) {
+        if self.outstanding == 0
+            || !v["parent_tool_use_id"].is_null()
+            || v["historical"] == true
+            || v["isReplay"] == true
+        {
+            return;
+        }
+        let Some(id) = s(v, "uuid").filter(|id| aura_core::transcript::is_session_id(id)) else {
+            return;
+        };
+        if !self.message_ids.contains_key(id) {
+            if self.message_order.len() >= 4096 {
+                if let Some(old) = self.message_order.pop_front() {
+                    self.message_ids.remove(&old);
+                }
+            }
+            self.message_order.push_back(id.to_owned());
+            self.message_ids
+                .insert(id.to_owned(), (self.turns + 1, kind));
+        }
+    }
+
+    fn compact_boundary(&mut self, v: &Value, cx: &mut Ctx) {
+        let Some((before, after, mut evidence)) = compaction::claude_boundary(v) else {
+            return;
+        };
+        let meta = &v["compact_metadata"];
+        // For an older segment, its endpoints are the only explicitly identified members.
+        let mut groups = BTreeMap::new();
+        let mut matched = HashSet::new();
+        let mut include = |value: &Value| {
+            let Some(id) = value.as_str() else { return };
+            if let Some((key, group)) = self.message_ids.get_key_value(id) {
+                if matched.insert(key) {
+                    *groups.entry(*group).or_insert(0) += 1;
+                }
+            }
+        };
+        if let Some(ids) = compaction::preserved_ids(meta) {
+            ids.iter().for_each(include);
+        } else if evidence.preserved_segment {
+            include(&meta["preserved_segment"]["head_uuid"]);
+            include(&meta["preserved_segment"]["tail_uuid"]);
+        }
+        evidence.matched = groups
+            .into_iter()
+            .rev()
+            .take(16)
+            .rev()
+            .map(|((turn, kind), count)| KeptMessages { turn, kind, count })
+            .collect();
+        cx.emit(Body::Compaction {
+            before,
+            after,
+            evidence: Some(Box::new(evidence)),
+        });
+    }
+
     fn assistant(&mut self, v: &Value, cx: &mut Ctx) {
         let msg = v.get("message").cloned().unwrap_or(Value::Null);
         if !self.message_model_allowed(msg.get("model"), s(v, "parent_tool_use_id"), cx) {
             return;
         }
+        if v["parent_tool_use_id"].is_null() && v["historical"] != true {
+            self.context_cleared(&msg["context_management"], s(&msg, "id"), cx);
+        }
+        self.remember_message(v, MessageKind::Assistant);
         let streamed = s(&msg, "id").is_some_and(|i| self.streamed.contains(i));
         for b in msg
             .get("content")
@@ -528,6 +623,15 @@ impl ClaudeStream {
                 diff,
             });
             results = true;
+        }
+        if results {
+            self.remember_message(v, MessageKind::ToolResult);
+        } else if v["message"]["content"].is_string()
+            || v["message"]["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|part| part["type"] == "text"))
+        {
+            self.remember_message(v, MessageKind::User);
         }
         // a tool result of the main agent is in its context now
         if results && s(v, "parent_tool_use_id").is_none() {
@@ -1076,6 +1180,10 @@ impl Proto for ClaudeStream {
             tools: HashSet::new(),
             ctx_used: None,
             call_usage: None,
+            message_ids: HashMap::new(),
+            message_order: VecDeque::new(),
+            main_call: None,
+            cleared_calls: VecDeque::new(),
             tool_bytes: 0,
             prev_total_cost: 0.0,
             perms: HashMap::new(),
@@ -1134,6 +1242,7 @@ impl Proto for ClaudeStream {
                 Some(
                     sub @ ("model_fallback" | "model_consent_fallback" | "model_refusal_fallback"),
                 ) => self.fallback(&v, sub, cx),
+                Some("compact_boundary") => self.compact_boundary(&v, cx),
                 other => cx.unmapped(&format!("system:{}", other.unwrap_or("?")), &v),
             },
             Some("stream_event") => {
@@ -1381,6 +1490,47 @@ mod tests {
         let mut s = LaunchSpec::new("claude", "standard", "s-1", std::env::temp_dir(), vec![]);
         s.expect_model = expect.map(str::to_string);
         s
+    }
+
+    #[test]
+    fn compaction_evidence_uses_only_explicit_members_and_cleared_counts() {
+        let spec = spec(None);
+        let mut c = ClaudeStream::create(&spec);
+        let mut cx = Ctx::new(&spec);
+        let id = "00000001-0000-0000-0000-000000000000";
+        c.turns = 3;
+        c.outstanding = 1;
+        c.frame(
+            Frame::Other(json!({"type":"assistant","uuid":id,"message":{"id":"msg","content":[]}})),
+            &mut cx,
+        );
+        c.frame(Frame::Other(json!({"type":"system","subtype":"compact_boundary","compact_metadata":{
+            "pre_tokens":100,"post_tokens":40,"trigger":"auto","messages_summarized":2,
+            "preserved_messages":{"uuids":[id],"all_uuids":[id,"unknown"]},"user_context":"secret"
+        }})), &mut cx);
+        let row = serde_json::to_value(&cx.events[0]).unwrap();
+        assert_eq!(row["before"], 100);
+        assert_eq!(row["after"], 40);
+        assert_eq!(
+            row["evidence"]["matched"],
+            json!([{"turn":4,"kind":"assistant","count":1}])
+        );
+        assert_eq!(row["evidence"]["preserved_messages"], 2);
+        assert!(!row.to_string().contains("secret") && !row.to_string().contains(id));
+        let m = json!({"applied_edits":[{"type":"clear_tool_uses_20250919","cleared_tool_uses":2,"cleared_input_tokens":500},{"type":"other","secret":"secret"}]});
+        for frame in [
+            json!({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg"}}}),
+            json!({"type":"stream_event","event":{"type":"message_delta","context_management":m}}),
+            json!({"type":"assistant","message":{"id":"msg","content":[],"context_management":m}}),
+            json!({"type":"assistant","parent_tool_use_id":"subagent","message":{"id":"sub","content":[],"context_management":m}}),
+        ] {
+            c.frame(Frame::Other(frame), &mut cx);
+        }
+        assert_eq!(cx.events.len(), 2);
+        let row = serde_json::to_value(&cx.events[1]).unwrap();
+        assert_eq!(row["cleared"]["tool_uses"], 2);
+        assert_eq!(row["cleared"]["tool_input_tokens"], 500);
+        assert!(!row.to_string().contains("secret"));
     }
 
     /// An init that names no model (or an empty one) cannot be checked, so it is never accepted:

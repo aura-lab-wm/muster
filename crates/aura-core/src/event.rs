@@ -154,15 +154,15 @@ pub struct ContextSnapshot {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContextDetails {
-    #[serde(default)]
-    pub mcp_tools: Vec<McpToolTokens>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_tools: Option<Vec<McpToolTokens>>,
     /// Server instructions: the server's name and their tokens.
-    #[serde(default)]
-    pub mcp_instructions: Vec<NamedTokens>,
-    #[serde(default)]
-    pub skills: Vec<ContextItem>,
-    #[serde(default)]
-    pub agents: Vec<ContextItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_instructions: Option<Vec<NamedTokens>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<ContextItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<ContextItem>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -184,7 +184,14 @@ pub struct ContextItem {
     /// Its file, `~/` for the home folder.
     #[serde(default)]
     pub path: String,
-    pub tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// The provider estimates these tokens (e.g. Qwen estimates its skill listing).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tokens_estimated: bool,
+    /// Only an explicit state from the agent establishes that it loaded the skill body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -356,6 +363,12 @@ pub enum Body {
     Compaction {
         before: Option<u64>,
         after: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        evidence: Option<Box<crate::compaction::Evidence>>,
+    },
+    /// Targeted provider context edits applied to one API request.
+    ContextCleared {
+        cleared: crate::compaction::Cleared,
     },
     /// The agent's own account of what is in its context window (see [`ContextSnapshot`]).
     ContextUsage {
@@ -524,7 +537,7 @@ impl Event {
                 *title = sanitize::mask_secrets(&c(title));
             }
             Body::PermissionDecided { id, .. } => *id = c(id),
-            Body::Compaction { .. } => {}
+            Body::Compaction { .. } | Body::ContextCleared { .. } => {}
             Body::ContextUsage { snapshot } => {
                 let n = |x: &mut String| *x = sanitize::mask_secrets(&c(x));
                 n(&mut snapshot.source);
@@ -551,14 +564,18 @@ impl Event {
                     .for_each(|t| n(&mut t.name));
                 snapshot.tool_calls.iter_mut().for_each(|t| n(&mut t.name));
                 if let Some(d) = &mut snapshot.details {
-                    d.mcp_tools.iter_mut().for_each(|t| {
+                    d.mcp_tools.iter_mut().flatten().for_each(|t| {
                         n(&mut t.server);
                         n(&mut t.name);
                     });
-                    d.mcp_instructions.iter_mut().for_each(|t| n(&mut t.name));
+                    d.mcp_instructions
+                        .iter_mut()
+                        .flatten()
+                        .for_each(|t| n(&mut t.name));
                     d.skills
                         .iter_mut()
                         .chain(d.agents.iter_mut())
+                        .flatten()
                         .for_each(|i| {
                             n(&mut i.name);
                             n(&mut i.source);
@@ -701,6 +718,7 @@ impl EventMasker {
                     | Body::RateLimit { .. }
                     | Body::Plan { .. }
                     | Body::Compaction { .. }
+                    | Body::ContextCleared { .. }
                     | Body::SessionStarted { .. }
                     | Body::ContextVersion { .. }
                     | Body::RecordingIssue { .. }
@@ -845,6 +863,7 @@ mod tests {
             Body::Compaction {
                 before: Some(10),
                 after: None,
+                evidence: None,
             },
             Body::TurnEnd {
                 stop_reason: "end_turn".into(),

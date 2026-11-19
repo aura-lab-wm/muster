@@ -2,13 +2,15 @@
 // horizons v1 v2 v3) and the layer drawer that any core-sample layer or ledger row opens (the system prompt, an MCP
 // server's tools with their tokens, skills, custom agents, commands, memory files, the versions). The same bar and
 // drawers for every agent: what an agent cannot change yet says so in place. Data: crates/aura-server/src/ctxedit.rs.
-import { Fragment, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api/client";
 import { useEscape } from "../../components/overlay";
 import type { ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextView, EditCap } from "../../api/types";
 import { emptyPending, isEmpty, mcpPending, pendingSummary, toggleMcp, type LayerRef } from "../../state/contextEdit";
 import { mcpInventoryNote } from "../../state/coreSample";
 import { tk } from "../../state/contextModel";
+
+const Inventory = lazy(() => import("./Inventory").then(({ Inventory }) => ({ default: Inventory })));
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const pl = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -196,7 +198,16 @@ export function LayerDrawer({ id, view, who, at, onClose, onOpen }: { id: string
   return (
     <div className="cx-drawer-wrap">
       <div className="cx-scrim" onClick={onClose} aria-hidden="true" />
-      <aside ref={ref} className="cx-drawer" role="dialog" aria-modal="true" aria-label={`${TITLE[at.kind]}: ${title}`} data-testid="layer-drawer">
+      <aside ref={ref} className="cx-drawer" role="dialog" aria-modal="true" aria-label={`${TITLE[at.kind]}: ${title}`} data-testid="layer-drawer" onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const nodes = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), summary, a[href], [tabindex="0"]')]
+          .filter(el => el.getClientRects().length > 0);
+        const end = event.shiftKey ? nodes[0] : nodes.at(-1);
+        if (end && document.activeElement === end) {
+          event.preventDefault();
+          (event.shiftKey ? nodes.at(-1) : nodes[0])?.focus();
+        }
+      }}>
         <header className="dr-hd">
           {title !== TITLE[at.kind] && <span className="lab">{TITLE[at.kind]}</span>}
           <b className={at.kind === "mcp" || at.kind === "memory" ? "code" : undefined}>{title}</b>
@@ -215,11 +226,14 @@ export function LayerDrawer({ id, view, who, at, onClose, onOpen }: { id: string
 function DrawerBody({ id, view, who, at, e, onOpen }: { id: string; view: ContextView | null; who: string; at: LayerRef; e: EditApi; onOpen: (r: LayerRef) => void }) {
   const live = view?.live ?? false;
   const caps = e.doc?.caps ?? undefined;
-  const kind = at.kind === "mcp" ? "mcp" : at.kind === "system_prompt" ? "system_prompt" : at.kind === "skills" ? "skills" : at.kind === "agents" ? "agents" : at.kind === "commands" ? "commands" : at.kind === "memory" && at.name ? "memory" : null;
+  const kind = at.kind === "mcp" ? "mcp" : at.kind === "system_prompt" ? "system_prompt" : at.kind === "memory" && at.name ? "memory" : null;
   const name = at.kind === "mcp" || at.kind === "memory" ? at.name : "";
-  const { item, err } = useItem(id, live ? kind : null, name, view?.latest?.total);
-  const [detail, setDetail] = useState<string | null>(null);
-  useEffect(() => setDetail(null), [at]);
+  const { item, err } = useItem(id, view && (live || kind !== "system_prompt") ? kind : null, name, view?.latest?.total);
+  if (at.kind === "skills" || at.kind === "commands" || at.kind === "agents") {
+    const cap = at.kind === "agents" ? caps?.agents : caps?.skills;
+    return <><Suspense fallback={<p className="dr-p" role="status">Reading inventory…</p>}><Inventory id={id} view={view} who={who} groupKey={at.kind} /></Suspense>
+      {live && <Change cap={cap} who={who}>{at.kind !== "agents" && <SkillsToggle e={e} />}</Change>}</>;
+  }
   if (at.kind === "versions") return <Versions e={e} who={who} live={live} running={!!view?.running} focus={at.n} />;
   if (at.kind === "category") return <dl className="dr-kv"><dt>In context</dt><dd>{tk(at.tokens)} tokens</dd></dl>;
   if (at.kind === "turn") return <><p className="dr-p">{tk(at.tokens)} added to the context by this turn: its prompt, the agent's answer and its tool calls and results.</p><Change cap={{ ok: false, why: "a turn's messages are the conversation itself: nothing to switch off" }} who={who} /></>;
@@ -228,24 +242,10 @@ function DrawerBody({ id, view, who, at, e, onOpen }: { id: string; view: Contex
     const files = view?.latest?.memory_files ?? [];
     return <><div className="dr-list">{files.map((f) => <button type="button" className="dr-row" key={f.path} onClick={() => onOpen({ kind: "memory", name: f.path })}><span className="nm code">{f.path}</span><span className="dt">{f.kind}</span><span className="num">{tk(f.tokens)}</span></button>)}{files.length === 0 && <p className="dr-p">No memory file reported</p>}</div><Change cap={caps?.memory} who={who} /></>;
   }
-  if (!live) {
-    const snapshot = view?.latest;
-    if (!view) return <p className="dr-p">Reading context…</p>;
-    if (at.kind === "skills" || at.kind === "agents" || at.kind === "commands") {
-      const count = snapshot?.[at.kind === "commands" ? "slash_commands" : at.kind];
-      const one = at.kind === "commands" ? "command" : at.kind === "agents" ? "agent" : "skill";
-      return <><dl className="dr-kv"><dt>{view.origins?.[at.kind] === "aura" ? "Found locally" : "Reported"}</dt><dd>{count ? `${pl(count.count, one)} · ${tk(count.tokens)} tokens` : "Not reported"}</dd></dl><p className="dr-p">This session has ended. Individual entries are available in live sessions.</p></>;
-    }
-    if (at.kind === "memory") {
-      const file = snapshot?.memory_files.find((f) => f.path === at.name);
-      return <><dl className="dr-kv"><dt>Path</dt><dd className="code">{at.name}</dd>{file && <><dt>Kind</dt><dd>{file.kind}</dd><dt>Size</dt><dd>{tk(file.tokens)} tokens</dd></>}</dl><p className="dr-p">File contents are available in live sessions.</p></>;
-    }
-    if (at.kind === "mcp") {
-      const server = snapshot?.mcp.servers.find((s) => s.name === at.name);
-      if (server) return <><dl className="dr-kv"><dt>Status</dt><dd>{server.status}</dd></dl><p className="dr-p">Individual tools are available in live sessions.</p></>;
-    }
-    const tokens = snapshot?.categories.find((c) => c.id === "system_prompt")?.tokens;
-    return <>{at.kind === "system_prompt" && tokens != null && <dl className="dr-kv"><dt>In context</dt><dd>{tk(tokens)} tokens</dd></dl>}<p className="dr-p">This session has ended. Further details are available in live sessions.</p></>;
+  if (!view) return <p className="dr-p">Reading context…</p>;
+  if (!live && at.kind === "system_prompt") {
+    const tokens = view.latest?.categories.find((c) => c.id === "system_prompt")?.tokens;
+    return <>{tokens != null && <dl className="dr-kv"><dt>In context</dt><dd>{tk(tokens)} tokens</dd></dl>}<p className="dr-p">This session has ended. Prompt text is unavailable.</p></>;
   }
   if (err) return <p className="dr-p err">{err}</p>;
   if (!item) return <p className="dr-p">Reading…</p>;
@@ -264,41 +264,16 @@ function DrawerBody({ id, view, who, at, e, onOpen }: { id: string; view: Contex
       return <>
         <dl className="dr-kv"><dt>Status</dt><dd>{item.server.status}</dd><dt>Tools</dt><dd>{item.tools_known ? pl(item.tools.length, "tool") : item.server.tools > 0 ? `${pl(item.server.tools, "tool")} (no per-tool list)` : "Not reported"}</dd><dt>In context</dt><dd>{item.tools_known ? `${tk(loaded + item.instructions_tokens)} (${tk(loaded)} tools · ${tk(item.instructions_tokens)} instructions)` : item.server.tokens > 0 ? tk(item.server.tokens) : "Not reported"}</dd><dt>On demand</dt><dd>{item.tools_known ? `${tk(deferred)} deferred` : "Not reported"}</dd><dt>Calls</dt><dd>{item.calls} this session</dd></dl>
         <div className="dr-list">{item.tools.map((t) => <div className="dr-row static" key={t.name}><span className="nm code">{t.name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "")}</span><span className="dt">{t.loaded ? "loaded" : "deferred"}</span><span className="num">{tk(t.tokens)}</span></div>)}</div>
-        <Change cap={item.change} who={who}>
+        {live && <Change cap={item.change} who={who}>
           <button type="button" className={`cx-btn${p ? " on" : ""}`} aria-pressed={!!p} onClick={() => e.setPending(toggleMcp(e.pending, item.name, off))}>{p ? `Pending: switch ${p}` : off ? "Switch on" : "Switch off"}</button>
-        </Change>
-      </>;
-    }
-    case "skills": case "agents": case "commands": {
-      const one = item.kind === "skills" ? "skill" : item.kind === "agents" ? "agent" : "command";
-      return <>
-        <dl className="dr-kv"><dt>{item.count_origin === "aura" ? "Found locally" : "Loaded"}</dt><dd>{item.count ? `${pl(item.count.count, one)} · ${tk(item.count.tokens)}` : "not reported"}</dd></dl>
-        {item.list_origin === "aura" && <p className="dr-p">Aura found these {item.kind} in {who}’s configured folders. Token sizes are estimates.</p>}
-        <div className="dr-list">
-          {(item.items ?? []).map((x) => <Fragment key={x.name}>
-            <button type="button" className={`dr-row${detail === x.name ? " on" : ""}`} aria-expanded={detail === x.name} onClick={() => setDetail(detail === x.name ? null : x.name)}>
-              <span className="nm">{x.name}</span><span className="dt">{x.source}</span><span className="num">{tk(x.tokens)}</span>
-            </button>
-            {detail === x.name && <InventoryDetail id={id} kind={one} name={x.name} />}
-          </Fragment>)}
-          {item.listed && item.items.length === 0 && <p className="dr-p">{item.list_origin === "aura" ? "No entries found in the configured folders." : "The agent returned an empty list."}</p>}
-          {!item.listed && <p className="dr-p">{item.count ? `${who} reported a count without individual names.` : `No item list is available for ${who}.`}</p>}
-        </div>
-        <Change cap={item.change} who={who}>{item.kind !== "agents" && <SkillsToggle e={e} />}</Change>
+        </Change>}
       </>;
     }
     case "memory":
-      return <><dl className="dr-kv"><dt>Path</dt><dd className="code">{item.file.path}</dd><dt>Kind</dt><dd>{item.file.kind}</dd><dt>In context</dt><dd>{tk(item.file.tokens)}</dd></dl>{item.content != null ? <pre className="dr-pre">{item.content}</pre> : <p className="dr-p">{item.content_note}</p>}<Change cap={item.change} who={who} /></>;
+      return <><dl className="dr-kv"><dt>Path</dt><dd className="code">{item.file.path}</dd><dt>Kind</dt><dd>{item.file.kind}</dd><dt>In context</dt><dd>{tk(item.file.tokens)}</dd></dl>{item.content != null ? <>{!live && <h3>Current file contents</h3>}<pre className="dr-pre">{item.content}</pre></> : <p className="dr-p">{item.content_note}</p>}{live && <Change cap={item.change} who={who} />}</>;
     default:
       return null;
   }
-}
-
-function InventoryDetail({ id, kind, name }: { id: string; kind: string; name: string }) {
-  const { item, err } = useItem(id, kind, name, null);
-  if (err) return <p className="dr-p err">{err}</p>;
-  if (!item || (item.kind !== "skill" && item.kind !== "agent" && item.kind !== "command")) return <p className="dr-p">Reading…</p>;
-  return <dl className="dr-kv sel"><dt>{item.item.name}</dt><dd>{item.description ?? "no description in its file"}</dd><dt>File</dt><dd className="code">{item.item.path || "–"}</dd><dt>Size</dt><dd>{tk(item.item.tokens)}</dd></dl>;
 }
 
 function SkillsToggle({ e }: { e: EditApi }) {
@@ -331,7 +306,7 @@ function PromptEdit({ e }: { e: EditApi }) {
 
 function McpAll({ view, e, who, onOpen }: { view: ContextView | null; e: EditApi; who: string; onOpen: (r: LayerRef) => void }) {
   const servers = useMemo(() => (view?.latest?.mcp.servers ?? []).slice().sort((a, b) => (a.status === "disabled" ? 1 : 0) - (b.status === "disabled" ? 1 : 0) || b.tokens - a.tokens), [view?.latest]);
-  const cap = e.doc?.caps?.mcp;
+  const cap = view?.live ? e.doc?.caps?.mcp : undefined;
   return <>
     <div className="dr-list">
       {servers.map((s) => {

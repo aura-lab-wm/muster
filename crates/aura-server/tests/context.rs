@@ -702,18 +702,14 @@ fn a_link_loop_in_the_repo_does_not_stop_the_session() {
 
 #[tokio::test]
 async fn antigravity_skills_drawer_uses_the_inventory_counted_by_context() {
-    let user = tempfile::tempdir().unwrap();
-    let dir = user.path().join(".gemini/config/skills/commit");
+    let s = Srv::new(&[("agy", fake("agent_acp.py", "turn"))]).await;
+    let dir = s.home.path().join("user/.gemini/config/skills/commit");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("SKILL.md"),
         "---\nname: commit\ndescription: Prepare a commit\n---\n",
     )
     .unwrap();
-    let s = Srv::with(&[("agy", fake("agent_acp.py", "turn"))], |c| {
-        c.claude_home = user.path().to_owned();
-    })
-    .await;
     let mut ws = s.ws().await;
     let _ = ws.next().await;
     let id = s.start_session("agy", "bypass").await;
@@ -733,6 +729,53 @@ async fn antigravity_skills_drawer_uses_the_inventory_counted_by_context() {
     assert_eq!(
         detail["item"]["path"],
         "~/.gemini/config/skills/commit/SKILL.md"
+    );
+    assert_eq!(list["items"][0]["path"], detail["item"]["path"]);
+    assert!(
+        list["items"][0]["loaded"].is_null(),
+        "discovery cannot establish load state"
+    );
+    let s = s.restart(&[]).await;
+    let archived = s.get_json(&format!("{path}/item?kind=skills")).await;
+    assert_eq!(archived["items"], list["items"]);
+    assert_eq!(archived["list_origin"], "aura");
+    let entry = s
+        .get_json(&format!("{path}/item?kind=skill&name=commit"))
+        .await;
+    assert_eq!(entry["description"], "Prepare a commit");
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn compaction_inspection_is_identical_live_and_after_restart() {
+    let agents = [("codex", fake("agent_codex.py", "compact"))];
+    let s = Srv::new(&agents).await;
+    let mut ws = s.ws().await;
+    let _ = ws.next().await;
+    let id = s.start_session("codex", "bypass").await;
+    let path = format!("/api/v1/sessions/{id}/context/compactions");
+    assert_eq!(s.get_json(&path).await["events"], json!([]));
+    prompt(&s, &id, "compact").await;
+    ws.until(|m| is_event(m, &id, "context_usage") && m["event"]["snapshot"]["turn"] == 1)
+        .await;
+    let live = s.get_json(&path).await;
+    let rows = live["events"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{live}");
+    assert_eq!(rows[0]["kind"], "compaction");
+    assert_eq!(rows[0]["after"], 9100);
+    assert_eq!(rows[0]["after_source"], "observed");
+    assert_eq!(rows[0]["removed"], json!([]));
+    assert_eq!(rows[0]["retained"], json!([]));
+    assert_eq!(live["incomplete"], false);
+    s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
+        .await;
+    let s = s.restart(&agents).await;
+    assert_eq!(s.get_json(&path).await, live);
+    assert_eq!(
+        s.get("/api/v1/sessions/nope/context/compactions")
+            .await
+            .status(),
+        404
     );
     s.stop().await;
 }
