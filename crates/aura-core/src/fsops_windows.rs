@@ -678,7 +678,7 @@ mod tests {
             FORCE_FALLBACK.with(|f| f.set(fallback));
             let r = write_below(
                 &d,
-                &format!("sub/{leaf}"),
+                format!("sub/{leaf}"),
                 Kind::File { exec: false },
                 b"new",
             );
