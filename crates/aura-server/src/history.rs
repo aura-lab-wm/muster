@@ -26,6 +26,12 @@ impl Source {
             Err(e) => return Err(e),
         };
         let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected a ledger file",
+            ));
+        }
         Ok(Some(Self {
             handle: Handle::from_file(file)?,
             len: meta.len(),
@@ -57,28 +63,45 @@ impl Cursor {
         }
     }
 
-    fn read(&mut self, source: Option<Source>, mut row: impl FnMut(Value)) -> io::Result<()> {
+    fn read(&self, source: Option<Source>) -> io::Result<(Self, Vec<Value>)> {
+        let mut rows = Vec::new();
+        let mut offset = self.offset;
+        let mut unsealed = self.unsealed;
         if let Some(src) = &source {
             if self.source.as_ref().is_none_or(|old| old.len != src.len) {
                 let mut file = src.handle.as_file();
                 file.seek(SeekFrom::Start(self.offset))?;
                 let mut lines = BufReader::new(file.take(src.len - self.offset));
                 let mut buf = Vec::new();
+                let mut end = offset;
                 while lines.read_until(b'\n', &mut buf)? > 0 {
+                    end += buf.len() as u64;
                     let complete = buf.ends_with(b"\n");
                     if let Ok(value) = serde_json::from_slice(&buf) {
-                        row(value);
-                        self.unsealed = !complete;
+                        rows.push(value);
+                        unsealed = !complete;
                     }
                     if complete {
-                        self.offset += buf.len() as u64;
+                        offset = end;
                     }
                     buf.clear();
                 }
+                if end != src.len {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "ledger shortened while reading",
+                    ));
+                }
             }
         }
-        self.source = source;
-        Ok(())
+        Ok((
+            Self {
+                source,
+                offset,
+                unsealed,
+            },
+            rows,
+        ))
     }
 }
 
@@ -96,7 +119,6 @@ impl History {
     pub fn records(&mut self, home: &Path) -> Arc<BTreeMap<String, Rec>> {
         if let Err(e) = self.refresh(home) {
             eprintln!("aura: could not index session history: {e}");
-            *self = Self::default();
         }
         self.records.clone()
     }
@@ -118,10 +140,19 @@ impl History {
     fn refresh(&mut self, home: &Path) -> io::Result<()> {
         let launches = Source::open(&launches_path(home))?;
         let turns = Source::open(&turns_path(home))?;
-        if self.launches.reset_needed(&launches) || self.turns.reset_needed(&turns) {
+        let reset = self.launches.reset_needed(&launches) || self.turns.reset_needed(&turns);
+        let empty = Cursor::default();
+        let launch_cursor = if reset { &empty } else { &self.launches };
+        let turn_cursor = if reset { &empty } else { &self.turns };
+        // Commit both ledgers together so a failed refresh leaves a consistent, retryable index.
+        let (launch_cursor, new_launches) = launch_cursor.read(launches)?;
+        let (turn_cursor, new_turns) = turn_cursor.read(turns)?;
+        if reset {
             *self = Self::default();
         }
-        self.launches.read(launches, |launch| {
+        self.launches = launch_cursor;
+        self.turns = turn_cursor;
+        for launch in new_launches {
             if let Some(id) = launch["session"].as_str() {
                 let rec = Arc::make_mut(&mut self.records)
                     .entry(id.to_owned())
@@ -134,8 +165,8 @@ impl History {
                 self.by_start.insert((start(&launch), id.to_owned()));
                 rec.launch = launch;
             }
-        })?;
-        self.turns.read(turns, |turn| {
+        }
+        for turn in new_turns {
             if let Some(id) = turn["session"].as_str() {
                 if let Some(rec) = Arc::make_mut(&mut self.records).get_mut(id) {
                     rec.turns.push(turn);
@@ -143,7 +174,8 @@ impl History {
                     self.pending.entry(id.to_owned()).or_default().push(turn);
                 }
             }
-        })
+        }
+        Ok(())
     }
 }
 
@@ -151,6 +183,36 @@ impl History {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn failed_refresh_keeps_last_history_and_retries_pending_appends_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let launches = launches_path(home);
+        let turns = turns_path(home);
+        std::fs::write(&launches, b"{\"session\":\"a\"}\n").unwrap();
+        std::fs::write(&turns, b"{\"session\":\"a\"}\n").unwrap();
+        let mut history = History::default();
+        let before = history.records(home);
+        assert_eq!(before["a"].turns.len(), 1);
+        File::options()
+            .append(true)
+            .open(&launches)
+            .unwrap()
+            .write_all(b"{\"session\":\"b\"}\n")
+            .unwrap();
+        let backup = home.join("saved-turns");
+        std::fs::rename(&turns, &backup).unwrap();
+        std::fs::create_dir(&turns).unwrap();
+        assert!(Arc::ptr_eq(&before, &history.records(home)));
+        assert_eq!(history.by_start.len(), 1);
+        std::fs::remove_dir(&turns).unwrap();
+        std::fs::rename(&backup, &turns).unwrap();
+        let after = history.records(home);
+        assert_eq!(after["a"].turns.len(), 1);
+        assert!(after.contains_key("b"));
+        assert_eq!(history.by_start.len(), 2);
+    }
 
     #[test]
     fn index_tracks_append_partial_rows_and_rotation() {
