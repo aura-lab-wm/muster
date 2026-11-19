@@ -117,7 +117,7 @@ pub(crate) struct ContextAgg {
     /// The itemised lists behind the latest breakdown (MCP tools, skills, agents), kept apart from
     /// it: a driver sends them only when they changed, and the view never carries them (the layer
     /// drawers ask for one item at a time).
-    pub(crate) details: Option<Value>,
+    pub(crate) details: Option<Arc<Value>>,
     /// Breakdowns received.
     pub(crate) snapshots: u64,
     /// The last breakdowns that answered a request asked by id (`Command::ContextRequest`), with
@@ -289,7 +289,7 @@ impl ContextAgg {
                 let mut snap = e["snapshot"].clone();
                 if let Some(d) = snap.as_object_mut().and_then(|o| o.remove("details")) {
                     if !d.is_null() {
-                        self.details = Some(d);
+                        self.details = Some(Arc::new(d));
                     }
                 }
                 self.snapshots += 1;
@@ -626,9 +626,13 @@ fn mcp_of(calls: &[(&str, u64)], configured: &[String]) -> Value {
     })
 }
 
-/// The document without its series (what a push carries as `view`).
-pub(crate) fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Value {
-    let configured = d.mcp.clone().unwrap_or_default();
+/// Merge the current breakdown for the Context view or an individual drawer.
+pub(crate) fn breakdown(
+    sc: &ContextAgg,
+    agent: &str,
+    d: &Derived,
+) -> (Value, Value, Vec<&'static str>) {
+    let complete = agent == CLAUDE;
     let calls = sc.calls();
     let fill = crate::context_derive::Fill {
         used: sc.used,
@@ -639,19 +643,16 @@ pub(crate) fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Deriv
             .iter()
             .map(|(n, c)| json!({"name": n, "calls": c}))
             .collect(),
-        mcp: mcp_of(&calls, &configured),
-        mcp_known: d.mcp.is_some() || calls.iter().any(|(t, _)| mcp_server_of(t).is_some()),
+        mcp: if complete {
+            Value::Null
+        } else {
+            mcp_of(&calls, d.mcp.as_deref().unwrap_or_default())
+        },
+        mcp_known: !complete
+            && (d.mcp.is_some() || calls.iter().any(|(t, _)| mcp_server_of(t).is_some())),
     };
-    let complete = agent == CLAUDE;
     let (mut latest, mut origins, not_reported) =
         crate::context_derive::merge(complete, sc.latest.as_ref(), &fill, &sc.tally, d);
-    // the page's headline source: the agent's own breakdown (Claude; qwen's /context), else aura's
-    // stack of what the agent and aura know (each section's own source is in `origins`)
-    let origin = if complete || origins["categories"] == "agent" {
-        "agent"
-    } else {
-        "aura"
-    };
     sc.annotate(&mut latest, origins["tools"] == "agent");
     // per-tool tokens aura estimated are aura's, whoever reported the rest
     if latest["tool_calls"]
@@ -660,6 +661,19 @@ pub(crate) fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Deriv
     {
         origins["tools"] = json!("aura");
     }
+    (latest, origins, not_reported)
+}
+
+/// The document without its series (what a push carries as `view`).
+pub(crate) fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Value {
+    let (latest, origins, not_reported) = breakdown(sc, agent, d);
+    // the page's headline source: the agent's own breakdown (Claude; qwen's /context), else aura's
+    // stack of what the agent and aura know (each section's own source is in `origins`)
+    let origin = if agent == CLAUDE || origins["categories"] == "agent" {
+        "agent"
+    } else {
+        "aura"
+    };
     let running = sc.open.then(|| {
         json!({"turn": sc.turns + 1, "api_calls": sc.calls_in_turn,
                "tool_calls": sc.cur_calls, "mcp_calls": sc.cur_mcp})
@@ -825,7 +839,10 @@ impl Pusher {
     /// `true` (and a new revision) when what landed differs from what the pushes carried.
     fn landed_change(&mut self, lv: &Live) -> bool {
         let d = self.derived.now();
-        let changed = self.sent_derived.as_ref().is_some_and(|s| **s != *d);
+        let changed = self
+            .sent_derived
+            .as_ref()
+            .is_some_and(|s| !Arc::ptr_eq(s, &d) && **s != *d);
         if changed {
             lock(&lv.state).ctx.touch();
         }

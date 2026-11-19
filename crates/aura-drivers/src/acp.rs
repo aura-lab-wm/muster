@@ -263,6 +263,18 @@ impl Acp {
     /// replaces a rejected one: a banned name followed by an innocent duplicate stays banned, and
     /// a model the agent says it sends to the denylisted family's endpoint is rejected for good.
     fn ingest_models(&mut self, v: &Value) {
+        if let Some(models) = available_models(v) {
+            self.model_ids = models
+                .iter()
+                .filter_map(|m| m.get("modelId")?.as_str().map(str::to_string))
+                .collect();
+        }
+        if let Some(options) = v.get("configOptions").and_then(Value::as_array) {
+            // ACP sends the complete config option list, including an empty list when removed.
+            let model = model_option(options);
+            self.model_option = model.and_then(|o| o["id"].as_str()).map(str::to_string);
+            self.model_values = model.map(option_values).unwrap_or_default();
+        }
         for id in advertised_to_banned_endpoint(v) {
             self.rejected.extend(model_keys(&id));
         }
@@ -724,40 +736,15 @@ impl Acp {
                 };
                 self.session_id = Some(sid.to_string());
                 self.info.agent_session_id = Some(sid.to_string());
-                if let Some(models) = r.get("models") {
-                    self.info.model_reported = models
-                        .get("currentModelId")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    self.model_ids = models
-                        .get("availableModels")
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|m| {
-                                    m.get("modelId").and_then(Value::as_str).map(str::to_string)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                }
-                for o in r
-                    .get("configOptions")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    if o.get("category").and_then(Value::as_str) == Some("model") {
-                        self.model_option = o.get("id").and_then(Value::as_str).map(str::to_string);
-                        self.model_values = option_values(o);
-                        if self.info.model_reported.is_none() {
-                            self.info.model_reported = o
-                                .get("currentValue")
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
-                        }
-                    }
-                }
+                self.ingest_models(&r);
+                self.info.model_reported = r
+                    .pointer("/models/currentModelId")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        let options = r.get("configOptions")?.as_array()?;
+                        model_option(options)?.get("currentValue")?.as_str()
+                    })
+                    .map(str::to_string);
                 if let Some(c) = self.info.capabilities.as_object_mut() {
                     c.insert(
                         "modes".into(),
@@ -765,7 +752,6 @@ impl Acp {
                     );
                     c.insert("model_ids".into(), json!(self.model_ids));
                 }
-                self.ingest_models(&r);
                 self.note_level(&r);
                 self.ctx.models(&r);
                 self.settle_model(cx);
@@ -1333,17 +1319,22 @@ fn model_keys(v: &str) -> Vec<String> {
     out
 }
 
+fn model_option(options: &[Value]) -> Option<&Value> {
+    options.iter().find(|o| o["category"] == "model")
+}
+
+fn available_models(v: &Value) -> Option<&[Value]> {
+    v.pointer("/models/availableModels")
+        .or_else(|| v.get("availableModels"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+}
+
 /// Every model entry a reply or update advertises, with its id: `models.availableModels` (or a
 /// bare `availableModels`) by model id, and a `model` config option's values, flat or grouped.
 fn advertised_entries(r: &Value) -> Vec<(&str, &Value)> {
     let mut out = Vec::new();
-    for m in r
-        .pointer("/models/availableModels")
-        .or_else(|| r.get("availableModels"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for m in available_models(r).into_iter().flatten() {
         out.extend(m.get("modelId").and_then(Value::as_str).map(|id| (id, m)));
     }
     for o in r
@@ -1585,7 +1576,11 @@ impl Proto for Acp {
                 }
                 if pinned.is_none() {
                     // Agents that are not pinned to a route keep the plain behavior.
-                    if let Some(opt) = self.model_option.clone() {
+                    if let Some(opt) = self
+                        .model_option
+                        .clone()
+                        .filter(|_| self.model_values.contains(&model))
+                    {
                         return self.request(
                             cx,
                             Pending::SetModel(model.clone()),

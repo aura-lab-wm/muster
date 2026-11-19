@@ -158,7 +158,7 @@ enum Cmd {
         #[arg(long, hide = true)]
         test_argv: Vec<String>,
     },
-    /// Handshake only: no prompt, no session. Saves a sheet to ~/.aura-ai/probe/<agent>.json
+    /// Inspect the agent and its available models without sending a prompt. Saves a probe sheet
     Probe {
         /// An agent name; omit with --all
         agent: Option<String>,

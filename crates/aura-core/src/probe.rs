@@ -1,8 +1,8 @@
-//! `aura probe`: a handshake and nothing else.
+//! Inspect an agent and its advertised models without sending a prompt.
 //!
 //! No prompt is ever sent (no user message, no `thread/start`). The handshake itself creates no
-//! session; the separate [`capture_models`] step opens one ACP `session/new` only to read the
-//! models the agent offers, then closes it. aura advertises no file-system and no terminal capability, so an agent that
+//! session; eligible ACP probes reuse that connection for one `session/new` to read the
+//! models the agent offers. Aura advertises no file-system or terminal capability, so an agent that
 //! asks for either gets method-not-found. Every child runs in its own process group, has a hard
 //! timeout, and is killed and reaped at the end. The environment is passed through unchanged.
 
@@ -448,10 +448,16 @@ pub fn sanitize_sheet(sheet: &Value) -> Value {
 
 /// Probe one agent build. Never panics on agent behaviour; every outcome is a sheet.
 pub fn probe_one(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &ProbeOpts) -> Value {
-    sanitize_sheet(&probe_one_raw(m, build, argv, opts))
+    sanitize_sheet(&probe_one_raw(m, build, argv, opts, false))
 }
 
-fn probe_one_raw(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &ProbeOpts) -> Value {
+fn probe_one_raw(
+    m: &Manifest,
+    build: Option<&Build>,
+    argv: &[String],
+    opts: &ProbeOpts,
+    read_models: bool,
+) -> Value {
     let sheet = base_sheet(m, build, argv);
     let session = match Session::spawn(argv, &m.launch_env, opts.timeout) {
         Ok(s) => s,
@@ -463,7 +469,7 @@ fn probe_one_raw(m: &Manifest, build: Option<&Build>, argv: &[String], opts: &Pr
         }
     };
     match m.driver {
-        Driver::Acp => probe_acp(sheet, session, opts),
+        Driver::Acp => probe_acp(sheet, session, opts, read_models.then_some(m)),
         Driver::CodexAppServer => probe_codex(sheet, session, opts),
         Driver::ClaudeStream => probe_claude(sheet, session, opts),
     }
@@ -484,27 +490,13 @@ pub fn capture_models(
 ) -> Vec<(&'static str, Value)> {
     let mut s = match Session::spawn(argv, &m.launch_env, opts.timeout) {
         Ok(s) => s,
-        Err(e) => {
-            return vec![(
-                "models_offered_error",
-                json!(sanitize::mask_trunc(&e.to_string(), 160)),
-            )]
-        }
-    };
-    let deadline = s.deadline;
-    let mut out: Vec<(&'static str, Value)> = Vec::new();
-    let err = |why: String| {
-        vec![(
-            "models_offered_error",
-            json!(sanitize::mask_trunc(&why, 160)),
-        )]
+        Err(e) => return model_read_error(e.to_string()),
     };
     if !s.send(&rpc::request(1, "initialize", acp_initialize_params())) {
         let _ = s.shutdown(opts.grace);
-        return err("the agent closed its input".into());
+        return model_read_error("the agent closed its input".into());
     }
-    let step = |s: &mut Session, id: u64| s.read_until(deadline, response_to(id));
-    match step(&mut s, 1) {
+    match s.read_until(s.deadline, response_to(1)) {
         Ok(Some((
             Frame::Response {
                 result: Some(_), ..
@@ -518,24 +510,37 @@ pub fn capture_models(
                 .unwrap_or("initialize failed")
                 .to_string();
             let _ = s.shutdown(opts.grace);
-            return err(format!("initialize: {why}"));
+            return model_read_error(format!("initialize: {why}"));
         }
         Ok(_) => {
             let _ = s.shutdown(opts.grace);
-            return err("no answer to initialize".into());
+            return model_read_error("no answer to initialize".into());
         }
         Err(_) => {
             let _ = s.shutdown(opts.grace);
-            return err("initialize timed out".into());
+            return model_read_error("initialize timed out".into());
         }
     }
+    let fields = read_session_models(m, &mut s);
+    let _ = s.shutdown(opts.grace);
+    fields
+}
+
+fn model_read_error(why: String) -> Vec<(&'static str, Value)> {
+    vec![(
+        "models_offered_error",
+        json!(sanitize::mask_trunc(&why, 160)),
+    )]
+}
+
+fn read_session_models(m: &Manifest, s: &mut Session) -> Vec<(&'static str, Value)> {
     let cwd = std::env::temp_dir().to_string_lossy().into_owned();
     let _ = s.send(&rpc::request(
         2,
         "session/new",
         json!({"cwd": cwd, "mcpServers": []}),
     ));
-    match step(&mut s, 2) {
+    match s.read_until(s.deadline, response_to(2)) {
         Ok(Some((
             Frame::Response {
                 result: Some(r), ..
@@ -548,8 +553,10 @@ pub fn capture_models(
                 crate::catalogue::parse_session_new(&r),
                 &crate::catalogue::config_endpoints(&m.name, &paths::home()),
             );
-            out.push(("session_created", json!(true)));
-            out.push(("models_offered", crate::catalogue::to_json(&models)));
+            vec![
+                ("session_created", json!(true)),
+                ("models_offered", crate::catalogue::to_json(&models)),
+            ]
         }
         Ok(Some((Frame::Response { error, .. }, _))) => {
             let why = error
@@ -557,16 +564,19 @@ pub fn capture_models(
                 .and_then(|e| e.get("message").and_then(Value::as_str))
                 .unwrap_or("session/new failed")
                 .to_string();
-            out = err(format!("session/new: {why}"));
+            model_read_error(format!("session/new: {why}"))
         }
-        Ok(_) => out = err("no answer to session/new".into()),
-        Err(_) => out = err("session/new timed out".into()),
+        Ok(_) => model_read_error("no answer to session/new".into()),
+        Err(_) => model_read_error("session/new timed out".into()),
     }
-    let _ = s.shutdown(opts.grace);
-    out
 }
 
-fn probe_acp(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {
+fn probe_acp(
+    sheet: Value,
+    mut s: Session,
+    opts: &ProbeOpts,
+    catalogue: Option<&Manifest>,
+) -> Value {
     if !s.send(&rpc::request(1, "initialize", acp_initialize_params())) {
         return finish(sheet, "stdin_closed_early", s, opts, vec![]);
     }
@@ -580,17 +590,15 @@ fn probe_acp(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {
         ))) => {
             let facts = acp_facts(&sanitize::clean_value(&r));
             let raw = sanitize::clean_value(&r);
-            finish(
-                sheet,
-                "ok",
-                s,
-                opts,
-                vec![
-                    ("latency_initialize_ms", json!(at.as_millis() as u64)),
-                    ("initialize", raw),
-                    ("facts", facts),
-                ],
-            )
+            let mut fields = vec![
+                ("latency_initialize_ms", json!(at.as_millis() as u64)),
+                ("initialize", raw),
+                ("facts", facts),
+            ];
+            if let Some(manifest) = catalogue {
+                fields.extend(read_session_models(manifest, &mut s));
+            }
+            finish(sheet, "ok", s, opts, fields)
         }
         Ok(Some((Frame::Response { error, .. }, at))) => finish(
             sheet,
@@ -986,15 +994,8 @@ pub fn probe_agent(reg: &Registry, name: &str, build: Option<&str>, opts: &Probe
             return s;
         }
     }
-    let mut sheet = probe_one(m, b, &argv, opts);
-    // ACP agents say which models they offer at `session/new`; DSH is pinned to the gateway and
-    // is never asked.
-    if m.driver == Driver::Acp && !m.route_required && sheet["status"] == "ok" {
-        for (k, v) in capture_models(m, &argv, opts) {
-            sheet[k] = v;
-        }
-    }
-    sanitize_sheet(&sheet)
+    // DSH is pinned to the gateway. Its handshake must never start a default session.
+    sanitize_sheet(&probe_one_raw(m, b, &argv, opts, !m.route_required))
 }
 
 pub fn summary_line(sheet: &Value) -> String {
@@ -1010,19 +1011,35 @@ pub fn summary_line(sheet: &Value) -> String {
         .as_u64()
         .or_else(|| get(&["latency_init_ms"]).as_u64());
     let exit = get(&["exit", "behaviour"]);
+    let model_error = sheet["models_offered_error"]
+        .as_str()
+        .map(|reason| {
+            format!(
+                "; model list unavailable ({})",
+                sanitize::mask_trunc(reason, 160)
+            )
+        })
+        .unwrap_or_default();
     format!(
-        "{:8} {:30} stdout_clean={} latency={} exit={}",
+        "{:8} {:30} stdout_clean={} latency={} exit={}{}",
         sheet["agent"].as_str().unwrap_or("?"),
         st,
         clean,
         lat.map(|l| format!("{l}ms")).unwrap_or_else(|| "-".into()),
-        exit
+        exit,
+        model_error
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_explains_a_refused_session_after_a_successful_handshake() {
+        let sheet = json!({"agent": "kimi", "status": "ok", "models_offered_error": "session/new: Authentication required"});
+        assert!(summary_line(&sheet).contains("Authentication required"));
+    }
 
     #[test]
     fn rfc3339_is_well_formed() {

@@ -7,6 +7,7 @@ import { api } from "../../api/client";
 import { useEscape } from "../../components/overlay";
 import type { ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextView, EditCap } from "../../api/types";
 import { emptyPending, isEmpty, mcpPending, pendingSummary, toggleMcp, type LayerRef } from "../../state/contextEdit";
+import { mcpInventoryNote } from "../../state/coreSample";
 import { tk } from "../../state/contextModel";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -347,7 +348,7 @@ function McpAll({ view, e, who, onOpen }: { view: ContextView | null; e: EditApi
           </div>
         );
       })}
-      {servers.length === 0 && <p className="dr-p">No MCP server reported</p>}
+      {servers.length === 0 && <p className="dr-p">{mcpInventoryNote(view, who) ?? "No MCP servers listed"}</p>}
     </div>
     <Change cap={cap} who={who} />
   </>;

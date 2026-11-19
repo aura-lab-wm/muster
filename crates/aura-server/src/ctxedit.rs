@@ -261,7 +261,7 @@ pub async fn preview(State(st): St, Path(id): Path<String>, Json(p): Json<Pendin
             .iter()
             .find(|(k, _)| k == name)
             .map(|(_, s)| s.clone());
-        let (tools, loaded, deferred, instr) = server_tokens(details.as_ref(), name);
+        let (tools, loaded, deferred, instr) = server_tokens(details.as_deref(), name);
         if !on {
             drop_now += loaded + instr;
         }
@@ -1462,56 +1462,63 @@ fn recorded_system_prompt(
 
 pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>) -> ApiResult {
     let lv = get_live(&st, &id)?;
-    let agent = lv.meta.agent.clone();
-    let name = q.name.clone();
-    let caps = caps(&st, &agent);
-    // Reuse the same bounded, cached inventory as the context summary. Agent lists take precedence.
-    let derived = if agent != CLAUDE {
-        let state = st.clone();
-        let session = lv.clone();
-        crate::api::blocking(move || {
-            let m = &session.meta;
-            crate::context_derive::derived(
-                &state.reg,
-                &m.agent,
-                &m.build,
-                FsPath::new(&m.cwd),
-                &state.claude_home,
-                &state.home,
-            )
-        })
-        .await?
-    } else {
-        Default::default()
-    };
-    let (latest, origins, details, agent_sid, calls_by_tool) = {
-        let s = lock(&lv.state);
-        let sid = s
-            .log
-            .iter()
-            .rev()
-            .find(|r| r["type"] == "session_started")
-            .and_then(|r| r["agent_session_id"].as_str().map(str::to_string));
-        let mut head = crate::context::head(&s.ctx, &id, &agent, true, &derived);
-        // the session's own count of calls per tool (the aggregate, not the agent's snapshot)
-        let calls: Vec<(String, u64)> = s
-            .ctx
-            .calls()
-            .into_iter()
-            .map(|(n, c)| (n.to_string(), c))
-            .collect();
-        (
-            head["latest"].take(),
-            head["origins"].take(),
-            s.ctx.details.clone(),
-            sid,
-            calls,
-        )
-    };
+    crate::api::blocking(move || item_doc(&st, &lv, q)).await?
+}
+
+/// Keep both the file reads and rendering large inventories off the async worker.
+fn item_doc(st: &AppState, lv: &Live, q: ItemQ) -> ApiResult {
+    let agent = &lv.meta.agent;
+    let name = q.name;
+    let caps = caps(st, agent);
     let list = match q.kind.as_str() {
         "agent" | "agents" => "agents",
         "command" | "commands" => "commands",
         _ => "skills",
+    };
+    let single = matches!(q.kind.as_str(), "skill" | "agent" | "command");
+    let direct_details = if single {
+        lock(&lv.state).ctx.details.clone()
+    } else {
+        None
+    };
+    let agent_lists_item = direct_details.as_ref().is_some_and(|d| d[list].is_array());
+    let derived = if agent != CLAUDE && !agent_lists_item {
+        let m = &lv.meta;
+        crate::context_derive::derived(
+            &st.reg,
+            agent,
+            &m.build,
+            FsPath::new(&m.cwd),
+            &st.claude_home,
+            &st.home,
+        )
+    } else {
+        Default::default()
+    };
+    let (latest, origins, details, agent_sid, calls_by_tool) = if single {
+        (Value::Null, Value::Null, direct_details, None, Vec::new())
+    } else {
+        let s = lock(&lv.state);
+        let sid = (q.kind == "system_prompt" && agent == CLAUDE)
+            .then(|| {
+                s.log
+                    .iter()
+                    .rev()
+                    .find(|r| r["type"] == "session_started")
+                    .and_then(|r| r["agent_session_id"].as_str().map(str::to_string))
+            })
+            .flatten();
+        let (latest, origins, _) = crate::context::breakdown(&s.ctx, agent, &derived);
+        let calls: Vec<(String, u64)> = if q.kind == "mcp" {
+            s.ctx
+                .calls()
+                .into_iter()
+                .map(|(n, c)| (n.to_string(), c))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (latest, origins, s.ctx.details.clone(), sid, calls)
     };
     let local = match list {
         "agents" => derived.agents.as_ref().map(|_| &derived.agent_items),
@@ -1528,15 +1535,16 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                 .ok_or_else(|| not_found("no such MCP server in the breakdown"))?;
             let tools: Vec<Value> = details
                 .as_ref()
-                .and_then(|d| d["mcp_tools"].as_array().cloned())
-                .unwrap_or_default()
+                .and_then(|d| d["mcp_tools"].as_array())
                 .into_iter()
+                .flatten()
                 .filter(|t| {
                     t["server"]
                         .as_str()
                         .map(aura_drivers::claude_context::mcp_key)
                         == Some(key.clone())
                 })
+                .cloned()
                 .collect();
             let prefix = format!("mcp__{key}__");
             let calls: u64 = calls_by_tool
@@ -1544,7 +1552,7 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                 .filter(|(n, _)| n.starts_with(&prefix))
                 .map(|(_, c)| c)
                 .sum();
-            let (_, _, _, instr) = server_tokens(details.as_ref(), &name);
+            let (_, _, _, instr) = server_tokens(details.as_deref(), &name);
             json!({"kind": "mcp", "name": name, "server": server, "tools": tools,
                    "tools_known": details.as_ref().is_some_and(|d| d["mcp_tools"].is_array()), "instructions_tokens": instr, "calls": server["calls"].as_u64().unwrap_or(calls),
                    "change": caps["mcp"]})
@@ -1562,28 +1570,29 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                 )
             } else {
                 let it = local
-                    .and_then(|rows| rows.iter().find(|it| it.name == name))
+                    .and_then(|rows| rows.iter().find(|it| it.display_name() == name))
                     .ok_or_else(|| not_found("no such item in this session's list"))?;
                 let home = st.claude_home.clone();
                 let path = aura_core::paths::expand_in(&it.path, &home);
-                (json!(it), home, path)
+                (
+                    json!({"name": it.display_name(), "path": it.path, "source": it.source, "tokens": it.tokens}),
+                    home,
+                    path,
+                )
             };
             if let Some(path) = it["path"].as_str() {
                 it["path"] = json!(aura_core::sanitize::mask_trunc(path, 4096));
             }
             let cwd = PathBuf::from(&lv.meta.cwd);
             let from_disk = reported.is_none();
-            let desc = crate::api::blocking(move || {
-                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                let roots = [home, cwd];
-                let text = if from_disk && matches!(ext, "toml" | "yaml" | "yml") {
-                    read_layer_file(&path, &roots, &["toml", "yaml", "yml"]).ok()?
-                } else {
-                    read_markdown(&path, &roots).ok()?
-                };
-                layer_description(&text, ext)
-            })
-            .await?;
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let roots = [home, cwd];
+            let text = if from_disk && matches!(ext, "toml" | "yaml" | "yml") {
+                read_layer_file(&path, &roots, &["toml", "yaml", "yml"])
+            } else {
+                read_markdown(&path, &roots)
+            };
+            let desc = text.ok().and_then(|text| layer_description(&text, ext));
             json!({"kind": q.kind, "item": it, "description": desc,
                    "change": if list == "agents" { &caps["agents"] } else { &caps["skills"] }})
         }
@@ -1598,12 +1607,9 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                 Some(path) => path.clone(),
                 None => Some(aura_core::paths::expand_in(&name, &home)),
             };
-            let content = crate::api::blocking(move || {
-                let path =
-                    source.ok_or_else(|| "multiple files have the same masked path".to_string())?;
-                read_markdown(&path, &[home, cwd])
-            })
-            .await?;
+            let content = source
+                .ok_or_else(|| "multiple files have the same masked path".to_string())
+                .and_then(|path| read_markdown(&path, &[home, cwd]));
             let (content, why) = match content {
                 Ok(t) => (Some(t), None),
                 Err(e) => (None, Some(e)),
@@ -1618,7 +1624,7 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
             } else if let Some(rows) = local {
                 (
                     rows.iter()
-                        .map(|x| json!({"name": x.name, "source": x.source, "tokens": x.tokens}))
+                        .map(|x| json!({"name": x.display_name(), "source": x.source, "tokens": x.tokens}))
                         .collect(),
                     "aura",
                 )
@@ -1640,16 +1646,13 @@ pub async fn item(State(st): St, Path(id): Path<String>, Query(q): Query<ItemQ>)
                 .and_then(|a| a.iter().find(|c| c["id"] == "system_prompt"))
                 .map(|c| c["tokens"].clone());
             let rec = match (&agent_sid, agent.as_str()) {
-                (Some(sid), CLAUDE) => {
-                    let (ch, cwd, sid) = (st.claude_home.clone(), lv.meta.cwd.clone(), sid.clone());
-                    crate::api::blocking(move || recorded_system_prompt(&ch, &cwd, &sid)).await?
-                }
+                (Some(sid), CLAUDE) => recorded_system_prompt(&st.claude_home, &lv.meta.cwd, sid),
                 _ => None,
             };
             let (text, from) = rec.map_or((None, None), |(t, f)| (Some(t), Some(f)));
             json!({"kind": "system_prompt", "tokens": tokens, "text": text, "from": from,
                    "missing": text.is_none().then(|| format!(
-                       "aura cannot read {}'s system prompt yet{}", display(&st, &agent),
+                       "aura cannot read {}'s system prompt yet{}", display(st, agent),
                        if agent == CLAUDE { " (Claude records it after the first request)" } else { "" })),
                    "change": caps["prompt"]})
         }

@@ -22,12 +22,13 @@
 //! What leaves this module: instruction file paths (`~/` for the home, as Claude Code shows them),
 //! skill names, source folders and paths, counts and token estimates.
 
-use crate::event::{ContextCount, ContextFile, ContextItem};
+use crate::event::{ContextCount, ContextFile};
 use crate::manifest::{ContextConv, McpConfig, Walk};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Project folder levels walked at most.
 const MAX_DEPTH: usize = 64;
@@ -62,15 +63,41 @@ pub struct Derived {
     /// Disk paths behind display labels, kept off the wire. None means two files share a masked label.
     pub memory_paths: BTreeMap<String, Option<PathBuf>>,
     pub skills: Option<ContextCount>,
-    pub skill_items: Vec<ContextItem>,
-    pub agent_items: Vec<ContextItem>,
-    pub command_items: Vec<ContextItem>,
+    pub skill_items: Vec<InventoryItem>,
+    pub agent_items: Vec<InventoryItem>,
+    pub command_items: Vec<InventoryItem>,
     pub agents: Option<ContextCount>,
     pub commands: Option<ContextCount>,
     /// MCP server names from the agent's config files.
     pub mcp: Option<Vec<String>>,
     /// The compaction rule: a share of the window, and the tokens it keeps free at least.
     pub compaction: Option<(f64, Option<u64>)>,
+}
+
+/// One entry found during the count. Only a drawer needs its sanitized display name.
+#[derive(Debug, Clone)]
+pub struct InventoryItem {
+    name: String,
+    display_name: OnceLock<String>,
+    pub path: String,
+    pub source: &'static str,
+    pub tokens: u64,
+}
+
+impl PartialEq for InventoryItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.path == other.path
+            && self.source == other.source
+            && self.tokens == other.tokens
+    }
+}
+
+impl InventoryItem {
+    pub fn display_name(&self) -> &str {
+        self.display_name
+            .get_or_init(|| crate::sanitize::mask_trunc(&self.name, 256))
+    }
 }
 
 impl Derived {
@@ -232,9 +259,13 @@ fn inside(p: &Path, base: &Path) -> Option<PathBuf> {
 /// A regular file inside `base`: the path as the agent names it (a link keeps its own name), and
 /// its size. Confined by its canonical form.
 fn regular_file(p: &Path, base: &Path) -> Option<(PathBuf, u64)> {
-    let c = inside(p, base)?;
-    let m = std::fs::metadata(&c).ok()?;
-    m.is_file().then(|| (p.to_path_buf(), m.len()))
+    let metadata = regular_metadata(p, base)?;
+    Some((p.to_path_buf(), metadata.len()))
+}
+
+fn regular_metadata(p: &Path, base: &Path) -> Option<std::fs::Metadata> {
+    let metadata = std::fs::metadata(inside(p, base)?).ok()?;
+    metadata.is_file().then_some(metadata)
 }
 
 /// The file's name as the folder lists it: on a case-insensitive disk `Agents.md` finds
@@ -436,10 +467,7 @@ fn memo() -> &'static Memo {
 
 /// The token count a listing entry (skill, agent, command) costs: its name and description as the
 /// agent lists them, from the file's frontmatter (`name:`/`description:` or TOML `name =`).
-fn listing_tokens(file: &Path, fallback: &str) -> u64 {
-    let Ok(m) = std::fs::metadata(file) else {
-        return est_tokens(fallback.chars().count() as u64 + 4);
-    };
+fn listing_tokens(file: &Path, fallback: &str, m: &std::fs::Metadata) -> u64 {
     let mtime = m
         .modified()
         .ok()
@@ -531,7 +559,7 @@ fn inventory(
     kind: Kind,
     b: &Bases,
     w: &Budget,
-) -> (Option<ContextCount>, Vec<ContextItem>) {
+) -> (Option<ContextCount>, Vec<InventoryItem>) {
     if entries.is_empty() {
         return (None, Vec::new());
     }
@@ -554,10 +582,12 @@ fn inventory(
                         if name.starts_with('.') || found.contains_key(&name) {
                             continue;
                         }
-                        if let Some((file, _)) = folder(&p, &confine)
-                            .and_then(|d| regular_file(&d.join("SKILL.md"), &confine))
-                        {
-                            found.insert(name.clone(), inventory_item(&name, &file, source, b));
+                        if let Some(folder) = folder(&p, &confine) {
+                            let file = folder.join("SKILL.md");
+                            if let Some(m) = regular_metadata(&file, &confine) {
+                                let tokens = listing_tokens(&file, &name, &m);
+                                found.insert(name, (file, source, tokens));
+                            }
                         }
                     }
                     continue;
@@ -572,25 +602,25 @@ fn inventory(
                 visited: Visited::new(),
                 found: &mut found,
                 source,
-                bases: b,
             }
             .files_in(&dir, "", depth);
         }
     }
     let count = ContextCount {
         count: found.len() as u64,
-        tokens: found.values().map(|x| x.tokens).sum(),
+        tokens: found.values().map(|(_, _, tokens)| tokens).sum(),
     };
-    (Some(count), found.into_values().collect())
-}
-
-fn inventory_item(name: &str, file: &Path, source: &str, b: &Bases) -> ContextItem {
-    ContextItem {
-        name: crate::sanitize::mask_trunc(name, 256),
-        source: source.into(),
-        path: shown(file, b.home.as_deref()),
-        tokens: listing_tokens(file, name),
-    }
+    let items = found
+        .into_iter()
+        .map(|(name, (file, source, tokens))| InventoryItem {
+            name,
+            display_name: OnceLock::new(),
+            path: shown(&file, b.home.as_deref()),
+            source,
+            tokens,
+        })
+        .collect();
+    (Some(count), items)
 }
 
 /// One walk of an agents or commands folder: files with one of `exts`, by name (`git:commit` for
@@ -600,9 +630,8 @@ struct Files<'a> {
     confine: &'a Path,
     w: &'a Budget,
     visited: Visited,
-    found: &'a mut BTreeMap<String, ContextItem>,
-    source: &'a str,
-    bases: &'a Bases,
+    found: &'a mut BTreeMap<String, (PathBuf, &'static str, u64)>,
+    source: &'static str,
 }
 
 impl Files<'_> {
@@ -625,9 +654,9 @@ impl Files<'_> {
             if let Some(stem) = stem {
                 let key = format!("{prefix}{}", stem.trim_end_matches(".agent"));
                 if !self.found.contains_key(&key) {
-                    if let Some((f, _)) = regular_file(&p, self.confine) {
-                        let item = inventory_item(&key, &f, self.source, self.bases);
-                        self.found.insert(key, item);
+                    if let Some(m) = regular_metadata(&p, self.confine) {
+                        let tokens = listing_tokens(&p, &key, &m);
+                        self.found.insert(key, (p, self.source, tokens));
                     }
                 }
             } else if depth > 0 {
@@ -716,7 +745,9 @@ fn derive_with(
     at: &Places,
     w: &Budget,
 ) -> Derived {
-    if conv.is_some_and(|c| c.skip_builds.iter().any(|b| b == build)) {
+    if (conv.is_none() && mcp.is_empty())
+        || conv.is_some_and(|c| c.skip_builds.iter().any(|b| b == build))
+    {
         return Derived::default();
     }
     let home = canon(at.user_home);
@@ -886,6 +917,22 @@ mod tests {
             aura_home: &f.aura,
             cwd: &f.sub,
         }
+    }
+
+    #[test]
+    fn counts_leave_drawer_names_unformatted_until_they_are_displayed() {
+        let f = fx();
+        let name = "sk-or-v1-0123456789abcdef0123456789abcdef";
+        write(&f.repo.join("skills").join(name).join("SKILL.md"), "demo");
+        let c = conv(r#"skills = ["skills"]"#);
+        let d = derive(Some(&c), &[], "default", &at(&f));
+        assert_eq!(d.skills.unwrap().count, 1);
+        let row = &d.skill_items[0];
+        let untouched = row.clone();
+        assert!(row.display_name.get().is_none());
+        assert_eq!(row.display_name(), "[redacted]");
+        assert_eq!(row, &untouched);
+        assert!(std::ptr::eq(row.display_name(), row.display_name()));
     }
 
     /// The walk goes from the project root to the cwd; `a|b` takes the first that exists; globs

@@ -7,8 +7,8 @@
 import { memo, useEffect } from "react";
 import { tk } from "../../state/contextModel";
 import { mergeLayers } from "../../state/coreGeometry";
-import { mcpLedger, type Core } from "../../state/coreSample";
-import { layerRefOf } from "../../state/contextEdit";
+import { mcpInventoryNote, mcpLedger, type Core } from "../../state/coreSample";
+import { layerRefOf, type LayerRef } from "../../state/contextEdit";
 import { useStoreActions } from "../../state/store";
 import { useContextView } from "../../state/useContextView";
 import { EditBar, EditProvider, LayerDrawer, useContextEdit } from "./Edit";
@@ -74,10 +74,19 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
   const thr = core?.threshold ?? null, max = core?.max ?? 0;
   useEffect(() => { onView(core ? { threshold: thr, max, total: core.total, segs: coreSegs(core), cache: core.cache } : null); }, [core, thr, max, onView]);
   const [fill, { w }] = useSize<HTMLElement>();
-  const g = view?.latest ? mcpLedger(view) : null;
+  const note = mcpInventoryNote(view, who);
+  const g = view?.latest && !note ? mcpLedger(view) : null;
   const idle = g?.rows.filter((r) => r.idle) ?? [];
   const tools = model?.tools ?? [];
-  const calls = model?.kpis.toolCalls ?? 0;
+  const calls = model?.kpis.toolCalls;
+  // Inventories can have named entries without occupying a measured layer in the context window.
+  const inventory: { layer: string; label: string; count: number | undefined; target: LayerRef }[] = [
+    { layer: "skills", label: "Skills", count: model?.skills?.count, target: { kind: "skills" } },
+    { layer: "custom_agents", label: "Custom agents", count: model?.agents?.count, target: { kind: "agents" } },
+    { layer: "slash_commands", label: "Commands", count: model?.commands?.count, target: { kind: "commands" } },
+    { layer: "memory_files", label: "Memory files", count: model?.memory.length || undefined, target: { kind: "memory", name: "" } },
+  ];
+  const unlayered = inventory.filter((i) => i.count != null && !core?.layers.some((l) => l.id === i.layer));
   const logCols = w >= 600 ? 3 : w >= 350 ? 2 : 1;
   return (
     <EditProvider value={edit}>
@@ -97,11 +106,14 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
           ? <CoreTape segs={coreSegs(core)} size={Math.max(1, core.total)} compactAt={null} label={`${tk(core.total)} in context: bedrock, then what loaded at start, then one layer per turn`} />
           : <div className="cs-tape standby" role="img" aria-label="Context breakdown appears after the first turn"><span className="cs-seg st-b">Bedrock</span><span className="cs-seg st-d">Loaded at start</span><span className="cs-seg st-t">Turn layers</span></div>}
         {core ? <LayerLog core={core} cols={logCols} /> : <StandbyLog cols={logCols} />}
+        {unlayered.length > 0 && <div className="cp-inventory" role="group" aria-label="Inventories">
+          {unlayered.map((i) => <button type="button" className="cx-btn" key={i.layer} data-open={i.target.kind} onClick={() => edit.open(i.target)}>{i.label} ({i.count})</button>)}
+        </div>}
       </section>
       <section className="cp-sec cp-facts" aria-label="Tools and MCP">
         <div className="cp-lab">Tools and MCP</div>
-        <div className="cp-fr"><span className="k">Tool calls</span><span className="v"><b>{calls}</b>{tools.length ? ` ${tools.slice(0, 4).map((t) => `${t.label} ${t.calls}`).join(", ")}${tools.length > 4 ? `, +${tools.length - 4} more` : ""}` : view ? " none yet" : " counted per turn"}</span></div>
-        <div className="cp-fr act one" role="button" tabIndex={0} data-open="mcp_all" title="Open the MCP servers" onClick={() => edit.open({ kind: "mcp_all" })} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); edit.open({ kind: "mcp_all" }); } }}><span className="k">MCP servers</span><span className="v"><b>{g?.rows.length ?? 0}</b> up · <b>{g?.called ?? 0}</b> called · {idle.length ? <span className="idle">never called: {idle.slice(0, 6).map((r) => r.name).join(", ")}{idle.length > 6 ? ` +${idle.length - 6}` : ""}</span> : g && g.rows.length ? "every one was called" : "inspect"}</span><span className="arr" aria-hidden="true">›</span></div>
+        <div className="cp-fr"><span className="k">Tool calls</span><span className="v">{calls == null ? "Awaiting counts" : <><b>{calls}</b>{tools.length ? ` ${tools.slice(0, 4).map((t) => `${t.label} ${t.calls}`).join(", ")}${tools.length > 4 ? `, +${tools.length - 4} more` : ""}` : ""}</>}</span></div>
+        <div className="cp-fr act one" role="button" tabIndex={0} data-open="mcp_all" title="Open the MCP servers" onClick={() => edit.open({ kind: "mcp_all" })} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); edit.open({ kind: "mcp_all" }); } }}><span className="k">MCP servers</span><span className="v">{g ? <><b>{g.total}</b> {g.total === 1 ? "server" : "servers"} · <b>{g.called}</b> called{idle.length > 0 && <span className="idle"> · never called: {idle.slice(0, 6).map((r) => r.name).join(", ")}{idle.length > 6 ? ` +${idle.length - 6}` : ""}</span>}</> : note}</span><span className="arr" aria-hidden="true">›</span></div>
       </section>
       <NotVisible view={view} model={model} who={who} compact />
     </div>

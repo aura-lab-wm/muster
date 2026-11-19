@@ -232,7 +232,7 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
     assert_eq!(l["skills"], json!({"count": 0, "tokens": 0}));
     // Codex's rule: 9/10 of the raw window, which the reported 258,400 is 95% of
     assert_eq!(l["autocompact_threshold"], 244_800);
-    // the server's own count of the tool calls, by tool name, for two turns
+    // Each turn has a distinct shell and patch call. The duplicate shell start for each ID counts once.
     let calls: std::collections::BTreeMap<String, u64> = l["tool_calls"]
         .as_array()
         .unwrap()
@@ -245,8 +245,8 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
         })
         .collect();
     for (name, n) in [
-        ("shell", 1),
-        ("apply_patch", 1),
+        ("shell", 2),
+        ("apply_patch", 2),
         ("web_search", 2),
         ("mcp__fake_docs__read_page", 2),
         ("ns__lookup", 2),

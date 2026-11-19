@@ -633,7 +633,22 @@ impl CodexAppServer {
                 }
                 self.close_run(cx);
             }
-            Some("reasoning") => self.close_run(cx),
+            Some("reasoning") => {
+                if !self.deltas.contains(&id) {
+                    let summary = item["summary"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|p| !p.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    if !summary.is_empty() {
+                        self.chunk(cx, &id, Role::Thought, &summary);
+                    }
+                }
+                self.close_run(cx);
+            }
             Some("commandExecution") => {
                 let ok = status_ok(s(item, "status"));
                 let failed_code = item
