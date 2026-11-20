@@ -22,6 +22,7 @@ import { Strip } from "./context/Strip";
 import { useSize } from "./context/useSize";
 import "./context/inspector.css";
 import { useContextChanges } from "./context/useContextChanges";
+import { sectionAtBoundary } from "./context/sectionAtBoundary";
 
 const loadTrajectory = () => import("./context/Trajectory").then(m => ({ default: m.Trajectory }));
 const loadInventory = () => import("./context/Inventory").then(m => ({ default: m.Inventory }));
@@ -60,9 +61,8 @@ function InspectorSections({ jump, sections, onSection }: { onSection: (section:
       const viewport = root.current;
       if (!viewport) return;
       const boundary = viewport.getBoundingClientRect().top + 10;
-      const nodes = Array.from(viewport.querySelectorAll<HTMLElement>(":scope > section"));
-      const current = nodes.filter(section => section.getBoundingClientRect().top <= boundary).at(-1);
-      const next = current?.dataset.section as SectionName | undefined;
+      const tops = Array.from(viewport.querySelectorAll<HTMLElement>(":scope > section"), node => ({ name: node.dataset.section as SectionName, top: node.getBoundingClientRect().top }));
+      const next = sectionAtBoundary(tops, boundary);
       if (next && next !== lastSectionRef.current) {
         lastSectionRef.current = next;
         onSection(next);

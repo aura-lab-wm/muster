@@ -1,4 +1,4 @@
-import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, startTransition, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { queries, useQuery } from "../../api/query";
 import type { ContextView } from "../../api/types";
@@ -8,6 +8,8 @@ import "../../styles/inventory.css";
 
 type Props = { id: string; view: ContextView | null; who: string };
 const PAGE_SIZE = 25;
+/** Above this many entries a keystroke filters in a transition (the typed letter paints first); below it, in the same commit. */
+export const DEFER_ROWS = 5000;
 const fmt = (n: number) => n.toLocaleString();
 const unknown = "Not reported";
 
@@ -79,8 +81,9 @@ const InventoryRowItem = memo(function InventoryRowItem({
 function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: Props & {
   group: Group; onGroup: (g: Group) => void; compact: boolean; focusGroup: boolean;
 }) {
+  // `query` is what the box shows; `applied` is what the list is filtered by (the same value, a commit later on a huge list)
   const [query, setQuery] = useState("");
-  const deferredQuery = useDeferredValue(query);
+  const [applied, setApplied] = useState("");
   const [page, setPage] = useState(0);
   const [loadedOnly, setLoadedOnly] = useState(false);
   const [picked, setPicked] = useState("");
@@ -94,7 +97,7 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
   const rows = useMemo(() => inventoryRows(view, group, doc), [view?.latest, view?.origins, group, doc]);
   const { largest, loaded: loadedCount, hasLoadStatus, estimatedListing, lookups } = useMemo(() => rowStats(rows), [rows]);
   const loadedFilter = loadedOnly && hasLoadStatus;
-  const matches = useMemo(() => filteredRows(rows, deferredQuery, loadedFilter), [rows, deferredQuery, loadedFilter]);
+  const matches = useMemo(() => filteredRows(rows, applied, loadedFilter), [rows, applied, loadedFilter]);
   const pageCount = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
   const currentPage = Math.min(pageCount - 1, page);
   const start = currentPage * PAGE_SIZE;
@@ -107,7 +110,7 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
   const detailId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLElement>(null);
-  useEffect(() => { listRef.current?.scrollTo(0, 0); }, [deferredQuery, loadedFilter, currentPage]);
+  useEffect(() => { listRef.current?.scrollTo(0, 0); }, [applied, loadedFilter, currentPage]);
 
   let note: string | null = null;
   if (!view) note = "Reading context…";
@@ -144,7 +147,11 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
       {needsList && doc?.listed && <p className="cinv-origin">{origin === "aura" ? `Names from ${who}’s ${view?.live ? "" : "current "}configured folders · Estimated token sizes` : `Names reported by ${who}`}</p>}
       {group.key === "skills" && rows.length > 0 && !hasLoadStatus && <p className="cinv-origin">{who} did not report which skill bodies it loaded.</p>}
       {rows.length > 0 && <label className="cinv-search"><span className="sr-only">Search {group.label.toLowerCase()}</span>
-        <input type="search" value={query} placeholder={`Search ${group.label.toLowerCase()}…`} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
+        <input type="search" value={query} placeholder={`Search ${group.label.toLowerCase()}…`} onChange={(e) => {
+          const next = e.target.value;
+          setQuery(next); setPage(0);
+          if (rows.length > DEFER_ROWS) startTransition(() => setApplied(next)); else setApplied(next);
+        }} />
       </label>}
       {hasLoadStatus && <label className="cinv-loaded"><input type="checkbox" checked={loadedFilter} onChange={(e) => { setLoadedOnly(e.target.checked); setPage(0); }} />
         Loaded only ({fmt(loadedCount)})</label>}
@@ -166,7 +173,7 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
       </div>
       {note && <div className="cinv-note" role="status">{note}{list.error && <button type="button" className="btn sm" onClick={list.reload}>Retry</button>}</div>}
       {rows.length > 0 && <footer className="cinv-foot">
-        <span role="status">{matches.length ? `${fmt(start + 1)}–${fmt(start + visible.length)} of ${fmt(matches.length)}` : "0 matches"}{deferredQuery.trim() && matches.length > 0 ? matches.length === 1 ? " match" : " matches" : ""}</span>
+        <span role="status">{matches.length ? `${fmt(start + 1)}–${fmt(start + visible.length)} of ${fmt(matches.length)}` : "0 matches"}{applied.trim() && matches.length > 0 ? matches.length === 1 ? " match" : " matches" : ""}</span>
         {pageCount > 1 && <div><button type="button" className="btn sm" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</button>
           <button type="button" className="btn sm" disabled={currentPage === pageCount - 1} onClick={() => setPage(currentPage + 1)}>Next</button></div>}
       </footer>}
