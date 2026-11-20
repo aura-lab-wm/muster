@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>aura·ai menu bar popover redesign</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --page:#eceef1; --page-ink:#15181c; --page-ink2:#4d545d; --page-ink3:#7b838d; --page-line:rgba(0,0,0,.10); --card:#fff; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:var(--page); color:var(--page-ink);
+    font-family:-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing:antialiased; }
+  .mono { font-family:ui-monospace, "SF Mono", Menlo, monospace; }
+
+  .board { width:1700px; padding:56px 56px 64px; }
+  .board-head { display:flex; align-items:baseline; justify-content:space-between; margin-bottom:6px; }
+  h1 { font-size:34px; letter-spacing:-.02em; font-weight:650; margin:0; }
+  .tag { font-size:13px; color:var(--page-ink3); }
+  .lede { font-size:15px; color:var(--page-ink2); margin:6px 0 40px; max-width:1000px; line-height:1.5; }
+
+  .layout { display:grid; grid-template-columns: 1004px 1fr; column-gap:56px; align-items:start; }
+
+  /* ---------- state rows ---------- */
+  .state { margin-bottom:46px; }
+  .state:last-child { margin-bottom:0; }
+  .state-head { display:flex; align-items:baseline; gap:12px; margin-bottom:14px; }
+  .state-head .k { font-size:12px; font-weight:700; letter-spacing:.06em; color:var(--page-ink3); }
+  .state-head h2 { margin:0; font-size:20px; font-weight:650; letter-spacing:-.01em; }
+  .state-head p { margin:0; font-size:13.5px; color:var(--page-ink2); }
+  .pair { display:grid; grid-template-columns:480px 480px; column-gap:44px; }
+  .cap { font-size:12px; color:var(--page-ink3); margin-top:10px; padding-left:4px; }
+
+  /* ---------- stage: wallpaper + menu bar + popover ---------- */
+  .stage { position:relative; width:480px; height:582px; border-radius:14px; overflow:hidden; }
+  .stage.light { background:#c9d1db; --bar:rgba(244,246,249,.82); --bar-ink:#14171b; }
+  .stage.dark  { background:#161a21; --bar:rgba(10,12,15,.78); --bar-ink:#eceef0; }
+  .menubar { position:absolute; left:0; right:0; top:0; height:30px; background:var(--bar); color:var(--bar-ink);
+    display:flex; align-items:center; font-size:12.5px; }
+  .menubar .apple { position:absolute; left:14px; font-weight:700; }
+  .menubar .m { position:absolute; left:40px; font-weight:600; }
+  .menubar .glyph-slot { position:absolute; left:290px; top:3px; width:40px; height:24px; border-radius:6px;
+    display:flex; align-items:center; justify-content:center; }
+  .light .glyph-slot { background:rgba(0,0,0,.13); }
+  .dark  .glyph-slot { background:rgba(255,255,255,.17); }
+  .menubar .rest { position:absolute; left:344px; display:flex; gap:11px; align-items:center; opacity:.85; }
+  .menubar .clock { position:absolute; right:12px; font-size:12px; }
+  .glyph { position:relative; width:20px; height:20px; color:var(--bar-ink); }
+  .glyph svg { width:20px; height:20px; }
+  .glyph .badge { position:absolute; right:-3px; top:-2px; width:9px; height:9px; border-radius:50%; border:1.5px solid var(--bar-solid, #dde2e8); }
+  .light .glyph .badge { border-color:#cdd3db; }
+  .dark  .glyph .badge { border-color:#3a3d43; }
+
+  /* ---------- the popover ---------- */
+  .pop { position:absolute; left:50px; top:40px; width:380px; height:520px; border-radius:12px; display:flex; flex-direction:column; overflow:visible;
+    font-size:13px; line-height:1.3; }
+  .pop > .inner { position:absolute; inset:0; border-radius:12px; overflow:hidden; display:flex; flex-direction:column; background:var(--bg);
+    box-shadow: 0 0 0 .5px var(--edge), 0 18px 44px rgba(0,0,0,.30), 0 2px 8px rgba(0,0,0,.14); }
+  .pop::before { content:""; position:absolute; left:260px; top:-7px; width:16px; height:16px; background:var(--bg); transform:rotate(45deg);
+    border-radius:3px 0 0 0; box-shadow:-.5px -.5px 0 var(--edge); z-index:2; }
+  .pop > .inner { z-index:1; }
+  .light .pop { --bg:#f5f6f8; --surf:#ffffff; --ink:#1a1d21; --ink2:#575d66; --ink3:#8a919b; --line:rgba(0,0,0,.08); --edge:rgba(0,0,0,.18);
+    --sig:#0a8a68; --sig-bg:rgba(10,138,104,.11); --or:#c25700; --or2:#a64a00; --or-bg:#fff3e4; --or-line:rgba(194,87,0,.34); --code:#eceef1; --hover:rgba(0,0,0,.04); --track:rgba(0,0,0,.09); --fill:#5b626c; --kbd:rgba(0,0,0,.07); }
+  .dark .pop { --bg:#27292e; --surf:#303338; --ink:#ededf0; --ink2:#b1b6be; --ink3:#868c96; --line:rgba(255,255,255,.08); --edge:rgba(255,255,255,.16);
+    --sig:#38d3a6; --sig-bg:rgba(56,211,166,.14); --or:#ff9f42; --or2:#ffb36b; --or-bg:rgba(255,159,66,.11); --or-line:rgba(255,159,66,.38); --code:#1d1f23; --hover:rgba(255,255,255,.05); --track:rgba(255,255,255,.12); --fill:#a9afb8; --kbd:rgba(255,255,255,.10); }
+  .pop { color:var(--ink); }
+
+  .hd { flex:none; height:50px; padding:0 14px; display:flex; align-items:center; gap:9px; }
+  .brand { display:flex; align-items:center; gap:7px; font-weight:650; font-size:14px; letter-spacing:-.01em; }
+  .brand svg { width:19px; height:19px; color:var(--ink); }
+  .brand .dot { color:var(--sig); }
+  .pill { display:inline-flex; align-items:center; gap:5px; height:20px; padding:0 8px; border-radius:10px; font-size:11.5px; font-weight:600; }
+  .pill i { width:6px; height:6px; border-radius:50%; background:currentColor; }
+  .pill.live { color:var(--sig); background:var(--sig-bg); }
+  .pill.need { color:var(--or); background:var(--or-bg); box-shadow:inset 0 0 0 1px var(--or-line); }
+  .pill.quiet { color:var(--ink3); background:var(--hover); box-shadow:inset 0 0 0 1px var(--line); }
+  .pill.quiet i { background:transparent; box-shadow:inset 0 0 0 1.5px var(--ink3); }
+  .spend { margin-left:auto; font-variant-numeric:tabular-nums; font-size:15px; font-weight:650; letter-spacing:-.01em; }
+  .spend small { font-size:12px; font-weight:500; color:var(--ink3); margin-left:3px; }
+
+  .plan { flex:none; padding:0 14px 12px; border-bottom:1px solid var(--line); }
+  .plan .t { display:flex; justify-content:space-between; font-size:12px; color:var(--ink2); margin-bottom:6px; }
+  .plan .t b { color:var(--ink); font-weight:650; font-variant-numeric:tabular-nums; }
+  .plan .t span:last-child { color:var(--ink3); }
+  .bar { height:4px; border-radius:2px; background:var(--track); overflow:hidden; }
+  .bar > i { display:block; height:100%; border-radius:2px; background:var(--fill); }
+
+  .body { flex:1 1 0; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
+  .lbl { flex:none; display:flex; align-items:center; gap:6px; padding:11px 14px 5px; font-size:11.5px; font-weight:650; color:var(--ink3); letter-spacing:.01em; }
+  .lbl b { font-weight:600; color:var(--ink3); font-variant-numeric:tabular-nums; }
+
+  /* needs-you card */
+  .need { flex:none; margin:10px 12px 0; padding:11px 12px 12px; border-radius:10px; background:var(--or-bg); box-shadow:inset 0 0 0 1px var(--or-line); }
+  .need .top { display:flex; align-items:center; gap:7px; font-size:11px; font-weight:700; letter-spacing:.06em; color:var(--or); }
+  .need .top i { width:7px; height:7px; border-radius:50%; background:var(--or); }
+  .need .top span:last-child { margin-left:auto; letter-spacing:0; font-weight:500; color:var(--ink3); font-size:11.5px; }
+  .need .ask { margin:6px 0 9px; font-size:13.5px; line-height:1.5; color:var(--ink); }
+  .need .ask b { font-weight:650; }
+  .need code { font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12.5px; padding:2px 6px; border-radius:5px; background:var(--code); color:var(--ink); white-space:nowrap; }
+  .need .ask .f { font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12px; color:var(--ink2); white-space:nowrap; }
+  .acts { display:grid; grid-template-columns:1.25fr 1fr 1fr; gap:6px; }
+  .btn { display:flex; align-items:center; justify-content:center; gap:6px; height:30px; border-radius:7px; font-size:12.5px; font-weight:600; white-space:nowrap;
+    background:var(--surf); color:var(--ink); box-shadow:inset 0 0 0 .5px var(--edge), 0 .5px 1px rgba(0,0,0,.08); }
+  .btn.primary { background:var(--or); color:#fff; box-shadow:none; }
+  .dark .btn.primary { color:#1b1205; }
+  .kbd { font-size:10.5px; font-weight:500; letter-spacing:.02em; padding:1px 5px; border-radius:4px; background:var(--kbd); color:inherit; opacity:.8; font-family:-apple-system, "SF Pro Text", sans-serif; }
+  .btn.primary .kbd { background:rgba(255,255,255,.22); opacity:1; }
+  .dark .btn.primary .kbd { background:rgba(0,0,0,.16); }
+
+  /* session rows */
+  .rows { flex:none; }
+  .row { display:grid; grid-template-columns:26px 1fr; column-gap:10px; padding:9px 14px 10px; border-top:1px solid var(--line); }
+  .rows .row:first-child { border-top:0; }
+  .row.hover { background:var(--hover); }
+  .gl { width:26px; height:26px; border-radius:7px; background:var(--surf); box-shadow:inset 0 0 0 .5px var(--edge); display:flex; align-items:center; justify-content:center; color:var(--ink); position:relative; }
+  .gl svg { width:15px; height:15px; }
+  .gl::after { content:""; position:absolute; right:-2px; bottom:-2px; width:8px; height:8px; border-radius:50%; background:var(--sig); box-shadow:0 0 0 2px var(--bg); }
+  .gl.idle::after { background:var(--ink3); }
+  .gl.wait::after { background:var(--or); }
+  .gl.ended::after { display:none; }
+  .r1, .r2 { display:flex; align-items:baseline; gap:7px; min-width:0; }
+  .r1 { margin-bottom:2px; }
+  .r1 .n { font-weight:650; font-size:13px; white-space:nowrap; }
+  .r1 .m { color:var(--ink3); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .r1 .e, .r1 .c { margin-left:auto; font-size:12px; color:var(--ink2); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .r1 .c { font-weight:650; color:var(--ink); font-size:13px; }
+  .r2 { font-size:11.5px; color:var(--ink3); }
+  .r2 .p { font-family:ui-monospace,"SF Mono",Menlo,monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .r2 .s { margin-left:auto; white-space:nowrap; font-variant-numeric:tabular-nums; font-weight:600; color:var(--sig); }
+  .r2 .s.w { color:var(--or); }
+  .r2 .s.i { color:var(--ink3); font-weight:500; }
+  .r2 .tail { margin-left:auto; white-space:nowrap; color:var(--ink3); font-variant-numeric:tabular-nums; }
+  .r3 { display:flex; align-items:center; gap:8px; margin-top:7px; }
+  .r3 .bar { flex:1; height:3px; }
+  .r3 .pc { font-size:11.5px; font-weight:600; color:var(--ink2); font-variant-numeric:tabular-nums; min-width:26px; text-align:right; }
+  .r3 .tk { font-size:11px; color:var(--ink3); font-variant-numeric:tabular-nums; white-space:nowrap; }
+
+  .card { flex:none; margin:8px 12px 0; padding:10px 12px; border-radius:10px; background:var(--surf); box-shadow:inset 0 0 0 .5px var(--edge); }
+  .card .t { display:flex; justify-content:space-between; align-items:baseline; font-size:12px; color:var(--ink2); }
+  .card .t b { color:var(--ink); font-weight:650; font-size:13px; font-variant-numeric:tabular-nums; }
+  .card p { margin:5px 0 0; font-size:11.5px; line-height:1.45; color:var(--ink3); }
+  .rows.tight .row { padding:7px 14px 8px; }
+  .rows.tight .r3 { margin-top:5px; }
+  .hint { margin:auto 0 0; padding:0 14px 10px; font-size:11.5px; color:var(--ink3); display:flex; align-items:center; gap:6px; }
+
+  .fold { display:grid; grid-template-columns:20px 1fr auto; column-gap:10px; align-items:center; padding:6px 14px; }
+  .fold svg { width:18px; height:18px; color:var(--ink3); }
+  .fold .n { font-size:13px; font-weight:600; }
+  .fold .n span { font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:11.5px; font-weight:400; color:var(--ink3); margin-left:7px; }
+  .fold .w { font-size:11.5px; color:var(--ink3); }
+  .fold.hover { background:var(--hover); }
+
+  .ft { flex:none; height:48px; display:flex; align-items:center; gap:8px; padding:0 12px; border-top:1px solid var(--line); background:color-mix(in srgb, var(--bg) 70%, var(--surf)); }
+  .ft .btn { height:28px; padding:0 10px; font-weight:550; }
+  .ft .gear { margin-left:auto; width:28px; height:28px; border-radius:7px; display:flex; align-items:center; justify-content:center; color:var(--ink2); }
+  .ft .gear svg { width:17px; height:17px; }
+
+  /* ---------- right column ---------- */
+  .notes { position:relative; }
+  .notes h3 { margin:0 0 4px; font-size:20px; font-weight:650; letter-spacing:-.01em; }
+  .notes .sub { font-size:13.5px; color:var(--page-ink2); margin:0 0 20px; line-height:1.5; }
+  .imp { list-style:none; margin:0; padding:0; counter-reset:n; }
+  .imp li { counter-increment:n; position:relative; padding:0 0 15px 34px; margin-bottom:15px; border-bottom:1px solid var(--page-line); }
+  .imp li:last-child { border-bottom:0; margin-bottom:0; }
+  .imp li::before { content:counter(n); position:absolute; left:0; top:1px; width:22px; height:22px; border-radius:11px; background:var(--page-ink); color:#fff;
+    font-size:11.5px; font-weight:650; display:flex; align-items:center; justify-content:center; }
+  .imp b { display:block; font-size:14px; font-weight:650; margin-bottom:3px; letter-spacing:-.005em; }
+  .imp span { display:block; font-size:12.5px; line-height:1.5; color:var(--page-ink2); }
+  .imp em { font-style:normal; color:var(--page-ink3); }
+  .imp .k { display:inline; font-size:11px; padding:1px 5px; border-radius:4px; background:rgba(0,0,0,.07); color:var(--page-ink); font-weight:500; }
+
+  .side { margin-top:30px; display:grid; gap:22px; }
+  .tile { border-radius:14px; padding:18px; position:relative; overflow:hidden; }
+  .tile.l { background:#c9d1db; } .tile.d { background:#161a21; }
+  .tile .lab { font-size:11.5px; font-weight:650; letter-spacing:.03em; margin-bottom:10px; }
+  .tile.l .lab { color:#40464f; } .tile.d .lab { color:#9aa1ac; }
+  .notif { display:grid; grid-template-columns:36px 1fr; gap:11px; padding:12px 14px 12px 12px; border-radius:18px; width:100%; }
+  .tile.l .notif { background:rgba(250,251,252,.92); color:#1a1d21; box-shadow:0 8px 24px rgba(0,0,0,.16), inset 0 0 0 .5px rgba(0,0,0,.12); }
+  .tile.d .notif { background:rgba(52,55,61,.94); color:#ededf0; box-shadow:0 8px 24px rgba(0,0,0,.4), inset 0 0 0 .5px rgba(255,255,255,.14); }
+  .notif .ic { width:36px; height:36px; border-radius:9px; display:flex; align-items:center; justify-content:center; }
+  .tile.l .ic { background:#1a1d21; color:#fff; } .tile.d .ic { background:#ededf0; color:#1a1d21; }
+  .notif .ic svg { width:21px; height:21px; }
+  .notif .h { display:flex; justify-content:space-between; font-size:13px; font-weight:650; }
+  .notif .h span { font-weight:400; font-size:11.5px; opacity:.55; }
+  .notif .b { font-size:12.5px; line-height:1.4; margin-top:2px; opacity:.88; }
+  .notif .b code { font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12px; }
+  .notif .a { display:flex; gap:6px; margin-top:9px; }
+  .notif .a i { font-style:normal; height:26px; padding:0 12px; border-radius:7px; display:flex; align-items:center; font-size:12.5px; font-weight:600; }
+  .tile.l .a i { background:rgba(0,0,0,.07); } .tile.d .a i { background:rgba(255,255,255,.12); }
+  .keys { display:flex; align-items:center; gap:10px; }
+  .keycap { min-width:44px; height:40px; padding:0 12px; border-radius:9px; display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:500; }
+  .tile.l .keycap { background:#f6f7f9; box-shadow:0 1.5px 0 rgba(0,0,0,.25), inset 0 0 0 .5px rgba(0,0,0,.14); color:#1a1d21; }
+  .keys .t { font-size:12.5px; color:#40464f; margin-left:6px; line-height:1.45; }
+  .rules { display:grid; gap:9px; font-size:12.5px; color:var(--page-ink2); }
+  .rules div { display:flex; align-items:center; gap:10px; }
+  .sw { width:12px; height:12px; border-radius:50%; flex:none; }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="mark" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 5.5 5.5 17.5M12 5.5l6.5 12M5.5 17.5h13"/></g><g fill="currentColor"><circle cx="12" cy="5.5" r="2.4"/><circle cx="5.5" cy="17.5" r="2.4"/><circle cx="18.5" cy="17.5" r="2.4"/></g></symbol>
+    <symbol id="g-claude" viewBox="0 0 16 16"><g stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 1.8v12.4M2.6 4.9l10.8 6.2M2.6 11.1l10.8-6.2"/></g></symbol>
+    <symbol id="g-codex" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 7 8l-4 3.5M8.5 12h4.5"/></g></symbol>
+    <symbol id="g-qwen" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7.6" cy="7.6" r="4.6"/><path d="m10.9 10.9 3 3"/></g></symbol>
+    <symbol id="folder" viewBox="0 0 20 20"><path d="M2.5 5.5a1.5 1.5 0 0 1 1.5-1.5h3.2l1.6 1.7H16a1.5 1.5 0 0 1 1.5 1.5v7.3A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+    <symbol id="gear" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><circle cx="10" cy="10" r="2.6"/><path d="M8.6 2.6h2.8l.5 2 1.5.8 1.9-.8 2 2-.8 1.9.8 1.5 2 .5v2.8l-2 .5-.8 1.5.8 1.9-2 2-1.9-.8-1.5.8-.5 2H8.6l-.5-2-1.5-.8-1.9.8-2-2 .8-1.9-.8-1.5-2-.5V8.6l2-.5.8-1.5-.8-1.9 2-2 1.9.8 1.5-.8z" transform="scale(.8) translate(2.5 2.5)"/></g></symbol>
+    <symbol id="wifi" viewBox="0 0 16 12"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M1.5 4.5a9 9 0 0 1 13 0M3.7 7a6 6 0 0 1 8.6 0"/></g><circle cx="8" cy="9.8" r="1.3" fill="currentColor"/></symbol>
+    <symbol id="batt" viewBox="0 0 24 12"><rect x="1" y="1.5" width="19" height="9" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.1"/><rect x="2.6" y="3.1" width="12" height="5.8" rx="1.2" fill="currentColor"/><path d="M21.6 4.3v3.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+  </defs>
+</svg>
+
+<div class="board">
+  <div class="board-head">
+    <h1>aura·ai menu bar popover</h1>
+    <div class="tag">Concept board · 380 × 520 popover · light and dark · three states</div>
+  </div>
+  <p class="lede">The popover becomes a place where you can answer an agent without leaving what you are doing: the question comes first with its shortcuts, live work reads at a glance, and a quiet moment becomes a launch pad. One signal colour means live. Orange appears only when something needs you.</p>
+
+  <div class="layout">
+    <div class="states">
+
+      <section class="state">
+        <div class="state-head"><span class="k">A</span><h2>Needs you</h2><p>A permission request leads, answered with one key. Live sessions sit below it.</p></div>
+        <div class="pair" data-tpl="A"></div>
+      </section>
+
+      <section class="state">
+        <div class="state-head"><span class="k">B</span><h2>Live</h2><p>Two sessions as compact rows, today's spend and the weekly plan window on top.</p></div>
+        <div class="pair" data-tpl="B"></div>
+      </section>
+
+      <section class="state">
+        <div class="state-head"><span class="k">C</span><h2>Quiet</h2><p>Nothing live. Recent work with its cost, and one click to start from a known folder.</p></div>
+        <div class="pair" data-tpl="C"></div>
+      </section>
+
+    </div>
+
+    <aside class="notes">
+      <h3>What this changes</h3>
+      <p class="sub">Compared with today's popover: a header that squeezes brand, spend and week percent into one 46 px line, a request card with Allow once, Reject and Open, a context meter per session, and an empty state that offers one button.</p>
+      <ol class="imp">
+        <li><b>Answer inline, from the keyboard</b><span>Allow once <span class="k" style="display:inline">⌘↩</span> Always <span class="k" style="display:inline">⌘⌥↩</span> Reject <span class="k" style="display:inline">⌘⌫</span> act on the first request without opening the app. Today there are only Allow once and Reject, no shortcuts, and "Always" is missing.</span></li>
+        <li><b>The request reads as a sentence</b><span>Agent and session, the command in code type, and the folder it runs in. Today the card shows the session's first prompt and a two line clamped command.</span></li>
+        <li><b>Per session context and speed</b><span>Each live row carries agent glyph, model, folder, elapsed time, a thin context bar with its percent, and tok/s. Today a row shows a state word, a 7 px segmented meter and a billing chip, with no folder, time or speed.</span></li>
+        <li><b>A real plan window meter</b><span>"Anthropic Plan · 62% of the week" as a labelled bar with its reset day. Today it is the text "week 62%" cut off by an ellipsis in the header.</span></li>
+        <li><b>Spend gets its own place</b><span>Today's $0.80 sits at the top right with a line explaining where it came from, instead of sharing one truncated string with the week figure.</span></li>
+        <li><b>A quiet state that is useful</b><span>Three recent sessions with when they ended and what they cost, and "Start from a recent folder". Today the empty state is "Nothing running" and one New session button.</span></li>
+        <li><b>Global hotkey <span class="k">⌥Space</span></b><span>Opens the popover from any app. Today it opens only from a click on the menu bar glyph.</span></li>
+        <li><b>A macOS notification with Allow and Reject</b><span>When a session needs you, the banner carries the same two actions, so a request can be answered without opening the popover at all.</span></li>
+        <li><b>The glyph shows state</b><span>A small badge on the menu bar glyph: signal colour while something is live, orange when something needs you, none when quiet. Today the whole glyph is recoloured.</span></li>
+        <li><b>A calmer footer</b><span>New session <span class="k">⌘T</span> and Open aura·ai <span class="k">⌘O</span> with their shortcuts, plus a settings gear. Quit moves into the gear menu, so "Quit (stops 2 sessions)" no longer takes footer width.</span></li>
+      </ol>
+
+      <div class="side">
+        <div class="tile l">
+          <div class="lab">NOTIFICATION · SESSION NEEDS YOU</div>
+          <div class="notif">
+            <div class="ic"><svg><use href="#mark"/></svg></div>
+            <div>
+              <div class="h"><span style="opacity:1;font-weight:650;font-size:13px;color:inherit">aura·ai</span><span>now</span></div>
+              <div class="b">Codex · s2 wants to run <code>npm test</code> in ~/Projects/aura-ai</div>
+              <div class="a"><i>Allow once</i><i>Reject</i><i style="opacity:.7">Open</i></div>
+            </div>
+          </div>
+        </div>
+        <div class="tile d">
+          <div class="lab">NOTIFICATION · DARK</div>
+          <div class="notif">
+            <div class="ic"><svg><use href="#mark"/></svg></div>
+            <div>
+              <div class="h"><span style="opacity:1;font-weight:650;font-size:13px;color:inherit">aura·ai</span><span>now</span></div>
+              <div class="b">Codex · s2 wants to run <code>npm test</code> in ~/Projects/aura-ai</div>
+              <div class="a"><i>Allow once</i><i>Reject</i><i style="opacity:.7">Open</i></div>
+            </div>
+          </div>
+        </div>
+        <div class="tile l">
+          <div class="lab">OPEN FROM ANYWHERE</div>
+          <div class="keys"><div class="keycap">⌥</div><div class="keycap" style="min-width:110px">Space</div><div class="t">Opens the popover under the glyph,<br>focused on whatever needs you first.</div></div>
+        </div>
+        <div>
+          <h3 style="font-size:15px;margin-bottom:10px">Shortcut map</h3>
+          <div class="rules" style="grid-template-columns:auto 1fr;column-gap:18px;row-gap:7px">
+            <span style="font-weight:600;color:var(--page-ink)">⌘↩</span><span>Allow once</span>
+            <span style="font-weight:600;color:var(--page-ink)">⌘⌥↩</span><span>Always allow this command</span>
+            <span style="font-weight:600;color:var(--page-ink)">⌘⌫</span><span>Reject</span>
+            <span style="font-weight:600;color:var(--page-ink)">⌘T</span><span>New session</span>
+            <span style="font-weight:600;color:var(--page-ink)">⌘O</span><span>Open aura·ai</span>
+            <span style="font-weight:600;color:var(--page-ink)">⌘1 to ⌘3</span><span>Start in a recent folder</span>
+            <span style="font-weight:600;color:var(--page-ink)">⌥Space</span><span>Open the popover from any app</span>
+          </div>
+        </div>
+        <div>
+          <h3 style="font-size:15px;margin-bottom:10px">Colour rules</h3>
+          <div class="rules">
+            <div><span class="sw" style="background:#0a8a68"></span>Signal green: a session is live. Dot on the row, tok/s, the live pill, the glyph badge.</div>
+            <div><span class="sw" style="background:#c25700"></span>Orange: only when something needs you. The request card, its primary button, one pill.</div>
+            <div><span class="sw" style="background:#8a919b"></span>Neutral grey: everything else, including context and plan bars.</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- =============== templates: the popover bodies =============== -->
+<template id="tpl-A">
+  <div class="inner">
+    <div class="hd">
+      <div class="brand"><svg><use href="#mark"/></svg><span>aura<span class="dot">·</span>ai</span></div>
+      <span class="pill need"><i></i>1 needs you</span>
+      <div class="spend">$0.80<small>today</small></div>
+    </div>
+    <div class="plan"><div class="t"><span>Anthropic Plan · <b>62%</b> of the week</span><span>resets Sun</span></div><div class="bar"><i style="width:62%"></i></div></div>
+    <div class="body">
+      <div class="need">
+        <div class="top"><i></i><span>NEEDS YOU</span><span>just now</span></div>
+        <div class="ask"><b>Codex · s2</b> wants to run <code>npm test</code> in <span class="f">~/Projects/aura-ai</span></div>
+        <div class="acts">
+          <div class="btn primary">Allow once <span class="kbd">⌘↩</span></div>
+          <div class="btn">Always <span class="kbd">⌘⌥↩</span></div>
+          <div class="btn">Reject <span class="kbd">⌘⌫</span></div>
+        </div>
+      </div>
+      <div class="lbl" style="padding-top:8px;padding-bottom:3px">Live <b>3</b></div>
+      <div class="rows tight">
+        <div class="row">
+          <div class="gl wait"><svg><use href="#g-codex"/></svg></div>
+          <div>
+            <div class="r1"><span class="n">Codex · s2</span><span class="m">gpt-6-astra · high</span><span class="e">4m 10s</span></div>
+            <div class="r2"><span class="p">~/Projects/aura-ai</span><span class="s w">Waiting for you</span></div>
+            <div class="r3"><div class="bar"><i style="width:34%"></i></div><span class="pc">34%</span></div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="gl"><svg><use href="#g-claude"/></svg></div>
+          <div>
+            <div class="r1"><span class="n">Claude Code</span><span class="m">Opus 5.5 [1M]</span><span class="e">39m 42s</span></div>
+            <div class="r2"><span class="p">~/Projects/aura-ai</span><span class="s">44 tok/s</span></div>
+            <div class="r3"><div class="bar"><i style="width:21%"></i></div><span class="pc">21%</span></div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="gl idle"><svg><use href="#g-qwen"/></svg></div>
+          <div>
+            <div class="r1"><span class="n">Qwen Code · s4</span><span class="m">Qwen3.8-27b</span><span class="e">1h 03m</span></div>
+            <div class="r2"><span class="p">~/Projects/aura-lab-wm</span><span class="s i">Idle</span></div>
+            <div class="r3"><div class="bar"><i style="width:12%"></i></div><span class="pc">12%</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="ft">
+      <div class="btn">New session <span class="kbd">⌘T</span></div>
+      <div class="btn">Open aura·ai <span class="kbd">⌘O</span></div>
+      <div class="gear"><svg><use href="#gear"/></svg></div>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-B">
+  <div class="inner">
+    <div class="hd">
+      <div class="brand"><svg><use href="#mark"/></svg><span>aura<span class="dot">·</span>ai</span></div>
+      <span class="pill live"><i></i>2 live</span>
+      <div class="spend">$0.80<small>today</small></div>
+    </div>
+    <div class="plan"><div class="t"><span>Anthropic Plan · <b>62%</b> of the week</span><span>resets Sun</span></div><div class="bar"><i style="width:62%"></i></div></div>
+    <div class="body">
+      <div class="lbl">Live <b>2</b></div>
+      <div class="rows">
+        <div class="row hover">
+          <div class="gl"><svg><use href="#g-claude"/></svg></div>
+          <div>
+            <div class="r1"><span class="n">Claude Code</span><span class="m">Opus 5.5 [1M]</span><span class="e">39m 42s</span></div>
+            <div class="r2"><span class="p">~/Projects/aura-ai</span><span class="s">44 tok/s</span></div>
+            <div class="r3"><div class="bar"><i style="width:21%"></i></div><span class="pc">21%</span><span class="tk">214k of 1M</span></div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="gl"><svg><use href="#g-qwen"/></svg></div>
+          <div>
+            <div class="r1"><span class="n">Qwen Code</span><span class="m">Qwen3.8-27b · NEAR AI</span><span class="e">12m 08s</span></div>
+            <div class="r2"><span class="p">~/Projects/aura-lab-wm</span><span class="s">61 tok/s</span></div>
+            <div class="r3"><div class="bar"><i style="width:36%"></i></div><span class="pc">36%</span><span class="tk">92k of 256k</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="lbl" style="padding-top:16px">Today</div>
+      <div class="card" style="margin-top:0">
+        <div class="t"><span>Metered spend</span><b>$0.80</b></div>
+        <p>All of it from Qwen3.8-27b on NEAR AI. Claude Code runs on the Anthropic Plan, so it adds nothing per token.</p>
+      </div>
+      <div class="hint"><span class="kbd">⌥Space</span> opens this from any app</div>
+    </div>
+    <div class="ft">
+      <div class="btn">New session <span class="kbd">⌘T</span></div>
+      <div class="btn">Open aura·ai <span class="kbd">⌘O</span></div>
+      <div class="gear"><svg><use href="#gear"/></svg></div>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-C">
+  <div class="inner">
+    <div class="hd">
+      <div class="brand"><svg><use href="#mark"/></svg><span>aura<span class="dot">·</span>ai</span></div>
+      <span class="pill quiet"><i></i>Quiet</span>
+      <div class="spend">$0.80<small>today</small></div>
+    </div>
+    <div class="plan"><div class="t"><span>Anthropic Plan · <b>62%</b> of the week</span><span>resets Sun</span></div><div class="bar"><i style="width:62%"></i></div></div>
+    <div class="body">
+      <div class="lbl">Recent sessions</div>
+      <div class="rows">
+        <div class="row">
+          <div class="gl ended"><svg><use href="#g-qwen"/></svg></div>
+          <div>
+            <div class="r1"><span class="n">Qwen Code</span><span class="m">Qwen3.8-27b</span><span class="c">$0.80</span></div>
+            <div class="r2"><span class="p">~/Projects/aura-lab-wm</span><span class="tail">1h ago · 38m</span></div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="gl ended"><svg><use href="#g-claude"/></svg></div>
+          <div>
+            <div class="r1"><span class="n">Claude Code</span><span class="m">Opus 5.5 [1M]</span><span class="c" style="font-weight:500;color:var(--ink2)">Plan</span></div>
+            <div class="r2"><span class="p">~/Projects/aura-ai</span><span class="tail">3h ago · 1h 12m</span></div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="gl ended"><svg><use href="#g-codex"/></svg></div>
+          <div>
+            <div class="r1"><span class="n">Codex</span><span class="m">gpt-6-astra · high</span><span class="c" style="font-weight:500;color:var(--ink2)">Plan</span></div>
+            <div class="r2"><span class="p">~/…/ReviewCockpit</span><span class="tail">Yesterday · 24m</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="lbl" style="padding-top:14px">Start from a recent folder</div>
+      <div class="fold hover"><svg><use href="#folder"/></svg><div class="n">aura-ai<span>~/Projects/aura-ai</span></div><div class="w"><span class="kbd">⌘1</span></div></div>
+      <div class="fold"><svg><use href="#folder"/></svg><div class="n">aura-lab-wm<span>~/Projects/aura-lab-wm</span></div><div class="w"><span class="kbd">⌘2</span></div></div>
+      <div class="fold"><svg><use href="#folder"/></svg><div class="n">ReviewCockpit<span>~/Projects/Scholars</span></div><div class="w"><span class="kbd">⌘3</span></div></div>
+      <div class="hint" style="padding-top:8px"><span class="kbd">⌥Space</span> opens this from any app</div>
+    </div>
+    <div class="ft">
+      <div class="btn">New session <span class="kbd">⌘T</span></div>
+      <div class="btn">Open aura·ai <span class="kbd">⌘O</span></div>
+      <div class="gear"><svg><use href="#gear"/></svg></div>
+    </div>
+  </div>
+</template>
+
+<script>
+  const BADGE = { A: "var(--or-x)", B: "var(--sig-x)", C: null };
+  document.querySelectorAll(".pair").forEach((pair) => {
+    const key = pair.dataset.tpl;
+    ["light", "dark"].forEach((mode) => {
+      const wrap = document.createElement("div");
+      const badgeCol = key === "A" ? (mode === "light" ? "#c25700" : "#ff9f42") : key === "B" ? (mode === "light" ? "#0a8a68" : "#38d3a6") : null;
+      wrap.innerHTML = `
+        <div class="stage ${mode}">
+          <div class="menubar">
+            <span class="apple"></span><span class="m">aura·ai</span>
+            <div class="glyph-slot"><div class="glyph"><svg><use href="#mark"/></svg>${badgeCol ? `<span class="badge" style="background:${badgeCol}"></span>` : ""}</div></div>
+            <div class="rest"><svg width="16" height="12"><use href="#wifi"/></svg><svg width="22" height="11"><use href="#batt"/></svg></div>
+            <span class="clock">Thu 14:07</span>
+          </div>
+          <div class="pop"></div>
+        </div>
+        <div class="cap">${mode === "light" ? "Light appearance" : "Dark appearance"}</div>`;
+      wrap.querySelector(".pop").appendChild(document.getElementById("tpl-" + key).content.cloneNode(true));
+      pair.appendChild(wrap);
+    });
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,852 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AuraAI UI directions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&family=Hanken+Grotesk:wght@400;500;600&family=DM+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:#1a1b1d}
+body{width:2720px;padding:64px 56px 72px;font-family:Inter,system-ui,sans-serif;color:#e8e6e1;-webkit-font-smoothing:antialiased}
+.btitle{display:flex;align-items:baseline;gap:24px;margin-bottom:10px}
+.btitle h1{font-size:34px;font-weight:600;letter-spacing:-.01em}
+.btitle .tag{font:500 15px "IBM Plex Mono",monospace;color:#9a9892}
+.bsub{font-size:16px;color:#a9a7a1;max-width:1500px;line-height:1.5;margin-bottom:44px}
+.grid{display:grid;grid-template-columns:1280px 1280px;gap:72px 48px}
+.cell .meta{display:flex;align-items:flex-start;gap:18px;margin-bottom:16px;min-height:64px}
+.cell .num{font:500 15px "IBM Plex Mono",monospace;color:#7d7b76;padding-top:6px}
+.cell h2{font-size:26px;font-weight:600;letter-spacing:-.01em;line-height:1.2}
+.cell .cap{font-size:15px;color:#b0aea8;margin-top:5px;line-height:1.45}
+.spec{margin-left:auto;text-align:right;font:400 12.5px "IBM Plex Mono",monospace;color:#8c8a85;line-height:1.6;white-space:nowrap}
+.spec .chips{display:flex;gap:5px;justify-content:flex-end;margin-bottom:6px}
+.spec .chips i{display:block;width:22px;height:14px;border-radius:3px;border:1px solid rgba(255,255,255,.22)}
+.screen{width:1280px;height:800px;overflow:hidden;position:relative;border-radius:10px;box-shadow:0 0 0 1px rgba(255,255,255,.12),0 24px 60px rgba(0,0,0,.45)}
+svg.g{width:1em;height:1em;display:inline-block;vertical-align:-.125em}
+svg.i{width:1em;height:1em;display:inline-block;vertical-align:-.15em;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.nw{white-space:nowrap}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
+
+/* ============ 1. QUIET INSTRUMENT ============ */
+.q{--bg:#f3f2ee;--panel:#fbfaf8;--ink:#1c1e21;--ink2:#5b5f66;--ink3:#8e9198;--rule:#dcdad3;--rule2:#e8e6e0;--sig:#e2502a;
+ background:var(--bg);color:var(--ink);font:400 13px Geist,sans-serif;display:flex;flex-direction:column}
+.q .mono{font-family:"Geist Mono",monospace;font-variant-numeric:tabular-nums}
+.q .top{height:48px;flex:none;border-bottom:1px solid var(--rule);display:flex;align-items:center;padding:0 20px;gap:20px}
+.q .brand{font:600 15px Geist;letter-spacing:-.01em;width:208px;display:flex;align-items:center;gap:9px}
+.q .brand b{display:block;width:9px;height:9px;background:var(--ink);border-radius:50%;position:relative}
+.q .brand b:after{content:"";position:absolute;inset:-4px;border:1px solid var(--ink);border-radius:50%;opacity:.35}
+.q .brand span{color:var(--ink3);font-weight:400}
+.q .search{flex:0 0 420px;height:30px;border:1px solid var(--rule);border-radius:6px;background:var(--panel);display:flex;align-items:center;padding:0 10px;color:var(--ink3);gap:8px}
+.q .search .k{margin-left:auto;font:400 11px "Geist Mono";color:var(--ink3);border:1px solid var(--rule);border-radius:4px;padding:1px 5px}
+.q .tr{margin-left:auto;display:flex;align-items:center;gap:22px;color:var(--ink2)}
+.q .tr .sig{color:var(--sig);font-weight:500;display:flex;align-items:center;gap:7px}
+.q .tr .sig:before{content:"";width:7px;height:7px;border-radius:50%;border:1.5px solid var(--sig)}
+.q .btn{height:30px;padding:0 12px;border-radius:6px;border:1px solid var(--ink);background:var(--ink);color:#f3f2ee;font:500 13px Geist;display:inline-flex;align-items:center;gap:9px}
+.q .btn .k{font:400 11px "Geist Mono";opacity:.6}
+.q .body{flex:1;display:grid;grid-template-columns:248px 1fr;min-height:0}
+.q .rail{border-right:1px solid var(--rule);padding:18px 0 0;display:flex;flex-direction:column;min-height:0}
+.q .nav{padding:0 20px 16px;display:flex;flex-direction:column;gap:1px}
+.q .nav a{height:28px;display:flex;align-items:center;color:var(--ink2);font-size:13.5px;position:relative}
+.q .nav a.on{color:var(--ink);font-weight:500}
+.q .nav a.on:before{content:"";position:absolute;left:-20px;top:6px;bottom:6px;width:2px;background:var(--ink)}
+.q .rh{padding:12px 20px 8px;border-top:1px solid var(--rule);font:500 10.5px "Geist Mono";letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);display:flex;justify-content:space-between}
+.q .si{padding:11px 20px 11px 20px;border-top:1px solid var(--rule2);display:grid;grid-template-columns:14px 1fr auto;column-gap:8px;row-gap:2px;align-items:center}
+.q .si.on{background:var(--panel);box-shadow:inset 2px 0 0 var(--ink)}
+.q .si .gl{font-size:14px;color:var(--ink2)}
+.q .si .nm{font-weight:500;font-size:13px;color:var(--ink)}
+.q .si .st{font:400 11px "Geist Mono";color:var(--ink3)}
+.q .si .sub{grid-column:2/4;font-size:12px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.q .live{color:var(--sig)!important;display:flex;align-items:center;gap:5px}
+.q .live:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--sig);animation:pulse 1.8s infinite}
+.q .need{color:var(--sig)!important;display:flex;align-items:center;gap:5px}
+.q .need:before{content:"";width:6px;height:6px;border-radius:50%;border:1.5px solid var(--sig)}
+.q .main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.q .hd{padding:14px 32px 0;flex:none}
+.q .hd .r1{display:flex;align-items:baseline;gap:14px}
+.q .hd h1{font:600 22px Geist;letter-spacing:-.015em}
+.q .hd .id{font:400 12px "Geist Mono";color:var(--ink3)}
+.q .hd .acts{margin-left:auto;display:flex;gap:8px}
+.q .ghost{height:28px;padding:0 11px;border:1px solid var(--rule);border-radius:6px;background:transparent;color:var(--ink2);display:inline-flex;align-items:center;font-size:12.5px;gap:6px}
+.q .facts{display:grid;grid-template-columns:repeat(4,auto);justify-content:start;margin-top:10px;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+.q .facts div{padding:7px 28px 7px 0;margin-right:28px;border-right:1px solid var(--rule2)}
+.q .facts div:last-child{border:0;margin:0}
+.q .facts small{display:block;font:500 10px "Geist Mono";letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);margin-bottom:3px}
+.q .facts span{font-size:13.5px;font-weight:500}
+.q .facts span em{font-style:normal;font-weight:400;color:var(--ink3);margin-left:6px;font:400 12px "Geist Mono"}
+.q .plan{font:500 11px "Geist Mono";border:1px solid var(--ink2);border-radius:4px;padding:1px 6px;margin-left:6px;letter-spacing:.04em}
+.q .ctx{padding:10px 32px 9px;flex:none;border-bottom:1px solid var(--rule)}
+.q .bar{height:6px;background:var(--rule2);position:relative;border-radius:1px}
+.q .bar i{position:absolute;top:0;bottom:0;background:var(--ink)}
+.q .bar i + i{border-left:2px solid var(--bg)}
+.q .bar i.last{background:var(--ink)}
+.q .ticks{display:flex;justify-content:space-between;font:400 10.5px "Geist Mono";color:var(--ink3);margin-top:5px;position:relative}
+.q .ctxl{display:flex;gap:18px;margin-top:6px;font:400 12px "Geist Mono";color:var(--ink2)}
+.q .ctxl b{color:var(--ink);font-weight:500}
+.q .scroll{flex:1;min-height:0;overflow:hidden;padding:6px 0 0}
+.q .col{width:664px;margin:0 auto}
+.q .fold{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--rule);color:var(--ink2);font-size:13px}
+.q .fold .t{font:500 11px "Geist Mono";color:var(--ink);border:1px solid var(--rule);padding:1px 6px;border-radius:4px}
+.q .fold .fm{margin-left:auto;font:400 11.5px "Geist Mono";color:var(--ink3)}
+.q .turn{display:flex;align-items:center;gap:12px;margin:12px 0 8px}
+.q .turn b{font:500 12px "Geist Mono"}
+.q .turn span{font-size:12px;color:var(--ink3);text-transform:uppercase;letter-spacing:.08em;font-weight:500}
+.q .turn i{flex:1;height:1px;background:var(--rule)}
+.q .turn time{font:400 11.5px "Geist Mono";color:var(--ink3)}
+.q .you{font:500 16px/1.4 Geist;letter-spacing:-.005em;margin-bottom:10px}
+.q .lab{font:500 10.5px "Geist Mono";letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);margin-bottom:4px;display:flex;align-items:center;gap:7px}
+.q .steps{border-top:1px solid var(--rule)}
+.q .row{display:grid;grid-template-columns:28px 54px 1fr 118px 52px 44px;align-items:center;height:33px;border-bottom:1px solid var(--rule2);font-size:13.5px}
+.q .row .nn{font:400 11.5px "Geist Mono";color:var(--ink3)}
+.q .row .v{font-weight:500}
+.q .row .tg{font:400 12.5px "Geist Mono";color:var(--ink2)}
+.q .row .tg.it{font-family:Geist;font-style:italic;color:var(--ink3)}
+.q .row .tb{height:3px;background:var(--rule2);position:relative}
+.q .row .tb i{position:absolute;left:0;top:0;bottom:0;background:var(--ink2)}
+.q .row .d{font:400 12px "Geist Mono";text-align:right;color:var(--ink2)}
+.q .row .rs{font:400 12px "Geist Mono";text-align:right;color:var(--ink2)}
+.q .say{font-size:14.5px;line-height:1.5;color:var(--ink);padding:8px 0 8px}
+.q .diff{border-top:1px solid var(--ink);margin-top:10px}
+.q .dh{display:flex;gap:10px;padding:6px 0;font:500 12px "Geist Mono";border-bottom:1px solid var(--rule2);align-items:center}
+.q .dh span{color:var(--ink3);font-weight:400}
+.q .dh .pl{margin-left:auto;color:var(--ink2)}
+.q .dl{display:grid;grid-template-columns:36px 20px 1fr;font:400 13px/25px "Geist Mono";border-bottom:1px solid var(--rule2)}
+.q .dl .ln{color:var(--ink3);text-align:right;padding-right:10px}
+.q .dl.rm{background:#f0e4de}.q .dl.ad{background:#e6e9e1}
+.q .dl .sg{color:var(--ink2)}
+.q .comp{flex:none;margin:8px 32px 14px;border:1px solid var(--ink);border-radius:8px;background:var(--panel)}
+.q .cn{display:flex;align-items:center;gap:12px;padding:6px 14px;border-bottom:1px solid var(--rule2);color:var(--ink2);font-size:12px}
+.q .cn .md{font-weight:500;color:var(--ink);font-size:12.5px}
+.q .cin{display:flex;align-items:center;padding:9px 14px;gap:10px}
+.q .cin .ph{color:var(--ink3);font-size:14px;flex:1}
+.q .cin .btn.o{background:transparent;color:var(--ink);}
+.q .cin .btn.g{background:transparent;color:var(--ink2);border-color:var(--rule)}
+.q .stat{display:flex;gap:0;border-top:1px solid var(--rule2);padding:6px 14px;font:400 12px "Geist Mono";color:var(--ink2)}
+.q .stat span{padding-right:14px;margin-right:14px;border-right:1px solid var(--rule)}
+.q .stat span:last-child{border:0}
+.q .stat .wk{color:var(--sig);display:flex;gap:7px;align-items:center;font-weight:500}
+.q .stat .wk:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--sig);animation:pulse 1.6s infinite}
+.q .stat b{color:var(--ink);font-weight:500}
+.q .stat .esc{margin-left:auto;border:0;padding:0;margin-right:0;color:var(--ink3)}
+
+/* ============ 2. MISSION LOG ============ */
+.m{--bg:#080a0d;--pn:#0f1318;--pn2:#141a21;--ln:#222a34;--ln2:#171d25;--tx:#dce3ea;--dim:#8995a3;--dim2:#5d6875;--am:#ffb224;--cy:#3dd3e6;--rd:#f0716a;--gr:#52d79c;
+ background:var(--bg);color:var(--tx);font:400 13px "IBM Plex Sans Condensed",sans-serif;display:flex;flex-direction:column}
+.m .mono{font-family:"IBM Plex Mono",monospace}
+.m .strip{height:10px;flex:none;position:relative;background:#10151b;border-bottom:1px solid var(--ln)}
+.m .strip i{position:absolute;top:0;bottom:0;display:block}
+.m .strip .a{left:0;width:7%;background:#a8741a}
+.m .strip .b{left:7%;width:8.1%;background:#c8901f}
+.m .strip .c{left:15.1%;width:6.3%;background:var(--am)}
+.m .strip .tk{position:absolute;top:0;bottom:0;width:1px;background:#2b343f}
+.m .bar1{height:46px;flex:none;border-bottom:1px solid var(--ln);display:flex;align-items:center;padding:0 14px;gap:12px;background:var(--pn)}
+.m .brand{font:600 16px "IBM Plex Sans Condensed";letter-spacing:.06em;text-transform:uppercase;display:flex;align-items:center;gap:9px}
+.m .brand b{width:12px;height:12px;border:2px solid var(--am);display:block;position:relative}
+.m .brand b:after{content:"";position:absolute;left:2px;top:2px;width:4px;height:4px;background:var(--cy)}
+.m .tabs{display:flex;gap:0;margin-left:0}
+.m .tabs a{padding:0 9px;height:46px;display:flex;align-items:center;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);font-weight:500}
+.m .tabs a.on{color:var(--am);box-shadow:inset 0 -2px 0 var(--am);background:linear-gradient(#0000,#ffb22410)}
+.m .search{flex:0 0 340px;overflow:hidden;height:28px;border:1px solid var(--ln);background:var(--bg);display:flex;align-items:center;padding:0 10px;gap:8px;color:var(--dim2);font-size:12.5px;border-radius:2px;margin-left:10px}
+.m .search .k{margin-left:auto;font:400 10.5px "IBM Plex Mono";color:var(--dim);border:1px solid var(--ln);padding:0 5px}
+.m .rt{margin-left:auto;display:flex;align-items:center;gap:11px;font-size:12.5px;color:var(--dim)}
+.m .rt .mono{color:var(--tx)}
+.m .rt .w{color:var(--am);border:1px solid #6b4a0e;padding:2px 8px;display:flex;gap:7px;align-items:center}
+.m .rt .w:before{content:"";width:6px;height:6px;background:var(--am);animation:pulse 1.4s infinite}
+.m .new{height:28px;padding:0 12px;background:var(--am);color:#1a1200;font-weight:600;font-size:12.5px;letter-spacing:.04em;text-transform:uppercase;display:flex;align-items:center;gap:9px;border-radius:2px}
+.m .new span{font:500 10.5px "IBM Plex Mono";opacity:.65}
+.m .shd{height:58px;flex:none;border-bottom:1px solid var(--ln);display:flex;align-items:center;padding:0 18px;gap:0;background:var(--bg)}
+.m .shd .it{padding:0 22px 0 0;margin-right:22px;border-right:1px solid var(--ln);display:flex;flex-direction:column;gap:3px;height:36px;justify-content:center}
+.m .shd .it small{font:500 9.5px "IBM Plex Mono";letter-spacing:.12em;text-transform:uppercase;color:var(--dim2)}
+.m .shd .it b{font-weight:500;font-size:15px;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.m .shd .it b span{font:400 11.5px "IBM Plex Mono";color:var(--dim)}
+.m .pl{font:500 10.5px "IBM Plex Mono";letter-spacing:.1em;color:var(--cy);border:1px solid #1d5560;padding:1px 6px}
+.m .shd .rd{margin-left:auto;display:flex;align-items:center;gap:20px}
+.m .shd .rd .ro{font:400 12px "IBM Plex Mono";color:var(--dim);text-align:right;line-height:1.5}
+.m .shd .rd .ro b{color:var(--am);font-weight:500}
+.m .sb{height:28px;border:1px solid var(--ln);padding:0 11px;display:flex;align-items:center;font-size:12px;letter-spacing:.05em;text-transform:uppercase;color:var(--dim);font-weight:500;border-radius:2px}
+.m .work{flex:1;display:grid;grid-template-columns:1fr 280px;min-height:0}
+.m .tl{position:relative;padding:18px 28px 0 0;min-width:0;overflow:hidden}
+.m .spine{position:absolute;left:110px;top:0;bottom:0;width:2px;background:linear-gradient(var(--ln),var(--ln))}
+.m .ev{display:grid;grid-template-columns:110px 1fr;position:relative}
+.m .ev .t{font:400 11px "IBM Plex Mono";color:var(--dim2);text-align:right;padding:4px 22px 0 0}
+.m .ev .c{padding-left:22px;position:relative;min-width:0}
+.m .nodeb{position:absolute;left:-12px;top:0;width:22px;height:22px;background:var(--bg);border:2px solid var(--am);display:flex;align-items:center;justify-content:center;font:600 10.5px "IBM Plex Mono";color:var(--am)}
+.m .nodeb.d{border-color:var(--dim2);color:var(--dim);border-style:dashed}
+.m .dot{position:absolute;left:-5px;top:9px;width:8px;height:8px;background:var(--bg);border:2px solid var(--dim2)}
+.m .dot.cy{border-color:var(--cy)}.m .dot.am{border-color:var(--am);background:var(--am)}
+.m .fold{height:26px;display:flex;align-items:center;gap:12px;color:var(--dim);font-size:13px;padding-left:12px}
+.m .fold b{font:500 11px "IBM Plex Mono";color:var(--tx)}
+.m .fold .mm{margin-left:auto;font:400 11.5px "IBM Plex Mono";color:var(--dim2)}
+.m .th{height:26px;display:flex;align-items:center;gap:12px;padding-left:20px}
+.m .th b{font:600 13px "IBM Plex Sans Condensed";letter-spacing:.14em;text-transform:uppercase;color:var(--am)}
+.m .th span{font:400 11.5px "IBM Plex Mono";color:var(--dim2)}
+.m .you{margin:8px 0 8px 12px;padding:10px 14px;background:var(--pn2);border-left:2px solid var(--cy);font-size:15px;line-height:1.4;font-weight:500}
+.m .you small{display:block;font:500 9.5px "IBM Plex Mono";letter-spacing:.12em;color:var(--cy);margin-bottom:3px}
+.m .axis{display:grid;grid-template-columns:34px 62px 1fr 240px 52px 44px;padding:0 0 0 12px;height:20px;align-items:center;font:500 9.5px "IBM Plex Mono";letter-spacing:.1em;color:var(--dim2);text-transform:uppercase}
+.m .axis .ax{display:flex;justify-content:space-between}
+.m .st{display:grid;grid-template-columns:34px 62px 1fr 240px 52px 44px;align-items:center;height:32px;padding-left:12px;border-top:1px solid var(--ln2);font-size:13.5px}
+.m .st .nn{font:400 11px "IBM Plex Mono";color:var(--dim2)}
+.m .st .v{font-weight:600;letter-spacing:.04em;text-transform:uppercase;font-size:12px}
+.m .st .tg{font:400 12.5px "IBM Plex Mono";color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m .st .tg.it{font-family:"IBM Plex Sans Condensed";font-style:italic;color:var(--dim)}
+.m .trk{height:8px;position:relative;background:repeating-linear-gradient(90deg,#171d25 0 1px,transparent 1px 24px)}
+.m .trk i{position:absolute;top:1px;bottom:1px;display:block;min-width:3px}
+.m .st .d{font:500 12px "IBM Plex Mono";text-align:right}
+.m .st .rs{font:500 11.5px "IBM Plex Mono";text-align:right;color:var(--dim)}
+.m .say{margin:6px 0 6px 12px;font-size:14px;line-height:1.5;color:var(--tx)}
+.m .diff{margin:8px 0 0 12px;border:1px solid var(--ln);background:var(--pn)}
+.m .dh{display:flex;gap:12px;align-items:center;padding:6px 12px;border-bottom:1px solid var(--ln);font:500 12px "IBM Plex Mono"}
+.m .dh span{color:var(--dim2);font-weight:400}
+.m .dh .pl2{margin-left:auto}
+.m .dl{display:grid;grid-template-columns:36px 24px 1fr;font:400 12.5px/24px "IBM Plex Mono"}
+.m .dl .ln{color:var(--dim2);text-align:right;padding-right:10px}
+.m .dl.rm{background:#2a1416;color:#ffb0aa}.m .dl.ad{background:#0f2a22;color:#9ff0c9}
+.m .nowrow{display:flex;align-items:center;gap:12px;height:34px;padding-left:12px;color:var(--dim);font-size:13.5px}
+.m .nowrow b{font:600 12px "IBM Plex Mono";color:var(--am);letter-spacing:.06em}
+.m .nowrow .cur{width:8px;height:15px;background:var(--am);animation:pulse 1s infinite}
+.m .nodeb.now{border-color:var(--am);background:var(--am);color:#1a1200}
+.m .side{border-left:1px solid var(--ln);background:var(--pn);padding:16px 18px;display:flex;flex-direction:column;gap:0;min-width:0}
+.m .side h4{font:600 10.5px "IBM Plex Mono";letter-spacing:.14em;color:var(--dim2);text-transform:uppercase;margin-bottom:8px;display:flex;justify-content:space-between}
+.m .ss{padding:9px 10px;margin:0 -10px;border-top:1px solid var(--ln2);display:grid;grid-template-columns:16px 1fr auto;column-gap:8px;row-gap:1px;align-items:center}
+.m .ss.on{background:var(--pn2);box-shadow:inset 2px 0 0 var(--cy)}
+.m .ss.nd{box-shadow:inset 2px 0 0 var(--am)}
+.m .ss .nm{font-weight:600;font-size:13.5px}
+.m .ss .sub{grid-column:2/4;font:400 11px "IBM Plex Mono";color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m .ss .tgs{font:600 10px "IBM Plex Mono";letter-spacing:.08em;text-transform:uppercase}
+.m .kv{display:grid;grid-template-columns:78px 1fr;row-gap:7px;font-size:12.5px;margin-top:2px}
+.m .kv dt{color:var(--dim2);font:500 10px "IBM Plex Mono";letter-spacing:.08em;text-transform:uppercase;padding-top:2px}
+.m .kv dd{font-family:"IBM Plex Mono";font-size:12px;color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m .comp{flex:none;border-top:1px solid var(--ln);background:var(--pn)}
+.m .cn{padding:8px 18px 0;display:flex;gap:14px;font:400 11.5px "IBM Plex Mono";color:var(--dim)}
+.m .cn b{color:var(--tx);font-weight:500}
+.m .cin{display:flex;align-items:center;gap:10px;padding:8px 18px 10px}
+.m .cin .pr{color:var(--am);font:600 14px "IBM Plex Mono"}
+.m .cin .ph{flex:1;color:var(--dim2);font-size:14px}
+.m .cb{height:28px;padding:0 12px;border:1px solid var(--ln);display:flex;align-items:center;gap:8px;font-size:12px;letter-spacing:.05em;text-transform:uppercase;font-weight:600;color:var(--dim);border-radius:2px}
+.m .cb.c{border-color:var(--cy);color:var(--cy)}
+.m .cb.qq{background:#1c2430;color:var(--tx)}
+.m .cb span{font:400 10.5px "IBM Plex Mono";opacity:.7;letter-spacing:0;text-transform:none}
+.m .rdo{display:flex;height:28px;border-top:1px solid var(--ln);font:400 12px "IBM Plex Mono";background:var(--bg)}
+.m .rdo span{padding:0 18px;display:flex;align-items:center;gap:8px;border-right:1px solid var(--ln);color:var(--dim)}
+.m .rdo b{color:var(--tx);font-weight:500}
+.m .rdo .wk{color:var(--am);font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+.m .rdo .wk:before{content:"";width:7px;height:7px;background:var(--am);animation:pulse 1.4s infinite}
+.m .rdo .es{margin-left:auto;border:0;border-left:1px solid var(--ln);color:var(--dim2)}
+
+/* ============ 3. PAPER ============ */
+.p{--bg:#f6f2e8;--ink:#1d2822;--ink2:#56605a;--ink3:#8b9189;--rule:#d8d1bd;--rule2:#e5dfcc;--gr:#1f4a38;--gr2:#2f6b50;--tint:#eee8d6;
+ background:var(--bg);color:var(--ink);font:400 14px "Hanken Grotesk",sans-serif;display:flex;flex-direction:column}
+.p .mono{font-family:"DM Mono",monospace}
+.p .top{height:64px;flex:none;display:flex;align-items:center;padding:0 48px;gap:36px;border-bottom:1px solid var(--rule)}
+.p .brand{font:italic 500 25px Newsreader;letter-spacing:-.01em;color:var(--gr);width:150px}
+.p .brand span{font-style:normal;color:var(--ink3)}
+.p .nav{display:flex;gap:26px;font-size:14.5px;color:var(--ink2)}
+.p .nav a{padding:6px 0;border-bottom:1.5px solid transparent}
+.p .nav a.on{color:var(--ink);border-color:var(--gr);font-weight:500}
+.p .tr{margin-left:auto;display:flex;align-items:center;gap:26px;font-size:13.5px;color:var(--ink2)}
+.p .tr .mono{font-size:12.5px}
+.p .tr .wt{color:var(--gr);font-weight:600}
+.p .search{width:290px;height:32px;border-bottom:1px solid var(--rule);display:flex;align-items:center;color:var(--ink3);font-size:13px;gap:8px}
+.p .search .k{margin-left:auto;font:400 11px "DM Mono"}
+.p .btn{height:34px;padding:0 15px;border-radius:3px;background:var(--gr);color:#f6f2e8;font:500 13.5px "Hanken Grotesk";display:inline-flex;align-items:center;gap:10px}
+.p .btn .k{font:400 11px "DM Mono";opacity:.7}
+.p .body{flex:1;display:grid;grid-template-columns:264px 1fr 280px;min-height:0;padding:0 0 0 0}
+.p .left{padding:34px 24px 0 48px;border-right:1px solid var(--rule2)}
+.p .eyebrow{font:500 11px "DM Mono";letter-spacing:.12em;text-transform:uppercase;color:var(--ink3);margin-bottom:14px}
+.p .li{padding:11px 0;border-top:1px solid var(--rule2)}
+.p .li.on .nm{color:var(--gr);}
+.p .li .nm{font:500 19px/1.15 Newsreader;display:flex;align-items:center;gap:8px}
+.p .li .sub{font-size:12.5px;color:var(--ink2);margin-top:3px}
+.p .li .stt{font:400 11px "DM Mono";color:var(--ink3);margin-top:4px;display:flex;gap:7px;align-items:center}
+.p .li .stt.nd{color:var(--gr);font-weight:500}
+.p .li .stt.nd:before{content:"";width:6px;height:6px;border-radius:50%;background:var(--gr)}
+.p .li .stt.l:before{content:"";width:6px;height:6px;border-radius:50%;border:1.5px solid var(--gr);animation:pulse 1.8s infinite}
+.p .mid{padding:30px 40px 0;min-width:0;display:flex;flex-direction:column;min-height:0}
+.p h1{font:500 38px/1.08 Newsreader;letter-spacing:-.02em;color:var(--ink)}
+.p .dek{font:italic 400 18px/1.4 Newsreader;color:var(--ink2);margin-top:8px}
+.p .dek span{font-style:normal;font:400 12.5px "DM Mono";color:var(--ink3);margin-left:6px}
+.p .rule{height:1px;background:var(--ink);margin:18px 0 0;opacity:.85}
+.p .fold{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid var(--rule);font-size:13.5px;color:var(--ink2);align-items:baseline}
+.p .fold b{font:500 11px "DM Mono";color:var(--gr)}
+.p .fold .fm{margin-left:auto;font:400 11.5px "DM Mono";color:var(--ink3)}
+.p .turn{margin-top:22px;display:flex;align-items:baseline;gap:10px}
+.p .turn b{font:500 11px "DM Mono";letter-spacing:.12em;text-transform:uppercase;color:var(--gr)}
+.p .turn time{font:400 11.5px "DM Mono";color:var(--ink3);margin-left:auto}
+.p .you{font:italic 400 22px/1.3 Newsreader;color:var(--ink);margin:8px 0 18px;padding-left:18px;border-left:2px solid var(--gr)}
+.p .tbl{border-top:1px solid var(--rule)}
+.p .row{display:grid;grid-template-columns:30px 56px 1fr 80px 56px 48px;height:31px;align-items:center;border-bottom:1px solid var(--rule2);font-size:13.5px}
+.p .row .nn{font:400 11px "DM Mono";color:var(--ink3)}
+.p .row .v{font-weight:600;font-size:13px}
+.p .row .tg{font:400 12.5px "DM Mono";color:var(--ink2)}
+.p .row .tg.it{font:italic 400 15px Newsreader;color:var(--ink3)}
+.p .row .tb{height:2px;background:var(--rule2);position:relative}
+.p .row .tb i{position:absolute;left:0;top:-.5px;height:3px;background:var(--gr)}
+.p .row .d{font:400 12px "DM Mono";text-align:right;color:var(--ink2)}
+.p .row .rs{font:400 12px "DM Mono";text-align:right;color:var(--ink2)}
+.p .prose{font:400 18px/1.55 Newsreader;color:var(--ink);margin:14px 0 14px}
+.p .prose:first-letter{font-size:18px}
+.p .diff{background:var(--tint);border-radius:2px;margin-top:14px}
+.p .dh{display:flex;gap:10px;padding:8px 14px;font:500 12px "DM Mono";border-bottom:1px solid var(--rule)}
+.p .dh span{color:var(--ink3);font-weight:400}
+.p .dh .pl{margin-left:auto;color:var(--gr)}
+.p .dl{display:grid;grid-template-columns:34px 22px 1fr;font:400 12.5px/24px "DM Mono"}
+.p .dl .ln{color:var(--ink3);text-align:right;padding-right:10px}
+.p .dl.rm{color:#8a2f25;background:#ecd9cc}.p .dl.ad{color:var(--gr);background:#dfe5d2}
+.p .right{padding:34px 48px 0 24px;border-left:1px solid var(--rule2);min-width:0}
+.p .big{font:500 46px/1 Newsreader;letter-spacing:-.02em;color:var(--ink)}
+.p .big small{font:400 14px "DM Mono";color:var(--ink3);margin-left:6px;letter-spacing:0}
+.p .pbar{height:4px;background:var(--rule2);margin:14px 0 6px;position:relative}
+.p .pbar i{position:absolute;top:0;bottom:0;background:var(--gr)}
+.p .pbar i + i{border-left:2px solid var(--bg)}
+.p .ptk{display:flex;justify-content:space-between;font:400 10.5px "DM Mono";color:var(--ink3)}
+.p .note{margin-top:22px;border-top:1px solid var(--rule);padding-top:11px}
+.p .note dl{display:grid;grid-template-columns:72px 1fr;row-gap:8px;margin-top:2px}
+.p .note dt{font:500 10.5px "DM Mono";letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);padding-top:3px}
+.p .note dd{font:500 15px Newsreader;color:var(--ink)}
+.p .note dd span{font:400 12px "DM Mono";color:var(--ink3)}
+.p .plan{font:500 11px "DM Mono";border:1px solid var(--gr);color:var(--gr);padding:0 6px;margin-left:6px;border-radius:2px}
+.p .comp{flex:none;margin:0 0 18px;border-top:1px solid var(--ink)}
+.p .nt{font:400 12.5px "Hanken Grotesk";color:var(--ink3);padding-top:8px;text-align:right}
+.p .cin{display:flex;align-items:center;gap:14px;padding:6px 0 10px}
+.p .cin .ph{flex:1;font:italic 400 18px Newsreader;color:var(--ink3)}
+.p .tb2{font:500 13.5px "Hanken Grotesk";color:var(--ink2);padding:6px 4px}
+.p .tb2 span{font:400 11px "DM Mono";color:var(--ink3);margin-left:5px}
+.p .tb2.qq{background:var(--gr);color:#f6f2e8;padding:7px 15px;border-radius:3px}
+.p .tb2.qq span{color:#f6f2e8;opacity:.7}
+.p .tb2.s{border:1px solid var(--ink2);border-radius:3px;padding:6px 12px;color:var(--ink)}
+.p .cst{display:flex;gap:0;font:400 12px "DM Mono";color:var(--ink2);padding-top:9px;border-top:1px solid var(--rule2);flex-wrap:nowrap}
+.p .cst span{padding-right:12px;margin-right:12px;border-right:1px solid var(--rule);white-space:nowrap}
+.p .cst span:last-child{border:0;margin:0;padding:0}
+.p .cst .wk{color:var(--gr);font-weight:500}
+.p .cst .nx{margin-left:auto;border:0;padding:0;margin-right:0;color:var(--ink3);font-family:"Hanken Grotesk";font-size:12.5px}
+
+/* ============ 4. NATIVE ============ */
+.n{--bg:#fff;--sb:#e9eaee;--ins:#f5f5f7;--ink:#1d1d1f;--ink2:#515154;--ink3:#86868b;--sep:#d9d9dd;--sep2:#e8e8ec;--blue:#0a6cff;--org:#e8740c;--grn:#2da44e;--card:#f5f5f7;
+ background:var(--bg);color:var(--ink);font:400 13px -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,sans-serif;display:grid;grid-template-columns:232px 1fr;border-radius:12px}
+.n .mono{font-family:ui-monospace,"SF Mono",Menlo,monospace}
+.n .sbar{background:linear-gradient(180deg,#e6e9f0 0%,#ebeaef 100%);border-right:1px solid var(--sep);display:flex;flex-direction:column;padding:0 10px;min-height:0}
+.n .tl{display:flex;gap:8px;height:52px;align-items:center;padding-left:8px}
+.n .tl i{width:12px;height:12px;border-radius:50%;display:block}
+.n .sbar .it{height:28px;border-radius:6px;display:flex;align-items:center;gap:9px;padding:0 9px;font-size:13px;color:var(--ink)}
+.n .sbar .it .i{color:var(--blue);font-size:15px}
+.n .sbar .it.on{background:rgba(10,108,255,.14)}
+.n .sbar .it .ct{margin-left:auto;font-size:11px;color:var(--ink3)}
+.n .sbar h5{font:600 11px -apple-system,Inter;color:var(--ink3);padding:16px 9px 5px;display:flex;align-items:center;gap:6px}
+.n .sbar h5 .dt{width:6px;height:6px;border-radius:50%}
+.n .ses{border-radius:8px;padding:7px 9px;display:grid;grid-template-columns:20px 1fr;column-gap:8px;margin-bottom:1px}
+.n .ses.on{background:var(--blue);color:#fff}
+.n .ses .gl{font-size:16px;grid-row:1/3;align-self:center}
+.n .ses .nm{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.n .ses .sub{font-size:11.5px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.n .ses.on .sub{color:rgba(255,255,255,.78)}
+.n .sbar .foot{margin-top:auto;padding:10px 9px 12px;border-top:1px solid var(--sep);font-size:12px;color:var(--ink2);display:flex;justify-content:space-between}
+.n .right{display:flex;flex-direction:column;min-width:0;min-height:0}
+.n .tool{height:52px;flex:none;border-bottom:1px solid var(--sep);display:flex;align-items:center;padding:0 16px;gap:10px;background:#fbfbfc}
+.n .tool .tt{font-weight:600;font-size:15px;line-height:1.15}
+.n .tool .tt small{display:block;font-weight:400;font-size:11.5px;color:var(--ink3);margin-top:1px}
+.n .sf{height:28px;width:330px;border-radius:7px;background:#ececef;display:flex;align-items:center;padding:0 9px;gap:7px;color:var(--ink3);font-size:12.5px;margin-left:auto;white-space:nowrap;overflow:hidden}
+.n .sf .k{margin-left:auto;font-size:11px;color:var(--ink3)}
+.n .pill{height:24px;padding:0 10px;border-radius:12px;font-size:12px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.n .pill.o{background:#fdeedc;color:#a24d00;font-weight:500}
+.n .pill.g{background:#ececef;color:var(--ink2)}
+.n .nb{height:28px;padding:0 12px;border-radius:7px;background:var(--blue);color:#fff;font-weight:500;font-size:12.5px;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.n .nb .k{opacity:.75;font-size:11px}
+.n .seg{display:inline-flex;background:#e9e9ed;border-radius:8px;padding:2px;gap:1px}
+.n .seg span{height:24px;padding:0 12px;border-radius:6px;font-size:12px;display:flex;align-items:center;color:var(--ink2);font-weight:500}
+.n .seg span.on{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.18),0 0 0 .5px rgba(0,0,0,.06)}
+.n .cols{flex:1;display:grid;grid-template-columns:1fr 300px;min-height:0}
+.n .cen{display:flex;flex-direction:column;min-width:0;min-height:0;background:#fff}
+.n .hdr{margin:14px 18px 0;background:var(--card);border-radius:12px;display:grid;grid-template-columns:1.25fr 1fr 1fr .8fr;padding:10px 4px;flex:none}
+.n .hdr div{padding:2px 14px;border-left:1px solid var(--sep2)}
+.n .hdr div:first-child{border:0}
+.n .hdr small{display:block;font-size:10.5px;color:var(--ink3);font-weight:500;margin-bottom:2px}
+.n .hdr b{font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:7px;white-space:nowrap}
+.n .hdr b span{font-weight:400;color:var(--ink3);font-size:12px}
+.n .cm{margin:10px 18px 0;display:flex;align-items:center;gap:12px;flex:none;font-size:12px;color:var(--ink2)}
+.n .cm .tr{flex:1;height:8px;border-radius:4px;background:#e8e8ec;position:relative;overflow:hidden}
+.n .cm .tr i{position:absolute;top:0;bottom:0;display:block}
+.n .cm b{font-weight:600;color:var(--ink)}
+.n .feed{flex:1;min-height:0;padding:16px 18px 0;overflow:hidden}
+.n .fold{display:flex;gap:10px;align-items:center;padding:8px 12px;background:var(--card);border-radius:9px;font-size:12.5px;color:var(--ink2)}
+.n .fold b{font-weight:600;color:var(--ink);font-size:12px}
+.n .fold .fm{margin-left:auto;font-size:11.5px;color:var(--ink3)}
+.n .tn{display:flex;align-items:center;gap:8px;margin:16px 2px 10px;font-size:12px;color:var(--ink3);font-weight:500}
+.n .tn .b{background:#e9e9ed;color:var(--ink2);border-radius:5px;padding:1px 7px;font-weight:600}
+.n .tn time{margin-left:auto}
+.n .you{margin-left:auto;max-width:560px;width:fit-content;background:var(--blue);color:#fff;padding:9px 14px;border-radius:16px 16px 4px 16px;font-size:14px;line-height:1.38}
+.n .ag{display:flex;gap:10px;margin-top:12px}
+.n .ag .av{width:26px;height:26px;border-radius:8px;background:#fbeee8;color:#c2542b;display:flex;align-items:center;justify-content:center;font-size:15px;flex:none}
+.n .ag .cd{flex:1;min-width:0}
+.n .steps{background:var(--card);border-radius:12px;overflow:hidden}
+.n .row{display:grid;grid-template-columns:24px 20px 72px 1fr 90px 44px 44px;align-items:center;height:38px;padding:0 12px;border-top:1px solid var(--sep2);font-size:13.5px}
+.n .row:first-child{border-top:0}
+.n .row .nn{font-size:11px;color:var(--ink3)}
+.n .row .ic{color:var(--ink3);font-size:14px}
+.n .row .v{font-weight:600}
+.n .row .tg{font-size:12.5px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.n .row .tg.it{font-style:italic;color:var(--ink3)}
+.n .row .tb{height:4px;border-radius:2px;background:#e1e1e6;position:relative}
+.n .row .tb i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:#9aa0ab}
+.n .row .d,.n .row .rs{font-size:12px;text-align:right;color:var(--ink2)}
+.n .say{font-size:14px;line-height:1.5;margin:12px 2px}
+.n .diff{background:#fff;border:1px solid var(--sep);border-radius:10px;overflow:hidden;margin-top:9px}
+.n .dh{display:flex;gap:9px;align-items:center;padding:7px 12px;background:var(--card);font-size:12px;font-weight:600;border-bottom:1px solid var(--sep2)}
+.n .dh span{font-weight:400;color:var(--ink3)}
+.n .dh .pl{margin-left:auto;color:var(--grn);font-weight:600}
+.n .dl{display:grid;grid-template-columns:32px 22px 1fr;font-size:13px;line-height:26px}
+.n .dl .ln{color:var(--ink3);text-align:right;padding-right:8px}
+.n .dl.rm{background:#fdecea}.n .dl.ad{background:#e8f6ec}
+.n .comp{flex:none;margin:0 18px 10px;border:1px solid var(--sep);border-radius:12px;box-shadow:0 1px 3px rgba(0,0,0,.06);background:#fff}
+.n .cn{display:flex;gap:10px;align-items:center;padding:8px 12px 0;font-size:12px;color:var(--ink3)}
+.n .cn .md{display:inline-flex;gap:7px;align-items:center;background:var(--card);border-radius:7px;padding:3px 9px;color:var(--ink);font-weight:500}
+.n .cin{display:flex;align-items:center;gap:8px;padding:10px 12px 10px}
+.n .cin .ph{flex:1;font-size:14px;color:var(--ink3)}
+.n .cb{height:28px;padding:0 12px;border-radius:7px;background:#ececef;font-size:12.5px;font-weight:500;display:flex;align-items:center;gap:7px;color:var(--ink)}
+.n .cb span{font-size:11px;color:var(--ink3);font-weight:400}
+.n .cb.qq{background:var(--blue);color:#fff}
+.n .cb.qq span{color:rgba(255,255,255,.75)}
+.n .stl{height:28px;flex:none;border-top:1px solid var(--sep2);display:flex;align-items:center;padding:0 18px;gap:0;font-size:12px;color:var(--ink2);background:#fbfbfc}
+.n .stl span{padding-right:12px;margin-right:12px;border-right:1px solid var(--sep);white-space:nowrap}
+.n .stl span:last-child{border:0;margin:0;padding:0}
+.n .stl .wk{color:var(--blue);font-weight:600;display:flex;gap:7px;align-items:center}
+.n .stl .wk:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--blue);animation:pulse 1.5s infinite}
+.n .stl .esc{margin-left:auto;color:var(--ink3)}
+.n .insp{background:var(--ins);border-left:1px solid var(--sep);padding:14px 14px 0;display:flex;flex-direction:column;gap:12px;min-height:0;overflow:hidden}
+.n .insp .seg{display:flex}
+.n .insp .seg span{flex:1;justify-content:center}
+.n .ig{background:#fff;border-radius:11px;box-shadow:0 0 0 .5px rgba(0,0,0,.07)}
+.n .ig h6{font-size:11px;font-weight:600;color:var(--ink3);padding:11px 14px 0;text-transform:none}
+.n .ring{display:flex;align-items:center;gap:14px;padding:12px 14px}
+.n .ring .rg{width:70px;height:70px;border-radius:50%;background:conic-gradient(var(--blue) 0 75.6deg,#e6e6ea 0);display:flex;align-items:center;justify-content:center;flex:none}
+.n .ring .rg i{width:54px;height:54px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center;font-style:normal;font-size:17px;font-weight:600}
+.n .ring .tx{font-size:12px;color:var(--ink2);line-height:1.5}
+.n .ring .tx b{font-size:15px;color:var(--ink);font-weight:600}
+.n .li{display:flex;align-items:center;gap:8px;padding:0 14px;height:30px;border-top:1px solid var(--sep2);font-size:12.5px}
+.n .li:first-of-type{border-top:0}
+.n .li .k{color:var(--ink2);width:76px;flex:none}
+.n .li .v{margin-left:auto;font-weight:500;text-align:right;white-space:nowrap}
+.n .li .sw{width:9px;height:9px;border-radius:3px;flex:none}
+.n .li .pl{font-size:11px;font-weight:600;color:#1a6b3a;background:#e3f4e8;padding:1px 7px;border-radius:5px;margin-left:auto}
+.n .chg{display:flex;align-items:center;gap:8px;padding:0 14px;height:34px;font-size:12.5px;border-top:1px solid var(--sep2)}
+.n .chg .f{font-weight:500}
+.n .chg .df{margin-left:auto;font-size:12px}
+.n .pos{color:var(--grn);font-weight:600}.n .neg{color:#d1342b;font-weight:600}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="g-claude" viewBox="0 0 16 16"><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"><path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2"/></g></symbol>
+    <symbol id="g-codex" viewBox="0 0 16 16"><path d="M8 1.6l5.6 3.2v6.4L8 14.4l-5.6-3.2V4.8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="8" cy="8" r="1.9" fill="currentColor"/></symbol>
+    <symbol id="g-qwen" viewBox="0 0 16 16"><path d="M8 1.5L14.5 8 8 14.5 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 5.3L10.7 8 8 10.7 5.3 8z" fill="currentColor"/></symbol>
+    <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6"/><path d="M10.6 10.6L14 14"/></symbol>
+    <symbol id="i-list" viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6"/></symbol>
+    <symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3.5l7 4.5-7 4.5z"/></symbol>
+    <symbol id="i-route" viewBox="0 0 16 16"><circle cx="3.5" cy="4" r="1.6"/><circle cx="12.5" cy="12" r="1.6"/><path d="M5 4h4.5a2.5 2.5 0 010 5h-3a2.5 2.5 0 000 5"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></symbol>
+    <symbol id="i-coin" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v6M6.3 6.4c.3-.7 1-1 1.7-1s1.7.4 1.7 1.2-.8 1.1-1.7 1.3-1.7.5-1.7 1.3 .8 1.2 1.7 1.2 1.4-.3 1.7-1"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 16 16"><path d="M1.5 8h3l2-4.5 3 9 2-4.5h3"/></symbol>
+    <symbol id="i-run" viewBox="0 0 16 16"><path d="M3 4.5l3.5 3.5L3 11.5M8 12h5"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 16 16"><path d="M3 13l.6-2.8 7-7a1.4 1.4 0 012 2l-7 7z"/></symbol>
+    <symbol id="i-think" viewBox="0 0 16 16"><path d="M8 2.5a4 4 0 00-2.2 7.3V11h4.4V9.8A4 4 0 008 2.5zM6.2 13.3h3.6"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></symbol>
+  </defs>
+</svg>
+
+<div class="btitle"><h1>AuraAI, four interface directions</h1><span class="tag">Sessions screen · 1280 × 800 each · replaces "Carbon"</span></div>
+<p class="bsub">The same live session in four systems: Claude Code on Opus 5.5 [1M], turn 03 in progress, two other sessions in the fleet. Each direction changes type, palette, density and layout, not only colour.</p>
+
+<div class="grid">
+
+<!-- ===================== 1 ===================== -->
+<div class="cell">
+  <div class="meta">
+    <div class="num">01</div>
+    <div>
+      <h2>Quiet Instrument</h2>
+      <div class="cap">Graphite on paper, one signal colour reserved for live and needs-you, hairline rules, a session rail, a calm reading column.</div>
+    </div>
+    <div class="spec">
+      <div class="chips"><i style="background:#f3f2ee"></i><i style="background:#1c1e21"></i><i style="background:#8e9198"></i><i style="background:#e2502a"></i><i style="background:#16171a"></i></div>
+      Geist · Geist Mono · light hero, dark twin
+    </div>
+  </div>
+
+  <div class="screen q">
+    <div class="top">
+      <div class="brand"><b></b><em style="font-style:normal">aura<span>·</span>ai</em></div>
+      <div class="search"><svg class="i"><use href="#i-search"/></svg><span>Search sessions, switch route, run a command</span><span class="k">⌘K</span></div>
+      <div class="tr">
+        <span class="mono nw">~/Projects/aura-ai</span>
+        <span class="mono nw">$0.80 today</span>
+        <span class="sig nw">1 waiting</span>
+        <span class="btn nw">New session <span class="k">⌘T</span></span>
+      </div>
+    </div>
+    <div class="body">
+      <aside class="rail">
+        <nav class="nav">
+          <a class="on">Sessions</a><a>Start</a><a>Routes</a><a>Fleet</a><a>Money</a><a>Doctor</a>
+        </nav>
+        <div class="rh"><span>Live sessions</span><span>3</span></div>
+        <div class="si on">
+          <span class="gl" style="color:#b9542f"><svg class="g"><use href="#g-claude"/></svg></span>
+          <span class="nm">Claude Code</span><span class="st live">live</span>
+          <span class="sub">Opus 5.5 [1M] · Anthropic · s1</span>
+        </div>
+        <div class="si">
+          <span class="gl" style="color:#3f6a8f"><svg class="g"><use href="#g-codex"/></svg></span>
+          <span class="nm">Codex</span><span class="st need">needs you</span>
+          <span class="sub">gpt-6-astra (effort high) · s2</span>
+        </div>
+        <div class="si">
+          <span class="gl" style="color:#4f7d6d"><svg class="g"><use href="#g-qwen"/></svg></span>
+          <span class="nm">Qwen Code</span><span class="st">idle</span>
+          <span class="sub">Qwen3.8-27b · NEAR AI · s4</span>
+        </div>
+        <div style="border-top:1px solid var(--rule2)"></div>
+        <div style="margin-top:auto;padding:14px 20px;border-top:1px solid var(--rule);font:400 11.5px 'Geist Mono';color:var(--ink3);line-height:1.7">
+          rocco · local GPU · reachable<br>plan window · 5 h resets 14:20
+        </div>
+      </aside>
+      <section class="main">
+        <div class="hd">
+          <div class="r1"><h1>Claude Code session</h1><span class="id">s1 · started 10:07</span>
+            <div class="acts"><span class="ghost">Context ↗</span><span class="ghost">Details</span><span class="ghost">⋯</span></div></div>
+          <div class="facts">
+            <div><small>Agent</small><span>Claude Code<em>2.1.325 · standard</em></span></div>
+            <div><small>Model</small><span>Opus 5.5 [1M]</span></div>
+            <div><small>Provider</small><span>Anthropic</span></div>
+            <div><small>Billing</small><span>Plan<span class="plan">COVERED</span></span></div>
+          </div>
+        </div>
+        <div class="ctx">
+          <div class="bar">
+            <i style="left:0;width:7%;background:#8e9198"></i><i style="left:7%;width:8.1%;background:#5b5f66"></i><i style="left:15.1%;width:6.3%;background:#1c1e21"></i>
+          </div>
+          <div class="ticks"><span>0</span><span style="position:absolute;left:25%;transform:translateX(-50%)">250k</span><span style="position:absolute;left:50%;transform:translateX(-50%)">500k</span><span>1M</span></div>
+          <div class="ctxl"><span><b>214k</b> of 1M · <b>21%</b></span><span><b>600</b> from cache</span><span style="margin-left:auto">turns 01 · 02 · 03</span></div>
+        </div>
+        <div class="scroll">
+          <div class="col">
+            <div class="fold"><span class="t">01–02</span><span>Read the registry · Wire the registry into main</span><span class="fm">151k ctx · 2.5 s · ~$0.02</span></div>
+            <div class="turn"><b>03</b><span>Turn</span><i></i><time>10:46:20</time></div>
+            <div class="lab">You</div>
+            <div class="you">Add a --json flag to aura agents and cover it with a test.</div>
+            <div class="lab"><span style="color:#b9542f"><svg class="g"><use href="#g-claude"/></svg></span>Claude</div>
+            <div class="steps">
+              <div class="row"><span class="nn">01</span><span class="v">Thought</span><span class="tg it">thinking</span><span class="tb"><i style="width:5%"></i></span><span class="d">0.6 s</span><span class="rs">·</span></div>
+            </div>
+            <div class="say">Reading how the agents command parses its flags before wiring the new one.</div>
+            <div class="steps">
+              <div class="row"><span class="nn">02</span><span class="v">Run</span><span class="tg">/work</span><span class="tb"><i style="width:100%"></i></span><span class="d">12 s</span><span class="rs">ok</span></div>
+              <div class="row"><span class="nn">03</span><span class="v">Edit</span><span class="tg">/work/a.txt</span><span class="tb"><i style="width:73%"></i></span><span class="d">8.8 s</span><span class="rs"><b style="font-weight:500">+1 −1</b></span></div>
+            </div>
+            <div class="diff">
+              <div class="dh">/work/a.txt <span>@@ −1 +1 @@</span><span class="pl">+1 −1 · Open diff →</span></div>
+              <div class="dl rm"><span class="ln">1</span><span class="sg">−</span><span>one</span></div>
+              <div class="dl ad"><span class="ln">1</span><span class="sg">+</span><span>two</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="comp">
+          <div class="cn"><span class="md">Opus 5.5 [1M] · Anthropic · Plan</span><span>Next turn ~$0.01 API value, covered by your plan</span></div>
+          <div class="cin"><span class="ph">Queue the next message, or steer now</span>
+            <span class="btn g ghost" style="height:30px">Steer now</span>
+            <span class="btn o nw" style="background:transparent;color:#1c1e21">Stop <span class="k">esc</span></span>
+            <span class="btn nw">Queue <span class="k">↵</span></span></div>
+          <div class="stat"><span class="wk">Working…</span><span><b>39m 42s</b></span><span><b>1.5k</b> tokens</span><span><b>44</b> tok/s</span><span><b>210</b> thinking</span><span class="esc">esc to stop</span></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 2 ===================== -->
+<div class="cell">
+  <div class="meta">
+    <div class="num">02</div>
+    <div>
+      <h2>Mission Log</h2>
+      <div class="cap">A flight recorder: the transcript as a timeline on a spine, steps as timed bars, the context window as a strip across the top.</div>
+    </div>
+    <div class="spec">
+      <div class="chips"><i style="background:#080a0d"></i><i style="background:#141a21"></i><i style="background:#ffb224"></i><i style="background:#3dd3e6"></i><i style="background:#dce3ea"></i></div>
+      IBM Plex Sans Condensed · IBM Plex Mono · dark hero
+    </div>
+  </div>
+
+  <div class="screen m">
+    <div class="strip">
+      <i class="a"></i><i class="b"></i><i class="c"></i>
+      <span class="tk" style="left:7%"></span><span class="tk" style="left:15.1%"></span><span class="tk" style="left:21.4%"></span>
+      <span class="tk" style="left:25%"></span><span class="tk" style="left:50%"></span><span class="tk" style="left:75%"></span>
+    </div>
+    <div class="bar1">
+      <div class="brand"><b></b>aura·ai</div>
+      <div class="tabs"><a class="on">Sessions</a><a>Start</a><a>Routes</a><a>Fleet</a><a>Money</a><a>Doctor</a></div>
+      <div class="search"><svg class="i"><use href="#i-search"/></svg><span class="nw">Search sessions, switch route, run a command</span><span class="k">⌘K</span></div>
+      <div class="rt"><span class="nw"><span class="mono">$0.80</span> today</span><span class="w nw">1 waiting</span><span class="new nw">New session <span>⌘T</span></span></div>
+    </div>
+    <div class="shd">
+      <div class="it"><small>Agent</small><b><span style="color:#ff9d5c"><svg class="g" style="font-size:15px"><use href="#g-claude"/></svg></span>Claude Code <span>2.1.325 · standard</span></b></div>
+      <div class="it"><small>Model</small><b>Opus 5.5 <span>[1M]</span></b></div>
+      <div class="it"><small>Provider</small><b>Anthropic</b></div>
+      <div class="it" style="border:0"><small>Billing</small><b><span class="pl">PLAN</span></b></div>
+      <div class="rd">
+        <div class="ro" style="text-align:left;color:var(--dim)"><span class="mono" style="font-size:11.5px;color:var(--dim2)">CWD</span> ~/Projects/aura-ai</div>
+        <div class="ro">CTX <b>214k</b> / 1M · <b>21%</b><br>CACHE 600</div>
+        <span class="sb">Context ↗</span><span class="sb">Details</span>
+      </div>
+    </div>
+    <div class="work">
+      <div class="tl">
+        <div class="spine"></div>
+        <div class="ev"><div class="t">10:07 → 10:46</div><div class="c"><span class="nodeb d">·</span>
+          <div class="fold"><b>01–02</b><span>Read the registry · Wire the registry into main</span><span class="mm">151k ctx · 2.5 s · ~$0.02</span></div></div></div>
+
+        <div class="ev" style="margin-top:14px"><div class="t" style="padding-top:5px">10:46:20</div><div class="c"><span class="nodeb">03</span>
+          <div class="th"><b>Turn 03</b><span>39 s elapsed · 3 steps</span></div>
+          <div class="you"><small>YOU</small>Add a --json flag to aura agents and cover it with a test.</div></div></div>
+
+        <div class="ev" style="margin-top:8px"><div class="t"></div><div class="c">
+          <div class="axis"><span>#</span><span>Step</span><span>Target</span><span class="ax"><span>0 s</span><span>10</span><span>20</span><span>30</span><span>39 s</span></span><span style="text-align:right">Time</span><span style="text-align:right">Result</span></div>
+          <div style="position:relative">
+            <span class="dot cy"></span>
+            <div class="st"><span class="nn">01</span><span class="v" style="color:var(--dim)">Thought</span><span class="tg it">thinking</span><span class="trk"><i style="left:0;width:2%;background:var(--dim)"></i></span><span class="d">0.6 s</span><span class="rs">–</span></div>
+          </div>
+          <div class="say"><span style="color:#ff9d5c"><svg class="g"><use href="#g-claude"/></svg></span> Reading how the agents command parses its flags before wiring the new one.</div>
+          <div style="position:relative"><span class="dot cy" style="top:9px"></span>
+            <div class="st"><span class="nn">02</span><span class="v" style="color:var(--cy)">Run</span><span class="tg">/work</span><span class="trk"><i style="left:7.7%;width:30.8%;background:var(--cy)"></i></span><span class="d">12 s</span><span class="rs" style="color:var(--gr)">ok</span></div>
+          </div>
+          <div style="position:relative"><span class="dot am"></span>
+            <div class="st"><span class="nn">03</span><span class="v" style="color:var(--am)">Edit</span><span class="tg">/work/a.txt</span><span class="trk"><i style="left:46%;width:22.6%;background:var(--am)"></i></span><span class="d">8.8 s</span><span class="rs"><span style="color:var(--gr)">+1</span> <span style="color:var(--rd)">−1</span></span></div>
+          </div>
+          <div class="diff">
+            <div class="dh">/work/a.txt <span>@@ −1 +1 @@</span><span class="pl2"><span style="color:var(--gr)">+1</span> <span style="color:var(--rd)">−1</span> <span style="color:var(--cy);margin-left:8px;font-family:'IBM Plex Sans Condensed';font-weight:500;letter-spacing:.05em;text-transform:uppercase">Open diff →</span></span></div>
+            <div class="dl rm"><span class="ln">1</span><span>−</span><span>one</span></div>
+            <div class="dl ad"><span class="ln">1</span><span>+</span><span>two</span></div>
+          </div>
+        </div></div>
+
+        <div class="ev" style="margin-top:12px"><div class="t" style="padding-top:5px">now</div><div class="c"><span class="nodeb now" style="animation:pulse 1.6s infinite">▸</span>
+          <div class="nowrow"><b>WORKING</b><span>waiting on the next step</span><span class="cur"></span></div>
+          <div class="nowrow" style="height:26px;font-size:12.5px;color:var(--dim2)"><span class="mono" style="font-size:11px">QUEUE</span><span>empty · type below to queue, or steer now</span></div></div></div>
+      </div>
+      <aside class="side">
+        <h4><span>Fleet</span><span>3 live</span></h4>
+        <div class="ss on"><span style="color:#ff9d5c"><svg class="g"><use href="#g-claude"/></svg></span><span class="nm">Claude Code</span><span class="tgs" style="color:var(--cy)">LIVE</span><span class="sub">Opus 5.5 [1M] · Plan · s1</span></div>
+        <div class="ss nd"><span style="color:#7fb2e5"><svg class="g"><use href="#g-codex"/></svg></span><span class="nm">Codex</span><span class="tgs" style="color:var(--am)">NEEDS YOU</span><span class="sub">gpt-6-astra (effort high) · s2</span></div>
+        <div class="ss" style="border-bottom:1px solid var(--ln2)"><span style="color:#6fd2b0"><svg class="g"><use href="#g-qwen"/></svg></span><span class="nm">Qwen Code</span><span class="tgs" style="color:var(--dim)">IDLE</span><span class="sub">Qwen3.8-27b · NEAR AI · s4</span></div>
+        <h4 style="margin-top:22px"><span>Details</span><span>s1</span></h4>
+        <dl class="kv" style="border-top:1px solid var(--ln2);padding-top:10px">
+          <dt>Agent</dt><dd>Claude Code 2.1.325</dd>
+          <dt>Mode</dt><dd>standard</dd>
+          <dt>Model</dt><dd>Opus 5.5 [1M]</dd>
+          <dt>Route</dt><dd>Anthropic · Plan</dd>
+          <dt>Context</dt><dd>214k · 21%</dd>
+          <dt>Cache</dt><dd>600 tokens</dd>
+          <dt>Cwd</dt><dd>~/Projects/aura-ai</dd>
+        </dl>
+        <div style="margin-top:auto;padding-bottom:14px;font:400 11px 'IBM Plex Mono';color:var(--dim2);line-height:1.6">Next turn ~$0.01 API value<br>covered by your plan</div>
+      </aside>
+    </div>
+    <div class="comp">
+      <div class="cn"><span>ROUTE <b>Opus 5.5 [1M] · Anthropic · Plan</b></span><span>·</span><span>Next turn ~$0.01 API value, covered by your plan</span></div>
+      <div class="cin"><span class="pr">›</span><span class="ph">Queue the next message, or steer now</span>
+        <span class="cb c nw">Steer now</span><span class="cb nw">Stop <span>esc</span></span><span class="cb qq nw">Queue <span>↵</span></span></div>
+      <div class="rdo"><span class="wk">Working…</span><span><b>39m 42s</b></span><span><b>1.5k</b> tokens</span><span><b>44</b> tok/s</span><span><b>210</b> thinking</span><span class="es">esc to stop</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 3 ===================== -->
+<div class="cell">
+  <div class="meta">
+    <div class="num">03</div>
+    <div>
+      <h2>Paper</h2>
+      <div class="cap">Editorial and light-first: a serif for headings and the agent's reply, margin notes for context, ink-green as the only accent.</div>
+    </div>
+    <div class="spec">
+      <div class="chips"><i style="background:#f6f2e8"></i><i style="background:#1d2822"></i><i style="background:#d8d1bd"></i><i style="background:#1f4a38"></i><i style="background:#14191a"></i></div>
+      Newsreader · Hanken Grotesk · DM Mono · light hero
+    </div>
+  </div>
+
+  <div class="screen p">
+    <div class="top">
+      <div class="brand">aura<span>·</span>ai</div>
+      <nav class="nav"><a class="on">Sessions</a><a>Start</a><a>Routes</a><a>Fleet</a><a>Money</a><a>Doctor</a></nav>
+      <div class="tr">
+        <div class="search"><svg class="i"><use href="#i-search"/></svg><span class="nw">Search sessions, switch route, run a command</span><span class="k">⌘K</span></div>
+        <span class="mono nw">$0.80 today</span><span class="wt nw">1 waiting</span>
+        <span class="btn nw">New session <span class="k">⌘T</span></span>
+      </div>
+    </div>
+    <div class="body">
+      <aside class="left">
+        <div class="eyebrow">Sessions</div>
+        <div class="li on"><div class="nm"><span style="color:#a8512b;font-size:14px"><svg class="g"><use href="#g-claude"/></svg></span>Claude Code</div><div class="sub">Opus 5.5 [1M] · Anthropic</div><div class="stt l">live · s1</div></div>
+        <div class="li"><div class="nm"><span style="color:#3f6a8f;font-size:14px"><svg class="g"><use href="#g-codex"/></svg></span>Codex</div><div class="sub">gpt-6-astra, effort high</div><div class="stt nd">needs you · s2</div></div>
+        <div class="li" style="border-bottom:1px solid var(--rule2)"><div class="nm"><span style="color:#4f7d6d;font-size:14px"><svg class="g"><use href="#g-qwen"/></svg></span>Qwen Code</div><div class="sub">Qwen3.8-27b, NEAR AI metered</div><div class="stt">idle · s4</div></div>
+        <div style="margin-top:22px;font:italic 400 14px/1.5 Newsreader;color:var(--ink3)">~/Projects/aura-ai</div>
+      </aside>
+      <section class="mid">
+        <h1>Claude Code session</h1>
+        <div class="dek">Opus 5.5 [1M] through Anthropic, billed to your plan.<span>2.1.325 · standard</span></div>
+        <div class="rule"></div>
+        <div class="fold"><b>01–02</b><span>Read the registry · Wire the registry into main</span><span class="fm">151k ctx · 2.5 s · ~$0.02</span></div>
+        <div class="turn"><b>Turn 03</b><time>10:46:20</time></div>
+        <div class="you">Add a --json flag to aura agents and cover it with a test.</div>
+        <div class="tbl">
+          <div class="row"><span class="nn">01</span><span class="v">Thought</span><span class="tg it">thinking</span><span class="tb"><i style="width:5%"></i></span><span class="d">0.6 s</span><span class="rs">–</span></div>
+        </div>
+        <p class="prose">I am reading how the agents command parses its flags first, so the new option follows the same pattern and the test can assert on real output.</p>
+        <div class="tbl">
+          <div class="row"><span class="nn">02</span><span class="v">Run</span><span class="tg">/work</span><span class="tb"><i style="width:100%"></i></span><span class="d">12 s</span><span class="rs">ok</span></div>
+          <div class="row"><span class="nn">03</span><span class="v">Edit</span><span class="tg">/work/a.txt</span><span class="tb"><i style="width:73%"></i></span><span class="d">8.8 s</span><span class="rs" style="color:var(--gr)">+1 −1</span></div>
+        </div>
+        <div class="diff">
+          <div class="dh">/work/a.txt <span>@@ −1 +1 @@</span><span class="pl">Open diff →</span></div>
+          <div class="dl rm"><span class="ln">1</span><span>−</span><span>one</span></div>
+          <div class="dl ad"><span class="ln">1</span><span>+</span><span>two</span></div>
+        </div>
+        <div style="flex:1"></div>
+        <div class="comp">
+          <div class="nt">Next turn ~$0.01 API value, covered by your plan</div>
+          <div class="cin"><span class="ph">Queue the next message, or steer now</span>
+            <span class="tb2 s nw">Steer now</span><span class="tb2 nw">Stop<span>esc</span></span><span class="tb2 qq nw">Queue<span>↵</span></span></div>
+          <div class="cst"><span class="wk">Working…</span><span>39m 42s</span><span>1.5k tokens</span><span>44 tok/s</span><span>210 thinking</span></div>
+        </div>
+      </section>
+      <aside class="right">
+        <div class="eyebrow">Context</div>
+        <div class="big">214k<small>of 1M</small></div>
+        <div class="pbar"><i style="left:0;width:7%;background:#6d8c7d"></i><i style="left:7%;width:8.1%;background:#3f6a54"></i><i style="left:15.1%;width:6.3%;background:var(--gr)"></i></div>
+        <div class="ptk"><span>0</span><span>250k</span><span>500k</span><span>1M</span></div>
+        <div style="font:400 12.5px/1.6 'DM Mono';color:var(--ink2);margin-top:12px">21% used · <span style="color:var(--gr)">600</span> from cache</div>
+        <div class="note"><div class="eyebrow" style="margin-bottom:8px">Details</div>
+          <dl><dt>Agent</dt><dd>Claude Code <span>2.1.325</span></dd>
+          <dt>Mode</dt><dd>standard</dd>
+          <dt>Model</dt><dd>Opus 5.5 <span>[1M]</span></dd>
+          <dt>Provider</dt><dd>Anthropic</dd>
+          <dt>Billing</dt><dd>Plan<span class="plan">covered</span></dd></dl>
+        </div>
+        <div class="note" style="margin-top:18px"><div class="eyebrow" style="margin-bottom:6px">Open</div>
+          <div style="font:italic 500 17px Newsreader;color:var(--gr);line-height:1.8">Context inspector →<br>Full diff →</div></div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- ===================== 4 ===================== -->
+<div class="cell">
+  <div class="meta">
+    <div class="num">04</div>
+    <div>
+      <h2>Native</h2>
+      <div class="cap">A Mac app that feels like one: translucent sidebar grouped by state, segmented controls, soft cards, an inspector on the right.</div>
+    </div>
+    <div class="spec">
+      <div class="chips"><i style="background:#ffffff"></i><i style="background:#e9eaee"></i><i style="background:#f5f5f7"></i><i style="background:#0a6cff"></i><i style="background:#1e1e20"></i></div>
+      SF Pro (system) · SF Mono · light hero, dark twin
+    </div>
+  </div>
+
+  <div class="screen n">
+    <aside class="sbar">
+      <div class="tl"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+      <div class="it on"><svg class="i i"><use href="#i-list"/></svg>Sessions<span class="ct">3</span></div>
+      <div class="it"><svg class="i i"><use href="#i-play"/></svg>Start</div>
+      <div class="it"><svg class="i i"><use href="#i-route"/></svg>Routes</div>
+      <div class="it"><svg class="i i"><use href="#i-grid"/></svg>Fleet</div>
+      <div class="it"><svg class="i i"><use href="#i-coin"/></svg>Money</div>
+      <div class="it"><svg class="i i"><use href="#i-pulse"/></svg>Doctor</div>
+
+      <h5><span class="dt" style="background:#2da44e"></span>Live</h5>
+      <div class="ses on"><span class="gl"><svg class="g"><use href="#g-claude"/></svg></span><span class="nm">Claude Code</span><span class="sub">Opus 5.5 [1M] · s1</span></div>
+      <div class="ses"><span class="gl" style="color:#4f7d6d"><svg class="g"><use href="#g-qwen"/></svg></span><span class="nm">Qwen Code</span><span class="sub">Qwen3.8-27b · idle · s4</span></div>
+      <h5><span class="dt" style="background:#e8740c"></span>Needs you</h5>
+      <div class="ses"><span class="gl" style="color:#3f6a8f"><svg class="g"><use href="#g-codex"/></svg></span><span class="nm">Codex</span><span class="sub">gpt-6-astra (effort high) · s2</span></div>
+      <h5><span class="dt" style="background:#b0b0b6"></span>Ended</h5>
+      <div class="ses"><span class="gl" style="color:#9a9aa0"><svg class="g"><use href="#g-claude"/></svg></span><span class="nm" style="color:var(--ink2)">Claude Code</span><span class="sub">Opus 5.5 [1M] · s3</span></div>
+      <div class="foot"><span class="mono">~/Projects/aura-ai</span></div>
+    </aside>
+    <div class="right">
+      <div class="tool">
+        <div class="tt">Claude Code session<small>s1 · Opus 5.5 [1M] · Anthropic</small></div>
+        <div class="sf"><svg class="i"><use href="#i-search"/></svg><span class="nw">Search sessions, switch route, run a command</span><span class="k">⌘K</span></div>
+        <span class="pill g nw">$0.80 today</span><span class="pill o nw">1 waiting</span>
+        <span class="nb">New session <span class="k">⌘T</span></span>
+      </div>
+      <div class="cols">
+        <div class="cen">
+          <div class="hdr">
+            <div><small>Agent</small><b><span style="color:#c2542b"><svg class="g" style="font-size:15px"><use href="#g-claude"/></svg></span>Claude Code <span>2.1.325 · standard</span></b></div>
+            <div><small>Model</small><b>Opus 5.5 <span>[1M]</span></b></div>
+            <div><small>Provider</small><b>Anthropic</b></div>
+            <div><small>Billing</small><b>Plan</b></div>
+          </div>
+          <div class="cm"><b>214k</b><span>of 1M · 21%</span>
+            <div class="tr"><i style="left:0;width:7%;background:#a9c6ff"></i><i style="left:7%;width:8.1%;background:#6da4ff;border-left:1.5px solid #fff"></i><i style="left:15.1%;width:6.3%;background:var(--blue);border-left:1.5px solid #fff"></i></div>
+            <span><b>600</b> from cache</span></div>
+          <div class="feed">
+            <div class="fold"><b>01–02</b><span>Read the registry · Wire the registry into main</span><span class="fm">151k ctx · 2.5 s · ~$0.02</span></div>
+            <div class="tn"><span class="b">Turn 03</span><time>10:46:20</time></div>
+            <div class="you">Add a --json flag to aura agents and cover it with a test.</div>
+            <div class="ag"><span class="av"><svg class="g"><use href="#g-claude"/></svg></span>
+              <div class="cd">
+                <div class="steps">
+                  <div class="row"><span class="nn mono">01</span><span class="ic"><svg class="i"><use href="#i-think"/></svg></span><span class="v">Thought</span><span class="tg it">thinking</span><span class="tb"><i style="width:5%"></i></span><span class="d mono">0.6 s</span><span class="rs">–</span></div>
+                </div>
+                <div class="say">Reading how the agents command parses its flags before wiring the new one.</div>
+                <div class="steps">
+                  <div class="row"><span class="nn mono">02</span><span class="ic"><svg class="i"><use href="#i-run"/></svg></span><span class="v">Run</span><span class="tg mono">/work</span><span class="tb"><i style="width:100%"></i></span><span class="d mono">12 s</span><span class="rs" style="color:var(--grn);font-weight:600">ok</span></div>
+                  <div class="row"><span class="nn mono">03</span><span class="ic"><svg class="i"><use href="#i-edit"/></svg></span><span class="v">Edit</span><span class="tg mono">/work/a.txt</span><span class="tb"><i style="width:73%"></i></span><span class="d mono">8.8 s</span><span class="rs"><span class="pos">+1</span> <span class="neg">−1</span></span></div>
+                </div>
+                <div class="diff">
+                  <div class="dh"><span style="color:var(--ink);font-weight:600" class="mono">/work/a.txt</span><span class="mono">@@ −1 +1 @@</span><span class="pl">Open diff</span></div>
+                  <div class="dl rm mono"><span class="ln">1</span><span>−</span><span>one</span></div>
+                  <div class="dl ad mono"><span class="ln">1</span><span>+</span><span>two</span></div>
+                </div>
+              </div></div>
+          </div>
+          <div class="comp">
+            <div class="cn"><span class="md"><span style="color:#c2542b"><svg class="g"><use href="#g-claude"/></svg></span>Opus 5.5 [1M] · Anthropic · Plan<svg class="i" style="color:var(--ink3)"><use href="#i-chev"/></svg></span><span>Next turn ~$0.01 API value, covered by your plan</span></div>
+            <div class="cin"><span class="ph">Queue the next message, or steer now</span>
+              <span class="cb nw">Steer now</span><span class="cb nw">Stop <span>esc</span></span><span class="cb qq nw">Queue <span>↵</span></span></div>
+          </div>
+          <div class="stl"><span class="wk">Working…</span><span>39m 42s</span><span>1.5k tokens</span><span>44 tok/s</span><span>210 thinking</span><span class="esc">esc to stop</span></div>
+        </div>
+        <aside class="insp">
+          <div class="seg"><span class="on">Context</span><span>Details</span><span>Changes</span></div>
+          <div class="ig">
+            <h6>Context window</h6>
+            <div class="ring"><div class="rg"><i>21%</i></div><div class="tx"><b>214k</b> of 1M<br><span class="mono">600</span> from cache</div></div>
+            <div class="li"><span class="sw" style="background:#a9c6ff"></span><span class="k">Turns 01–02</span><span class="v mono">151k</span></div>
+            <div class="li"><span class="sw" style="background:var(--blue)"></span><span class="k">Turn 03</span><span class="v mono">63k</span></div>
+          </div>
+          <div class="ig">
+            <h6>Details</h6>
+            <div class="li"><span class="k">Agent</span><span class="v">Claude Code</span></div>
+            <div class="li"><span class="k">Version</span><span class="v mono">2.1.325</span></div>
+            <div class="li"><span class="k">Mode</span><span class="v">standard</span></div>
+            <div class="li"><span class="k">Model</span><span class="v">Opus 5.5 [1M]</span></div>
+            <div class="li"><span class="k">Provider</span><span class="v">Anthropic</span></div>
+            <div class="li"><span class="k">Billing</span><span class="pl">Plan</span></div>
+          </div>
+          <div class="ig">
+            <h6>Changes</h6>
+            <div class="chg"><svg class="i" style="color:var(--ink3)"><use href="#i-edit"/></svg><span class="f mono">a.txt</span><span class="df mono"><span class="pos">+1</span> <span class="neg">−1</span></span></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+</div>
+
+</div>
+</body>
+</html>
