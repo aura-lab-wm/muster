@@ -846,7 +846,7 @@ try {
         if (size[0] === 1512 && theme === "dark" && who === "claude") await shot(cx, "18-context-claude-dark-1512.png");
       }
       for (const who of Object.keys(agentsCx)) assert.deepEqual(rects[who], rects.claude, `${who} has exactly Claude's layout at ${size.join("x")} ${theme}`);
-      assert.equal(rects.claude.foot[1] + rects.claude.foot[3], size[1] - 12, `the last line ends at the window's bottom padding at ${size.join("x")} (no empty band)`);
+      assert.equal(rects.claude.foot[1] + rects.claude.foot[3], size[1] - 14, `the last line ends at the window's bottom padding (14 px in the new window, 12 px before) at ${size.join("x")} (no empty band)`);
       assert.equal(rects.claude.core[1] + rects.claude.core[3], rects.claude.side[1] + rects.claude.side[3], `the core and the side end on one line at ${size.join("x")}`);
       assert.equal(rects.claude.core[1], rects.claude.side[1], `the core and the side start on one line at ${size.join("x")}`);
     }
