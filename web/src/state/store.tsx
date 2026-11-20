@@ -484,6 +484,11 @@ export function useStoreActions(): Pick<Ctx, "say" | "refreshMoney" | "select"> 
   return ref.current;
 }
 
+/** Provide an existing store (the tests of the hooks above render against one built with `createAppStore`). */
+export function StoreContext({ store, children }: { store: AppStore; children: ReactNode }) {
+  return <C.Provider value={store}>{children}</C.Provider>;
+}
+
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [app] = useState(createApp);
   useEffect(() => app.start(), [app]);
