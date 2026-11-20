@@ -33,6 +33,7 @@ function Shell() {
   // subscribed: a theme change (rare, user-made) re-renders the shell so its class and the palette's label follow
   const [theme] = useTheme();
   const [palette, setPalette] = useState(false);
+  const openPalette = useCallback(() => setPalette(true), []);
   const { sessions, logs, boot, toast, say, conn, agents, money } = useStore();
 
   const current = useMemo(() => {
@@ -53,7 +54,8 @@ function Shell() {
   const branch = loc.screen === "start" ? (cwd === boot?.cwd_default ? boot?.branch : null) : sessionCwd ? detail.data?.branch : boot?.branch;
   const folder = middleEllipsis(tildePath(cwd, home), 48);
   // The weekly figure is the current session's provider plan, all models; hidden when none applies.
-  const cash = cashOf(money, current?.agent, sessionAccount(current));
+  const account = sessionAccount(current);
+  const cash = useMemo(() => cashOf(money, current?.agent, account), [money, current?.agent, account]);
   const chosen = useInboxSel();
   const hidden = useHiddenRequests();
   const pending = usePending();
@@ -88,6 +90,8 @@ function Shell() {
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
+      // Plain keys (every letter typed in the composer) are none of the shell's business: leave before the document is searched.
+      if (!mod && e.key !== "Escape" && e.key !== "Enter") return;
       const t = e.target as HTMLElement | null;
       const typing = isTyping(t);
       const dialogOpen = !!document.querySelector("[role=dialog]");
@@ -153,12 +157,12 @@ function Shell() {
   return (
     <div className={`app t-${theme}`}>
       <Chrome
-        screen={screen} theme={theme} onTheme={toggleResolvedTheme} onPalette={() => setPalette(true)}
+        screen={screen} theme={theme} onTheme={toggleResolvedTheme} onPalette={openPalette}
         folder={cwd ? folder : undefined} branch={branch} status={conn ? undefined : "reconnecting…"} cash={cash}
         permission={permission}
         newSession={screen !== "start"}
       />
-      {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={() => setPalette(true)} />}
+      {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={openPalette} />}
       {screen === "start" && <StartScreen />}
       {(screen === "routes" || screen === "fleet" || screen === "money" || screen === "doctor") && <LazyScreen name={screen} />}
       {palette && <Palette cmds={cmds} onClose={() => setPalette(false)} />}

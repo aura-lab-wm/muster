@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ageOf, agoMin, durationMin, liveCount, minutesBetween, resetDate, sessionHeadline, startAgainHref } from "./format";
+import { ageOf, agoMin, durationMin, liveCount, minutesBetween, resetDate, sessionHeadline, startAgainHref, messageText } from "./format";
 
 describe("resetDate", () => {
   it("reads a number as epoch seconds, like the Money screen", () => {
@@ -76,5 +76,28 @@ describe("the Start again link", () => {
 describe("liveCount", () => {
   it("counts idle sessions as live, not only streaming or waiting", () => {
     expect(liveCount([{ status: "idle" }, { status: "waiting" }, { status: "streaming" }, { status: "done" }])).toBe(3);
+  });
+});
+
+describe("messageText", () => {
+  const old = (t: string) => t.replace(/^(?:[ \t]*\r?\n)+/, "").replace(/\s+$/, "");
+  it("drops the whitespace a message ends with, whatever it is", () => {
+    expect(messageText("hello  ")).toBe("hello");
+    expect(messageText("hello\n\n")).toBe("hello");
+    expect(messageText("hello \t\r\n \n")).toBe("hello");
+    expect(messageText("hello\u00a0\u2003")).toBe("hello");
+  });
+  it("is empty for an all-whitespace or empty string", () => {
+    expect(messageText("")).toBe("");
+    expect(messageText(" \t\n  ")).toBe("");
+    expect(messageText("\n\n\n")).toBe("");
+  });
+  it("keeps the first line's indentation and everything inside, and drops leading blank lines", () => {
+    expect(messageText("\n\n  indented\n\n  more  \n")).toBe("  indented\n\n  more");
+    expect(messageText("a   b\n\n\nc")).toBe("a   b\n\n\nc");
+  });
+  it("gives what the regex version gave, on text with many inner whitespace runs", () => {
+    const cases = ["", "x", " x ", "\n \nx\n", "a b  c\t\td \n", "   ", "\u2028x\u2029", "a\n".repeat(500), "word ".repeat(2000) + "  \n"];
+    for (const c of cases) expect(messageText(c)).toBe(old(c));
   });
 });

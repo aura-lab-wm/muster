@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StatusLineView } from "../api/types";
-import { captionCommand, colsFor, createStatusPoller } from "./statusline";
+import { captionCommand, colsFor, createStatusPoller, sameStatusView } from "./statusline";
 
 const view = (o: Partial<StatusLineView> = {}): StatusLineView => ({ supported: true, reason: null, command: "python3 ~/.claude/tools/toolkit.py statusline", refresh_ms: 1000, ansi: "ok", error: null, t: 1, ...o });
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
@@ -81,5 +81,20 @@ describe("status line strip helpers", () => {
     expect(colsFor(10)).toBe(40);
     expect(colsFor(9999)).toBe(400);
     expect(colsFor(1000)).toBe(colsFor(1004));
+  });
+});
+
+describe("sameStatusView", () => {
+  it("is the same view when only the clock moved, so a poll that brings nothing new renders nothing", () => {
+    expect(sameStatusView(view({ t: 1 }), view({ t: 2 }))).toBe(true);
+  });
+  it("is a new view when the line, the error, the command or the pace changed (stale text never stays)", () => {
+    const a = view();
+    expect(sameStatusView(null, a)).toBe(false);
+    expect(sameStatusView(a, view({ ansi: "other" }))).toBe(false);
+    expect(sameStatusView(a, view({ error: "boom" }))).toBe(false);
+    expect(sameStatusView(a, view({ command: "x" }))).toBe(false);
+    expect(sameStatusView(a, view({ refresh_ms: 2000 }))).toBe(false);
+    expect(sameStatusView(a, view({ supported: false, reason: "no" }))).toBe(false);
   });
 });

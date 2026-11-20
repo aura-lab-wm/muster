@@ -58,6 +58,11 @@ export function createStatusPoller(o: PollerOpts): StatusPoller {
   };
 }
 
+/** A poll that brings what is already on screen (only the clock `t` moved) is the same view: the strip does not render again. */
+export function sameStatusView(a: StatusLineView | null, b: StatusLineView): boolean {
+  return !!a && a.supported === b.supported && a.ansi === b.ansi && a.error === b.error && a.command === b.command && a.refresh_ms === b.refresh_ms && a.reason === b.reason;
+}
+
 const INTERPRETERS = new Set(["python", "python3", "node", "bash", "sh", "zsh", "deno", "bun", "ruby", "perl", "env"]);
 
 /** The command for the caption: without the interpreter, and with each path cut to its file name. */

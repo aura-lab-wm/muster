@@ -134,3 +134,27 @@ export function RackSkeleton({ label, rows = 5 }: { label: string; rows?: number
     </SkeletonGroup>
   );
 }
+
+/**
+ * A heavy screen while its code is still on its way: the page head's place and rows of the screen's own rhythm, so
+ * the chrome never sits over a blank page. Routes has its own board; the others share the page layout.
+ */
+export function ScreenSkeleton({ name }: { name: string }) {
+  if (name === "routes") {
+    return (
+      <main className="rtx-pane rtx-centre" aria-busy="true" aria-label="Patch bay">
+        <SkeletonGroup label="Loading routes" className="rtx-skel">
+          {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} h={210} w="100%" />)}
+        </SkeletonGroup>
+      </main>
+    );
+  }
+  return (
+    <main className="page-main" aria-busy="true">
+      <section className="ph">
+        <div className="ph-title"><Skeleton w={96} h={11} /><Skeleton w={260} h={32} style={{ marginTop: 10 }} /></div>
+      </section>
+      {name === "fleet" ? <RackSkeleton label="Loading the agents" /> : <SectionsSkeleton label={`Loading ${name}`} sections={2} rows={4} rowH={52} />}
+    </main>
+  );
+}

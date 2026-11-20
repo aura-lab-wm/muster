@@ -5,7 +5,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { StatusLineView } from "../api/types";
 import { parseAnsi } from "../state/ansi";
-import { captionCommand, colsFor, createStatusPoller } from "../state/statusline";
+import { captionCommand, colsFor, createStatusPoller, sameStatusView } from "../state/statusline";
 
 /** Memoised on the session id: the stage around it renders again on every streamed chunk, this strip has its own poll. */
 export const StatusStrip = memo(function StatusStrip({ session }: { session: string }) {
@@ -26,7 +26,7 @@ export const StatusStrip = memo(function StatusStrip({ session }: { session: str
   useEffect(() => {
     const p = createStatusPoller({
       load: () => api.statusline(session, cols),
-      onView: (v) => { setView(v); setErr(null); },
+      onView: (v) => { setView((prev) => (sameStatusView(prev, v) ? prev : v)); setErr(null); },
       onError: (m) => setErr(m),
       isVisible: () => document.visibilityState === "visible",
     });
@@ -37,11 +37,11 @@ export const StatusStrip = memo(function StatusStrip({ session }: { session: str
   }, [session, cols]);
 
   const rows = useMemo(() => parseAnsi(view?.ansi ?? ""), [view?.ansi]);
+  const plain = useMemo(() => rows.map((r) => r.map((s) => s.text).join("")).join(" ").trim(), [rows]);
   if (view && !view.supported) return null;
   const every = view ? `every ${+(view.refresh_ms / 1000).toFixed(1)} s` : "";
   const cmd = captionCommand(view?.command);
   const problem = err ?? view?.error ?? null;
-  const plain = rows.map((r) => r.map((s) => s.text).join("")).join(" ").trim();
   return (
     <section className="sl" aria-label="Claude status line">
       <div className="sl-strip" ref={box} role="img" aria-label={plain ? `Status line: ${plain}` : "Status line"} data-testid="status-strip">
