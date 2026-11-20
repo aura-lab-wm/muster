@@ -266,7 +266,7 @@ export function RoutesScreen() {
         <main className={`rtx-pane rtx-centre${mode === "every" && view === "board" ? " rtx-board-main" : ""}`} aria-label="Patch bay">
           {mode === "live" ? (
             <Circuit
-              cols={[{ title: "Agent", x: 0, w: 23, ports: "r" }, { title: "Model", x: 32, w: 31, ports: "both" }, { title: "Where it runs", x: 76, w: 24, ports: "l" }]}
+              cols={[{ title: "Agent", x: 0, w: 23, ports: "r" }, { title: "Model", x: 34, w: 30, ports: "both" }, { title: "Where it runs", x: 76, w: 24, ports: "l" }]}
               nodes={circuit.nodes} edges={circuit.edges} rowH={ROW} platform={boot?.platform} minHeight={360}
               onSelect={(id) => { const m = /^[am]:(.+)$/.exec(id); if (m) { setSelId(m[1]); setAlt(null); } }}
             />
@@ -407,7 +407,7 @@ export function RoutesScreen() {
                   <span className="rkv-k">Health</span><span className="v">{selRoute ? <><Led health={selRoute.health} />{HEALTH_LABEL[selRoute.health]}{selRoute.health === "down" && selRoute.note ? ` · ${selRoute.note}` : ""}</> : "–"}</span>
                   <span className="rkv-k">Used by</span><span className="v bi-row bi-wrap">{sameRoute.map((s, i) => <span key={s.id} className="bi-row"><BrandIcon kind="agent" id={s.agent} size={16} />{dn(s.agent)}{i < sameRoute.length - 1 ? "," : ""}</span>)}</span>
                   <span className="rkv-k">Context</span><span className="v code">{sel.context ? `${tokens(sel.context.used)} / ${tokens(sel.context.size)}` : "–"}</span>
-                  <span className="rkv-k">Cache</span><span className="v" style={{ color: selHot ? "var(--cache)" : undefined }}>{selHot ? "Hot" : "–"}</span>
+                  <span className="rkv-k">Cache</span><span className="v" style={{ color: selHot ? "var(--accent)" : undefined }}>{selHot ? "Hot" : "–"}</span>
                   <span className="rkv-k">API value</span><span className="v">{sel.cost ? usd(sel.cost.est_usd, true) : "–"}</span>
                   {wins.length > 0 && <><span className="rkv-k">{wins.map((w) => w.label).join(" · ")}</span><span className="v">{wins.map((w) => `${Math.round(w.pct)}%`).join(" · ")}</span></>}
                   {wins.length === 0 && sel.billing === "plan" && selLaunch && ["anthropic", "openai"].includes(selLaunch.provider) && <><span className="rkv-k">Week</span><span className="v">not reported for {selLaunch.label}</span></>}
