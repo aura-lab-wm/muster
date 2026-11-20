@@ -3,7 +3,7 @@
    green = live, orange = needs you. Class names are all sx-work-*: start.css owns the bare .st. */
 .sx-work { display: flex; align-items: center; gap: 16px; height: 32px; padding: 0 12px; border-top: 1px solid var(--line);
   background: var(--sunken); border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);
-  font-size: 12.5px; line-height: 1; color: var(--ink-2); white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; contain: layout style; }
+  font-size: 12.5px; line-height: 1; color: var(--ink-2); white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
 .sx-work-st { display: inline-flex; flex-direction: row; align-items: center; gap: 7px; flex: 0 1 auto; min-width: 12ch; max-width: 38%;
   color: var(--ink); font-weight: 600; overflow: hidden; background: transparent; }
 .sx-work-w { overflow: hidden; text-overflow: ellipsis; }
