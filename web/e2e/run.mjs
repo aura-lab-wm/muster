@@ -1280,6 +1280,9 @@ function cxAudit() {
     if (e.closest(".chip, .cx-strip, .bi")) continue;
     const b = e.getBoundingClientRect();
     if (b.width * b.height <= 300) continue;
+    // the design draws meter tracks and progress bars as thin neutral greys on purpose: a track at most 8px tall (or 8px
+    // wide for a vertical bar) is exempt, anything thicker is a grey block and still flagged
+    if (Math.min(b.width, b.height) <= 8) continue;
     const cs = getComputedStyle(e);
     if (e instanceof SVGElement ? ["rect", "polygon", "path"].includes(e.tagName) && grey(cs.fill) : grey(cs.backgroundColor)) greys.push(e.getAttribute("class") || e.tagName);
   }
@@ -1358,6 +1361,9 @@ function rpAudit() {
     if (e.closest(".chip, .bi")) continue;
     const b = e.getBoundingClientRect();
     if (b.width * b.height <= 300) continue;
+    // the design draws meter tracks and progress bars as thin neutral greys on purpose: a track at most 8px tall (or 8px
+    // wide for a vertical bar) is exempt, anything thicker is a grey block and still flagged
+    if (Math.min(b.width, b.height) <= 8) continue;
     const cs = getComputedStyle(e);
     if (e instanceof SVGElement ? ["rect", "polygon", "path"].includes(e.tagName) && grey(cs.fill) : grey(cs.backgroundColor)) greys.push(e.getAttribute("class") || e.tagName);
   }
