@@ -136,6 +136,25 @@ try {
   stopAura(aura.child);
   await exited;
   await page.getByText("reconnecting…").waitFor();
+  // connection loss is visible at every width, whole (not clipped) and clear of the other top-bar items
+  const vp0 = page.viewportSize();
+  for (const [w, h] of [[1440, 900], [1024, 800], [390, 844]]) {
+    await page.setViewportSize({ width: w, height: h });
+    const bar = await page.evaluate(() => {
+      const st = document.querySelector(".chrome .crumb.status");
+      const r = st.getBoundingClientRect(), cs = getComputedStyle(st);
+      const others = [...document.querySelectorAll(".chrome > *")].filter((e) => e !== st && getComputedStyle(e).display !== "none" && getComputedStyle(e).visibility !== "hidden" && e.getBoundingClientRect().width > 0);
+      return {
+        visible: cs.visibility !== "hidden" && cs.display !== "none" && r.width > 0,
+        whole: st.scrollWidth <= st.clientWidth + 1,
+        overlaps: others.filter((e) => { const o = e.getBoundingClientRect(); return Math.min(o.right, r.right) - Math.max(o.left, r.left) > 1 && Math.min(o.bottom, r.bottom) - Math.max(o.top, r.top) > 1; }).map((e) => e.className || e.tagName),
+        inside: r.left >= 0 && r.right <= window.innerWidth,
+      };
+    });
+    assert.ok(bar.visible && bar.whole && bar.inside, `${w}px: "reconnecting…" is shown whole in the top bar (${JSON.stringify(bar)})`);
+    assert.deepEqual(bar.overlaps, [], `${w}px: the connection status overlaps no other top-bar item`);
+  }
+  await page.setViewportSize(vp0);
   await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
   await page.waitForTimeout(150);
   page.off("request", onDead);
