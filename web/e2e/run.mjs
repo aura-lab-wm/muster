@@ -297,7 +297,12 @@ try {
   await page.evaluate(() => { location.hash = "#/fleet"; });
   const tbl = page.getByRole("table", { name: "Agents" });
   await tbl.waitFor();
-  for (const h of ["Agent", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"]) await tbl.getByRole("columnheader", { name: h, exact: true }).waitFor();
+  // beside the rail, the full column set needs a wide window; below 1700px Version and Driver are written under the name
+  for (const h of ["Agent", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"]) await tbl.getByRole("columnheader", { name: h, exact: true }).waitFor();
+  await tbl.locator(".rk-vd").first().waitFor();
+  await page.setViewportSize({ width: 1760, height: 900 });
+  for (const h of ["Version", "Driver"]) await tbl.getByRole("columnheader", { name: h, exact: true }).waitFor();
+  await page.setViewportSize({ width: 1440, height: 900 });
   await until(async () => (await tbl.getByRole("row").count()) >= 2, "a header row and an agent row");
   assert.ok((await tbl.getByRole("cell").count()) >= 8, "cells, each under its column header");
   await shot(page, "10-fleet-table.png");
