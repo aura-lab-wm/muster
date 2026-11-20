@@ -162,9 +162,7 @@ try {
 
   // ---- open an earlier session from the rail (a different one from the one shown) ----------------------------------------
   {
-    await page.getByRole("button", { name: "Switch session" }).click();
-    const target = await page.evaluate(() => { const a = [...document.querySelectorAll("a.sx-ch:not(.sel)")][0]; return a ? a.getAttribute("href") : null; });
-    await page.keyboard.press("Escape");
+    const target = await page.evaluate(() => { const a = [...document.querySelectorAll(".rail a.si:not(.on)")][0]; return a ? a.getAttribute("href") : null; });
     if (target) {
       for (const visit of [1, 2]) {
         if (visit === 2) { await page.evaluate(() => { window.location.hash = "#/routes"; }); await page.waitForTimeout(1500); }
@@ -230,10 +228,9 @@ try {
     await run("fleet_hover_then_click", SCREENS[1], SCREENS[1].nav);
     await run("doctor_hover_then_click", SCREENS[3], SCREENS[3].nav);
     await run("sessions_click", SCREENS[5]);
-    await ep.getByRole("button", { name: "Switch session" }).click();
-    const row = await ep.evaluate(() => { const a = [...document.querySelectorAll("a.sx-ch:not(.sel)")].at(-1); return a ? a.getAttribute("href") : null; });
+    const row = await ep.evaluate(() => { const a = [...document.querySelectorAll(".rail a.si:not(.on)")].at(-1); return a ? a.getAttribute("href") : null; });
     if (row) {
-      await run("session_row_hover_then_click", { nav: `a.sx-ch[href="${row}"]`, ready: `.sx-stage[data-session-id="${row.split("/").pop()}"] .sx-msg` }, `a.sx-ch[href="${row}"]`);
+      await run("session_row_hover_then_click", { nav: `.rail a.si[href="${row}"]`, ready: `.sx-stage[data-session-id="${row.split("/").pop()}"] .sx-msg` }, `.rail a.si[href="${row}"]`);
     }
     result.early = early;
     await ectx.close();

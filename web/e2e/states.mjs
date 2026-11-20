@@ -133,7 +133,7 @@ try {
       await p.close();
     };
     const hash = (h) => (p) => p.evaluate((h) => { location.hash = h; }, h);
-    await held("sessions", /\/api\/v1\/sessions\/[^/]+\/(events|changes)/, async (p) => { await hash(`#/sessions/${done}`)(p); await showSessionDetails(p); }, (p) => p.getByRole("button", { name: "Open diff" }).waitFor({ timeout: 8000 }));
+    await held("sessions", /\/api\/v1\/sessions\/[^/]+\/(events|changes)/, async (p) => { await hash(`#/sessions/${done}`)(p); await showSessionDetails(p, "Changes"); }, (p) => p.getByRole("button", { name: "Open diff" }).waitFor({ timeout: 8000 }));
     await held("start-routes", /\/api\/v1\/routes/, async (p) => {
       await p.evaluate(() => { location.hash = "#/start"; });
       await chooseLaunch(p, "Agent", /^Grok/);
@@ -147,7 +147,7 @@ try {
       const p = await ctx.newPage();
       track(p, `${theme}/diff-skeleton`);
       await p.goto(`${A.url}#/sessions/${done}`, { waitUntil: "networkidle" });
-      await showSessionDetails(p);
+      await showSessionDetails(p, "Changes");
       await p.getByRole("button", { name: "Open diff" }).waitFor();
       const g = await gate(p, /\/api\/v1\/sessions\/[^/]+\/(changes|diff)/);
       await p.getByRole("button", { name: "Open diff" }).click();
@@ -160,7 +160,7 @@ try {
 
     // ---- the palette (shortcut hints), the diff dialog, three toasts ----------------------------------------------
     await page.goto(`${A.url}#/sessions/${done}`, { waitUntil: "networkidle" });
-    await showSessionDetails(page);
+    await showSessionDetails(page, "Changes");
     await page.getByRole("button", { name: "Open diff" }).waitFor();
     await page.keyboard.press("Control+k");
     const pal = page.getByRole("dialog", { name: "Command palette" });

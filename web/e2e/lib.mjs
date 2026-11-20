@@ -119,7 +119,9 @@ export async function chooseLaunch(page, field, option) {
   await dialog.getByRole("button", { name: "Done", exact: true }).click();
 }
 
-export async function showSessionDetails(page) {
+/** Open the session's inspector (the Details button); `tab` ("Context", "Details" or "Changes") picks its tab. */
+export async function showSessionDetails(page, tab) {
   const toggle = page.getByRole("button", { name: "Session details", exact: true });
   if (await toggle.getAttribute("aria-pressed") === "false") await toggle.click();
+  if (tab) await page.locator("[data-testid=readout] [role=tab]").filter({ hasText: tab }).first().click();
 }
