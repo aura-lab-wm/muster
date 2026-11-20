@@ -6,7 +6,7 @@
 
 :root, .app {
   --ui: "Geist Sans", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --code: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --code: "Geist Mono", ui-monospace, "SF Mono", Consolas, monospace;
   --ui-size: 14px; --label-size: 11.5px; --code-size: 12.5px; --label-track: .01em; --display-weight: 600;
   --cap-size: 10.5px; --cap-track: .08em;
   --radius: 6px; --radius-sm: 4px; --radius-lg: 8px;

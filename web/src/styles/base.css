@@ -15,7 +15,6 @@ body { overflow: hidden; background: var(--bg); }
 .app :where(button, input, textarea, select) { font-family: inherit; color: inherit; }
 .app a { color: var(--accent); text-underline-offset: 2px; }
 .app :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.app .mb-head :focus-visible { outline-color: var(--chrome-attn); }
 @media (prefers-reduced-motion: reduce) { .app *, .app *::before, .app *::after { animation: none !important; transition: none !important; } }
 @keyframes pulse { 50% { opacity: .4; } }
 @keyframes blink { 50% { opacity: 0; } }

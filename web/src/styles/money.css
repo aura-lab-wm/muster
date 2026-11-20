@@ -86,7 +86,6 @@
 
 .chg { position: relative; display: inline-block; }
 .chg-mark { position: absolute; right: 100%; top: 50%; transform: translateY(-50%); margin-right: .18em; font-size: .78em; line-height: 1; font-style: normal; font-weight: 500; color: var(--ink-3); }
-.chrome .chg-mark { color: var(--on-chrome-3); }
 
 @media (max-width: 1100px) {
   .mn-two { grid-template-columns: minmax(0, 1fr); }
