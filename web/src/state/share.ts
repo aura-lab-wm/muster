@@ -44,15 +44,20 @@ export function shareState(prev: SessionState | undefined, next: SessionState): 
   if (!prev) return next;
   const items = next.items;
   let sameAll = items.length === prev.items.length;
-  for (let i = 0; i < items.length && i < prev.items.length; i++) {
-    if (sameItem(prev.items[i], items[i])) items[i] = prev.items[i];
+  const pitems = prev.items;
+  for (let i = 0; i < items.length && i < pitems.length; i++) {
+    // copy-on-write reduction leaves every untouched item as the held object: no call, no comparison
+    if (pitems[i] === items[i]) continue;
+    if (sameItem(pitems[i], items[i])) items[i] = pitems[i];
     else sameAll = false;
   }
   if (sameAll) next.items = prev.items;
   const turns = next.turns;
   let sameTurns = turns.length === prev.turns.length;
-  for (let i = 0; i < turns.length && i < prev.turns.length; i++) {
-    if (sameTurn(prev.turns[i], turns[i])) turns[i] = prev.turns[i];
+  const pturns = prev.turns;
+  for (let i = 0; i < turns.length && i < pturns.length; i++) {
+    if (pturns[i] === turns[i]) continue;
+    if (sameTurn(pturns[i], turns[i])) turns[i] = pturns[i];
     else sameTurns = false;
   }
   if (sameTurns) next.turns = prev.turns;

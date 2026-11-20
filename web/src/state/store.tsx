@@ -14,12 +14,13 @@ import { replayTargets } from "../api/resync";
 import { keepSame, queries, retryFailedOnReconnect, visibleInterval } from "../api/query";
 import type { AccountsDoc, AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
 import { isEnded } from "../format";
-import { pendingKeys, retireResolved } from "./answered";
+import { hasHidden, pendingKeys, retireResolved } from "./answered";
 import { catchUpPages } from "./catchup";
 import { createCoalescer, evictAfterFlush, planBatch, type Coalescer, type Msg } from "./coalesce";
 import { shareRows } from "./rows";
 import { shareState } from "./share";
 import { initSession, reduceAll, reduceEvent, type SessionState } from "./events";
+import { inboxOf, sameReqs, type Req } from "./inbox";
 import { publishContext } from "./useContextView";
 import { limiter, MAX_FETCHES, planHistory, touchRecent } from "./history";
 
@@ -176,15 +177,18 @@ export function createApp(): { store: AppStore; start: () => () => void } {
     say: noop, refreshMoney: noop, select: noop,
   });
 
-  const dispatch = (a: Action) => {
+  /** Reduce `actions` in order and tell the subscribers once (several sessions streaming in one frame is one change, not one each). */
+  const dispatchAll = (actions: Action[]) => {
     const cur = store.get();
     const st: State = { sessions: cur.sessions, logs: cur.logs, hist: cur.hist };
-    const next = reducer(st, a);
+    let next = st;
+    for (const a of actions) next = reducer(next, a);
     if (next === st) return;
     store.set(next);
     // An optimistically hidden request is retired as soon as its decision (or the session's end) leaves the logs.
-    if (next.logs !== st.logs) retireResolved(pendingKeys(next.logs));
+    if (next.logs !== st.logs && hasHidden()) retireResolved(pendingKeys(next.logs));
   };
+  const dispatch = (a: Action) => dispatchAll([a]);
 
   const say = (text: string) => {
     const id = Date.now();
@@ -293,7 +297,9 @@ export function createApp(): { store: AppStore; start: () => () => void } {
     // Live events are applied once per animation frame, not once per socket message.
     const live = createCoalescer<Msg<SeqEvent["event"]>>((batch) => {
       const { apply, gaps } = planBatch((id) => store.get().logs[id]?.lastSeq ?? 0, batch);
-      apply.forEach((evs, session) => dispatch({ t: "events", session, evs }));
+      const actions: Action[] = [];
+      apply.forEach((evs, session) => actions.push({ t: "events", session, evs }));
+      dispatchAll(actions);
       gaps.forEach((id) => void catchUp(id));
     });
     liveQueue = live;
@@ -440,17 +446,25 @@ export function useStoreSel<T>(select: (c: Ctx) => T, equal: (a: T, b: T) => boo
     memo.current = { snap, sel: select, val };
     return val;
   };
-  const getRef = useRef(get);
-  getRef.current = get;
+  // React itself compares the new snapshot with the last one (and treats a throwing selector as "changed", so the error
+  // surfaces in the component's render); a selector run here, in the store's notify loop, could break the other readers.
   const sub = useRef<((f: () => void) => () => void) | null>(null);
-  if (!sub.current) {
-    sub.current = (f) => s.subscribe(() => {
-      const prev = memo.current;
-      const next = getRef.current();
-      if (!prev || !Object.is(prev.val, next)) f();
-    });
-  }
+  if (!sub.current) sub.current = (f) => s.subscribe(() => f());
   return useSyncExternalStore(sub.current, get);
+}
+
+/**
+ * The newest state, read on demand: for an event handler or a callback that needs `logs` (or anything else) only when it
+ * runs. Stable for the life of the app and it never wakes the component, so a handler need not make the component read
+ * (and re-render for) a field that changes with every streamed chunk.
+ */
+export function useStoreGet(): () => Ctx {
+  return useAppStore().get;
+}
+
+/** The open permission requests of live sessions (see `inboxOf`): the component renders again only when the list changes, not for every streamed chunk. */
+export function useInbox(): Req[] {
+  return useStoreSel((c) => inboxOf(c.sessions, c.logs), sameReqs);
 }
 
 /** The store's own functions (stable for the life of the app): reading them never re-renders anything. */
@@ -462,6 +476,11 @@ export function useStoreActions(): Pick<Ctx, "say" | "refreshMoney" | "select"> 
     ref.current = { say, refreshMoney, select };
   }
   return ref.current;
+}
+
+/** Provide an existing store (the tests of the hooks above render against one built with `createAppStore`). */
+export function StoreContext({ store, children }: { store: AppStore; children: ReactNode }) {
+  return <C.Provider value={store}>{children}</C.Provider>;
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
