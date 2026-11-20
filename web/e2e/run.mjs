@@ -592,7 +592,8 @@ try {
       assert.ok(ra.coverComposer === false, `${at}: nothing covers the transcript or the composer`);
       assert.ok(ra.emptyBottom <= 24, `${at}: no empty band at the panel's bottom (${ra.emptyBottom} px)`);
       assert.ok(ra.scrolls === 0 || /auto|scroll/.test(ra.scrollY), `${at}: the Context tab fits its panel or scrolls up and down (nothing cut at its bottom): ${JSON.stringify([ra.scrolls, ra.scrollY])}`);
-      assert.ok(ra.stageW >= 640, `${at}: the transcript keeps its room beside the wide panel (${ra.stageW} px)`);
+      // the left rail (248 px) and the 440 px inspector leave 592 px at 1280; the reading column (528 px of it) is still a page line
+      assert.ok(ra.stageW >= 560, `${at}: the transcript keeps its room beside the wide panel (${ra.stageW} px)`);
       measured.push({ at, folded, open, width: ra.width, stageW: ra.stageW, rail: ra.rail, panes: ra.panes, emptyBottom: ra.emptyBottom, scrolls: ra.scrolls });
       if (w === 1512 && theme === "light") await shot(page, "20-session-context-tab.png");
       if (w === 1512 && theme === "dark") await shot(page, "21-session-context-tab-dark.png");
