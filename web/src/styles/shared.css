@@ -3,7 +3,8 @@
    this file loads last and wins by the .app prefix, so a screen wave can delete the old rules without touching these. */
 
 /* ---- dialogs and the palette ---- */
-.app .scrim { padding-top: 12vh; }
+/* the palette sits a little below the top; the Changes dialog keeps its own 20px frame from sessions.css */
+.app .scrim:not(:has(.sx-changes)) { padding-top: 12vh; }
 .app .dlg { background: var(--raised); border: 1px solid var(--card-line); border-radius: var(--radius-lg); box-shadow: var(--pop-shadow); }
 .app .dlg.pal { width: 640px; max-height: calc(100vh - 14vh - 40px); }
 .app .pal .pin { height: 48px; padding: 0 16px; gap: 10px; border-bottom: 1px solid var(--hair); font-size: var(--ui-size); }
