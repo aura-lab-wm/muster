@@ -11,10 +11,10 @@ import { Chip, Meter } from "../components/ui";
 import { Charged } from "../components/Charged";
 import { displayOf } from "../format";
 import { answerRequest, answeringSessions, pendingWord, requestKey, useHiddenRequests } from "../state/answered";
-import { inboxOf } from "../state/inbox";
+import { inboxOf, type Req } from "../state/inbox";
 import { usePending } from "../state/pending";
 import { menubarModel, openHref, quitHref, shellKind, type MbLive, type MbRequest } from "../state/menubar";
-import { StoreProvider, useStore } from "../state/store";
+import { StoreProvider, useStore, useStoreSel } from "../state/store";
 import { cashOf } from "../state/weekly";
 import { sessionAccount } from "../state/accounts";
 import { useTheme } from "../theme";
@@ -125,14 +125,19 @@ function Live({ s, nav, answering }: { s: MbLive; nav: Go; answering: boolean })
   );
 }
 
+const sameReqs = (a: Req[], b: Req[]) => a === b || (a.length === b.length && a.every((x, i) => x.session === b[i].session && x.perm === b[i].perm));
+const NO_LOGS = {};
+
 function Popover() {
-  const { sessions, logs, agents, money, conn, toast } = useStore();
+  // `logs` is not read: a streamed chunk would build this popover's model again. The open requests are all it needs from them.
+  const { sessions, agents, money, conn, toast } = useStore();
+  const inbox = useStoreSel((c) => inboxOf(c.sessions, c.logs), sameReqs);
   const [theme] = useTheme();
   const display = (a: string) => displayOf(agents, a);
   const hidden = useHiddenRequests();
   const nav = useGo();
-  const answering = useMemo(() => answeringSessions(inboxOf(sessions, logs), hidden), [sessions, logs, hidden]);
-  const built = useMemo(() => menubarModel(sessions, logs, display), [sessions, logs, agents]);
+  const answering = useMemo(() => answeringSessions(inbox, hidden), [inbox, hidden]);
+  const built = useMemo(() => menubarModel(sessions, NO_LOGS, display, inbox), [sessions, inbox, agents]);
   // answered requests are already gone from the list
   const model = useMemo(() => (hidden.size ? { ...built, requests: built.requests.filter((r) => !hidden.has(requestKey(r.session, r.request, r.t))) } : built), [built, hidden]);
   const current = sessions.find((s) => s.needs_you) ?? sessions.find((s) => s.status === "streaming") ?? sessions[0] ?? null;
