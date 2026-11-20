@@ -204,11 +204,18 @@ function traceFor(s: SessionState, turn: number, cloned: Set<object>): TraceRow[
   return rows;
 }
 
+/**
+ * Whether the scan back through the items has left `turn`: a user prompt of an earlier turn opens everything after it.
+ * Not any item with a smaller turn number: a recording issue or a restart's version marker can carry an older turn
+ * and still sit among this turn's items.
+ */
+const beforeTurn = (it: Item, turn: number): boolean => it.k === "user" && it.turn < turn;
+
 function rowCountIn(s: SessionState, turn: number): number {
   let n = 0;
   for (let i = s.items.length - 1; i >= 0; i--) {
     const it = s.items[i];
-    if (it.turn < turn) break;
+    if (beforeTurn(it, turn)) break;
     if (it.k === "trace" && it.turn === turn) n += it.rows.length;
   }
   return n;
@@ -218,7 +225,7 @@ function findRow(s: SessionState, id: string, cloned: Set<object>): TraceRow | n
   for (let i = s.items.length - 1; i >= 0; i--) {
     const it = s.items[i];
     if (it.k === "trace") {
-      for (let j = it.rows.length - 1; j >= 0; j--) {
+      for (let j = 0; j < it.rows.length; j++) {
         if (it.rows[j].id === id) {
           const trace = ownTrace(s, i, cloned);
           return ownRow(trace, j, cloned);
@@ -255,7 +262,8 @@ function sample(s: SessionState, turn: Turn, t: number, force: boolean): void {
   const last = turn.samples[turn.samples.length - 1];
   // the count last changed (grew, or the real report replaced the estimate), compared with the live count
   if (out !== turn.lastOut) { turn.lastOut = out; turn.lastGrowT = t; }
-  if (last && last.t === t) { last.out = out; return; }
+  // a point is replaced, not edited: the previous state's samples array holds the same object
+  if (last && last.t === t) { turn.samples[turn.samples.length - 1] = { t, out }; return; }
   if (last && !force && t - last.t < SAMPLE_MS) return;
   turn.samples.push({ t, out });
   // a long turn keeps its shape at half the resolution instead of growing without bound
@@ -506,7 +514,7 @@ export function applyEvent(s: SessionState, ev: AuraEvent, seq?: number, cloned:
         turn.stopReason = ev.stop_reason;
         for (let i = s.items.length - 1; i >= 0; i--) {
           const it = s.items[i];
-          if (it.turn < turn.n) break;
+          if (beforeTurn(it, turn.n)) break;
           if (it.k === "trace" && it.turn === turn.n) {
             let trace: Extract<Item, { k: "trace" }> | null = null;
             for (let j = 0; j < it.rows.length; j++) {

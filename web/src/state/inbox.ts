@@ -13,6 +13,9 @@ export function inboxOf(sessions: { id: string; needs_you?: boolean }[], logs: R
   return needsYou(logs).filter((x) => live.has(x.session));
 }
 
+/** Whether two inbox lists hold the same requests (the same permission objects: an unchanged one keeps its identity in the logs). */
+export const sameReqs = (a: Req[], b: Req[]): boolean => a === b || (a.length === b.length && a.every((x, i) => x.session === b[i].session && x.perm === b[i].perm));
+
 /** The request to show: the exact one chosen, else the chosen session's first, else the oldest overall. */
 export function pickShown(inbox: Req[], sel: InboxSel): { req: Req; index: number } | null {
   if (inbox.length === 0) return null;
