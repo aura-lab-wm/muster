@@ -87,7 +87,7 @@ try {
   await shot(page, "04b-after-reload.png");
 
   step("Changes in the readout, Undo turn");
-  await showSessionDetails(page);
+  await showSessionDetails(page, "Changes");
   await until(async () => (await api(page, `/sessions/${sid}/changes`)).turns.length === 1, "the end-of-turn snapshot");
   await shot(page, "05-changes.png");
   step("Changes dialog and the palette");
@@ -156,11 +156,9 @@ try {
   const stored = await api(page, `/sessions/${sid}/events`);
   assert.equal(stored.live, false, "served from the stored transcript");
   assert.ok(stored.events.some((e) => e.type === "permission_decided"), "the stored events include the permission decision");
-  // Finished sessions remain reachable through the grouped switcher.
-  await page.getByRole("button", { name: "Switch session" }).click();
-  await page.getByRole("dialog", { name: "Switch session" }).getByText("edit the file").first().waitFor();
-  await page.keyboard.press("Escape");
-  await showSessionDetails(page);
+  // The finished session's transcript still opens from the stored events.
+  await page.getByText("edit the file").first().waitFor();
+  await showSessionDetails(page, "Details");
   await page.locator("summary", { hasText: "Events" }).click();
   await page.getByText(/aura sessions show/).waitFor();
   await page.getByText("Last turn", { exact: true }).waitFor();
@@ -275,13 +273,11 @@ try {
   await need.getByRole("button", { name: /Allow once/ }).click();
   await until(async () => (await api(page, `/sessions/${firstShown}`)).status === "idle", "the remaining request answered");
 
-  step("session switcher lists the task title and its accessible name");
-  await page.getByRole("button", { name: "Switch session" }).click();
-  const strip = page.getByRole("navigation", { name: "Sessions" });
+  step("the rail lists the task title and its accessible name");
+  const strip = page.getByRole("list", { name: "Live sessions" });
   assert.equal(await strip.getByRole("link", { name: /edit the first file/ }).count(), 1);
   assert.equal(await strip.getByRole("link", { name: /edit the second file/ }).count(), 1);
   await strip.getByText("edit the second file").first().waitFor();
-  await page.keyboard.press("Escape");
 
   step("below 900px the More menu with Close session stays reachable; the palette closes a session too");
   await page.setViewportSize({ width: 800, height: 900 });
@@ -362,7 +358,7 @@ try {
   await until(async () => { const d = await api(page, `/sessions/${s3}`); return d.status === "idle" && d.turns.length === 1; }, "the shell-edit turn to end");
   const types3 = new Set((await api(page, `/sessions/${s3}/events`)).events.filter((e) => e.type === "tool_update").map((e) => (e.diff ? "diff" : "nodiff")));
   assert.deepEqual([...types3], ["nodiff"], "this turn emitted no structured diff");
-  await showSessionDetails(page);
+  await showSessionDetails(page, "Changes");
   await page.getByRole("button", { name: /Undo turn 01/ }).waitFor({ timeout: 20000 });
   await page.getByRole("button", { name: "Open diff" }).click();
   const dlg3 = page.getByRole("dialog", { name: /Changes/ });
@@ -558,13 +554,13 @@ try {
   for (const [w, h] of [[1280, 860], [1512, 900]]) {
     for (const theme of ["light", "dark"]) {
       await page.setViewportSize({ width: w, height: h });
-      await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); } catch { /* none */ } });
+      await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "details"); } catch { /* none */ } });
       await setTheme(theme);
       const at = `${w}x${h} ${theme}`;
       await showSessionDetails(page);
-      const folded = await checkAlign(`${at}, Session tab`);
+      const folded = await checkAlign(`${at}, Details tab`);
       const top0 = await scrollTop();
-      assert.equal(await tabSel("Session").getAttribute("aria-selected"), "true", `${at}: the Session tab by default`);
+      assert.equal(await tabSel("Details").getAttribute("aria-selected"), "true", `${at}: the remembered tab (Details)`);
       if (w === 1280) await tapeBar.focus().then(() => tapeBar.press("Enter")); else await tapeBar.click();
       await ctxPanel.waitFor();
       await page.waitForTimeout(250);
@@ -588,22 +584,27 @@ try {
       measured.push({ at, folded, open, width: ra.width, stageW: ra.stageW, rail: ra.rail, panes: ra.panes, emptyBottom: ra.emptyBottom, scrolls: ra.scrolls });
       if (w === 1512 && theme === "light") await shot(page, "20-session-context-tab.png");
       if (w === 1512 && theme === "dark") await shot(page, "21-session-context-tab-dark.png");
-      // the tab is remembered; Esc in the Context tab goes back to Session (and the focus to its tab)
+      // the tab is remembered; Esc closes the panel (and the focus goes back to the Details button)
       await page.reload({ waitUntil: "networkidle" });
       await showSessionDetails(page);
       await ctxPanel.waitFor();
       assert.equal(await tabSel("Context").getAttribute("aria-selected"), "true", `${at}: the tab choice is remembered`);
       await tabSel("Context").focus();
       await page.keyboard.press("Escape");
-      await ctxPanel.waitFor({ state: "detached" });
-      assert.equal(await page.evaluate(() => document.activeElement?.id), "sx-tab-session", `${at}: Esc returns to Session`);
-      assert.equal(await scrollTop(), top0, `${at}: back on Session, the transcript is where it was`);
+      await page.getByTestId("readout").waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Session details", `${at}: Esc returns the focus to the Details button`);
+      assert.equal(await scrollTop(), top0, `${at}: with the panel closed, the transcript is where it was`);
       // a proper tablist: arrows and End/Home move between the tabs
+      await showSessionDetails(page);
+      await tabSel("Context").focus();
       await page.keyboard.press("ArrowRight");
-      await ctxPanel.waitFor();
-      await page.keyboard.press("Home");
+      assert.equal(await tabSel("Details").getAttribute("aria-selected"), "true", `${at}: the arrow moves to the next tab`);
       await ctxPanel.waitFor({ state: "detached" });
-      assert.equal(await page.evaluate(() => document.activeElement?.id), "sx-tab-session", `${at}: Home goes to the first tab`);
+      await page.keyboard.press("End");
+      assert.equal(await tabSel("Changes").getAttribute("aria-selected"), "true", `${at}: End goes to the last tab`);
+      await page.keyboard.press("Home");
+      await ctxPanel.waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "sx-tab-context", `${at}: Home goes to the first tab`);
     }
   }
   console.log("context tab measurements:", JSON.stringify(measured));
@@ -660,7 +661,7 @@ try {
       const sid2 = await rStart();
       await rPost(`/api/v1/sessions/${sid2}/prompt`, { text: "STREAM 600 a long reply" });
       await idle(sid2, 1);
-      await rp.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+      await rp.evaluate(() => { try { localStorage.setItem("aura-right-tab", "details"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
       await rp.evaluate((id) => { location.hash = `#/sessions/${id}`; }, sid2);
       await rp.reload({ waitUntil: "networkidle" });
       await rp.getByText("END-OF-STREAM").waitFor();
@@ -696,10 +697,6 @@ try {
       console.log("Context tab renders during a 95-chunk text-only stream (no tool call):", JSON.stringify(rr));
       assert.ok(rr.commits >= 20, `the stream committed (${rr.commits})`);
       check(rr.panel <= 2 * rr.pushes + 1, `the Context tab rendered ${rr.panel} times in ${rr.commits} streamed commits, for ${rr.pushes} context pushes (budget: two per push, one more)`);
-      await rp.getByRole("button", { name: "Switch session" }).click();
-      await rp.getByRole("dialog").getByRole("heading", { name: "Earlier sessions" }).waitFor();
-      await rp.keyboard.press("Escape");
-      check(await rp.getByRole("button", { name: "Switch session" }).evaluate((e) => document.activeElement === e), "session switcher returns focus");
       await rp.setViewportSize({ width: 880, height: 900 });
       const sheet = rp.getByRole("dialog", { name: "Session details" });
       await sheet.getByTestId("context-panel").waitFor();
@@ -1074,7 +1071,7 @@ try {
     for (let i = errors.length - 1; i >= 0; i--) if (/ERR_FAILED|Failed to load resource/.test(errors[i])) errors.splice(i, 1);
   }
   console.log("the tab's Changes bar:", JSON.stringify(barSizes));
-  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "details"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
 
   step("an edit whose restart (and its recovery) lose the conversation stops edits and turns; Reconcile brings the original conversation back and turns go on (fake Claude that ignores its first two --resume)");
   await closeSession(page, gid);
@@ -1178,7 +1175,7 @@ try {
     if (w === 1280) await shot(page, "37-tab-many-layers-1280.png");
     else await shot(page, "38-tab-many-layers-1200.png");
   }
-  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); } catch { /* none */ } });
+  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "details"); } catch { /* none */ } });
   await cx.close();
   assert.deepEqual(cxErrors, [], "no console errors in the context window");
 
