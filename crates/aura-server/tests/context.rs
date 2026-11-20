@@ -161,13 +161,15 @@ async fn another_agent_gets_the_same_view_built_by_aura() {
         .await;
     // the second turn end: wait until the log holds both
     // and Codex's own snapshot of that turn: it waits (≤1.5 s) for MCP status and skills answers
-    // in flight, which this fake never sends
+    // in flight, which this fake never sends. The first turn's snapshot has the same source, so
+    // the second turn's point can be in the series while `latest` is still the first turn's.
     let mut tries = 0;
     let v: Value = loop {
         let v = s.get_json(&path).await;
         let snap = v["latest"]["source"]
             .as_str()
-            .is_some_and(|x| x.starts_with("codex app-server"));
+            .is_some_and(|x| x.starts_with("codex app-server"))
+            && v["latest"]["turn"] == json!(2);
         if v["series"].as_array().unwrap().len() == 2 && snap {
             break v;
         }
