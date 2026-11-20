@@ -1,13 +1,14 @@
 /* The shell (Quiet Instrument): the left rail (components/Rail.tsx) and the slim top bar (components/Chrome.tsx).
    The rail is the full-height first column of .app; the top bar sits over the screen. Phone width (<= 900px): the
-   rail is a drawer opened by the menu button. Colours only from tokens.css. */
+   rail is a drawer opened by the menu button. Colours only from tokens.css. The brand cell and the top bar are one
+   dark Carbon chrome band (the --chrome tokens); the rail below it sits on the light surfaces. */
 
 /* ---- left rail ---- */
 .rail { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); border-right: 1px solid var(--hair); overflow: hidden; }
-.rail .brand { height: var(--top-h); flex: none; display: flex; align-items: center; gap: 9px; padding: 0 20px; border-bottom: 1px solid var(--hair); color: var(--ink); font-size: 15px; font-weight: 600; letter-spacing: -.01em; text-decoration: none; white-space: nowrap; }
-.app .rail .brand { color: var(--ink); }
-.rail .brand-ai { color: var(--ink-3); font-weight: 400; margin-left: .22em; }
-.rail-mark { flex: none; color: var(--ink); }
+.rail .brand { height: var(--top-h); flex: none; display: flex; align-items: center; gap: 9px; padding: 0 20px; background: var(--chrome); border-bottom: 1px solid var(--chrome-line); color: var(--on-chrome); font-size: 15px; font-weight: 600; letter-spacing: -.01em; text-decoration: none; white-space: nowrap; }
+.app .rail .brand { color: var(--on-chrome); }
+.rail .brand-ai { color: var(--on-chrome-3); font-weight: 400; margin-left: .22em; }
+.rail-mark { flex: none; color: var(--chrome-accent); }
 
 .rail .nav { flex: none; display: flex; flex-direction: column; gap: 1px; padding: 14px 20px 14px; }
 .app .rail .nav a { position: relative; display: flex; align-items: center; height: 28px; color: var(--ink-2); font-size: calc(var(--ui-size) - .5px); text-decoration: none; border-radius: var(--radius-sm); }
@@ -48,38 +49,38 @@
 .rail-scrim { position: fixed; inset: 0; z-index: 65; background: var(--scrim); animation: fade-in var(--dur-2) var(--ease-out) both; }
 
 /* ---- top bar ---- */
-.chrome { height: var(--top-h); flex: none; background: var(--bg); color: var(--ink-2); display: flex; align-items: center; gap: 18px; padding: 0 20px; border-bottom: 1px solid var(--hair); min-width: 0; font-size: calc(var(--ui-size) - 1px); }
+.chrome { height: var(--top-h); flex: none; background: var(--chrome); color: var(--on-chrome-2); display: flex; align-items: center; gap: 18px; padding: 0 20px; border-bottom: 1px solid var(--chrome-line); box-shadow: inset 0 -1px 0 #ffffff08; min-width: 0; font-size: calc(var(--ui-size) - 1px); }
 .chrome .menu-btn { display: none; align-items: center; justify-content: center; }
 
-.chrome .search { flex: 0 1 420px; min-width: 0; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid var(--hair); border-radius: var(--radius); background: var(--panel); color: var(--ink-3); font-size: calc(var(--ui-size) - 1px); cursor: pointer; text-align: left; }
-.chrome .search:hover { color: var(--ink-2); border-color: var(--ink-4); }
-.chrome .search svg { flex: none; }
+.chrome .search { flex: 0 1 420px; min-width: 0; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 1px solid var(--chrome-field-line); border-radius: var(--radius-sm); background: var(--chrome-field); color: var(--on-chrome-2); font-size: calc(var(--ui-size) - 1px); cursor: pointer; text-align: left; }
+.chrome .search:hover { color: var(--on-chrome); border-color: var(--chrome-btn-line); }
+.chrome .search svg { flex: none; color: var(--on-chrome-3); }
 .chrome .search span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.chrome .search kbd { margin-left: auto; font-family: var(--code); font-size: 11px; color: var(--ink-3); border: 1px solid var(--hair); border-radius: var(--radius-sm); padding: 1px 5px; flex: none; }
+.chrome .search kbd { margin-left: auto; font-family: var(--code); font-size: 11px; color: var(--on-chrome-2); background: var(--chrome); border: 1px solid var(--chrome-field-line); border-radius: var(--radius-sm); padding: 1px 5px; flex: none; }
 
 /* Always there, even empty: it takes the room the bar has left, so the search box keeps one size and place. */
-.chrome .crumb { flex: 1 1 0; text-align: right; font-family: var(--code); font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.chrome .crumb b { color: var(--ink-2); font-weight: 400; }
-.chrome .crumb .br { color: var(--ink-3); }
+.chrome .crumb { flex: 1 1 0; text-align: right; font-family: var(--code); font-size: 12px; color: var(--on-chrome-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.chrome .crumb b { color: var(--on-chrome); font-weight: 400; }
+.chrome .crumb .br { color: var(--on-chrome-3); }
 /* the connection status is never hidden, at any width: an orange ring and the words, in place of the folder */
-.chrome .crumb.status { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--attn); }
-.chrome .crumb.status i { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--attn); flex: none; }
-.chrome .cash { font-family: var(--code); font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
-.chrome .cash b { color: var(--ink); font-weight: 500; }
-.chrome .chg-mark { color: var(--ink-3); }
-.chrome .waiting { display: inline-flex; align-items: center; gap: 7px; color: var(--attn); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; border-radius: var(--radius-sm); }
-.chrome .waiting i { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--attn); flex: none; }
+.chrome .crumb.status { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--chrome-attn); }
+.chrome .crumb.status i { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--chrome-attn); flex: none; }
+.chrome .cash { font-family: var(--code); font-size: 12.5px; color: var(--on-chrome-2); white-space: nowrap; }
+.chrome .cash b { color: var(--on-chrome); font-weight: 500; }
+.chrome .chg-mark { color: var(--on-chrome-3); }
+.chrome .waiting { display: inline-flex; align-items: center; gap: 7px; color: var(--chrome-attn); font-size: 13px; font-weight: 500; text-decoration: none; white-space: nowrap; border-radius: var(--radius-sm); }
+.chrome .waiting i { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--chrome-attn); flex: none; }
 .chrome .waiting:hover { text-decoration: underline; text-underline-offset: 3px; }
 
-.chrome .bypass { display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 8px; border: 1px solid var(--hair); border-radius: var(--radius-sm); font-family: var(--code); font-size: 11px; font-weight: 500; color: var(--ink-2); white-space: nowrap; }
-.chrome .bypass i { width: 6px; height: 6px; border-radius: 1px; background: var(--ink); flex: none; }
-.chrome .bypass.ask i { background: transparent; border: 1.5px solid var(--ink-3); border-radius: 50%; }
+.chrome .bypass { display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 8px; border: 1px solid var(--chrome-btn-line); border-radius: var(--radius-sm); background: var(--chrome-field); font-family: var(--code); font-size: 11px; font-weight: 500; color: var(--on-chrome); white-space: nowrap; }
+.chrome .bypass i { width: 6px; height: 6px; border-radius: 1px; background: var(--chrome-attn); flex: none; }
+.chrome .bypass.ask i { background: transparent; border: 1.5px solid var(--on-chrome-2); border-radius: 50%; }
 
 .chrome-pop { position: relative; width: 30px; height: 30px; flex: none; display: inline-flex; }
-.chrome .theme, .chrome .menu-btn { height: 30px; width: 30px; align-items: center; justify-content: center; border: 1px solid var(--hair); border-radius: var(--radius); background: transparent; color: var(--ink-2); cursor: pointer; flex: none; padding: 0; }
+.chrome .theme, .chrome .menu-btn { height: 30px; width: 30px; align-items: center; justify-content: center; border: 1px solid var(--chrome-btn-line); border-radius: var(--radius-sm); background: var(--chrome-field); color: var(--on-chrome-2); cursor: pointer; flex: none; padding: 0; }
 .chrome .theme { display: inline-flex; }
-.chrome .theme:hover, .chrome .menu-btn:hover { color: var(--ink); border-color: var(--ink-4); }
-.chrome .theme[aria-expanded="true"] { color: var(--ink); border-color: var(--ink-3); background: var(--panel); }
+.chrome .theme:hover, .chrome .menu-btn:hover { color: var(--on-chrome); border-color: var(--on-chrome-3); }
+.chrome .theme[aria-expanded="true"] { color: var(--chrome-accent); border-color: var(--chrome-accent); background: var(--chrome-active); }
 
 .app-pop { position: absolute; top: calc(100% + 8px); right: 0; z-index: 55; width: 272px; max-width: calc(100vw - 24px); padding: 14px; background: var(--raised); color: var(--ink); border: 1px solid var(--card-line); border-radius: var(--radius-lg); box-shadow: var(--pop-shadow); display: flex; flex-direction: column; gap: 12px; animation: rise-in var(--dur-2) var(--ease-out) both; }
 .app-pop.leaving { pointer-events: none; animation: drop-out var(--dur-1) var(--ease-out) both; }
@@ -93,7 +94,10 @@
 .ap-seg button:hover:not(.on) { color: var(--ink); background: var(--hover); }
 .ap-seg button.on { background: var(--panel); color: var(--ink); border-color: var(--hair); }
 
-.chrome > .btn { height: 30px; font-size: 13px; }
+.chrome > .btn { height: 30px; font-size: 13px; border-color: var(--chrome-btn-line); background: transparent; color: var(--on-chrome); box-shadow: none; }
+.chrome > .btn:hover:not(:disabled) { background: var(--chrome-field); }
+.chrome > .btn.fill { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+.chrome > .btn.fill:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
 
 /* ---- widths ---- */
 @media (min-width: 1201px) and (max-width: 1360px) { .chrome { gap: 14px; padding: 0 16px; } .chrome .search { flex-basis: 320px; } }

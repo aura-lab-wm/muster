@@ -32,8 +32,10 @@
 .bay-el.wait { color: var(--attn); }
 
 /* ---- the screen ---- */
-.rtx { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; min-width: 0; background: var(--bg); }
-.rtx-band { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px 28px; flex-wrap: wrap; padding: 16px var(--pad-page-x) 0; border-bottom: 1px solid var(--hair); }
+/* Full-page priority layout (PR #34): the page scrolls; the filters are one bar on top, the map or graph takes the full
+   width, the selected route sits below it as a two-column deck. Flat hairlines (PR #33) in the Carbon palette. */
+.rtx { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--bg); overflow-y: auto; }
+.rtx-band { flex: none; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px 28px; flex-wrap: wrap; padding: 16px var(--pad-page-x) 0; border-bottom: 1px solid var(--hair); }
 .rtx-title { min-width: 0; padding-bottom: 12px; }
 .rtx-ey { display: flex; align-items: center; gap: 0; margin-bottom: 4px; font-family: var(--code); font-size: var(--cap-size); letter-spacing: var(--cap-track); text-transform: uppercase; font-weight: 500; color: var(--ink-3); }
 .rtx-dot { display: inline-block; width: 3px; height: 3px; border-radius: 50%; background: var(--ink-4); margin: 0 9px; flex: none; }
@@ -46,12 +48,25 @@
 .rtx-slbl { font-family: var(--code); font-size: var(--cap-size); letter-spacing: var(--cap-track); text-transform: uppercase; font-weight: 500; color: var(--ink-3); white-space: nowrap; line-height: 1.3; }
 .rtx-stat.attn b { color: var(--attn); }
 
-.rtx-cols { display: grid; grid-template-columns: 196px minmax(0, 1fr) 296px; gap: 20px; padding: 16px var(--pad-page-x) 16px; min-height: 0; min-width: 0; }
-.rtx-cols.wide { grid-template-columns: 196px minmax(0, 1fr); }
-.rtx-pane { min-height: 0; min-width: 0; overflow-y: auto; }
-.rtx-rail { padding: 0 4px 0 0; display: flex; flex-direction: column; }
-.rtx-side { padding: 0 0 0 20px; border-left: 1px solid var(--hair); }
-.rtx-centre { padding: 0 2px; }
+.rtx-cols, .rtx-cols.wide { flex: none; display: flex; flex-direction: column; gap: 16px; padding: 16px var(--pad-page-x) 24px; min-height: min-content; min-width: 0; }
+.rtx-pane { flex: none; min-height: 0; min-width: 0; overflow: visible; }
+.rtx-rail { padding: 0 0 12px; display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 6px 32px; border-bottom: 1px solid var(--hair); }
+.rtx-centre { padding: 0 2px; width: 100%; }
+.rtx-side { padding: 16px 0 0; border-top: 1px solid var(--hair); width: 100%; display: grid; grid-template-columns: minmax(300px, 1fr) minmax(340px, 1.35fr); column-gap: 28px; row-gap: 8px; align-items: start; }
+.rtx-side > .rtx-picked, .rtx-side > .rtx-where { grid-column: 1 / -1; }
+.rtx-side > .rtx-sh { grid-column: 1; grid-row: 1; }
+.rtx-side > h2 { grid-column: 1; grid-row: 2; }
+.rtx-side > .where { grid-column: 1; grid-row: 3; }
+.rtx-side > .rkv { grid-column: 1; grid-row: 4; }
+.rtx-side > .rtx-sw { grid-column: 2; grid-row: 1 / 5; margin-top: 0; }
+.rtx-side > .rtx-actions, .rtx-side > .rtx-cmp, .rtx-side > .rtx-fine { grid-column: 2; }
+.rtx-side > .rtx-sw [role="radiogroup"] { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px; margin-top: 6px; }
+.rtx-rail .rtx-sec { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; min-width: 0; }
+.rtx-rail .rtx-sh { border: 0; padding: 0; margin: 0; }
+.rtx-rail .rtx-opt, .rtx-rail .rtx-chk { width: auto; min-height: 28px; border-bottom: 0; padding: 2px 0; }
+.rtx-rail .rtx-opt.sel::before { left: 0; right: 0; top: auto; bottom: 0; width: auto; height: 1px; }
+.rtx-rail .rtx-opt .n, .rtx-rail .rtx-chk .n { margin-left: 2px; }
+.rtx-rail .rtx-hint { flex: 1 1 100%; margin: 0; padding: 0; }
 .rtx-centre.rtx-board-main { padding: 0 8px; margin: 0 -8px; }
 
 /* quiet filter lists: a caps heading over a hairline, rows with a mono count on the right */
@@ -178,23 +193,10 @@
 /* ---- width: three columns need the room; below that the filters become a strip above the board ---- */
 /* below 1500px the legend stays, tighter, so the dots are still explained at 1280 and 1440 */
 @media (max-width: 1499px) { .rtx-bleg { gap: 10px; margin-right: 0; font-size: 11.5px; } .rtx-bleg > span { gap: 5px; } }
-@media (max-width: 1399px) {
-  .rtx-cols { grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: auto minmax(0, 1fr); gap: 16px 24px; }
-  .rtx-cols.wide { grid-template-columns: minmax(0, 1fr); }
-  .rtx-cols > .rtx-rail { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; align-items: flex-start; gap: 6px 32px; padding: 0 0 12px; border-bottom: 1px solid var(--hair); overflow: visible; }
-  .rtx-rail .rtx-sec { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; min-width: 0; }
-  .rtx-rail .rtx-sh { border: 0; padding: 0; margin: 0; }
-  .rtx-rail .rtx-opt, .rtx-rail .rtx-chk { width: auto; min-height: 28px; border-bottom: 0; padding: 2px 0; }
-  .rtx-rail .rtx-opt.sel::before { left: 0; right: 0; top: auto; bottom: 0; width: auto; height: 1px; }
-  .rtx-rail .rtx-opt .n, .rtx-rail .rtx-chk .n { margin-left: 2px; }
-  .rtx-rail .rtx-hint { flex: 1 1 100%; margin: 0; padding: 0; }
-  .rtx-cols.wide > .rtx-centre { grid-column: 1; }
-}
 @media (max-width: 1100px) {
-  .rtx { overflow: auto; grid-template-rows: auto auto; }
-  .rtx-cols, .rtx-cols.wide { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: auto; min-height: auto; }
-  .rtx-pane { overflow: visible; min-height: auto; }
-  .rtx-side { padding: 16px 0 0; border-left: 0; border-top: 1px solid var(--hair); }
+  .rtx-side { grid-template-columns: 1fr; }
+  .rtx-side > .rtx-sh, .rtx-side > h2, .rtx-side > .where, .rtx-side > .rkv,
+  .rtx-side > .rtx-sw, .rtx-side > .rtx-actions, .rtx-side > .rtx-cmp, .rtx-side > .rtx-fine { grid-column: 1; grid-row: auto; margin-top: 0; }
   .rtx-bleg { display: none; }
 }
 @media (max-width: 900px) {

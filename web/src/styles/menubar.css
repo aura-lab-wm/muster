@@ -1,33 +1,33 @@
-/* Menu bar popover (380 x 520), Quiet Instrument: hairlines, one signal colour. Green = live, orange = needs you,
-   everything else neutral ink. Every colour, face and radius comes from tokens.css. */
+/* Menu bar popover (380 x 520): the Quiet Instrument structure in the Carbon palette (PR #34): a dark chrome header, the
+   weekly plan bar on a sunken strip, hairlines, one signal colour. Green = live, orange = needs you.
+   Every colour, face and radius comes from tokens.css. */
 .app.mb { width: 100vw; height: 100vh; min-width: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--panel); position: relative; }
 
 /* ---- header: brand, state pill, today's spend ------------------------------------------------------------------ */
-.mb-hd { flex: none; height: 50px; padding: 0 14px; display: flex; align-items: center; gap: 9px; min-width: 0; }
-.mb-brand { display: flex; align-items: center; gap: 7px; flex: none; font-weight: 600; font-size: 14px; letter-spacing: -.01em; white-space: nowrap; color: var(--ink); }
-.mb-mark { color: var(--ink); flex: none; }
-.mb-dot { color: var(--signal); margin: 0 1px; }
+.mb-hd { flex: none; height: 46px; padding: 0 12px 0 14px; display: flex; align-items: center; gap: 8px; min-width: 0; background: var(--chrome); color: var(--on-chrome); border-bottom: 1px solid var(--chrome-line); }
+.mb-brand { display: flex; align-items: center; gap: 7px; flex: none; font-weight: 600; font-size: 14px; letter-spacing: -.01em; white-space: nowrap; color: var(--on-chrome); }
+.mb-mark { color: var(--chrome-accent); flex: none; }
+.mb-dot { color: var(--chrome-accent); margin: 0 1px; }
 .mb-pill { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11.5px; font-weight: 600; white-space: nowrap; min-width: 0; }
 .mb-pill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
-.mb-pill.live { color: var(--signal); background: var(--signal-bg); }
-.mb-pill.need { color: var(--attn); background: var(--attn-bg); border: 1px solid color-mix(in srgb, var(--attn) 34%, transparent); }
-.mb-pill.quiet { color: var(--ink-3); border: 1px solid var(--hair-2); }
-.mb-pill.quiet i { background: transparent; border: 1.5px solid var(--ink-3); }
-.mb-spend { margin-left: auto; padding-left: 16px; flex: none; font-size: 15px; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mb-pill { border: 1px solid var(--chrome-btn-line); background: var(--chrome-field); color: var(--on-chrome-3); }
+.mb-pill.live { color: var(--chrome-accent); border-color: color-mix(in srgb, var(--chrome-accent) 45%, var(--chrome-btn-line)); background: color-mix(in srgb, var(--chrome-accent) 12%, var(--chrome-field)); }
+.mb-pill.need { color: var(--chrome-attn); border-color: color-mix(in srgb, var(--chrome-attn) 55%, var(--chrome-btn-line)); background: color-mix(in srgb, var(--chrome-attn) 14%, var(--chrome-field)); }
+.mb-pill.quiet i { background: transparent; border: 1.5px solid var(--on-chrome-3); }
+.mb-spend { margin-left: auto; padding-left: 16px; flex: none; color: var(--on-chrome); font-size: 15px; font-weight: 600; letter-spacing: -.01em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mb-spend b { font-weight: 600; }
-.mb-spend small { font-size: 12px; font-weight: 400; color: var(--ink-3); margin-left: 3px; letter-spacing: 0; }
+.mb-spend small { font-size: 12px; font-weight: 400; color: var(--on-chrome-3); margin-left: 3px; letter-spacing: 0; }
 
 /* ---- the plan window ------------------------------------------------------------------------------------------ */
-.mb-plan { flex: none; padding: 0 14px 12px; border-bottom: 1px solid var(--hair-2); }
-.mb-plan-t { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--ink-2); margin-bottom: 6px; min-width: 0; }
+.mb-plan { flex: none; padding: 7px 14px 8px; background: var(--sunken); border-bottom: 1px solid var(--line-2); display: flex; flex-direction: column; gap: 5px; }
+.mb-plan-t { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 11.5px; color: var(--ink-2); min-width: 0; }
 .mb-plan-t span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mb-plan-t b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.mb-plan-t b { color: var(--ink); font-family: var(--code); font-weight: 650; font-variant-numeric: tabular-nums; }
 .mb-reset { color: var(--ink-3); white-space: nowrap; flex: none; }
 .mb-stale { font-style: normal; color: var(--ink-3); }
-.mb-hd:not(:has(+ .mb-plan)) { border-bottom: 1px solid var(--hair-2); }
 
 .mb-bar { display: block; height: 4px; border-radius: 2px; background: var(--seg-off); overflow: hidden; flex: 1 1 auto; min-width: 0; }
-.mb-bar > i { display: block; height: 100%; border-radius: 2px; background: var(--ink-3); }
+.mb-bar > i { display: block; height: 100%; border-radius: 2px; background: var(--bar-live); }
 .mb-bar.hot > i { background: var(--attn); }
 
 /* ---- body ----------------------------------------------------------------------------------------------------- */
@@ -86,15 +86,16 @@ li:first-child > .mb-row { border-top: 0; }
 .mb-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mb-path.muted { color: var(--ink-4); }
 .mb-st, .mb-when { margin-left: auto; flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.mb-st { font-weight: 500; color: var(--ink-3); }
+.mb-st { font-family: var(--code); font-size: 11px; font-weight: 500; color: var(--ink-2); }
+.mb-row.stream { box-shadow: inset 3px 0 0 var(--accent); }
 .mb-st.live { color: var(--signal); font-weight: 600; }
 .mb-st.attn { color: var(--attn); font-weight: 600; }
 .mb-row.attn { background: var(--attn-bg); }
 .mb-row.attn:hover:not(:disabled) { background: var(--attn-bg); }
 .mb-r3 { display: flex; align-items: center; gap: 8px; margin-top: 5px; min-width: 0; }
 .mb-r3 .mb-bar { height: 3px; }
-.mb-pc { font-size: 11.5px; font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; min-width: 26px; text-align: right; flex: none; }
-.mb-row.hot .mb-pc { color: var(--attn); }
+.mb-pc { font-family: var(--code); font-size: 11.5px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; min-width: 26px; text-align: right; flex: none; }
+.mb-row.hot .mb-pc { color: var(--attn); font-weight: 650; }
 .mb-tk { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
 
 /* ---- today's spend ------------------------------------------------------------------------------------------------ */
