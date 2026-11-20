@@ -1,0 +1,67 @@
+/* Shared components drawn in the Quiet Instrument look: the palette and dialogs, the Changes dialog, the page header,
+   the route patch bay nodes. Their base rules still sit in the screen stylesheets (sessions.css, fleet.css, routes.css);
+   this file loads last and wins by the .app prefix, so a screen wave can delete the old rules without touching these. */
+
+/* ---- dialogs and the palette ---- */
+/* the palette sits a little below the top; the Changes dialog keeps its own 20px frame from sessions.css */
+.app .scrim:not(:has(.sx-changes)) { padding-top: 12vh; }
+.app .dlg { background: var(--raised); border: 1px solid var(--card-line); border-radius: var(--radius-lg); box-shadow: var(--pop-shadow); }
+.app .dlg.pal { width: 640px; max-height: calc(100vh - 14vh - 40px); }
+.app .pal .pin { height: 48px; padding: 0 16px; gap: 10px; border-bottom: 1px solid var(--hair); font-size: var(--ui-size); }
+.app .pal input.q { font-size: calc(var(--ui-size) + 1px); font-weight: 400; }
+.app .pal .pin:focus-within { box-shadow: inset 0 -1px 0 var(--ink); }
+.app .kb { font-family: var(--code); font-size: 11px; border: 1px solid var(--hair); border-radius: var(--radius-sm); background: transparent; padding: 0 5px; color: var(--ink-3); }
+.app .pal .plist { padding: 4px 8px 8px; }
+.app .pal .grp { padding: 10px 8px 6px; margin-bottom: 2px; border-bottom: 1px solid var(--hair-2); font-weight: 500; color: var(--ink-3); }
+.app .pal .opt { min-height: 36px; gap: 10px; padding: 0 8px; margin: 0; border: 0; border-radius: var(--radius); font-size: calc(var(--ui-size) - .5px); }
+.app .pal .opt[aria-selected="true"] { background: var(--sunken); border: 0; box-shadow: inset 2px 0 0 var(--ink); }
+.app .pal .opt .r { font-family: var(--code); font-size: 11.5px; color: var(--ink-3); }
+.app .pal mark { background: transparent; color: var(--ink); font-weight: 600; text-decoration: underline; text-decoration-color: var(--ink-4); text-underline-offset: 3px; padding: 0; }
+.app .pal .pft { padding: 8px 16px; border-top: 1px solid var(--hair); font-size: 11.5px; }
+
+/* ---- the Changes dialog (DiffDialog) ---- */
+.app .dlg.sx-changes { background: var(--panel); }
+.app .sx-changes .dh { border-bottom: 1px solid var(--hair); min-height: 48px; padding: 8px 20px; }
+.app .sx-changes .dh h2 { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.app .sx-changes .dh .sub { color: var(--ink-3); font-family: var(--code); font-size: 12px; }
+.app .sx-changes .turns { border-right: 1px solid var(--hair); }
+.app .sx-changes .turns > .turns-hd { font-family: var(--code); font-size: var(--cap-size); font-weight: 500; letter-spacing: var(--cap-track); text-transform: uppercase; color: var(--ink-3); border-bottom: 1px solid var(--hair); padding: 12px 16px 8px; }
+.app .sx-changes .tn { border-bottom: 1px solid var(--hair-2); padding: 10px 16px; }
+.app .sx-changes .tn.sel { background: var(--sunken); border: 0; border-bottom: 1px solid var(--hair-2); border-radius: 0; margin: 0; padding: 10px 16px; box-shadow: inset 2px 0 0 var(--ink); }
+.app .sx-changes .tn .no { font-size: 12px; font-weight: 500; border: 0; background: none; padding: 0; color: var(--ink-3); }
+.app .sx-changes .tn.sel .no { color: var(--ink); border: 0; }
+.app .sx-changes .tn .tlbl { font-family: var(--code); font-size: var(--cap-size); letter-spacing: var(--cap-track); text-transform: uppercase; font-weight: 500; color: var(--ink-3); }
+.app .sx-changes .tn .snap { background: transparent; border: 1px solid var(--hair); }
+.app .sx-changes .tn .f.cur { background: var(--panel); border-color: var(--hair); box-shadow: inset 2px 0 0 var(--ink); font-weight: 500; }
+.app .sx-dpane { background: var(--panel); }
+.app .sx-dpane .fh { background: transparent; border-bottom: 1px solid var(--hair); }
+.app .sx-dpane .fh .p { font-weight: 500; }
+.app .sx-dpane .hh { background: var(--sunken); border-color: var(--hair-2); }
+.app .dl .s { font-weight: 500; }
+.app .sx-derr { border-left: 2px solid var(--del-mark); }
+.app .sx-changes .df { border-top: 1px solid var(--hair); }
+
+/* ---- page header (PageHead): a hairline facts strip, not boxed tiles ---- */
+.app .ph { padding: 16px var(--pad-page-x) 0; align-items: flex-end; gap: 12px 28px; border-bottom: 1px solid var(--hair); }
+.app .ph-title { padding-bottom: 12px; }
+.app .ph-eyebrow { margin-bottom: 4px; gap: 0; font-family: var(--code); font-size: var(--cap-size); letter-spacing: var(--cap-track); text-transform: uppercase; font-weight: 500; color: var(--ink-3); }
+.app .ph-eyebrow::before { display: none; }
+.app .ph h1 { font-size: 22px; line-height: 1.2; font-weight: var(--display-weight); letter-spacing: -.015em; }
+.app .ph h1 em { color: var(--ink-3); font-weight: 400; }
+.app .ph-stats { gap: 0; grid-auto-columns: auto; }
+.app .ph-stat { min-height: 0; padding: 0 24px 12px; background: transparent; border: 0; border-right: 1px solid var(--hair-2); border-radius: 0; box-shadow: none; gap: 2px; justify-content: flex-start; flex-direction: column-reverse; }
+.app .ph-stat:last-child { border-right: 0; padding-right: 0; }
+.app .ph-stat b { font-size: 18px; font-weight: 500; letter-spacing: -.01em; }
+.app .ph-stat .lbl { display: block; -webkit-line-clamp: unset; line-height: 1.3; }
+.app .ph-stat.attn { background: transparent; border-top-color: transparent; }
+.app .ph-stat.attn b { color: var(--attn); }
+@media (max-width: 1120px) { .app .ph-stats { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); } .app .ph-stat { padding: 0 16px 12px 0; margin-right: 16px; } }
+@media (max-width: 900px) { .app .ph { padding: 12px 12px 0; } .app .ph h1 { font-size: 20px; } .app .ph-stat { min-height: 0; padding: 0 14px 10px 0; } .app .ph-stat b { font-size: 17px; } }
+:root[data-density="compact"] .app .ph { padding: 12px 24px 0; }
+:root[data-density="compact"] .app .ph-stat { padding: 0 20px 9px; min-width: 0; }
+:root[data-density="compact"] .app .ph-stat:last-child { padding-right: 0; }
+
+/* ---- the patch bay nodes (Circuit) ---- */
+.app .nd { border-radius: var(--radius); box-shadow: none; }
+.app .nd.live { border-color: var(--accent); box-shadow: none; }
+.app .nd.sel { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }

@@ -1,19 +1,21 @@
-// The session screen's right panel: which tab it shows (Session: today's readout; Context: the core sample in full),
-// whether it is shown at all (the split-view button), how wide it is per display class, including the narrow details sheet. One small store, so the context bar (in the stage), the panel beside it agree.
+// The session screen's inspector (the right panel): which tab it shows (Context: the ring and the core sample; Details:
+// the session's facts, this turn and money; Changes: the files changed, with undo), whether it is shown at all (the
+// Details button in the header), how wide it is per display class, including the narrow sheet. One small store, so the
+// context bar (in the stage) and the panel beside it agree.
 // The tab is remembered in this browser; storage can be missing or throw (a private window, blocked site data), then
-// nothing is remembered and the Session tab is the default.
+// nothing is remembered and the Context tab is the default (so is a tab name an older build stored).
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { PanelView } from "../screens/context/CorePanel";
 
-export type RightTab = "session" | "context";
-export const TABS: readonly RightTab[] = ["session", "context"];
+export type RightTab = "context" | "details" | "changes";
+export const TABS: readonly RightTab[] = ["context", "details", "changes"];
 
 const KEY = "aura-right-tab";
 type Store = Pick<Storage, "getItem" | "setItem">;
 const store = (): Store | null => { try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; } };
 
 export function readTab(s: Store | null = store()): RightTab {
-  try { return s?.getItem(KEY) === "context" ? "context" : "session"; } catch { return "session"; }
+  try { const t = s?.getItem(KEY); return t === "details" || t === "changes" ? t : "context"; } catch { return "context"; }
 }
 export function writeTab(t: RightTab, s: Store | null = store()): void {
   try { s?.setItem(KEY, t); } catch { /* not remembered */ }
@@ -30,8 +32,7 @@ export function tabForKey(key: string, cur: RightTab): RightTab | null {
 }
 
 // ---- width per display class ----------------------------------------------------------------------------------------
-// ONE width for the panel, whichever tab is open: switching Session <-> Context never changes its size or folds the
-// rail. The width grows with the window (the Context tab needs room); below 901 px details open in a sheet.
+// ONE width for the panel, whichever tab is open: switching tabs never changes its size or folds the rail. The width grows with the window (the Context tab needs room); below 901 px details open in a sheet.
 /** The right panel's width (px), the same on both tabs, per display class; null for the narrow details sheet. */
 export function panelWidth(w: number): number | null {
   if (w <= 900) return null;
@@ -51,8 +52,10 @@ const get = () => state;
 export const rightPanel = {
   get,
   setTab(tab: RightTab): void { if (tab !== state.tab) { writeTab(tab); set({ tab }); } },
-  /** The split-view button: show or hide the panel. */
+  /** The Details button: show or hide the panel. */
   toggleShown(): void { set({ shown: !state.shown }); },
+  /** Show the panel on one tab (the Changes count in the header, a link to Details). */
+  show(tab: RightTab): void { writeTab(tab); set({ tab, shown: true }); },
   /** The context bar: show the panel on its Context tab and give that tab the focus. */
   openContext(): void { writeTab("context"); set({ tab: "context", shown: true, focus: state.focus + 1 }); },
 };

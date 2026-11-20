@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AuraAI icon concepts</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --page:#eceeec; --card:#ffffff; --line:#d5d9d6; --ink:#141918; --mute:#5d6663;
+    --stage:#c8cdca; --green:#0e8f5c;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--page);color:var(--ink);font-family:Inter,-apple-system,system-ui,sans-serif;width:1960px;padding:48px 40px 56px;-webkit-font-smoothing:antialiased}
+  header{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:18px;margin-bottom:28px}
+  h1{font-size:30px;font-weight:600;letter-spacing:-.01em}
+  h1 small{font-size:15px;font-weight:500;color:var(--mute);margin-left:14px;letter-spacing:0}
+  .legend{font-size:13px;color:var(--mute);display:flex;gap:18px;align-items:center}
+  .sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;border:1px solid rgba(0,0,0,.15)}
+  h2{font-size:12px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);margin:6px 0 16px}
+  .grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 20px 18px}
+  .stage{background:var(--stage);border-radius:10px;padding:16px;display:flex;gap:18px;align-items:flex-end;justify-content:flex-start;height:292px}
+  .smalls{display:flex;flex-direction:column;gap:14px;align-items:flex-start;justify-content:flex-end}
+  .smalls .row{display:flex;align-items:flex-end;gap:8px}
+  .smalls i{font-style:normal;font-size:11px;color:#4b5451;font-weight:500;width:34px;text-align:left;line-height:1;padding-bottom:1px}
+  .meta{display:flex;align-items:baseline;gap:10px;margin-top:14px}
+  .num{font-size:12px;color:var(--mute);font-weight:600;font-variant-numeric:tabular-nums}
+  .name{font-size:19px;font-weight:600;letter-spacing:-.005em}
+  .star{color:#b9770e;font-size:17px;margin-left:2px}
+  .cap{font-size:13.5px;line-height:1.45;color:var(--mute);margin-top:4px;min-height:40px}
+  .pal{font-size:12px;color:var(--mute);margin-top:8px}
+
+  /* menu-bar section */
+  .mb{margin-top:44px;border-top:1px solid var(--line);padding-top:26px}
+  .rowM{display:grid;grid-template-columns:330px repeat(3,1fr);gap:20px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px;margin-bottom:16px;align-items:start}
+  .rowM.top{border-color:#b9770e;box-shadow:0 0 0 1px #b9770e inset}
+  .lab .name{display:block}
+  .lab .cap{min-height:0;margin-top:6px;max-width:290px}
+  .lab .why{font-size:13px;line-height:1.45;color:#7a4b06;margin-top:10px;font-weight:500}
+  .cell h3{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin-bottom:3px}
+  .cell p{font-size:12px;color:var(--mute);margin-bottom:10px;line-height:1.35}
+  .tiles{display:flex;gap:10px;margin-bottom:12px}
+  .tile{width:96px;height:96px;border-radius:10px;display:flex;align-items:center;justify-content:center}
+  .tile.l{background:#e8e8ea;color:#000;border:1px solid #cfd0d3}
+  .tile.d{background:#2a2a2d;color:#fff}
+  .strip{display:flex;align-items:center;gap:12px;height:28px;border-radius:7px;padding:0 12px;margin-bottom:8px;width:fit-content;font-family:-apple-system,"SF Pro Text",system-ui,Inter,sans-serif;font-size:13.5px;font-weight:500;white-space:nowrap}
+  .strip.l{background:#ececee;color:#1d1d1f;border:1px solid #d3d4d8}
+  .strip.d{background:#2b2b2e;color:#f5f5f7}
+  .strip .sp{flex:1}
+  .strip svg{display:block}
+  .note{font-size:12.5px;color:var(--mute);margin-top:14px;line-height:1.5}
+  .pick{margin-top:6px;background:#fff7e8;border:1px solid #e7c88a;border-radius:12px;padding:16px 20px;font-size:15px;line-height:1.5;display:flex;gap:14px;align-items:baseline}
+  .pick b{color:#7a4b06}
+  .pick .star{font-size:22px}
+</style>
+</head>
+<body>
+<header>
+  <h1>AuraAI icon concepts <small>8 app icons, 3 menu-bar glyph systems</small></h1>
+  <div class="legend">
+    <span><i class="sw" style="background:#1d2321"></i>graphite</span>
+    <span><i class="sw" style="background:#eef2ef"></i>off-white</span>
+    <span><i class="sw" style="background:#27d190"></i>lab green</span>
+    <span><i class="sw" style="background:#115740"></i>W&amp;M green</span>
+    <span><i class="sw" style="background:#c8a45f"></i>W&amp;M gold</span>
+  </div>
+</header>
+
+<h2>1 &nbsp; App icon on the macOS squircle, shown at 256, 64, 32 and 16 px</h2>
+<div class="grid" id="grid"></div>
+
+<div class="mb">
+<h2>2 &nbsp; Menu-bar glyphs for the three strongest concepts, true 18 pt size on light and dark bars</h2>
+<div id="mb"></div>
+<div class="pick" id="pick"></div>
+<p class="note">Each glyph is drawn on a 36 x 36 grid (enlarged tiles) and shown at true 18 px beside a clock and Wi-Fi. State is carried by a small dot placed in free space of the glyph, never by recolouring the glyph: idle has no dot, live has a dot in the glyph colour, needs you has an orange badge. The badge is cut out of the glyph with a 1.6 px gap so it stays readable on both bars. In the app the idle and live images are template images; the needs-you image is a pre-coloured image (an orange dot cannot be a template).</p>
+</div>
+
+<script>
+let uidn = 0;
+const W = '#eef2ef', A = '#27d190', GR = '#115740', GOLD = '#c8a45f';
+const rad = d => d * Math.PI / 180;
+const P = (cx, cy, r, a) => [cx + r * Math.sin(rad(a)), cy - r * Math.cos(rad(a))];
+const f = n => +n.toFixed(2);
+function arc(cx, cy, r, a0, a1){
+  const [x0, y0] = P(cx, cy, r, a0), [x1, y1] = P(cx, cy, r, a1);
+  return `M${f(x0)} ${f(y0)}A${r} ${r} 0 ${(a1 - a0) > 180 ? 1 : 0} 1 ${f(x1)} ${f(y1)}`;
+}
+// Big Sur body: 824 px square centred in the 1024 grid, superellipse n=5
+function body(){
+  const a = 412, n = 5, pts = [];
+  for (let i = 0; i < 360; i++){
+    const t = i / 360 * Math.PI * 2, c = Math.cos(t), s = Math.sin(t);
+    pts.push([512 + a * Math.sign(c) * Math.pow(Math.abs(c), 2 / n), 512 + a * Math.sign(s) * Math.pow(Math.abs(s), 2 / n)]);
+  }
+  return 'M' + pts.map(p => f(p[0]) + ' ' + f(p[1])).join('L') + 'Z';
+}
+const BODY = body();
+
+const ICONS = [
+ { n:'Halo', cap:'One thick open ring with a single gap: the aura. Risk: reads as a progress ring.', pal:'graphite, lab green', bg:['#363d3a','#171b1a'],
+   draw:() => `<path d="${arc(512,512,232,77,373)}" fill="none" stroke="${A}" stroke-width="104" stroke-linecap="butt"/>` },
+ { n:'Orbit', cap:'A ring with one solid dot riding it: a live agent in orbit.', pal:'graphite, off-white, lab green', bg:['#363d3a','#171b1a'],
+   draw:(u) => { const [x,y]=P(512,512,250,42); return `<mask id="${u}m"><rect width="1024" height="1024" fill="#fff"/><circle cx="${f(x)}" cy="${f(y)}" r="112" fill="#000"/></mask>
+     <circle cx="512" cy="512" r="250" fill="none" stroke="${W}" stroke-width="56" mask="url(#${u}m)"/><circle cx="${f(x)}" cy="${f(y)}" r="80" fill="${A}"/>`; } },
+ { n:'Route', cap:'Agent and provider strokes converge on one node; the model bar between them closes the A.', pal:'graphite, off-white, lab green', bg:['#363d3a','#171b1a'],
+   draw:() => `<g fill="none" stroke-linecap="round" stroke-width="80"><path d="M268 770L512 300M756 770L512 300" stroke="${W}"/><path d="M370 576H654" stroke="${A}"/></g><circle cx="512" cy="300" r="92" fill="${A}"/>` },
+ { n:'Strata', cap:'Three bars of falling length: a context window filling, stacked.', pal:'W&M green, W&M gold', bg:['#18694c','#0b4030'],
+   draw:() => { const x=282,h=88,g=56,y0=512-(3*h+2*g)/2; const ws=[460,320,180]; return ws.map((w,i)=>`<rect x="${x}" y="${y0+i*(h+g)}" width="460" height="${h}" rx="${h/2}" fill="${GOLD}" opacity=".2"/><rect x="${x}" y="${y0+i*(h+g)}" width="${w}" height="${h}" rx="${h/2}" fill="${GOLD}"/>`).join(''); } },
+ { n:'Prism', cap:'One line in, three lines out: routing a request across providers.', pal:'graphite, off-white, lab green', bg:['#363d3a','#171b1a'],
+   draw:() => `<g fill="none" stroke-linecap="round" stroke-width="64"><path d="M236 512H430" stroke="${W}"/><path d="M450 512L790 322M450 512H790M450 512L790 702" stroke="${A}"/></g><circle cx="446" cy="512" r="64" fill="${W}"/>` },
+ { n:'Gauge', cap:'A semicircle dial and one needle: the instrument, reduced to its pointer.', pal:'graphite, off-white, lab green', bg:['#363d3a','#171b1a'],
+   draw:() => { const [nx,ny]=P(512,646,220,40); return `<path d="${arc(512,646,262,-90,90)}" fill="none" stroke="${W}" stroke-width="76" stroke-linecap="round"/><path d="M512 646L${f(nx)} ${f(ny)}" stroke="${A}" stroke-width="48" stroke-linecap="round"/><circle cx="512" cy="646" r="64" fill="${A}"/>`; } },
+ { n:'a·', cap:'The lowercase a and its dot from the aura·ai wordmark, in a heavy grotesk.', pal:'paper, graphite, green', bg:['#f7f9f7','#dde4e0'],
+   draw:() => `<text x="440" y="728" text-anchor="middle" font-family="'Space Grotesk',Inter,sans-serif" font-weight="700" font-size="830" fill="#161b19">a</text><circle cx="742" cy="578" r="62" fill="#0e9f64"/>` },
+ { n:'Signal', cap:'Two arcs and a dot, beaming one way: live broadcast, asymmetric. Risk: close to a Wi-Fi or podcast look.', pal:'graphite, off-white, lab green', bg:['#363d3a','#171b1a'],
+   draw:() => `<g transform="translate(14,0)"><path d="${arc(310,512,190,52,128)}" fill="none" stroke="${W}" stroke-width="64" stroke-linecap="round"/><path d="${arc(310,512,350,52,128)}" fill="none" stroke="${W}" stroke-width="64" stroke-linecap="round"/><circle cx="310" cy="512" r="66" fill="${A}"/></g>` },
+];
+
+function icon(spec, px){
+  const u = 'i' + (++uidn);
+  const hl = spec.bg[0].startsWith('#f') ? ['#ffffff','#ffffff00','.9'] : ['#ffffff','#ffffff00','.22'];
+  return `<svg width="${px}" height="${px}" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" style="display:block;overflow:visible">
+  <defs>
+   <linearGradient id="${u}g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${spec.bg[0]}"/><stop offset="1" stop-color="${spec.bg[1]}"/></linearGradient>
+   <linearGradient id="${u}h" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="${hl[2]}"/><stop offset=".45" stop-color="#fff" stop-opacity="0"/></linearGradient>
+   <clipPath id="${u}c"><path d="${BODY}"/></clipPath>
+   <filter id="${u}s" x="-15%" y="-15%" width="130%" height="140%"><feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000" flood-opacity=".34"/></filter>
+  </defs>
+  <g filter="url(#${u}s)"><path d="${BODY}" fill="url(#${u}g)"/></g>
+  <path d="${BODY}" fill="none" stroke="url(#${u}h)" stroke-width="10" clip-path="url(#${u}c)"/>
+  ${spec.draw(u)}
+  </svg>`;
+}
+
+document.getElementById('grid').innerHTML = ICONS.map((s,i) => `
+  <div class="card">
+    <div class="stage">
+      ${icon(s,256)}
+      <div class="smalls">
+        <div class="row">${icon(s,64)}<i>64</i></div>
+        <div class="row">${icon(s,32)}<i>32</i></div>
+        <div class="row">${icon(s,16)}<i>16</i></div>
+      </div>
+    </div>
+    <div class="meta"><span class="num">${String(i+1).padStart(2,'0')}</span><span class="name">${s.n}${s.n==='Route'?'<span class="star">★</span>':''}</span></div>
+    <div class="cap">${s.cap}</div>
+    <div class="pal">${s.pal}</div>
+  </div>`).join('');
+
+/* ---------- menu-bar glyphs: 36 grid, currentColor ---------- */
+const BADGE = '#ff9f0a';
+const GL = {
+ Halo: { pos:[26.9,9.1],
+   shape:() => `<path d="${arc(18,18,12.6,80,370)}" fill="none" stroke="currentColor" stroke-width="4.4" stroke-linecap="butt"/>` },
+ Route: { pos:[29.6,7.4],
+   shape:() => `<g fill="none" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"><path d="M7 31L18 9M29 31L18 9M11.4 22.2H24.6"/></g><circle cx="18" cy="8.6" r="5" fill="currentColor"/>` },
+ Strata: { pos:[29.4,26.4],
+   shape:() => `<g fill="currentColor"><rect x="5" y="6.4" width="26" height="5.4" rx="2.7"/><rect x="5" y="15.3" width="18" height="5.4" rx="2.7"/><rect x="5" y="24.2" width="10" height="5.4" rx="2.7"/></g>` },
+};
+function glyph(name, state, px){
+  const g = GL[name], u = 'g' + (++uidn), [bx,by] = g.pos;
+  const cut = state === 'idle' ? '' : `<mask id="${u}"><rect width="36" height="36" fill="#fff"/><circle cx="${bx}" cy="${by}" r="6.2" fill="#000"/></mask>`;
+  const dot = state === 'live' ? `<circle cx="${bx}" cy="${by}" r="4.2" fill="currentColor"/>` : state === 'needs' ? `<circle cx="${bx}" cy="${by}" r="4.6" fill="${BADGE}"/>` : '';
+  return `<svg width="${px}" height="${px}" viewBox="0 0 36 36" xmlns="http://www.w3.org/2000/svg" style="display:block">${cut}<g ${state==='idle'?'':`mask="url(#${u})"`}>${g.shape()}</g>${dot}</svg>`;
+}
+const wifi = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M2 6.6a10.5 10.5 0 0 1 14 0"/><path d="M4.6 9.5a6.7 6.7 0 0 1 8.8 0"/><path d="M7.2 12.3a3 3 0 0 1 3.6 0"/><circle cx="9" cy="14.6" r=".7" fill="currentColor" stroke-width="1"/></svg>`;
+const batt = `<svg width="26" height="18" viewBox="0 0 26 18" fill="none"><rect x="2" y="4.5" width="19" height="9" rx="2.6" stroke="currentColor" stroke-opacity=".55" stroke-width="1.1"/><rect x="3.6" y="6.1" width="12.5" height="5.8" rx="1.4" fill="currentColor"/><path d="M22.6 7.4v3.2" stroke="currentColor" stroke-opacity=".6" stroke-width="1.3" stroke-linecap="round"/></svg>`;
+const srch = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="4.6"/><path d="M11.6 11.6L15 15"/></svg>`;
+const ctl = `<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3.2" width="14" height="4.6" rx="2.3"/><circle cx="5.6" cy="5.5" r="1.1" fill="currentColor" stroke="none"/><rect x="2" y="10.2" width="14" height="4.6" rx="2.3"/><circle cx="12.4" cy="12.5" r="1.1" fill="currentColor" stroke="none"/></svg>`;
+const strip = (c, name, state) => `<div class="strip ${c}">${glyph(name,state,18)}${batt}${wifi}${srch}${ctl}<span>Thu 23:15</span></div>`;
+
+const STATES = [['idle','Idle','Plain template glyph, nothing running.'],['live','Live','Same glyph plus a filled dot in the glyph colour.'],['needs','Needs you','Same glyph plus an orange badge dot.']];
+const WHY = {
+  Halo:'The gap in the ring is built-in free space, so the state dot sits inside the glyph; but the ring can read as a progress spinner.',
+  Route:'The only concept that is a letter and a routing diagram at once; the top-right corner is empty, so a badge never touches a stroke.',
+  Strata:'The most legible at 18 px: three flat bars survive any scaling and the short bar leaves a clean corner for the badge.'
+};
+const CAP = {Halo:'Open ring, the state dot lives in the gap.', Route:'Two legs, one bar, one node; badge at top right.', Strata:'Three falling bars, badge in the free corner.'};
+document.getElementById('mb').innerHTML = Object.keys(GL).map((n, i) => `
+  <div class="rowM ${n==='Route'?'top':''}">
+    <div class="lab">
+      <div class="meta" style="margin-top:0"><span class="num">concept ${'0'+(ICONS.findIndex(x=>x.n===n)+1)}</span><span class="name">${n}${n==='Route'?'<span class="star">★</span>':''}</span></div>
+      <div class="cap">${CAP[n]}</div>
+      <div class="why">${WHY[n]}</div>
+    </div>
+    ${STATES.map(([s,t,d]) => `
+    <div class="cell">
+      <h3>${t}</h3><p>${d}</p>
+      <div class="tiles"><div class="tile l">${glyph(n,s,72)}</div><div class="tile d">${glyph(n,s,72)}</div></div>
+      ${strip('l',n,s)}${strip('d',n,s)}
+    </div>`).join('')}
+  </div>`).join('');
+document.getElementById('pick').innerHTML = `<span class="star">★</span><div><b>Recommendation: Route.</b> It is the only concept that is both ownable (an A built from the product's own agent, model, provider idea) and still plain at 16 px, with a free corner for the state dot.</div>`;
+</script>
+</body>
+</html>

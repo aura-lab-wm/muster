@@ -1,65 +1,62 @@
-/* Doctor screen. Colours only from tokens.css. Healthy rows stay calm; failing checks jump out in --attn. */
-.dr-page { overflow: auto; flex: 1; min-height: 0; padding: 16px 28px 28px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 16px; align-content: start; align-items: start; }
-.dr-sec { min-width: 0; background: var(--panel); border: 1px solid var(--card-line); border-top: 2.5px solid var(--accent); border-radius: var(--radius); box-shadow: var(--card-shadow); padding: 0 22px 6px; overflow: hidden; }
-.dr-sec:has(.dr-head.bad) { border-top-color: var(--attn); }
+/* Doctor screen. Quiet Instrument: a calm list of checks, each with a state glyph. A passing check is a small green dot
+   (answering), a failing one an orange ring with the fix under it. Colours only from tokens.css. */
+.dr-page { overflow: auto; flex: 1; min-height: 0; padding: 16px var(--pad-page-x) 28px; display: flex; flex-direction: column; gap: 28px; max-width: 1120px; width: 100%; box-sizing: border-box; }
+.dr-sec { min-width: 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 0; }
 .dr-sec > .ErrorLine { margin: 0; }
-.dr-sec[aria-label="Agents"] { grid-column: 2; grid-row: 1 / span 2; }
-.dr-sec[aria-label="Probe sheets"] { grid-column: 1; }
-.dr-page > [role="alert"] { grid-column: 1 / -1; border-radius: var(--radius-sm); }
+.dr-page > [role="alert"] { border-radius: var(--radius-sm); }
 
-.dr-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 13px 0 10px; border-bottom: 1.5px solid var(--rule); color: var(--ink); font-size: 14px; font-weight: 650; letter-spacing: -.005em; text-transform: none; }
-.dr-head .r { color: var(--ink-2); text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.dr-head.bad .r { color: var(--attn); font-weight: 650; }
+.dr-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 0 8px; border-bottom: 1px solid var(--rule); color: var(--ink); }
+.dr-head .r { color: var(--ink-3); font-weight: 400; font-variant-numeric: tabular-nums; }
+.dr-head.bad .r { color: var(--attn); font-weight: 500; }
 
-.dr-rw { display: grid; grid-template-columns: 64px minmax(0, 1.15fr) minmax(0, 1.35fr) auto; gap: 4px 16px; align-items: center; min-height: 49px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.dr-rw { display: grid; grid-template-columns: 92px minmax(0, 1fr) minmax(0, 1.5fr) auto; gap: 4px 20px; align-items: center; min-height: 48px; padding: 10px 0; border-bottom: 1px solid var(--hair-2); }
 .dr-rw:last-child { border-bottom: 0; }
 
-/* Calm pass indicator vs high-contrast rectangular fail badge */
-.dr-verdict { justify-self: start; display: inline-flex; gap: 6px; align-items: center; height: 24px; font-size: 12.5px; letter-spacing: 0; text-transform: none; white-space: nowrap; }
-.dr-verdict.pass { color: var(--ink-2); font-weight: 500; padding: 0 2px; }
-.dr-verdict.pass .dr-led { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
-.dr-verdict.fail { padding: 0 9px; border-radius: 4px; background: var(--attn-fill); color: var(--on-attn); font-weight: 700; font-size: 12px; }
-.dr-verdict.fail .dr-led { width: 7px; height: 7px; border-radius: 1.5px; background: var(--on-attn); flex: none; }
+/* state glyph and word: a dot for a pass, a hollow ring for a fail */
+.dr-verdict { justify-self: start; display: inline-flex; gap: 8px; align-items: center; height: 22px; font-family: var(--code); font-size: var(--cap-size); letter-spacing: var(--cap-track); text-transform: uppercase; font-weight: 500; white-space: nowrap; }
+.dr-verdict .dr-led { width: 8px; height: 8px; border-radius: 50%; flex: none; box-sizing: border-box; }
+.dr-verdict.pass { color: var(--ink-3); }
+.dr-verdict.pass .dr-led { background: var(--accent); }
+.dr-verdict.fail { color: var(--attn); }
+.dr-verdict.fail .dr-led { border: 1.5px solid var(--attn); background: transparent; }
 
-/* Name and version/id wrap cleanly as whole units, never splitting mid-name */
-.dr-nm { font-weight: 600; font-size: 15px; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 8px; row-gap: 2px; }
-.dr-nm > .bi-row { white-space: nowrap; font-weight: var(--display-weight); }
-.dr-svc-code { font-size: 13.5px; font-weight: 600; }
-.dr-id { font-family: var(--code); font-size: 11.5px; color: var(--ink-2); font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dr-nm { font-weight: 500; font-size: 14px; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; column-gap: 8px; row-gap: 2px; }
+.dr-nm > .bi-row { white-space: nowrap; font-weight: 600; }
+.dr-svc-code { font-size: 13px; font-weight: 500; }
+.dr-id { font-family: var(--code); font-size: 11.5px; color: var(--ink-3); font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dr-addr { font-size: 12px; color: var(--ink); }
 
-.dr-det { color: var(--ink-2); font-size: 13.5px; min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
-.dr-det .b { color: var(--attn); font-weight: 650; font-size: 14px; display: block; margin-bottom: 2px; }
+.dr-det { color: var(--ink-2); font-size: 13.5px; min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
+.dr-det .b { color: var(--attn); font-weight: 500; display: block; margin-bottom: 2px; }
 .dr-fix { margin-top: 4px; display: block; color: var(--ink); font-size: 13px; }
-.dr-fix b { font-weight: 650; }
+.dr-fix b { font-weight: 600; }
 .dr-act-slot { width: 0; }
 
-.dr-rw.bad { background: var(--attn-bg); padding: 13px 22px 13px 18px; margin: 0 -22px; box-shadow: inset 4px 0 0 var(--attn); border-bottom-color: var(--line-2); }
-.dr-rw.bad .dr-again { border-color: var(--attn); color: var(--attn); background: var(--panel); min-width: 148px; justify-content: center; }
+.dr-rw { position: relative; }
+.dr-rw.bad::before { content: ""; position: absolute; left: -12px; top: 8px; bottom: 8px; width: 2px; background: var(--attn); }
+.dr-rw.bad .dr-again { min-width: 148px; justify-content: center; border-color: var(--attn); color: var(--attn); background: transparent; }
 .dr-rw.bad .dr-again:hover:not(:disabled) { background: var(--hover); }
 
-/* Probe sheets: stacked channel rows so agent names ("Claude Code") never clip at 1512px */
-.dr-sheets { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 12px 0 14px; align-items: start; }
-details.dr-sh { border: 1px solid var(--line-2); border-radius: var(--radius-sm); background: var(--sunken); overflow: hidden; }
-details.dr-sh:hover { border-color: var(--ink-3); }
-details.dr-sh[open] { background: var(--raised); }
-details.dr-sh summary { cursor: pointer; min-height: 40px; padding: 9px 14px; font-weight: 600; font-size: 14px; list-style: none; display: flex; gap: 10px; align-items: center; min-width: 0; }
+/* probe sheets: a hairline disclosure per agent */
+.dr-sheets { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0; align-items: start; }
+details.dr-sh { border: 0; border-bottom: 1px solid var(--hair-2); border-radius: 0; background: transparent; }
+details.dr-sh:hover { background: var(--hover); }
+details.dr-sh summary { cursor: pointer; min-height: 40px; padding: 8px 0; font-weight: 500; font-size: 14px; list-style: none; display: flex; gap: 10px; align-items: center; min-width: 0; }
 details.dr-sh summary .bi-row { min-width: 0; white-space: nowrap; }
-details.dr-sh summary .dr-id { margin-left: auto; white-space: nowrap; flex: none; color: var(--ink-2); }
+details.dr-sh summary .dr-id { margin-left: auto; white-space: nowrap; flex: none; }
 details.dr-sh summary::-webkit-details-marker { display: none; }
-details.dr-sh summary::before { content: ""; width: 0; height: 0; border-left: 6px solid var(--ink-2); border-top: 4.5px solid transparent; border-bottom: 4.5px solid transparent; flex: none; }
-details.dr-sh[open] summary::before { border-left: 4.5px solid transparent; border-right: 4.5px solid transparent; border-top: 6px solid var(--accent); border-bottom: 0; }
+details.dr-sh summary::before { content: ""; width: 0; height: 0; border-left: 5px solid var(--ink-3); border-top: 4px solid transparent; border-bottom: 4px solid transparent; flex: none; }
+details.dr-sh[open] summary::before { border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid var(--ink); border-bottom: 0; }
 
-.dr-sheet { margin: 0; padding: 10px 14px 12px; border-top: 1px solid var(--line-2); background: var(--sunken); display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 20px; font-family: var(--code); font-size: 11.5px; line-height: 1.45; }
+.dr-sheet { margin: 0; padding: 8px 0 12px 15px; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 20px; font-family: var(--code); font-size: 11.5px; line-height: 1.45; }
 .dr-sheet > div { display: contents; }
-.dr-sheet dt { color: var(--ink-2); margin: 0; }
+.dr-sheet dt { color: var(--ink-3); margin: 0; }
 .dr-sheet dd { margin: 0; color: var(--ink); overflow-wrap: anywhere; white-space: pre-wrap; }
-.dr-sheetnote { padding: 6px 14px 10px; font-size: 11.5px; color: var(--ink-2); background: var(--sunken); border-top: 1px solid var(--line); }
+.dr-sheetnote { padding: 0 0 10px 15px; font-family: var(--code); font-size: 11.5px; color: var(--ink-3); }
 
 @media (max-width: 960px) {
-  .dr-page { padding: 12px; grid-template-columns: minmax(0, 1fr); }
-  .dr-sec[aria-label="Agents"], .dr-sec[aria-label="Probe sheets"] { grid-column: 1; grid-row: auto; }
-  .dr-rw { grid-template-columns: 64px minmax(0, 1fr); }
+  .dr-page { padding: 12px; gap: 22px; }
+  .dr-rw { grid-template-columns: 92px minmax(0, 1fr); }
   .dr-rw > :nth-child(3), .dr-rw > :nth-child(4) { grid-column: 2; }
-  .dr-rw.bad { margin: 0 -22px; }
+  .dr-rw.bad::before { left: -8px; }
 }

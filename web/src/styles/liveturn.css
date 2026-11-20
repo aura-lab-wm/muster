@@ -1,23 +1,23 @@
 /* The composer's working line (screens/LiveTurn.tsx). One fixed height in every state and a reserved width per
    segment (tabular figures), so nothing moves when a turn starts, streams or ends. Colour only for meaning:
    green = live, orange = needs you. Class names are all sx-work-*: start.css owns the bare .st. */
-.sx-work { display: flex; align-items: center; gap: 16px; height: 32px; padding: 0 12px; border-top: 1px solid var(--line);
-  background: var(--sunken); border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);
-  font-size: 12.5px; line-height: 1; color: var(--ink-2); white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
+.sx-work { display: flex; align-items: center; gap: 16px; height: 32px; padding: 0 12px; border-top: 1px solid var(--hair-2);
+  background: transparent; border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
+  font-family: var(--code); font-size: 12px; line-height: 1; color: var(--ink-2); white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
 .sx-work-st { display: inline-flex; flex-direction: row; align-items: center; gap: 7px; flex: 0 1 auto; min-width: 12ch; max-width: 38%;
-  color: var(--ink); font-weight: 600; overflow: hidden; background: transparent; }
+  color: var(--ink); font-weight: 500; overflow: hidden; background: transparent; }
 .sx-work-w { overflow: hidden; text-overflow: ellipsis; }
 .sx-work[data-open] .sx-work-st { color: var(--accent); }
 .sx-work[data-state="needs_you"] .sx-work-st, .sx-work[data-state="error"] .sx-work-st { color: var(--attn); }
-.sx-work-n { flex: none; padding-left: 12px; border-left: 1px solid var(--line); }
-.sx-work-n b { color: var(--ink); font-weight: 600; font-family: var(--code); font-size: 12px; }
-.sx-work-n[data-k="elapsed"] { min-width: 8ch; font-family: var(--code); font-size: 12px; color: var(--ink); font-weight: 600; }
+.sx-work-n { flex: none; padding-left: 12px; border-left: 1px solid var(--hair-2); }
+.sx-work-n b { color: var(--ink); font-weight: 500; font-family: var(--code); font-size: 12px; }
+.sx-work-n[data-k="elapsed"] { min-width: 8ch; font-family: var(--code); font-size: 12px; color: var(--ink); font-weight: 500; }
 .sx-work-n[data-k="out"] { min-width: 16ch; }
 .sx-work-n[data-k="think"] { min-width: 15ch; }
 .sx-work-n[data-k="think"]:empty { border-left-color: transparent; }
 .sx-work-n[data-k="rate"] { min-width: 11ch; }
 .sx-work-keys { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--ink-3); font-size: 12px; }
-.sx-work-keys kbd { font-family: var(--code); font-size: 10.5px; padding: 1px 5px; border: 1px solid var(--line-2); border-radius: 3px; background: var(--panel); color: var(--ink-2); }
+.sx-work-keys kbd { font-family: var(--code); font-size: 10.5px; padding: 1px 5px; border: 1px solid var(--hair); border-radius: var(--radius-sm); background: transparent; color: var(--ink-3); }
 .sx-tri { display: inline-block; flex: none; width: 10px; height: 10px; background: currentColor; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .sx-ring-led { display: inline-block; flex: none; }
 @media (max-width: 720px) {

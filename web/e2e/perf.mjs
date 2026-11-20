@@ -388,9 +388,8 @@ try {
     const times = { long: [], other: [] };
     for (let i = 0; i < 6; i++) {
       for (const [which, id] of [["other", otherSid], ["long", sid]]) {
-        await page.getByRole("button", { name: "Switch session" }).click();
-        const ms = await page.evaluate(async (id) => {
-          const a = document.querySelector(`a.sx-ch[href$="${id}"]`);
+            const ms = await page.evaluate(async (id) => {
+          const a = document.querySelector(`.rail a.si[href$="${id}"]`);
           if (!a) return null;
           const t0 = performance.now();
           a.click();

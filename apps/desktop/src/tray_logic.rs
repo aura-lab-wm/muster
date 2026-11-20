@@ -232,6 +232,24 @@ pub fn click_shows(visible: bool, ms_since_blur_hide: Option<u128>) -> bool {
     !visible && !matches!(ms_since_blur_hide, Some(ms) if ms < BLUR_GRACE_MS)
 }
 
+// ---- the global hotkey -----------------------------------------------------------------------------
+
+/// The hotkey that opens the popover from any app, as the popover's footer writes it.
+pub const HOTKEY_LABEL: &str = "\u{2325}Space";
+
+/// What the hotkey does: a visible popover (it hides itself when it loses focus, so a visible one
+/// has focus) is closed, a hidden one is opened. There is no second click to guard against, so
+/// the blur grace of a click on the status item does not apply.
+pub fn hotkey_shows(visible: bool) -> bool {
+    !visible
+}
+
+/// The point the hotkey places the popover from: the middle of the status item's rect, which
+/// stands in for the click a left click on it would report (same unit as the rect).
+pub fn hotkey_anchor(icon: Rect) -> (f64, f64) {
+    (icon.x + icon.w / 2.0, icon.y + icon.h / 2.0)
+}
+
 // ---- what the popover may ask the shell for ------------------------------------------------
 
 /// The things the shell can be asked for, each by navigating to an exact same-origin path. The
@@ -244,6 +262,9 @@ pub enum Action {
     OpenSession(String),
     /// `/desktop/open?view=start`: the same, then the Start screen.
     OpenStart,
+    /// `/desktop/open?view=start&cwd=<percent-encoded absolute path>`: the same, with that folder
+    /// already in the Start screen ("start from a recent folder").
+    OpenStartIn(String),
     /// `/desktop/quit`: quit the app.
     Quit,
     /// `/desktop/context?session=<uuid>`: open (or focus) that session's Context window.
@@ -268,10 +289,56 @@ fn is_origin(url: &Url, port: u16) -> bool {
 }
 
 /// The path prefix every shell request lives under. Anything under it that is not exactly one of
-/// the four actions is refused, never loaded as a page.
+/// the exact shapes is refused, never loaded as a page.
 fn is_desktop_path(url: &Url) -> bool {
     let p = url.path();
     p == "/desktop" || p.starts_with("/desktop/")
+}
+
+/// The longest folder a request may carry (the Start screen's own limit).
+const MAX_CWD: usize = 1000;
+
+/// A folder the Start screen may be asked to show: an absolute path, one line, no `..` step.
+pub fn is_start_folder(p: &str) -> bool {
+    p.starts_with('/')
+        && p.len() <= MAX_CWD
+        && !p.chars().any(|c| c.is_control() || c == '\u{fffd}')
+        && !p.split('/').any(|seg| seg == "..")
+}
+
+/// The `cwd` of `view=start&cwd=<value>`: exactly these two parameters in this order, the raw value
+/// made only of unreserved characters and `%XX` escapes (so no `+`, no `&`, no `#`), and the decoded
+/// value a valid start folder.
+fn start_in(url: &Url) -> Option<String> {
+    let raw = url.query()?.strip_prefix("view=start&cwd=")?;
+    if raw.is_empty()
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.~%".contains(&b))
+    {
+        return None;
+    }
+    let pairs: Vec<_> = url.query_pairs().collect();
+    match pairs.as_slice() {
+        [(k1, v1), (k2, v2)] if k1 == "view" && v1 == "start" && k2 == "cwd" => {
+            is_start_folder(v2).then(|| v2.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// `value` as a URL component that holds nothing but `A-Za-z0-9-_.~/` and `%XX`: safe inside a
+/// single-quoted JavaScript string and a URL hash alike.
+pub fn hash_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// The exact shapes, on the exact origin, with no fragment and no extra parameter.
@@ -283,6 +350,9 @@ pub fn parse_action(url: &Url, port: u16) -> Option<Action> {
         ("/desktop/quit", None) => Some(Action::Quit),
         ("/desktop/open", None) => Some(Action::Open),
         ("/desktop/open", Some("view=start")) => Some(Action::OpenStart),
+        ("/desktop/open", Some(q)) if q.starts_with("view=start&") => {
+            start_in(url).map(Action::OpenStartIn)
+        }
         ("/desktop/open", Some(q)) => {
             let id = q.strip_prefix("session=")?;
             is_canonical_uuid(id).then(|| Action::OpenSession(id.to_string()))
@@ -369,6 +439,10 @@ pub fn route_script(action: &Action) -> Option<String> {
             Some(format!("window.location.hash = '#/sessions/{id}';"))
         }
         Action::OpenStart => Some("window.location.hash = '#/start';".into()),
+        Action::OpenStartIn(cwd) if is_start_folder(cwd) => Some(format!(
+            "window.location.hash = '#/start?cwd={}';",
+            hash_component(cwd)
+        )),
         _ => None,
     }
 }
@@ -995,5 +1069,135 @@ mod tests {
         assert!(!is_canonical_uuid(
             "0b7d6c1e-8a3f-4c52-9d10-1f2e3a4b5c6\u{e9}"
         ));
+    }
+
+    #[test]
+    fn the_hotkey_opens_a_hidden_popover_and_closes_a_visible_one() {
+        assert!(hotkey_shows(false));
+        assert!(!hotkey_shows(true));
+        // unlike a click on the status item, a hotkey right after a blur-hide still opens it
+        assert!(hotkey_shows(false) && !click_shows(false, Some(10)));
+    }
+
+    #[test]
+    fn the_hotkey_places_the_popover_from_the_middle_of_the_status_item() {
+        let icon = Rect {
+            x: 1000.0,
+            y: 0.0,
+            w: 30.0,
+            h: 24.0,
+        };
+        assert_eq!(hotkey_anchor(icon), (1015.0, 12.0));
+        assert_eq!(HOTKEY_LABEL, "\u{2325}Space");
+    }
+
+    #[test]
+    fn start_from_a_folder_has_one_exact_shape() {
+        let o = format!("http://127.0.0.1:{PORT}");
+        assert_eq!(
+            act(&format!(
+                "{o}/desktop/open?view=start&cwd=%2FUsers%2Fme%2FProjects%2Faura-ai"
+            )),
+            Some(Action::OpenStartIn("/Users/me/Projects/aura-ai".into()))
+        );
+        assert_eq!(
+            act(&format!(
+                "{o}/desktop/open?view=start&cwd=%2FUsers%2Fme%2Fmy%20repo"
+            )),
+            Some(Action::OpenStartIn("/Users/me/my repo".into()))
+        );
+        for bad in [
+            "view=start&cwd=",
+            "view=start&cwd=%2FUsers&x=1",
+            "view=start&cwd=%2FUsers&cwd=%2Fx",
+            "cwd=%2FUsers&view=start",
+            "view=start&cwd=relative%2Fpath",
+            "view=start&cwd=%2Fa%2F..%2Fb",
+            "view=start&cwd=%2Fa%0Ab",
+            "view=start&cwd=%2Fa%00b",
+            "view=start&cwd=%FF",
+            "view=start&cwd=/Users/me",
+            "view=start&cwd=%2Fa+b",
+            "view=start&cwd=%2Fa&b",
+            "view=Start&cwd=%2Fa",
+            "view=start&Cwd=%2Fa",
+            "session=0b7d6c1e-8a3f-4c52-9d10-1f2e3a4b5c6d&cwd=%2Fa",
+        ] {
+            assert_eq!(act(&format!("{o}/desktop/open?{bad}")), None, "{bad}");
+        }
+        let long = "a".repeat(MAX_CWD);
+        assert_eq!(
+            act(&format!("{o}/desktop/open?view=start&cwd=%2F{long}")),
+            None
+        );
+        assert_eq!(
+            act(&format!("{o}/desktop/open?view=start&cwd=%2Fa#x")),
+            None
+        );
+        // only the popover takes it; the main window refuses every shell request but Context
+        let main = main_nav(&url(&format!("{o}/desktop/open?view=start&cwd=%2Fa")), PORT);
+        assert_eq!(main, Nav::Refuse);
+        assert_eq!(
+            popover_nav(&url(&format!("{o}/desktop/open?view=start&cwd=%2Fa")), PORT),
+            Nav::Act(Action::OpenStartIn("/a".into()))
+        );
+    }
+
+    #[test]
+    fn the_start_script_holds_only_safe_characters_whatever_the_folder() {
+        for folder in [
+            "/Users/me/Projects/aura-ai",
+            "/Users/me/my repo",
+            "/Users/me/it's",
+            "/Users/me/a\\b",
+            "/Users/me/\"q\"</script>",
+            "/Users/me/\u{e9}t\u{e9}",
+            "/Users/me/x';alert(1);'",
+        ] {
+            let js = route_script(&Action::OpenStartIn(folder.into())).unwrap();
+            let value = js
+                .strip_prefix("window.location.hash = '#/start?cwd=")
+                .and_then(|r| r.strip_suffix("';"))
+                .unwrap();
+            assert!(
+                value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.~/%".contains(&b)),
+                "{js}"
+            );
+        }
+        assert_eq!(
+            route_script(&Action::OpenStartIn("/Users/me/my repo".into())).unwrap(),
+            "window.location.hash = '#/start?cwd=/Users/me/my%20repo';"
+        );
+        // an unvalidated folder gets no script at all
+        assert_eq!(route_script(&Action::OpenStartIn("relative".into())), None);
+        assert_eq!(route_script(&Action::OpenStartIn("/a/../b".into())), None);
+    }
+
+    /// The same cases the web app's `isStartFolder` is tested on (web/src/state/menubar.test.ts), so the two cannot
+    /// drift apart: the shell refuses exactly what the page refuses.
+    #[test]
+    fn start_folder_answers_match_the_web_apps_on_the_shared_cases() {
+        let shared: serde_json::Value =
+            serde_json::from_str(include_str!("start_folder_cases.json")).unwrap();
+        let cases = shared["cases"].as_array().unwrap();
+        assert!(cases.len() > 20);
+        for c in cases {
+            let path = format!(
+                "{}{}",
+                c["head"].as_str().unwrap(),
+                c["unit"]
+                    .as_str()
+                    .unwrap_or("")
+                    .repeat(c["times"].as_u64().unwrap_or(0) as usize)
+            );
+            assert_eq!(
+                is_start_folder(&path),
+                c["ok"].as_bool().unwrap(),
+                "{:?}",
+                path.chars().take(40).collect::<String>()
+            );
+        }
     }
 }

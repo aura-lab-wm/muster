@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api/client";
 import { BrandIcon } from "./components/BrandIcon";
 import { Chrome } from "./components/Chrome";
 import { Palette, type Cmd } from "./components/Palette";
+import { Rail, drawerShown, returnsFocusToMenu, usePhone } from "./components/Rail";
 import { ToastStack } from "./components/Toasts";
 import { contextId, go } from "./route";
 import { useLoc } from "./route";
@@ -33,7 +34,24 @@ function Shell() {
   // subscribed: a theme change (rare, user-made) re-renders the shell so its class and the palette's label follow
   const [theme] = useTheme();
   const [palette, setPalette] = useState(false);
-  const openPalette = useCallback(() => setPalette(true), []);
+  // phone width: the rail is a drawer; it closes on a screen change as well as on its own links
+  const [drawer, setDrawer] = useState(false);
+  const phone = usePhone();
+  const drawerOpen = drawerShown(drawer, phone);
+  // opening the palette closes the drawer first, so the palette is the only thing over the screen
+  const openPalette = useCallback(() => { setDrawer(false); setPalette(true); }, []);
+  const toggleDrawer = useCallback(() => setDrawer((d) => !d), []);
+  const closeDrawer = useCallback(() => setDrawer(false), []);
+  // the drawer state does not outlive the phone layout: growing the window past 900px resets it
+  useEffect(() => { if (!phone) setDrawer(false); }, [phone]);
+  // closing the drawer returns the focus to the menu button that opened it
+  const wasOpen = useRef(false);
+  const paletteOpen = useRef(palette);
+  paletteOpen.current = palette;
+  useEffect(() => {
+    if (returnsFocusToMenu(wasOpen.current, drawerOpen, paletteOpen.current)) document.querySelector<HTMLElement>(".chrome .menu-btn")?.focus({ preventScroll: true });
+    wasOpen.current = drawerOpen;
+  }, [drawerOpen]);
   // `logs` changes with every streamed chunk: the shell reads it only through the inbox selector and, when undo runs, on demand
   const { sessions, boot, toast, say, conn, agents, money } = useStore();
   const getState = useStoreGet();
@@ -98,7 +116,7 @@ function Shell() {
       const t = e.target as HTMLElement | null;
       const typing = isTyping(t);
       const dialogOpen = !!document.querySelector("[role=dialog]");
-      if (mod && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) { e.preventDefault(); setPalette((p) => !p); return; }
+      if (mod && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) { e.preventDefault(); setDrawer(false); setPalette((p) => !p); return; }
       if (palette || dialogOpen) return;
       if (mod && e.key.toLowerCase() === "t") { e.preventDefault(); go("start"); return; }
       if (mod && e.key === "Enter" && !(t && t.hasAttribute("data-composer"))) {
@@ -157,12 +175,22 @@ function Shell() {
   ];
 
   const screen = loc.screen;
+  useEffect(() => setDrawer(false), [screen, loc.id]);
+  // primitives first, so the bar's prop keeps its identity while unrelated session data moves
+  const waitingList = sessions.filter((s) => s.needs_you && !isEnded(s));
+  const waitN = waitingList.length;
+  const waitNext = waitingList.find((s) => s.id !== current?.id) ?? waitingList[0];
+  const waitId = waitNext?.id ?? null;
+  const waitWho = waitNext ? displayOf(agents, waitNext.agent) : null;
+  const waiting = useMemo(() => (waitN && waitId ? { n: waitN, id: waitId, who: waitWho ?? "an agent" } : null), [waitN, waitId, waitWho]);
   return (
     <div className={`app t-${theme}`}>
+      <Rail screen={screen} currentId={current?.id ?? null} open={drawerOpen} onClose={closeDrawer} conn={conn} week={cash.week} />
       <Chrome
         screen={screen} theme={theme} onTheme={toggleResolvedTheme} onPalette={openPalette}
         folder={cwd ? folder : undefined} branch={branch} status={conn ? undefined : "reconnecting…"} cash={cash}
-        permission={permission}
+        permission={permission} waiting={waiting}
+        onMenu={toggleDrawer} menuOpen={drawerOpen}
         newSession={screen !== "start"}
       />
       {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={openPalette} />}

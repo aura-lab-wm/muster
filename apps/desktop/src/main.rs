@@ -3,9 +3,10 @@
 //! Hardening, all of it deliberate:
 //! * exactly one window, created here, loading `http://127.0.0.1:<port>/?t=<token>` (a free port,
 //!   the per-launch token from the server);
-//! * no Tauri commands (there is no invoke handler), no plugins, and no capability file, so the
-//!   page gets no IPC permission at all; the UI talks to the server over HTTP and one WebSocket,
-//!   the same as in a browser;
+//! * no Tauri commands (there is no invoke handler) and no capability file, so the page gets no IPC
+//!   permission at all; the UI talks to the server over HTTP and one WebSocket, the same as in a
+//!   browser. On macOS two plugins are linked, the global hotkey and the notification, and both
+//!   are driven from Rust only: without a capability no page can call their commands;
 //! * every navigation, and every new window request, to any other origin is refused;
 //! * a second window, the per-session Context window (`context_window.rs`), opened by the shell
 //!   request `/desktop/context?session=<uuid>` from the main window or the popover, with the same
@@ -16,13 +17,19 @@
 //!
 //! On macOS the app also has a menu bar item with a popover (`tray.rs`, decisions in
 //! `tray_logic.rs`): a second window on the same origin that reaches the shell only through
-//! exact same-origin paths its `on_navigation` intercepts. Still no commands, plugins or IPC.
+//! exact same-origin paths its `on_navigation` intercepts. Still no commands or IPC. Option+Space
+//! opens the popover from any app, and a session that newly needs you raises a notification
+//! (`notify.rs`) whose buttons answer through the server's own API.
 //! `aura-ai --selftest-tray` (macOS) creates only the status item and cycles its three states.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod console;
 mod context_window;
+mod loopback;
+#[cfg(target_os = "macos")]
+mod notify;
+mod notify_logic;
 mod selftest;
 mod server;
 #[cfg(target_os = "macos")]
@@ -67,11 +74,21 @@ fn main() {
         .menubar_url()
         .parse()
         .expect("a loopback URL parses");
+    #[cfg(target_os = "macos")]
+    let api = running.api();
     let slot = Arc::new(Mutex::new(Some(running)));
     #[cfg(target_os = "macos")]
     let poll_slot = slot.clone();
+    #[cfg(target_os = "macos")]
+    let notify_slot = slot.clone();
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // The plugins are driven from Rust only (see the header): `tray::register_hotkey` and `notify::start`.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_notification::init());
+    let app = builder
         .setup(move |app| {
             #[allow(unused_variables)]
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
@@ -108,6 +125,14 @@ fn main() {
                         .as_ref()
                         .map(|r| r.counts())
                 })?;
+                tray::register_hotkey(app.handle());
+                notify::start(app.handle(), api, move || {
+                    notify_slot
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_ref()
+                        .map(|r| r.counts())
+                });
             }
             Ok(())
         })
@@ -118,6 +143,8 @@ fn main() {
         RunEvent::Exit => {
             // Stopping the server closes every live session and ends its agent process tree.
             let _ = app.webview_windows(); // (windows are already gone; keeps `Manager` used)
+            #[cfg(target_os = "macos")]
+            tray::unregister_hotkey(app);
             if let Some(r) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 r.stop();
             }
