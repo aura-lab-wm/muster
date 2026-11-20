@@ -166,8 +166,10 @@ function Shell() {
   // primitives first, so the bar's prop keeps its identity while unrelated session data moves
   const waitingList = sessions.filter((s) => s.needs_you && !isEnded(s));
   const waitN = waitingList.length;
-  const waitId = (waitingList.find((s) => s.id !== current?.id) ?? waitingList[0])?.id ?? null;
-  const waiting = useMemo(() => (waitN && waitId ? { n: waitN, id: waitId } : null), [waitN, waitId]);
+  const waitNext = waitingList.find((s) => s.id !== current?.id) ?? waitingList[0];
+  const waitId = waitNext?.id ?? null;
+  const waitWho = waitNext ? displayOf(agents, waitNext.agent) : null;
+  const waiting = useMemo(() => (waitN && waitId ? { n: waitN, id: waitId, who: waitWho ?? "an agent" } : null), [waitN, waitId, waitWho]);
   return (
     <div className={`app t-${theme}`}>
       <Rail screen={screen} currentId={current?.id ?? null} open={drawer} onClose={closeDrawer} conn={conn} week={cash.week} />

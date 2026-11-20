@@ -186,7 +186,8 @@ export const Chrome = memo(function Chrome(p: {
   newSession?: boolean;
   extra?: ReactNode;
   /** Sessions that need an answer, and the one to open first; null when none. */
-  waiting?: { n: number; id: string } | null;
+  /** How many sessions need you, the one the link opens (the next one other than the shown session) and its agent. */
+  waiting?: { n: number; id: string; who: string } | null;
   /** Phone width: the button that opens the side rail as a drawer. */
   onMenu?: () => void;
   menuOpen?: boolean;
@@ -212,7 +213,7 @@ export const Chrome = memo(function Chrome(p: {
         <div className="cash"><b><Charged text={p.cash.today} note={p.cash.todayNote} /></b> today</div>
       )}
       {p.waiting && p.waiting.n > 0 && (
-        <a className="waiting" href={href("sessions", p.waiting.id)} aria-label={`${p.waiting.n} waiting for you, open the first`}><i aria-hidden="true" />{p.waiting.n} waiting</a>
+        <a className="waiting" href={href("sessions", p.waiting.id)} aria-label={`Review request from ${p.waiting.who}${p.waiting.n > 1 ? ` (${p.waiting.n} waiting)` : ""}`}><i aria-hidden="true" />{p.waiting.n} waiting</a>
       )}
       {p.permission && (
         <span className={`bypass ${p.permission}`}><i aria-hidden="true" />{p.permission === "bypass" ? "Bypass" : "Ask"}</span>
