@@ -35,6 +35,7 @@
 .rail .si .rs.live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse 1.8s infinite; }
 .rail .si .rs.need { color: var(--attn); }
 .rail .si .rs.need::before { content: ""; width: 6px; height: 6px; border-radius: 50%; border: 1.5px solid var(--attn); }
+.rail .si .ttl { grid-column: 2 / 4; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rail .si .sub { grid-column: 2 / 4; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .rail-foot { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 12px 20px 14px; border-top: 1px solid var(--hair); font-family: var(--code); font-size: 11px; color: var(--ink-3); line-height: 1.5; }

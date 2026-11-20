@@ -58,6 +58,7 @@ const Item = memo(function Item({ s, name, on, ended }: { s: SessionRow; name: s
       <span className="gl"><BrandIcon kind="agent" id={s.agent} name={name} size={16} /></span>
       <span className="nm">{name}</span>
       <span className={`rs ${cls}`}>{word}</span>
+      {s.title && <span className="ttl">{s.title}</span>}
       <span className="sub">{model}{size ? ` [${size}]` : ""}{used != null && s.context?.size ? ` · ${used}%` : ""}</span>
     </a>
   );
