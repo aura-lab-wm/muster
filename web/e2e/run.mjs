@@ -736,6 +736,28 @@ try {
       await sheet.getByRole("button", { name: "Done" }).click();
       check(await rp.getByLabel("Message to the agent").isVisible(), "the composer returns when details close");
       await rp.screenshot({ path: path.join(shots, "20c-session-context-stacked-880.png"), fullPage: true });
+      // the rail's Earlier group: an ended session is reachable from it, and Show all appears only past 8 ended sessions
+      await rp.setViewportSize({ width: 1440, height: 900 });
+      await rp.evaluate((id) => { location.hash = `#/sessions/${id}`; }, sid2);
+      const earlier = rp.getByRole("list", { name: "Earlier sessions" });
+      await earlier.waitFor();
+      const showAll = rp.getByRole("button", { name: /^Show all/ });
+      check(await earlier.getByRole("listitem").count() === 1 && await showAll.count() === 0, "one ended session: listed under Earlier, no Show all");
+      const endedLink = earlier.getByRole("link", { name: /, ended/ }).first();
+      await endedLink.click();
+      await rp.getByText("This session has ended.").waitFor();
+      check((await rp.evaluate(() => location.hash)).endsWith(`/${old}`), "the ended session opens from the rail's Earlier group");
+      for (let i = 0; i < 7; i++) await closeSession(rp, await rStart());
+      await until(async () => await earlier.getByRole("listitem").count() === 8, "eight ended sessions listed under Earlier");
+      check(await showAll.count() === 0, "eight ended sessions: no Show all");
+      const ninth = await rStart();
+      await closeSession(rp, ninth);
+      await showAll.waitFor();
+      check((await showAll.innerText()) === "Show all 9" && await earlier.getByRole("listitem").count() === 8, `nine ended sessions: eight listed and "Show all 9" (${await showAll.innerText()})`);
+      await showAll.click();
+      check(await earlier.getByRole("listitem").count() === 9, "Show all lists the ninth");
+      await rp.getByRole("button", { name: "Show fewer" }).click();
+      check(await earlier.getByRole("listitem").count() === 8, "Show fewer folds back to eight");
     } finally {
       await rCtx.close();
       stopAura(rAura.child);
