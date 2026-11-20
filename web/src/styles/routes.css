@@ -176,7 +176,8 @@
 .rtx-skel { display: grid; grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: 24px 28px; }
 
 /* ---- width: three columns need the room; below that the filters become a strip above the board ---- */
-@media (max-width: 1500px) { .rtx-bleg { display: none; } }
+/* below 1500px the legend stays, tighter, so the dots are still explained at 1280 and 1440 */
+@media (max-width: 1499px) { .rtx-bleg { gap: 10px; margin-right: 0; font-size: 11.5px; } .rtx-bleg > span { gap: 5px; } }
 @media (max-width: 1399px) {
   .rtx-cols { grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: auto minmax(0, 1fr); gap: 16px 24px; }
   .rtx-cols.wide { grid-template-columns: minmax(0, 1fr); }
