@@ -25,6 +25,7 @@ describe("layers open their drawer", () => {
     expect(layerRefOf("system_prompt", "System prompt", 1)).toEqual({ kind: "system_prompt" });
     expect(layerRefOf("mcp_tools", "MCP tools", 1)).toEqual({ kind: "mcp_all" });
     expect(layerRefOf("custom_agents", "Custom agents", 1)).toEqual({ kind: "agents" });
+    expect(layerRefOf("system_tools", "System tools", 42)).toEqual({ kind: "category", label: "System tools", tokens: 42 });
     expect(layerRefOf("turn-3", "Turn 3", 40)).toEqual({ kind: "turn", label: "Turn 3", tokens: 40 });
   });
 });

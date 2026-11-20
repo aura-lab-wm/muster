@@ -220,6 +220,17 @@ describe("tool tokens", () => {
     expect(m.toolsTokens).toBe(600);
     expect(m.tools.map((t) => [t.label, t.calls, t.tokens, t.est])).toEqual([["shell", 2, 500, true], ["MCP · fake_docs", 1, 100, true]]);
   });
+  it("keeps per-call estimates when Aura also filled the message breakdown", () => {
+    const l = codex.latest!;
+    const v: ContextView = {
+      ...codex, origins: { tools: "aura" }, latest: {
+        ...l, messages: { ...l.messages, tools_by_type: [{ name: "shell", tokens: 80 }] },
+        tool_calls: [{ name: "shell", calls: 1, call_tokens: 5, result_tokens: 101, est: true }],
+      },
+    };
+    expect(contextModel(v)).toMatchObject({ toolTokensEst: true, toolsTokens: 106, tools: [{ tokens: 106, est: true }] });
+  });
+
   it("are the agent's own when it reports them (never mixed with an estimate)", () => {
     const m = contextModel(view)!;
     expect(m.toolTokensEst).toBe(false);

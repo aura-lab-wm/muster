@@ -16,5 +16,5 @@ export default defineConfig({
       "/ws": { target: "ws://127.0.0.1:3180", ws: true },
     },
   },
-  test: { environment: "node", include: ["src/**/*.test.ts"] },
+  test: { environment: "node", include: ["src/**/*.test.{ts,tsx}"] },
 });

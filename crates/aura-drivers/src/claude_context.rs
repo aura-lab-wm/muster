@@ -176,36 +176,45 @@ fn details(ctx: &Value, home: &str) -> ContextDetails {
         name: name.to_string(),
         source: s(x, "source").unwrap_or("").to_string(),
         path: tilde(s(x, "path").unwrap_or(""), home),
-        tokens: n(x, "tokens"),
+        tokens: x.get("tokens").and_then(Value::as_u64),
+        tokens_estimated: false,
+        loaded: x.get("loaded").and_then(Value::as_bool),
     };
     ContextDetails {
-        mcp_tools: arr(ctx, "mcpTools")
-            .iter()
-            .map(|t| McpToolTokens {
-                server: s(t, "serverName").unwrap_or("").to_string(),
-                name: s(t, "name").unwrap_or("").to_string(),
-                tokens: n(t, "tokens"),
-                loaded: t.get("isLoaded").and_then(Value::as_bool).unwrap_or(false),
-            })
-            .collect(),
-        mcp_instructions: arr(ctx, "mcpInstructions")
-            .iter()
-            .map(|i| NamedTokens {
-                name: s(i, "serverName").unwrap_or("").to_string(),
-                tokens: n(i, "tokens"),
-            })
-            .collect(),
+        mcp_tools: ctx.get("mcpTools").and_then(Value::as_array).map(|rows| {
+            rows.iter()
+                .map(|t| McpToolTokens {
+                    server: s(t, "serverName").unwrap_or("").to_string(),
+                    name: s(t, "name").unwrap_or("").to_string(),
+                    tokens: n(t, "tokens"),
+                    loaded: t.get("isLoaded").and_then(Value::as_bool).unwrap_or(false),
+                })
+                .collect()
+        }),
+        mcp_instructions: ctx
+            .get("mcpInstructions")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .map(|i| NamedTokens {
+                        name: s(i, "serverName").unwrap_or("").to_string(),
+                        tokens: n(i, "tokens"),
+                    })
+                    .collect()
+            }),
         skills: ctx
-            .get("skills")
-            .map(|k| arr(k, "skillFrontmatter"))
-            .unwrap_or(&[])
-            .iter()
-            .map(|x| item(s(x, "name").unwrap_or(""), x))
-            .collect(),
-        agents: arr(ctx, "agents")
-            .iter()
-            .map(|x| item(s(x, "agentType").unwrap_or(""), x))
-            .collect(),
+            .pointer("/skills/skillFrontmatter")
+            .and_then(Value::as_array)
+            .map(|rows| {
+                rows.iter()
+                    .map(|x| item(s(x, "name").unwrap_or(""), x))
+                    .collect()
+            }),
+        agents: ctx.get("agents").and_then(Value::as_array).map(|rows| {
+            rows.iter()
+                .map(|x| item(s(x, "agentType").unwrap_or(""), x))
+                .collect()
+        }),
     }
 }
 

@@ -315,3 +315,4 @@
 .cp-lr.act:hover, .cp-fr.act:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--line-2); }
 .cp-lr.act:focus-visible, .cp-fr.act:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .cp-fr.one .v { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+button.cp-lr { border: 0; background: transparent; color: inherit; text-align: left; font-family: inherit; }

@@ -39,6 +39,12 @@ struct PendingPerm {
     options: Vec<(PermKind, String)>,
 }
 
+struct CompactionLifecycle {
+    id: String,
+    has_summary: bool,
+    finished: bool,
+}
+
 pub struct Acp {
     agent: String,
     build: String,
@@ -94,6 +100,8 @@ pub struct Acp {
     turns_ended: u32,
     /// What the agent reported about its context window, and when the next snapshot goes out.
     ctx: AcpContext,
+    // ACP upserts one lifecycle per ID. Track summary presence without retaining its contents.
+    compactions: VecDeque<CompactionLifecycle>,
     sched: Sched,
     home: String,
 }
@@ -263,6 +271,18 @@ impl Acp {
     /// replaces a rejected one: a banned name followed by an innocent duplicate stays banned, and
     /// a model the agent says it sends to the denylisted family's endpoint is rejected for good.
     fn ingest_models(&mut self, v: &Value) {
+        if let Some(models) = available_models(v) {
+            self.model_ids = models
+                .iter()
+                .filter_map(|m| m.get("modelId")?.as_str().map(str::to_string))
+                .collect();
+        }
+        if let Some(options) = v.get("configOptions").and_then(Value::as_array) {
+            // ACP sends the complete config option list, including an empty list when removed.
+            let model = model_option(options);
+            self.model_option = model.and_then(|o| o["id"].as_str()).map(str::to_string);
+            self.model_values = model.map(option_values).unwrap_or_default();
+        }
         for id in advertised_to_banned_endpoint(v) {
             self.rejected.extend(model_keys(&id));
         }
@@ -612,9 +632,18 @@ impl Acp {
         if !force && self.sched.last.as_ref() == Some(&s) {
             return;
         }
-        self.sched.last = Some(s.clone());
+        let mut outgoing = s.clone();
+        if let Some(last) = &self.sched.last {
+            if last.details == s.details {
+                outgoing.details = None;
+            } else if s.details.is_none() {
+                // On the wire an absent details field means reuse the last inventory.
+                outgoing.details = Some(Default::default());
+            }
+        }
+        self.sched.last = Some(s);
         cx.emit(Body::ContextUsage {
-            snapshot: Box::new(s),
+            snapshot: Box::new(outgoing),
         });
     }
 
@@ -724,40 +753,15 @@ impl Acp {
                 };
                 self.session_id = Some(sid.to_string());
                 self.info.agent_session_id = Some(sid.to_string());
-                if let Some(models) = r.get("models") {
-                    self.info.model_reported = models
-                        .get("currentModelId")
-                        .and_then(Value::as_str)
-                        .map(str::to_string);
-                    self.model_ids = models
-                        .get("availableModels")
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|m| {
-                                    m.get("modelId").and_then(Value::as_str).map(str::to_string)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                }
-                for o in r
-                    .get("configOptions")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    if o.get("category").and_then(Value::as_str) == Some("model") {
-                        self.model_option = o.get("id").and_then(Value::as_str).map(str::to_string);
-                        self.model_values = option_values(o);
-                        if self.info.model_reported.is_none() {
-                            self.info.model_reported = o
-                                .get("currentValue")
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
-                        }
-                    }
-                }
+                self.ingest_models(&r);
+                self.info.model_reported = r
+                    .pointer("/models/currentModelId")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        let options = r.get("configOptions")?.as_array()?;
+                        model_option(options)?.get("currentValue")?.as_str()
+                    })
+                    .map(str::to_string);
                 if let Some(c) = self.info.capabilities.as_object_mut() {
                     c.insert(
                         "modes".into(),
@@ -765,7 +769,6 @@ impl Acp {
                     );
                     c.insert("model_ids".into(), json!(self.model_ids));
                 }
-                self.ingest_models(&r);
                 self.note_level(&r);
                 self.ctx.models(&r);
                 self.settle_model(cx);
@@ -1145,15 +1148,72 @@ impl Acp {
                 self.ctx_changed();
             }
             "available_commands_update" => {
-                if self.ctx.commands(&up) {
+                if self.ctx.commands(&up, &self.home) {
                     self.ctx_changed();
                 }
             }
-            "compaction_update" => cx.emit(Body::Compaction {
+            "compaction_update" | "compaction_summary_chunk" => self.compaction(&up, kind, cx),
+            other => cx.unmapped(&format!("session/update:{other}"), &up),
+        }
+    }
+
+    fn compaction(&mut self, update: &Value, kind: &str, cx: &mut Ctx) {
+        let status = update["status"].as_str();
+        // A status-free notice is preserved for legacy agents. Its outcome is unknown.
+        if status.is_none() && kind == "compaction_update" && update["compactionId"].is_null() {
+            cx.emit(Body::Compaction {
                 before: None,
                 after: None,
-            }),
-            other => cx.unmapped(&format!("session/update:{other}"), &up),
+                evidence: None,
+            });
+            return;
+        }
+        let Some(id) = update["compactionId"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 256)
+        else {
+            return;
+        };
+        let index = self.compactions.iter().position(|entry| entry.id == id);
+        let row = match index {
+            Some(i) => &mut self.compactions[i],
+            None => {
+                if self.compactions.len() >= 128 {
+                    self.compactions.pop_front();
+                }
+                self.compactions.push_back(CompactionLifecycle {
+                    id: id.to_owned(),
+                    has_summary: false,
+                    finished: false,
+                });
+                self.compactions.back_mut().unwrap()
+            }
+        };
+        if row.finished {
+            return;
+        }
+        if kind == "compaction_summary_chunk" {
+            row.has_summary |= update["content"].is_object();
+            return;
+        }
+        if let Some(summary) = update.get("summary") {
+            row.has_summary = summary.as_array().is_some_and(|a| !a.is_empty());
+        }
+        match status {
+            Some("completed") => {
+                row.finished = true;
+                let evidence = aura_core::compaction::Evidence {
+                    retained_summary: row.has_summary,
+                    ..Default::default()
+                };
+                cx.emit(Body::Compaction {
+                    before: None,
+                    after: None,
+                    evidence: Some(Box::new(evidence)),
+                });
+            }
+            Some("failed" | "cancelled") => row.finished = true,
+            _ => {}
         }
     }
 
@@ -1333,17 +1393,22 @@ fn model_keys(v: &str) -> Vec<String> {
     out
 }
 
+fn model_option(options: &[Value]) -> Option<&Value> {
+    options.iter().find(|o| o["category"] == "model")
+}
+
+fn available_models(v: &Value) -> Option<&[Value]> {
+    v.pointer("/models/availableModels")
+        .or_else(|| v.get("availableModels"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+}
+
 /// Every model entry a reply or update advertises, with its id: `models.availableModels` (or a
 /// bare `availableModels`) by model id, and a `model` config option's values, flat or grouped.
 fn advertised_entries(r: &Value) -> Vec<(&str, &Value)> {
     let mut out = Vec::new();
-    for m in r
-        .pointer("/models/availableModels")
-        .or_else(|| r.get("availableModels"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for m in available_models(r).into_iter().flatten() {
         out.extend(m.get("modelId").and_then(Value::as_str).map(|id| (id, m)));
     }
     for o in r
@@ -1448,18 +1513,16 @@ impl Proto for Acp {
             turns_started: 0,
             turns_ended: 0,
             ctx: AcpContext::default(),
+            compactions: VecDeque::new(),
             sched: Sched::default(),
             home: aura_core::paths::home().to_string_lossy().into_owned(),
         }
     }
 
     fn begin(&mut self, cx: &mut Ctx) {
-        self.request(
-            cx,
-            Pending::Initialize,
-            "initialize",
-            acp_initialize_params(),
-        );
+        let mut params = acp_initialize_params();
+        params["clientCapabilities"]["session"] = json!({"compaction": {}});
+        self.request(cx, Pending::Initialize, "initialize", params);
     }
 
     fn frame(&mut self, f: Frame, cx: &mut Ctx) {
@@ -1585,7 +1648,11 @@ impl Proto for Acp {
                 }
                 if pinned.is_none() {
                     // Agents that are not pinned to a route keep the plain behavior.
-                    if let Some(opt) = self.model_option.clone() {
+                    if let Some(opt) = self
+                        .model_option
+                        .clone()
+                        .filter(|_| self.model_values.contains(&model))
+                    {
                         return self.request(
                             cx,
                             Pending::SetModel(model.clone()),
@@ -1761,5 +1828,40 @@ impl Proto for Acp {
         if self.sched.due().is_some_and(|d| d <= now) {
             self.ctx_emit(cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+
+    #[test]
+    fn compaction_lifecycle_emits_one_completed_boundary_without_summary_text() {
+        let spec = LaunchSpec::new("test", "test", "test", std::env::temp_dir(), Vec::new());
+        let mut acp = Acp::create(&spec);
+        let mut cx = Ctx::new(&spec);
+        for (id, status) in [("f", "failed"), ("c", "cancelled"), ("ok", "in_progress")] {
+            acp.compaction(
+                &json!({"compactionId":id,"status":status}),
+                "compaction_update",
+                &mut cx,
+            );
+        }
+        acp.compaction(
+            &json!({"compactionId":"ok","content":{"type":"text","text":"secret"}}),
+            "compaction_summary_chunk",
+            &mut cx,
+        );
+        for _ in 0..2 {
+            acp.compaction(
+                &json!({"compactionId":"ok","status":"completed"}),
+                "compaction_update",
+                &mut cx,
+            );
+        }
+        assert_eq!(cx.events.len(), 1);
+        let row = serde_json::to_value(&cx.events[0]).unwrap();
+        assert_eq!(row["evidence"]["retained_summary"], true);
+        assert!(!row.to_string().contains("secret"));
     }
 }

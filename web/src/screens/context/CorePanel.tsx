@@ -4,24 +4,25 @@
 // left); 2. What fills it: bedrock, what loaded at start, then the turn layers, each with its tokens, solid when
 // measured, hatched when aura's estimate; 3. the tool and MCP counts, the MCP servers never called; and ONE "not
 // visible" line. It reads the view only while the tab is open (useContextView); the bar above the transcript reads nothing.
-import { memo, useEffect } from "react";
+import { memo, useEffect, useMemo } from "react";
 import { tk } from "../../state/contextModel";
 import { mergeLayers } from "../../state/coreGeometry";
-import { mcpLedger, type Core } from "../../state/coreSample";
-import { layerRefOf } from "../../state/contextEdit";
+import { mcpInventoryNote, mcpLedger, type Core } from "../../state/coreSample";
+import { layerRefOf, type LayerRef } from "../../state/contextEdit";
 import { useStoreActions } from "../../state/store";
 import { useContextView } from "../../state/useContextView";
 import { EditBar, EditProvider, LayerDrawer, useContextEdit } from "./Edit";
-import { CoreTape, coreSegs, family, Headline, NotVisible, OverTime, overTimeNote, ProvMeter, useCore, useOpener, type TapeSeg } from "./Strata";
+import { CoreTape, coreSegs, family, Headline, NotVisible, OverTime, overTimeNote, ProvMeter, useCore, type TapeSeg } from "./Strata";
 import { useSize } from "./useSize";
 
 /** Layers the log lists at most (the oldest turns fold into one band beyond). */
 const LOG_MAX = 12;
 
 /** The core's layers as a log: swatch (solid or hatched), name, tokens; bedrock first, newest turn last. */
-const LayerLog = memo(function LayerLog({ core, cols }: { core: Core; cols: number }) {
-  const opener = useOpener();
-  const layers = mergeLayers(core.layers, LOG_MAX);
+type DisplayLayer = Core["layers"][number];
+const LayerLog = memo(function LayerLog({ layers, cols, open, skills }: {
+  layers: DisplayLayer[]; cols: number; open: (r: LayerRef) => void; skills?: number;
+}) {
   const nth: Record<string, number> = {};
   // read down each column (oldest first), as many rows as the layers need (28 px hit target per row)
   return (
@@ -29,12 +30,15 @@ const LayerLog = memo(function LayerLog({ core, cols }: { core: Core; cols: numb
       {layers.map((l) => {
         const f = family(l.kind) === "older" ? "turn" : family(l.kind);
         const alt = (nth[f] = (nth[f] ?? -1) + 1) % 2 === 1;
+        const target = layerRefOf(l.id, l.label, l.tokens);
         return (
-          <div className={`cp-lr${opener ? " act" : ""}`} key={l.id} title={`${l.label}: ${l.prov === "estimate" ? "aura estimate" : "measured"}`} {...(opener ? opener(layerRefOf(l.id, l.label, l.tokens)) : {})}>
+          <button type="button" className="cp-lr act" key={l.id} data-open={target.kind}
+            aria-haspopup="dialog" title={`Inspect ${l.label} · ${l.prov === "estimate" ? "aura estimate" : "measured"}`}
+            onClick={() => open(target)}>
             <i className={`cs-sw f-${family(l.kind)}${alt ? " alt" : ""}${l.prov === "estimate" ? " est" : ""}`} aria-hidden="true" />
-            <span className="nm">{l.fall ? `${l.label}, ${l.fall.kind === "trim" ? "trimmed" : "compacted"}` : l.label}</span>
+            <span className="nm">{l.fall ? `${l.label}, ${l.fall.kind === "trim" ? "trimmed" : "compacted"}` : l.label}{l.id === "skills" && skills != null && ` (${skills})`}</span>
             <span className="num">{l.prov === "estimate" ? "≈" : ""}{l.kind === "turn" || l.kind === "older" ? "+" : ""}{tk(l.tokens)}</span>
-          </div>
+          </button>
         );
       })}
     </div>
@@ -74,10 +78,20 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
   const thr = core?.threshold ?? null, max = core?.max ?? 0;
   useEffect(() => { onView(core ? { threshold: thr, max, total: core.total, segs: coreSegs(core), cache: core.cache } : null); }, [core, thr, max, onView]);
   const [fill, { w }] = useSize<HTMLElement>();
-  const g = view?.latest ? mcpLedger(view) : null;
+  const note = mcpInventoryNote(view, who);
+  const g = view?.latest && !note ? mcpLedger(view) : null;
   const idle = g?.rows.filter((r) => r.idle) ?? [];
   const tools = model?.tools ?? [];
-  const calls = model?.kpis.toolCalls ?? 0;
+  const calls = model?.kpis.toolCalls;
+  // Inventories can have named entries without occupying a measured layer in the context window.
+  const inventory: { layer: string; label: string; count: number | undefined; target: LayerRef }[] = [
+    { layer: "skills", label: "Skills", count: model?.skills?.count, target: { kind: "skills" } },
+    { layer: "custom_agents", label: "Custom agents", count: model?.agents?.count, target: { kind: "agents" } },
+    { layer: "slash_commands", label: "Commands", count: model?.commands?.count, target: { kind: "commands" } },
+    { layer: "memory_files", label: "Memory files", count: model?.memory.length || undefined, target: { kind: "memory", name: "" } },
+  ];
+  const visibleLayers = useMemo(() => core ? mergeLayers(core.layers, LOG_MAX) : [], [core]);
+  const unlayered = inventory.filter((i) => i.count != null && !visibleLayers.some((l) => l.id === i.layer));
   const logCols = w >= 600 ? 3 : w >= 350 ? 2 : 1;
   return (
     <EditProvider value={edit}>
@@ -96,12 +110,15 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
         {core
           ? <CoreTape segs={coreSegs(core)} size={Math.max(1, core.total)} compactAt={null} label={`${tk(core.total)} in context: bedrock, then what loaded at start, then one layer per turn`} />
           : <div className="cs-tape standby" role="img" aria-label="Context breakdown appears after the first turn"><span className="cs-seg st-b">Bedrock</span><span className="cs-seg st-d">Loaded at start</span><span className="cs-seg st-t">Turn layers</span></div>}
-        {core ? <LayerLog core={core} cols={logCols} /> : <StandbyLog cols={logCols} />}
+        {core ? <LayerLog layers={visibleLayers} cols={logCols} open={edit.open} skills={model?.skills?.count} /> : <StandbyLog cols={logCols} />}
+        {unlayered.length > 0 && <div className="cp-inventory" role="group" aria-label="Inventories">
+          {unlayered.map((i) => <button type="button" className="cx-btn" key={i.layer} data-open={i.target.kind} aria-haspopup="dialog" onClick={() => edit.open(i.target)}>{i.label} ({i.count})</button>)}
+        </div>}
       </section>
       <section className="cp-sec cp-facts" aria-label="Tools and MCP">
         <div className="cp-lab">Tools and MCP</div>
-        <div className="cp-fr"><span className="k">Tool calls</span><span className="v"><b>{calls}</b>{tools.length ? ` ${tools.slice(0, 4).map((t) => `${t.label} ${t.calls}`).join(", ")}${tools.length > 4 ? `, +${tools.length - 4} more` : ""}` : view ? " none yet" : " counted per turn"}</span></div>
-        <div className="cp-fr act one" role="button" tabIndex={0} data-open="mcp_all" title="Open the MCP servers" onClick={() => edit.open({ kind: "mcp_all" })} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); edit.open({ kind: "mcp_all" }); } }}><span className="k">MCP servers</span><span className="v"><b>{g?.rows.length ?? 0}</b> up · <b>{g?.called ?? 0}</b> called · {idle.length ? <span className="idle">never called: {idle.slice(0, 6).map((r) => r.name).join(", ")}{idle.length > 6 ? ` +${idle.length - 6}` : ""}</span> : g && g.rows.length ? "every one was called" : "inspect"}</span><span className="arr" aria-hidden="true">›</span></div>
+        <div className="cp-fr"><span className="k">Tool calls</span><span className="v">{calls == null ? "Awaiting counts" : <><b>{calls}</b>{tools.length ? ` ${tools.slice(0, 4).map((t) => `${t.label} ${t.calls}`).join(", ")}${tools.length > 4 ? `, +${tools.length - 4} more` : ""}` : ""}</>}</span></div>
+        <div className="cp-fr act one" role="button" tabIndex={0} data-open="mcp_all" title="Open the MCP servers" onClick={() => edit.open({ kind: "mcp_all" })} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); edit.open({ kind: "mcp_all" }); } }}><span className="k">MCP servers</span><span className="v">{g ? <><b>{g.total}</b> {g.total === 1 ? "server" : "servers"} · <b>{g.called}</b> called{idle.length > 0 && <span className="idle"> · never called: {idle.slice(0, 6).map((r) => r.name).join(", ")}{idle.length > 6 ? ` +${idle.length - 6}` : ""}</span>}</> : note}</span><span className="arr" aria-hidden="true">›</span></div>
       </section>
       <NotVisible view={view} model={model} who={who} compact />
     </div>

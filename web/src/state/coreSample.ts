@@ -241,6 +241,7 @@ export interface LedgerRow {
   idle: boolean;
 }
 export interface Ledger {
+  total: number;
   /** Servers that are up (connected, configured, used, pending), most tokens first, then most tools. */
   rows: LedgerRow[];
   /** Servers that are not up: they load nothing. */
@@ -261,10 +262,21 @@ export function mcpCalls(view: ContextView): Map<string, number> {
   const byKey = new Map(l.mcp.servers.map((s) => [mcpKey(s.name), s.name]));
   for (const c of l.tool_calls) {
     const m = /^mcp__(.+?)__/.exec(c.name);
-    const name = c.server ?? (m ? byKey.get(m[1]) ?? m[1] : null);
-    if (name) out.set(name, (out.get(name) ?? 0) + (c.calls > 0 ? c.calls : 0));
+    const key = c.server ?? m?.[1];
+    if (!key) continue;
+    const name = byKey.get(key) ?? key;
+    out.set(name, (out.get(name) ?? 0) + (c.calls > 0 ? c.calls : 0));
   }
   return out;
+}
+
+/** A server list can be empty after inspection, or absent because neither source knows the inventory. */
+export function mcpInventoryNote(view: ContextView | null, who: string): string | null {
+  if (!view) return "Reading context…";
+  if (!view.supported) return `Not reported by ${who}`;
+  if (!view.latest) return view.live ? "Waiting for the first context snapshot" : "No context snapshot recorded";
+  if (view.origins?.mcp === "none") return `Not reported by ${who}`;
+  return null;
 }
 
 export function mcpLedger(view: ContextView): Ledger {
@@ -282,7 +294,7 @@ export function mcpLedger(view: ContextView): Ledger {
   }
   rows.sort((a, b) => b.tokens - a.tokens || b.tools - a.tools || b.calls - a.calls || a.name.localeCompare(b.name));
   const idle = rows.filter((r) => r.idle);
-  return { rows, down, called: rows.filter((r) => r.calls > 0).length, idle: idle.length, idleTokens: idle.reduce((a, r) => a + r.tokens, 0) };
+  return { total: servers.length, rows, down, called: servers.filter((s) => (calls.get(s.name) ?? 0) > 0).length, idle: idle.length, idleTokens: idle.reduce((a, r) => a + r.tokens, 0) };
 }
 
 // ---- what nobody reports: ONE line ---------------------------------------------------------------------------------

@@ -279,17 +279,20 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
   const calls = l?.tool_calls ?? [];
   const toks = l?.messages.tools_by_type ?? [];
   const agg = new Map<string, ToolRow>();
-  // the agent's per-tool tokens when it reports them; else aura's estimates (marked)
-  const agentToks = toks.some((t) => t.tokens > 0);
-  const est = !agentToks && calls.some((c) => c.est && (c.call_tokens ?? 0) + (c.result_tokens ?? 0) > 0);
+  // Aura can fill both the in-context message breakdown and the session-wide call estimates.
+  // Prefer the call estimates for session totals unless the breakdown came from the agent.
+  const hasBreakdown = toks.some((t) => t.tokens > 0);
+  const hasCallEstimates = calls.some((c) => c.est && (c.call_tokens ?? 0) + (c.result_tokens ?? 0) > 0);
+  const useCallEstimates = hasCallEstimates && (!hasBreakdown || v.origins?.tools !== "agent");
+  const est = useCallEstimates || (hasBreakdown && v.origins?.tools === "aura");
   const bump = (name: string, c: number, t: number) => {
     const label = mcpToolLabel(name, servers);
     const r = agg.get(label) ?? { label, calls: 0, tokens: 0, est };
     r.calls += c; r.tokens += t;
     agg.set(label, r);
   };
-  for (const c of calls) bump(c.name, c.calls, est && c.est ? (c.call_tokens ?? 0) + (c.result_tokens ?? 0) : 0);
-  if (agentToks) for (const t of toks) bump(t.name, 0, t.tokens);
+  for (const c of calls) bump(c.name, c.calls, useCallEstimates && c.est ? (c.call_tokens ?? 0) + (c.result_tokens ?? 0) : 0);
+  if (hasBreakdown && !useCallEstimates) for (const t of toks) bump(t.name, 0, t.tokens);
   const tools = [...agg.values()].sort((a, b) => b.calls - a.calls || b.tokens - a.tokens || a.label.localeCompare(b.label));
 
   const trims: Trim[] = [];
@@ -301,7 +304,7 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
     compactAt: threshold != null && max > 0 ? threshold / max : null,
     compaction: threshold != null,
     notReported: new Set(v.not_reported ?? []),
-    hasToolTokens: agentToks || est,
+    hasToolTokens: hasBreakdown || useCallEstimates,
     toolTokensEst: est,
     stack,
     messagesRows,
@@ -320,7 +323,7 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
       mcpLive: status.connected + status.needsAuth + status.pending > 0,
     },
     tools,
-    toolsTokens: agentToks ? sum(toks.map((t) => t.tokens)) : sum(tools.map((t) => t.tokens)),
+    toolsTokens: sum(tools.map((t) => t.tokens)),
     mcp: {
       status, total: servers.length,
       inContext: (l?.mcp.tokens_loaded ?? 0) + (l?.mcp.tokens_instructions ?? 0),

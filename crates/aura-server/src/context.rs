@@ -113,11 +113,14 @@ struct ToolAcc {
 /// [`MAX_TURN_ROWS`] and [`MAX_IDS`].
 #[derive(Default, Debug)]
 pub(crate) struct ContextAgg {
+    pub(crate) inspection: crate::compactions::Inspection,
     latest: Option<Value>,
     /// The itemised lists behind the latest breakdown (MCP tools, skills, agents), kept apart from
     /// it: a driver sends them only when they changed, and the view never carries them (the layer
     /// drawers ask for one item at a time).
-    pub(crate) details: Option<Value>,
+    pub(crate) details: Option<Arc<Value>>,
+    /// Changes to the named inventory and per-item load states.
+    inventory_rev: u64,
     /// Breakdowns received.
     pub(crate) snapshots: u64,
     /// The last breakdowns that answered a request asked by id (`Command::ContextRequest`), with
@@ -282,14 +285,17 @@ impl ContextAgg {
 
     /// Fold one event row in.
     pub(crate) fn feed(&mut self, e: &Value) {
+        let old_inspection = self.inspection.rev;
+        self.inspection.feed(e);
         self.tally.feed(e);
         let t = e["t"].as_u64().unwrap_or(0);
         let changed = match e["type"].as_str().unwrap_or("") {
             "context_usage" => {
                 let mut snap = e["snapshot"].clone();
                 if let Some(d) = snap.as_object_mut().and_then(|o| o.remove("details")) {
-                    if !d.is_null() {
-                        self.details = Some(d);
+                    if !d.is_null() && self.details.as_deref() != Some(&d) {
+                        self.inventory_rev += 1;
+                        self.details = Some(Arc::new(d));
                     }
                 }
                 self.snapshots += 1;
@@ -356,7 +362,7 @@ impl ContextAgg {
             "exited" => true,
             _ => false,
         };
-        if changed {
+        if changed || self.inspection.rev != old_inspection {
             self.rev += 1;
         }
     }
@@ -626,9 +632,13 @@ fn mcp_of(calls: &[(&str, u64)], configured: &[String]) -> Value {
     })
 }
 
-/// The document without its series (what a push carries as `view`).
-fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Value {
-    let configured = d.mcp.clone().unwrap_or_default();
+/// Merge the current breakdown for the Context view or an individual drawer.
+pub(crate) fn breakdown(
+    sc: &ContextAgg,
+    agent: &str,
+    d: &Derived,
+) -> (Value, Value, Vec<&'static str>) {
+    let complete = agent == CLAUDE;
     let calls = sc.calls();
     let fill = crate::context_derive::Fill {
         used: sc.used,
@@ -639,19 +649,16 @@ fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Valu
             .iter()
             .map(|(n, c)| json!({"name": n, "calls": c}))
             .collect(),
-        mcp: mcp_of(&calls, &configured),
-        mcp_known: d.mcp.is_some() || calls.iter().any(|(t, _)| mcp_server_of(t).is_some()),
+        mcp: if complete {
+            Value::Null
+        } else {
+            mcp_of(&calls, d.mcp.as_deref().unwrap_or_default())
+        },
+        mcp_known: !complete
+            && (d.mcp.is_some() || calls.iter().any(|(t, _)| mcp_server_of(t).is_some())),
     };
-    let complete = agent == CLAUDE;
     let (mut latest, mut origins, not_reported) =
         crate::context_derive::merge(complete, sc.latest.as_ref(), &fill, &sc.tally, d);
-    // the page's headline source: the agent's own breakdown (Claude; qwen's /context), else aura's
-    // stack of what the agent and aura know (each section's own source is in `origins`)
-    let origin = if complete || origins["categories"] == "agent" {
-        "agent"
-    } else {
-        "aura"
-    };
     sc.annotate(&mut latest, origins["tools"] == "agent");
     // per-tool tokens aura estimated are aura's, whoever reported the rest
     if latest["tool_calls"]
@@ -660,6 +667,19 @@ fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Valu
     {
         origins["tools"] = json!("aura");
     }
+    (latest, origins, not_reported)
+}
+
+/// The document without its series (what a push carries as `view`).
+pub(crate) fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Value {
+    let (latest, origins, not_reported) = breakdown(sc, agent, d);
+    // the page's headline source: the agent's own breakdown (Claude; qwen's /context), else aura's
+    // stack of what the agent and aura know (each section's own source is in `origins`)
+    let origin = if agent == CLAUDE || origins["categories"] == "agent" {
+        "agent"
+    } else {
+        "aura"
+    };
     let running = sc.open.then(|| {
         json!({"turn": sc.turns + 1, "api_calls": sc.calls_in_turn,
                "tool_calls": sc.cur_calls, "mcp_calls": sc.cur_mcp})
@@ -679,6 +699,8 @@ fn head(sc: &ContextAgg, id: &str, agent: &str, live: bool, d: &Derived) -> Valu
         "turn_tools": sc.per_turn.iter().map(|(t, c, m)| json!({"turn": t, "calls": c, "mcp_calls": m})).collect::<Vec<_>>(),
         "versions": sc.versions,
         "rev": sc.rev,
+        "compactions_rev": sc.inspection.rev,
+        "inventory_rev": sc.inventory_rev,
         "changed_at": sc.changed_at,
     })
 }
@@ -825,7 +847,10 @@ impl Pusher {
     /// `true` (and a new revision) when what landed differs from what the pushes carried.
     fn landed_change(&mut self, lv: &Live) -> bool {
         let d = self.derived.now();
-        let changed = self.sent_derived.as_ref().is_some_and(|s| **s != *d);
+        let changed = self
+            .sent_derived
+            .as_ref()
+            .is_some_and(|s| !Arc::ptr_eq(s, &d) && **s != *d);
         if changed {
             lock(&lv.state).ctx.touch();
         }
@@ -904,16 +929,51 @@ pub(crate) fn stored(
     user_home: &std::path::Path,
     id: &str,
 ) -> Option<Value> {
-    let launch = recent::load(home).get(id).map(|r| r.launch.clone())?;
-    let s = |k: &str| launch[k].as_str().unwrap_or("").to_string();
-    let agent = s("agent");
-    let rows = transcript::read(home, id, 0, STORED_ROWS)
-        .map(|p| p.events)
-        .unwrap_or_default();
-    let d = derived(reg, &agent, &s("build"), &s("cwd"), user_home, home);
+    let launch = recent::load(home).get(id)?.launch.clone();
+    let field = |key: &str| launch[key].as_str().unwrap_or("");
+    let agent = field("agent");
+    let agg = archived_aggregate(home, id);
+    let d = derived(reg, agent, field("build"), field("cwd"), user_home, home);
+    Some(view(&agg, id, agent, false, &d))
+}
+
+/// Share the last archived session's aggregate across its overview and individual drawer reads.
+/// A growing recorder, or another Aura home, must never reuse a stale snapshot.
+pub(crate) fn archived_aggregate(home: &std::path::Path, id: &str) -> Arc<ContextAgg> {
+    use std::sync::Mutex;
+    type Key = (std::path::PathBuf, u64, std::time::SystemTime);
+    static LAST: Mutex<Option<(Key, Arc<ContextAgg>)>> = Mutex::new(None);
+    let key = transcript::path_of(home, id).and_then(|p| {
+        let m = transcript::metadata(home, id)?;
+        Some((p, m.len(), m.modified().ok()?))
+    });
+    if let Some((_, cached)) = lock(&LAST)
+        .as_ref()
+        .filter(|(k, _)| Some(k) == key.as_ref())
+    {
+        return cached.clone();
+    }
     let mut agg = ContextAgg::default();
-    rows.iter().for_each(|r| agg.feed(r));
-    Some(view(&agg, id, &agent, false, &d))
+    let mut offset = 0;
+    let mut remaining = STORED_ROWS;
+    while remaining > 0 {
+        let Some((rows, end)) = transcript::read_from(home, id, offset, remaining.min(512)) else {
+            break;
+        };
+        if end <= offset {
+            break;
+        }
+        offset = end;
+        remaining -= rows.len();
+        for row in &rows {
+            agg.feed(row);
+        }
+    }
+    let agg = Arc::new(agg);
+    if let Some(key) = key {
+        *lock(&LAST) = Some((key, agg.clone()));
+    }
+    agg
 }
 
 /// Follows a session's transcript as it grows (`aura sessions context <id> --watch`): the

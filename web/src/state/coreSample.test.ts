@@ -211,6 +211,17 @@ describe("the MCP ledger", () => {
     expect(g.down).toEqual({ needsAuth: 1, failed: 1, disabled: 0 });
     expect(g).toMatchObject({ called: 2, idle: 1, idleTokens: 14_135 });
   });
+  it("credits a call's server key to its displayed server, including a server since disabled", () => {
+    const g = mcpLedger(v([
+      { name: "My docs", status: "configured", tools: 1, tokens: 10 },
+      { name: "old", status: "disabled", tools: 0, tokens: 0 },
+    ], [
+      { name: "read", server: "My_docs", calls: 2 },
+      { name: "mcp__old__read", calls: 1 },
+    ]));
+    expect(g.rows).toMatchObject([{ name: "My docs", calls: 2, idle: false }]);
+    expect(g).toMatchObject({ total: 2, called: 2, idle: 0 });
+  });
   it("no servers: an empty ledger", () => {
     expect(mcpLedger(v([], []))).toMatchObject({ rows: [], called: 0, idle: 0 });
   });

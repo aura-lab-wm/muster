@@ -30,12 +30,17 @@ pub fn home() -> PathBuf {
 /// Expand a leading `~/` (or a bare `~`; also `~\` on Windows). Nothing else is expanded: no
 /// `$VAR`, no `%VAR%`, no globs.
 pub fn expand(p: &str) -> PathBuf {
+    expand_in(p, &home())
+}
+
+/// Expand a path relative to the user home configured for a session.
+pub fn expand_in(p: &str, user_home: &Path) -> PathBuf {
     if p == "~" {
-        home()
+        user_home.to_owned()
     } else if let Some(rest) = p.strip_prefix("~/") {
-        home().join(rest)
+        user_home.join(rest)
     } else if let Some(rest) = cfg!(windows).then(|| p.strip_prefix("~\\")).flatten() {
-        home().join(rest)
+        user_home.join(rest)
     } else {
         PathBuf::from(p)
     }

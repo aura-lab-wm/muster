@@ -35,6 +35,8 @@
   cfgwrongprov  like cfgmodel, but set_config_option answers the right id under another provider
   cfgonlyother  the model is offered only under another provider
   cfglong   like cfgmodel, but set_config_option answers a 3-element identity
+  refreshmodels      replaces the available model list during a turn
+  plaincfgrefresh    replaces the model selector ID and choices during a turn
   setdeny   (plain agent) session/set_model answers an error
   setwrong  (plain agent) session/set_model answers ok but names another model in its reply
   plaincfg  the model is a config option with plain values (fake-model-1 current, fake-model-2, banned-looking ids excluded);
@@ -304,6 +306,14 @@ while True:
         if mode == "pfstub":
             out({"jsonrpc": "2.0", "id": pid, "error": {"code": -32603, "message": "upstream said 429 rate limit, retry later"}})
             continue
+        if mode == "refreshmodels":
+            update(SID, {"sessionUpdate": "available_models_update",
+                         "availableModels": [{"modelId": "fake-model-1"}, {"modelId": "new-model"}]})
+        if mode == "plaincfgrefresh":
+            opts = PCFG("fake-model-1")
+            opts[0]["id"] = "updated-model-selector"
+            opts[0]["options"][1]["value"] = "new-model"
+            update(SID, {"sessionUpdate": "config_option_update", "configOptions": opts})
         if mode == "metaban":
             update(SID, {"sessionUpdate": "available_models_update", "availableModels": [{"modelId": "fake-model-1", "name": sys.argv[3].upper()}]})
         if mode == "metaban2":

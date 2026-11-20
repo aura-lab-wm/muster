@@ -173,7 +173,7 @@ function ContextShell({ id }: { id: string }) {
   const { toast } = useStore();
   return (
     <div className={`app cx-app t-${theme}`}>
-      <ContextScreen id={id} />
+      <ContextScreen key={id} id={id} />
       <ToastStack toast={toast} />
     </div>
   );

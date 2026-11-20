@@ -3,6 +3,7 @@
 
   turn      thread/start, turn/start, reasoning + message deltas, a command item with output, a file
             change, a plan, token usage, rate limits and turn/completed
+  completedreasoning  adds a reasoning summary that arrives only in the completed item
   approval  asks item/commandExecution/requestApproval first and reports the decision
   crash     starts the turn and dies (exit 5)
   failed    turn/completed with status failed
@@ -63,6 +64,11 @@ CTX = mode in ("ctx", "ctxslow", "compact", "ctxcalls")
 CTXERR = mode == "ctxerr"
 HOME = "/fake-codex-home"
 skills_asked = 0
+
+
+def item_id(base):
+    # Keep the first turn's golden IDs. Each new operation has its own ID in the thread.
+    return base if turns == 1 else f"{base}-{turns}"
 
 
 def server(name, runtime, auth, tools, tools_error=None):
@@ -140,42 +146,50 @@ while True:
             continue
         out({"id": msg["id"], "result": {"turn": {"id": turn_id, "status": "inProgress", "items": []}}})
         note("turn/started", {"threadId": TID, "turn": {"id": turn_id, "status": "inProgress"}})
-        note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "userMessage", "id": "u1"}})
+        note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "userMessage", "id": item_id("u1")}})
         if mode == "crash":
             os._exit(5)
         if mode in ("reroute", "reroutesame"):
             to = thread_model if mode == "reroutesame" else (sys.argv[3] if len(sys.argv) > 3 else "gpt-fake-rerouted")
             note("model/rerouted", {"threadId": TID, "turnId": turn_id, "fromModel": thread_model, "toModel": to,
                                     "reason": "highRiskCyberActivity"})
-        note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "reasoning", "id": "r1", "content": [], "summary": []}})
-        note("item/reasoning/summaryTextDelta", {"threadId": TID, "turnId": turn_id, "itemId": "r1", "summaryIndex": 0, "delta": "thinking"})
-        note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "reasoning", "id": "r1", "content": [], "summary": ["thinking"]}})
+        note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "reasoning", "id": item_id("r1"), "content": [], "summary": []}})
+        note("item/reasoning/summaryTextDelta", {"threadId": TID, "turnId": turn_id, "itemId": item_id("r1"), "summaryIndex": 0, "delta": "thinking"})
+        note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "reasoning", "id": item_id("r1"), "content": [], "summary": ["thinking"]}})
+        if mode == "completedreasoning":
+            note("item/completed", {"threadId": TID, "turnId": turn_id,
+                                    "item": {"type": "reasoning", "id": item_id("r2"), "content": [],
+                                             "summary": ["first paragraph", "second paragraph"]}})
         if mode == "ctxslow":
             first = {"inputTokens": 19800, "cachedInputTokens": 15000, "cacheWriteInputTokens": 0, "outputTokens": 200, "reasoningOutputTokens": 120, "totalTokens": 20000}
             note("thread/tokenUsage/updated", {"threadId": TID, "turnId": turn_id, "tokenUsage": {"total": dict(first), "last": first, "modelContextWindow": 258400}})
             import time
             time.sleep(1.5)
         if mode == "compact":
-            note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "contextCompaction", "id": "cc1"}})
-            note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "contextCompaction", "id": "cc1"}})
+            note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "contextCompaction", "id": item_id("cc1")}})
+            note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "contextCompaction", "id": item_id("cc1")}})
         if mode == "approval":
             out({"id": 100, "method": "item/commandExecution/requestApproval", "params": {
-                "threadId": TID, "turnId": turn_id, "itemId": "c1", "startedAtMs": 1, "command": "rm -r build", "reason": "needs write"}})
+                "threadId": TID, "turnId": turn_id, "itemId": item_id("c1"), "startedAtMs": 1, "command": "rm -r build", "reason": "needs write"}})
             while True:
                 nxt = read()
                 if nxt.get("id") == 100:
-                    note("item/agentMessage/delta", {"threadId": TID, "turnId": turn_id, "itemId": "m0", "delta": "decision:" + nxt["result"]["decision"]})
-                    note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "agentMessage", "id": "m0", "text": "decision:" + nxt["result"]["decision"]}})
+                    note("item/agentMessage/delta", {"threadId": TID, "turnId": turn_id, "itemId": item_id("m0"), "delta": "decision:" + nxt["result"]["decision"]})
+                    note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "agentMessage", "id": item_id("m0"), "text": "decision:" + nxt["result"]["decision"]}})
                     break
-        note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "agentMessage", "id": "m1", "text": ""}})
-        note("item/agentMessage/delta", {"threadId": TID, "turnId": turn_id, "itemId": "m1", "delta": "po"})
-        note("item/agentMessage/delta", {"threadId": TID, "turnId": turn_id, "itemId": "m1", "delta": "ng\nline2"})
-        note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "agentMessage", "id": "m1", "text": "pong\nline2"}})
-        note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "commandExecution", "id": "c2", "command": "ls", "cwd": "/work", "status": "inProgress", "commandActions": []}})
-        note("item/commandExecution/outputDelta", {"threadId": TID, "turnId": turn_id, "itemId": "c2", "delta": "a.txt\n"})
-        note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "commandExecution", "id": "c2", "command": "ls", "cwd": "/work", "status": "completed", "exitCode": 0, "aggregatedOutput": "a.txt\n", "commandActions": []}})
-        note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "fileChange", "id": "f1", "status": "inProgress", "changes": [{"path": "/work/a.txt", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-one\n+two\n"}]}})
-        note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "fileChange", "id": "f1", "status": "completed", "changes": [{"path": "/work/a.txt", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-one\n+two\n"}]}})
+        note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "agentMessage", "id": item_id("m1"), "text": ""}})
+        note("item/agentMessage/delta", {"threadId": TID, "turnId": turn_id, "itemId": item_id("m1"), "delta": "po"})
+        note("item/agentMessage/delta", {"threadId": TID, "turnId": turn_id, "itemId": item_id("m1"), "delta": "ng\nline2"})
+        note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "agentMessage", "id": item_id("m1"), "text": "pong\nline2"}})
+        shell_start = {"threadId": TID, "turnId": turn_id, "item": {"type": "commandExecution", "id": item_id("c2"), "command": "ls", "cwd": "/work", "status": "inProgress", "commandActions": []}}
+        note("item/started", shell_start)
+        if mode == "tools":
+            # A repeated notification for this item is still one call.
+            note("item/started", shell_start)
+        note("item/commandExecution/outputDelta", {"threadId": TID, "turnId": turn_id, "itemId": item_id("c2"), "delta": "a.txt\n"})
+        note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "commandExecution", "id": item_id("c2"), "command": "ls", "cwd": "/work", "status": "completed", "exitCode": 0, "aggregatedOutput": "a.txt\n", "commandActions": []}})
+        note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "fileChange", "id": item_id("f1"), "status": "inProgress", "changes": [{"path": "/work/a.txt", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-one\n+two\n"}]}})
+        note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "fileChange", "id": item_id("f1"), "status": "completed", "changes": [{"path": "/work/a.txt", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-one\n+two\n"}]}})
         if mode == "tools":
             note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "mcpToolCall", "id": "k1-%d" % turns, "server": "fake docs", "tool": "read_page", "status": "inProgress", "arguments": {}}})
             note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "mcpToolCall", "id": "k1-%d" % turns, "server": "fake docs", "tool": "read_page", "status": "completed", "arguments": {}}})

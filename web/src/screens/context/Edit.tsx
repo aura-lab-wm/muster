@@ -2,12 +2,15 @@
 // horizons v1 v2 v3) and the layer drawer that any core-sample layer or ledger row opens (the system prompt, an MCP
 // server's tools with their tokens, skills, custom agents, commands, memory files, the versions). The same bar and
 // drawers for every agent: what an agent cannot change yet says so in place. Data: crates/aura-server/src/ctxedit.rs.
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api/client";
 import { useEscape } from "../../components/overlay";
 import type { ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextView, EditCap } from "../../api/types";
 import { emptyPending, isEmpty, mcpPending, pendingSummary, toggleMcp, type LayerRef } from "../../state/contextEdit";
+import { mcpInventoryNote } from "../../state/coreSample";
 import { tk } from "../../state/contextModel";
+
+const Inventory = lazy(() => import("./Inventory").then(({ Inventory }) => ({ default: Inventory })));
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const pl = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -159,18 +162,15 @@ export function EditBar({ e, who, live, running, compact = false, viewLoaded = t
 // ---- the drawer ---------------------------------------------------------------------------------------------------
 
 function useItem(id: string, kind: string | null, name: string, deps: unknown): { item: ContextItemDoc | null; err: string | null } {
-  const [st, setSt] = useState<{ item: ContextItemDoc | null; err: string | null }>({ item: null, err: null });
-  const key = `${kind}\u0000${name}`;
-  const shown = useRef(key);
+  const key = JSON.stringify([id, kind, name]);
+  const [st, setSt] = useState<{ key: string; item: ContextItemDoc | null; err: string | null } | null>(null);
   useEffect(() => {
     if (!kind) return;
     let gone = false;
-    // a new layer starts empty; the same layer read again (the context moved) keeps what it shows until the answer
-    if (shown.current !== key) { shown.current = key; setSt({ item: null, err: null }); }
-    api.contextItem(id, kind, name).then((item) => { if (!gone) setSt({ item, err: null }); }, (e) => { if (!gone) setSt({ item: null, err: errText(e) }); });
+    api.contextItem(id, kind, name).then((item) => { if (!gone) setSt({ key, item, err: null }); }, (e) => { if (!gone) setSt({ key, item: null, err: errText(e) }); });
     return () => { gone = true; };
   }, [id, kind, name, key, deps]);
-  return st;
+  return st?.key === key ? st : { item: null, err: null };
 }
 
 function Change({ cap, who, children }: { cap: EditCap | undefined; who: string; children?: ReactNode }) {
@@ -182,7 +182,7 @@ function Change({ cap, who, children }: { cap: EditCap | undefined; who: string;
   );
 }
 
-const TITLE: Record<LayerRef["kind"], string> = { system_prompt: "System prompt", mcp: "MCP server", mcp_all: "MCP servers", skills: "Skills", agents: "Custom agents", commands: "Commands", memory: "Memory files", turn: "Turn", versions: "Versions" };
+const TITLE: Record<LayerRef["kind"], string> = { system_prompt: "System prompt", mcp: "MCP server", mcp_all: "MCP servers", skills: "Skills", agents: "Custom agents", commands: "Commands", memory: "Memory files", turn: "Turn", category: "Context", versions: "Versions" };
 
 export function LayerDrawer({ id, view, who, at, onClose, onOpen }: { id: string; view: ContextView | null; who: string; at: LayerRef; onClose: () => void; onOpen: (r: LayerRef) => void }) {
   const e = useContext(EditCtx)!;
@@ -194,13 +194,22 @@ export function LayerDrawer({ id, view, who, at, onClose, onOpen }: { id: string
     const b = back.current;
     return () => { if (b instanceof HTMLElement && b.isConnected) b.focus(); };
   }, []);
-  const title = at.kind === "mcp" ? at.name : at.kind === "turn" ? at.label : at.kind === "memory" && at.name ? at.name.replace(/^.*[\\/]/, "") : TITLE[at.kind];
+  const title = at.kind === "mcp" ? at.name : (at.kind === "turn" || at.kind === "category") ? at.label : at.kind === "memory" && at.name ? at.name.replace(/^.*[\\/]/, "") : TITLE[at.kind];
   return (
     <div className="cx-drawer-wrap">
       <div className="cx-scrim" onClick={onClose} aria-hidden="true" />
-      <aside ref={ref} className="cx-drawer" role="dialog" aria-modal="true" aria-label={`${TITLE[at.kind]}: ${title}`} data-testid="layer-drawer">
+      <aside ref={ref} className="cx-drawer" role="dialog" aria-modal="true" aria-label={`${TITLE[at.kind]}: ${title}`} data-testid="layer-drawer" onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        const nodes = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), summary, a[href], [tabindex="0"]')]
+          .filter(el => el.getClientRects().length > 0);
+        const end = event.shiftKey ? nodes[0] : nodes.at(-1);
+        if (end && document.activeElement === end) {
+          event.preventDefault();
+          (event.shiftKey ? nodes.at(-1) : nodes[0])?.focus();
+        }
+      }}>
         <header className="dr-hd">
-          <span className="lab">{TITLE[at.kind]}</span>
+          {title !== TITLE[at.kind] && <span className="lab">{TITLE[at.kind]}</span>}
           <b className={at.kind === "mcp" || at.kind === "memory" ? "code" : undefined}>{title}</b>
           <button type="button" className="dr-x" aria-label="Close" onClick={onClose}>
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
@@ -217,19 +226,27 @@ export function LayerDrawer({ id, view, who, at, onClose, onOpen }: { id: string
 function DrawerBody({ id, view, who, at, e, onOpen }: { id: string; view: ContextView | null; who: string; at: LayerRef; e: EditApi; onOpen: (r: LayerRef) => void }) {
   const live = view?.live ?? false;
   const caps = e.doc?.caps ?? undefined;
-  const kind = at.kind === "mcp" ? "mcp" : at.kind === "system_prompt" ? "system_prompt" : at.kind === "skills" ? "skills" : at.kind === "agents" ? "agents" : at.kind === "commands" ? "commands" : at.kind === "memory" && at.name ? "memory" : null;
+  const kind = at.kind === "mcp" ? "mcp" : at.kind === "system_prompt" ? "system_prompt" : at.kind === "memory" && at.name ? "memory" : null;
   const name = at.kind === "mcp" || at.kind === "memory" ? at.name : "";
-  const { item, err } = useItem(id, live ? kind : null, name, view?.latest?.total);
-  const [detail, setDetail] = useState<string | null>(null);
-  useEffect(() => setDetail(null), [at]);
+  const { item, err } = useItem(id, view && (live || kind !== "system_prompt") ? kind : null, name, view?.latest?.total);
+  if (at.kind === "skills" || at.kind === "commands" || at.kind === "agents") {
+    const cap = at.kind === "agents" ? caps?.agents : caps?.skills;
+    return <><Suspense fallback={<p className="dr-p" role="status">Reading inventory…</p>}><Inventory id={id} view={view} who={who} groupKey={at.kind} /></Suspense>
+      {live && <Change cap={cap} who={who}>{at.kind !== "agents" && <SkillsToggle e={e} />}</Change>}</>;
+  }
   if (at.kind === "versions") return <Versions e={e} who={who} live={live} running={!!view?.running} focus={at.n} />;
+  if (at.kind === "category") return <dl className="dr-kv"><dt>In context</dt><dd>{tk(at.tokens)} tokens</dd></dl>;
   if (at.kind === "turn") return <><p className="dr-p">{tk(at.tokens)} added to the context by this turn: its prompt, the agent's answer and its tool calls and results.</p><Change cap={{ ok: false, why: "a turn's messages are the conversation itself: nothing to switch off" }} who={who} /></>;
   if (at.kind === "mcp_all") return <McpAll view={view} e={e} who={who} onOpen={onOpen} />;
   if (at.kind === "memory" && !at.name) {
     const files = view?.latest?.memory_files ?? [];
     return <><div className="dr-list">{files.map((f) => <button type="button" className="dr-row" key={f.path} onClick={() => onOpen({ kind: "memory", name: f.path })}><span className="nm code">{f.path}</span><span className="dt">{f.kind}</span><span className="num">{tk(f.tokens)}</span></button>)}{files.length === 0 && <p className="dr-p">No memory file reported</p>}</div><Change cap={caps?.memory} who={who} /></>;
   }
-  if (!live) return <p className="dr-p">The session has ended: aura reads a layer's details only from a live session.</p>;
+  if (!view) return <p className="dr-p">Reading context…</p>;
+  if (!live && at.kind === "system_prompt") {
+    const tokens = view.latest?.categories.find((c) => c.id === "system_prompt")?.tokens;
+    return <>{tokens != null && <dl className="dr-kv"><dt>In context</dt><dd>{tk(tokens)} tokens</dd></dl>}<p className="dr-p">This session has ended. Prompt text is unavailable.</p></>;
+  }
   if (err) return <p className="dr-p err">{err}</p>;
   if (!item) return <p className="dr-p">Reading…</p>;
   switch (item.kind) {
@@ -245,36 +262,18 @@ function DrawerBody({ id, view, who, at, e, onOpen }: { id: string; view: Contex
       const loaded = item.tools.filter((t) => t.loaded).reduce((a, t) => a + t.tokens, 0);
       const deferred = item.tools.filter((t) => !t.loaded).reduce((a, t) => a + t.tokens, 0);
       return <>
-        <dl className="dr-kv"><dt>Status</dt><dd>{item.server.status}</dd><dt>Tools</dt><dd>{item.tools_known ? pl(item.tools.length, "tool") : `${item.server.tools || "–"} (no per-tool list)`}</dd><dt>In context</dt><dd>{tk(loaded + item.instructions_tokens)} ({tk(loaded)} tools · {tk(item.instructions_tokens)} instructions)</dd><dt>On demand</dt><dd>{tk(deferred)} deferred</dd><dt>Calls</dt><dd>{item.calls} this session</dd></dl>
+        <dl className="dr-kv"><dt>Status</dt><dd>{item.server.status}</dd><dt>Tools</dt><dd>{item.tools_known ? pl(item.tools.length, "tool") : item.server.tools > 0 ? `${pl(item.server.tools, "tool")} (no per-tool list)` : "Not reported"}</dd><dt>In context</dt><dd>{item.tools_known ? `${tk(loaded + item.instructions_tokens)} (${tk(loaded)} tools · ${tk(item.instructions_tokens)} instructions)` : item.server.tokens > 0 ? tk(item.server.tokens) : "Not reported"}</dd><dt>On demand</dt><dd>{item.tools_known ? `${tk(deferred)} deferred` : "Not reported"}</dd><dt>Calls</dt><dd>{item.calls} this session</dd></dl>
         <div className="dr-list">{item.tools.map((t) => <div className="dr-row static" key={t.name}><span className="nm code">{t.name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "")}</span><span className="dt">{t.loaded ? "loaded" : "deferred"}</span><span className="num">{tk(t.tokens)}</span></div>)}</div>
-        <Change cap={item.change} who={who}>
+        {live && <Change cap={item.change} who={who}>
           <button type="button" className={`cx-btn${p ? " on" : ""}`} aria-pressed={!!p} onClick={() => e.setPending(toggleMcp(e.pending, item.name, off))}>{p ? `Pending: switch ${p}` : off ? "Switch on" : "Switch off"}</button>
-        </Change>
+        </Change>}
       </>;
     }
-    case "skills": case "agents": {
-      const isSk = item.kind === "skills";
-      return <>
-        <dl className="dr-kv"><dt>Loaded</dt><dd>{item.count ? `${pl(item.count.count, isSk ? "skill" : "agent")} · ${tk(item.count.tokens)}` : "not reported"}</dd></dl>
-        {detail && <SkillDetail id={id} kind={isSk ? "skill" : "agent"} name={detail} />}
-        <div className="dr-list">{item.items.map((x) => <button type="button" className={`dr-row${detail === x.name ? " on" : ""}`} key={x.name} onClick={() => setDetail(x.name)}><span className="nm">{x.name}</span><span className="dt">{x.source}</span><span className="num">{tk(x.tokens)}</span></button>)}{!item.listed && <p className="dr-p">{who} reports no list, only the count</p>}</div>
-        <Change cap={item.change} who={who}>{isSk && <SkillsToggle e={e} />}</Change>
-      </>;
-    }
-    case "commands":
-      return <><dl className="dr-kv"><dt>Loaded</dt><dd>{item.count ? `${pl(item.count.count, "command")} · ${tk(item.count.tokens)}` : "not reported"}</dd></dl><p className="dr-p">{item.note}</p><Change cap={item.change} who={who}><SkillsToggle e={e} /></Change></>;
     case "memory":
-      return <><dl className="dr-kv"><dt>Path</dt><dd className="code">{item.file.path}</dd><dt>Kind</dt><dd>{item.file.kind}</dd><dt>In context</dt><dd>{tk(item.file.tokens)}</dd></dl>{item.content != null ? <pre className="dr-pre">{item.content}</pre> : <p className="dr-p">{item.content_note}</p>}<Change cap={item.change} who={who} /></>;
+      return <><dl className="dr-kv"><dt>Path</dt><dd className="code">{item.file.path}</dd><dt>Kind</dt><dd>{item.file.kind}</dd><dt>In context</dt><dd>{tk(item.file.tokens)}</dd></dl>{item.content != null ? <>{!live && <h3>Current file contents</h3>}<pre className="dr-pre">{item.content}</pre></> : <p className="dr-p">{item.content_note}</p>}{live && <Change cap={item.change} who={who} />}</>;
     default:
       return null;
   }
-}
-
-function SkillDetail({ id, kind, name }: { id: string; kind: string; name: string }) {
-  const { item, err } = useItem(id, kind, name, null);
-  if (err) return <p className="dr-p err">{err}</p>;
-  if (!item || (item.kind !== "skill" && item.kind !== "agent")) return <p className="dr-p">Reading…</p>;
-  return <dl className="dr-kv sel"><dt>{item.item.name}</dt><dd>{item.description ?? "no description in its file"}</dd><dt>File</dt><dd className="code">{item.item.path || "–"}</dd><dt>Size</dt><dd>{tk(item.item.tokens)}</dd></dl>;
 }
 
 function SkillsToggle({ e }: { e: EditApi }) {
@@ -307,7 +306,7 @@ function PromptEdit({ e }: { e: EditApi }) {
 
 function McpAll({ view, e, who, onOpen }: { view: ContextView | null; e: EditApi; who: string; onOpen: (r: LayerRef) => void }) {
   const servers = useMemo(() => (view?.latest?.mcp.servers ?? []).slice().sort((a, b) => (a.status === "disabled" ? 1 : 0) - (b.status === "disabled" ? 1 : 0) || b.tokens - a.tokens), [view?.latest]);
-  const cap = e.doc?.caps?.mcp;
+  const cap = view?.live ? e.doc?.caps?.mcp : undefined;
   return <>
     <div className="dr-list">
       {servers.map((s) => {
@@ -324,7 +323,7 @@ function McpAll({ view, e, who, onOpen }: { view: ContextView | null; e: EditApi
           </div>
         );
       })}
-      {servers.length === 0 && <p className="dr-p">No MCP server reported</p>}
+      {servers.length === 0 && <p className="dr-p">{mcpInventoryNote(view, who) ?? "No MCP servers listed"}</p>}
     </div>
     <Change cap={cap} who={who} />
   </>;

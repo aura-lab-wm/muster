@@ -363,10 +363,15 @@ fn open_for_read(home: &Path, id: &str) -> Option<std::fs::File> {
     open_in_home(home, id, Open::Read).ok().flatten()
 }
 
+/// Metadata of the transcript opened with the same path checks as a replay.
+pub fn metadata(home: &Path, id: &str) -> Option<std::fs::Metadata> {
+    open_for_read(home, id)?.metadata().ok()
+}
+
 /// When the transcript of `id` was last written: the time of its last event. `None` = no
 /// transcript.
 pub fn modified(home: &Path, id: &str) -> Option<std::time::SystemTime> {
-    open_for_read(home, id)?.metadata().ok()?.modified().ok()
+    metadata(home, id)?.modified().ok()
 }
 
 /// Whether a transcript file exists for `id`.

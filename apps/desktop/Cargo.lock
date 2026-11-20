@@ -134,7 +134,9 @@ dependencies = [
  "same-file",
  "serde",
  "serde_json",
+ "serde_yaml",
  "tokio",
+ "toml 0.8.2",
  "windows-sys 0.59.0",
 ]
 

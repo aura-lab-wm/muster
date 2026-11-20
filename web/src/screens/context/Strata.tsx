@@ -9,7 +9,7 @@ import { LayerOpen } from "./Edit";
 import { fillColumns, growthGeometry, type TextItem } from "../../state/contextGeometry";
 import { contextModel, tk, type ContextModel } from "../../state/contextModel";
 import { coreGeometry, stepGeometry } from "../../state/coreGeometry";
-import { coreSample, headline, mcpLedger, notVisible, provOf, type Core, type Layer, type LayerKind, type Prov } from "../../state/coreSample";
+import { coreSample, headline, mcpInventoryNote, mcpLedger, notVisible, provOf, type Core, type Layer, type LayerKind, type Prov } from "../../state/coreSample";
 import { useSize } from "./useSize";
 
 /** A row that opens its layer's drawer (in the Context window; plain elsewhere). */
@@ -20,13 +20,6 @@ export function useOpener(): ((r: LayerRef) => { role: "button"; tabIndex: 0; on
     onClick: () => open(r),
     onKeyDown: (e: KeyboardEvent) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(r); } },
   })), [open]);
-}
-
-/** A start-ledger row's drawer: a memory file by its path, the rest by the layer's id. */
-function startRef(k: string, label: string, tokens: number): LayerRef {
-  if (k === "mem-more") return { kind: "memory", name: "" };
-  if (k.includes("/") || k.includes("\\") || k.startsWith("~")) return { kind: "memory", name: k };
-  return layerRefOf(k, label, tokens);
 }
 
 /** A ledger row's height (px), >= 28 px hit target, shared with Context.tsx and context.css. */
@@ -339,7 +332,7 @@ function Card({ cls, label, sum, children, testid }: { cls: string; label: strin
 const Sw = ({ kind, prov, alt = false }: { kind: LayerKind; prov: Prov; alt?: boolean }) => <i className={`cs-sw f-${family(kind)}${alt ? " alt" : ""}${prov === "estimate" ? " est" : ""}`} aria-hidden="true" />;
 const val = (n: number, prov: Prov) => `${prov === "estimate" ? "≈" : ""}${tk(n)}`;
 
-interface StartRow { k: string; kind: LayerKind; prov: Prov; name: ReactNode; detail?: string; tokens: number | null }
+interface StartRow { k: string; target?: LayerRef; kind: LayerKind; prov: Prov; name: ReactNode; detail?: string; tokens: number | null }
 const COVERED = new Set(["memory_files", "skills", "custom_agents", "slash_commands"]);
 
 /** What is in context before the first prompt, as ledger rows: bedrock, the other start layers (MCP, an unsplit
@@ -353,10 +346,10 @@ export function startRows(model: ContextModel | null, view: ContextView | null, 
   for (const l of core?.layers ?? []) if ((l.kind === "deposit" || l.kind === "start") && !COVERED.has(l.id)) rows.push({ k: l.id, kind: l.kind, prov: l.prov, name: l.label, tokens: l.tokens });
   const mem = model?.memory ?? [];
   const memShown = mem.length > 3 ? mem.slice(0, 2) : mem;
-  for (const f of memShown) rows.push({ k: f.path, kind: "deposit", prov: provOf(o?.memory, vo), name: <span className="code">{f.path.replace(/^.*[\\/]/, "")}</span>, detail: f.kind, tokens: f.tokens });
+  for (const f of memShown) rows.push({ k: `memory:${f.path}`, target: { kind: "memory", name: f.path }, kind: "deposit", prov: provOf(o?.memory, vo), name: <span className="code">{f.path.replace(/^.*[\\/]/, "")}</span>, detail: f.kind, tokens: f.tokens });
   if (mem.length > memShown.length) {
     const rest = mem.slice(memShown.length);
-    rows.push({ k: "mem-more", kind: "deposit", prov: provOf(o?.memory, vo), name: `+${plural(rest.length, "more memory file")}`, tokens: rest.reduce((a, f) => a + f.tokens, 0) });
+    rows.push({ k: "mem-more", target: { kind: "memory", name: "" }, kind: "deposit", prov: provOf(o?.memory, vo), name: `+${plural(rest.length, "more memory file")}`, tokens: rest.reduce((a, f) => a + f.tokens, 0) });
   }
   const layerIds = new Set((core?.layers ?? []).map((l) => l.id));
   const stat = (k: string, label: string, one: string, v: { count: number; tokens: number } | null, sec: string, id: string) => {
@@ -386,7 +379,7 @@ export const StartLedger = memo(function StartLedger({ model, view, core }: { mo
   return (
     <Card cls="cx-start" label="Before the first prompt" sum={core ? `${tk(total)} in context` : "waiting for turn 1"} testid="ledger-start">
       <div className="cx-rows fill">
-        {rows.map((r) => <div className={`cx-r${opener ? " act" : ""}`} key={r.k} {...(opener ? opener(startRef(r.k, typeof r.name === "string" ? r.name : r.k, r.tokens ?? 0)) : {})}><Sw kind={r.kind} prov={r.prov} /><span className="nm">{r.name}</span><span className="dt">{r.detail}</span><span className="num">{r.tokens == null ? "" : val(r.tokens, r.prov)}</span></div>)}
+        {rows.map((r) => <div className={`cx-r${opener ? " act" : ""}`} key={r.k} {...(opener ? opener(r.target ?? layerRefOf(r.k, typeof r.name === "string" ? r.name : r.k, r.tokens ?? 0)) : {})}><Sw kind={r.kind} prov={r.prov} /><span className="nm">{r.name}</span><span className="dt">{r.detail}</span><span className="num">{r.tokens == null ? "" : val(r.tokens, r.prov)}</span></div>)}
         {deferred > 0 && <div className={`cx-r${opener ? " act" : ""}`} {...(opener ? opener({ kind: "mcp_all" }) : {})}><i className="cs-sw ghost" aria-hidden="true" /><span className="nm">On demand</span><span className="dt">deferred, not in context</span><span className="num">{tk(deferred)}</span></div>}
         {empty && (model ? <div className="cx-none">Nothing reported for the session's start</div> : <>
           <div className="cx-r standby"><Sw kind="bedrock" prov="measured" /><span className="nm">System prompt &amp; tools</span><span className="dt">agent bedrock</span><span className="num">–</span></div>
@@ -412,10 +405,10 @@ export const TurnsLedger = memo(function TurnsLedger({ model, view, core }: { mo
   const shownTurns = turns.slice(0, nT);
   const restTurns = turns.slice(nT);
   const nTools = Math.max(0, max - shownTurns.length - (restTurns.length ? 1 : 0) - 1);
-  const totalCalls = model?.kpis.toolCalls ?? 0;
+  const totalCalls = model?.kpis.toolCalls;
   let ti = turns.length;
   return (
-    <Card cls="cx-turns" label="Turns and tools" sum={core ? `${plural(Math.max(model?.turn ?? 0, ...turns.map((l) => l.turns?.[1] ?? 0)), "turn")} · ${plural(totalCalls, "tool call")}` : "0 turns · 0 tool calls"} testid="ledger-turns">
+    <Card cls="cx-turns" label="Turns and tools" sum={core ? `${plural(Math.max(model?.turn ?? 0, ...turns.map((l) => l.turns?.[1] ?? 0)), "turn")}${totalCalls != null ? ` · ${plural(totalCalls, "tool call")}` : ""}` : "Awaiting counts"} testid="ledger-turns">
       <div className="cx-rows fill" ref={ref}>
         {shownTurns.map((l) => {
           const [c, m] = callsIn(l);
@@ -434,7 +427,7 @@ export const TurnsLedger = memo(function TurnsLedger({ model, view, core }: { mo
           <div className="cx-sub">Tools by calls</div>
           <div className="cx-r standby"><i className="cs-sw tool" aria-hidden="true" /><span className="nm">Tool &amp; MCP calls</span><span className="dt">counted per turn</span><span className="num">–</span></div>
         </>)}
-        {turns.length > 0 && tools.length === 0 && <div className="cx-none">No tool call this session</div>}
+        {turns.length > 0 && totalCalls === 0 && tools.length === 0 && <div className="cx-none">No tool call this session</div>}
       </div>
     </Card>
   );
@@ -447,7 +440,8 @@ export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxR
   const opener = useOpener();
   const [hd, { w }] = useSize<HTMLDivElement>();
   const [ref, { h }] = useSize<HTMLDivElement>();
-  const g = view?.latest ? mcpLedger(view) : null;
+  const note = mcpInventoryNote(view, who);
+  const g = view?.latest && !note ? mcpLedger(view) : null;
   const est = view ? provOf(view.origins?.mcp, view.origin) === "estimate" : false;
   const tokKnown = !!g?.rows.some((r) => r.tokens > 0);
   const cols = w >= 620 ? 2 : 1;
@@ -457,7 +451,7 @@ export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxR
   const columns = g ? fillColumns(g.rows, cols, per) : [];
   const shown = columns.reduce((a, c) => a + c.length, 0);
   const down = g ? [g.down.needsAuth && `${g.down.needsAuth} need login`, g.down.failed && `${g.down.failed} failed`, g.down.disabled && `${g.down.disabled} disabled`].filter(Boolean).join(" · ") : "";
-  const sum = !g ? "waiting for turn 1" : g.rows.length + g.down.needsAuth + g.down.failed + g.down.disabled === 0 ? `no MCP server for ${who}` : <>{plural(g.rows.length, "server")} up · <b>{g.called}</b> called · <b className={g.idle > 0 ? "idle" : undefined}>{g.idle}</b> never called{g.idleTokens > 0 ? ` · ${est ? "≈" : ""}${tk(g.idleTokens)} idle` : ""}</>;
+  const sum = !g ? note : g.total === 0 ? "0 servers" : <>{plural(g.total, "server")} · <b>{g.called}</b> called · <b className={g.idle > 0 ? "idle" : undefined}>{g.idle}</b> never called{g.idleTokens > 0 ? ` · ${est ? "≈" : ""}${tk(g.idleTokens)} idle` : ""}</>;
   return (
     <Card cls="cx-mcp" label="MCP: cost vs use" sum={sum} testid="ledger-mcp">
       <div ref={hd} className="cx-mhd" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
@@ -477,8 +471,8 @@ export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxR
             ))}
           </div>
         ))}
-        {g && g.rows.length === 0 && <div className="cx-none">{down ? "No server is up" : "No MCP server"}</div>}
-        {!g && <>
+        {g && g.rows.length === 0 && <div className="cx-none">{down ? "No server is up" : "No MCP servers listed"}</div>}
+        {!g && !view?.latest && view?.supported !== false && <>
           <div>
             <div className="cx-mr standby"><span className="nm"><i className="dot cf" aria-hidden="true" />Connected MCP servers</span><span className="cnt">–</span><span className="num">–</span><span className="num">–</span><span className="flag">after turn 1</span></div>
             {per >= 2 && <div className="cx-mr standby"><span className="nm"><i className="dot cf" aria-hidden="true" />Idle tool definitions</span><span className="cnt">–</span><span className="num">–</span><span className="num">–</span><span className="flag">cost vs calls</span></div>}
@@ -489,7 +483,7 @@ export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxR
           </div>}
         </>}
       </div>
-      <div className="cx-mfoot">{[g && g.rows.length > shown ? `+${g.rows.length - shown} more servers` : "", down ? `Not connected: ${down}` : "", g && !tokKnown && g.rows.length > 0 ? `tokens per server: not reported by ${who}` : "", !g ? `Connected servers, tool counts and idle context cost appear after ${who}'s first turn` : ""].filter(Boolean).join(" · ") || " "}</div>
+      <div className="cx-mfoot">{[g && g.rows.length > shown ? `+${g.rows.length - shown} more servers` : "", down ? `Not connected: ${down}` : "", g && !tokKnown && g.rows.length > 0 ? `tokens per server: not reported by ${who}` : ""].filter(Boolean).join(" · ") || " "}</div>
     </Card>
   );
 });

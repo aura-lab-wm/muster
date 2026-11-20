@@ -473,6 +473,11 @@ try {
   fs.mkdirSync(path.join(cxUser, ".claude"), { recursive: true });
   fs.mkdirSync(path.join(cxUser, ".grok", "skills", "commit"), { recursive: true });
   fs.writeFileSync(path.join(cxUser, ".grok", "skills", "commit", "SKILL.md"), "---\nname: commit\ndescription: write the commit message\n---\n");
+  fs.mkdirSync(path.join(cxUser, ".grok/commands/git"), { recursive: true });
+  fs.writeFileSync(path.join(cxUser, ".grok/commands/git/check.toml"), 'description = "Check project files"\n');
+  fs.mkdirSync(path.join(cxUser, ".grok/agents"), { recursive: true });
+  fs.writeFileSync(path.join(cxUser, ".grok/agents/reviewer.md"), "---\ndescription: Review project changes\n---\n");
+  fs.writeFileSync(path.join(cxUser, ".grok/config.toml"), "[mcp_servers.docs]\ncommand = 'docs'\n");
   // the status line runs only in a folder Claude Code marked trusted (~/.claude.json, the one boolean)
   // the key Claude Code writes: the real path, with forward slashes on Windows (its normalizePathForConfigKey)
   const ccKey = (p) => { const r = fs.realpathSync.native(p); return process.platform === "win32" ? r.replaceAll("\\", "/") : r; };
@@ -806,6 +811,52 @@ try {
   // the same bar for an agent that cannot change anything yet
   await cx.goto(`${cxOrigin}/#/context/${gid}`, { waitUntil: "networkidle" });
   await until(async () => /Not changeable for Grok yet/.test(await cx.getByTestId("edit-bar").innerText()), "Grok: not changeable yet, in place");
+  await cx.locator('[data-open="skills"]').first().click();
+  const localSkills = cx.getByTestId("layer-drawer");
+  await localSkills.getByText("Found locally", { exact: true }).waitFor();
+  await localSkills.getByRole("button", { name: /^commit/ }).click();
+  await localSkills.getByText("write the commit message", { exact: true }).waitFor();
+  await localSkills.getByLabel("Inventory detail").getByText("~/.grok/skills/commit/SKILL.md", { exact: true }).waitFor();
+  await localSkills.getByRole("button", { name: "Close", exact: true }).click();
+  await cx.goto(`${cxOrigin}/#/sessions/${gid}`, { waitUntil: "networkidle" });
+  await cx.locator(".sx-tape-in").click();
+  const skillsOpener = cx.getByRole("region", { name: "What fills it" }).getByRole("button", { name: /Skills/ });
+  await skillsOpener.click();
+  await localSkills.getByRole("searchbox", { name: "Search skills" }).fill("commit");
+  await localSkills.getByRole("button", { name: /^commit/ }).click();
+  await localSkills.getByLabel("Inventory detail").getByText("write the commit message", { exact: true }).waitFor();
+  await cx.keyboard.press("Escape");
+  assert.ok(await skillsOpener.evaluate(el => el === document.activeElement), "focus returns to the Skills layer");
+  await cx.goto(`${cxOrigin}/#/context/${gid}`, { waitUntil: "networkidle" });
+  // All three inspector sections share a scroll container and keep their state on section jumps.
+  const inspectorNav = cx.getByRole("navigation", { name: "Session inspector" });
+  await inspectorNav.getByRole("button", { name: "Latest inventory" }).click();
+  const sections = cx.locator(".ci-sections");
+  const skillSearch = sections.getByRole("searchbox", { name: "Search skills" });
+  await skillSearch.fill("commit");
+  assert.equal(await sections.locator(":scope > section").count(), 3);
+  await inspectorNav.getByRole("button", { name: "Context history" }).click();
+  await until(async () => sections.locator('[data-section="history"]').evaluate(el =>
+    Math.abs(el.getBoundingClientRect().top - el.parentElement.getBoundingClientRect().top) < 4), "jump to history");
+  await inspectorNav.getByRole("button", { name: "Trajectory" }).click();
+  await inspectorNav.getByRole("button", { name: "Latest inventory" }).click();
+  assert.equal(await skillSearch.inputValue(), "commit");
+  await inspectorNav.getByRole("button", { name: "Overview" }).click();
+  for (const [kind, entry, description] of [
+    ["commands", "git:check", "Check project files"],
+    ["agents", "reviewer", "Review project changes"],
+  ]) {
+    await cx.getByTestId("ledger-start").locator(`[data-open="${kind}"]`).click();
+    await localSkills.getByRole("button", { name: new RegExp(entry) }).click();
+    await localSkills.getByText(description, { exact: true }).waitFor();
+    await localSkills.getByRole("button", { name: "Close", exact: true }).click();
+  }
+  await cx.getByTestId("ledger-start").locator("[data-open=memory]").filter({ hasText: "AGENTS.md" }).first().click();
+  await localSkills.locator("pre").filter({ hasText: "Answer briefly." }).waitFor();
+  await localSkills.getByRole("button", { name: "Close", exact: true }).click();
+  await cx.getByTestId("ledger-mcp").locator("[data-open=mcp]").filter({ hasText: "docs" }).click();
+  await localSkills.getByText("Not reported", { exact: true }).first().waitFor();
+  await localSkills.getByRole("button", { name: "Close", exact: true }).click();
   await cx.goto(`${cxOrigin}/#/context/${cid}`, { waitUntil: "networkidle" });
   await bar.waitFor();
   // an MCP row opens its drawer: its tools with their tokens
@@ -1026,6 +1077,14 @@ try {
   await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
 
   step("an edit whose restart (and its recovery) lose the conversation stops edits and turns; Reconcile brings the original conversation back and turns go on (fake Claude that ignores its first two --resume)");
+  await closeSession(page, gid);
+  await cx.goto(`${cxOrigin}/#/context/${gid}`, { waitUntil: "networkidle" });
+  await cx.getByTestId("ledger-start").locator('[data-open="commands"]').click();
+  const endedCommands = cx.getByTestId("layer-drawer");
+  await endedCommands.getByText(/1 command · .* tokens/).waitFor();
+  await endedCommands.getByRole("button", { name: /^git:check/ }).click();
+  await endedCommands.getByLabel("Inventory detail").getByText("Check project files", { exact: true }).waitFor();
+  await endedCommands.getByText(/current configured folders/).waitFor();
   await cx.goto("about:blank");
   await stopCurrent();
   const nrUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));

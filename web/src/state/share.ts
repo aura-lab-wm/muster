@@ -7,18 +7,18 @@ import type { Acc, LiveCount } from "./tokest";
 
 const sameRow = (a: TraceRow, b: TraceRow) =>
   a === b || (a.id === b.id && a.n === b.n && a.kind === b.kind && a.title === b.title && a.target === b.target && a.startMs === b.startMs
-    && a.endMs === b.endMs && a.status === b.status && a.output === b.output && a.diff === b.diff);
+    && a.endMs === b.endMs && a.status === b.status && a.seq === b.seq && a.tool === b.tool && a.inferredEnd === b.inferredEnd && a.output === b.output && a.diff === b.diff);
 
 export function sameItem(a: Item, b: Item): boolean {
   if (a === b) return true;
   if (a.k !== b.k || a.turn !== b.turn) return false;
   switch (a.k) {
-    case "user": return b.k === "user" && a.text === b.text && a.steer === b.steer;
-    case "agent": return b.k === "agent" && a.text === b.text && a.done === b.done;
+    case "user": return b.k === "user" && a.text === b.text && a.steer === b.steer && a.t === b.t && a.seq === b.seq;
+    case "agent": return b.k === "agent" && a.text === b.text && a.done === b.done && a.startT === b.startT && a.lastT === b.lastT && a.seq === b.seq;
     case "trace": return b.k === "trace" && a.rows.length === b.rows.length && a.rows.every((r, i) => sameRow(r, b.rows[i]));
     case "diff": return b.k === "diff" && a.rowId === b.rowId && a.diff === b.diff;
-    case "note": return b.k === "note" && a.level === b.level && a.text === b.text;
-    case "version": return b.k === "version" && a.n === b.n && a.summary === b.summary && a.via === b.via && a.from === b.from;
+    case "note": return b.k === "note" && a.level === b.level && a.text === b.text && a.t === b.t && a.seq === b.seq;
+    case "version": return b.k === "version" && a.n === b.n && a.summary === b.summary && a.via === b.via && a.from === b.from && a.t === b.t && a.seq === b.seq;
   }
 }
 

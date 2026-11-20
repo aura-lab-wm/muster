@@ -33,10 +33,10 @@ proof = "PROVEN 2026-11-14 (script read) for the wrapper; `codex --version` = co
 
 [[builds]]
 name = "kira"
-description = "Codex through the kira launcher"
+description = "Codex 0.167.2 app-server rejects --profile"
 exec = ["~/.local/bin/codex-kira"]
-via = "~/.local/bin/codex-kira (109-byte launcher)"
-proof = "INFERRED: the launcher exists; its target was not read"
+via = "~/.local/bin/codex-kira sources ~/.codex/kira.env when present, then runs codex --profile kira"
+proof = "PROVEN 2026-11-19 from the launcher and codex-cli 0.167.2: --profile kira app-server exits before initialization. The regular and experimental thread/start schemas have no configuration-profile selector."
 
 # Read for server NAMES only. PROVEN 2026-11-16 on this Mac: the file exists and holds that table.
 [[mcp_config]]

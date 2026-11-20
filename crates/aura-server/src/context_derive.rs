@@ -635,11 +635,51 @@ const TTL: Duration = Duration::from_secs(20);
 const MAX_CACHED: usize = 64;
 
 type Key = (String, String, PathBuf, PathBuf, PathBuf);
-type Cache = Mutex<HashMap<Key, (Instant, Arc<Derived>)>>;
+type Slot = OnceLock<(Instant, Arc<Derived>)>;
+type Cache = Mutex<HashMap<Key, Arc<Slot>>>;
 
 fn cache() -> &'static Cache {
     static C: OnceLock<Cache> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(HashMap::new()))
+    C.get_or_init(Default::default)
+}
+
+/// The session pump, a Context view and its drawers can all request the same cold scan. Share
+/// that scan while allowing different working directories to be read independently.
+fn cached(cache: &Cache, key: Key, read: impl FnOnce() -> Derived) -> Arc<Derived> {
+    let slot = {
+        let mut entries = cache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(slot) = entries
+            .get(&key)
+            .filter(|slot| slot.get().is_none_or(|(at, _)| at.elapsed() < TTL))
+        {
+            slot.clone()
+        } else {
+            entries.remove(&key);
+            if entries.len() >= MAX_CACHED {
+                // Evict a completed scan first. At capacity, distinct concurrent scans can still
+                // run, but only the first MAX_CACHED in-flight entries occupy cache slots.
+                if let Some(oldest) = entries
+                    .iter()
+                    .filter_map(|(key, slot)| slot.get().map(|(at, _)| (key, at)))
+                    .min_by_key(|(_, at)| *at)
+                    .map(|(key, _)| key.clone())
+                {
+                    entries.remove(&oldest);
+                }
+            }
+            let slot = Arc::new(Slot::new());
+            if entries.len() < MAX_CACHED {
+                entries.insert(key, slot.clone());
+            }
+            slot
+        }
+    };
+    slot.get_or_init(|| {
+        let d = Arc::new(read());
+        (Instant::now(), d)
+    })
+    .1
+    .clone()
 }
 
 /// What the agent loads by itself in `cwd`, from its manifest (reused for [`TTL`]). Blocking:
@@ -659,14 +699,7 @@ pub(crate) fn derived(
         user_home.to_path_buf(),
         aura_home.to_path_buf(),
     );
-    if let Ok(c) = cache().lock() {
-        if let Some((at, d)) = c.get(&key) {
-            if at.elapsed() < TTL {
-                return d.clone();
-            }
-        }
-    }
-    let d = Arc::new(match reg.get(agent) {
+    cached(cache(), key, || match reg.get(agent) {
         Some(m) => ctxderive::derive(
             m.context.as_ref(),
             &m.mcp_config,
@@ -678,23 +711,55 @@ pub(crate) fn derived(
             },
         ),
         None => Derived::default(),
-    });
-    if let Ok(mut c) = cache().lock() {
-        if c.len() >= MAX_CACHED {
-            c.retain(|_, (at, _)| at.elapsed() < TTL);
-            if c.len() >= MAX_CACHED {
-                c.clear();
-            }
-        }
-        c.insert(key, (Instant::now(), d.clone()));
-    }
-    d
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use aura_core::event::{ContextCount, ContextFile};
+
+    #[test]
+    fn simultaneous_context_requests_share_the_scan_until_it_expires() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Barrier,
+        };
+        let cache = Cache::default();
+        let key = Key::default();
+        let calls = AtomicUsize::new(0);
+        let requests = Barrier::new(8);
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        requests.wait();
+                        cached(&cache, key.clone(), || {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            Derived::default()
+                        })
+                    })
+                })
+                .collect();
+            let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+            assert!(results
+                .iter()
+                .all(|result| Arc::ptr_eq(result, &results[0])));
+        });
+        assert_eq!(calls.into_inner(), 1);
+
+        let old = Arc::new(Derived::default());
+        cache.lock().unwrap().insert(
+            key.clone(),
+            Arc::new(Slot::from((Instant::now() - TTL, old.clone()))),
+        );
+        let refreshed = cached(&cache, key.clone(), Derived::default);
+        assert!(!Arc::ptr_eq(&refreshed, &old));
+        assert!(Arc::ptr_eq(
+            &refreshed,
+            &cached(&cache, key, || panic!("warm scan"))
+        ));
+    }
 
     fn fill(used: Option<u64>, size: Option<u64>, turns: u32) -> Fill {
         Fill {
@@ -720,6 +785,10 @@ mod tests {
                 count: 3,
                 tokens: 300,
             }),
+            memory_paths: Default::default(),
+            skill_items: Vec::new(),
+            agent_items: Vec::new(),
+            command_items: Vec::new(),
             agents: None,
             commands: Some(ContextCount {
                 count: 0,

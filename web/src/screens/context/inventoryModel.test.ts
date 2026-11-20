@@ -1,0 +1,46 @@
+import { describe, expect, it } from "vitest";
+import type { ContextItemDoc, ContextView } from "../../api/types";
+import codex from "../../fixtures/context-codex-sample.json";
+import { filteredRows, groups, inventoryRows, snapshotCount } from "./inventoryModel";
+
+const view = codex as unknown as ContextView;
+const skills = groups[0];
+type List = Extract<ContextItemDoc, { kind: "skills" | "agents" | "commands" }>;
+
+const inventory: List = {
+  kind: "skills", listed: true, list_origin: "agent", count_origin: "agent",
+  count: { count: 311, tokens: 6 }, change: { ok: false },
+  items: Array.from({ length: 311 }, (_, i) => ({
+    name: `skill-${i}`, source: "user", path: `~/skills/${i}/SKILL.md`,
+    loaded: i === 309 ? true : i === 308 ? false : null,
+    tokens: i === 309 ? 6 : null, tokens_estimated: i === 309,
+  })),
+};
+
+describe("latest context inventory", () => {
+  it("searches the complete inventory and uses only explicit load states", () => {
+    const rows = inventoryRows(view, skills, inventory);
+    expect(filteredRows(rows, "  /310/sKill.md ").map((r) => r.name)).toEqual(["skill-310"]);
+    expect(filteredRows(rows, "USER", true).map((r) => r.name)).toEqual(["skill-309"]);
+    expect(rows[308]).toMatchObject({ loaded: false, value: null });
+    expect(rows[309]).toMatchObject({ loaded: true, value: 6, estimatedListing: true });
+    expect(rows[310]).toMatchObject({ loaded: undefined, value: null });
+    expect(filteredRows(inventoryRows(view, skills, { ...inventory, list_origin: "aura" }), "", true)).toEqual([]);
+  });
+
+  it("uses complete memory paths for identically named files", () => {
+    const withMemory = { ...view, latest: { ...view.latest!, memory_files: [
+      { path: "~/AGENTS.md", kind: "User", tokens: 5 }, { path: "AGENTS.md", kind: "Project", tokens: 3 },
+    ] } };
+    const files = inventoryRows(withMemory, groups[1], null);
+    expect(files.map((r) => r.lookup)).toEqual(["~/AGENTS.md", "AGENTS.md"]);
+    expect(files[0].key).not.toBe(files[1].key);
+  });
+
+  it("keeps missing server lists and tool counts distinct from reported empty lists", () => {
+    const empty = { ...view, latest: { ...view.latest!, mcp: { ...view.latest!.mcp, servers: [] } } };
+    expect(snapshotCount({ ...empty, origins: { mcp: "none" } }, "mcp")).toBeNull();
+    expect(snapshotCount({ ...empty, origins: { mcp: "agent" } }, "mcp")).toBe(0);
+    expect(inventoryRows(view, groups[2], null)[0]).toMatchObject({ source: "configured", value: null });
+  });
+});

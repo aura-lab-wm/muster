@@ -456,6 +456,58 @@ async fn acp_cancel_ends_the_turn_with_stop_reason_cancelled() {
 }
 
 #[tokio::test]
+async fn acp_switch_uses_the_latest_advertised_models_and_option_id() {
+    for (mode, method) in [
+        ("refreshmodels", "session/set_model"),
+        ("plaincfgrefresh", "session/set_config_option"),
+    ] {
+        let mut r = rig(Kind::Acp);
+        r.driver.start(&r.spec(Kind::Acp, mode)).await.unwrap();
+        r.driver
+            .send(Command::Prompt { text: "hi".into() })
+            .await
+            .unwrap();
+        r.until(is_end).await;
+        r.driver
+            .send(Command::SetModel {
+                model: "fake-model-2".into(),
+            })
+            .await
+            .unwrap();
+        let reply = r
+            .until(|e| matches!(e.body, Body::Notice { .. } | Body::Error { .. }))
+            .await;
+        assert!(matches!(reply.last().unwrap().body, Body::Error { .. }));
+        assert!(r
+            .driver
+            .switch_model("fake-model-2".into(), None)
+            .await
+            .is_err());
+        assert_eq!(
+            r.driver
+                .switch_model("new-model".into(), None)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("new-model")
+        );
+        let changes: Vec<_> = r
+            .logged()
+            .into_iter()
+            .filter(|m| m["method"] == method)
+            .collect();
+        assert_eq!(changes.len(), 1);
+        if mode == "plaincfgrefresh" {
+            assert_eq!(changes[0]["params"]["configId"], "updated-model-selector");
+            assert_eq!(changes[0]["params"]["value"], "new-model");
+        } else {
+            assert_eq!(changes[0]["params"]["modelId"], "new-model");
+        }
+        r.driver.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn acp_set_model_refuses_a_banned_model_without_asking_the_agent() {
     let mut r = rig(Kind::Acp);
     let spec = r.spec(Kind::Acp, "turn");
@@ -885,6 +937,37 @@ async fn one_turn_until_error(kind: Kind, mode: &str) -> (Rig, Vec<Event>, ExitI
 // ---------------------------------------------------------------- Codex app-server
 
 #[tokio::test]
+async fn codex_renders_completed_reasoning_summaries_once() {
+    let mut r = rig(Kind::Codex);
+    r.driver
+        .start(&r.spec(Kind::Codex, "completedreasoning"))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        r.driver
+            .send(Command::Prompt { text: "hi".into() })
+            .await
+            .unwrap();
+        let events = r.until(is_end).await;
+        let thoughts: Vec<_> = events
+            .iter()
+            .filter_map(|e| match &e.body {
+                Body::Chunk {
+                    role: Role::Thought,
+                    text,
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            thoughts,
+            ["thinking", "first paragraph\n\nsecond paragraph"]
+        );
+    }
+    r.driver.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn codex_full_turn_matches_the_golden_stream() {
     let (r, evs, exit) = one_turn(Kind::Codex, "turn", Policy::Bypass).await;
     check_golden("codex_turn.jsonl", &evs);
@@ -1001,7 +1084,8 @@ async fn codex_tool_like_items_become_tool_calls() {
     assert_eq!(named("k2-1").1.as_deref(), Some("web_search"));
     assert_eq!(named("k2-1").2, ToolKind::Fetch);
     assert_eq!(named("k3-1").1.as_deref(), Some("ns__lookup"));
-    // each announced once, and each updated
+    // Two start notifications for the same shell item announce one tool call.
+    assert_eq!(calls.iter().filter(|c| c.0 == "c2").count(), 1);
     assert_eq!(calls.iter().filter(|c| c.0 == "k1-1").count(), 1);
     let failed = evs.iter().any(|e| matches!(&e.body, Body::ToolUpdate { id, status: ToolStatus::Failed, .. } if id == "k3-1"));
     assert!(failed, "the failed dynamic call's status is kept");

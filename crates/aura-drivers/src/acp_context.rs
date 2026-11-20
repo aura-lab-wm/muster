@@ -80,6 +80,58 @@ fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
         .unwrap_or(&[])
 }
 
+/// Qwen sends skill names in its command inventory. Newer versions attach paths and levels
+/// in `availableSkillDetails`; its context report adds estimated listing tokens and loaded state.
+/// Only extract allowlisted metadata. Its skill body and description can be large and private.
+fn skill_item(v: &Value, home: &str, listing_estimate: bool) -> Option<ContextItem> {
+    let name = v.as_str().or_else(|| v["name"].as_str())?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let tokens = n(v, "tokens");
+    let field =
+        |name: &str, limit| aura_core::sanitize::mask_trunc(v[name].as_str().unwrap_or(""), limit);
+    Some(ContextItem {
+        name: aura_core::sanitize::mask_trunc(name, 256),
+        source: field("level", 128),
+        path: tilde(&field("filePath", 4096), home),
+        tokens,
+        tokens_estimated: listing_estimate && tokens.is_some(),
+        loaded: v["loaded"].as_bool(),
+    })
+}
+
+#[derive(Debug, PartialEq)]
+struct AvailableSkills {
+    count: u64,
+    items: Vec<ContextItem>,
+}
+
+/// The names array is the membership list; the separate optional details are joined by name.
+fn available_skills(up: &Value, home: &str) -> Option<AvailableSkills> {
+    let list = |k: &str| up["_meta"][k].as_array().or_else(|| up[k].as_array());
+    let details = list("availableSkillDetails");
+    let rows = list("availableSkills").or(details)?;
+    let by_name: BTreeMap<_, _> = details
+        .into_iter()
+        .flatten()
+        .take(MAX_ITEMS)
+        .filter_map(|v| Some((v["name"].as_str()?, v)))
+        .collect();
+    let items = rows
+        .iter()
+        .take(MAX_ITEMS)
+        .filter_map(|v| {
+            let name = v.as_str().or_else(|| v["name"].as_str())?;
+            skill_item(by_name.get(name).copied().unwrap_or(v), home, false)
+        })
+        .collect();
+    Some(AvailableSkills {
+        count: rows.len() as u64,
+        items,
+    })
+}
+
 /// The model id inside an agent's model value: `["provider","model"]` -> `model`.
 fn model_label(v: &str) -> String {
     match serde_json::from_str::<Vec<String>>(v) {
@@ -188,7 +240,7 @@ pub(crate) struct AcpContext {
     last_prompt: Option<u64>,
     last_total: Option<u64>,
     commands: Option<u64>,
-    skills: Option<u64>,
+    skills: Option<AvailableSkills>,
     /// By the server's tool-name key ([`mcp_key`]).
     mcp: BTreeMap<String, Server>,
     /// The agent said which MCP servers it loaded (an empty list included: then it runs none).
@@ -256,20 +308,27 @@ impl AcpContext {
     }
 
     /// `available_commands_update`: the commands, and the skills qwen lists beside them.
-    pub(crate) fn commands(&mut self, up: &Value) -> bool {
-        let before = (self.commands, self.skills);
+    pub(crate) fn commands(&mut self, up: &Value, home: &str) -> bool {
+        let before = self.commands;
         if let Some(a) = up.get("availableCommands").and_then(Value::as_array) {
             self.commands = Some(a.len() as u64);
         }
-        if let Some(a) = up
-            .pointer("/_meta/availableSkills")
-            .or_else(|| up.get("availableSkills"))
-            .and_then(Value::as_array)
-        {
-            self.skills = Some(a.len() as u64);
+        let mut changed = self.commands != before;
+        if let Some(skills) = available_skills(up, home) {
+            if self.skills.as_ref() != Some(&skills) {
+                // A replacement inventory can arrive before the next full report.
+                if let Some(report) = self.report.as_mut().filter(|_| self.skills.is_some()) {
+                    report.skills = None;
+                    if let Some(details) = &mut report.details {
+                        details.skills = None;
+                    }
+                }
+                self.skills = Some(skills);
+                changed = true;
+            }
         }
         self.sources.insert("available_commands_update");
-        before != (self.commands, self.skills)
+        changed
     }
 
     /// grok's `_x.ai/mcp/*` notifications. True when the method is one of them and changed something.
@@ -470,8 +529,33 @@ impl AcpContext {
         if s.slash_commands.is_none() {
             s.slash_commands = self.commands.map(|count| ContextCount { count, tokens: 0 });
         }
-        if s.skills.is_none() {
-            s.skills = self.skills.map(|count| ContextCount { count, tokens: 0 });
+        if let Some(available) = &self.skills {
+            if s.skills.is_none() {
+                s.skills = Some(ContextCount {
+                    count: available.count,
+                    tokens: 0,
+                });
+                if available.count == 0 || !available.items.is_empty() {
+                    s.details.get_or_insert_with(ContextDetails::default).skills =
+                        Some(available.items.clone());
+                }
+            } else if let Some(skills) = s.details.as_mut().and_then(|d| d.skills.as_mut()) {
+                let by_name: BTreeMap<_, _> = available
+                    .items
+                    .iter()
+                    .map(|i| (i.name.as_str(), i))
+                    .collect();
+                for item in skills {
+                    if let Some(info) = by_name.get(item.name.as_str()) {
+                        if item.path.is_empty() {
+                            item.path.clone_from(&info.path);
+                        }
+                        if item.source.is_empty() {
+                            item.source.clone_from(&info.source);
+                        }
+                    }
+                }
+            }
         }
         // servers the agent reported a state for (grok) join the ones its breakdown lists (qwen)
         for (key, sv) in &self.mcp {
@@ -600,7 +684,17 @@ fn qwen_report(r: &Value, home: &str) -> Option<ContextSnapshot> {
     let reported = n(u, "totalTokens").unwrap_or(0);
     let estimated = u.get("isEstimated").and_then(Value::as_bool) == Some(true);
     Some(ContextSnapshot {
-        details: None,
+        details: u["skills"].as_array().and_then(|raw| {
+            let skills: Vec<_> = raw
+                .iter()
+                .take(MAX_ITEMS)
+                .filter_map(|v| skill_item(v, home, true))
+                .collect();
+            (raw.is_empty() || !skills.is_empty()).then_some(ContextDetails {
+                skills: Some(skills),
+                ..Default::default()
+            })
+        }),
         request: None,
         mcp_answered: false,
         turn: 0,
@@ -865,6 +959,100 @@ mod tests {
             Some((2, 8347))
         );
         assert!(qwen_report(&json!({"error": 1}), "/h").is_none());
+    }
+
+    #[test]
+    fn skill_names_and_load_state_follow_only_native_evidence() {
+        let mut c = AcpContext::default();
+        c.commands(&json!({"availableCommands":[{"name":"skills"}]}), "/h");
+        assert!(c.snapshot(0, None, None).unwrap().skills.is_none());
+        let commands = json!({"_meta":{"availableSkills":["alpha","beta"],"availableSkillDetails":[
+            {"name":"beta","body":"private content","description":"private description",
+             "filePath":"/h/.qwen/skills/beta/SKILL.md","level":"user","modelInvocable":true}
+        ]}});
+        assert!(c.commands(&commands, "/h"));
+        assert!(!c.commands(&commands, "/h"));
+        let snap = c.snapshot(0, None, None).unwrap();
+        assert_eq!(
+            serde_json::to_value(snap.details.unwrap()).unwrap(),
+            json!({
+                "skills": [{"name":"alpha","path":"","source":""},{"name":"beta","path":"~/.qwen/skills/beta/SKILL.md","source":"user"}]
+            })
+        );
+
+        let report = json!({"usage":{"breakdown":{},"skills":[
+            {"name":"beta","loaded":true,"tokens":12},{"name":"alpha","loaded":false},{"name":"gamma"}
+        ]}});
+        assert!(c.report(&report, "/h"));
+        let skills = c
+            .snapshot(1, None, None)
+            .unwrap()
+            .details
+            .unwrap()
+            .skills
+            .unwrap();
+        assert_eq!(skills[0].path, "~/.qwen/skills/beta/SKILL.md");
+        assert_eq!(
+            (
+                skills[0].loaded,
+                skills[0].tokens,
+                skills[0].tokens_estimated
+            ),
+            (Some(true), Some(12), true)
+        );
+        assert_eq!((skills[1].loaded, skills[1].tokens), (Some(false), None));
+        assert_eq!(skills[2].loaded, None);
+
+        // The name count stayed the same, but the available skills changed.
+        assert!(c.commands(
+            &json!({"_meta":{"availableSkills":["alpha","gamma"]}}),
+            "/h"
+        ));
+        let skills = c
+            .snapshot(1, None, None)
+            .unwrap()
+            .details
+            .unwrap()
+            .skills
+            .unwrap();
+        assert_eq!(skills[1].name, "gamma");
+        assert!(skills.iter().all(|i| i.loaded.is_none()));
+        c.commands(&json!({"_meta":{"availableSkills":[]}}), "/h");
+        assert_eq!(
+            c.snapshot(2, None, None).unwrap().details.unwrap().skills,
+            Some(vec![])
+        );
+
+        let mut c = AcpContext::default();
+        assert!(c.report(&report, "/h"));
+        assert!(c.commands(&commands, "/h")); // the detailed catalog can arrive after the snapshot
+        assert_eq!(
+            c.snapshot(1, None, None)
+                .unwrap()
+                .details
+                .unwrap()
+                .skills
+                .unwrap()[0]
+                .loaded,
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn native_skill_rows_are_bounded_and_masked() {
+        let mut raw: Vec<_> = (0..MAX_ITEMS + 30)
+            .map(|i| json!({"name":format!("skill{i}")}))
+            .collect();
+        raw[0] =
+            json!({"name":"A\u{202e}B","filePath":"/h/token=private-value", "body":"private body"});
+        raw[1] = json!({"name":"x".repeat(5000)});
+        let r = qwen_report(&json!({"usage":{"breakdown":{},"skills":raw}}), "/h").unwrap();
+        assert_eq!(r.skills.unwrap().count, (MAX_ITEMS + 30) as u64);
+        let rows = r.details.unwrap().skills.unwrap();
+        assert_eq!(rows.len(), MAX_ITEMS);
+        assert_eq!(rows[0].name, "AB");
+        assert!(!rows[0].path.contains("private-value"));
+        assert!(rows[1].name.chars().count() <= 257);
     }
 
     /// A hostile agent's numbers never panic the session (sums saturate) and never grow a list
