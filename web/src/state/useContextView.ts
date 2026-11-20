@@ -4,6 +4,7 @@
 // reconnect or a server resync reads the document again. `refresh()` reads it again on demand.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
+import { keepSame } from "../api/query";
 import type { ContextPush, ContextView } from "../api/types";
 
 /** The most growth points held (the server keeps 5000 per session; the page draws the latest of them). */
@@ -38,9 +39,17 @@ export function applyPush(view: ContextView, m: ContextPush): ContextView | "sta
   const pts = view.series;
   const last = pts.length ? pts[pts.length - 1].n ?? 0 : 0;
   if (m.from > last + 1) return "gap";
-  const kept = pts.filter((p) => (p.n ?? 0) < m.from);
-  const series = kept.concat(m.points);
-  return { ...view, ...m.view, series: series.length > KEEP_POINTS ? series.slice(-KEEP_POINTS) : series };
+  // Nothing before `from` changes, so with no point to add the held array stays: the chart and the inventory below
+  // it see the same series and do not redraw for a push that only moved a counter.
+  const series = m.from > last ? (m.points.length ? pts.concat(m.points) : pts) : pts.filter((p) => (p.n ?? 0) < m.from).concat(m.points);
+  const next: ContextView = { ...view, ...m.view, series: series.length > KEEP_POINTS ? series.slice(-KEEP_POINTS) : series };
+  // A pushed section that reads the same as the one held is the held object: a push that moved one number does not
+  // hand every screen below a "new" origins, versions or breakdown to compare.
+  for (const k of Object.keys(m.view) as (keyof ContextView)[]) {
+    const held = view[k], pushed = next[k];
+    if (held !== pushed && typeof pushed === "object" && pushed !== null) (next as unknown as Record<string, unknown>)[k] = keepSame(held, pushed);
+  }
+  return next;
 }
 
 // ---- the feed (framework-free, so it is testable) ----------------------------------------------------
@@ -91,7 +100,15 @@ export function createContextFeed(
   let pushed = false;
   /** The read a push asked for while no view is held, waiting out `retryDelay(failures)`. */
   let retry: ReturnType<typeof setTimeout> | undefined;
-  const emit = () => { if (!closed) onState({ view, error, refreshing: inflight && view !== null }); };
+  /** The last state handed out: a push that is not newer changes nothing, so it must not wake the page. */
+  let sent: FeedState | null = null;
+  const emit = () => {
+    if (closed) return;
+    const refreshing = inflight && view !== null;
+    if (sent && sent.view === view && sent.error === error && sent.refreshing === refreshing) return;
+    sent = { view, error, refreshing };
+    onState(sent);
+  };
 
   /**
    * With no view held (the first read failed), a push is the only sign the page could have one now: it asks for a read,
@@ -170,7 +187,7 @@ export function useContextView(id: string): { view: ContextView | null; error: s
   const [st, setSt] = useState<FeedState>({ view: null, error: null, refreshing: false });
   const feed = useRef<Feed | null>(null);
   useEffect(() => {
-    setSt({ view: null, error: null, refreshing: false });
+    setSt((old) => (old.view === null && old.error === null && !old.refreshing ? old : { view: null, error: null, refreshing: false }));
     const f = createContextFeed(id, api.context, onContext, setSt);
     feed.current = f;
     return () => { f.close(); if (feed.current === f) feed.current = null; };

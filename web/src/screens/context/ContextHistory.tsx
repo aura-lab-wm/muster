@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { memo, useId, useMemo, useState } from "react";
 import type { ChangesState } from "./useContextChanges";
 import type { ContextChange, ContextPoint, ContextView } from "../../api/types";
 
@@ -25,7 +25,7 @@ export function pointAtChange(points: ContextPoint[], event: ContextChange) {
   return within.find((p) => p.t >= event.t) ?? within.at(-1);
 }
 
-export function ChangeDetail({ event }: { event: ContextChange }) {
+export const ChangeDetail = memo(function ChangeDetail({ event }: { event: ContextChange }) {
   const reported = event.kind !== "decrease";
   return (
     <section className="ci-card ci-evidence" aria-label="Compaction evidence">
@@ -134,7 +134,7 @@ export function ChangeDetail({ event }: { event: ContextChange }) {
       )}
     </section>
   );
-}
+});
 
 function HistoryChart({
   points,
@@ -268,7 +268,8 @@ function HistoryChart({
 }
 
 const NO_EVENTS: ContextChange[] = [];
-export function ContextHistory({
+/** Memoized: the page above re-renders for every scroll-spy step; the history redraws only for its own inputs. */
+export const ContextHistory = memo(function ContextHistory({
   view,
   turn,
   onTurn,
@@ -440,4 +441,4 @@ export function ContextHistory({
       </div>
     </div>
   );
-}
+});

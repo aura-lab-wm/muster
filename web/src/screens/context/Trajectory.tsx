@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import type { ContextChangesReport } from "../../api/types";
 import { ChangeDetail } from "./ContextHistory";
 import { isEnded, pad2 } from "../../format";
@@ -52,7 +52,8 @@ function durationLabel(row: TrajectoryEvent, duration: number | null) {
   return milliseconds(duration) + (row.timing === "open" ? " so far" : "");
 }
 
-export function Trajectory({ id, turn, changes, changeId, navigationKey = 0, onTurn, onContext }: Props) {
+/** Memoized: the page above re-renders for every push and every scroll-spy step; this redraws only for its own inputs. */
+export const Trajectory = memo(function Trajectory({ id, turn, changes, changeId, navigationKey = 0, onTurn, onContext }: Props) {
   const log = useStoreSel(s => s.logs[id]);
   const hist = useStoreSel(s => s.hist[id]);
   const session = useStoreSel(s => s.sessions.find(row => row.id === id));
@@ -135,7 +136,7 @@ export function Trajectory({ id, turn, changes, changeId, navigationKey = 0, onT
       <div className="tr-detailfoot"><button type="button" className="tr-link" onClick={() => openHistory(selected)}>Inspect turn {n} context</button></div>
     </aside>}
   </div>;
-}
+});
 
 function EventDetail({ row, turn, total, axis }: { row: TrajectoryEvent; turn: Turn; total: number; axis: number }) {
   const { offset, duration } = eventTiming(row, turn, axis);

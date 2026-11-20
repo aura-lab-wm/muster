@@ -2,7 +2,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef,
 import { api } from "../../api/client";
 import { queries, useQuery } from "../../api/query";
 import type { ContextView } from "../../api/types";
-import { filteredRows, groups, inventoryRows, listDocument, snapshotCount } from "./inventoryModel";
+import { filteredRows, groups, inventoryRows, listDocument, rowStats, snapshotCount } from "./inventoryModel";
 import type { Group, InventoryRow, Origin } from "./inventoryModel";
 import "../../styles/inventory.css";
 
@@ -87,7 +87,7 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
   const doc = listDocument(list.data, group.key);
   const origin = doc?.list_origin ?? view?.origins?.[group.key] ?? view?.origin;
   const rows = useMemo(() => inventoryRows(view, group, doc), [view?.latest, view?.origins, group, doc]);
-  const hasLoadStatus = rows.some((r) => r.loaded != null);
+  const { largest, loaded: loadedCount, hasLoadStatus, estimatedListing, lookups } = useMemo(() => rowStats(rows), [rows]);
   const loadedFilter = loadedOnly && hasLoadStatus;
   const matches = useMemo(() => filteredRows(rows, deferredQuery, loadedFilter), [rows, deferredQuery, loadedFilter]);
   const pageCount = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
@@ -95,10 +95,9 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
   const start = currentPage * PAGE_SIZE;
   const visible = matches.slice(start, start + PAGE_SIZE);
   const row = visible.find((r) => r.key === picked) ?? visible[0];
-  const largest = useMemo(() => rows.reduce((max, r) => Math.max(max, r.value ?? 0), 0), [rows]);
-  const ambiguous = !!row && rows.some((r) => r.key !== row.key && r.lookup === row.lookup);
+  const ambiguous = !!row && (lookups.get(row.lookup) ?? 0) > 1;
   const estimate = !mcp && origin === "aura";
-  const estimatedListings = (needsList && estimate) || rows.some((r) => r.estimatedListing);
+  const estimatedListings = (needsList && estimate) || estimatedListing;
   const metric = mcp ? "Tools" : estimatedListings ? "Listing tokens" : estimate ? "Est. tokens" : "Tokens";
   const detailId = useId();
   const listRef = useRef<HTMLDivElement>(null);
@@ -143,7 +142,7 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
         <input type="search" value={query} placeholder={`Search ${group.label.toLowerCase()}…`} onChange={(e) => { setQuery(e.target.value); setPage(0); }} />
       </label>}
       {hasLoadStatus && <label className="cinv-loaded"><input type="checkbox" checked={loadedFilter} onChange={(e) => { setLoadedOnly(e.target.checked); setPage(0); }} />
-        Loaded only ({fmt(rows.filter((r) => r.loaded).length)})</label>}
+        Loaded only ({fmt(loadedCount)})</label>}
       <div className="cinv-cols cinv-columns" aria-hidden="true"><span>{mcp ? "Server" : "Name"}</span><span>{mcp ? "State" : "Source"}</span><span>{metric}</span></div>
       <div className="cinv-rows" ref={listRef} role="group" aria-label={group.label}>
         {visible.map((r) => (

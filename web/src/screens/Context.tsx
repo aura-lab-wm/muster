@@ -4,19 +4,19 @@
 // API call; the ledgers (what loaded at start, turns and tools, MCP cost vs use); ONE line of what nobody reports.
 // ONE layout for every agent and every state. Solid = measured by the agent, hatched = aura's estimate. Colours come
 // from the tokens only (styles/context.css). Data comes only through useContextView (contract C3).
-import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { ContextView } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { Chip } from "../components/ui";
 import { displayOf, middleEllipsis, sizeTag, tildePath, userHome, whereName } from "../format";
-import { tk, type ContextModel } from "../state/contextModel";
+import type { ContextModel } from "../state/contextModel";
 import type { Core } from "../state/coreSample";
 import { useRoutes } from "../state/routes";
 import { useSession } from "../api/queries";
 import { useStore, useStoreSel } from "../state/store";
 import { useContextView } from "../state/useContextView";
-import { CoreColumn, CoreTape, coreSegs, Headline, overTimeNote, useCore, McpLedger, NotVisible, OverTime, ProvMeter, ROW, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
+import { CoreColumn, Headline, overTimeNote, useCore, McpLedger, NotVisible, OverTime, ProvMeter, ROW, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
 import { EditBar, EditProvider, LayerDrawer, useContextEdit } from "./context/Edit";
 import { Strip } from "./context/Strip";
 import { useSize } from "./context/useSize";
@@ -26,10 +26,9 @@ import { useContextChanges } from "./context/useContextChanges";
 const loadTrajectory = () => import("./context/Trajectory").then(m => ({ default: m.Trajectory }));
 const loadInventory = () => import("./context/Inventory").then(m => ({ default: m.Inventory }));
 const loadContextHistory = () => import("./context/ContextHistory").then(m => ({ default: m.ContextHistory }));
+/** Fetch the three section chunks ahead of the click (a failed fetch is retried by the real render, so it is dropped here). */
 const preloadInspectorChunks = () => {
-  void loadTrajectory();
-  void loadContextHistory();
-  void loadInventory();
+  for (const load of [loadTrajectory, loadContextHistory, loadInventory]) load().catch(() => undefined);
 };
 const Trajectory = lazy(loadTrajectory);
 const Inventory = lazy(loadInventory);
@@ -129,7 +128,8 @@ export function ContextScreen({ id }: { id: string }) {
   }, [goTo]);
   const onContext = useCallback((n: number, at?: number, eventId?: number) => visit("history", n, at, eventId), [visit]);
   const onTrajectory = useCallback((n: number, eventId?: number) => visit("trajectory", n, undefined, eventId), [visit]);
-  const changedHere = useChangedAt(view);
+  // the server stamps every change itself; only a view without that stamp is timed here (a second render per push otherwise)
+  const changedHere = useChangedAt(view?.changed_at == null ? view : null);
   const changedAt = view?.changed_at ?? changedHere;
   const detail = useSession(id);
   // Refresh asks the agent again (no model call); the new breakdown comes back as a push, the read is a fallback
@@ -150,7 +150,13 @@ export function ContextScreen({ id }: { id: string }) {
 
   useEffect(() => {
     document.title = "Context · aura-ai";
-    preloadInspectorChunks();
+    // when the page is idle, so the first paint of the overview never waits behind them; hover or focus on the tabs asks sooner
+    if (typeof window.requestIdleCallback === "function") {
+      const h = window.requestIdleCallback(preloadInspectorChunks, { timeout: 2000 });
+      return () => window.cancelIdleCallback(h);
+    }
+    const t = window.setTimeout(preloadInspectorChunks, 300);
+    return () => window.clearTimeout(t);
   }, []);
 
   const live = view?.live ?? (!!summary && summary.status !== "done" && summary.status !== "exited" && summary.status !== "error");
@@ -163,8 +169,6 @@ export function ContextScreen({ id }: { id: string }) {
   const size = sizeTag(modelName, model?.max);
   const turn = model?.turn;
   const pct = core && core.max > 0 ? Math.min(100, (core.total * 100) / core.max) : null;
-  const horizonSegs = useMemo(() => (core ? coreSegs(core).map(s => ({ ...s, text: undefined })) : []), [core]);
-  const measuredPct = core && core.total > 0 ? Math.round((core.measured * 100) / core.total) : null;
   const edit = useContextEdit(id, view, say);
 
   return (
@@ -191,31 +195,8 @@ export function ContextScreen({ id }: { id: string }) {
               <RefreshIcon />{busy ? "Refreshing…" : "Refresh"}
             </button>
           </div>
-          <nav className="ci-tabs" aria-label="Session inspector" onMouseEnter={preloadInspectorChunks} onFocus={preloadInspectorChunks}>
+          <nav className="ci-tabs" aria-label="Session inspector" onPointerEnter={preloadInspectorChunks} onFocus={preloadInspectorChunks}>
             {(Object.keys(inspectorTabs) as InspectorTab[]).map(key => <button key={key} type="button" aria-current={tab === key ? (key === "overview" ? "page" : "location") : undefined} onClick={() => goTo(key)}>{inspectorTabs[key]}</button>)}
-            {tab !== "overview" && core && (
-              <div className="ci-horizon" aria-label="Context horizon">
-                <div className="ci-mini-tape" aria-hidden="true">
-                  <CoreTape
-                    segs={horizonSegs}
-                    size={core.max}
-                    compactAt={core.threshold != null && core.max > 0 ? core.threshold / core.max : null}
-                    label="Context horizon tape"
-                  />
-                </div>
-                <span className="ci-horizon-readout">
-                  <b className="ci-horizon-num">{tk(core.total)}</b> of {tk(core.max)} ({Math.round(pct ?? 0)}%)
-                </span>
-                <span className="ci-prov-tag">
-                  <i className={`cs-sw f-turn${core.measured < core.total ? " est" : ""}`} aria-hidden="true" />
-                  {core.measured >= core.total
-                    ? `Measured by ${agentName}`
-                    : core.measured <= 0
-                      ? "Aura estimate"
-                      : `${measuredPct}% measured · ≈ est.`}
-                </span>
-              </div>
-            )}
           </nav>
           {tab === "overview" && <><div className="cx-h2"><Headline core={core} fallbackMax={fallbackMax} /><ProvMeter core={core} who={agentName} /></div>
           <EditBar e={edit} who={agentName} live={live} running={!!view?.running} viewLoaded={view !== null} /></>}
