@@ -301,8 +301,14 @@ export function sizeTag(model: string, size: number | null | undefined): string 
 /** An agent's message as drawn: without the blank lines it starts with or the whitespace it ends with (an empty gap
  *  on screen); the indentation of its first line and everything inside are kept. */
 export function messageText(text: string): string {
-  return text.replace(/^(?:[ \t]*\r?\n)+/, "").replace(/\s+$/, "");
+  const head = text.replace(/^(?:[ \t]*\r?\n)+/, "");
+  // The tail is found by scanning back from the end: `/\s+$/` retries from every whitespace run in the text, and this runs on
+  // the whole of a streaming reply at each render.
+  let end = head.length;
+  while (end > 0 && WS.test(head[end - 1])) end--;
+  return end === head.length ? head : head.slice(0, end);
 }
+const WS = /\s/;
 
 /** A plan route's note under a header that already says "for <account>": the account is not repeated on every row
  *  ("not reported for Antonio (Ultra)" -> "Not reported"), so the note fits its column. Anything else is unchanged. */
