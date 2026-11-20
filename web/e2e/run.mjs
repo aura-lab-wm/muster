@@ -136,7 +136,13 @@ try {
   stopAura(aura.child);
   await exited;
   await page.getByText("reconnecting…").waitFor();
-  // connection loss is visible at every width, whole (not clipped) and clear of the other top-bar items
+  await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
+  await page.waitForTimeout(150);
+  page.off("request", onDead);
+  assert.deepEqual(toDead, [], "no request to the stopped server while it is gone");
+  // Still with the server gone: connection loss is visible at every width. Checked after the no-request check above,
+  // because resizing to a phone width remounts the session's panels (the inspector becomes a sheet), and a remount
+  // may read its data again; that is the resize's doing, not the page knocking on a dead server.
   const vp0 = page.viewportSize();
   for (const [w, h] of [[1440, 900], [1024, 800], [390, 844]]) {
     await page.setViewportSize({ width: w, height: h });
@@ -155,10 +161,6 @@ try {
     assert.deepEqual(bar.overlaps, [], `${w}px: the connection status overlaps no other top-bar item`);
   }
   await page.setViewportSize(vp0);
-  await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
-  await page.waitForTimeout(150);
-  page.off("request", onDead);
-  assert.deepEqual(toDead, [], "no request to the stopped server while it is gone");
   await page.goto("about:blank"); // the socket's probes stop with the page while the server restarts
   current = await startAura(startArgs);
   await page.goto(`${current.url}#/sessions/${sid}`, { waitUntil: "networkidle" });
