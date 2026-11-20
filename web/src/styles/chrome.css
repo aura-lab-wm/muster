@@ -61,6 +61,9 @@
 .chrome .crumb { flex: 1 1 0; text-align: right; font-family: var(--code); font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .chrome .crumb b { color: var(--ink-2); font-weight: 400; }
 .chrome .crumb .br { color: var(--ink-3); }
+/* the connection status is never hidden, at any width: an orange ring and the words, in place of the folder */
+.chrome .crumb.status { display: flex; align-items: center; justify-content: flex-end; gap: 7px; color: var(--attn); }
+.chrome .crumb.status i { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--attn); flex: none; }
 .chrome .cash { font-family: var(--code); font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
 .chrome .cash b { color: var(--ink); font-weight: 500; }
 .chrome .chg-mark { color: var(--ink-3); }
@@ -97,7 +100,7 @@
 @media (min-width: 901px) and (max-width: 1200px) {
   :root, .app { --rail-w: 216px; }
   .chrome { gap: 12px; padding: 0 14px; }
-  .chrome .crumb { visibility: hidden; }
+  .chrome .crumb:not(.status) { visibility: hidden; }
   .chrome .search { flex-basis: 240px; }
   .chrome > .btn kbd { display: none; }
   .rail .brand, .rail .nav, .rail .rh, .rail-foot { padding-inline: 16px; }
@@ -115,11 +118,16 @@
   .rail .nav a.on::before { top: 8px; bottom: 8px; }
   .chrome { gap: 10px; padding: 0 12px; }
   .chrome .menu-btn { display: inline-flex; }
-  .chrome .crumb { flex: 1 1 0; visibility: hidden; }
+  .chrome .crumb { flex: 1 1 0; }
+  .chrome .crumb:not(.status) { visibility: hidden; }
   .chrome .cash { display: none; }
   .chrome .search { flex: 0 0 30px; justify-content: center; padding: 0; }
   .chrome .search span, .chrome .search kbd { display: none; }
   .chrome > .btn kbd { display: none; }
+}
+@media (max-width: 520px) {
+  /* the connection status needs the room the Bypass chip would take; the chip is back when the server is */
+  .chrome:has(.crumb.status) .bypass { display: none; }
 }
 @media (max-width: 420px) {
   .chrome { gap: 8px; padding: 0 10px; }

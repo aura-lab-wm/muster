@@ -207,7 +207,7 @@ export const Chrome = memo(function Chrome(p: {
       {/* Always there, even empty: it takes the room the bar has left, so the search box keeps one size and place on
           every screen and for every session, whatever the folder, the cash or the buttons on the right. */}
       {p.status
-        ? <div className="crumb" role="status">{p.status}</div>
+        ? <div className="crumb status" role="status"><i aria-hidden="true" />{p.status}</div>
         : <div className="crumb" title={p.folder}>{p.folder ? <><b>{p.folder}</b>{p.branch ? <span className="br">{` · ${p.branch}`}</span> : ""}</> : null}</div>}
       {p.cash && (
         <div className="cash"><b><Charged text={p.cash.today} note={p.cash.todayNote} /></b> today</div>
