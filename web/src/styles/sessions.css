@@ -50,6 +50,17 @@
 .sx-facts dd { margin: 0; display: flex; align-items: center; gap: 8px; font-size: var(--ui-size); color: var(--ink); white-space: nowrap; min-width: 0; }
 .sx-facts dd small { font-family: var(--code); font-size: 11.5px; color: var(--ink-3); }
 
+/* a stage narrowed by the inspector (592px at 1280 beside the rail): the title, its state and the buttons stay on one
+   row and the four facts on another, so opening the inspector does not make the header taller */
+@container (max-width: 720px) {
+  .sx-title-row { flex-wrap: nowrap; align-items: center; }
+  .sx-title-row h1 { flex: 0 1 auto; }
+  .sx-sid { display: none; }
+  .sx-facts { flex-wrap: nowrap; }
+  .sx-facts > div { padding: 0 14px; flex: 0 1 auto; }
+  .sx-facts dd small { display: none; }
+}
+
 /* context tape: a thin hairline track with a segment per layer and turn; a click opens the inspector's Context tab */
 .sx-tape { position: relative; flex: none; padding: 16px var(--pad-page-x) 14px; border-bottom: 1px solid var(--hair); z-index: 2; }
 .sx-tape-in { min-width: 0; cursor: pointer; border-radius: var(--radius-sm); outline-offset: 4px; }
