@@ -11,12 +11,29 @@
 //! click on the "needs you" notification (`open_popover`, see `notify.rs`).
 
 use crate::tray_logic::{
-    changed_view, click_shows, hotkey_anchor, hotkey_shows, place_popover, popover_nav,
+    blur_hides, changed_view, click_shows, hotkey_anchor, hotkey_shows, place_popover, popover_nav,
     route_script, view, Action, Counts, Glyph, MonitorGeom, Nav, Rect, TrayView, HOTKEY_LABEL,
     POLL_MS,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// When the shell last showed the popover: a blur within `SHOW_GRACE_MS` of it is the focus settling.
+static LAST_SHOW: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Record that the popover is being shown now.
+pub(crate) fn mark_shown() {
+    if let Ok(mut t) = LAST_SHOW.lock() {
+        *t = Some(Instant::now());
+    }
+}
+
+fn ms_since_show() -> Option<u128> {
+    LAST_SHOW
+        .lock()
+        .ok()
+        .and_then(|t| t.map(|i| i.elapsed().as_millis()))
+}
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -178,6 +195,7 @@ fn place_and_show(
     };
     // logical: the window's own current screen scale must not reinterpret the number
     let _ = pop.set_position(LogicalPosition::new(x.round(), y.round()));
+    mark_shown();
     let _ = pop.show();
     let _ = pop.set_focus();
     true
@@ -318,6 +336,7 @@ mod thaw {
             return;
         };
         let _ = pop.set_position(LogicalPosition::new(x.round(), y.round()));
+        super::mark_shown();
         let _ = pop.show();
         let _ = pop.set_focus();
         // SAFETY: plain string name and object, no userInfo.
@@ -368,6 +387,11 @@ fn build_popover(app: &tauri::App, port: u16, url: Url, blur: Blur) -> tauri::Re
     pop.on_window_event(move |ev| {
         if let WindowEvent::Focused(false) = ev {
             if me.is_visible().unwrap_or(false) {
+                if !blur_hides(ms_since_show()) {
+                    // the focus settling right after the shell showed it: take the focus back
+                    let _ = me.set_focus();
+                    return;
+                }
                 let _ = me.hide();
                 if let Ok(mut b) = blur.lock() {
                     *b = Some(Instant::now());
