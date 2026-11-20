@@ -120,18 +120,3 @@
   .chrome { gap: 8px; padding: 0 10px; }
   .chrome > .btn { padding-inline: 10px; }
 }
-
-/* ---- menu bar header (menubar.css owns the popover; until it is redrawn it keeps the dark graphite header) ---- */
-.chrome.mb-head { background: var(--chrome); color: var(--on-chrome); border-bottom: 1px solid var(--chrome-line); gap: 12px; }
-.chrome.mb-head .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; letter-spacing: -.015em; white-space: nowrap; color: var(--on-chrome); text-decoration: none; flex: none; }
-.chrome.mb-head .brand img { width: 28px; height: 28px; display: block; }
-.chrome.mb-head .brand .brand-dot { color: var(--chrome-accent); margin: 0 1px; }
-.chrome.mb-head .crumb { color: var(--on-chrome-2); }
-.chrome.mb-head .crumb b { color: var(--on-chrome); }
-.chrome.mb-head .cash { color: var(--on-chrome-2); }
-.chrome.mb-head .cash b { color: var(--on-chrome); }
-.chrome.mb-head .cash .stale { font-style: normal; border: 1px solid var(--on-chrome-3); border-radius: 4px; padding: 0 5px; color: var(--on-chrome-3); margin-left: 3px; font-size: 10.5px; font-weight: 600; }
-.chrome.mb-head .cash .nr { font-style: normal; color: var(--on-chrome-3); }
-.chrome.mb-head .em { color: var(--on-chrome-3); }
-.chrome.mb-head .em:hover .em-f, .chrome.mb-head .em:focus .em-f { color: var(--on-chrome); }
-.chrome.mb-head .chg-mark { color: var(--on-chrome-3); }

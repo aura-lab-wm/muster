@@ -392,11 +392,15 @@ try {
   const need4 = pop.getByRole("region", { name: "Needs you" });
   await need4.waitFor();
   assert.match(await need4.innerText(), /rm build/, "the request (tool and target) is listed");
-  assert.match(await need4.innerText(), /edit for the popover/, "with its session's title");
+  await need4.getByRole("button", { name: /edit for the popover/ }).waitFor(); // the card's Open names the session's title
+  assert.match(await need4.innerText(), /wants to/, "the request reads as a sentence");
   const live4 = pop.getByRole("region", { name: "Live" });
   await live4.waitFor();
   assert.match(await live4.innerText(), /Needs you/i, "the live session is listed as needing you");
-  assert.equal(await pop.getByRole("button", { name: /^Quit/ }).count(), 0, "a browser tab has nothing to quit");
+  await pop.getByRole("button", { name: "Settings" }).click();
+  await pop.getByRole("radiogroup").waitFor();
+  assert.equal(await pop.getByRole("menuitem", { name: /^Quit/ }).count(), 0, "a browser tab has nothing to quit");
+  await pop.keyboard.press("Escape");
   const over = await pop.evaluate(() => ({ w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight, bw: document.body.scrollWidth }));
   assert.ok(over.w <= 380 && over.bw <= 380 && over.h <= 520, `the popover never scrolls or overflows: ${JSON.stringify(over)}`);
   await shot(pop, "12-menubar-needs-you.png");
@@ -426,12 +430,13 @@ try {
     await route.fulfill({ response: r, json: j });
   });
   await pop.reload({ waitUntil: "networkidle" });
-  await pop.locator(".chrome .cash .chg-mark").waitFor();
+  await pop.locator(".mb-spend .chg-mark").waitFor();
   const clip = await pop.evaluate(() => {
-    const box = document.querySelector(".chrome .cash"); const mark = box.querySelector(".chg-mark");
-    return { box: box.getBoundingClientRect().left, mark: mark.getBoundingClientRect().left, overflow: getComputedStyle(box).overflow };
+    const box = document.querySelector(".mb-hd").getBoundingClientRect(); const mark = document.querySelector(".mb-spend .chg-mark").getBoundingClientRect();
+    const pill = document.querySelector(".mb-pill").getBoundingClientRect();
+    return { boxLeft: box.left, boxRight: box.right, markLeft: mark.left, markRight: mark.right, pillRight: pill.right };
   });
-  assert.ok(clip.mark >= clip.box - 0.5, `the at-least sign lies inside the menu bar's clipping box: ${JSON.stringify(clip)}`);
+  assert.ok(clip.markLeft >= clip.pillRight - 0.5 && clip.markRight <= clip.boxRight + 0.5, `the at-least sign lies inside the header, clear of the state pill: ${JSON.stringify(clip)}`);
   await pop.unroute("**/api/v1/money*");
   await pop.close();
 
@@ -440,7 +445,9 @@ try {
   await dpop.addInitScript(() => { window.__auraShell = "desktop"; });
   await dpop.setViewportSize({ width: 380, height: 520 });
   await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
-  await dpop.getByRole("button", { name: /^Quit \(stops 1 session\)$/ }).waitFor();
+  await dpop.getByRole("button", { name: "Settings" }).click();
+  await dpop.getByRole("menuitem", { name: /^Quit \(stops 1 session\)$/ }).waitFor();
+  await dpop.keyboard.press("Escape");
   const asked = [];
   dpop.on("request", (r) => r.isNavigationRequest() && asked.push(new URL(r.url()).pathname + new URL(r.url()).search));
   const nav = (btn) => Promise.all([dpop.waitForEvent("framenavigated"), btn.click()]).catch(() => undefined);
