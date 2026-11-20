@@ -39,10 +39,11 @@ fn image(g: Glyph) -> tauri::Result<Image<'static>> {
     })
 }
 
-/// Show one state: the image (a template only when idle), the title and the tooltip.
+/// Show one state: the image (a template for idle and live, which the menu bar tints; pre-coloured
+/// for needs, whose orange badge a template would flatten), the title and the tooltip.
 fn apply(tray: &TrayIcon, v: &TrayView) -> tauri::Result<()> {
     tray.set_icon(Some(image(v.glyph)?))?;
-    tray.set_icon_as_template(v.glyph == Glyph::Idle)?;
+    tray.set_icon_as_template(v.glyph != Glyph::Needs)?;
     tray.set_title(v.title.as_deref())?;
     tray.set_tooltip(Some(&v.tooltip))
 }
