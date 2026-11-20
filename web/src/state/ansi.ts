@@ -3,12 +3,17 @@
 // result has only text and style fields, so nothing the command prints can become markup. React escapes the text when it
 // renders the spans; no HTML string is ever built from it.
 
+import { Lru } from "./lru";
+
 export interface Span { text: string; fg: string | null; bold: boolean; dim: boolean; italic: boolean; underline: boolean }
 export type AnsiLine = Span[];
 
 /** The most input and rows read: a hostile or runaway command cannot grow the page. */
 export const MAX_CHARS = 16 * 1024;
 export const MAX_ROWS = 8;
+export const ANSI_CACHE_MAX = 128;
+
+export const ansiCache = new Lru<AnsiLine[]>(ANSI_CACHE_MAX, 1_000_000);
 
 // The ANSI renderer's colour table: the one place in the web app where status-line colours are literals
 // (they are the colours the command asked for, drawn on the always-dark strip).
@@ -69,6 +74,8 @@ function applySgr(st: Style, raw: string): Style {
 
 export function parseAnsi(input: string): AnsiLine[] {
   const src = input.length > MAX_CHARS ? input.slice(0, MAX_CHARS) : input;
+  const cached = ansiCache.get(src);
+  if (cached !== undefined) return cached;
   const lines: AnsiLine[] = [[]];
   let st: Style = { ...PLAIN };
   let buf = "";
@@ -124,5 +131,10 @@ export function parseAnsi(input: string): AnsiLine[] {
   flush();
   // a trailing empty row (the command ended with a newline) is not a row
   while (lines.length > 1 && lines[lines.length - 1].length === 0) lines.pop();
-  return lines;
+  for (const line of lines) {
+    for (const span of line) Object.freeze(span);
+    Object.freeze(line);
+  }
+  Object.freeze(lines);
+  return ansiCache.set(src, lines);
 }

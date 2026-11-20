@@ -1,6 +1,6 @@
 // The strip across the top of the Context window: every live agent session (and the current one, even ended), each
 // with its official logo, its name, a mini core of how full it is and the %. Click switches the window to it.
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import { BrandIcon } from "../../components/BrandIcon";
 import { displayOf } from "../../format";
 import { stripSessions } from "../../state/coreSample";
@@ -10,7 +10,7 @@ import { useSize } from "./useSize";
 const TILE = 220, GAP = 6, MORE = 68;
 
 /** Mini dashed-ring context gauge (echoes AURA Lab's circuit/dashed-ring mark on the dark chrome strip). */
-function TileRing({ pct, live }: { pct: number | null; live: boolean }) {
+const TileRing = memo(function TileRing({ pct, live }: { pct: number | null; live: boolean }) {
   const p = pct == null ? 0 : Math.max(0, Math.min(100, pct));
   return (
     <svg className="mini" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
@@ -20,17 +20,19 @@ function TileRing({ pct, live }: { pct: number | null; live: boolean }) {
       )}
     </svg>
   );
-}
+});
 
 export const Strip = memo(function Strip({ sessions, current, agents, currentPct }: { sessions: SessionRow[]; current: string; agents: { name: string; display?: string | null }[]; currentPct: number | null }) {
   const [ref, { w }] = useSize<HTMLDivElement>();
-  const items = stripSessions(sessions, current);
-  const fits = Math.max(1, Math.floor((Math.max(w, TILE) + GAP) / (TILE + GAP)));
-  let shown = items.length > fits ? items.slice(0, Math.max(1, Math.floor((w - MORE) / (TILE + GAP)))) : items;
-  // the current one is always shown
-  const cur = items.find((i) => i.current);
-  if (cur && !shown.includes(cur)) shown = [...shown.slice(0, Math.max(0, shown.length - 1)), cur];
-  const more = items.length - shown.length;
+  const items = useMemo(() => stripSessions(sessions, current), [sessions, current]);
+  const { shown, more } = useMemo(() => {
+    const fits = Math.max(1, Math.floor((Math.max(w, TILE) + GAP) / (TILE + GAP)));
+    let list = items.length > fits ? items.slice(0, Math.max(1, Math.floor((w - MORE) / (TILE + GAP)))) : items;
+    // the current one is always shown
+    const cur = items.find((i) => i.current);
+    if (cur && !list.includes(cur)) list = [...list.slice(0, Math.max(0, list.length - 1)), cur];
+    return { shown: list, more: items.length - list.length };
+  }, [items, w]);
   const go = (id: string) => { if (id !== current) window.location.hash = `#/context/${encodeURIComponent(id)}`; };
   return (
     <nav ref={ref} className="cx-strip" aria-label="Live sessions">

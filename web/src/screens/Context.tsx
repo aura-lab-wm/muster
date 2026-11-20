@@ -4,7 +4,7 @@
 // API call; the ledgers (what loaded at start, turns and tools, MCP cost vs use); ONE line of what nobody reports.
 // ONE layout for every agent and every state. Solid = measured by the agent, hatched = aura's estimate. Colours come
 // from the tokens only (styles/context.css). Data comes only through useContextView (contract C3).
-import { lazy, Suspense, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { ContextView } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
@@ -22,10 +22,18 @@ import { Strip } from "./context/Strip";
 import { useSize } from "./context/useSize";
 import "./context/inspector.css";
 import { useContextChanges } from "./context/useContextChanges";
+import { sectionAtBoundary } from "./context/sectionAtBoundary";
 
-const Trajectory = lazy(() => import("./context/Trajectory").then(m => ({ default: m.Trajectory })));
-const Inventory = lazy(() => import("./context/Inventory").then(m => ({ default: m.Inventory })));
-const ContextHistory = lazy(() => import("./context/ContextHistory").then(m => ({ default: m.ContextHistory })));
+const loadTrajectory = () => import("./context/Trajectory").then(m => ({ default: m.Trajectory }));
+const loadInventory = () => import("./context/Inventory").then(m => ({ default: m.Inventory }));
+const loadContextHistory = () => import("./context/ContextHistory").then(m => ({ default: m.ContextHistory }));
+/** Fetch the three section chunks ahead of the click (a failed fetch is retried by the real render, so it is dropped here). */
+const preloadInspectorChunks = () => {
+  for (const load of [loadTrajectory, loadContextHistory, loadInventory]) load().catch(() => undefined);
+};
+const Trajectory = lazy(loadTrajectory);
+const Inventory = lazy(loadInventory);
+const ContextHistory = lazy(loadContextHistory);
 const inspectorTabs = { overview: "Overview", trajectory: "Trajectory", history: "Context history", inventory: "Latest inventory" } as const;
 type InspectorTab = keyof typeof inspectorTabs;
 
@@ -34,18 +42,32 @@ type Jump = { target: SectionName; serial: number };
 
 function InspectorSections({ jump, sections, onSection }: { onSection: (section: SectionName) => void; jump: Jump; sections: Record<SectionName, ReactNode> }) {
   const root = useRef<HTMLDivElement>(null);
+  const rafRef = useRef<number | null>(null);
+  const lastSectionRef = useRef<SectionName>(jump.target);
   useLayoutEffect(() => {
+    lastSectionRef.current = jump.target;
     const section = root.current?.querySelector<HTMLElement>(`[data-section="${jump.target}"]`);
     if (!section) return;
     section.scrollIntoView({ block: "start" });
     section.focus({ preventScroll: true });
   }, [jump]);
-  return <div className="ci-sections" ref={root} onScroll={e => {
-    const viewport = e.currentTarget;
-    const boundary = viewport.getBoundingClientRect().top + 10;
-    const sections = Array.from(viewport.querySelectorAll<HTMLElement>(":scope > section"));
-    const current = sections.filter(section => section.getBoundingClientRect().top <= boundary).at(-1);
-    if (current) onSection(current.dataset.section as SectionName);
+  useEffect(() => () => {
+    if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+  }, []);
+  return <div className="ci-sections" ref={root} onScroll={() => {
+    if (rafRef.current != null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const viewport = root.current;
+      if (!viewport) return;
+      const boundary = viewport.getBoundingClientRect().top + 10;
+      const tops = Array.from(viewport.querySelectorAll<HTMLElement>(":scope > section"), node => ({ name: node.dataset.section as SectionName, top: node.getBoundingClientRect().top }));
+      const next = sectionAtBoundary(tops, boundary);
+      if (next && next !== lastSectionRef.current) {
+        lastSectionRef.current = next;
+        onSection(next);
+      }
+    });
   }}>
     {(Object.keys(sections) as SectionName[]).map(key =>
       <section key={key} data-section={key} aria-label={inspectorTabs[key]} tabIndex={-1}>{sections[key]}</section>
@@ -92,19 +114,22 @@ export function ContextScreen({ id }: { id: string }) {
   const [changeId, setChangeId] = useState<number>();
   const [jump, setJump] = useState<Jump>({ target: "trajectory", serial: 0 });
   const [navigationKey, setNavigationKey] = useState(0);
-  const goTo = (next: InspectorTab) => {
+  const goTo = useCallback((next: InspectorTab) => {
     setTab(next);
     if (next !== "overview") setJump(old => ({ target: next, serial: old.serial + 1 }));
-  };
+  }, []);
   const changes = useContextChanges(id, tab !== "overview", view?.compactions_rev, view?.live);
-  const visit = (next: SectionName, n: number, at?: number, eventId?: number) => {
+  const visit = useCallback((next: SectionName, n: number, at?: number, eventId?: number) => {
     setSelectedTurn(n);
     setChangeAt(at);
     setChangeId(eventId);
     setNavigationKey(k => k + 1);
     goTo(next);
-  };
-  const changedHere = useChangedAt(view);
+  }, [goTo]);
+  const onContext = useCallback((n: number, at?: number, eventId?: number) => visit("history", n, at, eventId), [visit]);
+  const onTrajectory = useCallback((n: number, eventId?: number) => visit("trajectory", n, undefined, eventId), [visit]);
+  // the server stamps every change itself; only a view without that stamp is timed here (a second render per push otherwise)
+  const changedHere = useChangedAt(view?.changed_at == null ? view : null);
   const changedAt = view?.changed_at ?? changedHere;
   const detail = useSession(id);
   // Refresh asks the agent again (no model call); the new breakdown comes back as a push, the read is a fallback
@@ -123,7 +148,16 @@ export function ContextScreen({ id }: { id: string }) {
   const fallbackMax = logSize ?? summary?.context?.size ?? null;
   const { model, core } = useCore(view, fallbackMax);
 
-  useEffect(() => { document.title = "Context · aura-ai"; }, []);
+  useEffect(() => {
+    document.title = "Context · aura-ai";
+    // when the page is idle, so the first paint of the overview never waits behind them; hover or focus on the tabs asks sooner
+    if (typeof window.requestIdleCallback === "function") {
+      const h = window.requestIdleCallback(preloadInspectorChunks, { timeout: 2000 });
+      return () => window.cancelIdleCallback(h);
+    }
+    const t = window.setTimeout(preloadInspectorChunks, 300);
+    return () => window.clearTimeout(t);
+  }, []);
 
   const live = view?.live ?? (!!summary && summary.status !== "done" && summary.status !== "exited" && summary.status !== "error");
   const agentId = summary?.agent ?? view?.agent ?? "claude";
@@ -161,7 +195,9 @@ export function ContextScreen({ id }: { id: string }) {
               <RefreshIcon />{busy ? "Refreshing…" : "Refresh"}
             </button>
           </div>
-          <nav className="ci-tabs" aria-label="Session inspector">{(Object.keys(inspectorTabs) as InspectorTab[]).map(key => <button key={key} type="button" aria-current={tab === key ? (key === "overview" ? "page" : "location") : undefined} onClick={() => goTo(key)}>{inspectorTabs[key]}</button>)}</nav>
+          <nav className="ci-tabs" aria-label="Session inspector" onPointerEnter={preloadInspectorChunks} onFocus={preloadInspectorChunks}>
+            {(Object.keys(inspectorTabs) as InspectorTab[]).map(key => <button key={key} type="button" aria-current={tab === key ? (key === "overview" ? "page" : "location") : undefined} onClick={() => goTo(key)}>{inspectorTabs[key]}</button>)}
+          </nav>
           {tab === "overview" && <><div className="cx-h2"><Headline core={core} fallbackMax={fallbackMax} /><ProvMeter core={core} who={agentName} /></div>
           <EditBar e={edit} who={agentName} live={live} running={!!view?.running} viewLoaded={view !== null} /></>}
         </header>
@@ -170,9 +206,9 @@ export function ContextScreen({ id }: { id: string }) {
         <Suspense fallback={<p role="status">Opening inspector…</p>}>
           <InspectorSections jump={jump} onSection={setTab} sections={{
             trajectory: <Trajectory id={id} turn={selectedTurn} onTurn={setSelectedTurn} changes={changes.report}
-              changeId={changeId} navigationKey={navigationKey} onContext={(n, at, eventId) => visit("history", n, at, eventId)} />,
+              changeId={changeId} navigationKey={navigationKey} onContext={onContext} />,
             history: <ContextHistory changes={changes} changeId={changeId} changeAt={changeAt} navigationKey={navigationKey}
-              view={view} turn={selectedTurn} onTurn={setSelectedTurn} onTrajectory={(n, eventId) => visit("trajectory", n, undefined, eventId)} />,
+              view={view} turn={selectedTurn} onTurn={setSelectedTurn} onTrajectory={onTrajectory} />,
             inventory: <Inventory id={id} view={view} who={agentName} />,
           }} />
         </Suspense>}

@@ -10,7 +10,7 @@ import { ContextScreen } from "./screens/Context";
 import { LazyScreen, prefetchScreens } from "./screens/lazy";
 import { SessionsScreen } from "./screens/Sessions";
 import { StartScreen } from "./screens/Start";
-import { inboxOf, pickShown, useInboxSel } from "./state/inbox";
+import { pickShown, useInboxSel } from "./state/inbox";
 import { answerRequest, useHiddenRequests, withoutHidden } from "./state/answered";
 import { usePending } from "./state/pending";
 import { adjacentLive, isTyping, screenForKey, sessionStep, shortcutCommands } from "./state/shortcuts";
@@ -19,7 +19,7 @@ import { cashOf } from "./state/weekly";
 import { sessionAccount } from "./state/accounts";
 import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
-import { StoreProvider, useStore } from "./state/store";
+import { StoreProvider, useInbox, useStore, useStoreGet } from "./state/store";
 import { useFetchAhead, useSession, useWarmAhead } from "./api/queries";
 import { toggleResolvedTheme } from "./state/appearance";
 import { useTheme } from "./theme";
@@ -33,7 +33,11 @@ function Shell() {
   // subscribed: a theme change (rare, user-made) re-renders the shell so its class and the palette's label follow
   const [theme] = useTheme();
   const [palette, setPalette] = useState(false);
-  const { sessions, logs, boot, toast, say, conn, agents, money } = useStore();
+  const openPalette = useCallback(() => setPalette(true), []);
+  // `logs` changes with every streamed chunk: the shell reads it only through the inbox selector and, when undo runs, on demand
+  const { sessions, boot, toast, say, conn, agents, money } = useStore();
+  const getState = useStoreGet();
+  const inbox = useInbox();
 
   const current = useMemo(() => {
     if (loc.id) return sessions.find((s) => s.id === loc.id) ?? null;
@@ -53,7 +57,8 @@ function Shell() {
   const branch = loc.screen === "start" ? (cwd === boot?.cwd_default ? boot?.branch : null) : sessionCwd ? detail.data?.branch : boot?.branch;
   const folder = middleEllipsis(tildePath(cwd, home), 48);
   // The weekly figure is the current session's provider plan, all models; hidden when none applies.
-  const cash = cashOf(money, current?.agent, sessionAccount(current));
+  const account = sessionAccount(current);
+  const cash = useMemo(() => cashOf(money, current?.agent, account), [money, current?.agent, account]);
   const chosen = useInboxSel();
   const hidden = useHiddenRequests();
   const pending = usePending();
@@ -66,13 +71,13 @@ function Shell() {
       try {
         // The same data the Changes panel shows: the log's diffs plus the server's snapshot record (a shell edit has no diff).
         // A failed read undoes nothing; see undoLast.
-        say(await undoLast({ logTurns: logs[current.id]?.turns, readChanges: () => api.changes(current.id), undo: (n) => api.undo(current.id, n) }));
+        say(await undoLast({ logTurns: getState().logs[current.id]?.turns, readChanges: () => api.changes(current.id), undo: (n) => api.undo(current.id, n) }));
       } catch (e) { say((e as Error).message); }
     });
-  }, [current, logs, say, pending]);
+  }, [current, getState, say, pending]);
 
   // The request the needs-you bar shows (answered ones are already gone), which is the one the shortcut answers.
-  const visibleRequest = pickShown(withoutHidden(inboxOf(sessions, logs), hidden), chosen)?.req;
+  const visibleRequest = pickShown(withoutHidden(inbox, hidden), chosen)?.req;
   const shownReq = loc.screen !== "sessions" || current?.id === visibleRequest?.session ? visibleRequest : null;
   const allowShown = useCallback(() => {
     if (shownReq && shownReq.perm.options.includes("allow_once")) void pending.run(`${shownReq.session}:${shownReq.perm.id}:allow_once`, () => answerRequest(api.permission, shownReq.session, shownReq.perm.id, shownReq.perm.t, "allow_once", say));
@@ -88,6 +93,8 @@ function Shell() {
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
+      // Plain keys (every letter typed in the composer) are none of the shell's business: leave before the document is searched.
+      if (!mod && e.key !== "Escape" && e.key !== "Enter") return;
       const t = e.target as HTMLElement | null;
       const typing = isTyping(t);
       const dialogOpen = !!document.querySelector("[role=dialog]");
@@ -153,12 +160,12 @@ function Shell() {
   return (
     <div className={`app t-${theme}`}>
       <Chrome
-        screen={screen} theme={theme} onTheme={toggleResolvedTheme} onPalette={() => setPalette(true)}
+        screen={screen} theme={theme} onTheme={toggleResolvedTheme} onPalette={openPalette}
         folder={cwd ? folder : undefined} branch={branch} status={conn ? undefined : "reconnecting…"} cash={cash}
         permission={permission}
         newSession={screen !== "start"}
       />
-      {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={() => setPalette(true)} />}
+      {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={openPalette} />}
       {screen === "start" && <StartScreen />}
       {(screen === "routes" || screen === "fleet" || screen === "money" || screen === "doctor") && <LazyScreen name={screen} />}
       {palette && <Palette cmds={cmds} onClose={() => setPalette(false)} />}

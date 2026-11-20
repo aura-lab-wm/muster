@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { memo, useId, useMemo, useState } from "react";
 import type { ChangesState } from "./useContextChanges";
 import type { ContextChange, ContextPoint, ContextView } from "../../api/types";
 
@@ -25,7 +25,7 @@ export function pointAtChange(points: ContextPoint[], event: ContextChange) {
   return within.find((p) => p.t >= event.t) ?? within.at(-1);
 }
 
-export function ChangeDetail({ event }: { event: ContextChange }) {
+export const ChangeDetail = memo(function ChangeDetail({ event }: { event: ContextChange }) {
   const reported = event.kind !== "decrease";
   return (
     <section className="ci-card ci-evidence" aria-label="Compaction evidence">
@@ -134,7 +134,7 @@ export function ChangeDetail({ event }: { event: ContextChange }) {
       )}
     </section>
   );
-}
+});
 
 function HistoryChart({
   points,
@@ -268,16 +268,7 @@ function HistoryChart({
 }
 
 const NO_EVENTS: ContextChange[] = [];
-export function ContextHistory({
-  view,
-  turn,
-  onTurn,
-  onTrajectory,
-  changeAt,
-  changeId,
-  changes,
-  navigationKey,
-}: {
+type HistoryProps = {
   navigationKey: number;
   changes: ChangesState;
   changeId?: number;
@@ -286,7 +277,24 @@ export function ContextHistory({
   turn: number | null;
   onTurn: (n: number) => void;
   onTrajectory: (n: number, id?: number) => void;
-}) {
+};
+/** The history reads only the view's series and whether a view is held: a push that adds no point does not redraw it. */
+export const historyPropsEqual = (a: HistoryProps, b: HistoryProps) =>
+  a.navigationKey === b.navigationKey && a.changes === b.changes && a.changeId === b.changeId && a.changeAt === b.changeAt &&
+  a.turn === b.turn && a.onTurn === b.onTurn && a.onTrajectory === b.onTrajectory &&
+  a.view?.series === b.view?.series && !!a.view === !!b.view;
+
+/** Memoized: the page above re-renders for every scroll-spy step and every push; the history redraws only for its own inputs. */
+export const ContextHistory = memo(function ContextHistory({
+  view,
+  turn,
+  onTurn,
+  onTrajectory,
+  changeAt,
+  changeId,
+  changes,
+  navigationKey,
+}: HistoryProps) {
   const { report, error, retry } = changes;
   const [selection, setSelection] = useState<{
     navigationKey: number;
@@ -440,4 +448,4 @@ export function ContextHistory({
       </div>
     </div>
   );
-}
+}, historyPropsEqual);

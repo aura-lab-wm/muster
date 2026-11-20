@@ -7,6 +7,10 @@
 //              screen, and to every turn drawn)
 //   switch     click each nav item: time until its main content has painted (first visit and second visit)
 //   palette    Cmd-K to the dialog painted
+//   context    the session's Context window (#/context/<id>): time to its first paint, the header jumps between its three
+//              sections (Trajectory, Context history, Latest inventory; click to the section painted, first and repeat
+//              jumps), keystrokes into the inventory search (keydown to the next painted frame, and the main-thread work
+//              each key costs, as in type), and the React commits while it is open (jumping, typing, and 5 s of nothing)
 //   idle       the open session with nothing happening for PERF_IDLE_MS (default 60 s): React commits, and per commit how
 //              many components rendered and which (the fiber tree is walked only in this section)
 //   open       click a session's row and back, six times each way: until its stage has painted
@@ -28,7 +32,7 @@ const OUT = process.env.PERF_OUT;
 const CPU = Number(process.env.PERF_CPU || 6);
 const TURNS = Number(process.env.PERF_TURNS || 300);
 const CHUNKS = Number(process.env.PERF_CHUNKS || 4000);
-// load | stream | scroll | switch | open | idle | type | typestream, comma separated (load is the one worth repeating with PERF_RUNS)
+// load | stream | scroll | switch | context | open | idle | type | typestream, comma separated (load is the one worth repeating with PERF_RUNS)
 const ONLY = (process.env.PERF_ONLY || "").split(",").map((x) => x.trim()).filter(Boolean);
 const REAL = process.env.PERF_HOME || "";
 const want = (n) => (!ONLY.length || ONLY.includes(n)) && !(REAL && (n === "stream" || n === "typestream"));
@@ -318,7 +322,11 @@ try {
     const { ctx, page } = await fresh(browser, sessionUrl);
     await page.waitForSelector(READY);
     await page.waitForTimeout(1500);
-    const screens = [["Routes", ".rtx-pane"], ["Fleet", FLEET_DATA], ["Money", ".mn-sec"], ["Doctor", ".dr-rw"], ["Sessions", ".sx-scroll"]];
+    // every nav item has a row: the known ones wait for their data-backed content, a new one is measured by its page head
+    const known = { Routes: ".rtx-pane", Fleet: FLEET_DATA, Money: ".mn-sec", Doctor: ".dr-rw", Sessions: ".sx-scroll" };
+    const navItems = await page.evaluate(() => [...document.querySelectorAll('nav[aria-label="Screens"] a')].map((a) => a.textContent));
+    const order = ["Routes", "Fleet", "Money", "Doctor", "Sessions"];
+    const screens = [...order.filter((n) => navItems.includes(n)), ...navItems.filter((n) => !order.includes(n))].map((n) => [n, known[n] ?? "main h1"]);
     const go = (name, sel) => page.evaluate(async ([name, sel]) => {
       const a = [...document.querySelectorAll('nav[aria-label="Screens"] a')].find((x) => x.textContent === name);
       const t0 = performance.now();
@@ -335,7 +343,9 @@ try {
     const first = {}, second = {};
     for (const [n, s] of screens) { first[n] = await go(n, s); await page.waitForTimeout(400); }
     for (const [n, s] of screens) { second[n] = await go(n, s); await page.waitForTimeout(400); }
-    result.switch = { firstVisit: first, secondVisit: second };
+    result.switch = { navItems, firstVisit: first, secondVisit: second };
+    const uncovered = navItems.filter((n) => !(n in first));
+    if (uncovered.length) throw new Error(`switch skipped nav items: ${uncovered.join(", ")}`);
     // Proof that a held /fleet response cannot satisfy the Fleet timing: with the response never delivered, the loading
     // skeleton and header are on screen (the old ".rk-row" selector matches them) but no data row ever is.
     {
@@ -432,14 +442,14 @@ try {
   }
 
   // ---- typing: keydown to the painted frame, per key -------------------------------------------------------------------------
-  const typeInto = async (page, n) => {
-    await page.click(COMPOSER);
-    await page.evaluate(() => { const P = window.__perf; P.keyLat = []; P.keyWork = []; P.evt = []; P.lt = []; P.t0k = performance.now(); P.keyOn = true; });
+  const typeInto = async (page, n, target = COMPOSER) => {
+    await page.click(target);
+    await page.evaluate(() => { const P = window.__perf; P.keyLat = []; P.keyWork = []; P.evt = []; P.lt = []; P.t0k = performance.now(); P.c0 = P.commits; P.keyOn = true; });
     const text = "make the parser stream tokens as they arrive and keep the tests green ".repeat(4);
     // a key is held 30 ms, as a hand does (a press with no hold puts the keyup in the very frame being measured)
     for (let i = 0; i < n; i++) { await page.keyboard.press(text[i] === " " ? "Space" : text[i], { delay: 30 }); await page.waitForTimeout(40); }
     await page.waitForTimeout(300);
-    const r = await page.evaluate(() => { const P = window.__perf; P.keyOn = false; return { lat: P.keyLat, work: P.keyWork, evt: P.evt, lt: P.lt.filter((x) => x[0] >= P.t0k) }; });
+    const r = await page.evaluate(() => { const P = window.__perf; P.keyOn = false; return { lat: P.keyLat, work: P.keyWork, evt: P.evt, commits: P.commits - P.c0, lt: P.lt.filter((x) => x[0] >= P.t0k) }; });
     const d = r.lat.slice().sort((a, b) => a - b);
     const wk = r.work.slice().sort((a, b) => a - b);
     const q = (p, a = d) => (a.length ? +a[Math.min(a.length - 1, Math.floor(p * a.length))].toFixed(1) : null);
@@ -449,9 +459,63 @@ try {
       keys: d.length, p50Ms: q(0.5), p95Ms: q(0.95), maxMs: d.length ? +d[d.length - 1].toFixed(1) : null, over16: d.filter((x) => x > 16).length,
       workP50Ms: q(0.5, wk), workP95Ms: q(0.95, wk), workMaxMs: wk.length ? +wk[wk.length - 1].toFixed(1) : null, workOver16: wk.filter((x) => x > 16).length,
       eventTimingOver16: Object.keys(inter).length, eventTimingMaxMs: Math.max(0, ...Object.values(inter)),
+      reactCommits: r.commits,
       longTasks: r.lt.length, longTaskMaxMs: r.lt.length ? Math.round(Math.max(...r.lt.map((x) => x[1]))) : 0,
     };
   };
+  log("context");
+  // ---- context: the session's Context window ----------------------------------------------------------------------------------
+  if (want("context")) {
+    const SECTIONS = [["trajectory", "Trajectory"], ["history", "Context history"], ["inventory", "Latest inventory"]];
+    const { ctx, page, errors } = await fresh(browser, null);
+    const t0 = Date.now();
+    await page.goto(`${aura.url}#/context/${sid}`, { waitUntil: "commit" });
+    await page.waitForSelector(".ci-tabs");
+    await page.evaluate(() => window.__perf.raf2());
+    const openMs = Date.now() - t0;
+    await page.waitForTimeout(1500); // first reads, the inspector's chunks
+    // a jump: click the header's button until the section is the current one and its content (not the loading line) is on
+    // screen, then one more frame
+    const jump = (key, label) => page.evaluate(async ([key, label]) => {
+      const b = [...document.querySelectorAll(".ci-tabs button")].find((x) => x.textContent === label);
+      const t0 = performance.now();
+      b.click();
+      const sec = `[data-section="${key}"]`;
+      const ready = () => !!document.querySelector(`${sec} > *`) && [...document.querySelectorAll(".ci-tabs button")].find((x) => x.textContent === label)?.getAttribute("aria-current") === "location";
+      const ok = await new Promise((res) => { const tick = () => { if (ready()) res(true); else if (performance.now() - t0 > 20000) res(false); else requestAnimationFrame(tick); }; tick(); });
+      await window.__perf.raf2();
+      return ok ? performance.now() - t0 : null;
+    }, [key, label]);
+    const firstJump = {}, repeat = {};
+    await page.evaluate(() => { window.__perf.start(); });
+    for (const [k, l] of SECTIONS) { firstJump[k] = round(await jump(k, l)); await page.waitForTimeout(300); }
+    const order = [0, 2, 1, 0, 1, 2, 0, 2, 1, 2, 0, 1];
+    const hops = [];
+    for (const i of order) { const [k, l] = SECTIONS[i]; const ms = await jump(k, l); (repeat[k] ||= []).push(round(ms)); hops.push(ms); await page.waitForTimeout(250); }
+    const jw = await page.evaluate(() => { const P = window.__perf; const w = P.stop(); return { ...w, commits: P.commits, deltas: P.deltas, lt: P.lt.filter((x) => x[0] >= w.t0) }; });
+    const med1 = (a) => { const v = a.filter((x) => x != null).sort((x, y) => x - y); return v.length ? v[Math.floor(v.length / 2)] : null; };
+    const sections = {};
+    for (const [k] of SECTIONS) sections[k] = { firstMs: firstJump[k], repeatMs: repeat[k], repeatMedianMs: med1(repeat[k]) };
+    // typing into the inventory search
+    await jump("inventory", "Latest inventory");
+    await page.waitForTimeout(500);
+    const SEARCH = ".cinv-search input";
+    let typing = null;
+    if (await page.$(SEARCH)) typing = await typeInto(page, Math.min(KEYS, 40), SEARCH);
+    // nothing happening: the commits of an open Context window
+    await page.evaluate(() => { window.__perf.start(); });
+    await page.waitForTimeout(5000);
+    const iw = await page.evaluate(() => { const P = window.__perf; const w = P.stop(); return { ms: w.t1 - w.t0, commits: P.commits }; });
+    result.context = {
+      openMs, sections,
+      jumpMedianMs: round(med1(hops)), jumpMaxMs: round(Math.max(0, ...hops.filter((x) => x != null))),
+      jumpFrames: summarize(jw.deltas, jw.lt, jw.commits, jw.t1 - jw.t0),
+      searchTyping: typing ?? "no inventory search on this session",
+      idleCommitsPerSec: +(iw.commits / (iw.ms / 1000)).toFixed(2),
+      pageErrors: errors.length,
+    };
+    await ctx.close();
+  }
   log("type");
   if (want("type")) {
     const { ctx, page, cdp } = await fresh(browser, liveUrl);

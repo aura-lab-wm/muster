@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ContextChange, ContextPoint } from "../../api/types";
-import { ChangeDetail, pointAtChange } from "./ContextHistory";
+import type { ContextView } from "../../api/types";
+import { ChangeDetail, historyPropsEqual, pointAtChange } from "./ContextHistory";
 
 const compaction: ContextChange = {
   id: 1,
@@ -59,5 +60,20 @@ describe("compaction evidence", () => {
     const points = [p(1, 900), p(2, 950), p(2, 1010), p(3, 1200)];
     expect(pointAtChange(points, compaction)).toBe(points[2]);
     expect(pointAtChange(points, { ...compaction, turn: 4 })).toBeUndefined();
+  });
+});
+
+describe("redrawing the history only for its inputs", () => {
+  const series: ContextPoint[] = [{ n: 1, turn: 1, t: 1, total: 10, cache_read: null, trimmed: false }];
+  const view = { series, rev: 1, changed_at: 1 } as unknown as ContextView;
+  const base = { navigationKey: 0, changes: { report: null, error: "", retry: () => {} }, view, turn: null, onTurn: () => {}, onTrajectory: () => {} };
+  it("keeps the drawing when a push only moves a counter, and draws again when a point arrives", () => {
+    expect(historyPropsEqual(base, { ...base, view: { ...view, rev: 2, changed_at: 9 } as ContextView })).toBe(true);
+    expect(historyPropsEqual(base, { ...base, view: { ...view, series: [...series, { ...series[0], n: 2, total: 20 }] } as ContextView })).toBe(false);
+    expect(historyPropsEqual(base, { ...base, view: null })).toBe(false);
+  });
+  it("draws again for every other input", () => {
+    for (const next of [{ navigationKey: 1 }, { changes: { ...base.changes } }, { changeId: 4 }, { changeAt: 3 }, { turn: 2 }, { onTurn: () => {} }, { onTrajectory: () => {} }])
+      expect(historyPropsEqual(base, { ...base, ...next }), JSON.stringify(Object.keys(next))).toBe(false);
   });
 });

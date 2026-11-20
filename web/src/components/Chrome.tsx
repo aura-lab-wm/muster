@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { Weekly } from "../state/weekly";
 import {
   DEFAULT_APPEARANCE,
@@ -15,6 +15,7 @@ import { Charged } from "./Charged";
 import { useEscape, useExit } from "./overlay";
 import markUrl from "../assets/aura-mark-on-chrome.svg";
 import { go, href, type Screen } from "../route";
+import { preloadScreen } from "../screens/lazy";
 import type { Theme } from "../theme";
 
 const NAV: { id: Screen; label: string }[] = [
@@ -177,7 +178,9 @@ function AppearanceControl() {
   );
 }
 
-export function Chrome(p: {
+/** Memoised: the shell around it renders for every session change, the bar only when what it shows moved. A link
+ *  under the pointer or focus starts its screen's code download, so the click finds it already there. */
+export const Chrome = memo(function Chrome(p: {
   screen: Screen;
   theme: Theme;
   onTheme: () => void;
@@ -203,7 +206,7 @@ export function Chrome(p: {
       <span className="chrome-trace" aria-hidden="true" />
       <nav className="nav" aria-label="Screens">
         {NAV.map((n) => (
-          <a key={n.id} className={active === n.id ? "on" : undefined} href={href(n.id)} aria-current={active === n.id ? "page" : undefined}>{n.label}</a>
+          <a key={n.id} className={active === n.id ? "on" : undefined} href={href(n.id)} aria-current={active === n.id ? "page" : undefined} onPointerEnter={() => preloadScreen(n.id)} onFocus={() => preloadScreen(n.id)} onPointerDown={() => preloadScreen(n.id)}>{n.label}</a>
         ))}
       </nav>
       <button type="button" className="search" onClick={p.onPalette} aria-label="Search sessions, switch route, run a command">
@@ -229,4 +232,4 @@ export function Chrome(p: {
       )}
     </header>
   );
-}
+});

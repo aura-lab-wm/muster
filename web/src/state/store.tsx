@@ -14,12 +14,13 @@ import { replayTargets } from "../api/resync";
 import { keepSame, queries, retryFailedOnReconnect, visibleInterval } from "../api/query";
 import type { AccountsDoc, AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
 import { isEnded } from "../format";
-import { pendingKeys, retireResolved } from "./answered";
+import { hasHidden, pendingKeys, retireResolved } from "./answered";
 import { catchUpPages } from "./catchup";
 import { createCoalescer, evictAfterFlush, planBatch, type Coalescer, type Msg } from "./coalesce";
 import { shareRows } from "./rows";
 import { shareState } from "./share";
 import { initSession, reduceAll, reduceEvent, type SessionState } from "./events";
+import { inboxOf, sameReqs, type Req } from "./inbox";
 import { publishContext } from "./useContextView";
 import { limiter, MAX_FETCHES, planHistory, touchRecent } from "./history";
 
@@ -50,6 +51,23 @@ type Action =
   | { t: "drop"; sessions: string[] }
   | { t: "event"; session: string; ev: SeqEvent }
   | { t: "events"; session: string; evs: SeqEvent[] };
+
+/** `next`, with each agent entry equal to the previous entry of the same name replaced by that previous object. */
+export function shareAgents(prev: readonly AgentInfo[], next: AgentInfo[]): AgentInfo[] {
+  if (prev === next) return next;
+  const old = new Map(prev.map((a) => [a.name, a]));
+  let all = prev.length === next.length;
+  const out = next.map((a, i) => {
+    const o = old.get(a.name);
+    if (o !== undefined && keepSame(o, a) === o) {
+      if (prev[i] !== o) all = false;
+      return o;
+    }
+    all = false;
+    return a;
+  });
+  return all ? (prev as AgentInfo[]) : out;
+}
 
 /** The next state; the same object when nothing changed. */
 export function reducer(st: State, a: Action): State {
@@ -121,11 +139,18 @@ export function createAppStore(initial: Ctx): AppStore {
   return {
     get: () => snap,
     set(patch) {
+      let nextPatch = patch;
+      if (nextPatch.sessions !== undefined && nextPatch.sessions !== snap.sessions) {
+        nextPatch = { ...nextPatch, sessions: shareRows(snap.sessions, nextPatch.sessions) };
+      }
+      if (nextPatch.agents !== undefined && nextPatch.agents !== snap.agents) {
+        nextPatch = { ...nextPatch, agents: shareAgents(snap.agents, nextPatch.agents) };
+      }
       let changed = false;
-      for (const k of Object.keys(patch) as (keyof Ctx)[]) if (patch[k] !== snap[k]) { changed = true; break; }
+      for (const k of Object.keys(nextPatch) as (keyof Ctx)[]) if (nextPatch[k] !== snap[k]) { changed = true; break; }
       if (!changed) return;
       const prev = snap;
-      snap = { ...snap, ...patch };
+      snap = { ...snap, ...nextPatch };
       subs.forEach((f) => f(prev, snap));
     },
     subscribe(fn) {
@@ -152,15 +177,18 @@ export function createApp(): { store: AppStore; start: () => () => void } {
     say: noop, refreshMoney: noop, select: noop,
   });
 
-  const dispatch = (a: Action) => {
+  /** Reduce `actions` in order and tell the subscribers once (several sessions streaming in one frame is one change, not one each). */
+  const dispatchAll = (actions: Action[]) => {
     const cur = store.get();
     const st: State = { sessions: cur.sessions, logs: cur.logs, hist: cur.hist };
-    const next = reducer(st, a);
+    let next = st;
+    for (const a of actions) next = reducer(next, a);
     if (next === st) return;
     store.set(next);
     // An optimistically hidden request is retired as soon as its decision (or the session's end) leaves the logs.
-    if (next.logs !== st.logs) retireResolved(pendingKeys(next.logs));
+    if (next.logs !== st.logs && hasHidden()) retireResolved(pendingKeys(next.logs));
   };
+  const dispatch = (a: Action) => dispatchAll([a]);
 
   const say = (text: string) => {
     const id = Date.now();
@@ -201,8 +229,8 @@ export function createApp(): { store: AppStore; start: () => () => void } {
   };
 
   // through the shared cache: the Money screen opens on this answer, and its own reads reach the top bar
-  const setMoney = (money: MoneyDoc) => store.set({ money });
-  const setAccounts = (accounts: AccountsDoc) => store.set({ accounts });
+  const setMoney = (money: MoneyDoc) => store.set({ money: keepSame(store.get().money, money) });
+  const setAccounts = (accounts: AccountsDoc) => store.set({ accounts: keepSame(store.get().accounts, accounts) });
   const refreshMoney = () => refreshMoneyDocs(setMoney, setAccounts);
 
   /**
@@ -227,9 +255,8 @@ export function createApp(): { store: AppStore; start: () => () => void } {
   const resync = async () => {
     try {
       // a poll that brings the same list changes nothing on screen
-      const held = store.get().sessions;
-      const list = keepSame(held, await api.sessions());
-      if (list !== held) dispatch({ t: "sessions", sessions: list });
+      dispatch({ t: "sessions", sessions: await api.sessions() });
+      const list = store.get().sessions;
       reconcile(list);
       // A running or open session may have missed events while the socket was down (an ended one: until one replay of
       // it has caught up; see resync.ts).
@@ -254,11 +281,11 @@ export function createApp(): { store: AppStore; start: () => () => void } {
     window.addEventListener("focus", onShow);
     document.addEventListener("visibilitychange", onShow);
 
-    api.bootstrap().then((boot) => store.set({ boot })).catch(() => undefined);
+    api.bootstrap().then((boot) => store.set({ boot: keepSame(store.get().boot, boot) })).catch(() => undefined);
     // The agents list feeds Start, Routes and every agent's name: a failed read is said, and asked again until it answers.
     let agentsTry: ReturnType<typeof setTimeout> | undefined;
     let mounted = true;
-    const readAgents = (): Promise<void> => api.agents().then((agents) => store.set({ agents, agentsError: null }), (e: Error) => {
+    const readAgents = (): Promise<void> => api.agents().then((agents) => store.set({ agents: shareAgents(store.get().agents, agents), agentsError: null }), (e: Error) => {
       if (!mounted) return;
       store.set({ agentsError: e.message || "The agents list could not be read." });
       agentsTry = setTimeout(() => void readAgents(), 10_000);
@@ -270,7 +297,9 @@ export function createApp(): { store: AppStore; start: () => () => void } {
     // Live events are applied once per animation frame, not once per socket message.
     const live = createCoalescer<Msg<SeqEvent["event"]>>((batch) => {
       const { apply, gaps } = planBatch((id) => store.get().logs[id]?.lastSeq ?? 0, batch);
-      apply.forEach((evs, session) => dispatch({ t: "events", session, evs }));
+      const actions: Action[] = [];
+      apply.forEach((evs, session) => actions.push({ t: "events", session, evs }));
+      dispatchAll(actions);
       gaps.forEach((id) => void catchUp(id));
     });
     liveQueue = live;
@@ -285,7 +314,7 @@ export function createApp(): { store: AppStore; start: () => () => void } {
           publishContext(m);
         } else if (m.type === "sessions") {
           dispatch({ t: "sessions", sessions: m.sessions });
-          reconcile(m.sessions as SessionRow[]);
+          reconcile(store.get().sessions);
         } else if (m.type === "resync") {
           live.flush();
           void resync();
@@ -374,11 +403,35 @@ export function useStore(): Ctx {
   });
 }
 
+const isPlainObj = (x: unknown): x is Record<string, unknown> =>
+  typeof x === "object" && x !== null && (x.constructor === Object || Object.getPrototypeOf(x) === null);
+
+/** Shallow equality for primitives, arrays/tuples, and plain objects. */
+export function shallowEqual<T>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!Object.is(a[i], b[i])) return false;
+    return true;
+  }
+  if (isPlainObj(a) && isPlainObj(b)) {
+    const ka = Object.keys(a), kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    for (let i = 0; i < ka.length; i++) {
+      const k = ka[i];
+      if (!Object.prototype.hasOwnProperty.call(b, k) || !Object.is(a[k], b[k])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 /**
- * `select(state)`, kept current: the component renders again only when it changes (compared with `equal`, `Object.is`
- * by default). `select` may be a new function on every render.
+ * `select(state)`, kept current: the component renders again only when it changes (compared with `equal`, `shallowEqual`
+ * by default so primitives, tuples/arrays and plain objects keep stability when unrelated `logs[otherId]` or `hist`
+ * updates arrive). `select` may be a new function on every render.
  */
-export function useStoreSel<T>(select: (c: Ctx) => T, equal: (a: T, b: T) => boolean = Object.is): T {
+export function useStoreSel<T>(select: (c: Ctx) => T, equal: (a: T, b: T) => boolean = shallowEqual): T {
   const s = useAppStore();
   const memo = useRef<{ snap: Ctx; sel: (c: Ctx) => T; val: T } | null>(null);
   const get = () => {
@@ -393,16 +446,41 @@ export function useStoreSel<T>(select: (c: Ctx) => T, equal: (a: T, b: T) => boo
     memo.current = { snap, sel: select, val };
     return val;
   };
+  // React itself compares the new snapshot with the last one (and treats a throwing selector as "changed", so the error
+  // surfaces in the component's render); a selector run here, in the store's notify loop, could break the other readers.
   const sub = useRef<((f: () => void) => () => void) | null>(null);
   if (!sub.current) sub.current = (f) => s.subscribe(() => f());
   return useSyncExternalStore(sub.current, get);
+}
+
+/**
+ * The newest state, read on demand: for an event handler or a callback that needs `logs` (or anything else) only when it
+ * runs. Stable for the life of the app and it never wakes the component, so a handler need not make the component read
+ * (and re-render for) a field that changes with every streamed chunk.
+ */
+export function useStoreGet(): () => Ctx {
+  return useAppStore().get;
+}
+
+/** The open permission requests of live sessions (see `inboxOf`): the component renders again only when the list changes, not for every streamed chunk. */
+export function useInbox(): Req[] {
+  return useStoreSel((c) => inboxOf(c.sessions, c.logs), sameReqs);
 }
 
 /** The store's own functions (stable for the life of the app): reading them never re-renders anything. */
 export function useStoreActions(): Pick<Ctx, "say" | "refreshMoney" | "select"> {
   const s = useAppStore();
   const { say, refreshMoney, select } = s.get();
-  return { say, refreshMoney, select };
+  const ref = useRef<Pick<Ctx, "say" | "refreshMoney" | "select"> | null>(null);
+  if (!ref.current || ref.current.say !== say || ref.current.refreshMoney !== refreshMoney || ref.current.select !== select) {
+    ref.current = { say, refreshMoney, select };
+  }
+  return ref.current;
+}
+
+/** Provide an existing store (the tests of the hooks above render against one built with `createAppStore`). */
+export function StoreContext({ store, children }: { store: AppStore; children: ReactNode }) {
+  return <C.Provider value={store}>{children}</C.Provider>;
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
@@ -418,23 +496,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
  * that earlier answer is on screen and the new one is on its way.
  */
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], key?: string): { data: T | null; error: string | null; refreshing: boolean; reload: () => void } {
-  const [data, setData] = useState<T | null>(() => (key !== undefined ? queries.peek<T>(key) ?? null : null));
+  const read = () => (key !== undefined ? queries.peek<T>(key) ?? null : null);
+  const [data, setData] = useState<T | null>(read);
   const [error, setError] = useState<string | null>(null);
   const [fresh, setFresh] = useState(false);
   const [n, setN] = useState(0);
   const asked = useRef(0);
+  const prevKey = useRef(key);
+  const keyChanged = prevKey.current !== key;
+  const curData = keyChanged ? read() : data;
+  const curError = keyChanged ? null : error;
+  const curFresh = keyChanged ? false : fresh;
   useEffect(() => {
+    prevKey.current = key;
     let live = true;
+    if (key !== undefined) setData(queries.peek<T>(key) ?? null);
     setFresh(false);
     // a reload always asks; a mount or a change of deps shares a request already in flight
     const force = n !== asked.current;
     asked.current = n;
+    const off = key !== undefined ? queries.subscribe(key, () => {
+      if (!live) return;
+      const v = queries.peek<T>(key);
+      if (v !== undefined) { setData(v); setError(null); if (!queries.loading(key)) setFresh(true); }
+    }) : undefined;
     (key !== undefined ? queries.fetch(key, fn, { force }) : fn()).then((d) => {
       // with a key, the cache's newest answer (a request another reader replaced settles as the newer one, see query.ts)
       if (live) { setData(key !== undefined ? queries.peek<T>(key) ?? d : d); setError(null); setFresh(true); }
     }).catch((e: Error) => live && setError(e.message));
-    return () => { live = false; };
+    return () => { live = false; off?.(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, n]);
-  return { data, error, refreshing: data !== null && !fresh && error === null, reload: () => setN((x) => x + 1) };
+  return { data: curData, error: curError, refreshing: curData !== null && !curFresh && curError === null, reload: () => setN((x) => x + 1) };
 }

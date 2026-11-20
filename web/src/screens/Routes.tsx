@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { usePending } from "../state/pending";
 import { api } from "../api/client";
 import type { Billing, Health, Route, SessionSummary } from "../api/types";
@@ -15,7 +15,7 @@ import { planFigures } from "../state/weekly";
 import { accountsFor, sessionAccount } from "../state/accounts";
 import { Who } from "../components/Who";
 import { turnTokensPerSec } from "../state/events";
-import { useStore } from "../state/store";
+import { useStore, useStoreSel } from "../state/store";
 import { RouteMap, groupKey, groupRoutes, planPct } from "./Start";
 
 const BILLINGS: Billing[] = ["plan", "metered", "gpu", "free", "local", "unpriced"];
@@ -34,8 +34,15 @@ function WhereIcon({ title, providerLabel, agentName, size = 18 }: { title: stri
   return <BrandIcon kind="provider" id={title} name={title} size={size} />;
 }
 
+/** What the wires and the side panel read from one live session's log: the writing speed and whether the cache is hot. */
+export interface Flow { id: string; rate: number | null; hot: boolean }
+const NO_FLOW: Flow[] = [];
+export const sameFlow = (a: Flow[], b: Flow[]): boolean => a === b || (a.length === b.length && a.every((x, i) => x.id === b[i].id && x.rate === b[i].rate && x.hot === b[i].hot));
+
 export function RoutesScreen() {
-  const { sessions, logs, agents, agentsError, money, accounts, boot, say } = useStore();
+  // `logs` is not read here: a streamed chunk would render this whole screen (and the route board under it) again. Only the
+  // few numbers the wires show are selected below, and only while the wires are on screen.
+  const { sessions, agents, agentsError, money, accounts, boot, say } = useStore();
   // Loading until every agent has answered: never "0 routes", and the board's columns (ordered by size) and the billing
   // filters land once instead of moving as each agent's routes arrive.
   const { docs, settled } = useRouteDocsSettled(agents.map((a) => a.name));
@@ -57,6 +64,13 @@ export function RoutesScreen() {
   // A live session is followed only in "live" mode; in "every" mode the board owns the full width until a route is picked.
   const sel = mode === "live" ? (liveSessions.find((s) => s.id === selId) ?? liveSessions.find((s) => s.needs_you) ?? liveSessions[0] ?? null) : null;
   const dn = (name: string) => displayOf(agents, name);
+  const flow = useStoreSel((c) => mode !== "live" ? NO_FLOW : liveSessions.map((s): Flow => {
+    const log = c.logs[s.id];
+    const turn = log?.turns[log.turns.length - 1];
+    const rate = turn && s.status === "streaming" ? turnTokensPerSec(turn, log.lastT) : null;
+    return { id: s.id, rate: rate ? Math.round(rate) : null, hot: !!log?.cacheRead };
+  }), sameFlow);
+  const flowOf = (id: string) => flow.find((f) => f.id === id);
 
   // Counts across the unique routes of every agent's catalogue.
   const unique = useMemo(() => {
@@ -90,9 +104,8 @@ export function RoutesScreen() {
       const r = routeOf(s);
       const kind: CEdge["kind"] = s.status === "streaming" ? "live" : s.status === "waiting" ? "wait" : "use";
       const st: CNode["state"] = s.status === "streaming" ? "live" : s.status === "waiting" ? "wait" : "";
-      const log = logs[s.id];
-      const turn = log?.turns[log.turns.length - 1];
-      const rate = turn && s.status === "streaming" ? turnTokensPerSec(turn, log.lastT) : null;
+      const fl = flowOf(s.id);
+      const rate = fl?.rate ?? null;
       nodes.push({
         id: `a:${s.id}`, col: 0, y: 44 + mi * ROW, title: dn(s.agent), sub: `${s.status === "streaming" ? "streaming" : s.status === "waiting" ? "needs you" : s.status} · ${s.id.slice(0, 8)}`, state: st, sel: sel?.id === s.id,
         marker: <StatusGlyph status={s.status} />, icon: <BrandIcon kind="agent" id={s.agent} size={18} />,
@@ -100,7 +113,7 @@ export function RoutesScreen() {
       const y = 44 + mi * ROW;
       const model = r?.model ?? s.label.split("·")[1]?.trim() ?? s.route;
       const ctxPct = s.context ? Math.round(pct(s.context.used, s.context.size)) : null;
-      nodes.push({ id: `m:${s.id}`, col: 1, y, title: model, icon: <BrandIcon kind="model" id={model} size={18} />, sub: `${ctxPct != null ? `${ctxPct}% used` : "idle"}${log?.cacheRead ? " · hot" : ""}`, state: st, sel: sel?.id === s.id });
+      nodes.push({ id: `m:${s.id}`, col: 1, y, title: model, icon: <BrandIcon kind="model" id={model} size={18} />, sub: `${ctxPct != null ? `${ctxPct}% used` : "idle"}${fl?.hot ? " · hot" : ""}`, state: st, sel: sel?.id === s.id });
       edges.push({ from: `a:${s.id}`, to: `m:${s.id}`, kind, label: undefined });
       const where = r ? whereKey(r) : `${s.label.split("·")[2]?.trim() ?? s.agent}|${s.billing}`;
       const sAcct = sessionAccount(s);
@@ -110,7 +123,7 @@ export function RoutesScreen() {
       if (st === "live" || (st === "wait" && w.state !== "live")) w.state = st;
       w.health.push(r?.health ?? "ok");
       whereAt.set(where, w);
-      const edgeLabel = kind === "live" && rate ? `${Math.round(rate)} tok/s` : kind === "wait" ? "waiting" : sel?.id === s.id && r?.price ? price(r).replace(" per 1M", "") : undefined;
+      const edgeLabel = kind === "live" && rate != null ? `${rate} tok/s` : kind === "wait" ? "waiting" : sel?.id === s.id && r?.price ? price(r).replace(" per 1M", "") : undefined;
       edges.push({ from: `m:${s.id}`, to: `w:${where}`, kind, label: edgeLabel });
       mi++;
       // dim alternatives for this agent
@@ -145,7 +158,7 @@ export function RoutesScreen() {
     }
     return { nodes, edges };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveSessions.map((s) => s.id + s.status + s.route).join(","), docs, on, hon, logs, sel?.id]);
+  }, [liveSessions.map((s) => `${s.id}|${s.status}|${s.route}|${s.context?.used ?? ""}/${s.context?.size ?? ""}`).join(","), docs, on, hon, flow, sel?.id]);
 
   const providers = new Set(liveSessions.map((s) => { const r = routeOf(s); return r ? whereName(r) : s.label.split("·")[2]?.trim() ?? s.agent; })).size;
   const waiting = sessions.filter((s) => s.needs_you).length;
@@ -153,7 +166,7 @@ export function RoutesScreen() {
   const selLaunch = sessionAccount(sel) ?? null;
   const wins = sel ? planFigures(money?.plan_windows ?? [], sel.agent, selLaunch) : [];
   const sameRoute = sel ? liveSessions.filter((s) => s.route === sel.route) : [];
-  const log = sel ? logs[sel.id] : undefined;
+  const selHot = sel ? !!flowOf(sel.id)?.hot : false;
   const chosen = alternatives.find((a) => a.id === alt) ?? null;
 
   const pending = usePending();
@@ -170,12 +183,16 @@ export function RoutesScreen() {
     return () => window.removeEventListener("keydown", k);
   });
 
-  const everyRoutes = unique.filter((r) => on[r.billing] && hon[r.health]);
+  const everyRoutes = useMemo(() => unique.filter((r) => on[r.billing] && hon[r.health]), [unique, on, hon]);
+  const everyGroups = useMemo(() => groupRoutes(everyRoutes), [everyRoutes]);
   /** The agents that can run any of these routes (for a board column's header and picked detail). */
-  const agentsOf = (routes: Route[]): BoardAgent[] => {
+  const agentsOf = useCallback((routes: Route[]): BoardAgent[] => {
     const ids = new Set(routes.map((r) => r.id));
     return agents.filter((a) => docs[a.name]?.routes.some((r) => ids.has(r.id))).map((a) => ({ name: a.name, display: displayOf(agents, a.name) }));
-  };
+  }, [agents, docs]);
+  // stable between renders, so the memoised board does not draw again for a change it does not show (a session's status, a toast)
+  const accountsOf = useCallback((g: { title: string; routes: Route[] }) => accountsFor(accounts, g.title, agentsOf(g.routes).map((a) => a.name)), [accounts, agentsOf]);
+  const pickRoute = useCallback((id: string) => setAlt((prev) => (prev === id ? null : id)), []);
   // A route picked on the catalogue board or wires: its own detail in the side panel.
   const picked = !sel && alt ? everyRoutes.find((r) => r.id === alt) ?? null : null;
   const pickedAgents = picked ? agentsOf([picked]) : [];
@@ -285,17 +302,17 @@ export function RoutesScreen() {
                 </SkeletonGroup>
               ) : view === "board" ? (
                 <RouteBoard
-                  groups={groupRoutes(everyRoutes)}
+                  groups={everyGroups}
                   agentsOf={agentsOf}
-                  accountsOf={(g) => accountsFor(accounts, g.title, agentsOf(g.routes).map((a) => a.name))}
+                  accountsOf={accountsOf}
                   selectedId={picked?.id ?? null}
-                  onPick={(id) => setAlt((prev) => (prev === id ? null : id))}
+                  onPick={pickRoute}
                   platform={boot?.platform}
                   expandAll={expandAll}
                 />
               ) : (
                 <div className="rtx-wires-card">
-                  <RouteMap display="Every agent" groups={groupRoutes(everyRoutes)} selectedId={picked?.id ?? null} onPick={(id) => setAlt((prev) => (prev === id ? null : id))} platform={boot?.platform} />
+                  <RouteMap display="Every agent" groups={everyGroups} selectedId={picked?.id ?? null} onPick={pickRoute} platform={boot?.platform} />
                 </div>
               )}
             </>
@@ -356,7 +373,7 @@ export function RoutesScreen() {
                 <h2>Where your routes run</h2>
                 <p className="rtx-fine">Pick a route on the map to see its price, plan use and agents{noneLive ? ", or start a session to see its own wires" : ""}.</p>
                 <ul className="rtx-provs">
-                  {!loadingRoutes && groupRoutes(everyRoutes).map((g) => {
+                  {!loadingRoutes && everyGroups.map((g) => {
                     const up = g.routes.filter((r) => r.health === "ok").length;
                     return (
                       <li key={g.key}>
@@ -390,7 +407,7 @@ export function RoutesScreen() {
                   <span className="rkv-k">Health</span><span className="v">{selRoute ? <><Led health={selRoute.health} />{HEALTH_LABEL[selRoute.health]}{selRoute.health === "down" && selRoute.note ? ` · ${selRoute.note}` : ""}</> : "–"}</span>
                   <span className="rkv-k">Used by</span><span className="v bi-row bi-wrap">{sameRoute.map((s, i) => <span key={s.id} className="bi-row"><BrandIcon kind="agent" id={s.agent} size={16} />{dn(s.agent)}{i < sameRoute.length - 1 ? "," : ""}</span>)}</span>
                   <span className="rkv-k">Context</span><span className="v code">{sel.context ? `${tokens(sel.context.used)} / ${tokens(sel.context.size)}` : "–"}</span>
-                  <span className="rkv-k">Cache</span><span className="v" style={{ color: log?.cacheRead ? "var(--cache)" : undefined }}>{log?.cacheRead ? "Hot" : "–"}</span>
+                  <span className="rkv-k">Cache</span><span className="v" style={{ color: selHot ? "var(--cache)" : undefined }}>{selHot ? "Hot" : "–"}</span>
                   <span className="rkv-k">API value</span><span className="v">{sel.cost ? usd(sel.cost.est_usd, true) : "–"}</span>
                   {wins.length > 0 && <><span className="rkv-k">{wins.map((w) => w.label).join(" · ")}</span><span className="v">{wins.map((w) => `${Math.round(w.pct)}%`).join(" · ")}</span></>}
                   {wins.length === 0 && sel.billing === "plan" && selLaunch && ["anthropic", "openai"].includes(selLaunch.provider) && <><span className="rkv-k">Week</span><span className="v">not reported for {selLaunch.label}</span></>}

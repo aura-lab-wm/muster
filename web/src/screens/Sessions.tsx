@@ -20,13 +20,14 @@ import { ageOf, clock, durationMin, isEnded, minutesBetween, modelOf, pad2, pct,
 import { go, href } from "../route";
 import { contextTape, tapeKey, ganttOf, initSession, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { liveRate, liveTokens, WorkingLine } from "./LiveTurn";
-import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
+import { changesKey, pickUndo, sameChanges, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
 import { inboxOf, pickShown, selectRequest, selectSessionInbox, stepRequest, useInboxSel, type Req } from "../state/inbox";
 import { useRoutes } from "../state/routes";
 import { emptyView } from "../state/emptyView";
 import { isFolded } from "../state/fold";
+import { groupRuns, sameGroup } from "../state/groups";
 import { firstReveal, nextReveal, turnSizes } from "../state/reveal";
 import { chargedLine } from "../state/charged";
 import { sessionWindows } from "../state/weekly";
@@ -139,7 +140,7 @@ export const SessionsScreen = memo(function SessionsScreen({ id, onPalette }: { 
   );
 }, (a, b) => a.id === b.id);
 
-function NoSession({ gone }: { gone: boolean }) {
+const NoSession = memo(function NoSession({ gone }: { gone: boolean }) {
   if (gone) {
     return (
       <main className="sx-empty">
@@ -161,10 +162,11 @@ function NoSession({ gone }: { gone: boolean }) {
       </div>
     </main>
   );
-}
+});
 
-function SessionSwitcher({ current }: { current: SessionRow | null }) {
+const SessionSwitcher = memo(function SessionSwitcher({ current }: { current: SessionRow | null }) {
   const [open, setOpen] = useState(false);
+  const closeSheet = useCallback(() => setOpen(false), []);
   const agents = useStoreSel((c) => c.agents);
   const sessions = useStoreSel((c) => c.sessions);
   if (sessions.length === 0) return null;
@@ -175,12 +177,12 @@ function SessionSwitcher({ current }: { current: SessionRow | null }) {
       <button type="button" className="btn" aria-label="Switch session" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>Sessions ▾</button>
       {current && <h1>{current.title?.trim() || `${displayOf(agents, current.agent)} session`}</h1>}
       {nextRequest && <a className="btn sx-waiting" href={href("sessions", nextRequest.id)} aria-label={`Review request from ${displayOf(agents, nextRequest.agent)}`}>{waiting.length} waiting</a>}
-      {open && <PickerSheet title="Switch session" close={() => setOpen(false)}><SessionGroups current={current?.id ?? null} close={() => setOpen(false)} /></PickerSheet>}
+      {open && <PickerSheet title="Switch session" close={closeSheet}><SessionGroups current={current?.id ?? null} close={closeSheet} /></PickerSheet>}
     </header>
   );
-}
+});
 
-function SessionGroups({ current, close }: { current: string | null; close: () => void }) {
+const SessionGroups = memo(function SessionGroups({ current, close }: { current: string | null; close: () => void }) {
   const sessions = useStoreSel((c) => c.sessions);
   const agents = useStoreSel((c) => c.agents);
   const [all, setAll] = useState(false);
@@ -199,7 +201,7 @@ function SessionGroups({ current, close }: { current: string | null; close: () =
     ))}
     {earlier.length > EARLIER_CAP && <button className="btn" onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${earlier.length} earlier sessions`}</button>}
   </nav>;
-}
+});
 
 /** One session row. Memoised: it renders again only when its own session, log or selection changes. */
 const Channel = memo(function Channel({ s, n, sel, name, log, answering = false }: { s: SessionRow; n?: number; sel: boolean; name: string; log: SessionState | undefined; answering?: boolean }) {
@@ -316,7 +318,7 @@ const NeedsYouBar = memo(function NeedsYouBar({ current }: { current: string }) 
 });
 
 // ---- stage -----------------------------------------------------------------------------------
-function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
+const Stage = memo(function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
   const agents = useStoreSel((c) => c.agents);
   const doc = useRoutes(summary.agent);
   const route = doc?.routes.find((r) => r.id === summary.route) ?? null;
@@ -336,9 +338,9 @@ function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState 
       {!ended && summary.agent === "claude" && <StatusStrip key={summary.id} session={summary.id} />}
     </main>
   );
-}
+});
 
-function SplitToggle() {
+const SplitToggle = memo(function SplitToggle() {
   const { shown } = useRightPanel();
   return (
     <button type="button" className={`sx-ib${shown ? " on" : ""}`} aria-label="Session details" aria-pressed={shown} title="Session details" onClick={() => rightPanel.toggleShown()}>
@@ -346,7 +348,7 @@ function SplitToggle() {
       <span>Details</span>
     </button>
   );
-}
+});
 
 /** Memoised: of the log it reads only the context size, so a streamed chunk does not render it again. */
 const RouteLine = memo(function RouteLine({ summary, log, route, agentName, version }: { summary: SessionRow; log: SessionState | undefined; route: Route | null; agentName: string; version: string | null }) {
@@ -387,6 +389,16 @@ const RouteLine = memo(function RouteLine({ summary, log, route, agentName, vers
     </section>
   );
 }, (a, b) => a.summary === b.summary && a.route === b.route && a.agentName === b.agentName && a.version === b.version && a.log?.context?.size === b.log?.context?.size);
+
+/** `tapeKey` of a log, kept for as long as that log object lives: the comparator sees each log twice (as the new props, then
+ *  as the old ones), and the key walks every turn and stringifies the tape. */
+const tapeKeys = new WeakMap<SessionState, string>();
+function cachedTapeKey(log: SessionState | undefined): string {
+  if (!log) return "";
+  let k = tapeKeys.get(log);
+  if (k === undefined) tapeKeys.set(log, (k = tapeKey(log)));
+  return k;
+}
 
 /** Memoised on what it draws (the context, the cache and the turns): a streamed chunk changes none of them. The bar is
  *  the core sample sideways (solid = measured by the agent, hatched = aura's estimate, the orange mark = where THIS
@@ -436,7 +448,7 @@ const Tape = memo(function Tape({ summary, log }: { summary: SessionRow; log: Se
       </div>
     </section>
   );
-}, (a, b) => a.summary === b.summary && !a.log === !b.log && tapeKey(a.log) === tapeKey(b.log));
+}, (a, b) => a.summary === b.summary && !a.log === !b.log && cachedTapeKey(a.log) === cachedTapeKey(b.log));
 
 // ---- transcript ------------------------------------------------------------------------------
 type UserItem = Extract<Item, { k: "user" }>;
@@ -471,6 +483,12 @@ const UserMsg = memo(function UserMsg({ item, agentName, agentId }: { item: User
   );
 });
 
+const sameTurnTiming = (a: Turn | undefined, b: Turn | undefined) =>
+  a === b || (!!a && !!b && a.startT === b.startT && a.endT === b.endT);
+
+const sameTurnCosts = (a: Turn[] | undefined, b: Turn[] | undefined) =>
+  a === b || (!!a && !!b && a.length === b.length && a.every((t, i) => t.costUsd === b[i].costUsd));
+
 const AgentBlock = memo(
   function AgentBlock({ items, turn, lastT, session, agentName, agentId, cursor, over = false }: { items: Item[]; turn: Turn | undefined; lastT: number; session: string; agentName: string; agentId: string; cursor: Item | null; over?: boolean }) {
     return (
@@ -482,7 +500,55 @@ const AgentBlock = memo(
       </div>
     );
   },
-  (a, b) => a.turn === b.turn && a.lastT === b.lastT && a.session === b.session && a.agentName === b.agentName && a.agentId === b.agentId && a.cursor === b.cursor && a.over === b.over && sameItems(a.items, b.items),
+  (a, b) =>
+    a.session === b.session &&
+    a.agentName === b.agentName &&
+    a.agentId === b.agentId &&
+    a.cursor === b.cursor &&
+    a.over === b.over &&
+    sameItems(a.items, b.items) &&
+    (!b.items.some((it) => it.k === "trace") || (a.lastT === b.lastT && sameTurnTiming(a.turn, b.turn))),
+);
+
+/** Draws a run of blocks with their turn heads. A block's key is its turn and its place in that turn, not its place in the
+ *  list: when earlier turns unfold above, the blocks already on screen keep their keys and are left alone. */
+function renderBlocks(blocks: Block[], c: { turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null }): React.ReactNode[] {
+  let lastTurn = -1;
+  let inTurn = 0;
+  const out: React.ReactNode[] = [];
+  blocks.forEach((b) => {
+    const turnN = b.k === "user" ? b.item.turn : b.items[0].turn;
+    const turn = c.turns[turnN - 1];
+    const fin = !!turn && turn.endT != null;
+    if (turnN !== lastTurn) {
+      lastTurn = turnN;
+      inTurn = 0;
+      out.push(<TurnHead key={`h${turnN}`} n={turnN} ts={turn ? clock(c.startMs + turn.startT) : null} live={!fin && !c.ended} />);
+    }
+    const key = `b${turnN}.${inTurn++}`;
+    if (b.k === "user") out.push(<UserMsg key={key} item={b.item} agentName={c.agentName} agentId={c.agent} />);
+    else {
+      out.push(
+        <AgentBlock
+          key={key} items={b.items} turn={turn} lastT={fin ? 0 : c.liveT} session={c.session} agentName={c.agentName} agentId={c.agent} over={c.ended}
+          cursor={c.cursor && b.items.includes(c.cursor) ? c.cursor : null}
+        />,
+      );
+    }
+  });
+  return out;
+}
+
+/** A group of turns, memoised on what it draws: its blocks, the timing of its turns, and (while one of its turns is
+ *  live) the step-table clock and the cursor. The next chunk of a reply leaves every older group alone. */
+const TurnGroup = memo(
+  function TurnGroup({ blocks, turns, startMs, session, agent, agentName, ended, liveT, cursor }: { blocks: Block[]; turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null }) {
+    return <div className="sx-grp">{renderBlocks(blocks, { turns, startMs, session, agent, agentName, ended, liveT, cursor })}</div>;
+  },
+  (a, b) => {
+    if (a.session !== b.session || a.agent !== b.agent || a.agentName !== b.agentName || a.startMs !== b.startMs || a.ended !== b.ended || a.liveT !== b.liveT || a.cursor !== b.cursor) return false;
+    return sameGroup(a.blocks, a.turns, b.blocks, b.turns);
+  },
 );
 
 const Transcript = memo(function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined; agentName: string }) {
@@ -560,30 +626,18 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
   // The live turn's step tables run their bars and times to the last event. They are drawn to the next tenth of a second
   // (what their "0.1 s" times show), not on every streamed chunk: a busy turn holds dozens of them.
   const liveT = Math.ceil(L.lastT / LIVE_STEP_MS) * LIVE_STEP_MS;
-  let lastTurn = -1;
-  // A block's key is its turn and its place in that turn, not its place in the list: when earlier turns unfold above,
-  // the blocks already on screen keep their keys and are left alone instead of all being drawn again.
-  let inTurn = 0;
-  const out: React.ReactNode[] = [];
-  blocks.forEach((b) => {
-    const turnN = b.k === "user" ? b.item.turn : b.items[0].turn;
-    const turn = turns[turnN - 1];
-    const fin = !!turn && turn.endT != null;
-    if (turnN !== lastTurn) {
-      lastTurn = turnN;
-      inTurn = 0;
-      out.push(<TurnHead key={`h${turnN}`} n={turnN} ts={turn ? clock(startMs + turn.startT) : null} live={!fin && !isEnded(summary)} />);
-    }
-    const key = `b${turnN}.${inTurn++}`;
-    if (b.k === "user") out.push(<UserMsg key={key} item={b.item} agentName={agentName} agentId={summary.agent} />);
-    else {
-      out.push(
-        <AgentBlock
-          key={key} items={b.items} turn={turn} lastT={fin ? 0 : liveT} session={summary.id} agentName={agentName} agentId={summary.agent} over={isEnded(summary)}
-          cursor={cursor && b.items.includes(cursor) ? cursor : null}
-        />,
-      );
-    }
+  const ended = isEnded(summary);
+  // Blocks are drawn in groups of turns (state/groups.ts): a streamed chunk renders the newest group only, and the
+  // browser lays out one box per older group instead of every message in it.
+  const runs = groupRuns(blocks.map((b) => (b.k === "user" ? b.item.turn : b.items[0].turn)));
+  const out: React.ReactNode[] = runs.map((r) => {
+    const mine = blocks.slice(r.from, r.to);
+    const unfinished = mine.some((b) => { const t = turns[(b.k === "user" ? b.item.turn : b.items[0].turn) - 1]; return !t || t.endT == null; });
+    const held = cursor && mine.some((b) => b.k === "agent" && b.items.includes(cursor)) ? cursor : null;
+    return (
+      <TurnGroup key={r.key} blocks={mine} turns={turns} startMs={startMs} session={summary.id} agent={summary.agent} agentName={agentName}
+        ended={ended} liveT={unfinished ? liveT : 0} cursor={held} />
+    );
   });
 
   const onScroll = (e: React.UIEvent<HTMLElement>) => {
@@ -635,10 +689,22 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
       )}
     </section>
   );
-});
+}, (a, b) =>
+  a.summary === b.summary &&
+  a.hist === b.hist &&
+  a.agentName === b.agentName &&
+  (a.log === b.log ||
+    (!!a.log &&
+      !!b.log &&
+      a.log.items === b.log.items &&
+      a.log.open === b.log.open &&
+      a.log.truncated === b.log.truncated &&
+      a.log.turns.length === b.log.turns.length &&
+      (b.log.open === null || Math.ceil(a.log.lastT / LIVE_STEP_MS) === Math.ceil(b.log.lastT / LIVE_STEP_MS)))),
+);
 
 /** What the transcript pane shows while there is no log: loading, no transcript, or the turn records. */
-function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefined }) {
+const NoLog = memo(function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefined }) {
   const ended = isEnded(summary);
   if (hist === "empty") return <section className="sx-pane" aria-label="Transcript">The transcript contains no events.</section>;
   if (hist === "error") return <section className="sx-pane" aria-label="Transcript">The transcript could not be loaded. It loads again when the connection is back.</section>;
@@ -647,10 +713,10 @@ function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefin
   }
   if (hist !== "none") return <TranscriptSkeleton />;
   return <LegacyTurns summary={summary} />;
-}
+});
 
 /** An ended session with no stored events: say so, and still show what was recorded per turn. */
-function LegacyTurns({ summary }: { summary: SessionRow }) {
+const LegacyTurns = memo(function LegacyTurns({ summary }: { summary: SessionRow }) {
   const { data, error } = useSession(summary.id);
   const turns = data?.turns ?? [];
   const metered = summary.billing === "metered";
@@ -687,7 +753,7 @@ function LegacyTurns({ summary }: { summary: SessionRow }) {
       )}
     </section>
   );
-}
+});
 
 function summaryOf(ts: Turn[]): string {
   const ctx = ts[ts.length - 1]?.contextEnd;
@@ -730,7 +796,7 @@ const AgentItem = memo(function AgentItem({ it, turn, lastT, session, cursor, ov
     default:
       return null;
   }
-}, (a, b) => a.it === b.it && a.cursor === b.cursor && a.session === b.session && a.over === b.over && (a.it.k !== "trace" || (a.turn === b.turn && a.lastT === b.lastT)));
+}, (a, b) => a.it === b.it && a.cursor === b.cursor && a.session === b.session && a.over === b.over && (a.it.k !== "trace" || (a.lastT === b.lastT && sameTurnTiming(a.turn, b.turn))));
 
 const STEP: Record<string, string> = { thought: "Thought", read: "Read", edit: "Edit", search: "Search", run: "Run", fetch: "Fetch", think: "Thought", other: "Tool" };
 
@@ -752,42 +818,65 @@ function resultOf(r: TraceRow, over: boolean): React.ReactNode {
   return <span className="sx-ok">ok</span>;
 }
 
-function TraceTable({ rows, turn, lastT, over: sessionOver = false }: { rows: TraceRow[]; turn: Turn; lastT: number; over?: boolean }) {
-  const over = sessionOver || turn.endT != null;
-  const span = (turn.endT ?? lastT) - turn.startT;
-  return (
-    <div className="sx-tt sx-trace" role="table" aria-label="Steps this turn">
-      <div role="row" className="row h">
-        <span role="columnheader">#</span><span role="columnheader">Step</span><span role="columnheader">Target</span>
-        <span role="columnheader">Time · {seconds(span)}</span><span role="columnheader" style={{ textAlign: "right" }}>Result</span>
+const TraceStepRow = memo(
+  function TraceStepRow({ r, turn, lastT, over }: { r: TraceRow; turn: Turn; lastT: number; over: boolean }) {
+    const g = ganttOf(r, turn, lastT);
+    const dur = (r.endMs ?? turn.endT ?? lastT) - r.startMs;
+    const th = r.kind === "thought" || r.kind === "think";
+    const lv = r.endMs == null && !over;
+    return (
+      <div role="row" className={`row${th ? " th" : ""}${lv ? " lv" : ""}`}>
+        <span role="cell" className="a">{pad2(r.n)}</span>
+        <span role="cell" className={`sk${th ? " dim" : ""}`}>{stepOf(r)}</span>
+        {r.kind === "thought"
+          ? <span role="cell" className="tg it" title={r.title}>{r.title}</span>
+          : <span role="cell" className="tg" title={r.title}>{r.target}</span>}
+        <span role="cell" className="tc">
+          <span className="sx-trk" aria-hidden="true"><i className={lv ? "lv" : undefined} style={{ left: `${g.left * 100 * (1 - g.width)}%`, width: `${g.width * 100}%` }} /></span>
+          <span className="dur">{seconds(Math.max(0, dur))}</span>
+        </span>
+        <span role="cell" className="r">{resultOf(r, over)}</span>
       </div>
-      {rows.map((r) => {
-        const g = ganttOf(r, turn, lastT);
-        const dur = (r.endMs ?? turn.endT ?? lastT) - r.startMs;
-        const th = r.kind === "thought" || r.kind === "think";
-        const lv = r.endMs == null && !over;
-        return (
-          <div role="row" className={`row${th ? " th" : ""}${lv ? " lv" : ""}`} key={r.id}>
-            <span role="cell" className="a">{pad2(r.n)}</span>
-            <span role="cell" className={`sk${th ? " dim" : ""}`}>{stepOf(r)}</span>
-            {r.kind === "thought"
-              ? <span role="cell" className="tg it" title={r.title}>{r.title}</span>
-              : <span role="cell" className="tg" title={r.title}>{r.target}</span>}
-            <span role="cell" className="tc">
-              <span className="sx-trk" aria-hidden="true"><i className={lv ? "lv" : undefined} style={{ left: `${g.left * 100 * (1 - g.width)}%`, width: `${g.width * 100}%` }} /></span>
-              <span className="dur">{seconds(Math.max(0, dur))}</span>
-            </span>
-            <span role="cell" className="r">{resultOf(r, over)}</span>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
+    );
+  },
+  (a, b) =>
+    a.over === b.over &&
+    a.lastT === b.lastT &&
+    a.turn.startT === b.turn.startT &&
+    a.turn.endT === b.turn.endT &&
+    a.r.id === b.r.id &&
+    a.r.n === b.r.n &&
+    a.r.kind === b.r.kind &&
+    a.r.title === b.r.title &&
+    a.r.target === b.r.target &&
+    a.r.startMs === b.r.startMs &&
+    a.r.endMs === b.r.endMs &&
+    a.r.status === b.r.status &&
+    a.r.inferredEnd === b.r.inferredEnd &&
+    a.r.output === b.r.output &&
+    a.r.diff === b.r.diff,
+);
+
+const TraceTable = memo(
+  function TraceTable({ rows, turn, lastT, over: sessionOver = false }: { rows: TraceRow[]; turn: Turn; lastT: number; over?: boolean }) {
+    const over = sessionOver || turn.endT != null;
+    const span = (turn.endT ?? lastT) - turn.startT;
+    return (
+      <div className="sx-tt sx-trace" role="table" aria-label="Steps this turn">
+        <div role="row" className="row h">
+          <span role="columnheader">#</span><span role="columnheader">Step</span><span role="columnheader">Target</span>
+          <span role="columnheader">Time · {seconds(span)}</span><span role="columnheader" style={{ textAlign: "right" }}>Result</span>
+        </div>
+        {rows.map((r) => <TraceStepRow key={r.id} r={r} turn={turn} lastT={lastT} over={over} />)}
+      </div>
+    );
+  },
+  (a, b) => a.rows === b.rows && a.over === b.over && a.lastT === b.lastT && sameTurnTiming(a.turn, b.turn),
+);
 
 // ---- ended -----------------------------------------------------------------------------------
 /** Takes the composer's place once a session has ended: it cannot take another message. */
-function EndedBar({ summary, route }: { summary: SessionRow; route: Route | null }) {
+const EndedBar = memo(function EndedBar({ summary, route }: { summary: SessionRow; route: Route | null }) {
   const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
   const again = () => { window.location.hash = startAgainHref(summary); };
   return (
@@ -796,99 +885,122 @@ function EndedBar({ summary, route }: { summary: SessionRow; route: Route | null
       <button type="button" className="btn fill" onClick={again}>Start again on {model}</button>
     </section>
   );
-}
+});
+
+const SessionWorkingLine = memo(function SessionWorkingLine({
+  sessionId,
+  startedAt,
+  streaming,
+}: {
+  sessionId: string;
+  startedAt: string;
+  streaming: boolean;
+}) {
+  const log = useStoreSel((c) => c.logs[sessionId]);
+  const working = useMemo(() => (log ? workingOf(log) : null), [log]);
+  return <WorkingLine startedAt={startedAt} lastT={log?.lastT ?? 0} view={working} streaming={streaming} />;
+});
 
 // ---- composer --------------------------------------------------------------------------------
-const Composer = memo(function Composer({ summary, log, routes, route }: { summary: SessionRow; log: SessionState | undefined; routes: Route[]; route: Route | null }) {
-  const { say } = useStoreActions();
-  const [text, setText] = useState("");
-  const [queued, setQueued] = useState(0);
-  const [menu, setMenu] = useState(false);
-  const pending = usePending();
-  useEscape(menu, () => setMenu(false));
-  const streaming = summary.status === "streaming" || summary.status === "waiting";
-  const ta = useRef<HTMLTextAreaElement>(null);
-  const prompts = log?.counts.user_prompt ?? 0;
-  const seen = useRef(prompts);
-  useEffect(() => {
-    if (prompts > seen.current && queued > 0) setQueued((q) => Math.max(0, q - (prompts - seen.current)));
-    seen.current = prompts;
-  }, [prompts, queued]);
+const Composer = memo(
+  function Composer({ summary, log, routes, route }: { summary: SessionRow; log: SessionState | undefined; routes: Route[]; route: Route | null }) {
+    const { say } = useStoreActions();
+    const [text, setText] = useState("");
+    const [queued, setQueued] = useState(0);
+    const [menu, setMenu] = useState(false);
+    const pending = usePending();
+    useEscape(menu, () => setMenu(false));
+    const streaming = summary.status === "streaming" || summary.status === "waiting";
+    const ta = useRef<HTMLTextAreaElement>(null);
+    const prompts = log?.counts.user_prompt ?? 0;
+    const seen = useRef(prompts);
+    useEffect(() => {
+      if (prompts > seen.current && queued > 0) setQueued((q) => Math.max(0, q - (prompts - seen.current)));
+      seen.current = prompts;
+    }, [prompts, queued]);
 
-  const turns = log?.turns.filter((t) => t.costUsd != null) ?? [];
-  const avg = turns.length ? turns.reduce((a, t) => a + (t.costUsd ?? 0), 0) / turns.length : null;
-  const note = avg == null ? "Cost of the next turn shows after the first turn finishes"
-    : summary.billing === "plan" ? `Next turn ${usd(avg, true)} API value, covered by your plan`
-    : summary.billing === "metered" ? `Next turn ${usd(avg, true)}, counts toward caps`
-    : `Next turn ${usd(avg, true)} API value, $0 charged`;
-  const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
-  const where = route?.group ?? route?.where ?? "";
+    const avg = useMemo(() => {
+      const turns = log?.turns.filter((t) => t.costUsd != null) ?? [];
+      return turns.length ? turns.reduce((a, t) => a + (t.costUsd ?? 0), 0) / turns.length : null;
+    }, [log?.turns]);
+    const note = avg == null ? "Cost of the next turn shows after the first turn finishes"
+      : summary.billing === "plan" ? `Next turn ${usd(avg, true)} API value, covered by your plan`
+      : summary.billing === "metered" ? `Next turn ${usd(avg, true)}, counts toward caps`
+      : `Next turn ${usd(avg, true)} API value, $0 charged`;
+    const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
+    const where = route?.group ?? route?.where ?? "";
 
-  const send = (steer: boolean) => {
-    const t = text.trim();
-    if (!t) return Promise.resolve();
-    return pending.run(steer && streaming ? "steer" : "send", async () => {
-      try {
-        if (steer && streaming) await api.steer(summary.id, t);
-        else {
-          const r = await api.prompt(summary.id, t);
-          if (r.turn === null) setQueued((q) => q + 1);
-        }
-        setText("");
-      } catch (e) { say(errText(e)); }
+    const send = (steer: boolean) => {
+      const t = text.trim();
+      if (!t) return Promise.resolve();
+      return pending.run(steer && streaming ? "steer" : "send", async () => {
+        try {
+          if (steer && streaming) await api.steer(summary.id, t);
+          else {
+            const r = await api.prompt(summary.id, t);
+            if (r.turn === null) setQueued((q) => q + 1);
+          }
+          setText("");
+        } catch (e) { say(errText(e)); }
+      });
+    };
+    const stop = () => pending.run("stop", async () => { try { await api.cancel(summary.id); } catch (e) { say(errText(e)); } });
+
+    useEffect(() => {
+      const on = () => void stop();
+      window.addEventListener("aura:stop", on);
+      return () => window.removeEventListener("aura:stop", on);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [summary.id]);
+
+    const pick = (r: Route) => pending.run(`route:${r.id}`, async () => {
+      try { await api.setModel(summary.id, r.id); say(`Switched to ${r.model}`); } catch (e) { say(errText(e)); } finally { setMenu(false); }
     });
-  };
-  const stop = () => pending.run("stop", async () => { try { await api.cancel(summary.id); } catch (e) { say(errText(e)); } });
+    const choices = useMemo(() => routes.filter((r) => r.health !== "down" && !r.disabled).slice(0, 14), [routes]);
 
-  useEffect(() => {
-    const on = () => void stop();
-    window.addEventListener("aura:stop", on);
-    return () => window.removeEventListener("aura:stop", on);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [summary.id]);
-
-  const pick = (r: Route) => pending.run(`route:${r.id}`, async () => {
-    try { await api.setModel(summary.id, r.id); say(`Switched to ${r.model}`); } catch (e) { say(errText(e)); } finally { setMenu(false); }
-  });
-  const choices = routes.filter((r) => r.health !== "down" && !r.disabled).slice(0, 14);
-  const working = useMemo(() => (log ? workingOf(log) : null), [log]);
-
-  return (
-    <section className="sx-comp" aria-label="Message">
-      <div className="top">
-        <button type="button" className="sx-rsel" aria-haspopup="listbox" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
-          <span className="sx-ring ok" style={{ width: 8, height: 8 }} /><BrandIcon kind="model" id={model} size={16} />{model}{where ? ` · ${where}` : ""} <Chip billing={summary.billing} />
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
-        </button>
-        <span className="nt">{note}</span>
-        {queued > 0 && <span className="q lbl" role="status">{queued} queued</span>}
-      </div>
-      {menu && (
-        <div className="menu" role="listbox" aria-label="Switch route">
-          {choices.map((r) => (
-            <button key={r.id} role="option" aria-selected={r.id === summary.route} disabled={pending.busy() && !pending.busy(`route:${r.id}`)} aria-busy={pending.busy(`route:${r.id}`) || undefined} onClick={() => void pick(r)}>
-              <span className="bi-row"><BrandIcon kind="model" id={r.model} size={16} /><b>{r.model}</b>&nbsp;<span style={{ color: "var(--ink-3)" }}>· {r.group ?? r.where}</span></span>
-              <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{pending.busy(`route:${r.id}`) ? "Switching…" : price(r)}</span>
-            </button>
-          ))}
+    return (
+      <section className="sx-comp" aria-label="Message">
+        <div className="top">
+          <button type="button" className="sx-rsel" aria-haspopup="listbox" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
+            <span className="sx-ring ok" style={{ width: 8, height: 8 }} /><BrandIcon kind="model" id={model} size={16} />{model}{where ? ` · ${where}` : ""} <Chip billing={summary.billing} />
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
+          </button>
+          <span className="nt">{note}</span>
+          {queued > 0 && <span className="q lbl" role="status">{queued} queued</span>}
         </div>
-      )}
-      <div className="in">
-        <textarea ref={ta} data-composer value={text} rows={1} aria-label="Message to the agent" placeholder={streaming ? "Queue the next message, or steer now" : "Message the agent"}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(e.metaKey || e.ctrlKey); }
-          }} />
-        <div className="btns">
-          {streaming && <button type="button" className="btn" onClick={() => void send(true)} disabled={!text.trim() || pending.busy("steer") || pending.busy("send")} aria-busy={pending.busy("steer") || undefined}>{pending.busy("steer") ? "Steering…" : "Steer now"}</button>}
-          {streaming && <button type="button" className="btn" onClick={() => void stop()} disabled={pending.busy("stop")} aria-busy={pending.busy("stop") || undefined}>{pending.busy("stop") ? "Stopping…" : "Stop"} <kbd>esc</kbd></button>}
-          <button type="button" className="btn fill" onClick={() => void send(false)} disabled={!text.trim() || pending.busy("send") || pending.busy("steer")} aria-busy={pending.busy("send") || undefined}>{pending.busy("send") ? (streaming ? "Queueing…" : "Sending…") : streaming ? "Queue" : "Send"} <kbd>⏎</kbd></button>
+        {menu && (
+          <div className="menu" role="listbox" aria-label="Switch route">
+            {choices.map((r) => (
+              <button key={r.id} role="option" aria-selected={r.id === summary.route} disabled={pending.busy() && !pending.busy(`route:${r.id}`)} aria-busy={pending.busy(`route:${r.id}`) || undefined} onClick={() => void pick(r)}>
+                <span className="bi-row"><BrandIcon kind="model" id={r.model} size={16} /><b>{r.model}</b>&nbsp;<span style={{ color: "var(--ink-3)" }}>· {r.group ?? r.where}</span></span>
+                <span className="code" style={{ fontSize: 10.5, color: "var(--ink-3)" }}>{pending.busy(`route:${r.id}`) ? "Switching…" : price(r)}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="in">
+          <textarea ref={ta} data-composer value={text} rows={1} aria-label="Message to the agent" placeholder={streaming ? "Queue the next message, or steer now" : "Message the agent"}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(e.metaKey || e.ctrlKey); }
+            }} />
+          <div className="btns">
+            {streaming && <button type="button" className="btn" onClick={() => void send(true)} disabled={!text.trim() || pending.busy("steer") || pending.busy("send")} aria-busy={pending.busy("steer") || undefined}>{pending.busy("steer") ? "Steering…" : "Steer now"}</button>}
+            {streaming && <button type="button" className="btn" onClick={() => void stop()} disabled={pending.busy("stop")} aria-busy={pending.busy("stop") || undefined}>{pending.busy("stop") ? "Stopping…" : "Stop"} <kbd>esc</kbd></button>}
+            <button type="button" className="btn fill" onClick={() => void send(false)} disabled={!text.trim() || pending.busy("send") || pending.busy("steer")} aria-busy={pending.busy("send") || undefined}>{pending.busy("send") ? (streaming ? "Queueing…" : "Sending…") : streaming ? "Queue" : "Send"} <kbd>⏎</kbd></button>
+          </div>
         </div>
-      </div>
-      <WorkingLine startedAt={summary.started_at} lastT={log?.lastT ?? 0} view={working} streaming={summary.status === "streaming" || summary.status === "starting"} />
-    </section>
-  );
-});
+        <SessionWorkingLine sessionId={summary.id} startedAt={summary.started_at} streaming={summary.status === "streaming" || summary.status === "starting"} />
+      </section>
+    );
+  },
+  (a, b) =>
+    a.summary === b.summary &&
+    a.routes === b.routes &&
+    a.route === b.route &&
+    (a.log?.counts.user_prompt ?? 0) === (b.log?.counts.user_prompt ?? 0) &&
+    sameTurnCosts(a.log?.turns, b.log?.turns),
+);
 
 // ---- readout: the right panel, two tabs ------------------------------------------------------------------------------
 const TAB_ID: Record<RightTab, string> = { session: "sx-tab-session", context: "sx-tab-context" };
@@ -1016,7 +1128,7 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
   );
 }, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT && a.log.compactAt === b.log.compactAt);
 
-function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
+const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const det = useSession(summary.id).data;
   const turn = log.turns[log.turns.length - 1];
   const ended = isEnded(summary);
@@ -1032,7 +1144,9 @@ function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const thinkEst = !!lv?.thinkEstimated;
   const rate = turn ? turnTokensPerSec(turn, log.lastT, log) : null;
   const first = turn && turn.firstChunkT != null ? Math.max(0, turn.firstChunkT - turn.startT) / 1000 : null;
-  const spark = useMemo(() => sparkPoints(turn, 76, 16), [turn]);
+  const sampleLen = turn?.samples.length ?? 0;
+  const lastSample = sampleLen > 0 ? turn?.samples[sampleLen - 1] : undefined;
+  const spark = useMemo(() => sparkPoints(turn, 76, 16), [turn?.n, sampleLen, lastSample?.t, lastSample?.out]);
   return (
     <div className="sx-sec">
       <div className="sx-sh">
@@ -1055,9 +1169,9 @@ function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
       </div>
     </div>
   );
-}
+});
 
-/** Memoised: of the log it reads only the turns. */
+/** Memoised: of the log it reads only the turns' cost figures. */
 const MoneySec = memo(function MoneySec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const money = useStoreSel((c) => c.money);
   const det = useSession(summary.id).data;
@@ -1101,9 +1215,9 @@ const MoneySec = memo(function MoneySec({ summary, log }: { summary: SessionRow;
       <div className="sx-fine">~ estimate from the price table · charged amounts come from the ledger</div>
     </div>
   );
-}, (a, b) => a.summary === b.summary && a.log.turns === b.log.turns);
+}, (a, b) => a.summary === b.summary && sameTurnCosts(a.log.turns, b.log.turns));
 
-/** Memoised: of the log it reads only the turns and the open turn. */
+/** Memoised: of the log it reads only the changes key and the open turn. */
 const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const { say } = useStoreActions();
   const pendingUndo = usePending();
@@ -1157,9 +1271,9 @@ const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: Session
       {open && <DiffDialog session={summary.id} turn={open.turn} path={open.path} onClose={() => setOpen(null)} />}
     </div>
   );
-}, (a, b) => a.summary === b.summary && a.log.turns === b.log.turns && a.log.open === b.log.open);
+}, (a, b) => a.summary === b.summary && sameChanges(a.log, b.log));
 
-function PlanSec({ log }: { log: SessionState }) {
+const PlanSec = memo(function PlanSec({ log }: { log: SessionState }) {
   const done = log.plan.filter((p) => p.status === "done").length;
   return (
     <div className="sx-sec">
@@ -1176,13 +1290,13 @@ function PlanSec({ log }: { log: SessionState }) {
       </div>
     </div>
   );
-}
+}, (a, b) => a.log.plan === b.log.plan);
 
-function EventsSec({ log, summary, recorded }: { log: SessionState; summary: SessionRow; recorded: boolean }) {
+const EventsSec = memo(function EventsSec({ log, summary, recorded }: { log: SessionState; summary: SessionRow; recorded: boolean }) {
   // The counts move with every streamed event; while the section is folded only its total is drawn.
   const [open, setOpen] = useState(false);
-  const counts = Object.entries(log.counts);
-  const total = counts.reduce((a, r) => a + r[1], 0);
+  let total = 0;
+  for (const k in log.counts) total += log.counts[k];
   return (
     <details className="sx-sec sx-ev" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className="sx-sh">
@@ -1193,8 +1307,8 @@ function EventsSec({ log, summary, recorded }: { log: SessionState; summary: Ses
         <span className="sh-m code">{COUNT.format(total)}</span>
       </summary>
       {!recorded && <div className="sx-fine">No events were recorded for this session.</div>}
-      {open && <div className="sx-ev-grid">{counts.sort((a, b) => b[1] - a[1]).map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11.5 }}>{k}</span><b>{COUNT.format(n)}</b></div>)}</div>}
+      {open && <div className="sx-ev-grid">{Object.entries(log.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11.5 }}>{k}</span><b>{COUNT.format(n)}</b></div>)}</div>}
       {recorded && isEnded(summary) && <div className="code sx-fine" style={{ overflowWrap: "anywhere" }}>aura sessions show {summary.id.slice(0, 8)}</div>}
     </details>
   );
-}
+});

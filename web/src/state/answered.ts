@@ -15,6 +15,9 @@ let gone: ReadonlySet<string> = new Set();
 const subs = new Set<() => void>();
 const set = (next: Set<string>) => { gone = next; subs.forEach((f) => f()); };
 
+/** Whether any request is hidden now (nothing to retire when none is). */
+export const hasHidden = (): boolean => gone.size > 0;
+
 /** Hide a request id from every view of the inbox. */
 export function hideRequest(session: string, request: string, t: number): void {
   const k = requestKey(session, request, t);

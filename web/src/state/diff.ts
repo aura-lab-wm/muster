@@ -1,4 +1,5 @@
 // Unified-diff helpers: parse a unified diff, or diff two texts, into numbered display lines.
+import { Lru } from "./lru";
 
 export interface DiffLine {
   kind: "ctx" | "add" | "del";
@@ -16,8 +17,23 @@ export interface DiffView {
 }
 
 const CONTEXT = 2;
+export const DIFF_CACHE_MAX = 256;
+
+/** Characters the three caches may hold in keys each (the keys are the inputs): about 8 MB of text apiece. */
+export const DIFF_CACHE_CHARS = 4_000_000;
+
+export const unifiedCache = new Lru<{ header: string; lines: DiffLine[] }>(DIFF_CACHE_MAX, DIFF_CACHE_CHARS);
+export const textsCache = new Lru<{ header: string; lines: DiffLine[] }>(DIFF_CACHE_MAX, DIFF_CACHE_CHARS);
+export const viewCache = new Lru<DiffView>(DIFF_CACHE_MAX, DIFF_CACHE_CHARS);
+
+function freezeLines(lines: DiffLine[]): DiffLine[] {
+  for (const l of lines) Object.freeze(l);
+  return Object.freeze(lines) as DiffLine[];
+}
 
 export function parseUnified(unified: string): { header: string; lines: DiffLine[] } {
+  const hit = unifiedCache.get(unified);
+  if (hit !== undefined) return hit;
   const lines: DiffLine[] = [];
   let header = "";
   let a = 0;
@@ -35,11 +51,14 @@ export function parseUnified(unified: string): { header: string; lines: DiffLine
     else if (raw.startsWith("-")) lines.push({ kind: "del", a: a++, b: null, text: raw.slice(1) });
     else if (raw.startsWith(" ")) lines.push({ kind: "ctx", a: a++, b: b++, text: raw.slice(1) });
   }
-  return { header, lines };
+  return unifiedCache.set(unified, Object.freeze({ header, lines: freezeLines(lines) }));
 }
 
 /** Line diff by longest common subsequence, trimmed to CONTEXT lines around each change. */
 export function diffTexts(oldText: string, newText: string): { header: string; lines: DiffLine[] } {
+  const key = `${oldText.length}:${oldText}\0${newText}`;
+  const hit = textsCache.get(key);
+  if (hit !== undefined) return hit;
   const A = oldText === "" ? [] : oldText.split("\n");
   const B = newText === "" ? [] : newText.split("\n");
   const n = A.length;
@@ -82,16 +101,31 @@ export function diffTexts(oldText: string, newText: string): { header: string; l
   const bStart = first?.b ?? first?.a ?? 1;
   const aLen = lines.filter((l) => l.kind !== "add").length;
   const bLen = lines.filter((l) => l.kind !== "del").length;
-  return { header: `@@ -${aStart},${aLen} +${bStart},${bLen} @@`, lines };
+  return textsCache.set(key, Object.freeze({ header: `@@ -${aStart},${aLen} +${bStart},${bLen} @@`, lines: freezeLines(lines) }));
 }
 
 export function buildDiffView(path: string, d: { old: string | null; new: string; unified?: string }): DiffView {
-  const r = d.unified ? parseUnified(d.unified) : diffTexts(d.old ?? "", d.new);
-  return {
-    path,
-    header: r.header,
-    added: r.lines.filter((l) => l.kind === "add").length,
-    removed: r.lines.filter((l) => l.kind === "del").length,
-    lines: r.lines,
-  };
+  const oldStr = d.old ?? "";
+  const key = d.unified
+    ? `u:${path.length}:${path}\0${d.unified}`
+    : `t:${path.length}:${path}\0${oldStr.length}:${oldStr}\0${d.new}`;
+  const hit = viewCache.get(key);
+  if (hit !== undefined) return hit;
+  const r = d.unified ? parseUnified(d.unified) : diffTexts(oldStr, d.new);
+  let added = 0;
+  let removed = 0;
+  for (const l of r.lines) {
+    if (l.kind === "add") added++;
+    else if (l.kind === "del") removed++;
+  }
+  return viewCache.set(
+    key,
+    Object.freeze({
+      path,
+      header: r.header,
+      added,
+      removed,
+      lines: r.lines,
+    }),
+  );
 }

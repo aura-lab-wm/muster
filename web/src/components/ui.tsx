@@ -1,4 +1,6 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { memo, type ButtonHTMLAttributes, type ReactNode } from "react";
+// The small marks below (Chip, Meter, dots, rings, Skeleton, AgentName) are memoised: they take plain values, so a list
+// that renders again leaves them as they are.
 import type { Billing, Health, SessionStatus } from "../api/types";
 import { billingLabel } from "../format";
 
@@ -8,9 +10,9 @@ export const CHIP_CLASS: Record<Billing, "plan" | "met" | "unp" | "free" | "gpu"
 };
 
 /** Billing chip: same words as before ("On your plan", "Metered", ...), the Console colour family. */
-export function Chip({ billing, platform }: { billing: Billing; platform?: string }) {
+export const Chip = memo(function Chip({ billing, platform }: { billing: Billing; platform?: string }) {
   return <span className={`chip ${CHIP_CLASS[billing]}`}>{billingLabel(billing, platform)}</span>;
-}
+});
 
 /** Section or field label (`.lbl`). */
 export function Label({ children, className, style }: { children: ReactNode; className?: string; style?: React.CSSProperties }) {
@@ -29,7 +31,7 @@ export function meterSegments(pct: number): { state: "off" | "on" | "part"; part
 }
 
 /** LED meter: 10 segments, true partial fill, optional orange limit tick at 80% (the compaction limit). */
-export function Meter({ pct, limit = false, label }: { pct: number; limit?: boolean; label?: string }) {
+export const Meter = memo(function Meter({ pct, limit = false, label }: { pct: number; limit?: boolean; label?: string }) {
   const segs = meterSegments(pct);
   return (
     <span className="meter" role="img" aria-label={label ?? `${Math.round(pct)} percent`}>
@@ -39,7 +41,7 @@ export function Meter({ pct, limit = false, label }: { pct: number; limit?: bool
       {limit && <span className="limit" />}
     </span>
   );
-}
+});
 
 /** Button variants: plain (outlined), fill (accent), attn (needs you), quiet (hairline); sizes sm | lg. */
 export function Button({ variant, size, on, className, ...rest }: { variant?: "fill" | "attn" | "quiet"; size?: "sm" | "lg"; on?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
@@ -47,27 +49,27 @@ export function Button({ variant, size, on, className, ...rest }: { variant?: "f
   return <button type="button" {...rest} className={cls} />;
 }
 
-export function HealthDot({ health }: { health: Health }) {
+export const HealthDot = memo(function HealthDot({ health }: { health: Health }) {
   return <span className={`dot ${health}`} role="img" aria-label={health === "ok" ? "answering" : health === "cold" ? "cold" : "not answering"} />;
-}
+});
 
-export function StatusGlyph({ status }: { status: SessionStatus }) {
+export const StatusGlyph = memo(function StatusGlyph({ status }: { status: SessionStatus }) {
   const cls = status === "streaming" || status === "starting" ? "stream" : status === "waiting" ? "wait" : status === "done" ? "done" : status === "error" ? "err" : status === "exited" ? "exit" : "idle";
   return <span className={`glyph ${cls}`} role="img" aria-label={status} />;
-}
+});
 
 /** Mini dashed context ring (18px) used in the sessions rail. */
-export function MiniRing({ pct, color }: { pct: number; color: string }) {
+export const MiniRing = memo(function MiniRing({ pct, color }: { pct: number; color: string }) {
   return (
     <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
       <circle cx="10" cy="10" r="7" fill="none" style={{ stroke: "var(--line-2)" }} strokeWidth="3" strokeDasharray="2.2 1.4" />
       <circle cx="10" cy="10" r="7" fill="none" style={{ stroke: color }} strokeWidth="3" pathLength="100" strokeDasharray={`${pct} ${100 - pct}`} transform="rotate(-90 10 10)" />
     </svg>
   );
-}
+});
 
 /** Large dashed context ring with the compaction tick (Overview). */
-export function ContextRing({ pct, label, compactAt = 80 }: { pct: number; label: string; compactAt?: number }) {
+export const ContextRing = memo(function ContextRing({ pct, label, compactAt = 80 }: { pct: number; label: string; compactAt?: number }) {
   return (
     <svg width="116" height="116" viewBox="0 0 120 120" role="img" aria-label={`Context ${Math.round(pct)} percent of ${label} used; compacts at ${compactAt} percent`}>
       <circle cx="60" cy="60" r="50" fill="none" style={{ stroke: "var(--line-2)" }} strokeWidth="10" strokeDasharray="5 3.2" />
@@ -77,12 +79,12 @@ export function ContextRing({ pct, label, compactAt = 80 }: { pct: number; label
       <text x="60" y="77" textAnchor="middle" style={{ fontFamily: "var(--code)", fontSize: 9.5, letterSpacing: ".02em", fill: "var(--ink-3)" }}>of {label}</text>
     </svg>
   );
-}
+});
 
 /** A placeholder block with the size of what it stands for (`w` and `h` in px or any CSS length), so nothing moves when the data lands. */
-export function Skeleton({ w, h = 12, round, className, style }: { w?: number | string; h?: number | string; round?: boolean; className?: string; style?: React.CSSProperties }) {
+export const Skeleton = memo(function Skeleton({ w, h = 12, round, className, style }: { w?: number | string; h?: number | string; round?: boolean; className?: string; style?: React.CSSProperties }) {
   return <span className={`skel${round ? " round" : ""}${className ? ` ${className}` : ""}`} style={{ width: w ?? "100%", height: h, ...style }} aria-hidden="true" />;
-}
+});
 
 /** The wrapper of a loading layout: announces `label` to a screen reader once and hides the blocks from it. */
 export function SkeletonGroup({ label, className, style, children }: { label: string; className?: string; style?: React.CSSProperties; children: ReactNode }) {
@@ -119,7 +121,7 @@ export function Rich({ text }: { text: string }) {
 }
 
 /** One agent vocabulary: the display name, then the short id in mono when it adds something ("Antigravity" `agy`). */
-export function AgentName({ name, display, size }: { name: string; display?: string | null; size?: number }) {
+export const AgentName = memo(function AgentName({ name, display, size }: { name: string; display?: string | null; size?: number }) {
   const d = display && display.length ? display : name;
   const showId = d.toLowerCase() !== name.toLowerCase();
   return (
@@ -128,4 +130,4 @@ export function AgentName({ name, display, size }: { name: string; display?: str
       {showId && <span className="code" style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink-3)", marginLeft: 8 }}>{name}</span>}
     </span>
   );
-}
+});

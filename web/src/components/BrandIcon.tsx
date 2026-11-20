@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { agentBrand, brandUrl, isGateway, modelBrand, providerBrand, type Brand } from "../brand";
 
 export type BrandKind = "agent" | "model" | "provider";
@@ -18,7 +19,7 @@ function lookup(kind: BrandKind, id: string | null | undefined): Brand | null {
 }
 
 /** Small server glyph for the rocco GPU gateway. */
-function ServerGlyph({ size }: { size: number }) {
+const ServerGlyph = memo(function ServerGlyph({ size }: { size: number }) {
   return (
     <span className="bi bi-glyph" style={{ width: size, height: size }} aria-hidden="true">
       <svg viewBox="0 0 16 16" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round">
@@ -28,9 +29,9 @@ function ServerGlyph({ size }: { size: number }) {
       </svg>
     </span>
   );
-}
+});
 
-export function BrandIcon({ kind, id, name, size = 18 }: BrandIconProps) {
+export const BrandIcon = memo(function BrandIcon({ kind, id, name, size = 18 }: BrandIconProps) {
   const brand = lookup(kind, id);
   const url = brand ? brandUrl(brand.key) : null;
   if (brand && url) {
@@ -42,4 +43,4 @@ export function BrandIcon({ kind, id, name, size = 18 }: BrandIconProps) {
   if (kind === "provider" && (isGateway(id) || isGateway(name))) return <ServerGlyph size={size} />;
   const letter = ((name ?? id ?? "").trim().match(/[A-Za-z0-9]/)?.[0] ?? "?").toUpperCase();
   return <span className="bi bi-tile" aria-hidden="true" style={{ width: size, height: size, fontSize: Math.round(size * 0.56) }}>{letter}</span>;
-}
+});

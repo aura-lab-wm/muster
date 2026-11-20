@@ -40,6 +40,36 @@ describe("a context push", () => {
   });
 });
 
+describe("sharing what a push leaves unchanged", () => {
+  it("keeps the held series when the push adds no point, and a new one when it does", () => {
+    const v = doc(3, [pt(1, 10), pt(2, 20)]);
+    const same = applyPush(v, push(4, 3, [])) as ContextView;
+    expect(same.series).toBe(v.series);
+    const more = applyPush(v, push(4, 3, [pt(3, 30)])) as ContextView;
+    expect(more.series).not.toBe(v.series);
+    expect(more.series.map((p) => p.n)).toEqual([1, 2, 3]);
+  });
+  it("keeps the held breakdown and origins when the push repeats them, and takes them when they differ", () => {
+    const v = { ...doc(3, [pt(1, 10)], 100), origins: { total: "agent" as const } };
+    const echo = push(4, 2, []);
+    echo.view = { ...echo.view, latest: { total: 100 } as ContextView["latest"], origins: { total: "agent" } };
+    const r = applyPush(v, echo) as ContextView;
+    expect(r.latest).toBe(v.latest);
+    expect(r.origins).toBe(v.origins);
+    expect(r.rev).toBe(4);
+    const changed = push(5, 2, []);
+    changed.view = { ...changed.view, latest: { total: 111 } as ContextView["latest"], origins: { total: "aura" } };
+    const c = applyPush(r, changed) as ContextView;
+    expect(c.latest?.total).toBe(111);
+    expect(c.origins).toEqual({ total: "aura" });
+  });
+  it("replaces the points from `from` on even when the array is held for the no-point case", () => {
+    const v = doc(3, [pt(1, 10), pt(2, 20)]);
+    const r = applyPush(v, push(4, 2, [pt(2, 22)])) as ContextView;
+    expect(r.series.map((p) => p.total)).toEqual([10, 22]);
+  });
+});
+
 /** A fake server: reads answer when `answer()` is called (or fail on `fail()`); pushes go through `send`. */
 function rig(first: ContextView) {
   const reads: { res: (v: ContextView) => void; rej: (e: Error) => void }[] = [];
@@ -73,6 +103,19 @@ describe("the Context window's live feed", () => {
     // another session's push is not ours
     r.send(push(9, 4, [pt(4, 99)], 1, "other"));
     expect(r.last().view?.series.length).toBe(3);
+  });
+  it("tells the page nothing for a push that is not newer than its view", async () => {
+    const r = rig(doc(5, [pt(1, 10)]));
+    await r.answer();
+    const n = r.states.length;
+    const held = r.last();
+    r.send(push(5, 2, [pt(2, 20)]));
+    r.send(push(4, 2, [pt(2, 20)]));
+    expect(r.states.length).toBe(n);
+    expect(r.last()).toBe(held);
+    r.send(push(6, 2, [pt(2, 20)]));
+    expect(r.states.length).toBe(n + 1);
+    expect(r.last().view?.series.length).toBe(2);
   });
   it("applies the pushes that came before the first read answered, and never goes back to an older read", async () => {
     const r = rig(doc(1, [pt(1, 10)]));

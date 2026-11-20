@@ -10,7 +10,8 @@ import { emptyPending, isEmpty, mcpPending, pendingSummary, toggleMcp, type Laye
 import { mcpInventoryNote } from "../../state/coreSample";
 import { tk } from "../../state/contextModel";
 
-const Inventory = lazy(() => import("./Inventory").then(({ Inventory }) => ({ default: Inventory })));
+const loadInventory = () => import("./Inventory").then(({ Inventory }) => ({ default: Inventory }));
+const Inventory = lazy(loadInventory);
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const pl = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -89,7 +90,11 @@ export function useContextEdit(id: string, view: ContextView | null, say: (t: st
   const discard = () => setPending(emptyPending());
   // a failed apply may have stopped edits: read the state again
   useEffect(() => { if (error) void api.contextEdit(id).then(setDoc, () => undefined); }, [error, id]);
-  return { doc, pending, setPending, preview, busy, error, open: setDrawer, doPreview, apply, restore, reconcile, discard, drawer, close: () => setDrawer(null) };
+  const open = useCallback((r: LayerRef) => {
+    if (r.kind === "skills" || r.kind === "commands" || r.kind === "agents") void loadInventory();
+    setDrawer(r);
+  }, []);
+  return { doc, pending, setPending, preview, busy, error, open, doPreview, apply, restore, reconcile, discard, drawer, close: () => setDrawer(null) };
 }
 
 export function EditProvider({ value, children }: { value: EditApi; children: ReactNode }) {
