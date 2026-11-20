@@ -97,3 +97,7 @@
   .mn-col, .mn-col + .mn-col { padding: 12px 0; border-left: 0; border-bottom: 1px solid var(--hair-2); }
   .mn-col:last-child { border-bottom: 0; }
 }
+@media (max-width: 600px) {
+  .app .ph-money .ph-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .app .ph-money .ph-stat { margin-right: 0; padding: 0 12px 10px 0; border-right: 0; }
+}
