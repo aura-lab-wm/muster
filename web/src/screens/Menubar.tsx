@@ -52,7 +52,8 @@ function useGo(): Go {
     visit(href);
     timer.current = window.setTimeout(() => { lock.current = false; setGoing(null); }, VISIT_MS);
   }, []);
-  return { going, go };
+  // one object per `going`, so the memoised rows are not redrawn by a render that changed nothing they read
+  return useMemo(() => ({ going, go }), [going, go]);
 }
 
 // ---- clocks: leaves on the shared clock, each re-rendering only itself and only when its text changes -----------------
