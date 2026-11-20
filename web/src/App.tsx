@@ -3,6 +3,7 @@ import { api } from "./api/client";
 import { BrandIcon } from "./components/BrandIcon";
 import { Chrome } from "./components/Chrome";
 import { Palette, type Cmd } from "./components/Palette";
+import { Rail } from "./components/Rail";
 import { ToastStack } from "./components/Toasts";
 import { contextId, go } from "./route";
 import { useLoc } from "./route";
@@ -34,6 +35,10 @@ function Shell() {
   const [theme] = useTheme();
   const [palette, setPalette] = useState(false);
   const openPalette = useCallback(() => setPalette(true), []);
+  // phone width: the rail is a drawer; it closes on a screen change as well as on its own links
+  const [drawer, setDrawer] = useState(false);
+  const toggleDrawer = useCallback(() => setDrawer((d) => !d), []);
+  const closeDrawer = useCallback(() => setDrawer(false), []);
   // `logs` changes with every streamed chunk: the shell reads it only through the inbox selector and, when undo runs, on demand
   const { sessions, boot, toast, say, conn, agents, money } = useStore();
   const getState = useStoreGet();
@@ -157,12 +162,20 @@ function Shell() {
   ];
 
   const screen = loc.screen;
+  useEffect(() => setDrawer(false), [screen, loc.id]);
+  // primitives first, so the bar's prop keeps its identity while unrelated session data moves
+  const waitingList = sessions.filter((s) => s.needs_you && !isEnded(s));
+  const waitN = waitingList.length;
+  const waitId = (waitingList.find((s) => s.id !== current?.id) ?? waitingList[0])?.id ?? null;
+  const waiting = useMemo(() => (waitN && waitId ? { n: waitN, id: waitId } : null), [waitN, waitId]);
   return (
     <div className={`app t-${theme}`}>
+      <Rail screen={screen} currentId={current?.id ?? null} open={drawer} onClose={closeDrawer} conn={conn} week={cash.week} />
       <Chrome
         screen={screen} theme={theme} onTheme={toggleResolvedTheme} onPalette={openPalette}
         folder={cwd ? folder : undefined} branch={branch} status={conn ? undefined : "reconnecting…"} cash={cash}
-        permission={permission}
+        permission={permission} waiting={waiting}
+        onMenu={toggleDrawer} menuOpen={drawer}
         newSession={screen !== "start"}
       />
       {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={openPalette} />}
