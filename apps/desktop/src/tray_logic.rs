@@ -232,6 +232,24 @@ pub fn click_shows(visible: bool, ms_since_blur_hide: Option<u128>) -> bool {
     !visible && !matches!(ms_since_blur_hide, Some(ms) if ms < BLUR_GRACE_MS)
 }
 
+// ---- the global hotkey -----------------------------------------------------------------------------
+
+/// The hotkey that opens the popover from any app, as the popover's footer writes it.
+pub const HOTKEY_LABEL: &str = "\u{2325}Space";
+
+/// What the hotkey does: a visible popover (it hides itself when it loses focus, so a visible one
+/// has focus) is closed, a hidden one is opened. There is no second click to guard against, so
+/// the blur grace of a click on the status item does not apply.
+pub fn hotkey_shows(visible: bool) -> bool {
+    !visible
+}
+
+/// The point the hotkey places the popover from: the middle of the status item's rect, which
+/// stands in for the click a left click on it would report (same unit as the rect).
+pub fn hotkey_anchor(icon: Rect) -> (f64, f64) {
+    (icon.x + icon.w / 2.0, icon.y + icon.h / 2.0)
+}
+
 // ---- what the popover may ask the shell for ------------------------------------------------
 
 /// The things the shell can be asked for, each by navigating to an exact same-origin path. The
@@ -995,5 +1013,25 @@ mod tests {
         assert!(!is_canonical_uuid(
             "0b7d6c1e-8a3f-4c52-9d10-1f2e3a4b5c6\u{e9}"
         ));
+    }
+
+    #[test]
+    fn the_hotkey_opens_a_hidden_popover_and_closes_a_visible_one() {
+        assert!(hotkey_shows(false));
+        assert!(!hotkey_shows(true));
+        // unlike a click on the status item, a hotkey right after a blur-hide still opens it
+        assert!(hotkey_shows(false) && !click_shows(false, Some(10)));
+    }
+
+    #[test]
+    fn the_hotkey_places_the_popover_from_the_middle_of_the_status_item() {
+        let icon = Rect {
+            x: 1000.0,
+            y: 0.0,
+            w: 30.0,
+            h: 24.0,
+        };
+        assert_eq!(hotkey_anchor(icon), (1015.0, 12.0));
+        assert_eq!(HOTKEY_LABEL, "\u{2325}Space");
     }
 }

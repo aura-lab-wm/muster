@@ -6,10 +6,14 @@
 //! (`/desktop/open`, `/desktop/open?session=<uuid>`, `/desktop/open?view=start`,
 //! `/desktop/quit`, `/desktop/context?session=<uuid>`), accepted from that window (and the main
 //! window for the last one) only and only in those shapes.
+//!
+//! The popover also opens from the global hotkey Option+Space (`register_hotkey`) and from a
+//! click on the "needs you" notification (`open_popover`, see `notify.rs`).
 
 use crate::tray_logic::{
-    changed_view, click_shows, place_popover, popover_nav, route_script, view, Action, Counts,
-    Glyph, MonitorGeom, Nav, Rect, TrayView, POLL_MS,
+    changed_view, click_shows, hotkey_anchor, hotkey_shows, place_popover, popover_nav,
+    route_script, view, Action, Counts, Glyph, MonitorGeom, Nav, Rect, TrayView, HOTKEY_LABEL,
+    POLL_MS,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,6 +25,7 @@ use tauri::{
     ActivationPolicy, AppHandle, LogicalPosition, Manager, PhysicalPosition, Url, WebviewUrl,
     WebviewWindowBuilder, WindowEvent,
 };
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 const IDLE: &[u8] = include_bytes!("../icons/tray/idle-template.png");
 const LIVE: &[u8] = include_bytes!("../icons/tray/live.png");
@@ -30,6 +35,11 @@ const NEEDS: &[u8] = include_bytes!("../icons/tray/needs.png");
 const POPOVER: (f64, f64) = (380.0, 520.0);
 
 type Blur = Arc<Mutex<Option<Instant>>>;
+
+/// Option+Space, from any app.
+fn hotkey_shortcut() -> Shortcut {
+    Shortcut::new(Some(Modifiers::ALT), Code::Space)
+}
 
 fn image(g: Glyph) -> tauri::Result<Image<'static>> {
     Image::from_bytes(match g {
@@ -139,26 +149,102 @@ fn toggle_popover(app: &AppHandle, blur: &Blur, rect: tauri::Rect, click: Physic
     }
     // tray-icon reports the icon rect and the click as logical points x the icon screen's
     // scale; the screen is not in the event, so `place_popover` resolves it per monitor.
-    let monitors = monitor_geoms(app);
     let pos = rect.position.to_physical::<f64>(1.0);
     let size = rect.size.to_physical::<f64>(1.0);
-    let Some((x, y)) = place_popover(
-        (click.x, click.y),
+    place_and_show(
+        app,
+        &pop,
         Rect {
             x: pos.x,
             y: pos.y,
             w: size.width,
             h: size.height,
         },
-        POPOVER,
-        &monitors,
-    ) else {
-        return;
+        (click.x, click.y),
+    );
+}
+
+/// Put the popover under the status item (`icon`, as tray-icon reports it, `click` in the same
+/// unit) and give it focus. False when no monitor can hold it.
+fn place_and_show(
+    app: &AppHandle,
+    pop: &tauri::WebviewWindow,
+    icon: Rect,
+    click: (f64, f64),
+) -> bool {
+    let monitors = monitor_geoms(app);
+    let Some((x, y)) = place_popover(click, icon, POPOVER, &monitors) else {
+        return false;
     };
     // logical: the window's own current screen scale must not reinterpret the number
     let _ = pop.set_position(LogicalPosition::new(x.round(), y.round()));
     let _ = pop.show();
     let _ = pop.set_focus();
+    true
+}
+
+/// The status item's rect now, as `toggle_popover` gets it from a click event.
+fn status_item_rect(app: &AppHandle) -> Option<Rect> {
+    let r = app.tray_by_id("main")?.rect().ok()??;
+    let pos = r.position.to_physical::<f64>(1.0);
+    let size = r.size.to_physical::<f64>(1.0);
+    Some(Rect {
+        x: pos.x,
+        y: pos.y,
+        w: size.width,
+        h: size.height,
+    })
+}
+
+/// Show the popover under the status item without a click on it (the hotkey, a notification).
+/// With no rect to place it from (the item is not on screen yet) the main window opens instead,
+/// so the request is never left without a place to answer it.
+pub fn open_popover(app: &AppHandle) {
+    let Some(pop) = app.get_webview_window("menubar") else {
+        return;
+    };
+    let placed = status_item_rect(app)
+        .is_some_and(|icon| place_and_show(app, &pop, icon, hotkey_anchor(icon)));
+    if !placed {
+        eprintln!("aura-ai: the status item has no position yet; opening the main window instead");
+        perform_async(app, Action::Open);
+    }
+}
+
+/// The global hotkey: open the popover, or close it when it is open.
+fn on_hotkey(app: &AppHandle) {
+    let visible = app
+        .get_webview_window("menubar")
+        .and_then(|p| p.is_visible().ok())
+        .unwrap_or(false);
+    if hotkey_shows(visible) {
+        open_popover(app);
+    } else {
+        hide_popover(app);
+    }
+}
+
+/// Register the global hotkey. It can fail (another app holds Option+Space, or the system refuses
+/// the key): that is logged and the app goes on without it; the menu bar item still works.
+pub fn register_hotkey(app: &AppHandle) {
+    let result = app
+        .global_shortcut()
+        .on_shortcut(hotkey_shortcut(), |app, _, ev| {
+            if ev.state() == ShortcutState::Pressed {
+                on_hotkey(app);
+            }
+        });
+    match result {
+        Ok(()) => eprintln!("aura-ai: {HOTKEY_LABEL} opens the popover from any app"),
+        Err(e) => eprintln!("aura-ai: could not register {HOTKEY_LABEL}: {e}"),
+    }
+}
+
+/// Give the hotkey back on exit. A failure is only logged.
+pub fn unregister_hotkey(app: &AppHandle) {
+    if let Err(e) = app.global_shortcut().unregister(hotkey_shortcut()) {
+        eprintln!("aura-ai: could not unregister {HOTKEY_LABEL}: {e}");
+    }
 }
 
 /// Every monitor as tao reports it (see `MonitorGeom`).
