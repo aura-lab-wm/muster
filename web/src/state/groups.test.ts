@@ -16,9 +16,20 @@ describe("turn groups", () => {
 
   it("splits a block list into runs of one group, whatever part of the history is folded", () => {
     expect(groupRuns([])).toEqual([]);
-    expect(groupRuns([1, 1, 2, 10, 11, 11, 12])).toEqual([{ g: 0, from: 0, to: 4 }, { g: 1, from: 4, to: 7 }]);
+    expect(groupRuns([1, 1, 2, 10, 11, 11, 12])).toEqual([{ g: 0, from: 0, to: 4, key: "g0" }, { g: 1, from: 4, to: 7, key: "g1" }]);
     // unfolded from turn 8 only: the first run is the tail of group 0
-    expect(groupRuns([8, 9, 10, 11])).toEqual([{ g: 0, from: 0, to: 3 }, { g: 1, from: 3, to: 4 }]);
+    expect(groupRuns([8, 9, 10, 11])).toEqual([{ g: 0, from: 0, to: 3, key: "g0" }, { g: 1, from: 3, to: 4, key: "g1" }]);
+  });
+
+  it("gives a run that repeats an earlier group (a note with an older turn) its own key", () => {
+    // turns 1..25 live, then a recording issue note for turn 3, then turn 25 continues
+    const turns = [...Array.from({ length: 25 }, (_, i) => i + 1), 3, 25];
+    const runs = groupRuns(turns);
+    const keys = runs.map((r) => r.key);
+    expect(keys).toEqual(["g0", "g1", "g2", "g0.1", "g2.1"]);
+    expect(new Set(keys).size).toBe(keys.length);
+    // every block is in exactly one run, in order
+    expect(runs.map((r) => [r.from, r.to])).toEqual([[0, 10], [10, 20], [20, 25], [25, 26], [26, 27]]);
   });
 
   it("keeps a turn in its group when it ends (no block moves to another group)", () => {

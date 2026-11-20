@@ -8,14 +8,24 @@ export const GROUP_TURNS = 10;
 /** The group a turn belongs to. Items before the first prompt (turn 0) go with the first turns. */
 export const groupOf = (turn: number): number => (turn <= 0 ? 0 : Math.floor((turn - 1) / GROUP_TURNS));
 
-/** Consecutive runs of `turns` (one turn number per block, never going back) that share a group: [group, from, to). */
-export function groupRuns(turns: readonly number[]): { g: number; from: number; to: number }[] {
-  const out: { g: number; from: number; to: number }[] = [];
+/**
+ * Consecutive runs of `turns` (one turn number per block) that share a group: [group, from, to), with a React key.
+ * Turn numbers normally never go back, but a note can carry an older turn (a recording issue, a restart marker) and
+ * sit among later blocks: its run repeats an earlier group, so it gets its own key (`g0`, then `g0.1`) instead of a
+ * duplicate one. The first run of a group keeps the plain key, so the usual transcript keys never change.
+ */
+export function groupRuns(turns: readonly number[]): { g: number; from: number; to: number; key: string }[] {
+  const out: { g: number; from: number; to: number; key: string }[] = [];
+  const seen = new Map<number, number>();
   for (let i = 0; i < turns.length; i++) {
     const g = groupOf(turns[i]);
     const last = out[out.length - 1];
     if (last && last.g === g) last.to = i + 1;
-    else out.push({ g, from: i, to: i + 1 });
+    else {
+      const n = seen.get(g) ?? 0;
+      seen.set(g, n + 1);
+      out.push({ g, from: i, to: i + 1, key: n === 0 ? `g${g}` : `g${g}.${n}` });
+    }
   }
   return out;
 }

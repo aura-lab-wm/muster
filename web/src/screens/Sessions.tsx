@@ -635,7 +635,7 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
     const unfinished = mine.some((b) => { const t = turns[(b.k === "user" ? b.item.turn : b.items[0].turn) - 1]; return !t || t.endT == null; });
     const held = cursor && mine.some((b) => b.k === "agent" && b.items.includes(cursor)) ? cursor : null;
     return (
-      <TurnGroup key={`g${r.g}`} blocks={mine} turns={turns} startMs={startMs} session={summary.id} agent={summary.agent} agentName={agentName}
+      <TurnGroup key={r.key} blocks={mine} turns={turns} startMs={startMs} session={summary.id} agent={summary.agent} agentName={agentName}
         ended={ended} liveT={unfinished ? liveT : 0} cursor={held} />
     );
   });
