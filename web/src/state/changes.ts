@@ -7,6 +7,31 @@ export function changesKey(log: Pick<SessionState, "turns" | "open">): string {
   return `${log.turns.length}:${done}:${log.open ?? "-"}:${files}`;
 }
 
+/**
+ * Whether the Changes section would draw the same thing for both logs: the same turns (number, ended or not) and, per
+ * turn, the same files with the same added/removed counts. A streamed text chunk changes none of these, so the section
+ * stays still; a second edit to an already changed file changes its counts, so it draws again (`changesKey` alone,
+ * which counts paths, would miss that).
+ */
+export function sameChanges(a: Pick<SessionState, "turns" | "open">, b: Pick<SessionState, "turns" | "open">): boolean {
+  if (a.open !== b.open || a.turns.length !== b.turns.length) return false;
+  for (let i = 0; i < a.turns.length; i++) {
+    const x = a.turns[i];
+    const y = b.turns[i];
+    if (x === y) continue;
+    if (x.n !== y.n || (x.endT == null) !== (y.endT == null)) return false;
+    if (x.files === y.files) continue;
+    const xk = Object.keys(x.files);
+    if (xk.length !== Object.keys(y.files).length) return false;
+    for (const k of xk) {
+      const fx = x.files[k];
+      const fy = y.files[k];
+      if (!fy || fx.added !== fy.added || fx.removed !== fy.removed) return false;
+    }
+  }
+  return true;
+}
+
 /** The newest turn that changed files, from the log's structured diffs or the snapshot record (a shell edit has no diff event). */
 export function latestChanged<L extends { n: number }, S extends { n: number }>(logTurn: L | null, snapTurn: S | null): { from: "log"; turn: L } | { from: "snap"; turn: S } | null {
   if (logTurn && snapTurn) return snapTurn.n > logTurn.n ? { from: "snap", turn: snapTurn } : { from: "log", turn: logTurn };

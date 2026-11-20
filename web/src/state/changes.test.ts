@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuraEvent } from "../api/types";
-import { changesKey, latestChanged, lastUndoable, pickUndo, undoLast, undoToast, UNREADABLE_TOAST } from "./changes";
+import { changesKey, latestChanged, lastUndoable, pickUndo, sameChanges, undoLast, undoToast, UNREADABLE_TOAST } from "./changes";
 import { reduceAll } from "./events";
 
 const run = (evs: AuraEvent[]) => reduceAll("s", evs.map((event, i) => ({ seq: i + 1, event })));
@@ -11,6 +11,35 @@ describe("changes refresh key", () => {
     const done = run([{ type: "user_prompt", t: 1, text: "edit" } as AuraEvent, { type: "chunk", t: 2, role: "agent", text: "ok" } as AuraEvent, { type: "turn_end", t: 3, stop_reason: "end_turn", duration_ms: 2 } as AuraEvent]);
     expect(Object.keys(done.turns[0].files)).toHaveLength(0);
     expect(changesKey(open)).not.toBe(changesKey(done));
+  });
+});
+
+describe("changes section comparator", () => {
+  const base: AuraEvent[] = [
+    { type: "user_prompt", t: 1, text: "edit" } as AuraEvent,
+    { type: "tool_call", t: 2, id: "a", kind: "edit", title: "e", status: "running", locations: ["f.ts"] } as AuraEvent,
+    { type: "tool_update", t: 3, id: "a", status: "ok", output_delta: null, diff: { path: "f.ts", old: "a\n", new: "b\n" } } as AuraEvent,
+  ];
+  const reEdit = { type: "tool_call", t: 4, id: "b", kind: "edit", title: "e", status: "running", locations: ["f.ts"] } as AuraEvent;
+  const reEditDiff = { type: "tool_update", t: 5, id: "b", status: "ok", output_delta: null, diff: { path: "f.ts", old: "a\n", new: "b\nc\nd\n" } } as AuraEvent;
+
+  it("draws again when an already changed file is edited again in the same turn", () => {
+    const once = run(base);
+    const twice = run([...base, reEdit, reEditDiff]);
+    expect(Object.keys(twice.turns[0].files)).toEqual(["f.ts"]);
+    expect(twice.turns[0].files["f.ts"]).not.toEqual(once.turns[0].files["f.ts"]);
+    // the path count is the same, so the refetch key alone cannot tell these apart
+    expect(changesKey(once)).toBe(changesKey(twice));
+    expect(sameChanges(once, twice)).toBe(false);
+  });
+
+  it("stays still for a streamed text chunk, and moves at turn end", () => {
+    const before = run(base);
+    const chunk = run([...base, { type: "chunk", t: 6, role: "agent", text: "done" } as AuraEvent]);
+    const ended = run([...base, { type: "turn_end", t: 7, stop_reason: "end_turn", duration_ms: 6 } as AuraEvent]);
+    expect(chunk.turns[0]).not.toBe(before.turns[0]);
+    expect(sameChanges(before, chunk)).toBe(true);
+    expect(sameChanges(before, ended)).toBe(false);
   });
 });
 

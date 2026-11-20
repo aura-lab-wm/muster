@@ -20,7 +20,7 @@ import { ageOf, clock, durationMin, isEnded, minutesBetween, modelOf, pad2, pct,
 import { go, href } from "../route";
 import { contextTape, tapeKey, ganttOf, initSession, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { liveRate, liveTokens, WorkingLine } from "./LiveTurn";
-import { changesKey, pickUndo, undoToast, UNREADABLE_TOAST } from "../state/changes";
+import { changesKey, pickUndo, sameChanges, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
 import { inboxOf, pickShown, selectRequest, selectSessionInbox, stepRequest, useInboxSel, type Req } from "../state/inbox";
@@ -1271,7 +1271,7 @@ const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: Session
       {open && <DiffDialog session={summary.id} turn={open.turn} path={open.path} onClose={() => setOpen(null)} />}
     </div>
   );
-}, (a, b) => a.summary === b.summary && a.log.open === b.log.open && changesKey(a.log) === changesKey(b.log));
+}, (a, b) => a.summary === b.summary && sameChanges(a.log, b.log));
 
 const PlanSec = memo(function PlanSec({ log }: { log: SessionState }) {
   const done = log.plan.filter((p) => p.status === "done").length;
