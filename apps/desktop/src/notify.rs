@@ -15,7 +15,7 @@
 
 use crate::loopback::Loopback;
 use crate::notify_logic::{
-    button_set, fresh, message, press, requests_of, should_fetch, waiting_sessions, Key, Press,
+    banner_options, button_set, fresh, message, press, requests_of, should_fetch, waiting_sessions, Key, Press,
     Request, ALLOW, OPEN, REJECT, SET_ALLOW, SET_BOTH, SET_OPEN, SET_REJECT,
 };
 use crate::tray_logic::{Counts, POLL_MS};
@@ -59,7 +59,7 @@ fn on_press(app: &AppHandle, api: &Loopback, shown: &Shown, id: i32, action: &st
     else {
         return;
     };
-    match press(action, &req.options) {
+    match press(action, &banner_options(&req)) {
         Some(Press::Open) => crate::tray::open_popover(app),
         Some(Press::Answer(option)) => {
             let (app, api) = (app.clone(), api.clone());
@@ -93,7 +93,7 @@ fn show(app: &AppHandle, shown: &Shown, next_id: &mut i32, r: &Request, home: Op
         .id(id)
         .title(title)
         .body(body)
-        .action_type_id(button_set(&r.options))
+        .action_type_id(button_set(&banner_options(r)))
         .show();
     if let Err(e) = shown_ok {
         eprintln!("aura-ai: could not show the notification: {e}");
