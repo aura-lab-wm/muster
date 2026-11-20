@@ -2,9 +2,10 @@
 // esc to interrupt)") and the token formatting the stats rail and the session rows share. Every count here is the
 // live count of ../state/tokest (contract C4): an estimate ("≈") while the model writes, the agent's own number the
 // moment it reports.
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useRef } from "react";
 import { tokens } from "../format";
 import type { WorkingState, WorkingView } from "../state/events";
+import { useClockText } from "../state/clock";
 import "../styles/liveturn.css";
 
 /** A token count, marked as an estimate when it is one. */
@@ -43,18 +44,6 @@ function useSessionZero(startedAt: string, lastT: number): number {
   if (!(best.current.zero <= seen)) best.current.zero = seen;
   if (Number.isNaN(base)) return best.current.zero;
   return Math.min(base + 999, Math.max(base, best.current.zero));
-}
-
-/** Re-render this leaf (and only it) about twice a second while `on`. */
-function useTick(on: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!on) return;
-    setNow(Date.now());
-    const id = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(id);
-  }, [on]);
-  return on ? Math.max(now, Date.now() - 500) : now;
 }
 
 export interface WorkingLineProps {
@@ -103,7 +92,11 @@ export const WorkingLine = memo(
   function WorkingLine({ startedAt, lastT, view, streaming }: WorkingLineProps) {
     const open = !!view?.open;
     const zero = useSessionZero(startedAt, lastT);
-    const now = useTick(open);
+    // The elapsed text on the one shared clock: this line renders again when its seconds change, not on a timer of its own.
+    const elapsed = useClockText((now) => {
+      if (!view) return "";
+      return elapsedText(open ? Math.max(view.startT <= lastT ? lastT - view.startT : 0, now - zero - view.startT) : Math.max(0, (view.endT ?? lastT) - view.startT));
+    }, 1000, open);
     if (!view) {
       // before the first prompt; or a prompt just sent whose turn has no event yet
       return (
@@ -113,14 +106,13 @@ export const WorkingLine = memo(
         </div>
       );
     }
-    const ms = open ? Math.max(view.startT <= lastT ? lastT - view.startT : 0, now - zero - view.startT) : Math.max(0, (view.endT ?? lastT) - view.startT);
     const word = view.state === "tool" && view.tool ? `${WORD.tool} ${view.tool}` : WORD[view.state];
     const led = view.state === "needs_you" || view.state === "error" ? <i className="sx-tri" aria-hidden="true" /> : open ? <LiveRingLed /> : <i className="sx-led off" aria-hidden="true" />;
     return (
       <div className="sx-work" data-state={view.state} data-open={open || undefined} role="status" aria-live="off"
-        aria-label={`${word} ${elapsedText(ms)}, ${view.estimated ? "about " : ""}${view.out} output tokens`}>
+        aria-label={`${word} ${elapsed}, ${view.estimated ? "about " : ""}${view.out} output tokens`}>
         <span className="sx-work-st" title={word}>{led}<span className="sx-work-w">{word}</span></span>
-        <span className="sx-work-n" data-k="elapsed">{elapsedText(ms)}</span>
+        <span className="sx-work-n" data-k="elapsed">{elapsed}</span>
         <span className="sx-work-n" data-k="out" title={view.estimated ? "Estimated from what streamed; the agent's own count replaces it when it reports" : "The agent's own count"}>
           ↓ <b data-testid="live-out">{liveTokens(view.out, view.estimated)}</b> tokens
         </span>

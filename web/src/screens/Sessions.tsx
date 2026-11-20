@@ -27,6 +27,7 @@ import { inboxOf, pickShown, selectRequest, selectSessionInbox, stepRequest, use
 import { useRoutes } from "../state/routes";
 import { emptyView } from "../state/emptyView";
 import { isFolded } from "../state/fold";
+import { groupRuns, sameGroup } from "../state/groups";
 import { firstReveal, nextReveal, turnSizes } from "../state/reveal";
 import { chargedLine } from "../state/charged";
 import { sessionWindows } from "../state/weekly";
@@ -389,6 +390,16 @@ const RouteLine = memo(function RouteLine({ summary, log, route, agentName, vers
   );
 }, (a, b) => a.summary === b.summary && a.route === b.route && a.agentName === b.agentName && a.version === b.version && a.log?.context?.size === b.log?.context?.size);
 
+/** `tapeKey` of a log, kept for as long as that log object lives: the comparator sees each log twice (as the new props, then
+ *  as the old ones), and the key walks every turn and stringifies the tape. */
+const tapeKeys = new WeakMap<SessionState, string>();
+function cachedTapeKey(log: SessionState | undefined): string {
+  if (!log) return "";
+  let k = tapeKeys.get(log);
+  if (k === undefined) tapeKeys.set(log, (k = tapeKey(log)));
+  return k;
+}
+
 /** Memoised on what it draws (the context, the cache and the turns): a streamed chunk changes none of them. The bar is
  *  the core sample sideways (solid = measured by the agent, hatched = aura's estimate, the orange mark = where THIS
  *  agent compacts), the compact indicator above the transcript. A click (or Enter/Space) opens the same core sample in
@@ -437,7 +448,7 @@ const Tape = memo(function Tape({ summary, log }: { summary: SessionRow; log: Se
       </div>
     </section>
   );
-}, (a, b) => a.summary === b.summary && !a.log === !b.log && tapeKey(a.log) === tapeKey(b.log));
+}, (a, b) => a.summary === b.summary && !a.log === !b.log && cachedTapeKey(a.log) === cachedTapeKey(b.log));
 
 // ---- transcript ------------------------------------------------------------------------------
 type UserItem = Extract<Item, { k: "user" }>;
@@ -497,6 +508,47 @@ const AgentBlock = memo(
     a.over === b.over &&
     sameItems(a.items, b.items) &&
     (!b.items.some((it) => it.k === "trace") || (a.lastT === b.lastT && sameTurnTiming(a.turn, b.turn))),
+);
+
+/** Draws a run of blocks with their turn heads. A block's key is its turn and its place in that turn, not its place in the
+ *  list: when earlier turns unfold above, the blocks already on screen keep their keys and are left alone. */
+function renderBlocks(blocks: Block[], c: { turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null }): React.ReactNode[] {
+  let lastTurn = -1;
+  let inTurn = 0;
+  const out: React.ReactNode[] = [];
+  blocks.forEach((b) => {
+    const turnN = b.k === "user" ? b.item.turn : b.items[0].turn;
+    const turn = c.turns[turnN - 1];
+    const fin = !!turn && turn.endT != null;
+    if (turnN !== lastTurn) {
+      lastTurn = turnN;
+      inTurn = 0;
+      out.push(<TurnHead key={`h${turnN}`} n={turnN} ts={turn ? clock(c.startMs + turn.startT) : null} live={!fin && !c.ended} />);
+    }
+    const key = `b${turnN}.${inTurn++}`;
+    if (b.k === "user") out.push(<UserMsg key={key} item={b.item} agentName={c.agentName} agentId={c.agent} />);
+    else {
+      out.push(
+        <AgentBlock
+          key={key} items={b.items} turn={turn} lastT={fin ? 0 : c.liveT} session={c.session} agentName={c.agentName} agentId={c.agent} over={c.ended}
+          cursor={c.cursor && b.items.includes(c.cursor) ? c.cursor : null}
+        />,
+      );
+    }
+  });
+  return out;
+}
+
+/** A group of turns, memoised on what it draws: its blocks, the timing of its turns, and (while one of its turns is
+ *  live) the step-table clock and the cursor. The next chunk of a reply leaves every older group alone. */
+const TurnGroup = memo(
+  function TurnGroup({ blocks, turns, startMs, session, agent, agentName, ended, liveT, cursor }: { blocks: Block[]; turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null }) {
+    return <div className="sx-grp">{renderBlocks(blocks, { turns, startMs, session, agent, agentName, ended, liveT, cursor })}</div>;
+  },
+  (a, b) => {
+    if (a.session !== b.session || a.agent !== b.agent || a.agentName !== b.agentName || a.startMs !== b.startMs || a.ended !== b.ended || a.liveT !== b.liveT || a.cursor !== b.cursor) return false;
+    return sameGroup(a.blocks, a.turns, b.blocks, b.turns);
+  },
 );
 
 const Transcript = memo(function Transcript({ summary, log, hist, agentName }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined; agentName: string }) {
@@ -574,30 +626,18 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
   // The live turn's step tables run their bars and times to the last event. They are drawn to the next tenth of a second
   // (what their "0.1 s" times show), not on every streamed chunk: a busy turn holds dozens of them.
   const liveT = Math.ceil(L.lastT / LIVE_STEP_MS) * LIVE_STEP_MS;
-  let lastTurn = -1;
-  // A block's key is its turn and its place in that turn, not its place in the list: when earlier turns unfold above,
-  // the blocks already on screen keep their keys and are left alone instead of all being drawn again.
-  let inTurn = 0;
-  const out: React.ReactNode[] = [];
-  blocks.forEach((b) => {
-    const turnN = b.k === "user" ? b.item.turn : b.items[0].turn;
-    const turn = turns[turnN - 1];
-    const fin = !!turn && turn.endT != null;
-    if (turnN !== lastTurn) {
-      lastTurn = turnN;
-      inTurn = 0;
-      out.push(<TurnHead key={`h${turnN}`} n={turnN} ts={turn ? clock(startMs + turn.startT) : null} live={!fin && !isEnded(summary)} />);
-    }
-    const key = `b${turnN}.${inTurn++}`;
-    if (b.k === "user") out.push(<UserMsg key={key} item={b.item} agentName={agentName} agentId={summary.agent} />);
-    else {
-      out.push(
-        <AgentBlock
-          key={key} items={b.items} turn={turn} lastT={fin ? 0 : liveT} session={summary.id} agentName={agentName} agentId={summary.agent} over={isEnded(summary)}
-          cursor={cursor && b.items.includes(cursor) ? cursor : null}
-        />,
-      );
-    }
+  const ended = isEnded(summary);
+  // Blocks are drawn in groups of turns (state/groups.ts): a streamed chunk renders the newest group only, and the
+  // browser lays out one box per older group instead of every message in it.
+  const runs = groupRuns(blocks.map((b) => (b.k === "user" ? b.item.turn : b.items[0].turn)));
+  const out: React.ReactNode[] = runs.map((r) => {
+    const mine = blocks.slice(r.from, r.to);
+    const unfinished = mine.some((b) => { const t = turns[(b.k === "user" ? b.item.turn : b.items[0].turn) - 1]; return !t || t.endT == null; });
+    const held = cursor && mine.some((b) => b.k === "agent" && b.items.includes(cursor)) ? cursor : null;
+    return (
+      <TurnGroup key={`g${r.g}`} blocks={mine} turns={turns} startMs={startMs} session={summary.id} agent={summary.agent} agentName={agentName}
+        ended={ended} liveT={unfinished ? liveT : 0} cursor={held} />
+    );
   });
 
   const onScroll = (e: React.UIEvent<HTMLElement>) => {
