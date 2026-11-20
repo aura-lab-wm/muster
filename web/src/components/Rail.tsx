@@ -38,6 +38,29 @@ function Mark() {
   );
 }
 
+/** The widest window that shows the rail as a drawer (chrome.css uses the same 900px). */
+export const PHONE_MAX = 900;
+const PHONE_QUERY = `(max-width: ${PHONE_MAX}px)`;
+
+/** Whether the window is phone width, following the window as it is resized. */
+export function usePhone(): boolean {
+  const [phone, setPhone] = useState(() => window.matchMedia(PHONE_QUERY).matches);
+  useEffect(() => {
+    const m = window.matchMedia(PHONE_QUERY);
+    const on = () => setPhone(m.matches);
+    on();
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return phone;
+}
+
+/** The drawer is shown only at phone width: a drawer left open when the window grows is closed, and its scrim never exists. */
+export const drawerShown = (drawer: boolean, phone: boolean): boolean => drawer && phone;
+
+/** The menu button takes the focus back when the drawer closes, unless the palette opened (it takes the focus itself). */
+export const returnsFocusToMenu = (wasOpen: boolean, open: boolean, paletteOpen: boolean): boolean => wasOpen && !open && !paletteOpen;
+
 /** Ended sessions the rail shows before "Show all". */
 export const EARLIER_SHOWN = 8;
 
