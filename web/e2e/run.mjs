@@ -1314,7 +1314,9 @@ function cxAudit() {
   const cv = document.createElement("canvas"); cv.width = cv.height = 1;
   const g = cv.getContext("2d", { willReadFrequently: true });
   const rgba = (col) => { g.clearRect(0, 0, 1, 1); g.fillStyle = "#000"; g.fillStyle = col; g.fillRect(0, 0, 1, 1); return g.getImageData(0, 0, 1, 1).data; };
-  const panel = rgba(getComputedStyle(page.querySelector(".cx-card")).backgroundColor);
+  // the cards are transparent in the new design: what a grey is measured against is the first opaque background behind one
+  const behind = (el) => { for (let e = el; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (rgba(c)[3] > 0) return c; } return "#fff"; };
+  const panel = rgba(behind(page.querySelector(".cx-card")));
   const grey = (col) => { if (!col || col === "none" || col.startsWith("url(")) return false; const [r, gg, b, a] = rgba(col); return a >= 13 && Math.max(r, gg, b) - Math.min(r, gg, b) < 18 && Math.abs(r - panel[0]) + Math.abs(gg - panel[1]) + Math.abs(b - panel[2]) > 30; };
   const greys = [];
   for (const e of page.querySelectorAll("*")) {
