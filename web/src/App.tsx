@@ -10,7 +10,7 @@ import { ContextScreen } from "./screens/Context";
 import { LazyScreen, prefetchScreens } from "./screens/lazy";
 import { SessionsScreen } from "./screens/Sessions";
 import { StartScreen } from "./screens/Start";
-import { inboxOf, pickShown, useInboxSel } from "./state/inbox";
+import { pickShown, useInboxSel } from "./state/inbox";
 import { answerRequest, useHiddenRequests, withoutHidden } from "./state/answered";
 import { usePending } from "./state/pending";
 import { adjacentLive, isTyping, screenForKey, sessionStep, shortcutCommands } from "./state/shortcuts";
@@ -19,7 +19,7 @@ import { cashOf } from "./state/weekly";
 import { sessionAccount } from "./state/accounts";
 import { undoLast } from "./state/changes";
 import { loadRoutes } from "./state/routes";
-import { StoreProvider, useStore } from "./state/store";
+import { StoreProvider, useInbox, useStore, useStoreGet } from "./state/store";
 import { useFetchAhead, useSession, useWarmAhead } from "./api/queries";
 import { toggleResolvedTheme } from "./state/appearance";
 import { useTheme } from "./theme";
@@ -34,7 +34,10 @@ function Shell() {
   const [theme] = useTheme();
   const [palette, setPalette] = useState(false);
   const openPalette = useCallback(() => setPalette(true), []);
-  const { sessions, logs, boot, toast, say, conn, agents, money } = useStore();
+  // `logs` changes with every streamed chunk: the shell reads it only through the inbox selector and, when undo runs, on demand
+  const { sessions, boot, toast, say, conn, agents, money } = useStore();
+  const getState = useStoreGet();
+  const inbox = useInbox();
 
   const current = useMemo(() => {
     if (loc.id) return sessions.find((s) => s.id === loc.id) ?? null;
@@ -68,13 +71,13 @@ function Shell() {
       try {
         // The same data the Changes panel shows: the log's diffs plus the server's snapshot record (a shell edit has no diff).
         // A failed read undoes nothing; see undoLast.
-        say(await undoLast({ logTurns: logs[current.id]?.turns, readChanges: () => api.changes(current.id), undo: (n) => api.undo(current.id, n) }));
+        say(await undoLast({ logTurns: getState().logs[current.id]?.turns, readChanges: () => api.changes(current.id), undo: (n) => api.undo(current.id, n) }));
       } catch (e) { say((e as Error).message); }
     });
-  }, [current, logs, say, pending]);
+  }, [current, getState, say, pending]);
 
   // The request the needs-you bar shows (answered ones are already gone), which is the one the shortcut answers.
-  const visibleRequest = pickShown(withoutHidden(inboxOf(sessions, logs), hidden), chosen)?.req;
+  const visibleRequest = pickShown(withoutHidden(inbox, hidden), chosen)?.req;
   const shownReq = loc.screen !== "sessions" || current?.id === visibleRequest?.session ? visibleRequest : null;
   const allowShown = useCallback(() => {
     if (shownReq && shownReq.perm.options.includes("allow_once")) void pending.run(`${shownReq.session}:${shownReq.perm.id}:allow_once`, () => answerRequest(api.permission, shownReq.session, shownReq.perm.id, shownReq.perm.t, "allow_once", say));
