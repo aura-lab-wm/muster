@@ -158,7 +158,13 @@ fn one_line(s: &str) -> Shown {
     let cleaned: String = s
         .chars()
         .filter(|c| !is_hidden(*c))
-        .map(|c| if c.is_control() && !c.is_whitespace() { '\u{fffd}' } else { c })
+        .map(|c| {
+            if c.is_control() && !c.is_whitespace() {
+                '\u{fffd}'
+            } else {
+                c
+            }
+        })
         .collect();
     let flat = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let exact = flat == s.trim();
@@ -166,15 +172,21 @@ fn one_line(s: &str) -> Shown {
         return Shown { text: flat, exact };
     }
     let cut: String = flat.chars().take(MAX_WHAT - 1).collect();
-    Shown { text: format!("{cut}\u{2026}"), exact: false }
+    Shown {
+        text: format!("{cut}\u{2026}"),
+        exact: false,
+    }
 }
 
 /// The verb for a tool kind the agents report by name (Claude Code's `Bash`, ACP's `execute`, Codex's `shell`). Only
 /// an exact name counts: a tool called `prune_all` or `read_secrets_then_run` is not a read or a run.
 fn verb_of(tool: &str) -> Option<&'static str> {
     match tool.trim().to_lowercase().as_str() {
-        "bash" | "shell" | "execute" | "exec" | "local_shell" | "bashoutput" | "killshell" => Some("run"),
-        "edit" | "write" | "multiedit" | "notebookedit" | "apply_patch" | "patch" | "delete" | "move" => Some("edit"),
+        "bash" | "shell" | "execute" | "exec" | "local_shell" | "bashoutput" | "killshell" => {
+            Some("run")
+        }
+        "edit" | "write" | "multiedit" | "notebookedit" | "apply_patch" | "patch" | "delete"
+        | "move" => Some("edit"),
         "read" => Some("read"),
         "fetch" | "webfetch" | "websearch" => Some("fetch"),
         "search" | "grep" | "glob" | "ls" => Some("search"),
@@ -192,7 +204,10 @@ fn wants_shown(tool: &str, title: &str) -> (String, bool) {
         (None, true) if tool.trim().is_empty() => ("do something".to_owned(), true),
         (None, true) => (format!("use {}", tool_line.text), tool_line.exact),
         (None, false) if tool.trim().is_empty() => (what.text.clone(), true),
-        (None, false) => (format!("use {}: {}", tool_line.text, what.text), tool_line.exact),
+        (None, false) => (
+            format!("use {}: {}", tool_line.text, what.text),
+            tool_line.exact,
+        ),
         (Some(v), true) => (format!("{v} a file or command"), true),
         (Some(v), false) => (format!("{v} {}", what.text), true),
     };
@@ -225,7 +240,11 @@ pub fn message(r: &Request, home: Option<&str>) -> (String, String) {
         .unwrap_or_default();
     (
         "aura-ai".to_owned(),
-        format!("{} wants to {}{place}", one_line(&r.agent).text, wants(&r.tool, &r.title)),
+        format!(
+            "{} wants to {}{place}",
+            one_line(&r.agent).text,
+            wants(&r.tool, &r.title)
+        ),
     )
 }
 
@@ -569,7 +588,10 @@ mod tests {
         let r = with("bash", "open invoice\u{202e}txt.exe");
         let body = message(&r, None).1;
         assert!(!body.contains('\u{202e}'));
-        assert_eq!(body, "Codex wants to run open invoicetxt.exe in /Users/me/Projects/aura-ai");
+        assert_eq!(
+            body,
+            "Codex wants to run open invoicetxt.exe in /Users/me/Projects/aura-ai"
+        );
         assert!(!shown_exactly(&r));
         assert!(banner_options(&r).is_empty());
     }
@@ -577,8 +599,24 @@ mod tests {
     #[test]
     fn every_format_and_bidi_character_is_removed_from_what_is_shown() {
         for c in [
-            '\u{200b}', '\u{200c}', '\u{200d}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
-            '\u{202e}', '\u{2060}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{feff}', '\u{ad}', '\u{e0041}',
+            '\u{200b}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{202a}',
+            '\u{202b}',
+            '\u{202c}',
+            '\u{202d}',
+            '\u{202e}',
+            '\u{2060}',
+            '\u{2066}',
+            '\u{2067}',
+            '\u{2068}',
+            '\u{2069}',
+            '\u{feff}',
+            '\u{ad}',
+            '\u{e0041}',
         ] {
             let r = with("bash", &format!("ls{c}-la"));
             assert_eq!(wants("bash", &r.title), "run ls-la", "U+{:04X}", c as u32);
@@ -613,14 +651,27 @@ mod tests {
     #[test]
     fn the_verb_comes_from_an_exact_tool_kind_never_from_a_part_of_its_name() {
         for (tool, verb) in [
-            ("Bash", "run"), ("bash", "run"), ("shell", "run"), ("execute", "run"),
-            ("Edit", "edit"), ("Write", "edit"), ("apply_patch", "edit"), ("delete", "edit"),
-            ("Read", "read"), ("WebFetch", "fetch"), ("fetch", "fetch"), ("Grep", "search"), ("glob", "search"),
+            ("Bash", "run"),
+            ("bash", "run"),
+            ("shell", "run"),
+            ("execute", "run"),
+            ("Edit", "edit"),
+            ("Write", "edit"),
+            ("apply_patch", "edit"),
+            ("delete", "edit"),
+            ("Read", "read"),
+            ("WebFetch", "fetch"),
+            ("fetch", "fetch"),
+            ("Grep", "search"),
+            ("glob", "search"),
         ] {
             assert_eq!(wants(tool, "x"), format!("{verb} x"), "{tool}");
         }
         // names that merely contain a known word are not that kind
-        assert_eq!(wants("prune_all", "everything"), "use prune_all: everything");
+        assert_eq!(
+            wants("prune_all", "everything"),
+            "use prune_all: everything"
+        );
         assert_eq!(wants("read_then_delete", "a"), "use read_then_delete: a");
         assert_eq!(wants("run_browser", "x"), "use run_browser: x");
         assert_eq!(wants("openalex_search", "q"), "use openalex_search: q");

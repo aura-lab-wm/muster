@@ -15,8 +15,8 @@
 
 use crate::loopback::Loopback;
 use crate::notify_logic::{
-    banner_options, button_set, fresh, message, press, requests_of, should_fetch, waiting_sessions, Key, Press,
-    Request, ALLOW, OPEN, REJECT, SET_ALLOW, SET_BOTH, SET_OPEN, SET_REJECT,
+    banner_options, button_set, fresh, message, press, requests_of, should_fetch, waiting_sessions,
+    Key, Press, Request, ALLOW, OPEN, REJECT, SET_ALLOW, SET_BOTH, SET_OPEN, SET_REJECT,
 };
 use crate::tray_logic::{Counts, POLL_MS};
 use std::collections::{HashMap, HashSet};
