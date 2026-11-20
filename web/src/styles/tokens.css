@@ -1,47 +1,56 @@
+
 /* aura-ai Console tokens: the ONE place with colour literals. Every stylesheet and TSX style uses var(--...).
+   Quiet Instrument: graphite ink on warm paper (light) and a graphite twin (dark), hairline rules, one signal colour.
+   Signal = lab green (live, streaming, the primary action). Orange = needs you. Red = failures and removed lines.
    Personalization sets data-theme, data-density and data-text on <html> without re-rendering React. */
 
 :root, .app {
-  --ui: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --code: Menlo, Consolas, "DejaVu Sans Mono", ui-monospace, monospace;
-  --ui-size: 15px; --label-size: 12px; --code-size: 13px; --label-track: .015em; --display-weight: 600;
-  --radius: 8px; --radius-sm: 5px;
-  --ctrl-h: 34px; --ctrl-sm-h: 30px; --ctrl-lg-h: 42px;
+  --ui: "Geist Sans", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --code: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ui-size: 14px; --label-size: 11.5px; --code-size: 12.5px; --label-track: .01em; --display-weight: 600;
+  --cap-size: 10.5px; --cap-track: .08em;
+  --radius: 6px; --radius-sm: 4px; --radius-lg: 8px;
+  --ctrl-h: 30px; --ctrl-sm-h: 26px; --ctrl-lg-h: 36px;
   --space-1: 6px; --space-2: 10px; --space-3: 16px; --space-4: 24px;
-  --pad-page-x: 32px; --pad-page-y: 24px; --pad-card: 16px;
-  --row-pad-y: 13px; --row-pad-x: 18px;
+  --pad-page-x: 32px; --pad-page-y: 20px; --pad-card: 14px;
+  --row-pad-y: 10px; --row-pad-x: 14px;
+  --rail-w: 248px; --top-h: 48px; --rule-w: 1px;
 
   --dur-1: 120ms; --dur-2: 150ms; --dur-3: 180ms;
   --ease-out: cubic-bezier(.2, .7, .2, 1);
-  --rise: 5px;
+  --rise: 4px;
 
-  --chrome: #070a09; --on-chrome: #f3f7f5; --on-chrome-2: #c0cac5; --on-chrome-3: #929e98;
-  --chrome-line: #1e2723; --chrome-accent: #27d190; --chrome-attn: #f28c4e;
-  --chrome-field: #101614; --chrome-field-line: #27322d; --chrome-btn-line: #2d3a34; --chrome-active: #141e1a;
+  /* Always-dark graphite surfaces (toasts, status line strip, the standalone Context window header). */
+  --chrome: #17181b; --on-chrome: #ecebe7; --on-chrome-2: #b4b7bd; --on-chrome-3: #8b8f96;
+  --chrome-line: #2a2c30; --chrome-accent: #3fcf8b; --chrome-attn: #f0955a;
+  --chrome-field: #1e1f23; --chrome-field-line: #33353a; --chrome-btn-line: #3a3c42; --chrome-active: #222428;
 
-  --bg: #e5eae7; --panel: #ffffff; --raised: #ffffff; --sunken: #f5f7f6;
-  --line: #dfe5e2; --card-line: #ccd5d0; --hover: #f3f7f5;
-  --shadow-xs: 0 1px 2px #0b141012;
-  --card-shadow: 0 1px 2px #0b14100f, 0 8px 22px -14px #0b141036;
-  --line-2: #bbc6c0; --rule: #0d1411;
-  --ink: #0d1411; --ink-2: #35403b; --ink-3: #525f59;
+  --bg: #f3f2ee; --panel: #fbfaf8; --raised: #fdfcfa; --sunken: #ecebe6;
+  --line: #e8e6e0; --card-line: #dcdad3; --hover: #eceae4;
+  --hair: #dcdad3; --hair-2: #e8e6e0;
+  --shadow-xs: none;
+  --card-shadow: none;
+  --pop-shadow: 0 14px 34px -14px #1c1e2144, 0 2px 6px -2px #1c1e2118;
+  --line-2: #dcdad3; --rule: #1c1e21;
+  --ink: #1c1e21; --ink-2: #5b5f66; --ink-3: #686c73; --ink-4: #8e9198;
 
-  --accent: #006e3e; --accent-fill: #006e3e; --accent-hover: #005c34; --on-accent: #ffffff; --accent-bg: #e6f4ec;
-  --cache: #166f5a;
-  --attn: #b53a08; --attn-fill: #bd3e0a; --attn-hover: #a33508; --on-attn: #ffffff; --attn-bg: #fef1ea;
-  --bar: #7f8c86; --bar-live: #008c4f;
-  --seg-off: #dce3df; --seg-on: #008c4f;
-  --focus: #bd3e0a; --scrim: #0509078c; --shadow: #060b0947;
+  --accent: #177044; --accent-fill: #177044; --accent-hover: #125c38; --on-accent: #ffffff; --accent-bg: #e4efe7;
+  --signal: var(--accent); --signal-bg: var(--accent-bg);
+  --cache: #3d7f6b;
+  --attn: #b0420c; --attn-fill: #b0420c; --attn-hover: #96380a; --on-attn: #ffffff; --attn-bg: #f7e9df;
+  --bar: #8e9198; --bar-live: #1e8f5a;
+  --seg-off: #e1dfd8; --seg-on: #1e8f5a;
+  --focus: #1c1e21; --scrim: #1c1e2166; --shadow: #1c1e2140;
 
-  --del-bg: #fcf0ef; --del-ink: #991b1b; --del-mark: #c0392b;
-  --add-bg: #edf7f1; --add-ink: #055e39; --add-mark: #008c4f;
+  --del-bg: #f3e4df; --del-ink: #9a2a25; --del-mark: #b5372f;
+  --add-bg: #e7ece3; --add-ink: #1c5a39; --add-mark: #1e8f5a;
 
-  --plan-ink: #274472; --plan-line: #bccbe3; --plan-bg: #f1f5fb;
-  --met-ink:  #6e4715; --met-line:  #dcc7a6; --met-bg:  #faf5ec;
-  --unp-ink:  #3d4843; --unp-line:  #c5cec9; --unp-bg:  #f2f5f3;
-  --free-ink: #1f5c48; --free-line: #b4d4c8; --free-bg: #eef6f3;
-  --gpu-ink:  #1f5566; --gpu-line:  #b4cfd8; --gpu-bg:  #eef5f7;
-  --mac-ink:  #465c2b; --mac-line:  #c3cfb2; --mac-bg:  #f2f6ed;
+  --plan-ink: #3b4a66; --plan-line: #c9cfdb; --plan-bg: #eff1f5;
+  --met-ink:  #6e4715; --met-line:  #dccaa9; --met-bg:  #f6f0e4;
+  --unp-ink:  #4a4e55; --unp-line:  #d3d1ca; --unp-bg:  #efeee9;
+  --free-ink: #1c5a39; --free-line: #bfd6c7; --free-bg: #e9f1ec;
+  --gpu-ink:  #24505e; --gpu-line:  #bcd0d6; --gpu-bg:  #eaf0f2;
+  --mac-ink:  #4a5a2d; --mac-line:  #cbd2b8; --mac-bg:  #eff2e8;
 
   --strata-bedrock: #4d6a8c; --strata-bedrock-2: #6f8bad; --strata-bedrock-soft: #c9d5e3;
   --strata-deposit: #8b8a55; --strata-deposit-2: #a9a872; --strata-deposit-soft: #e1e0c4;
@@ -51,29 +60,31 @@
 }
 
 :root.t-dark, :root[data-theme="dark"], .app.t-dark {
-  --bg: #0b0f0e; --panel: #131917; --raised: #18201d; --sunken: #0e1312;
-  --card-line: #27322e; --hover: #19221f;
-  --shadow-xs: 0 1px 2px #00000070;
-  --card-shadow: 0 1px 0 #ffffff0a inset, 0 12px 28px -16px #000000db;
-  --line: #222b28; --line-2: #35433e; --rule: #e8efec;
-  --ink: #ebf1ee; --ink-2: #b2bdb8; --ink-3: #8c9993;
+  --bg: #131416; --panel: #1a1b1e; --raised: #1f2024; --sunken: #0f1012;
+  --card-line: #2c2e33; --hover: #212226;
+  --hair: #33353a; --hair-2: #25272b;
+  --shadow-xs: none;
+  --card-shadow: none;
+  --pop-shadow: 0 16px 38px -14px #000000d0, 0 2px 8px -2px #00000080;
+  --line: #25272b; --line-2: #33353a; --rule: #ecebe7;
+  --ink: #ecebe7; --ink-2: #a2a5ab; --ink-3: #8b8f96; --ink-4: #62666d;
 
-  --accent: #27d190; --accent-fill: #0b7a4b; --accent-hover: #096a41; --on-accent: #ffffff; --accent-bg: #10261d;
-  --cache: #7cd1b8;
-  --attn: #f28c4e; --attn-fill: #b8440c; --attn-hover: #9e3909; --on-attn: #ffffff; --attn-bg: #261810;
-  --bar: #5d6b65; --bar-live: #27d190;
-  --seg-off: #26302d; --seg-on: #27d190;
-  --focus: #f28c4e; --scrim: #000000ab; --shadow: #000000b8;
+  --accent: #3fcf8b; --accent-fill: #3fcf8b; --accent-hover: #5bdc9f; --on-accent: #0b1a12; --accent-bg: #14261d;
+  --cache: #7cc4ad;
+  --attn: #f0955a; --attn-fill: #f0955a; --attn-hover: #f4a672; --on-attn: #1c0f06; --attn-bg: #2a1c14;
+  --bar: #62666d; --bar-live: #3fcf8b;
+  --seg-off: #2a2c30; --seg-on: #3fcf8b;
+  --focus: #ecebe7; --scrim: #000000aa; --shadow: #000000b8;
 
-  --del-bg: #211314; --del-ink: #f3ada9; --del-mark: #e5675f;
-  --add-bg: #0f2018; --add-ink: #a2e2c0; --add-mark: #27d190;
+  --del-bg: #2a1816; --del-ink: #f0a39d; --del-mark: #ec7f78;
+  --add-bg: #14241b; --add-ink: #a2e2c0; --add-mark: #3fcf8b;
 
-  --plan-ink: #b8c9e6; --plan-line: #364968; --plan-bg: #151d29;
-  --met-ink:  #dfc396; --met-line:  #5e4926; --met-bg:  #201a11;
-  --unp-ink:  #c2ccc7; --unp-line:  #434e49; --unp-bg:  #181f1d;
-  --free-ink: #a3d4c1; --free-line: #2d5949; --free-bg: #12211b;
-  --gpu-ink:  #a4cedb; --gpu-line:  #2e5461; --gpu-bg:  #121e23;
-  --mac-ink:  #bed1a3; --mac-line:  #485b31; --mac-bg:  #171f12;
+  --plan-ink: #b8c4de; --plan-line: #38435c; --plan-bg: #1a1f2b;
+  --met-ink:  #dfc396; --met-line:  #5a4726; --met-bg:  #251f14;
+  --unp-ink:  #b9bcc2; --unp-line:  #3d4046; --unp-bg:  #202125;
+  --free-ink: #a3d4c1; --free-line: #2d5444; --free-bg: #15241d;
+  --gpu-ink:  #a4cedb; --gpu-line:  #2e5461; --gpu-bg:  #15212a;
+  --mac-ink:  #bed1a3; --mac-line:  #485b31; --mac-bg:  #1b2315;
 
   --strata-bedrock: #8fa9c9; --strata-bedrock-2: #6d87a8; --strata-bedrock-soft: #233042;
   --strata-deposit: #b5b37a; --strata-deposit-2: #95935e; --strata-deposit-soft: #302e18;
@@ -82,13 +93,13 @@
   --horizon: #b5a8e8; --horizon-soft: #1c192e;
 }
 
+/* The compact modifiers keep the same radius and rules; only rhythm and control heights tighten. */
 :root[data-density="compact"], :root[data-density="compact"] .app {
-  --radius: 6px; --radius-sm: 4px;
-  --ctrl-h: 31px; --ctrl-sm-h: 28px; --ctrl-lg-h: 38px;
+  --ctrl-h: 27px; --ctrl-sm-h: 24px; --ctrl-lg-h: 32px;
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 18px;
-  --pad-page-x: 24px; --pad-page-y: 16px; --pad-card: 12px;
-  --row-pad-y: 9px; --row-pad-x: 14px;
+  --pad-page-x: 24px; --pad-page-y: 14px; --pad-card: 10px;
+  --row-pad-y: 7px; --row-pad-x: 12px;
 }
 
-:root[data-text="small"], :root[data-text="small"] .app { --ui-size: 14px; --label-size: 11.5px; --code-size: 12px; }
-:root[data-text="large"], :root[data-text="large"] .app { --ui-size: 16px; --label-size: 12.5px; --code-size: 14px; }
+:root[data-text="small"], :root[data-text="small"] .app { --ui-size: 13px; --label-size: 11px; --code-size: 12px; --cap-size: 10px; }
+:root[data-text="large"], :root[data-text="large"] .app { --ui-size: 15px; --label-size: 12px; --code-size: 13.5px; --cap-size: 11px; }
