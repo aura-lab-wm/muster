@@ -119,3 +119,25 @@ describe("copy-on-write reduction", () => {
   });
 });
 
+
+describe("replaying a long transcript", () => {
+  it("stays linear: tens of thousands of events with hundreds of turns take milliseconds, not seconds", () => {
+    clock = 0;
+    const evs: AuraEvent[] = [ev({ type: "session_started", agent: "claude", build: "b", route: "r", model_reported: "m", capabilities: {} })];
+    for (let k = 0; k < 800; k++) {
+      evs.push(ev({ type: "user_prompt", text: `p${k}` }));
+      for (let i = 0; i < 30; i++) {
+        evs.push(ev({ type: "chunk", role: "agent", text: "w " }));
+        evs.push(ev({ type: "tool_call", id: `c${k}-${i}`, kind: "read", title: "r", tool: "Read", locations: [], status: "running" }));
+        evs.push(ev({ type: "tool_update", id: `c${k}-${i}`, status: "ok", output_delta: "o" }));
+      }
+      evs.push(ev({ type: "turn_end", duration_ms: 1, stop_reason: "end_turn" }));
+    }
+    const t0 = performance.now();
+    const s = reduceAll("s", seqd(evs));
+    const ms = performance.now() - t0;
+    expect(s.turns).toHaveLength(800);
+    expect(s.items.filter((i) => i.k === "trace")).toHaveLength(800 * 30);
+    expect(ms).toBeLessThan(400); // about 10 ms here; scanning every item for every tool call took over a second
+  });
+});

@@ -446,16 +446,10 @@ export function useStoreSel<T>(select: (c: Ctx) => T, equal: (a: T, b: T) => boo
     memo.current = { snap, sel: select, val };
     return val;
   };
-  const getRef = useRef(get);
-  getRef.current = get;
+  // React itself compares the new snapshot with the last one (and treats a throwing selector as "changed", so the error
+  // surfaces in the component's render); a selector run here, in the store's notify loop, could break the other readers.
   const sub = useRef<((f: () => void) => () => void) | null>(null);
-  if (!sub.current) {
-    sub.current = (f) => s.subscribe(() => {
-      const prev = memo.current;
-      const next = getRef.current();
-      if (!prev || !Object.is(prev.val, next)) f();
-    });
-  }
+  if (!sub.current) sub.current = (f) => s.subscribe(() => f());
   return useSyncExternalStore(sub.current, get);
 }
 
