@@ -390,6 +390,16 @@ const RouteLine = memo(function RouteLine({ summary, log, route, agentName, vers
   );
 }, (a, b) => a.summary === b.summary && a.route === b.route && a.agentName === b.agentName && a.version === b.version && a.log?.context?.size === b.log?.context?.size);
 
+/** `tapeKey` of a log, kept for as long as that log object lives: the comparator sees each log twice (as the new props, then
+ *  as the old ones), and the key walks every turn and stringifies the tape. */
+const tapeKeys = new WeakMap<SessionState, string>();
+function cachedTapeKey(log: SessionState | undefined): string {
+  if (!log) return "";
+  let k = tapeKeys.get(log);
+  if (k === undefined) tapeKeys.set(log, (k = tapeKey(log)));
+  return k;
+}
+
 /** Memoised on what it draws (the context, the cache and the turns): a streamed chunk changes none of them. The bar is
  *  the core sample sideways (solid = measured by the agent, hatched = aura's estimate, the orange mark = where THIS
  *  agent compacts), the compact indicator above the transcript. A click (or Enter/Space) opens the same core sample in
@@ -438,7 +448,7 @@ const Tape = memo(function Tape({ summary, log }: { summary: SessionRow; log: Se
       </div>
     </section>
   );
-}, (a, b) => a.summary === b.summary && !a.log === !b.log && tapeKey(a.log) === tapeKey(b.log));
+}, (a, b) => a.summary === b.summary && !a.log === !b.log && cachedTapeKey(a.log) === cachedTapeKey(b.log));
 
 // ---- transcript ------------------------------------------------------------------------------
 type UserItem = Extract<Item, { k: "user" }>;
