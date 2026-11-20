@@ -1,6 +1,6 @@
 // The left rail (Quiet Instrument): brand, the six screens, the live sessions with their state, and a footer line.
 // At phone width (<= 900px) it is a drawer: Chrome's menu button opens it, a link, the scrim or Esc closes it.
-import { memo, useEffect, useRef } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionRow } from "../state/store";
 import { useStoreSel } from "../state/store";
 import type { Weekly } from "../state/weekly";
@@ -38,8 +38,16 @@ function Mark() {
   );
 }
 
-const Item = memo(function Item({ s, name, on }: { s: SessionRow; name: string; on: boolean }) {
-  const { word, cls } = railState(s);
+/** Ended sessions the rail shows before "Show all". */
+export const EARLIER_SHOWN = 8;
+
+/** The ended sessions, newest end first (a session with no end time goes last), for the rail's Earlier group. */
+export function earlierSessions<T extends Pick<SessionRow, "status" | "ended_at" | "started_at">>(rows: readonly T[]): T[] {
+  return rows.filter((s) => isEnded(s)).sort((a, b) => (b.ended_at ?? "").localeCompare(a.ended_at ?? "") || b.started_at.localeCompare(a.started_at));
+}
+
+const Item = memo(function Item({ s, name, on, ended }: { s: SessionRow; name: string; on: boolean; ended?: boolean }) {
+  const { word, cls }: { word: string; cls: string } = ended ? { word: "ended", cls: "ended" } : railState(s);
   const model = modelOf(s);
   const size = s.context?.size ? tokens(s.context.size) : null;
   const used = s.context ? Math.round(pct(s.context.used, s.context.size ?? null)) : null;
@@ -68,6 +76,9 @@ export const Rail = memo(function Rail(p: {
   const sessions = useStoreSel((c) => c.sessions);
   const agents = useStoreSel((c) => c.agents);
   const live = sessions.filter((s) => !isEnded(s));
+  const ended = useMemo(() => earlierSessions(sessions), [sessions]);
+  const [allEarlier, setAllEarlier] = useState(false);
+  const earlier = allEarlier ? ended : ended.slice(0, EARLIER_SHOWN);
   const rail = useRef<HTMLElement>(null);
   useEscape(p.open, p.onClose);
   useEffect(() => {
@@ -85,11 +96,28 @@ export const Rail = memo(function Rail(p: {
           ))}
         </nav>
         <div className="rh"><span>Live sessions</span><span>{live.length}</span></div>
-        <div className="rail-live" role="list" aria-label="Live sessions">
-          {live.length === 0 && <div className="rail-none">No live sessions.</div>}
-          {live.map((s) => (
-            <div role="listitem" key={s.id}><Item s={s} name={displayOf(agents, s.agent)} on={p.screen === "sessions" && s.id === p.currentId} /></div>
-          ))}
+        <div className="rail-live">
+          <div role="list" aria-label="Live sessions">
+            {live.length === 0 && <div className="rail-none">No live sessions.</div>}
+            {live.map((s) => (
+              <div role="listitem" key={s.id}><Item s={s} name={displayOf(agents, s.agent)} on={p.screen === "sessions" && s.id === p.currentId} /></div>
+            ))}
+          </div>
+          {ended.length > 0 && (
+            <>
+              <div className="rh rh-earlier"><span>Earlier</span><span>{ended.length}</span></div>
+              <div role="list" aria-label="Earlier sessions">
+                {earlier.map((s) => (
+                  <div role="listitem" key={s.id}><Item s={s} name={displayOf(agents, s.agent)} on={p.screen === "sessions" && s.id === p.currentId} ended /></div>
+                ))}
+              </div>
+              {ended.length > EARLIER_SHOWN && (
+                <button type="button" className="rail-more" aria-expanded={allEarlier} onClick={(e) => { e.stopPropagation(); setAllEarlier((v) => !v); }}>
+                  {allEarlier ? "Show fewer" : `Show all ${ended.length}`}
+                </button>
+              )}
+            </>
+          )}
         </div>
         <div className="rail-foot" role="status">
           <span className={`conn ${p.conn ? "ok" : "down"}`}><i aria-hidden="true" />{p.conn ? "connected" : "reconnecting…"}</span>
