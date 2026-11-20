@@ -120,7 +120,8 @@ export const Rail = memo(function Rail(p: {
           )}
         </div>
         <div className="rail-foot" role="status">
-          <span className={`conn ${p.conn ? "ok" : "down"}`}><i aria-hidden="true" />{p.conn ? "connected" : "reconnecting…"}</span>
+          {/* the top bar says "reconnecting…" when the server is gone; the rail only confirms a live connection */}
+          {p.conn && <span className="conn ok"><i aria-hidden="true" />connected</span>}
           {w && (
             <span className="plan" title={w.notReportedFor ? `${w.provider} plan: not reported for ${w.notReportedFor}` : `${w.provider} plan for ${w.account ?? "this account"}, all models, this week`}>
               {w.pct == null ? "plan window not reported" : <>plan · week <b>{Math.round(w.pct)}%</b>{w.stale ? " (stale)" : ""}</>}
