@@ -1,6 +1,7 @@
 /* Doctor screen. Colours only from tokens.css. Healthy rows stay calm; failing checks jump out in --attn. */
 .dr-page { overflow: auto; flex: 1; min-height: 0; padding: 16px 28px 28px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 16px; align-content: start; align-items: start; }
-.dr-sec { min-width: 0; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); padding: 0 22px 6px; overflow: hidden; }
+.dr-sec { min-width: 0; background: var(--panel); border: 1px solid var(--card-line); border-top: 2.5px solid var(--accent); border-radius: var(--radius); box-shadow: var(--card-shadow); padding: 0 22px 6px; overflow: hidden; }
+.dr-sec:has(.dr-head.bad) { border-top-color: var(--attn); }
 .dr-sec > .ErrorLine { margin: 0; }
 .dr-sec[aria-label="Agents"] { grid-column: 2; grid-row: 1 / span 2; }
 .dr-sec[aria-label="Probe sheets"] { grid-column: 1; }

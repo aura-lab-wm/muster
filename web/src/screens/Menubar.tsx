@@ -148,10 +148,26 @@ function Popover() {
     <div className={`app mb t-${theme}`}>
       <header className="chrome mb-head">
         <div className="brand"><img src={markUrl} alt="" /><span>aura<span className="brand-dot">·</span>ai</span></div>
-        {!conn ? <div className="crumb" role="status">reconnecting…</div> : null}
+        {!conn ? (
+          <div className="crumb" role="status">reconnecting…</div>
+        ) : (
+          <div className={`mb-status${model.requests.length > 0 ? " attn" : model.live.length > 0 ? " live" : ""}`} aria-hidden="true">
+            <i className="mb-status-dot" />
+            <span>{model.requests.length > 0 ? `${model.requests.length} needs you` : model.live.length > 0 ? `${model.live.length} live` : "quiet"}</span>
+          </div>
+        )}
         <div className="cash"><b><Charged text={cash.today} note={cash.todayNote} /></b> today{cash.week && <> · <span title={cash.week.notReportedFor ? `${cash.week.provider} plan: not reported for ${cash.week.notReportedFor}` : `${cash.week.provider} plan, all models, this week`}>week {cash.week.pct == null ? <em>not reported</em> : <b>{Math.round(cash.week.pct)}%</b>}{cash.week.stale && <em className="stale"> stale</em>}</span></>}</div>
       </header>
       <main className="mb-body" aria-label="aura-ai sessions">
+        {cash.week && (
+          <div className="mb-plan" aria-hidden="true">
+            <div className="mb-plan-top">
+              <span>{cash.week.provider} plan · {cash.week.pct == null ? <em>not reported</em> : <><b>{Math.round(cash.week.pct)}%</b> of week</>}</span>
+              <span className="mb-plan-sub">{cash.week.stale ? "stale" : "weekly window"}</span>
+            </div>
+            <div className="bar"><i style={{ width: `${Math.max(0, Math.min(100, Math.round(cash.week.pct ?? 0)))}%` }} /></div>
+          </div>
+        )}
         {model.requests.length > 0 && (
           <section className="mb-sec need" aria-label="Needs you">
             <h2 className="lbl attn"><span>Needs you</span><b>{model.requests.length}</b></h2>
