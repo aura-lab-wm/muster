@@ -716,7 +716,8 @@ try {
       await rp.getByTestId("context-panel").waitFor({ state: "detached" });
       await rp.waitForTimeout(400);
       const t2 = await tail();
-      check(t2.gap <= 1 && t2.lastBelow <= 1 && Math.abs(t2.width - t0.width) <= 1, `and when it closes again (${JSON.stringify(t2)})`);
+      // Esc now closes the whole inspector, so the transcript gets its 440 px back (it was the Context tab only before)
+      check(t2.gap <= 1 && t2.lastBelow <= 1 && t2.width >= t0.width, `and when it closes again (${JSON.stringify(t2)})`);
       // streamed text does not render the Context tab again (its view does not change): under 100 chunks the fake agent sends text only
       await rp.locator(".sx-tape-in").click();
       await rp.getByTestId("context-panel").waitFor();
