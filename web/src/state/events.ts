@@ -126,58 +126,119 @@ export function initSession(id: string): SessionState {
 
 const emptyUsage = (): TurnUsage => ({ input: 0, output: 0, thought: 0, cacheRead: 0, cacheWrite: 0 });
 
-function openTurn(s: SessionState, t: number, prompt: string): void {
-  s.turns.push({
+function cloneTurn(t: Turn): Turn {
+  return { ...t, usage: { ...t.usage }, samples: t.samples.slice(), files: { ...t.files }, live: cloneLive(t.live) };
+}
+
+function ownTurn(s: SessionState, idx: number, cloned: Set<object>): Turn {
+  let t = s.turns[idx];
+  if (!cloned.has(t)) {
+    t = cloneTurn(t);
+    s.turns[idx] = t;
+    cloned.add(t);
+  }
+  return t;
+}
+
+function ownAgent(s: SessionState, idx: number, cloned: Set<object>): Extract<Item, { k: "agent" }> {
+  let it = s.items[idx] as Extract<Item, { k: "agent" }>;
+  if (!cloned.has(it)) {
+    it = { ...it };
+    s.items[idx] = it;
+    cloned.add(it);
+  }
+  return it;
+}
+
+function ownTrace(s: SessionState, idx: number, cloned: Set<object>): Extract<Item, { k: "trace" }> {
+  let it = s.items[idx] as Extract<Item, { k: "trace" }>;
+  if (!cloned.has(it)) {
+    it = { ...it, rows: it.rows.slice() };
+    s.items[idx] = it;
+    cloned.add(it);
+  }
+  return it;
+}
+
+function ownRow(trace: Extract<Item, { k: "trace" }>, rowIdx: number, cloned: Set<object>): TraceRow {
+  let r = trace.rows[rowIdx];
+  if (!cloned.has(r)) {
+    r = { ...r };
+    trace.rows[rowIdx] = r;
+    cloned.add(r);
+  }
+  return r;
+}
+
+function openTurn(s: SessionState, t: number, prompt: string, cloned: Set<object>): void {
+  const turn: Turn = {
     n: s.turns.length + 1, prompt, startT: t, endT: null, durationMs: null, stopReason: null,
     usage: emptyUsage(), contextEnd: null, costUsd: null, firstChunkT: null, lastGrowT: null, lastOut: 0, samples: [], files: {},
     live: newLive(), streaming: null,
-  });
+  };
+  cloned.add(turn);
+  s.turns.push(turn);
   s.open = s.turns.length;
 }
 
-function turnOf(s: SessionState, t: number): Turn {
-  if (s.open === null) openTurn(s, t, "");
-  return s.turns[(s.open as number) - 1];
+function turnOf(s: SessionState, t: number, cloned: Set<object>): Turn {
+  if (s.open === null) openTurn(s, t, "", cloned);
+  return ownTurn(s, (s.open as number) - 1, cloned);
 }
 
 /** The turn a usage event belongs to: the open one, else the last one (usage can trail `turn_end`). */
-function usageTurn(s: SessionState, t: number): Turn {
-  if (s.open !== null) return s.turns[s.open - 1];
-  if (s.turns.length) return s.turns[s.turns.length - 1];
-  return turnOf(s, t);
+function usageTurn(s: SessionState, t: number, cloned: Set<object>): Turn {
+  if (s.open !== null) return ownTurn(s, s.open - 1, cloned);
+  if (s.turns.length) return ownTurn(s, s.turns.length - 1, cloned);
+  return turnOf(s, t, cloned);
 }
 
-function traceFor(s: SessionState, turn: number): TraceRow[] {
-  const last = s.items[s.items.length - 1];
-  if (last && last.k === "trace" && last.turn === turn) return last.rows;
+function traceFor(s: SessionState, turn: number, cloned: Set<object>): TraceRow[] {
+  const lastIdx = s.items.length - 1;
+  const last = s.items[lastIdx];
+  if (last && last.k === "trace" && last.turn === turn) return ownTrace(s, lastIdx, cloned).rows;
   const rows: TraceRow[] = [];
-  s.items.push({ k: "trace", turn, rows });
+  const item: Item = { k: "trace", turn, rows };
+  cloned.add(item);
+  s.items.push(item);
   return rows;
 }
 
 function rowCountIn(s: SessionState, turn: number): number {
   let n = 0;
-  for (const it of s.items) if (it.k === "trace" && it.turn === turn) n += it.rows.length;
+  for (let i = s.items.length - 1; i >= 0; i--) {
+    const it = s.items[i];
+    if (it.turn < turn) break;
+    if (it.k === "trace" && it.turn === turn) n += it.rows.length;
+  }
   return n;
 }
 
-function findRow(s: SessionState, id: string): TraceRow | null {
+function findRow(s: SessionState, id: string, cloned: Set<object>): TraceRow | null {
   for (let i = s.items.length - 1; i >= 0; i--) {
     const it = s.items[i];
     if (it.k === "trace") {
-      const r = it.rows.find((x) => x.id === id);
-      if (r) return r;
+      for (let j = it.rows.length - 1; j >= 0; j--) {
+        if (it.rows[j].id === id) {
+          const trace = ownTrace(s, i, cloned);
+          return ownRow(trace, j, cloned);
+        }
+      }
     }
   }
   return null;
 }
 
-function openThought(s: SessionState): TraceRow | null {
+function openThought(s: SessionState, cloned: Set<object>): TraceRow | null {
   for (let i = s.items.length - 1; i >= 0; i--) {
     const it = s.items[i];
     if (it.k === "trace") {
-      const r = it.rows[it.rows.length - 1];
-      if (r && r.kind === "thought" && r.endMs === null) return r;
+      const lastIdx = it.rows.length - 1;
+      const r = it.rows[lastIdx];
+      if (r && r.kind === "thought" && r.endMs === null) {
+        const trace = ownTrace(s, i, cloned);
+        return ownRow(trace, lastIdx, cloned);
+      }
     }
     if (it.k === "agent" || it.k === "user") return null;
   }
@@ -214,11 +275,12 @@ function inc(c: Record<string, number>, k: string): void {
   c[k] = (c[k] ?? 0) + 1;
 }
 
+/** Shallow shell copy: historical items, trace rows and turns keep their identity and are cloned on write only when touched. */
 function cloneState(prev: SessionState): SessionState {
   return {
     ...prev,
-    items: prev.items.map((it) => (it.k === "trace" ? { ...it, rows: it.rows.map((r) => ({ ...r })) } : it.k === "agent" ? { ...it } : it)),
-    turns: prev.turns.map((t) => ({ ...t, usage: { ...t.usage }, samples: t.samples.slice(), files: { ...t.files }, live: cloneLive(t.live) })),
+    items: prev.items.slice(),
+    turns: prev.turns.slice(),
     pending: prev.pending.slice(),
     decided: prev.decided.slice(),
     compactions: prev.compactions.slice(),
@@ -229,11 +291,11 @@ function cloneState(prev: SessionState): SessionState {
 
 /** Reduce one event into a new state; `prev` is left untouched. */
 export function reduceEvent(prev: SessionState, ev: AuraEvent, seq?: number): SessionState {
-  return applyEvent(cloneState(prev), ev, seq);
+  return applyEvent(cloneState(prev), ev, seq, new Set<object>());
 }
 
-/** Mutating core, used directly when replaying a whole log. */
-function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState {
+/** Mutating core with copy-on-write on items/turns, used directly when replaying a batch or whole log. */
+export function applyEvent(s: SessionState, ev: AuraEvent, seq?: number, cloned: Set<object> = new Set<object>()): SessionState {
   if (seq !== undefined) s.lastSeq = Math.max(s.lastSeq, seq);
   // The marker a full transcript file ends with: it has no clock and is not an agent event.
   if ((ev.type as string) === "log_truncated") {
@@ -252,74 +314,93 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       break;
 
     case "user_prompt": {
-      if (s.open === null) openTurn(s, ev.t, ev.text);
+      if (s.open === null) openTurn(s, ev.t, ev.text, cloned);
       else if (!ev.steer && s.open === 1 && !s.items.length && s.turns[0].firstChunkT == null) {
         // A baseline usage report can precede the first prompt by minutes.
-        s.turns[0].startT = ev.t;
-        s.turns[0].prompt = ev.text;
+        const t0 = ownTurn(s, 0, cloned);
+        t0.startT = ev.t;
+        t0.prompt = ev.text;
       }
       s.items.push({ k: "user", turn: s.open as number, text: ev.text, steer: !!ev.steer, t: ev.t, seq });
       break;
     }
 
     case "chunk": {
-      const turn = turnOf(s, ev.t);
+      const turn = turnOf(s, ev.t, cloned);
       streamed(s, turn, ev.role === "thought" ? "thought" : "text", ev.text, ev.t);
       if (ev.role === "thought") {
-        let row = openThought(s);
+        let row = openThought(s, cloned);
         if (!row) {
-          const rows = traceFor(s, turn.n);
-          row = { n: rowCountIn(s, turn.n) + 1, id: `thought-${turn.n}-${rowCountIn(s, turn.n) + 1}`, seq, kind: "thought", title: "", target: "", startMs: ev.t, endMs: null, status: "running", output: "", diff: null };
+          const nextN = rowCountIn(s, turn.n) + 1;
+          const rows = traceFor(s, turn.n, cloned);
+          row = { n: nextN, id: `thought-${turn.n}-${nextN}`, seq, kind: "thought", title: "", target: "", startMs: ev.t, endMs: null, status: "running", output: "", diff: null };
+          cloned.add(row);
           rows.push(row);
         }
         row.title += ev.text;
         row.target = row.title;
       } else {
-        const last = s.items[s.items.length - 1];
+        const lastIdx = s.items.length - 1;
+        const last = s.items[lastIdx];
         if (last && last.k === "agent" && !last.done && last.turn === turn.n) {
-          last.text += ev.text;
-          last.lastT = ev.t;
-        } else s.items.push({ k: "agent", turn: turn.n, text: ev.text, done: false, startT: ev.t, lastT: ev.t, seq });
+          const agent = ownAgent(s, lastIdx, cloned);
+          agent.text += ev.text;
+          agent.lastT = ev.t;
+        } else {
+          const item: Item = { k: "agent", turn: turn.n, text: ev.text, done: false, startT: ev.t, lastT: ev.t, seq };
+          cloned.add(item);
+          s.items.push(item);
+        }
       }
       break;
     }
 
     case "message_end": {
       if (ev.role === "thought") {
-        const row = openThought(s);
+        const row = openThought(s, cloned);
         if (row) { row.endMs = ev.t; row.status = "ok"; }
       } else {
         for (let i = s.items.length - 1; i >= 0; i--) {
           const it = s.items[i];
-          if (it.k === "agent") { if (!it.done) it.lastT = ev.t; it.done = true; break; }
+          if (it.k === "agent") {
+            const agent = ownAgent(s, i, cloned);
+            if (!agent.done) agent.lastT = ev.t;
+            agent.done = true;
+            break;
+          }
           if (it.k === "user") break;
         }
       }
       // the message is over: until something else streams the agent is busy with what it does not stream
-      if (s.turns.length > 0 && s.open === s.turns[s.turns.length - 1].n) s.turns[s.turns.length - 1].streaming = null;
+      if (s.turns.length > 0 && s.open === s.turns[s.turns.length - 1].n) {
+        ownTurn(s, s.turns.length - 1, cloned).streaming = null;
+      }
       break;
     }
 
     case "tool_input": {
       // a tool call's input streaming (a file being written): counted, the call itself follows complete
-      streamed(s, turnOf(s, ev.t), "tool", ev.bytes, ev.t);
+      streamed(s, turnOf(s, ev.t, cloned), "tool", ev.bytes, ev.t);
       break;
     }
 
     case "tool_call": {
-      const turn = turnOf(s, ev.t);
+      const turn = turnOf(s, ev.t, cloned);
       turn.streaming = null;
-      const rows = traceFor(s, turn.n);
-      rows.push({
-        n: rowCountIn(s, turn.n) + 1, id: ev.id, kind: ev.kind, title: ev.title, tool: ev.tool, seq,
+      const nextN = rowCountIn(s, turn.n) + 1;
+      const rows = traceFor(s, turn.n, cloned);
+      const row: TraceRow = {
+        n: nextN, id: ev.id, kind: ev.kind, title: ev.title, tool: ev.tool, seq,
         target: ev.locations[0] ?? ev.title, startMs: ev.t, endMs: ev.status === "ok" || ev.status === "failed" ? ev.t : null,
         status: ev.status, output: "", diff: null,
-      });
+      };
+      cloned.add(row);
+      rows.push(row);
       break;
     }
 
     case "tool_update": {
-      const row = findRow(s, ev.id);
+      const row = findRow(s, ev.id, cloned);
       if (!row) break;
       row.status = ev.status;
       if (ev.output_delta) row.output += ev.output_delta;
@@ -329,7 +410,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
         row.diff = view;
         row.target = ev.diff.path;
         if (s.open !== null) {
-          const turn = s.turns[s.open - 1];
+          const turn = ownTurn(s, s.open - 1, cloned);
           turn.files[ev.diff.path] = { added: view.added, removed: view.removed };
           s.items.push({ k: "diff", turn: turn.n, rowId: row.id, diff: view });
         }
@@ -342,7 +423,7 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       break;
 
     case "usage": {
-      const turn = usageTurn(s, ev.t);
+      const turn = usageTurn(s, ev.t, cloned);
       // Drivers report cumulative snapshots of the turn: a populated field replaces the old value.
       if (ev.input != null) turn.usage.input = ev.input;
       if (ev.output != null) turn.usage.output = ev.output;
@@ -409,21 +490,37 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
       // what was read from cache belonged to the context the compaction replaced
       s.cacheRead = null;
       // the turn now ends (so far) at what the compaction left
-      const t = s.turns.find((x) => x.n === turn);
-      if (t && ev.after != null) t.contextEnd = ev.after;
+      if (ev.after != null) {
+        for (let i = s.turns.length - 1; i >= 0; i--) {
+          if (s.turns[i].n === turn) { ownTurn(s, i, cloned).contextEnd = ev.after; break; }
+        }
+      }
       break;
     }
 
     case "turn_end": {
       if (s.open !== null) {
-        const turn = s.turns[s.open - 1];
+        const turn = ownTurn(s, s.open - 1, cloned);
         turn.endT = ev.t;
         turn.durationMs = ev.duration_ms;
         turn.stopReason = ev.stop_reason;
-        for (const it of s.items) {
-          if (it.k === "trace" && it.turn === turn.n)
-            for (const r of it.rows) if (r.endMs === null) { r.inferredEnd = true; r.endMs = ev.t; if (r.status === "running" || r.status === "pending") r.status = "ok"; }
-          if (it.k === "agent" && it.turn === turn.n) it.done = true;
+        for (let i = s.items.length - 1; i >= 0; i--) {
+          const it = s.items[i];
+          if (it.turn < turn.n) break;
+          if (it.k === "trace" && it.turn === turn.n) {
+            let trace: Extract<Item, { k: "trace" }> | null = null;
+            for (let j = 0; j < it.rows.length; j++) {
+              if (it.rows[j].endMs === null) {
+                if (!trace) trace = ownTrace(s, i, cloned);
+                const r = ownRow(trace, j, cloned);
+                r.inferredEnd = true;
+                r.endMs = ev.t;
+                if (r.status === "running" || r.status === "pending") r.status = "ok";
+              }
+            }
+          } else if (it.k === "agent" && it.turn === turn.n && !it.done) {
+            ownAgent(s, i, cloned).done = true;
+          }
         }
         s.open = null;
       }
@@ -472,10 +569,16 @@ function applyEvent(s: SessionState, ev: AuraEvent, seq?: number): SessionState 
   return s;
 }
 
-export function reduceAll(id: string, events: { seq?: number; event: AuraEvent }[], from: SessionState = initSession(id)): SessionState {
+/** Apply a batch of events to `from`, cloning each touched tail item/turn at most once across the entire batch. */
+export function applyBatch(from: SessionState, events: { seq?: number; event: AuraEvent }[]): SessionState {
+  const cloned = new Set<object>();
   let s = cloneState(from);
-  for (const e of events) s = applyEvent(s, e.event, e.seq);
+  for (const e of events) s = applyEvent(s, e.event, e.seq, cloned);
   return s;
+}
+
+export function reduceAll(id: string, events: { seq?: number; event: AuraEvent }[], from: SessionState = initSession(id)): SessionState {
+  return applyBatch(from, events);
 }
 
 // ---- selectors ------------------------------------------------------------------------------

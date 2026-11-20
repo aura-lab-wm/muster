@@ -1,15 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { displayOf, pad2 } from "../format";
 import { parseUnified, type DiffView } from "../state/diff";
 import { initialFile } from "../state/paths";
-import { useAsync, useStore } from "../state/store";
+import { useAsync, useStoreActions, useStoreSel } from "../state/store";
 import { usePending } from "../state/pending";
 import { DiffPaneSkeleton, DiffSkeleton, TurnListSkeleton } from "./Skeletons";
 import { useEscape, useLeave, useReturnFocus } from "./overlay";
 
 /** Numbered diff lines: old number, new number, sign, text. Used in the transcript and in the Changes dialog. */
-export function DiffLines({ lines, limit }: { lines: DiffView["lines"]; limit?: number }) {
+export const DiffLines = memo(function DiffLines({ lines, limit }: { lines: DiffView["lines"]; limit?: number }) {
   const shown = limit ? lines.slice(0, limit) : lines;
   return (
     <div className="sx-dlines">
@@ -24,7 +24,7 @@ export function DiffLines({ lines, limit }: { lines: DiffView["lines"]; limit?: 
       {limit && lines.length > limit && <div className="sx-more">… {lines.length - limit} more lines</div>}
     </div>
   );
-}
+});
 
 /** A unified diff split at its `@@` lines, each hunk numbered on its own. */
 function hunksOf(unified: string): { header: string; lines: DiffView["lines"] }[] {
@@ -41,7 +41,7 @@ function splitPath(p: string): [string, string] {
   return i >= 0 ? [p.slice(0, i + 1), p.slice(i + 1)] : ["", p];
 }
 
-function DiffPane({ session, turn, path }: { session: string; turn: number; path: string }) {
+const DiffPane = memo(function DiffPane({ session, turn, path }: { session: string; turn: number; path: string }) {
   const { data, error } = useAsync(() => api.diff(session, turn, path), [session, turn, path]);
   const hunks = useMemo(() => (data ? hunksOf(data.unified) : []), [data]);
   const added = hunks.reduce((a, h) => a + h.lines.filter((l) => l.kind === "add").length, 0);
@@ -68,11 +68,13 @@ function DiffPane({ session, turn, path }: { session: string; turn: number; path
       )}
     </div>
   );
-}
+});
 
 /** The Changes dialog: every turn with its snapshot on the left, the chosen file's diff on the right. */
-export function DiffDialog({ session, turn, path, onClose: close }: { session: string; turn: number; path: string; onClose: () => void }) {
-  const { sessions, agents, say } = useStore();
+export const DiffDialog = memo(function DiffDialog({ session, turn, path, onClose: close }: { session: string; turn: number; path: string; onClose: () => void }) {
+  const sum = useStoreSel((c) => c.sessions.find((s) => s.id === session) ?? null);
+  const agents = useStoreSel((c) => c.agents);
+  const { say } = useStoreActions();
   const pending = usePending();
   // Closing plays a short exit; Esc closes this dialog only when it is the topmost overlay; focus goes back to what opened it.
   const [leaving, onClose] = useLeave(close);
@@ -81,7 +83,6 @@ export function DiffDialog({ session, turn, path, onClose: close }: { session: s
   const [sel, setSel] = useState({ turn, path });
   const ref = useRef<HTMLButtonElement>(null);
   const changes = useAsync(() => api.changes(session), [session]);
-  const sum = sessions.find((s) => s.id === session);
   const name = sum ? displayOf(agents, sum.agent) : "";
   const model = sum?.label.split("·")[1]?.trim() ?? "";
   useEffect(() => { ref.current?.focus(); }, []);
@@ -142,4 +143,4 @@ export function DiffDialog({ session, turn, path, onClose: close }: { session: s
       </div>
     </div>
   );
-}
+});

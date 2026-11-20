@@ -4,28 +4,36 @@
 // API call; the ledgers (what loaded at start, turns and tools, MCP cost vs use); ONE line of what nobody reports.
 // ONE layout for every agent and every state. Solid = measured by the agent, hatched = aura's estimate. Colours come
 // from the tokens only (styles/context.css). Data comes only through useContextView (contract C3).
-import { lazy, Suspense, memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
 import type { ContextView } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { Chip } from "../components/ui";
 import { displayOf, middleEllipsis, sizeTag, tildePath, userHome, whereName } from "../format";
-import type { ContextModel } from "../state/contextModel";
+import { tk, type ContextModel } from "../state/contextModel";
 import type { Core } from "../state/coreSample";
 import { useRoutes } from "../state/routes";
 import { useSession } from "../api/queries";
 import { useStore, useStoreSel } from "../state/store";
 import { useContextView } from "../state/useContextView";
-import { CoreColumn, Headline, overTimeNote, useCore, McpLedger, NotVisible, OverTime, ProvMeter, ROW, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
+import { CoreColumn, CoreTape, coreSegs, Headline, overTimeNote, useCore, McpLedger, NotVisible, OverTime, ProvMeter, ROW, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
 import { EditBar, EditProvider, LayerDrawer, useContextEdit } from "./context/Edit";
 import { Strip } from "./context/Strip";
 import { useSize } from "./context/useSize";
 import "./context/inspector.css";
 import { useContextChanges } from "./context/useContextChanges";
 
-const Trajectory = lazy(() => import("./context/Trajectory").then(m => ({ default: m.Trajectory })));
-const Inventory = lazy(() => import("./context/Inventory").then(m => ({ default: m.Inventory })));
-const ContextHistory = lazy(() => import("./context/ContextHistory").then(m => ({ default: m.ContextHistory })));
+const loadTrajectory = () => import("./context/Trajectory").then(m => ({ default: m.Trajectory }));
+const loadInventory = () => import("./context/Inventory").then(m => ({ default: m.Inventory }));
+const loadContextHistory = () => import("./context/ContextHistory").then(m => ({ default: m.ContextHistory }));
+const preloadInspectorChunks = () => {
+  void loadTrajectory();
+  void loadContextHistory();
+  void loadInventory();
+};
+const Trajectory = lazy(loadTrajectory);
+const Inventory = lazy(loadInventory);
+const ContextHistory = lazy(loadContextHistory);
 const inspectorTabs = { overview: "Overview", trajectory: "Trajectory", history: "Context history", inventory: "Latest inventory" } as const;
 type InspectorTab = keyof typeof inspectorTabs;
 
@@ -34,18 +42,33 @@ type Jump = { target: SectionName; serial: number };
 
 function InspectorSections({ jump, sections, onSection }: { onSection: (section: SectionName) => void; jump: Jump; sections: Record<SectionName, ReactNode> }) {
   const root = useRef<HTMLDivElement>(null);
+  const rafRef = useRef<number | null>(null);
+  const lastSectionRef = useRef<SectionName>(jump.target);
   useLayoutEffect(() => {
+    lastSectionRef.current = jump.target;
     const section = root.current?.querySelector<HTMLElement>(`[data-section="${jump.target}"]`);
     if (!section) return;
     section.scrollIntoView({ block: "start" });
     section.focus({ preventScroll: true });
   }, [jump]);
-  return <div className="ci-sections" ref={root} onScroll={e => {
-    const viewport = e.currentTarget;
-    const boundary = viewport.getBoundingClientRect().top + 10;
-    const sections = Array.from(viewport.querySelectorAll<HTMLElement>(":scope > section"));
-    const current = sections.filter(section => section.getBoundingClientRect().top <= boundary).at(-1);
-    if (current) onSection(current.dataset.section as SectionName);
+  useEffect(() => () => {
+    if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
+  }, []);
+  return <div className="ci-sections" ref={root} onScroll={() => {
+    if (rafRef.current != null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const viewport = root.current;
+      if (!viewport) return;
+      const boundary = viewport.getBoundingClientRect().top + 10;
+      const nodes = Array.from(viewport.querySelectorAll<HTMLElement>(":scope > section"));
+      const current = nodes.filter(section => section.getBoundingClientRect().top <= boundary).at(-1);
+      const next = current?.dataset.section as SectionName | undefined;
+      if (next && next !== lastSectionRef.current) {
+        lastSectionRef.current = next;
+        onSection(next);
+      }
+    });
   }}>
     {(Object.keys(sections) as SectionName[]).map(key =>
       <section key={key} data-section={key} aria-label={inspectorTabs[key]} tabIndex={-1}>{sections[key]}</section>
@@ -92,18 +115,20 @@ export function ContextScreen({ id }: { id: string }) {
   const [changeId, setChangeId] = useState<number>();
   const [jump, setJump] = useState<Jump>({ target: "trajectory", serial: 0 });
   const [navigationKey, setNavigationKey] = useState(0);
-  const goTo = (next: InspectorTab) => {
+  const goTo = useCallback((next: InspectorTab) => {
     setTab(next);
     if (next !== "overview") setJump(old => ({ target: next, serial: old.serial + 1 }));
-  };
+  }, []);
   const changes = useContextChanges(id, tab !== "overview", view?.compactions_rev, view?.live);
-  const visit = (next: SectionName, n: number, at?: number, eventId?: number) => {
+  const visit = useCallback((next: SectionName, n: number, at?: number, eventId?: number) => {
     setSelectedTurn(n);
     setChangeAt(at);
     setChangeId(eventId);
     setNavigationKey(k => k + 1);
     goTo(next);
-  };
+  }, [goTo]);
+  const onContext = useCallback((n: number, at?: number, eventId?: number) => visit("history", n, at, eventId), [visit]);
+  const onTrajectory = useCallback((n: number, eventId?: number) => visit("trajectory", n, undefined, eventId), [visit]);
   const changedHere = useChangedAt(view);
   const changedAt = view?.changed_at ?? changedHere;
   const detail = useSession(id);
@@ -123,7 +148,10 @@ export function ContextScreen({ id }: { id: string }) {
   const fallbackMax = logSize ?? summary?.context?.size ?? null;
   const { model, core } = useCore(view, fallbackMax);
 
-  useEffect(() => { document.title = "Context · aura-ai"; }, []);
+  useEffect(() => {
+    document.title = "Context · aura-ai";
+    preloadInspectorChunks();
+  }, []);
 
   const live = view?.live ?? (!!summary && summary.status !== "done" && summary.status !== "exited" && summary.status !== "error");
   const agentId = summary?.agent ?? view?.agent ?? "claude";
@@ -135,6 +163,8 @@ export function ContextScreen({ id }: { id: string }) {
   const size = sizeTag(modelName, model?.max);
   const turn = model?.turn;
   const pct = core && core.max > 0 ? Math.min(100, (core.total * 100) / core.max) : null;
+  const horizonSegs = useMemo(() => (core ? coreSegs(core).map(s => ({ ...s, text: undefined })) : []), [core]);
+  const measuredPct = core && core.total > 0 ? Math.round((core.measured * 100) / core.total) : null;
   const edit = useContextEdit(id, view, say);
 
   return (
@@ -161,7 +191,32 @@ export function ContextScreen({ id }: { id: string }) {
               <RefreshIcon />{busy ? "Refreshing…" : "Refresh"}
             </button>
           </div>
-          <nav className="ci-tabs" aria-label="Session inspector">{(Object.keys(inspectorTabs) as InspectorTab[]).map(key => <button key={key} type="button" aria-current={tab === key ? (key === "overview" ? "page" : "location") : undefined} onClick={() => goTo(key)}>{inspectorTabs[key]}</button>)}</nav>
+          <nav className="ci-tabs" aria-label="Session inspector" onMouseEnter={preloadInspectorChunks} onFocus={preloadInspectorChunks}>
+            {(Object.keys(inspectorTabs) as InspectorTab[]).map(key => <button key={key} type="button" aria-current={tab === key ? (key === "overview" ? "page" : "location") : undefined} onClick={() => goTo(key)}>{inspectorTabs[key]}</button>)}
+            {tab !== "overview" && core && (
+              <div className="ci-horizon" aria-label="Context horizon">
+                <div className="ci-mini-tape" aria-hidden="true">
+                  <CoreTape
+                    segs={horizonSegs}
+                    size={core.max}
+                    compactAt={core.threshold != null && core.max > 0 ? core.threshold / core.max : null}
+                    label="Context horizon tape"
+                  />
+                </div>
+                <span className="ci-horizon-readout">
+                  <b className="ci-horizon-num">{tk(core.total)}</b> of {tk(core.max)} ({Math.round(pct ?? 0)}%)
+                </span>
+                <span className="ci-prov-tag">
+                  <i className={`cs-sw f-turn${core.measured < core.total ? " est" : ""}`} aria-hidden="true" />
+                  {core.measured >= core.total
+                    ? `Measured by ${agentName}`
+                    : core.measured <= 0
+                      ? "Aura estimate"
+                      : `${measuredPct}% measured · ≈ est.`}
+                </span>
+              </div>
+            )}
+          </nav>
           {tab === "overview" && <><div className="cx-h2"><Headline core={core} fallbackMax={fallbackMax} /><ProvMeter core={core} who={agentName} /></div>
           <EditBar e={edit} who={agentName} live={live} running={!!view?.running} viewLoaded={view !== null} /></>}
         </header>
@@ -170,9 +225,9 @@ export function ContextScreen({ id }: { id: string }) {
         <Suspense fallback={<p role="status">Opening inspector…</p>}>
           <InspectorSections jump={jump} onSection={setTab} sections={{
             trajectory: <Trajectory id={id} turn={selectedTurn} onTurn={setSelectedTurn} changes={changes.report}
-              changeId={changeId} navigationKey={navigationKey} onContext={(n, at, eventId) => visit("history", n, at, eventId)} />,
+              changeId={changeId} navigationKey={navigationKey} onContext={onContext} />,
             history: <ContextHistory changes={changes} changeId={changeId} changeAt={changeAt} navigationKey={navigationKey}
-              view={view} turn={selectedTurn} onTurn={setSelectedTurn} onTrajectory={(n, eventId) => visit("trajectory", n, undefined, eventId)} />,
+              view={view} turn={selectedTurn} onTurn={setSelectedTurn} onTrajectory={onTrajectory} />,
             inventory: <Inventory id={id} view={view} who={agentName} />,
           }} />
         </Suspense>}

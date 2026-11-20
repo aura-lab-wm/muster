@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { queries, useQuery } from "../../api/query";
 import type { ContextView } from "../../api/types";
@@ -29,9 +29,9 @@ function sourceLabel(origin: Origin, who: string, live: boolean) {
   return unknown;
 }
 
-export function Inventory(props: Props & { groupKey?: Group["key"] }) {
+export const Inventory = memo(function Inventory(props: Props & { groupKey?: Group["key"] }) {
   return <InventorySession key={JSON.stringify([props.id, props.groupKey])} {...props} />;
-}
+});
 
 function InventorySession({ groupKey, ...props }: Props & { groupKey?: Group["key"] }) {
   const [group, setGroup] = useState<Group>(() => groups.find((g) => g.key === groupKey) ?? groups[0]);
@@ -40,10 +40,42 @@ function InventorySession({ groupKey, ...props }: Props & { groupKey?: Group["ke
     onGroup={(next) => { interacted.current = true; setGroup(next); }} />;
 }
 
+const InventoryRowItem = memo(function InventoryRowItem({
+  row,
+  selected,
+  detailId,
+  mcp,
+  metric,
+  largest,
+  hatched,
+  onSelect,
+}: {
+  row: InventoryRow;
+  selected: boolean;
+  detailId: string;
+  mcp: boolean;
+  metric: string;
+  largest: number;
+  hatched: boolean;
+  onSelect: (r: InventoryRow) => void;
+}) {
+  return (
+    <button type="button" className="cinv-cols cinv-row" aria-controls={detailId}
+      aria-pressed={selected} onClick={() => onSelect(row)}>
+      <span><strong>{row.name}</strong>{row.path && <small>{row.path}</small>}</span>
+      <span className="cinv-source">{row.source || unknown}{row.loaded != null && <small data-loaded={row.loaded ? "true" : "false"}>{row.loaded ? "Loaded" : "Not loaded"}</small>}</span>
+      <span className="cinv-number"><span className="sr-only">{metric} </span>{row.value == null ? unknown : `${row.estimatedListing ? "≈" : ""}${fmt(row.value)}`}
+        {!mcp && row.value != null && largest > 0 && <i aria-hidden="true" className={hatched ? "est" : undefined}><em style={{ width: `${(100 * row.value) / largest}%` }} /></i>}
+      </span>
+    </button>
+  );
+});
+
 function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: Props & {
   group: Group; onGroup: (g: Group) => void; compact: boolean; focusGroup: boolean;
 }) {
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [page, setPage] = useState(0);
   const [loadedOnly, setLoadedOnly] = useState(false);
   const [picked, setPicked] = useState("");
@@ -57,7 +89,7 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
   const rows = useMemo(() => inventoryRows(view, group, doc), [view?.latest, view?.origins, group, doc]);
   const hasLoadStatus = rows.some((r) => r.loaded != null);
   const loadedFilter = loadedOnly && hasLoadStatus;
-  const matches = useMemo(() => filteredRows(rows, query, loadedFilter), [rows, query, loadedFilter]);
+  const matches = useMemo(() => filteredRows(rows, deferredQuery, loadedFilter), [rows, deferredQuery, loadedFilter]);
   const pageCount = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
   const currentPage = Math.min(pageCount - 1, page);
   const start = currentPage * PAGE_SIZE;
@@ -71,7 +103,7 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
   const detailId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const detailRef = useRef<HTMLElement>(null);
-  useEffect(() => { listRef.current?.scrollTo(0, 0); }, [query, loadedFilter, currentPage]);
+  useEffect(() => { listRef.current?.scrollTo(0, 0); }, [deferredQuery, loadedFilter, currentPage]);
 
   let note: string | null = null;
   if (!view) note = "Reading context…";
@@ -86,10 +118,10 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
     else if (count === 0) note = `No ${mcp ? "MCP servers" : "memory files"} in this inventory.`;
     else note = `Not reported by ${who}`;
   }
-  const select = (r: InventoryRow) => {
+  const select = useCallback((r: InventoryRow) => {
     setPicked(r.key);
     if (compact || window.matchMedia("(max-width: 720px)").matches) requestAnimationFrame(() => detailRef.current?.focus());
-  };
+  }, [compact]);
   const summaryKey = group.key === "commands" ? "slash_commands" : group.key;
   const summary = doc?.count ?? (summaryKey !== "memory" && summaryKey !== "mcp" ? view?.latest?.[summaryKey] : null);
   const countOrigin = doc?.count_origin ?? view?.origins?.[group.key] ?? view?.origin;
@@ -114,17 +146,23 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
         Loaded only ({fmt(rows.filter((r) => r.loaded).length)})</label>}
       <div className="cinv-cols cinv-columns" aria-hidden="true"><span>{mcp ? "Server" : "Name"}</span><span>{mcp ? "State" : "Source"}</span><span>{metric}</span></div>
       <div className="cinv-rows" ref={listRef} role="group" aria-label={group.label}>
-        {visible.map((r) => <button type="button" key={r.key} className="cinv-cols cinv-row" aria-controls={detailId}
-          aria-pressed={r.key === row?.key} onClick={() => select(r)}>
-          <span><strong>{r.name}</strong>{r.path && <small>{r.path}</small>}</span>
-          <span className="cinv-source">{r.source || unknown}{r.loaded != null && <small>{r.loaded ? "Loaded" : "Not loaded"}</small>}</span>
-          <span className="cinv-number"><span className="sr-only">{metric} </span>{r.value == null ? unknown : `${r.estimatedListing ? "≈" : ""}${fmt(r.value)}`}
-            {!mcp && r.value != null && largest > 0 && <i aria-hidden="true"><em style={{ width: `${100 * r.value / largest}%` }} /></i>}
-          </span></button>)}
+        {visible.map((r) => (
+          <InventoryRowItem
+            key={r.key}
+            row={r}
+            selected={r.key === row?.key}
+            detailId={detailId}
+            mcp={mcp}
+            metric={metric}
+            largest={largest}
+            hatched={estimate || !!r.estimatedListing}
+            onSelect={select}
+          />
+        ))}
       </div>
       {note && <div className="cinv-note" role="status">{note}{list.error && <button type="button" className="btn sm" onClick={list.reload}>Retry</button>}</div>}
       {rows.length > 0 && <footer className="cinv-foot">
-        <span role="status">{matches.length ? `${fmt(start + 1)}–${fmt(start + visible.length)} of ${fmt(matches.length)}` : "0 matches"}{query.trim() && matches.length > 0 ? matches.length === 1 ? " match" : " matches" : ""}</span>
+        <span role="status">{matches.length ? `${fmt(start + 1)}–${fmt(start + visible.length)} of ${fmt(matches.length)}` : "0 matches"}{deferredQuery.trim() && matches.length > 0 ? matches.length === 1 ? " match" : " matches" : ""}</span>
         {pageCount > 1 && <div><button type="button" className="btn sm" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</button>
           <button type="button" className="btn sm" disabled={currentPage === pageCount - 1} onClick={() => setPage(currentPage + 1)}>Next</button></div>}
       </footer>}
@@ -138,7 +176,7 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
   </div>;
 }
 
-function RowDetail({ id, group, who, view, row, origin, ambiguous, revision, estimate }: Props & {
+const RowDetail = memo(function RowDetail({ id, group, who, view, row, origin, ambiguous, revision, estimate }: Props & {
   group: Group; row: InventoryRow; origin: Origin; ambiguous: boolean; revision: string; estimate: boolean;
 }) {
   const { data, error, reload } = useInventoryItem(id, ambiguous ? null : group.detail, row.lookup, revision);
@@ -170,4 +208,4 @@ function RowDetail({ id, group, who, view, row, origin, ambiguous, revision, est
       : error ? <div className="cinv-note" role="status">{`Could not read details. ${error}`}<button type="button" className="btn sm" onClick={reload}>Retry</button></div>
       : !data && <p className="cinv-description" role="status">Reading details…</p>}
   </div>;
-}
+});

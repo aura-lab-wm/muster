@@ -9,6 +9,9 @@ export type AnsiLine = Span[];
 /** The most input and rows read: a hostile or runaway command cannot grow the page. */
 export const MAX_CHARS = 16 * 1024;
 export const MAX_ROWS = 8;
+export const ANSI_CACHE_MAX = 128;
+
+const ansiCache = new Map<string, AnsiLine[]>();
 
 // The ANSI renderer's colour table: the one place in the web app where status-line colours are literals
 // (they are the colours the command asked for, drawn on the always-dark strip).
@@ -69,6 +72,12 @@ function applySgr(st: Style, raw: string): Style {
 
 export function parseAnsi(input: string): AnsiLine[] {
   const src = input.length > MAX_CHARS ? input.slice(0, MAX_CHARS) : input;
+  const cached = ansiCache.get(src);
+  if (cached !== undefined) {
+    ansiCache.delete(src);
+    ansiCache.set(src, cached);
+    return cached;
+  }
   const lines: AnsiLine[] = [[]];
   let st: Style = { ...PLAIN };
   let buf = "";
@@ -124,5 +133,15 @@ export function parseAnsi(input: string): AnsiLine[] {
   flush();
   // a trailing empty row (the command ended with a newline) is not a row
   while (lines.length > 1 && lines[lines.length - 1].length === 0) lines.pop();
+  for (const line of lines) {
+    for (const span of line) Object.freeze(span);
+    Object.freeze(line);
+  }
+  Object.freeze(lines);
+  if (ansiCache.size >= ANSI_CACHE_MAX) {
+    const oldest = ansiCache.keys().next().value;
+    if (oldest !== undefined) ansiCache.delete(oldest);
+  }
+  ansiCache.set(src, lines);
   return lines;
 }

@@ -58,7 +58,7 @@ export const CoreColumn = memo(function CoreColumn({ core }: { core: Core | null
   const opener = useOpener();
   const [ref, { w, h }] = useSize<HTMLDivElement>();
   const pid = useId().replace(/:/g, "");
-  const g = coreGeometry(core, Math.max(h, 320), Math.max(w, 280));
+  const g = useMemo(() => coreGeometry(core, Math.max(h, 320), Math.max(w, 280)), [core, h, w]);
   const c = g.core;
   const ch = c.bottom - (c.limitY ?? c.top);
   return (
@@ -116,7 +116,7 @@ function zig(x1: number, x2: number, y: number): string {
 export interface TapeSeg { key: string; kind: LayerKind; prov: Prov; tokens: number; alt?: boolean; live?: boolean; text?: string; title: string }
 
 /** Layers sideways on the whole window: oldest at the left; the orange mark where this agent compacts (none if unknown). */
-export function CoreTape({ segs, size, compactAt, label }: { segs: TapeSeg[]; size: number; compactAt: number | null; label: string }) {
+export const CoreTape = memo(function CoreTape({ segs, size, compactAt, label }: { segs: TapeSeg[]; size: number; compactAt: number | null; label: string }) {
   return (
     <div className="cs-tape" role="img" aria-label={label}>
       {segs.map((s) => {
@@ -127,7 +127,7 @@ export function CoreTape({ segs, size, compactAt, label }: { segs: TapeSeg[]; si
       {compactAt != null && <i className="cs-mk" style={{ left: `${compactAt * 100}%` }} aria-hidden="true" />}
     </div>
   );
-}
+});
 
 /** A core's layers as tape segments. */
 export function coreSegs(core: Core): TapeSeg[] {
@@ -161,7 +161,7 @@ const Steps = memo(function Steps({ core }: { core: Core }) {
   const [ref, { w, h }] = useSize<HTMLDivElement>();
   const pid = useId().replace(/:/g, "");
   const W = Math.max(w, 240), H = Math.max(h, 60);
-  const g = stepGeometry(core, W, H);
+  const g = useMemo(() => stepGeometry(core, W, H), [core, W, H]);
   return (
     <div ref={ref} className="cs-time">
       {h >= 44 && <svg width={W} height={H} role="img" aria-label={`Context over turns: ${g.steps.map((x) => `${x.label} ${tk(x.total)}`).join(", ")}`}>
@@ -298,17 +298,17 @@ const PerCall = memo(function PerCall({ model, threshold, versions, fallbackMax 
 
 // ---- headline + provenance ----------------------------------------------------------------------------------------
 
-export function Headline({ core, fallbackMax }: { core: Core | null; fallbackMax?: number | null }) {
+export const Headline = memo(function Headline({ core, fallbackMax }: { core: Core | null; fallbackMax?: number | null }) {
   if (!core) {
     const win = fallbackMax && fallbackMax > 0 ? headline({ total: 0, max: fallbackMax, threshold: null, turnsLeft: null }).rest[0].replace(/^of /, "") : null;
     return <div className="cs-head"><b className="num">–</b><span className="rest">{win ? <><span className="win">{win} window</span> · </> : null}Context shows here after the first turn</span></div>;
   }
   const h = headline(core);
   return <div className="cs-head" data-testid="context-headline"><b className="num">{h.used}</b><span className="rest">{h.rest.map((r, i) => <span key={i} className={r.startsWith("compacts") || r.startsWith("at the compaction") ? "cmp" : undefined}>{i > 0 ? " · " : ""}{r}</span>)}</span></div>;
-}
+});
 
 /** How much of the context is measured by the agent vs estimated by aura: the signature, in one bar. */
-export function ProvMeter({ core, who }: { core: Core | null; who: string }) {
+export const ProvMeter = memo(function ProvMeter({ core, who }: { core: Core | null; who: string }) {
   const m = core && core.total > 0 ? Math.round((core.measured * 100) / core.total) : null;
   return (
     <div className="cs-prov" title="Solid: measured by the agent. Hatched: aura's estimate.">
@@ -316,7 +316,7 @@ export function ProvMeter({ core, who }: { core: Core | null; who: string }) {
       <span>{m == null ? "solid = measured · hatched = estimate" : core!.measured >= core!.total ? `all measured by ${who}` : core!.measured <= 0 ? "all aura estimates" : m === 0 ? <><b>&lt;1%</b> measured by {who} · <b>&gt;99%</b> aura estimate</> : m === 100 ? <><b>&gt;99%</b> measured by {who} · <b>&lt;1%</b> aura estimate</> : <><b>{m}%</b> measured by {who} · <b>{100 - m}%</b> aura estimate</>}</span>
     </div>
   );
-}
+});
 
 // ---- the ledgers --------------------------------------------------------------------------------------------------
 
@@ -373,8 +373,11 @@ export function turnRowsWanted(model: ContextModel | null, core: Core | null): n
 /** What is in context before the first prompt: the agent's bedrock and what the session loaded; and what waits deferred. */
 export const StartLedger = memo(function StartLedger({ model, view, core }: { model: ContextModel | null; view: ContextView | null; core: Core | null }) {
   const opener = useOpener();
-  const { rows, deferred } = startRows(model, view, core);
-  const total = (core?.layers ?? []).filter((l) => l.kind !== "turn" && l.kind !== "older").reduce((a, l) => a + l.tokens, 0);
+  const { rows, deferred } = useMemo(() => startRows(model, view, core), [model, view, view?.origins, view?.origin, core]);
+  const total = useMemo(
+    () => (core?.layers ?? []).filter((l) => l.kind !== "turn" && l.kind !== "older").reduce((a, l) => a + l.tokens, 0),
+    [core],
+  );
   const empty = rows.length === 0 && deferred === 0;
   return (
     <Card cls="cx-start" label="Before the first prompt" sum={core ? `${tk(total)} in context` : "waiting for turn 1"} testid="ledger-start">
@@ -397,8 +400,8 @@ export const TurnsLedger = memo(function TurnsLedger({ model, view, core }: { mo
   const opener = useOpener();
   const [ref, { h }] = useSize<HTMLDivElement>();
   const max = Math.max(2, Math.floor(h / ROW));
-  const turns = (core?.layers ?? []).filter((l) => l.kind === "turn" || l.kind === "older").slice().reverse();
-  const calls = new Map((view?.turn_tools ?? []).map((t) => [t.turn, t]));
+  const turns = useMemo(() => (core?.layers ?? []).filter((l) => l.kind === "turn" || l.kind === "older").slice().reverse(), [core]);
+  const calls = useMemo(() => new Map((view?.turn_tools ?? []).map((t) => [t.turn, t])), [view?.turn_tools]);
   const callsIn = (l: Layer) => { let c = 0, m = 0; for (let t = l.turns?.[0] ?? 0; t <= (l.turns?.[1] ?? -1); t++) { c += calls.get(t)?.calls ?? 0; m += calls.get(t)?.mcp_calls ?? 0; } return [c, m]; };
   const tools = model?.tools ?? [];
   const nT = Math.min(turns.length, Math.max(1, max - Math.min(tools.length, 3) - (tools.length ? 1 : 0)));
@@ -440,17 +443,20 @@ export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxR
   const opener = useOpener();
   const [hd, { w }] = useSize<HTMLDivElement>();
   const [ref, { h }] = useSize<HTMLDivElement>();
-  const note = mcpInventoryNote(view, who);
-  const g = view?.latest && !note ? mcpLedger(view) : null;
-  const est = view ? provOf(view.origins?.mcp, view.origin) === "estimate" : false;
-  const tokKnown = !!g?.rows.some((r) => r.tokens > 0);
+  const note = useMemo(() => mcpInventoryNote(view, who), [view, view?.origins, view?.origin, view?.latest, who]);
+  const g = useMemo(() => (view?.latest && !note ? mcpLedger(view) : null), [view, view?.latest, note]);
+  const est = useMemo(() => (view ? provOf(view.origins?.mcp, view.origin) === "estimate" : false), [view, view?.origins, view?.origin]);
+  const tokKnown = useMemo(() => !!g?.rows.some((r) => r.tokens > 0), [g]);
   const cols = w >= 620 ? 2 : 1;
   // content-sized: as many rows as the servers need (at most maxRows); filling: as many as the height holds
   const want = Math.max(1, Math.min(Math.max(minRows, maxRows), Math.max(minRows, Math.ceil((g?.rows.length ?? 0) / cols))));
   const per = fill ? Math.max(1, Math.floor(Math.max(0, h) / ROW)) : want;
-  const columns = g ? fillColumns(g.rows, cols, per) : [];
-  const shown = columns.reduce((a, c) => a + c.length, 0);
-  const down = g ? [g.down.needsAuth && `${g.down.needsAuth} need login`, g.down.failed && `${g.down.failed} failed`, g.down.disabled && `${g.down.disabled} disabled`].filter(Boolean).join(" · ") : "";
+  const columns = useMemo(() => (g ? fillColumns(g.rows, cols, per) : []), [g, cols, per]);
+  const shown = useMemo(() => columns.reduce((a, c) => a + c.length, 0), [columns]);
+  const down = useMemo(
+    () => (g ? [g.down.needsAuth && `${g.down.needsAuth} need login`, g.down.failed && `${g.down.failed} failed`, g.down.disabled && `${g.down.disabled} disabled`].filter(Boolean).join(" · ") : ""),
+    [g],
+  );
   const sum = !g ? note : g.total === 0 ? "0 servers" : <>{plural(g.total, "server")} · <b>{g.called}</b> called · <b className={g.idle > 0 ? "idle" : undefined}>{g.idle}</b> never called{g.idleTokens > 0 ? ` · ${est ? "≈" : ""}${tk(g.idleTokens)} idle` : ""}</>;
   return (
     <Card cls="cx-mcp" label="MCP: cost vs use" sum={sum} testid="ledger-mcp">
@@ -489,8 +495,8 @@ export const McpLedger = memo(function McpLedger({ view, who, fill = false, maxR
 });
 
 /** The legend and the ONE line of what nobody reports for this agent. */
-export function NotVisible({ view, model, who, compact = false }: { view: ContextView | null; model: ContextModel | null; who: string; compact?: boolean }) {
-  const nv = view ? notVisible(view, model) : [];
+export const NotVisible = memo(function NotVisible({ view, model, who, compact = false }: { view: ContextView | null; model: ContextModel | null; who: string; compact?: boolean }) {
+  const nv = useMemo(() => (view ? notVisible(view, model) : []), [view, model]);
   return (
     <div className="cs-foot" data-testid="not-visible">
       <span className="lg"><i className="cs-sw f-turn" />{compact ? "measured" : `measured by ${who}`}</span>
@@ -499,4 +505,4 @@ export function NotVisible({ view, model, who, compact = false }: { view: Contex
       <span className="nv">{!view ? " " : nv.length ? <>Not visible for {who}: {nv.join(", ")}</> : <>Everything here is visible for {who}</>}</span>
     </div>
   );
-}
+});

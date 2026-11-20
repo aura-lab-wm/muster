@@ -76,22 +76,25 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
   const { say } = useStoreActions();
   const edit = useContextEdit(id, view, say);
   const thr = core?.threshold ?? null, max = core?.max ?? 0;
-  useEffect(() => { onView(core ? { threshold: thr, max, total: core.total, segs: coreSegs(core), cache: core.cache } : null); }, [core, thr, max, onView]);
+  const segs = useMemo(() => (core ? coreSegs(core) : []), [core]);
+  useEffect(() => { onView(core ? { threshold: thr, max, total: core.total, segs, cache: core.cache } : null); }, [core, thr, max, segs, onView]);
   const [fill, { w }] = useSize<HTMLElement>();
-  const note = mcpInventoryNote(view, who);
-  const g = view?.latest && !note ? mcpLedger(view) : null;
-  const idle = g?.rows.filter((r) => r.idle) ?? [];
+  const note = useMemo(() => mcpInventoryNote(view, who), [view, view?.origins, view?.origin, view?.latest, who]);
+  const g = useMemo(() => (view?.latest && !note ? mcpLedger(view) : null), [view, view?.latest, note]);
+  const idle = useMemo(() => g?.rows.filter((r) => r.idle) ?? [], [g]);
   const tools = model?.tools ?? [];
   const calls = model?.kpis.toolCalls;
   // Inventories can have named entries without occupying a measured layer in the context window.
-  const inventory: { layer: string; label: string; count: number | undefined; target: LayerRef }[] = [
-    { layer: "skills", label: "Skills", count: model?.skills?.count, target: { kind: "skills" } },
-    { layer: "custom_agents", label: "Custom agents", count: model?.agents?.count, target: { kind: "agents" } },
-    { layer: "slash_commands", label: "Commands", count: model?.commands?.count, target: { kind: "commands" } },
-    { layer: "memory_files", label: "Memory files", count: model?.memory.length || undefined, target: { kind: "memory", name: "" } },
-  ];
-  const visibleLayers = useMemo(() => core ? mergeLayers(core.layers, LOG_MAX) : [], [core]);
-  const unlayered = inventory.filter((i) => i.count != null && !visibleLayers.some((l) => l.id === i.layer));
+  const visibleLayers = useMemo(() => (core ? mergeLayers(core.layers, LOG_MAX) : []), [core]);
+  const unlayered = useMemo(() => {
+    const inventory: { layer: string; label: string; count: number | undefined; target: LayerRef }[] = [
+      { layer: "skills", label: "Skills", count: model?.skills?.count, target: { kind: "skills" } },
+      { layer: "custom_agents", label: "Custom agents", count: model?.agents?.count, target: { kind: "agents" } },
+      { layer: "slash_commands", label: "Commands", count: model?.commands?.count, target: { kind: "commands" } },
+      { layer: "memory_files", label: "Memory files", count: model?.memory.length || undefined, target: { kind: "memory", name: "" } },
+    ];
+    return inventory.filter((i) => i.count != null && !visibleLayers.some((l) => l.id === i.layer));
+  }, [model, visibleLayers]);
   const logCols = w >= 600 ? 3 : w >= 350 ? 2 : 1;
   return (
     <EditProvider value={edit}>
@@ -108,7 +111,7 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
       <section ref={fill} className="cp-sec cp-fill" aria-label="What fills it">
         <div className="cp-lab">What fills it<span>{core ? `the ${tk(core.total)} used, oldest at the left` : fallbackMax ? `${tk(fallbackMax)} window · oldest at the left` : "oldest at the left"}</span></div>
         {core
-          ? <CoreTape segs={coreSegs(core)} size={Math.max(1, core.total)} compactAt={null} label={`${tk(core.total)} in context: bedrock, then what loaded at start, then one layer per turn`} />
+          ? <CoreTape segs={segs} size={Math.max(1, core.total)} compactAt={null} label={`${tk(core.total)} in context: bedrock, then what loaded at start, then one layer per turn`} />
           : <div className="cs-tape standby" role="img" aria-label="Context breakdown appears after the first turn"><span className="cs-seg st-b">Bedrock</span><span className="cs-seg st-d">Loaded at start</span><span className="cs-seg st-t">Turn layers</span></div>}
         {core ? <LayerLog layers={visibleLayers} cols={logCols} open={edit.open} skills={model?.skills?.count} /> : <StandbyLog cols={logCols} />}
         {unlayered.length > 0 && <div className="cp-inventory" role="group" aria-label="Inventories">

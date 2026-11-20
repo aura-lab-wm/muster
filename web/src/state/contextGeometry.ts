@@ -43,6 +43,18 @@ export function collisions(items: TextItem[], pad = 0.5): string[] {
   return out;
 }
 
+/** Fast O(N) check whether `candidate` overlaps any item in `existing` by more than `pad` px both ways. */
+export function hasCollisionWith(candidate: TextItem, existing: TextItem[], pad = 0.5): boolean {
+  const cb = textBox(candidate);
+  for (let i = 0; i < existing.length; i++) {
+    const b = textBox(existing[i]);
+    const ox = Math.min(cb.x + cb.w, b.x + b.w) - Math.max(cb.x, b.x);
+    const oy = Math.min(cb.y + cb.h, b.y + b.h) - Math.max(cb.y, b.y);
+    if (ox > pad && oy > pad) return true;
+  }
+  return false;
+}
+
 /** `text` cut with an ellipsis to fit `maxW` px. A name of any length costs the same: no glyph is narrower than
  *  0.2 em, so nothing past maxW / (0.2 × size) characters can show; the cut is then found by bisection. */
 export function fit(text: string, maxW: number, size: number, weight = 400): string {
@@ -138,7 +150,9 @@ export function growthGeometry(s: ContextPoint[], trims: Trim[], W0: number, H: 
 
   // x labels: where each turn starts; as many as fit, first and last kept
   const placed: TextItem[] = [];
-  const tryPlace = (t: TextItem) => { if (collisions([...placed, t, ...texts.filter((q) => q.id.startsWith("y"))]).length === 0) { placed.push(t); return true; } return false; };
+  const yTexts = texts.filter((q) => q.id.startsWith("y"));
+  const yValid = collisions(yTexts).length === 0;
+  const tryPlace = (t: TextItem) => { if (yValid && !hasCollisionWith(t, placed) && !hasCollisionWith(t, yTexts)) { placed.push(t); return true; } return false; };
   const xb = H - 4;
   if (n === 1) {
     tryPlace({ id: "x0", text: `turn ${s[0].turn}`, x: plot.l, y: xb, size: SMALL, weight: 400, anchor: "start", cls: "t3" });

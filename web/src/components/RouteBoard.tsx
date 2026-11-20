@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { LaunchAccount, Route } from "../api/types";
 import { Who } from "./Who";
 import { planNote, price, tokens } from "../format";
@@ -33,7 +33,7 @@ export function shownRoutes(routes: Route[], open: boolean, selectedId: string |
  * and its models (folded to the first few; "Show all" or "Expand all" opens them). Picking a model shows it in
  * the side panel.
  */
-export function RouteBoard({ groups, agentsOf, accountsOf, selectedId, onPick, platform, expandAll }: {
+export const RouteBoard = memo(function RouteBoard({ groups, agentsOf, accountsOf, selectedId, onPick, platform, expandAll }: {
   groups: BoardGroup[];
   agentsOf: (routes: Route[]) => BoardAgent[];
   /** The accounts a plan column's routes would launch with (one per distinct account). */
@@ -44,9 +44,10 @@ export function RouteBoard({ groups, agentsOf, accountsOf, selectedId, onPick, p
   expandAll: boolean;
 }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const orderedGroups = useMemo(() => boardOrder(groups), [groups]);
   return (
     <div className="rb" role="list" aria-label="Where every route runs">
-      {boardOrder(groups).map((g) => {
+      {orderedGroups.map((g) => {
         const total = g.routes.length;
         const up = g.routes.filter((r) => r.health === "ok").length;
         const cold = g.routes.filter((r) => r.health === "cold").length;
@@ -132,4 +133,4 @@ export function RouteBoard({ groups, agentsOf, accountsOf, selectedId, onPick, p
       })}
     </div>
   );
-}
+});
