@@ -9,7 +9,7 @@ import { textWidth } from "./textWidth";
 export interface TextItem {
   id: string; text: string; x: number; y: number; size: number; weight: number; anchor: "start" | "middle" | "end";
   track?: number; caps?: boolean; rotate?: boolean;
-  /** Drawn in the code face (Menlo: every glyph 0.602 em). */
+  /** Drawn in the code face (Geist Mono: every glyph 0.6 em). */
   mono?: boolean;
   /** The CSS class the page draws it with. */
   cls?: string;
@@ -18,8 +18,8 @@ export interface Rect { x: number; y: number; w: number; h: number }
 
 const ASC = 0.76, DESC = 0.2;
 
-/** Width of a line in Menlo (monospaced: 0.602 em a glyph). */
-export const monoWidth = (text: string, size: number): number => [...text].length * 0.602 * size;
+/** Width of a line in Geist Mono (monospaced: 0.6 em a glyph). */
+export const monoWidth = (text: string, size: number): number => [...text].length * 0.6 * size;
 
 /** The box a text item covers. y is its baseline; a rotated item is turned -90° around (x, y - 4). */
 export function textBox(t: TextItem): Rect {
