@@ -236,7 +236,13 @@ pub fn shown_exactly(r: &Request) -> bool {
     wants_shown(&r.tool, &r.title).1
         && one_line(&r.agent).exact
         && r.cwd.as_deref().is_none_or(|c| one_line(c).exact)
+        // macOS shows about two lines of a collapsed banner and cuts the rest itself: the whole sentence must fit
+        // there, measured without the `~` shortening (never shorter than what is shown)
+        && message(r, None).1.chars().count() <= BANNER_SAFE
 }
+
+/// The longest banner sentence macOS shows whole in a collapsed banner (about two lines at the default width).
+pub const BANNER_SAFE: usize = 90;
 
 /// The answers the banner may offer for `r`: what the agent offers when the request is shown exactly, none otherwise
 /// (the banner then has only Open, and a button press that arrives anyway sends nothing).
@@ -547,9 +553,14 @@ mod tests {
         assert_eq!(press(ALLOW, &banner_options(&r)), None);
         assert_eq!(press(REJECT, &banner_options(&r)), None);
         assert_eq!(press(OPEN, &banner_options(&r)), Some(Press::Open));
-        // exactly at the limit still fits
-        assert!(shown_exactly(&with("bash", &"y".repeat(MAX_WHAT))));
-        assert!(!shown_exactly(&with("bash", &"y".repeat(MAX_WHAT + 1))));
+        // the whole sentence must fit a collapsed macOS banner: exactly at that limit it fits, one more does not
+        let overhead = message(&with("bash", "y"), None).1.chars().count() - 1;
+        let fit = BANNER_SAFE - overhead;
+        assert!(fit > 10, "room for a short command");
+        assert!(shown_exactly(&with("bash", &"y".repeat(fit))));
+        assert!(!shown_exactly(&with("bash", &"y".repeat(fit + 1))));
+        // a command that fits the line cut (MAX_WHAT) but not the collapsed banner gets only Open
+        assert!(!shown_exactly(&with("bash", &"y".repeat(MAX_WHAT))));
     }
 
     #[test]
