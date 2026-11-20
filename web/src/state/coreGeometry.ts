@@ -2,7 +2,7 @@
 // (bedrock at the bottom, the deposits, the turn layers up to the high-water line), the cache rule, the leader-line
 // labels. Every label is placed with its measured width, so the tests prove that no two collide at any height.
 import { tk } from "./contextModel";
-import { chartTicks, collisions, fit, hasCollisionWith, monoWidth, type TextItem } from "./contextGeometry";
+import { chartTicks, collisions, fit, monoWidth, type TextItem } from "./contextGeometry";
 import { textWidth } from "./textWidth";
 import { rowHeights, layoutLabels } from "./contextModel";
 import type { Core, Fall, Layer, LayerKind, Prov } from "./coreSample";
@@ -235,13 +235,12 @@ export function stepGeometry(c: Core, W0: number, H: number): StepGeom {
   });
   // labels under the steps (as many as fit), and each step's total above it when there is room
   const placed: TextItem[] = [];
-  const baseValid = collisions(texts).length === 0;
   steps.forEach((s) => {
     const t: TextItem = { id: `x-${s.id}`, text: fit(s.label, Math.max(8, s.w - 4), SMALL), x: s.x + s.w / 2, y: H - 4, size: SMALL, weight: 400, anchor: "middle", cls: "t3" };
-    if (!hasCollisionWith(t, placed)) placed.push(t);
+    if (collisions([...placed, t]).length === 0) placed.push(t);
     const v = `${s.prov === "estimate" ? "≈" : ""}${tk(s.total)}`;
     const vt: TextItem = { id: `v-${s.id}`, text: v, x: s.x + s.w / 2, y: Math.max(plot.t + 2, s.y1 - 5), size: SMALL, weight: 600, anchor: "middle", cls: "tb" };
-    if (textWidth(v, SMALL, 600) <= s.w - 2 && baseValid && !hasCollisionWith(vt, texts) && !hasCollisionWith(vt, placed)) placed.push(vt);
+    if (textWidth(v, SMALL, 600) <= s.w - 2 && collisions([...texts, ...placed, vt]).length === 0) placed.push(vt);
   });
   texts.push(...placed);
   return { texts, plot, grid: shown.map(([t]) => y(t)), steps, limitY: showLimit ? y(c.threshold!) : null };
