@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AuraEvent } from "../api/types";
 import { initSession, reduceEvent, type SessionState } from "./events";
+import { inboxOf } from "./inbox";
 import { isCanonicalUuid, menubarModel, openHref, quitHref, quitLabel, shellKind } from "./menubar";
 import type { SessionRow } from "./store";
 
@@ -81,5 +82,23 @@ describe("where the popover's buttons go", () => {
     expect(shellKind({ __auraShell: "desktop" })).toBe("desktop");
     expect(shellKind({})).toBe("browser");
     expect(shellKind({ __auraShell: true })).toBe("browser");
+  });
+});
+
+describe("menubarModel with the inbox given", () => {
+  const sessions = [row(A, { status: "waiting", needs_you: true }), row(B, { status: "streaming" })];
+  const logs = { [A]: ask(initSession(A), "p1", 100), [B]: initSession(B) };
+  const display = (a: string) => a;
+
+  it("is the same model as reading the requests from the logs", () => {
+    const inbox = inboxOf(sessions, logs);
+    expect(menubarModel(sessions, {}, display, inbox)).toEqual(menubarModel(sessions, logs, display));
+  });
+  it("follows the inbox it is given: an answered request is gone, a new one is there", () => {
+    const one = inboxOf(sessions, logs);
+    expect(menubarModel(sessions, {}, display, one).requests.map((r) => r.request)).toEqual(["p1"]);
+    expect(menubarModel(sessions, {}, display, []).requests).toEqual([]);
+    const more = inboxOf(sessions, { ...logs, [A]: ask(logs[A], "p2", 200) });
+    expect(menubarModel(sessions, {}, display, more).requests.map((r) => r.request)).toEqual(["p1", "p2"]);
   });
 });

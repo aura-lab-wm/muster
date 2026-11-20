@@ -5,7 +5,7 @@
 import type { Billing, PermOption, SessionStatus } from "../api/types";
 import { isEnded, modelOf, pct, rowTitle } from "../format";
 import type { SessionState } from "./events";
-import { inboxOf } from "./inbox";
+import { inboxOf, type Req } from "./inbox";
 import type { SessionRow } from "./store";
 
 export interface MbRequest {
@@ -52,9 +52,13 @@ export function quitLabel(live: number): string {
   return live > 0 ? `Quit (stops ${live} session${live === 1 ? "" : "s"})` : "Quit";
 }
 
-export function menubarModel(sessions: SessionRow[], logs: Record<string, SessionState>, display: (agent: string) => string): MbModel {
+/**
+ * `inbox` is the open requests when the caller already has them (the popover selects them, so a streamed chunk that
+ * opens no request does not rebuild the model); without it they are read from `logs`.
+ */
+export function menubarModel(sessions: SessionRow[], logs: Record<string, SessionState>, display: (agent: string) => string, inbox?: Req[]): MbModel {
   const byId = new Map(sessions.map((s) => [s.id, s]));
-  const requests = inboxOf(sessions, logs).flatMap((r): MbRequest[] => {
+  const requests = (inbox ?? inboxOf(sessions, logs)).flatMap((r): MbRequest[] => {
     const s = byId.get(r.session);
     if (!s) return [];
     const opts = r.perm.options;
