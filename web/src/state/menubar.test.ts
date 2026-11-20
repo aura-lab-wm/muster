@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { AuraEvent } from "../api/types";
 import { initSession, reduceEvent, type SessionState } from "./events";
@@ -269,5 +271,20 @@ describe("start in a recent folder", () => {
     }
     expect(isStartFolder("/Users/me")).toBe(true);
     expect(isStartFolder("/a/../b")).toBe(false);
+  });
+});
+
+describe("isStartFolder agrees with the desktop shell's is_start_folder on the same cases", () => {
+  const file = fileURLToPath(new URL("../../../apps/desktop/src/start_folder_cases.json", import.meta.url));
+  const { cases } = JSON.parse(readFileSync(file, "utf8")) as { cases: { head: string; unit?: string; times?: number; ok: boolean }[] };
+  it("reads the shared cases", () => expect(cases.length).toBeGreaterThan(20));
+  it.each(cases.map((c) => [JSON.stringify(c.head + (c.unit ? `${c.unit}\u00d7${c.times}` : "")), c] as const))("%s", (_name, c) => {
+    const path = c.head + (c.unit ?? "").repeat(c.times ?? 0);
+    expect(isStartFolder(path)).toBe(c.ok);
+  });
+  it("counts UTF-8 bytes, not characters, and refuses a lone surrogate", () => {
+    expect(isStartFolder(`/${"\u00e9".repeat(500)}`)).toBe(false);
+    expect(isStartFolder("/a\ud800b")).toBe(false);
+    expect(isStartFolder("/\ud83d\ude00")).toBe(true);
   });
 });

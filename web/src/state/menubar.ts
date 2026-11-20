@@ -280,9 +280,19 @@ export const isCanonicalUuid = (s: string): boolean => /^[0-9a-f]{8}-[0-9a-f]{4}
 
 export type OpenTarget = { session: string } | { view: "start"; cwd?: string } | Record<string, never>;
 
-/** A folder the Start screen may be asked to show (the desktop shell accepts the same shape): absolute, one line, no `..`. */
+/**
+ * A folder the Start screen may be asked to show, decided exactly as the desktop shell's `is_start_folder`
+ * (apps/desktop/src/tray_logic.rs) decides it: absolute, at most 1000 UTF-8 bytes, no control character (C0, DEL, C1) and
+ * no U+FFFD, no `..` step. Both are tested on the same cases (apps/desktop/src/start_folder_cases.json).
+ */
+const START_FOLDER_MAX_BYTES = 1000;
+const utf8 = new TextEncoder();
 // eslint-disable-next-line no-control-regex
-export const isStartFolder = (p: string): boolean => p.startsWith("/") && p.length <= 1000 && !/[\u0000-\u001f\u007f\ufffd]/.test(p) && !p.split("/").includes("..");
+const HIDDEN_IN_FOLDER = /[\u0000-\u001f\u007f-\u009f\ufffd]/;
+// a lone surrogate has no UTF-8 form (it would be sent as U+FFFD), and the shell never receives one
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+export const isStartFolder = (p: string): boolean =>
+  p.startsWith("/") && utf8.encode(p).length <= START_FOLDER_MAX_BYTES && !HIDDEN_IN_FOLDER.test(p) && !LONE_SURROGATE.test(p) && !p.split("/").includes("..");
 
 /** `encodeURIComponent`, plus the five characters it leaves alone, so the value holds only unreserved characters and `%XX`. */
 const encodeStrict = (v: string): string => encodeURIComponent(v).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);

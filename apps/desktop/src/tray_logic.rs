@@ -1174,4 +1174,30 @@ mod tests {
         assert_eq!(route_script(&Action::OpenStartIn("relative".into())), None);
         assert_eq!(route_script(&Action::OpenStartIn("/a/../b".into())), None);
     }
+
+    /// The same cases the web app's `isStartFolder` is tested on (web/src/state/menubar.test.ts), so the two cannot
+    /// drift apart: the shell refuses exactly what the page refuses.
+    #[test]
+    fn start_folder_answers_match_the_web_apps_on_the_shared_cases() {
+        let shared: serde_json::Value =
+            serde_json::from_str(include_str!("start_folder_cases.json")).unwrap();
+        let cases = shared["cases"].as_array().unwrap();
+        assert!(cases.len() > 20);
+        for c in cases {
+            let path = format!(
+                "{}{}",
+                c["head"].as_str().unwrap(),
+                c["unit"]
+                    .as_str()
+                    .unwrap_or("")
+                    .repeat(c["times"].as_u64().unwrap_or(0) as usize)
+            );
+            assert_eq!(
+                is_start_folder(&path),
+                c["ok"].as_bool().unwrap(),
+                "{:?}",
+                path.chars().take(40).collect::<String>()
+            );
+        }
+    }
 }
