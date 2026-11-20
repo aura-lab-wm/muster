@@ -100,3 +100,16 @@ export function rowStats(rows: InventoryRow[]) {
   }
   return { largest, loaded, hasLoadStatus, estimatedListing, lookups };
 }
+
+/**
+ * The parts of the view the inventory reads. A push that only moves a counter (`rev`, `changed_at`, `running`, a new
+ * growth point) leaves all of these as they were, so the inventory need not draw again. A test reads the inventory's
+ * source and fails when it starts reading a view field that is not listed here.
+ */
+export const INVENTORY_VIEW_FIELDS = ["latest", "inventory_rev", "live", "supported", "origins", "origin", "reason", "not_reported"] as const;
+
+export function sameInventoryView(a: ContextView | null, b: ContextView | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return INVENTORY_VIEW_FIELDS.every((k) => a[k] === b[k]) && a.versions?.at(-1)?.n === b.versions?.at(-1)?.n;
+}

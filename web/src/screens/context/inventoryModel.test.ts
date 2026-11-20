@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { ContextItemDoc, ContextView } from "../../api/types";
 import codex from "../../fixtures/context-codex-sample.json";
-import { filteredRows, groups, inventoryRows, rowStats, snapshotCount } from "./inventoryModel";
+import { filteredRows, groups, INVENTORY_VIEW_FIELDS, inventoryRows, rowStats, sameInventoryView, snapshotCount } from "./inventoryModel";
+import { inventoryPropsEqual } from "./Inventory";
 
 const view = codex as unknown as ContextView;
 const skills = groups[0];
@@ -73,5 +75,40 @@ describe("latest context inventory", () => {
     const dup = rowStats(inventoryRows(view, skills, { ...inventory, items: [{ name: "a", source: "x" }, { name: "a", source: "y" }] }));
     expect(dup.lookups.get("a")).toBe(2);
     expect(dup).toMatchObject({ largest: 0, loaded: 0, hasLoadStatus: false, estimatedListing: false });
+  });
+});
+
+describe("redrawing the inventory only for what it reads", () => {
+  const other: Record<(typeof INVENTORY_VIEW_FIELDS)[number], unknown> = {
+    latest: { ...view.latest! }, inventory_rev: 99, live: !view.live, supported: !view.supported,
+    origins: { skills: "aura" }, origin: view.origin === "agent" ? "aura" : "agent", reason: "changed", not_reported: ["skills"],
+  };
+  it("redraws when any field it reads changes, including the newest version number", () => {
+    for (const k of INVENTORY_VIEW_FIELDS) expect(sameInventoryView(view, { ...view, [k]: other[k] } as ContextView), k).toBe(false);
+    expect(sameInventoryView({ ...view, versions: [] }, { ...view, versions: [{ n: 2 } as never] })).toBe(false);
+    expect(sameInventoryView(null, view)).toBe(false);
+    expect(sameInventoryView(view, null)).toBe(false);
+  });
+  it("does not redraw for a push that only moves a counter, a point or the running turn", () => {
+    expect(sameInventoryView(view, { ...view, rev: 7, changed_at: 5, running: { turn: 1, api_calls: 2, tool_calls: 3, mcp_calls: 0 }, latest_in_turn: true, series: [] })).toBe(true);
+    expect(sameInventoryView(null, null)).toBe(true);
+  });
+  it("memoizes on the same inputs: the session, the agent's name and the group", () => {
+    const props = { id: "a", who: "Codex", view };
+    expect(inventoryPropsEqual(props, { ...props, view: { ...view, rev: 8 } })).toBe(true);
+    expect(inventoryPropsEqual(props, { ...props, id: "b" })).toBe(false);
+    expect(inventoryPropsEqual(props, { ...props, who: "Grok" })).toBe(false);
+    expect(inventoryPropsEqual(props, { ...props, groupKey: "mcp" })).toBe(false);
+  });
+  it("lists every view field the inventory source reads (a new read must be added to the list)", () => {
+    const read = new Set<string>();
+    for (const file of ["Inventory.tsx", "inventoryModel.ts"]) {
+      const src = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+      for (const m of src.matchAll(/\b(?:view|latest)\??\.(\w+)/g)) if (m[0].startsWith("view")) read.add(m[1]);
+    }
+    // `versions` is compared through its newest entry; everything else must be in the list
+    const listed = new Set<string>([...INVENTORY_VIEW_FIELDS, "versions"]);
+    expect([...read].filter((f) => !listed.has(f))).toEqual([]);
+    expect(read.size).toBeGreaterThan(5);
   });
 });

@@ -2,7 +2,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef,
 import { api } from "../../api/client";
 import { queries, useQuery } from "../../api/query";
 import type { ContextView } from "../../api/types";
-import { filteredRows, groups, inventoryRows, listDocument, rowStats, snapshotCount } from "./inventoryModel";
+import { filteredRows, groups, inventoryRows, listDocument, rowStats, sameInventoryView, snapshotCount } from "./inventoryModel";
 import type { Group, InventoryRow, Origin } from "./inventoryModel";
 import "../../styles/inventory.css";
 
@@ -29,9 +29,14 @@ function sourceLabel(origin: Origin, who: string, live: boolean) {
   return unknown;
 }
 
-export const Inventory = memo(function Inventory(props: Props & { groupKey?: Group["key"] }) {
+type InventoryProps = Props & { groupKey?: Group["key"] };
+export const inventoryPropsEqual = (a: InventoryProps, b: InventoryProps) =>
+  a.id === b.id && a.who === b.who && a.groupKey === b.groupKey && sameInventoryView(a.view, b.view);
+
+/** Memoized on what the inventory reads of the view, not on the view object: pushes that move a counter do not redraw it. */
+export const Inventory = memo(function Inventory(props: InventoryProps) {
   return <InventorySession key={JSON.stringify([props.id, props.groupKey])} {...props} />;
-});
+}, inventoryPropsEqual);
 
 function InventorySession({ groupKey, ...props }: Props & { groupKey?: Group["key"] }) {
   const [group, setGroup] = useState<Group>(() => groups.find((g) => g.key === groupKey) ?? groups[0]);

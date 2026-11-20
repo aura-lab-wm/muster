@@ -268,7 +268,23 @@ function HistoryChart({
 }
 
 const NO_EVENTS: ContextChange[] = [];
-/** Memoized: the page above re-renders for every scroll-spy step; the history redraws only for its own inputs. */
+type HistoryProps = {
+  navigationKey: number;
+  changes: ChangesState;
+  changeId?: number;
+  changeAt?: number;
+  view: ContextView | null;
+  turn: number | null;
+  onTurn: (n: number) => void;
+  onTrajectory: (n: number, id?: number) => void;
+};
+/** The history reads only the view's series and whether a view is held: a push that adds no point does not redraw it. */
+export const historyPropsEqual = (a: HistoryProps, b: HistoryProps) =>
+  a.navigationKey === b.navigationKey && a.changes === b.changes && a.changeId === b.changeId && a.changeAt === b.changeAt &&
+  a.turn === b.turn && a.onTurn === b.onTurn && a.onTrajectory === b.onTrajectory &&
+  a.view?.series === b.view?.series && !!a.view === !!b.view;
+
+/** Memoized: the page above re-renders for every scroll-spy step and every push; the history redraws only for its own inputs. */
 export const ContextHistory = memo(function ContextHistory({
   view,
   turn,
@@ -278,16 +294,7 @@ export const ContextHistory = memo(function ContextHistory({
   changeId,
   changes,
   navigationKey,
-}: {
-  navigationKey: number;
-  changes: ChangesState;
-  changeId?: number;
-  changeAt?: number;
-  view: ContextView | null;
-  turn: number | null;
-  onTurn: (n: number) => void;
-  onTrajectory: (n: number, id?: number) => void;
-}) {
+}: HistoryProps) {
   const { report, error, retry } = changes;
   const [selection, setSelection] = useState<{
     navigationKey: number;
@@ -441,4 +448,4 @@ export const ContextHistory = memo(function ContextHistory({
       </div>
     </div>
   );
-});
+}, historyPropsEqual);
