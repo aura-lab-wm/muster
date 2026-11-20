@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseAnsi } from "./ansi";
+import { ansiCache, parseAnsi } from "./ansi";
 import sample from "../fixtures/statusline-sample.json";
 
 const text = (lines: ReturnType<typeof parseAnsi>) => lines.map((l) => l.map((s) => s.text).join("")).join("\n");
@@ -67,5 +67,23 @@ describe("ANSI renderer model", () => {
   it("caps the input so a hostile stream cannot grow the page", () => {
     const rows = parseAnsi("x\n".repeat(100_000));
     expect(rows.length).toBeLessThanOrEqual(8);
+  });
+});
+
+describe("ANSI parsing is cached on its input", () => {
+  it("returns the same frozen rows for the same text, and fresh ones when the text changes", () => {
+    const a = parseAnsi(`${E}[31mred${E}[0m ok`);
+    expect(parseAnsi(`${E}[31mred${E}[0m ok`)).toBe(a);
+    expect(Object.isFrozen(a)).toBe(true);
+    const b = parseAnsi(`${E}[32mgreen${E}[0m ok`);
+    expect(b).not.toBe(a);
+    expect(text(b)).toBe("green ok");
+    expect(text(a)).toBe("red ok");
+  });
+
+  it("stays within its bounds", () => {
+    for (let i = 0; i < 400; i++) parseAnsi(`row ${i} ${"x".repeat(50)}`);
+    expect(ansiCache.size).toBeLessThanOrEqual(ansiCache.maxEntries);
+    expect(ansiCache.weight).toBeLessThanOrEqual(ansiCache.maxChars);
   });
 });
