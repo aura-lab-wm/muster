@@ -266,7 +266,7 @@ export function RoutesScreen() {
         <main className={`rtx-pane rtx-centre${mode === "every" && view === "board" ? " rtx-board-main" : ""}`} aria-label="Patch bay">
           {mode === "live" ? (
             <Circuit
-              cols={[{ title: "Agent", x: 0, w: 23, ports: "r" }, { title: "Model", x: 32, w: 31, ports: "both" }, { title: "Where it runs", x: 76, w: 24, ports: "l" }]}
+              cols={[{ title: "Agent", x: 0, w: 24, ports: "r" }, { title: "Model", x: 34, w: 32, ports: "both" }, { title: "Where it runs", x: 76, w: 24, ports: "l" }]}
               nodes={circuit.nodes} edges={circuit.edges} rowH={ROW} platform={boot?.platform} minHeight={360}
               onSelect={(id) => { const m = /^[am]:(.+)$/.exec(id); if (m) { setSelId(m[1]); setAlt(null); } }}
             />

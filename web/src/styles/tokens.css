@@ -1,10 +1,11 @@
 /* aura-ai Console tokens: the ONE place with colour literals. Every stylesheet and TSX style uses var(--...).
+   White/Light Instrument Palette across main app and menubar app, paired with Geist Sans + Geist Mono typography.
    Personalization sets data-theme, data-density and data-text on <html> without re-rendering React. */
 
-:root, .app {
-  --ui: "Fira Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --code: Menlo, Consolas, "DejaVu Sans Mono", ui-monospace, monospace;
-  --ui-size: 15px; --label-size: 12px; --code-size: 13px; --label-track: .015em; --display-weight: 600;
+:root, .app, :root.t-dark, :root[data-theme="dark"], .app.t-dark {
+  --ui: "Geist Sans", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --code: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ui-size: 14.5px; --label-size: 12px; --code-size: 12.5px; --label-track: .015em; --display-weight: 600;
   --radius: 8px; --radius-sm: 5px;
   --ctrl-h: 34px; --ctrl-sm-h: 30px; --ctrl-lg-h: 42px;
   --space-1: 6px; --space-2: 10px; --space-3: 16px; --space-4: 24px;
@@ -19,10 +20,10 @@
   --chrome-line: #1e2723; --chrome-accent: #27d190; --chrome-attn: #f28c4e;
   --chrome-field: #101614; --chrome-field-line: #27322d; --chrome-btn-line: #2d3a34; --chrome-active: #141e1a;
 
-  --bg: #e5eae7; --panel: #ffffff; --raised: #ffffff; --sunken: #f5f7f6;
+  --bg: #f4f7f5; --panel: #ffffff; --raised: #ffffff; --sunken: #f7f9f8;
   --line: #dfe5e2; --card-line: #ccd5d0; --hover: #f3f7f5;
   --shadow-xs: 0 1px 2px #0b141012;
-  --card-shadow: 0 1px 2px #0b14100f, 0 8px 22px -14px #0b141036;
+  --card-shadow: 0 1px 2px #0b14100f, 0 8px 22px -14px #0b141028;
   --line-2: #bbc6c0; --rule: #0d1411;
   --ink: #0d1411; --ink-2: #35403b; --ink-3: #525f59;
 
@@ -50,38 +51,6 @@
   --horizon: #53468c; --horizon-soft: #ece7fa;
 }
 
-:root.t-dark, :root[data-theme="dark"], .app.t-dark {
-  --bg: #0b0f0e; --panel: #131917; --raised: #18201d; --sunken: #0e1312;
-  --card-line: #27322e; --hover: #19221f;
-  --shadow-xs: 0 1px 2px #00000070;
-  --card-shadow: 0 1px 0 #ffffff0a inset, 0 12px 28px -16px #000000db;
-  --line: #222b28; --line-2: #35433e; --rule: #e8efec;
-  --ink: #ebf1ee; --ink-2: #b2bdb8; --ink-3: #8c9993;
-
-  --accent: #27d190; --accent-fill: #0b7a4b; --accent-hover: #096a41; --on-accent: #ffffff; --accent-bg: #10261d;
-  --cache: #7cd1b8;
-  --attn: #f28c4e; --attn-fill: #b8440c; --attn-hover: #9e3909; --on-attn: #ffffff; --attn-bg: #261810;
-  --bar: #5d6b65; --bar-live: #27d190;
-  --seg-off: #26302d; --seg-on: #27d190;
-  --focus: #f28c4e; --scrim: #000000ab; --shadow: #000000b8;
-
-  --del-bg: #211314; --del-ink: #f3ada9; --del-mark: #e5675f;
-  --add-bg: #0f2018; --add-ink: #a2e2c0; --add-mark: #27d190;
-
-  --plan-ink: #b8c9e6; --plan-line: #364968; --plan-bg: #151d29;
-  --met-ink:  #dfc396; --met-line:  #5e4926; --met-bg:  #201a11;
-  --unp-ink:  #c2ccc7; --unp-line:  #434e49; --unp-bg:  #181f1d;
-  --free-ink: #a3d4c1; --free-line: #2d5949; --free-bg: #12211b;
-  --gpu-ink:  #a4cedb; --gpu-line:  #2e5461; --gpu-bg:  #121e23;
-  --mac-ink:  #bed1a3; --mac-line:  #485b31; --mac-bg:  #171f12;
-
-  --strata-bedrock: #8fa9c9; --strata-bedrock-2: #6d87a8; --strata-bedrock-soft: #233042;
-  --strata-deposit: #b5b37a; --strata-deposit-2: #95935e; --strata-deposit-soft: #302e18;
-  --strata-turn: #b79a62; --strata-turn-alt: #8c7548; --strata-turn-old: #6f5c39; --strata-turn-soft: #2e2617;
-  --strata-ink: #1a1408; --core-fill: #3fc79a;
-  --horizon: #b5a8e8; --horizon-soft: #1c192e;
-}
-
 :root[data-density="compact"], :root[data-density="compact"] .app {
   --radius: 6px; --radius-sm: 4px;
   --ctrl-h: 31px; --ctrl-sm-h: 28px; --ctrl-lg-h: 38px;
@@ -90,5 +59,5 @@
   --row-pad-y: 9px; --row-pad-x: 14px;
 }
 
-:root[data-text="small"], :root[data-text="small"] .app { --ui-size: 14px; --label-size: 11.5px; --code-size: 12px; }
-:root[data-text="large"], :root[data-text="large"] .app { --ui-size: 16px; --label-size: 12.5px; --code-size: 14px; }
+:root[data-text="small"], :root[data-text="small"] .app { --ui-size: 13.5px; --label-size: 11.5px; --code-size: 12px; }
+:root[data-text="large"], :root[data-text="large"] .app { --ui-size: 15.5px; --label-size: 12.5px; --code-size: 13.5px; }
