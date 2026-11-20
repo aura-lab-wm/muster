@@ -43,7 +43,8 @@ function lruSet<K, V>(map: Map<K, V>, key: K, val: V, max = DIFF_CACHE_MAX): V {
 
 function freezeLines(lines: DiffLine[]): DiffLine[] {
   for (const l of lines) Object.freeze(l);
-  return Object.freeze(lines);
+  Object.freeze(lines);
+  return lines;
 }
 
 export function parseUnified(unified: string): { header: string; lines: DiffLine[] } {
