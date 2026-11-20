@@ -150,10 +150,22 @@ pub fn place_popover(
     }
     let m = match best {
         Some((m, _)) => m,
-        None => monitors
-            .iter()
-            .find(|m| m.bounds.x == 0.0 && m.bounds.y == 0.0)
-            .or(monitors.first())?,
+        None => {
+            let main = monitors
+                .iter()
+                .find(|m| m.bounds.x == 0.0 && m.bounds.y == 0.0)
+                .or(monitors.first())?;
+            // A status item kept off every screen (a menu bar manager such as Thaw parks hidden items at
+            // x = -4000 or so) has no place to hang the popover from: put it where status items live, at
+            // the top right of the main display's work area, instead of clamped to its left edge.
+            let icon_l = main.logical(icon);
+            let b = main.logical(main.bounds);
+            if icon_l.x + icon_l.w <= b.x || icon_l.x >= b.x + b.w {
+                let w = main.logical(main.work);
+                return Some(((w.x + w.w - size.0 - EDGE_GAP).max(w.x), w.y));
+            }
+            main
+        }
     };
     Some(popover_position(m.logical(icon), size, m.logical(m.work)))
 }
@@ -230,6 +242,20 @@ pub const BLUR_GRACE_MS: u128 = 300;
 /// Should this click show the popover (true) or leave it closed (false)?
 pub fn click_shows(visible: bool, ms_since_blur_hide: Option<u128>) -> bool {
     !visible && !matches!(ms_since_blur_hide, Some(ms) if ms < BLUR_GRACE_MS)
+}
+
+/// How long after the shell shows the popover a lost focus is taken as part of showing it. Bringing an
+/// accessory app forward can make its main window key for a moment, so the popover reports a blur right
+/// after it appears; hiding on that blur flashed the popover for about 50 ms (seen on a real Mac with ⌥Space).
+pub const SHOW_GRACE_MS: u128 = 400;
+
+/// The gap between the popover and the right edge of the work area when it has no status item to hang from.
+pub const EDGE_GAP: f64 = 8.0;
+
+/// Does this lost focus close the popover (true), or is it the focus settling right after a show (false,
+/// and the popover takes the focus back)?
+pub fn blur_hides(ms_since_show: Option<u128>) -> bool {
+    !matches!(ms_since_show, Some(ms) if ms < SHOW_GRACE_MS)
 }
 
 // ---- the global hotkey -----------------------------------------------------------------------------
@@ -805,6 +831,33 @@ mod tests {
         let (x, y) = place_popover((-5.0, -5.0), icon, POP, &ms).unwrap();
         assert_eq!((x, y), (715.0 - 190.0, 24.0));
         assert_eq!(place_popover((0.0, 0.0), icon, POP, &[]), None);
+    }
+
+    #[test]
+    fn a_status_item_kept_off_every_screen_puts_the_popover_top_right_of_the_main_display() {
+        let ms = [
+            mon(1.0, 1440.0, 1920.0, 1080.0, 24.0),
+            mon(2.0, 0.0, 1440.0, 900.0, 24.0),
+        ];
+        // Thaw parks hidden items far left of every screen
+        let (icon, click) = icon_at(2.0, -4110.0, 4.0);
+        let (x, y) = place_popover(click, icon, POP, &ms).unwrap();
+        assert_eq!((x, y), (1440.0 - POP.0 - EDGE_GAP, 24.0));
+        // an item on the main display but clicked from nowhere still hangs under the item, as before
+        let (icon2, _) = icon_at(2.0, 700.0, 0.0);
+        assert_eq!(
+            place_popover((-5.0, -5.0), icon2, POP, &ms).unwrap(),
+            (715.0 - 190.0, 24.0)
+        );
+    }
+
+    #[test]
+    fn a_blur_right_after_a_show_is_the_focus_settling_not_a_close() {
+        assert!(!blur_hides(Some(0)));
+        assert!(!blur_hides(Some(50))); // the ~50 ms flash seen with Option+Space
+        assert!(!blur_hides(Some(SHOW_GRACE_MS - 1)));
+        assert!(blur_hides(Some(SHOW_GRACE_MS)));
+        assert!(blur_hides(None)); // never shown by the shell: a real blur
     }
 
     #[test]

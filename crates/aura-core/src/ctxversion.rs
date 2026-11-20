@@ -203,7 +203,7 @@ pub fn write_atomic(
         write(&mut f, bytes)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, dir.join(name))?;
+        rename_retrying(&tmp, &dir.join(name))?;
         #[cfg(unix)]
         std::fs::File::open(dir)?.sync_all()?;
         Ok(())
@@ -212,6 +212,36 @@ pub fn write_atomic(
         let _ = std::fs::remove_file(&tmp);
     }
     done
+}
+
+/// Windows refuses to replace a file another handle has open (a reader of the same file, an antivirus or
+/// indexer scan): `ERROR_SHARING_VIOLATION` (32) or `ERROR_ACCESS_DENIED` (5). Those handles close within
+/// milliseconds, so the rename is tried again for a short while; any other error, or any error elsewhere,
+/// is returned at once. (Windows CI: "the versions file: The process cannot access the file because it is
+/// being used by another process. (os error 32)" made a prompt answer 409.)
+pub fn rename_is_transient(raw_os_error: Option<i32>, windows: bool) -> bool {
+    windows && matches!(raw_os_error, Some(5) | Some(32))
+}
+
+/// How many times, and how far apart, a transient rename is tried (about one second in all).
+pub const RENAME_TRIES: u32 = 40;
+pub const RENAME_PAUSE_MS: u64 = 25;
+
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if tries + 1 < RENAME_TRIES
+                    && rename_is_transient(e.raw_os_error(), cfg!(windows)) =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(RENAME_PAUSE_MS));
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Append one version: the whole file is written anew ([`write_atomic`]).
@@ -517,6 +547,40 @@ impl Pending {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_windows_sharing_and_access_errors_on_the_rename_are_tried_again() {
+        assert!(rename_is_transient(Some(32), true)); // ERROR_SHARING_VIOLATION
+        assert!(rename_is_transient(Some(5), true)); // ERROR_ACCESS_DENIED
+        assert!(!rename_is_transient(Some(2), true)); // not found: a real error
+        assert!(!rename_is_transient(None, true));
+        assert!(!rename_is_transient(Some(32), false)); // elsewhere errno 32 is EPIPE, never retried
+        assert!(!rename_is_transient(Some(5), false));
+        let total_ms = u64::from(RENAME_TRIES) * RENAME_PAUSE_MS;
+        assert!(
+            (500..=2000).contains(&total_ms),
+            "a short bounded wait, got {total_ms} ms"
+        );
+    }
+
+    #[test]
+    fn the_versions_file_is_still_replaced_whole() {
+        let dir = std::env::temp_dir().join(format!("ctxv-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_atomic(&dir, "f.jsonl", b"one\n", &mut |f, b| f.write_all(b)).unwrap();
+        write_atomic(&dir, "f.jsonl", b"two\n", &mut |f, b| f.write_all(b)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("f.jsonl")).unwrap(),
+            "two\n"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "no temp files left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     const ID: &str = "0b5f6a2e-1c4d-4e8f-9a7b-3d2c1e0f9a8b";
 
