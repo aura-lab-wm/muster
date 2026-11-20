@@ -69,8 +69,47 @@ export function inventoryRows(view: ContextView | null, group: Group, doc: ListD
   });
 }
 
+/** The lowercased text a search looks in, built once per row: a keystroke then costs one `includes` per row, not three `toLowerCase`. */
+const haystacks = new WeakMap<InventoryRow, string>();
+function haystack(r: InventoryRow): string {
+  let h = haystacks.get(r);
+  if (h === undefined) {
+    // the separator cannot be typed into a search box, so a query never matches across two fields
+    h = [r.name, r.path, r.source].filter((s) => s).join("\u0001").toLowerCase();
+    haystacks.set(r, h);
+  }
+  return h;
+}
+
 export function filteredRows(rows: InventoryRow[], query: string, loadedOnly = false): InventoryRow[] {
   const search = query.trim().toLowerCase();
   if (!search && !loadedOnly) return rows;
-  return rows.filter((r) => (!loadedOnly || r.loaded === true) && (!search || [r.name, r.path, r.source].some((s) => s?.toLowerCase().includes(search))));
+  return rows.filter((r) => (!loadedOnly || r.loaded === true) && (!search || haystack(r).includes(search)));
+}
+
+/** What the card needs to know about the whole list, in one pass: it is asked on every render, the list changes rarely. */
+export function rowStats(rows: InventoryRow[]) {
+  let largest = 0, loaded = 0, hasLoadStatus = false, estimatedListing = false;
+  const lookups = new Map<string, number>();
+  for (const r of rows) {
+    if (r.value != null && r.value > largest) largest = r.value;
+    if (r.loaded != null) hasLoadStatus = true;
+    if (r.loaded) loaded++;
+    if (r.estimatedListing) estimatedListing = true;
+    lookups.set(r.lookup, (lookups.get(r.lookup) ?? 0) + 1);
+  }
+  return { largest, loaded, hasLoadStatus, estimatedListing, lookups };
+}
+
+/**
+ * The parts of the view the inventory reads. A push that only moves a counter (`rev`, `changed_at`, `running`, a new
+ * growth point) leaves all of these as they were, so the inventory need not draw again. A test reads the inventory's
+ * source and fails when it starts reading a view field that is not listed here.
+ */
+export const INVENTORY_VIEW_FIELDS = ["latest", "inventory_rev", "live", "supported", "origins", "origin", "reason", "not_reported"] as const;
+
+export function sameInventoryView(a: ContextView | null, b: ContextView | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return INVENTORY_VIEW_FIELDS.every((k) => a[k] === b[k]) && a.versions?.at(-1)?.n === b.versions?.at(-1)?.n;
 }
