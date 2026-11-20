@@ -4,7 +4,7 @@
 //! No IPC is added. The popover is a second ordinary webview on the same origin; it asks for
 //! things by navigating to exact same-origin paths that its `on_navigation` intercepts
 //! (`/desktop/open`, `/desktop/open?session=<uuid>`, `/desktop/open?view=start`,
-//! `/desktop/quit`, `/desktop/context?session=<uuid>`), accepted from that window (and the main
+//! `/desktop/open?view=start&cwd=<percent-encoded folder>`, `/desktop/quit`, `/desktop/context?session=<uuid>`), accepted from that window (and the main
 //! window for the last one) only and only in those shapes.
 //!
 //! The popover also opens from the global hotkey Option+Space (`register_hotkey`) and from a
