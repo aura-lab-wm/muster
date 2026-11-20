@@ -123,7 +123,7 @@ export function RoutesScreen() {
       if (st === "live" || (st === "wait" && w.state !== "live")) w.state = st;
       w.health.push(r?.health ?? "ok");
       whereAt.set(where, w);
-      const edgeLabel = kind === "live" && rate ? `${Math.round(rate)} tok/s` : kind === "wait" ? "waiting" : sel?.id === s.id && r?.price ? price(r).replace(" per 1M", "") : undefined;
+      const edgeLabel = kind === "live" && rate != null ? `${rate} tok/s` : kind === "wait" ? "waiting" : sel?.id === s.id && r?.price ? price(r).replace(" per 1M", "") : undefined;
       edges.push({ from: `m:${s.id}`, to: `w:${where}`, kind, label: edgeLabel });
       mi++;
       // dim alternatives for this agent
@@ -158,7 +158,7 @@ export function RoutesScreen() {
     }
     return { nodes, edges };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveSessions.map((s) => s.id + s.status + s.route).join(","), docs, on, hon, flow, sel?.id]);
+  }, [liveSessions.map((s) => `${s.id}|${s.status}|${s.route}|${s.context?.used ?? ""}/${s.context?.size ?? ""}`).join(","), docs, on, hon, flow, sel?.id]);
 
   const providers = new Set(liveSessions.map((s) => { const r = routeOf(s); return r ? whereName(r) : s.label.split("·")[2]?.trim() ?? s.agent; })).size;
   const waiting = sessions.filter((s) => s.needs_you).length;
