@@ -18,9 +18,9 @@ pub struct Counts {
 pub enum Glyph {
     /// No live session: the template image (the menu bar tints it).
     Idle,
-    /// At least one live session, none waiting on you: AURA green.
+    /// At least one live session, none waiting on you: the glyph plus a dot, still a template.
     Live,
-    /// At least one session waits on you: orange.
+    /// At least one session waits on you: the glyph plus an orange badge, a pre-coloured image.
     Needs,
 }
 
