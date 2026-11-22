@@ -182,7 +182,6 @@
 .ci-card {
   background: var(--panel);
   border: 1px solid var(--card-line);
-  border-top: 2.5px solid var(--accent);
   border-radius: var(--radius);
   box-shadow: var(--card-shadow);
   min-width: 0;

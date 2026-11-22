@@ -9,12 +9,12 @@
 
 /* Shared uniform stat tiles across Fleet, Money and Doctor */
 .ph-stats { display: grid; grid-auto-flow: column; grid-auto-columns: 158px; gap: 10px; flex: none; }
-.ph-stat { min-height: 78px; padding: 11px 15px 10px; display: flex; flex-direction: column; justify-content: space-between; gap: 4px; background: var(--panel); border: 1px solid var(--card-line); border-top: 2.5px solid var(--accent); border-radius: var(--radius); box-shadow: var(--card-shadow); min-width: 0; }
-.ph-stat:has(> b.muted) { border-top-color: var(--line-2); }
+.ph-stat { min-height: 78px; padding: 11px 15px 10px; display: flex; flex-direction: column; justify-content: space-between; gap: 4px; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); min-width: 0; }
+.ph-stat:has(> b.muted) { border-color: var(--line); }
 .ph-stat b { font-size: 26px; font-weight: 650; line-height: 1.08; letter-spacing: -.015em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ph-stat b.muted { color: var(--ink-2); font-weight: 600; }
 .ph-stat .lbl { font-size: 12.5px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--ink-2); line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.ph-stat.attn { border-top-color: var(--attn); background: var(--attn-bg); }
+.ph-stat.attn { border-color: var(--attn); box-shadow: inset 3px 0 0 var(--attn), var(--card-shadow); background: var(--attn-bg); }
 .ph-stat.attn b { color: var(--attn); }
 @media (max-width: 1120px) { .ph-stats { grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); width: 100%; } }
 @media (max-width: 900px) { .ph { padding: 14px 12px; } .ph h1 { font-size: 25px; } .ph-stat { min-height: 68px; padding: 9px 12px; } .ph-stat b { font-size: 22px; } }
@@ -24,7 +24,7 @@
 .rack { display: flex; flex-direction: column; gap: 0; min-width: 0; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); overflow: hidden; }
 .rk-row { display: grid; grid-template-columns: 20px minmax(138px, .92fr) minmax(242px, 1.65fr) 76px 92px minmax(106px, .78fr) 68px 88px minmax(216px, 1.65fr) 78px 94px; column-gap: 10px; align-items: center; min-width: 0; }
 .rk-row > :first-child { display: none; }
-.rk-hdr { min-height: 40px; padding: 0 16px; background: var(--sunken); border-bottom: 1.5px solid var(--rule); }
+.rk-hdr { min-height: 40px; padding: 0 16px; background: var(--sunken); border-bottom: 1px solid var(--line-2); }
 .rk-hdr .lbl { font-size: 12px; font-weight: 600; letter-spacing: .01em; text-transform: none; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .rk-hdr .h-7-days { padding-left: 4px; }
 .mod { border-bottom: 1px solid var(--line); }

@@ -79,8 +79,7 @@ code.c { font-size: var(--code-size); padding: 1px 6px; background: var(--sunken
 .sl-idle { display: flex; align-items: center; gap: 8px; height: 100%; color: var(--on-chrome-3); font-size: 12px; }
 .sl-mark { width: 8px; height: 8px; border-radius: 50%; border: 1.5px dashed var(--on-chrome-3); flex: none; }
 
-.app .ph-stat { border-top: 2px solid var(--line-2); }
-.app .ph-stat.attn { border-top-color: var(--attn); }
+.app .ph-stat.attn { border-color: var(--attn); }
 .app .dlg.pal { border-color: var(--line-2); }
 .app .pal .pin:focus-within { box-shadow: inset 0 -2px 0 var(--accent); }
 .app .pal .grp { font-weight: 600; color: var(--ink-2); border-bottom: 1.5px solid var(--line-2); }

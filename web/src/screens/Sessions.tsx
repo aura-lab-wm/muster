@@ -895,8 +895,8 @@ const TraceTable = memo(
     const over = sessionOver || turn.endT != null;
     const span = (turn.endT ?? lastT) - turn.startT;
     return (
-      <div className="sx-tt sx-trace" role="table" aria-label="Steps this turn">
-        <div role="row" className="row h">
+      <div className="sx-tt sx-trace sx-spine" role="table" aria-label="Steps this turn">
+        <div role="row" className="row h sr-only">
           <span role="columnheader">#</span><span role="columnheader">Step</span><span role="columnheader">Target</span>
           <span role="columnheader">Time · {seconds(span)}</span><span role="columnheader" style={{ textAlign: "right" }}>Result</span>
         </div>

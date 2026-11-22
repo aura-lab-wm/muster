@@ -130,16 +130,16 @@ export const WorkingLine = memo(
 );
 
 const PHASE_BADGE: Record<LivePhase, string> = {
-  starting: "STARTING",
-  thinking: "THINKING",
-  tool_input: "TOOL CALL",
-  tool: "RUNNING TOOL",
-  writing: "WRITING",
-  working: "WORKING",
-  needs_you: "NEEDS YOU",
-  done: "COMPLETE",
-  stopped: "STOPPED",
-  error: "ERROR",
+  starting: "Starting",
+  thinking: "Thinking",
+  tool_input: "Tool call",
+  tool: "Running",
+  writing: "Writing",
+  working: "Working",
+  needs_you: "Needs you",
+  done: "Done",
+  stopped: "Stopped",
+  error: "Error",
 };
 
 function PhaseGlyph({ phase, open }: { phase: LivePhase; open: boolean }) {
@@ -149,7 +149,7 @@ function PhaseGlyph({ phase, open }: { phase: LivePhase; open: boolean }) {
   if (!open) {
     if (phase === "stopped") return <i className="sx-led off" aria-hidden="true" />;
     return (
-      <svg className="sx-lc-glyph done" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden="true">
+      <svg className="sx-fr-glyph done" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
         <path d="M3.2 8.4 6.5 11.7 12.8 4.8" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     );
@@ -157,27 +157,26 @@ function PhaseGlyph({ phase, open }: { phase: LivePhase; open: boolean }) {
   switch (phase) {
     case "thinking":
       return (
-        <svg className="sx-lc-glyph spin" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        <svg className="sx-fr-glyph spin" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" aria-hidden="true">
           <path d="M8 1.8v12.4M1.8 8h12.4M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8" strokeLinecap="round" />
         </svg>
       );
     case "tool_input":
       return (
-        <svg className="sx-lc-glyph pulse" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+        <svg className="sx-fr-glyph pulse" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
           <path d="M5.5 3.5 2.5 8l3 4.5M10.5 3.5l3 4.5-3 4.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
     case "tool":
       return (
-        <svg className="sx-lc-glyph pulse" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
-          <rect x="2" y="2.5" width="12" height="11" rx="2" />
-          <path d="m5 6.2 2.4 1.8L5 9.8M8.8 10h2.4" strokeLinecap="round" strokeLinejoin="round" />
+        <svg className="sx-fr-glyph pulse" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="m4.5 3.8 7.5 4.2-7.5 4.2V3.8Z" fill="currentColor" strokeLinejoin="round" />
         </svg>
       );
     case "writing":
       return (
-        <svg className="sx-lc-glyph wave" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-          <path d="M2.5 8h2.2l1.6-3.5 3.2 7 1.7-3.5h2.3" strokeLinecap="round" strokeLinejoin="round" />
+        <svg className="sx-fr-glyph wave" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" aria-hidden="true">
+          <path d="M2 8h2.2l1.6-3.5 3.2 7 1.7-3.5H14" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
     case "starting":
@@ -221,9 +220,9 @@ export interface InFrameLiveTurnProps {
 }
 
 /**
- * In-frame coding-agent phase transition console rendered directly inside the framed transcript window
- * at the active turn frontier. Replicates and elevates real coding-agent transitions (Reason -> Tools -> Diffs -> Output)
- * with live morphing phase headers, animated progress rail, and settled turn receipt.
+ * Kinetic Execution Spine Frontier: sits directly on the vertical agent execution rail inside the transcript stage.
+ * While active, morphs across Thinking -> Tool -> Diff -> Writing without heavy multi-box clutter.
+ * When finished, settles into a single quiet editorial spine receipt line.
  */
 export const InFrameLiveTurn = memo(
   function InFrameLiveTurn({ startedAt, lastT, activity, streaming }: InFrameLiveTurnProps) {
@@ -242,41 +241,40 @@ export const InFrameLiveTurn = memo(
 
     const badge =
       activity.phase === "tool" && activity.activeTool
-        ? `RUNNING · ${activity.activeTool.verb.toUpperCase()}`
+        ? activity.activeTool.verb
         : PHASE_BADGE[activity.phase];
     const morphKey = `${activity.phase}:${activity.activeTool?.n ?? 0}:${activity.headline.slice(0, 32)}`;
+    const activeStages = activity.stages.filter((s) => s.status !== "idle");
 
     if (!open) {
       return (
         <div
-          className="sx-live-card is-settled"
+          className="sx-frontier is-settled"
           data-phase={activity.phase}
           data-testid="inframe-live-turn"
           role="status"
           aria-live="off"
         >
-          <div className="sx-lc-head">
-            <span className="sx-lc-badge">
-              <PhaseGlyph phase={activity.phase} open={false} />
-              <span>{badge}</span>
+          <span className="sx-fr-node" aria-hidden="true">
+            <PhaseGlyph phase={activity.phase} open={false} />
+          </span>
+          <div className="sx-fr-line">
+            <span className="sx-fr-turn">
+              Turn {String(activity.turnN).padStart(2, "0")} {activity.phase === "stopped" ? "stopped" : activity.phase === "error" ? "failed" : "complete"}
             </span>
-            <div className="sx-lc-trail" aria-label="Turn transition stages">
-              {activity.stages.map((st, idx) => (
-                <span key={st.id} className="sx-lc-chip" data-status={st.status}>
-                  {idx > 0 && <i className="arr" aria-hidden="true">→</i>}
-                  <b>{st.label}</b>
-                  <span className="m">{st.meta}</span>
-                </span>
-              ))}
-            </div>
-            <div className="sx-lc-tele">
-              <span className="t-item" data-k="elapsed">{elapsed}</span>
+            <span className="sx-fr-sep" aria-hidden="true">·</span>
+            <span className="sx-fr-time">{elapsed}</span>
+            {activeStages.map((st) => (
+              <span key={st.id} className="sx-fr-crumb" data-id={st.id}>
+                <i className="arr" aria-hidden="true">→</i>
+                <b>{st.label}</b>
+                <span className="m">{st.meta}</span>
+              </span>
+            ))}
+            <span className="sx-fr-tele">
               <span className="t-item" data-k="out">↓ <b>{liveTokens(activity.out, activity.estimated)}</b> tok</span>
               {activity.rate != null && <span className="t-item" data-k="rate"><b>{liveRate(activity.rate, activity.estimated)}</b></span>}
-              {activity.think > 0 && (
-                <span className="t-item" data-k="think">✻ <b>{liveTokens(activity.think, activity.thinkEstimated)}</b> think</span>
-              )}
-            </div>
+            </span>
           </div>
         </div>
       );
@@ -284,58 +282,52 @@ export const InFrameLiveTurn = memo(
 
     return (
       <div
-        className="sx-live-card is-open"
+        className="sx-frontier is-open"
         data-phase={activity.phase}
         data-open="true"
         data-testid="inframe-live-turn"
         role="status"
         aria-live="off"
       >
-        <div className="sx-lc-head">
-          <span className="sx-lc-badge">
-            <PhaseGlyph phase={activity.phase} open={true} />
-            <span>{badge}</span>
-          </span>
-          <div className="sx-lc-title-wrap" key={morphKey}>
-            <span className="sx-lc-title" title={activity.headline}>{activity.headline}</span>
+        <span className="sx-fr-node" aria-hidden="true">
+          <PhaseGlyph phase={activity.phase} open={true} />
+        </span>
+        <div className="sx-fr-body">
+          <div className="sx-fr-line">
+            <span className="sx-fr-badge">{badge}</span>
+            <div className="sx-fr-title-wrap" key={morphKey}>
+              <span className="sx-fr-title" title={activity.headline}>{activity.headline}</span>
+            </div>
+            <div className="sx-fr-tele">
+              <span className="t-item" data-k="elapsed">{elapsed}</span>
+              <span className="t-item" data-k="out">↓ <b>{liveTokens(activity.out, activity.estimated)}</b> tok</span>
+              {activity.rate != null && <span className="t-item" data-k="rate"><b>{liveRate(activity.rate, activity.estimated)}</b></span>}
+              {activity.think > 0 && (
+                <span className="t-item" data-k="think">✻ <b>{liveTokens(activity.think, activity.thinkEstimated)}</b></span>
+              )}
+            </div>
           </div>
-          <div className="sx-lc-tele">
-            <span className="t-item" data-k="elapsed">{elapsed}</span>
-            <span className="t-item" data-k="out">↓ <b>{liveTokens(activity.out, activity.estimated)}</b> tok</span>
-            <span className="t-item" data-k="rate"><b>{liveRate(activity.rate, activity.estimated)}</b></span>
-            {activity.think > 0 && (
-              <span className="t-item" data-k="think">✻ <b>{liveTokens(activity.think, activity.thinkEstimated)}</b> think</span>
+          <div className="sx-fr-subrow">
+            <div className="sx-fr-trail" aria-label="Coding agent phase progression">
+              {activity.stages.map((st, idx) => {
+                const showMeta = (st.id === "tools" && activity.toolCount > 0) || (st.id === "edits" && activity.editFiles > 0) || st.status === "active";
+                return (
+                  <span key={st.id} className="sx-fr-pill" data-status={st.status} data-id={st.id}>
+                    {idx > 0 && <i className="arr" aria-hidden="true">›</i>}
+                    <i className="s-dot" aria-hidden="true" />
+                    <b>{st.label}</b>
+                    {showMeta && <span className="m">{st.meta}</span>}
+                  </span>
+                );
+              })}
+            </div>
+            {activity.subline && (
+              <span className="sx-fr-subtxt" key={`sub:${activity.phase}:${activity.subline.slice(0, 24)}`}>
+                {activity.subline}
+              </span>
             )}
           </div>
         </div>
-
-        <div className="sx-lc-track" aria-hidden="true">
-          <i />
-        </div>
-
-        <div className="sx-lc-pipe" aria-label="Coding agent transition pipeline">
-          {activity.stages.map((st, idx) => (
-            <div key={st.id} className="sx-lc-stage" data-status={st.status}>
-              <span className="st-dot" aria-hidden="true">
-                {st.status === "done" ? "✓" : st.status === "active" ? <i className="p-dot" /> : st.step}
-              </span>
-              <div className="st-txt">
-                <span className="st-lbl">{st.label}</span>
-                <span className="st-meta">{st.meta}</span>
-              </div>
-              {idx < activity.stages.length - 1 && (
-                <span className="st-conn" aria-hidden="true">▸</span>
-              )}
-            </div>
-          ))}
-        </div>
-
-        {activity.subline && (
-          <div className="sx-lc-sub" key={`sub:${activity.phase}:${activity.subline.slice(0, 24)}`}>
-            <span className="sub-k">{activity.phase === "tool" ? "EXEC" : activity.phase === "thinking" ? "TRACE" : "LIVE"}</span>
-            <span className="sub-v">{activity.subline}</span>
-          </div>
-        )}
       </div>
     );
   },
@@ -347,8 +339,7 @@ export const InFrameLiveTurn = memo(
 );
 
 /**
- * Framed boot / ready stage shown inside the transcript window before the first prompt is sent
- * or while the session runtime is booting.
+ * Quiet spine-anchored ready/boot line inside the transcript window before the first prompt is sent.
  */
 export const InFrameBootStage = memo(function InFrameBootStage({
   agentName,
@@ -360,37 +351,26 @@ export const InFrameBootStage = memo(function InFrameBootStage({
   streaming: boolean;
 }) {
   return (
-    <div className="sx-boot-card" data-state={streaming ? "starting" : "ready"}>
-      <div className="sx-boot-head">
-        <span className="sx-lc-badge">
-          {streaming ? <LiveRingLed /> : <i className="sx-led" aria-hidden="true" />}
-          <span>{streaming ? "STARTING SESSION" : "AGENT READY"}</span>
-        </span>
-        <span className="sx-boot-title">
-          {streaming ? `Booting ${agentName} runtime on ${model}…` : "No messages yet. Send a prompt below."}
-        </span>
-      </div>
-      {streaming && (
-        <div className="sx-lc-track" aria-hidden="true">
-          <i />
-        </div>
-      )}
-      <div className="sx-lc-pipe" aria-hidden="true">
-        {[
-          { step: "01", label: "Reason", meta: streaming ? "connecting…" : "plan & think", status: streaming ? "active" : "idle" },
-          { step: "02", label: "Tools", meta: "read · search · run", status: "idle" },
-          { step: "03", label: "Diffs", meta: "live file patches", status: "idle" },
-          { step: "04", label: "Output", meta: "token stream", status: "idle" },
-        ].map((st, idx) => (
-          <div key={st.step} className="sx-lc-stage" data-status={st.status}>
-            <span className="st-dot">{st.status === "active" ? <i className="p-dot" /> : st.step}</span>
-            <div className="st-txt">
-              <span className="st-lbl">{st.label}</span>
-              <span className="st-meta">{st.meta}</span>
-            </div>
-            {idx < 3 && <span className="st-conn">▸</span>}
+    <div className="sx-boot-spine" data-state={streaming ? "starting" : "ready"}>
+      <span className="sx-fr-node" aria-hidden="true">
+        {streaming ? <LiveRingLed /> : <i className="sx-led" />}
+      </span>
+      <div className="sx-boot-body">
+        <div className="sx-fr-line">
+          <span className="sx-fr-badge">{streaming ? "Starting" : "Ready"}</span>
+          <span className="sx-boot-title">
+            {streaming ? `Booting ${agentName} runtime on ${model}…` : "No messages yet. Send a prompt below."}
+          </span>
+          <div className="sx-fr-trail" aria-hidden="true">
+            {["Reason", "Tools", "Diffs", "Output"].map((lbl, idx) => (
+              <span key={lbl} className="sx-fr-pill" data-status={streaming && idx === 0 ? "active" : "idle"}>
+                {idx > 0 && <i className="arr">›</i>}
+                <i className="s-dot" />
+                <b>{lbl}</b>
+              </span>
+            ))}
           </div>
-        ))}
+        </div>
       </div>
     </div>
   );
