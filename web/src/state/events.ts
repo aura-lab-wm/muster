@@ -708,6 +708,297 @@ export function workingOf(s: SessionState): WorkingView | null {
   return { open, n: t.n, startT: t.startT, endT: t.endT, out: v.out, think: v.think, estimated: v.estimated, thinkEstimated: v.thinkEstimated, rate: turnTokensPerSec(t, s.lastT, s), state, tool };
 }
 
+export type LivePhase = "starting" | WorkingState;
+
+export interface LiveStagePill {
+  id: "think" | "tools" | "edits" | "write";
+  step: string;
+  label: string;
+  status: "idle" | "active" | "done";
+  meta: string;
+}
+
+export interface LiveToolActivity {
+  n: number;
+  kind: string;
+  verb: string;
+  title: string;
+  target: string;
+  status: ToolStatus;
+  outputTail: string | null;
+}
+
+export interface LiveActivityView {
+  open: boolean;
+  turnN: number;
+  phase: LivePhase;
+  startT: number;
+  endT: number | null;
+  out: number;
+  think: number;
+  estimated: boolean;
+  thinkEstimated: boolean;
+  rate: number | null;
+  headline: string;
+  subline: string | null;
+  thoughtPreview: string | null;
+  activeTool: LiveToolActivity | null;
+  toolCount: number;
+  editFiles: number;
+  editAdded: number;
+  editRemoved: number;
+  stages: LiveStagePill[];
+}
+
+const TOOL_VERB: Record<string, string> = {
+  thought: "Thought",
+  think: "Thought",
+  read: "Read",
+  edit: "Edit",
+  search: "Search",
+  run: "Run",
+  fetch: "Fetch",
+  other: "Tool",
+};
+
+function compactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+
+function lastLines(text: string, maxLines = 2, maxChars = 160): string | null {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!lines.length) return null;
+  const joined = lines.slice(-maxLines).join(" · ");
+  return joined.length > maxChars ? `${joined.slice(0, maxChars - 1)}…` : joined;
+}
+
+/** Rich in-frame coding-agent phase transition view for the latest/active turn. */
+export function liveActivityOf(s: SessionState | undefined, streaming = false): LiveActivityView | null {
+  if (!s || s.turns.length === 0) {
+    if (!streaming) return null;
+    return {
+      open: true,
+      turnN: 1,
+      phase: "starting",
+      startT: 0,
+      endT: null,
+      out: 0,
+      think: 0,
+      estimated: false,
+      thinkEstimated: false,
+      rate: null,
+      headline: "Initializing coding agent turn…",
+      subline: "Connecting stream and preparing context window",
+      thoughtPreview: null,
+      activeTool: null,
+      toolCount: 0,
+      editFiles: 0,
+      editAdded: 0,
+      editRemoved: 0,
+      stages: [
+        { id: "think", step: "01", label: "Reason", status: "active", meta: "starting…" },
+        { id: "tools", step: "02", label: "Tools", status: "idle", meta: "0 steps" },
+        { id: "edits", step: "03", label: "Diffs", status: "idle", meta: "no edits" },
+        { id: "write", step: "04", label: "Output", status: "idle", meta: "waiting" },
+      ],
+    };
+  }
+
+  const w = workingOf(s);
+  if (!w) return null;
+  const t = s.turns[s.turns.length - 1];
+  const open = w.open || streaming;
+
+  let thoughtCount = 0;
+  let latestThought = "";
+  let toolCount = 0;
+  let runningToolRow: TraceRow | null = null;
+  let lastToolRow: TraceRow | null = null;
+  let hasAgentText = false;
+
+  for (let i = 0; i < s.items.length; i++) {
+    const it = s.items[i];
+    if (it.turn !== t.n) continue;
+    if (it.k === "agent" && it.text.trim().length > 0) hasAgentText = true;
+    if (it.k === "trace") {
+      for (let j = 0; j < it.rows.length; j++) {
+        const r = it.rows[j];
+        if (r.kind === "thought") {
+          thoughtCount++;
+          if (r.title.trim()) latestThought = r.title;
+        } else {
+          toolCount++;
+          lastToolRow = r;
+          if (r.endMs === null) runningToolRow = r;
+        }
+      }
+    }
+  }
+
+  const fileEntries = Object.values(t.files);
+  const editFiles = fileEntries.length;
+  const editAdded = fileEntries.reduce((a, f) => a + f.added, 0);
+  const editRemoved = fileEntries.reduce((a, f) => a + f.removed, 0);
+
+  const isStarting = open && t.firstChunkT === null && toolCount === 0 && thoughtCount === 0 && w.out === 0 && w.think === 0 && s.pending.length === 0;
+  const phase: LivePhase = isStarting ? "starting" : w.state;
+
+  const thoughtPreview = lastLines(latestThought, 1, 140);
+  const focalTool = runningToolRow ?? lastToolRow;
+  const activeTool: LiveToolActivity | null = focalTool
+    ? {
+        n: focalTool.n,
+        kind: focalTool.kind,
+        verb:
+          focalTool.kind === "edit" && focalTool.diff && focalTool.diff.removed === 0 && focalTool.diff.lines.every((l) => l.kind === "add")
+            ? "Create"
+            : TOOL_VERB[focalTool.kind] ?? focalTool.kind,
+        title: focalTool.title || focalTool.kind,
+        target: focalTool.target || focalTool.title || focalTool.kind,
+        status: focalTool.status,
+        outputTail: lastLines(focalTool.output, 2, 160),
+      }
+    : null;
+
+  const pending = s.pending[s.pending.length - 1] ?? null;
+
+  let headline: string;
+  let subline: string | null = null;
+  switch (phase) {
+    case "starting":
+      headline = "Starting turn · waiting for first agent token…";
+      subline = "Dispatching prompt to model runtime";
+      break;
+    case "thinking":
+      headline = thoughtPreview ?? "Reasoning through prompt and planning steps…";
+      subline = w.think > 0 ? `Streaming internal reasoning (${w.thinkEstimated ? "≈" : ""}${compactTokens(w.think)} tokens)` : "Evaluating context & tools";
+      break;
+    case "tool_input":
+      headline = activeTool ? `Preparing ${activeTool.verb.toLowerCase()} payload · ${activeTool.target}` : "Writing tool call arguments…";
+      subline = `Streaming structured tool parameters (${w.estimated ? "≈" : ""}${compactTokens(w.out)} tokens)`;
+      break;
+    case "tool":
+      headline = activeTool ? `${activeTool.verb} · ${activeTool.target}` : `Running ${w.tool ?? "tool"}…`;
+      subline = activeTool?.outputTail ?? (activeTool && activeTool.title !== activeTool.target ? activeTool.title : "Executing tool step in workspace");
+      break;
+    case "needs_you":
+      headline = pending ? `${permissionVerb(pending.tool)} · ${pending.title}` : "Waiting for your approval to continue";
+      subline = "Approve or deny in the permission bar below";
+      break;
+    case "writing":
+      headline = "Streaming response into transcript…";
+      subline = w.rate != null ? `Generating at ${w.estimated ? "≈" : ""}${Math.round(w.rate)} tok/s` : null;
+      break;
+    case "working":
+      headline = activeTool ? `Completed ${activeTool.verb.toLowerCase()} · advancing to next step…` : "Working on next turn step…";
+      subline = toolCount > 0 ? `${toolCount} tool ${toolCount === 1 ? "step" : "steps"} executed this turn` : null;
+      break;
+    case "stopped":
+      headline = `Turn ${ String(t.n).padStart(2, "0") } stopped`;
+      subline = null;
+      break;
+    case "error":
+      headline = `Turn ${ String(t.n).padStart(2, "0") } ended with an error`;
+      subline = null;
+      break;
+    case "done":
+    default:
+      headline = `Turn ${ String(t.n).padStart(2, "0") } complete`;
+      subline = null;
+      break;
+  }
+
+  const thinkStatus: "idle" | "active" | "done" =
+    phase === "thinking" || phase === "starting" ? "active" : w.think > 0 || thoughtCount > 0 ? "done" : "idle";
+  const toolsStatus: "idle" | "active" | "done" =
+    phase === "tool" || phase === "tool_input" || phase === "needs_you" ? "active" : toolCount > 0 ? "done" : "idle";
+  const editsStatus: "idle" | "active" | "done" =
+    phase === "tool" && activeTool?.kind === "edit" ? "active" : editFiles > 0 ? "done" : "idle";
+  const writeStatus: "idle" | "active" | "done" =
+    phase === "writing" ? "active" : hasAgentText || (!open && w.out > 0) ? "done" : "idle";
+
+  const stages: LiveStagePill[] = [
+    {
+      id: "think",
+      step: "01",
+      label: "Reason",
+      status: thinkStatus,
+      meta:
+        w.think > 0
+          ? `${w.thinkEstimated ? "≈" : ""}${compactTokens(w.think)} tok`
+          : thoughtCount > 0
+            ? `${thoughtCount} step${thoughtCount > 1 ? "s" : ""}`
+            : thinkStatus === "active"
+              ? "thinking…"
+              : "–",
+    },
+    {
+      id: "tools",
+      step: "02",
+      label: "Tools",
+      status: toolsStatus,
+      meta:
+        phase === "tool" && activeTool
+          ? `${activeTool.verb} #${String(activeTool.n).padStart(2, "0")}`
+          : phase === "tool_input"
+            ? "drafting…"
+            : phase === "needs_you"
+              ? "approval"
+              : toolCount > 0
+                ? `${toolCount} step${toolCount > 1 ? "s" : ""}`
+                : "0 steps",
+    },
+    {
+      id: "edits",
+      step: "03",
+      label: "Diffs",
+      status: editsStatus,
+      meta: editFiles > 0 ? `+${editAdded} −${editRemoved} · ${editFiles}f` : editsStatus === "active" ? "editing…" : "0 files",
+    },
+    {
+      id: "write",
+      step: "04",
+      label: "Output",
+      status: writeStatus,
+      meta:
+        phase === "writing" && w.rate != null
+          ? `${w.estimated ? "≈" : ""}${Math.round(w.rate)} tok/s`
+          : w.out > 0
+            ? `${w.estimated ? "≈" : ""}${compactTokens(w.out)} tok`
+            : writeStatus === "active"
+              ? "writing…"
+              : "–",
+    },
+  ];
+
+  return {
+    open,
+    turnN: t.n,
+    phase,
+    startT: t.startT,
+    endT: t.endT,
+    out: w.out,
+    think: w.think,
+    estimated: w.estimated,
+    thinkEstimated: w.thinkEstimated,
+    rate: w.rate,
+    headline,
+    subline,
+    thoughtPreview,
+    activeTool,
+    toolCount,
+    editFiles,
+    editAdded,
+    editRemoved,
+    stages,
+  };
+}
+
 /** Plain-language request title: what the agent wants to do. */
 export function permissionVerb(tool: string): string {
   switch (tool) {

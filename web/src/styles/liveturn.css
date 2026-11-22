@@ -32,3 +32,438 @@
   .sx-work-n[data-k] { min-width: 0; padding-left: 7px; }
   .sx-work-n[data-k="think"]:not(:empty) { display: inline; }
 }
+
+/* ---- In-Frame Coding Agent Live Transition Console & Boot Stage ---- */
+@keyframes lc-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes lc-sweep {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+@keyframes lc-morph {
+  0% { opacity: 0; transform: translateY(4px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+@keyframes lc-pulse-dot {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.38); opacity: .55; }
+}
+
+.sx-ring-led { animation: lc-spin 5.5s linear infinite; }
+
+.sx-live-card,
+.sx-boot-card {
+  display: flex;
+  flex-direction: column;
+  margin: 8px 0 4px;
+  border: 1px solid var(--card-line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow-xs);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  animation: rise-in var(--dur-2) var(--ease-out) both;
+  transition: border-color var(--dur-2) var(--ease-out), background var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+}
+
+.sx-live-card.is-open {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent), var(--card-shadow);
+}
+
+.sx-live-card.is-open[data-phase="thinking"] {
+  border-color: var(--horizon);
+  box-shadow: inset 3px 0 0 var(--horizon), var(--card-shadow);
+}
+
+.sx-live-card.is-open[data-phase="needs_you"],
+.sx-live-card[data-phase="error"] {
+  border-color: var(--attn);
+  box-shadow: inset 3px 0 0 var(--attn), var(--card-shadow);
+}
+
+.sx-live-card.is-settled {
+  background: var(--sunken);
+  border-color: var(--line-2);
+  box-shadow: inset 2.5px 0 0 var(--accent);
+}
+
+.sx-live-card.is-settled[data-phase="stopped"] {
+  box-shadow: inset 2.5px 0 0 var(--ink-3);
+}
+
+.sx-live-card.is-settled[data-phase="error"] {
+  background: var(--del-bg);
+  border-color: var(--del-mark);
+  box-shadow: inset 2.5px 0 0 var(--del-mark);
+}
+
+.sx-lc-head,
+.sx-boot-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 12px;
+  background: var(--sunken);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.sx-live-card.is-settled .sx-lc-head {
+  min-height: 31px;
+  padding: 4px 11px;
+  border-bottom: 0;
+  background: transparent;
+}
+
+.sx-lc-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-family: var(--code);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  white-space: nowrap;
+  flex: none;
+}
+
+.sx-live-card[data-phase="thinking"] .sx-lc-badge {
+  border-color: var(--horizon);
+  background: var(--horizon-soft);
+  color: var(--horizon);
+}
+
+.sx-live-card[data-phase="needs_you"] .sx-lc-badge,
+.sx-live-card[data-phase="error"] .sx-lc-badge {
+  border-color: var(--attn);
+  background: var(--attn-bg);
+  color: var(--attn);
+}
+
+.sx-live-card.is-settled .sx-lc-badge {
+  border-color: var(--line-2);
+  background: var(--panel);
+  color: var(--ink-2);
+}
+
+.sx-live-card.is-settled[data-phase="done"] .sx-lc-badge {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.sx-boot-card[data-state="ready"] .sx-lc-badge {
+  border-color: var(--line-2);
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.sx-lc-glyph { flex: none; display: inline-block; }
+.sx-lc-glyph.spin { animation: lc-spin 3.2s linear infinite; }
+.sx-lc-glyph.pulse { animation: pulse 1.2s var(--ease-out) infinite; }
+.sx-lc-glyph.wave { animation: pulse 0.9s var(--ease-out) infinite; }
+
+.sx-lc-title-wrap {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  animation: lc-morph var(--dur-2) var(--ease-out) both;
+}
+
+.sx-lc-title,
+.sx-boot-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sx-lc-tele {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  flex: none;
+}
+
+.sx-lc-tele .t-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line-2);
+}
+
+.sx-lc-tele .t-item:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.sx-lc-tele .t-item[data-k="elapsed"] {
+  font-family: var(--code);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sx-lc-tele .t-item b {
+  font-family: var(--code);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sx-lc-tele .t-item[data-k="rate"] b {
+  color: var(--accent);
+}
+
+.sx-lc-tele .t-item[data-k="think"] b {
+  color: var(--horizon);
+}
+
+/* Animated indeterminate progress shimmer track */
+.sx-lc-track {
+  position: relative;
+  height: 2.5px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.sx-lc-track > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, var(--bar-live), var(--accent), transparent);
+  animation: lc-sweep 1.45s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+
+.sx-live-card[data-phase="thinking"] .sx-lc-track > i {
+  background: linear-gradient(90deg, transparent, var(--horizon), transparent);
+}
+
+.sx-live-card[data-phase="needs_you"] .sx-lc-track > i {
+  background: linear-gradient(90deg, transparent, var(--attn), transparent);
+}
+
+/* 4-Stage Coding Agent Transition Pipeline */
+.sx-lc-pipe {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--panel);
+}
+
+.sx-lc-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  transition: border-color var(--dur-2) var(--ease-out), background var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+}
+
+.sx-lc-stage[data-status="active"] {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.sx-live-card[data-phase="thinking"] .sx-lc-stage[data-status="active"] {
+  border-color: var(--horizon);
+  background: var(--horizon-soft);
+  box-shadow: inset 0 -2px 0 var(--horizon);
+}
+
+.sx-lc-stage[data-status="done"] {
+  border-color: var(--line-2);
+  background: var(--panel);
+}
+
+.sx-lc-stage .st-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-family: var(--code);
+  font-size: 10px;
+  font-weight: 700;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  color: var(--ink-3);
+  flex: none;
+}
+
+.sx-lc-stage[data-status="done"] .st-dot {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.sx-lc-stage[data-status="active"] .st-dot {
+  border-color: var(--accent);
+  background: var(--panel);
+  color: var(--accent);
+}
+
+.sx-live-card[data-phase="thinking"] .sx-lc-stage[data-status="active"] .st-dot {
+  border-color: var(--horizon);
+  color: var(--horizon);
+}
+
+.sx-lc-stage .p-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  display: block;
+  animation: lc-pulse-dot 1.2s var(--ease-out) infinite;
+}
+
+.sx-lc-stage .st-txt {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  line-height: 1.2;
+}
+
+.sx-lc-stage .st-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sx-lc-stage[data-status="idle"] .st-lbl {
+  color: var(--ink-2);
+}
+
+.sx-lc-stage .st-meta {
+  font-family: var(--code);
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sx-lc-stage[data-status="active"] .st-meta {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.sx-lc-stage .st-conn {
+  color: var(--ink-3);
+  font-size: 11px;
+  flex: none;
+}
+
+.sx-lc-stage[data-status="done"] .st-conn,
+.sx-lc-stage[data-status="active"] .st-conn {
+  color: var(--accent);
+}
+
+/* Settled turn trail chips */
+.sx-lc-trail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sx-lc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.sx-lc-chip[data-status="done"] {
+  color: var(--ink-2);
+}
+
+.sx-lc-chip b {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sx-lc-chip[data-status="idle"] b {
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.sx-lc-chip .m {
+  font-family: var(--code);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.sx-lc-chip .arr {
+  font-style: normal;
+  color: var(--ink-3);
+  margin-right: 2px;
+}
+
+/* Live Subline / Terminal Tail Drawer */
+.sx-lc-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--sunken);
+  font-family: var(--code);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  min-width: 0;
+  animation: lc-morph var(--dur-2) var(--ease-out) both;
+}
+
+.sx-lc-sub .sub-k {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  color: var(--ink-3);
+  flex: none;
+}
+
+.sx-lc-sub .sub-v {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 680px) {
+  .sx-lc-pipe { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sx-lc-trail { display: none; }
+}

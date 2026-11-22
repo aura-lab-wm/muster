@@ -18,8 +18,8 @@ import { useEscape, useExit } from "../components/overlay";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
 import { ageOf, clock, durationMin, isEnded, minutesBetween, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, sizeTag, messageText, startAgainHref, tokens, usd, whereName, displayOf } from "../format";
 import { go, href } from "../route";
-import { contextTape, tapeKey, ganttOf, initSession, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
-import { liveRate, liveTokens, WorkingLine } from "./LiveTurn";
+import { contextTape, tapeKey, ganttOf, initSession, liveActivityOf, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { InFrameBootStage, InFrameLiveTurn, liveRate, liveTokens, WorkingLine } from "./LiveTurn";
 import { changesKey, pickUndo, sameChanges, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
@@ -490,12 +490,13 @@ const sameTurnCosts = (a: Turn[] | undefined, b: Turn[] | undefined) =>
   a === b || (!!a && !!b && a.length === b.length && a.every((t, i) => t.costUsd === b[i].costUsd));
 
 const AgentBlock = memo(
-  function AgentBlock({ items, turn, lastT, session, agentName, agentId, cursor, over = false }: { items: Item[]; turn: Turn | undefined; lastT: number; session: string; agentName: string; agentId: string; cursor: Item | null; over?: boolean }) {
+  function AgentBlock({ items, turn, lastT, session, agentName, agentId, cursor, over = false, tailSlot = null }: { items: Item[]; turn: Turn | undefined; lastT: number; session: string; agentName: string; agentId: string; cursor: Item | null; over?: boolean; tailSlot?: React.ReactNode }) {
     return (
       <div className="sx-msg agent">
         <span className="lbl w cl"><AgentLabel agentName={agentName} agentId={agentId} /></span>
         <div className="ag" style={{ minWidth: 0 }}>
           {items.map((it, ii) => <AgentItem key={ii} it={it} turn={turn} lastT={lastT} session={session} cursor={cursor === it} over={over} />)}
+          {tailSlot}
         </div>
       </div>
     );
@@ -506,17 +507,19 @@ const AgentBlock = memo(
     a.agentId === b.agentId &&
     a.cursor === b.cursor &&
     a.over === b.over &&
+    a.tailSlot === b.tailSlot &&
     sameItems(a.items, b.items) &&
     (!b.items.some((it) => it.k === "trace") || (a.lastT === b.lastT && sameTurnTiming(a.turn, b.turn))),
 );
 
 /** Draws a run of blocks with their turn heads. A block's key is its turn and its place in that turn, not its place in the
  *  list: when earlier turns unfold above, the blocks already on screen keep their keys and are left alone. */
-function renderBlocks(blocks: Block[], c: { turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null }): React.ReactNode[] {
+function renderBlocks(blocks: Block[], c: { turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null; tailSlot?: React.ReactNode }): React.ReactNode[] {
   let lastTurn = -1;
   let inTurn = 0;
   const out: React.ReactNode[] = [];
-  blocks.forEach((b) => {
+  blocks.forEach((b, idx) => {
+    const isLast = idx === blocks.length - 1;
     const turnN = b.k === "user" ? b.item.turn : b.items[0].turn;
     const turn = c.turns[turnN - 1];
     const fin = !!turn && turn.endT != null;
@@ -526,12 +529,22 @@ function renderBlocks(blocks: Block[], c: { turns: Turn[]; startMs: number; sess
       out.push(<TurnHead key={`h${turnN}`} n={turnN} ts={turn ? clock(c.startMs + turn.startT) : null} live={!fin && !c.ended} />);
     }
     const key = `b${turnN}.${inTurn++}`;
-    if (b.k === "user") out.push(<UserMsg key={key} item={b.item} agentName={c.agentName} agentId={c.agent} />);
-    else {
+    if (b.k === "user") {
+      out.push(<UserMsg key={key} item={b.item} agentName={c.agentName} agentId={c.agent} />);
+      if (isLast && c.tailSlot) {
+        out.push(
+          <div key={`b${turnN}.${inTurn++}`} className="sx-msg agent">
+            <span className="lbl w cl"><AgentLabel agentName={c.agentName} agentId={c.agent} /></span>
+            <div className="ag" style={{ minWidth: 0 }}>{c.tailSlot}</div>
+          </div>,
+        );
+      }
+    } else {
       out.push(
         <AgentBlock
           key={key} items={b.items} turn={turn} lastT={fin ? 0 : c.liveT} session={c.session} agentName={c.agentName} agentId={c.agent} over={c.ended}
           cursor={c.cursor && b.items.includes(c.cursor) ? c.cursor : null}
+          tailSlot={isLast ? c.tailSlot : null}
         />,
       );
     }
@@ -542,11 +555,11 @@ function renderBlocks(blocks: Block[], c: { turns: Turn[]; startMs: number; sess
 /** A group of turns, memoised on what it draws: its blocks, the timing of its turns, and (while one of its turns is
  *  live) the step-table clock and the cursor. The next chunk of a reply leaves every older group alone. */
 const TurnGroup = memo(
-  function TurnGroup({ blocks, turns, startMs, session, agent, agentName, ended, liveT, cursor }: { blocks: Block[]; turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null }) {
-    return <div className="sx-grp">{renderBlocks(blocks, { turns, startMs, session, agent, agentName, ended, liveT, cursor })}</div>;
+  function TurnGroup({ blocks, turns, startMs, session, agent, agentName, ended, liveT, cursor, tailSlot = null }: { blocks: Block[]; turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null; tailSlot?: React.ReactNode }) {
+    return <div className="sx-grp">{renderBlocks(blocks, { turns, startMs, session, agent, agentName, ended, liveT, cursor, tailSlot })}</div>;
   },
   (a, b) => {
-    if (a.session !== b.session || a.agent !== b.agent || a.agentName !== b.agentName || a.startMs !== b.startMs || a.ended !== b.ended || a.liveT !== b.liveT || a.cursor !== b.cursor) return false;
+    if (a.session !== b.session || a.agent !== b.agent || a.agentName !== b.agentName || a.startMs !== b.startMs || a.ended !== b.ended || a.liveT !== b.liveT || a.cursor !== b.cursor || a.tailSlot !== b.tailSlot) return false;
     return sameGroup(a.blocks, a.turns, b.blocks, b.turns);
   },
 );
@@ -616,7 +629,14 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
     return out;
   }, [items, hidden]);
 
-  if (!L) return <NoLog summary={summary} hist={hist} />;
+  const isStreaming = summary.status === "streaming" || summary.status === "starting";
+  const tailSlot = useMemo(
+    () => <SessionInFrameLive sessionId={summary.id} startedAt={summary.started_at} streaming={isStreaming} />,
+    [summary.id, summary.started_at, isStreaming],
+  );
+  const modelLabel = summary.label.split("·")[1]?.trim() ?? summary.route;
+
+  if (!L) return <NoLog summary={summary} hist={hist} agentName={agentName} model={modelLabel} />;
 
   const collapsed = turns.slice(0, hidden);
   let lastAgentItem: Item | undefined;
@@ -630,13 +650,14 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
   // Blocks are drawn in groups of turns (state/groups.ts): a streamed chunk renders the newest group only, and the
   // browser lays out one box per older group instead of every message in it.
   const runs = groupRuns(blocks.map((b) => (b.k === "user" ? b.item.turn : b.items[0].turn)));
-  const out: React.ReactNode[] = runs.map((r) => {
+  const out: React.ReactNode[] = runs.map((r, rIdx) => {
     const mine = blocks.slice(r.from, r.to);
     const unfinished = mine.some((b) => { const t = turns[(b.k === "user" ? b.item.turn : b.items[0].turn) - 1]; return !t || t.endT == null; });
     const held = cursor && mine.some((b) => b.k === "agent" && b.items.includes(cursor)) ? cursor : null;
+    const isLastRun = rIdx === runs.length - 1;
     return (
       <TurnGroup key={r.key} blocks={mine} turns={turns} startMs={startMs} session={summary.id} agent={summary.agent} agentName={agentName}
-        ended={ended} liveT={unfinished ? liveT : 0} cursor={held} />
+        ended={ended} liveT={unfinished ? liveT : 0} cursor={held} tailSlot={isLastRun ? tailSlot : null} />
     );
   });
 
@@ -678,7 +699,11 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
         </button>
       )}
       {expanded && turns.length > 1 && <button type="button" className="btn sm" style={{ marginBottom: 8 }} onClick={() => setExpanded(false)}>Collapse earlier turns</button>}
-      {out.length === 0 && <div style={{ color: "var(--ink-3)", padding: "12px 0" }}>{isEnded(summary) ? "This session has no messages." : "No messages yet. Send a prompt below."}</div>}
+      {out.length === 0 && (
+        isEnded(summary)
+          ? <div style={{ color: "var(--ink-3)", padding: "12px 0" }}>This session has no messages.</div>
+          : <InFrameBootStage agentName={agentName} model={modelLabel} streaming={isStreaming} />
+      )}
       {out}
       {L.truncated && <div role="status" className="sx-note n code">This transcript stops here: the stored copy reached its size limit.</div>}
       {away && (
@@ -704,12 +729,20 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
 );
 
 /** What the transcript pane shows while there is no log: loading, no transcript, or the turn records. */
-const NoLog = memo(function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefined }) {
+const NoLog = memo(function NoLog({ summary, hist, agentName, model }: { summary: SessionRow; hist: History | undefined; agentName?: string; model?: string }) {
   const ended = isEnded(summary);
   if (hist === "empty") return <section className="sx-pane" aria-label="Transcript">The transcript contains no events.</section>;
   if (hist === "error") return <section className="sx-pane" aria-label="Transcript">The transcript could not be loaded. It loads again when the connection is back.</section>;
   if (!ended) {
-    return hist === "none" ? <section className="sx-pane" aria-label="Transcript">No messages yet. Send a prompt below.</section> : <TranscriptSkeleton />;
+    return hist === "none" ? (
+      <section className="sx-pane" aria-label="Transcript">
+        <InFrameBootStage
+          agentName={agentName ?? summary.agent}
+          model={model ?? summary.route}
+          streaming={summary.status === "starting" || summary.status === "streaming"}
+        />
+      </section>
+    ) : <TranscriptSkeleton />;
   }
   if (hist !== "none") return <TranscriptSkeleton />;
   return <LegacyTurns summary={summary} />;
@@ -899,6 +932,20 @@ const SessionWorkingLine = memo(function SessionWorkingLine({
   const log = useStoreSel((c) => c.logs[sessionId]);
   const working = useMemo(() => (log ? workingOf(log) : null), [log]);
   return <WorkingLine startedAt={startedAt} lastT={log?.lastT ?? 0} view={working} streaming={streaming} />;
+});
+
+const SessionInFrameLive = memo(function SessionInFrameLive({
+  sessionId,
+  startedAt,
+  streaming,
+}: {
+  sessionId: string;
+  startedAt: string;
+  streaming: boolean;
+}) {
+  const log = useStoreSel((c) => c.logs[sessionId]);
+  const activity = useMemo(() => liveActivityOf(log, streaming), [log, streaming]);
+  return <InFrameLiveTurn startedAt={startedAt} lastT={log?.lastT ?? 0} activity={activity} streaming={streaming} />;
 });
 
 // ---- composer --------------------------------------------------------------------------------
