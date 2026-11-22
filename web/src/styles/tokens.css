@@ -1,8 +1,8 @@
 /* aura-ai Console tokens: the ONE place with colour literals. Every stylesheet and TSX style uses var(--...).
-   White/Light Instrument Palette across main app and menubar app, paired with Geist Sans + Geist Mono typography.
+   Light Instrument Palette is the default; Dark Carbon Studio activates cleanly when data-theme="dark" / .t-dark.
    Personalization sets data-theme, data-density and data-text on <html> without re-rendering React. */
 
-:root, .app, :root.t-dark, :root[data-theme="dark"], .app.t-dark {
+:root, .app {
   --ui: "Geist Sans", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --code: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --ui-size: 14.5px; --label-size: 12px; --code-size: 12.5px; --label-track: .015em; --display-weight: 600;
@@ -51,13 +51,46 @@
   --horizon: #53468c; --horizon-soft: #ece7fa;
 }
 
-:root[data-density="compact"], :root[data-density="compact"] .app {
-  --radius: 6px; --radius-sm: 4px;
-  --ctrl-h: 31px; --ctrl-sm-h: 28px; --ctrl-lg-h: 38px;
-  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 18px;
-  --pad-page-x: 24px; --pad-page-y: 16px; --pad-card: 12px;
-  --row-pad-y: 9px; --row-pad-x: 14px;
+/* Dark Carbon Studio theme: activated by Appearance -> Dark or System (when OS is dark) */
+:root[data-theme="dark"], :root.t-dark, :root[data-theme="dark"] .app, .app.t-dark {
+  --bg: #0c110f; --panel: #121916; --raised: #17201c; --sunken: #0e1412;
+  --line: #1e2924; --card-line: #26342e; --hover: #19241f;
+  --shadow-xs: 0 1px 2px #00000055;
+  --card-shadow: 0 2px 6px #00000066, 0 12px 28px -14px #00000099;
+  --line-2: #30413a; --rule: #d5e0da;
+  --ink: #eef4f1; --ink-2: #b4c2bc; --ink-3: #82948c;
+
+  --accent: #27d190; --accent-fill: #179b68; --accent-hover: #1db379; --on-accent: #04120c; --accent-bg: #102a20;
+  --cache: #34c3a0;
+  --attn: #f28c4e; --attn-fill: #d4692b; --attn-hover: #e57736; --on-attn: #140803; --attn-bg: #2b180e;
+  --bar: #6b7d75; --bar-live: #27d190;
+  --seg-off: #1f2b26; --seg-on: #27d190;
+  --focus: #f28c4e; --scrim: #000000a8; --shadow: #00000080;
+
+  --del-bg: #2a1414; --del-ink: #fca5a5; --del-mark: #ef4444;
+  --add-bg: #0f291e; --add-ink: #6ee7b7; --add-mark: #27d190;
+
+  --plan-ink: #93c5fd; --plan-line: #273e5c; --plan-bg: #122033;
+  --met-ink:  #fcd34d; --met-line:  #52401b; --met-bg:  #261e0d;
+  --unp-ink:  #cbd5e1; --unp-line:  #33413c; --unp-bg:  #19221e;
+  --free-ink: #6ee7b7; --free-line: #1d4d3c; --free-bg: #0f2920;
+  --gpu-ink:  #7dd3fc; --gpu-line:  #1e4559; --gpu-bg:  #0e222e;
+  --mac-ink:  #bef264; --mac-line:  #364d1f; --mac-bg:  #1a2610;
+
+  --strata-bedrock: #5c7ea6; --strata-bedrock-2: #7697be; --strata-bedrock-soft: #1b2836;
+  --strata-deposit: #9e9d63; --strata-deposit-2: #b5b479; --strata-deposit-soft: #262617;
+  --strata-turn: #bfa065; --strata-turn-alt: #cfb178; --strata-turn-old: #8d7446; --strata-turn-soft: #241e13;
+  --strata-ink: #0c110f; --core-fill: #27d190;
+  --horizon: #a799f7; --horizon-soft: #211c3a;
 }
 
-:root[data-text="small"], :root[data-text="small"] .app { --ui-size: 13.5px; --label-size: 11.5px; --code-size: 12px; }
-:root[data-text="large"], :root[data-text="large"] .app { --ui-size: 15.5px; --label-size: 12.5px; --code-size: 13.5px; }
+:root[data-density="compact"], :root[data-density="compact"] .app {
+  --radius: 6px; --radius-sm: 4px;
+  --ctrl-h: 29px; --ctrl-sm-h: 26px; --ctrl-lg-h: 36px;
+  --space-1: 4px; --space-2: 7px; --space-3: 10px; --space-4: 16px;
+  --pad-page-x: 20px; --pad-page-y: 12px; --pad-card: 10px;
+  --row-pad-y: 7px; --row-pad-x: 12px;
+}
+
+:root[data-text="small"], :root[data-text="small"] .app { --ui-size: 13px; --label-size: 11px; --code-size: 11.5px; }
+:root[data-text="large"], :root[data-text="large"] .app { --ui-size: 16px; --label-size: 13px; --code-size: 13.5px; }

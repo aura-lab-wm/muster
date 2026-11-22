@@ -72,9 +72,16 @@ code.c { font-size: var(--code-size); padding: 1px 6px; background: var(--sunken
 :root[data-density="compact"] .ph-stat, :root[data-density="compact"] .st-stats > div, :root[data-density="compact"] .rtx-stat { padding: 9px 14px 8px; min-width: 112px; }
 :root[data-density="compact"] .rackwrap, :root[data-density="compact"] .mn-page, :root[data-density="compact"] .dr-page { padding-left: 24px; padding-right: 24px; }
 :root[data-density="compact"] .st-cols, :root[data-density="compact"] .rtx-cols { padding: 0 24px 14px; gap: 12px; }
-:root[data-density="compact"] .sx-strip { padding: 10px 12px 0; gap: 10px; }
-:root[data-density="compact"] .sx-body { padding: 10px 12px 12px; gap: 12px; }
-:root[data-density="compact"] .sx-rail { margin: 10px 0 12px 12px; }
+:root[data-density="compact"] .sx-strip { padding: 8px 10px 0; gap: 8px; }
+:root[data-density="compact"] .sx-body { padding: 8px 10px 10px; gap: 10px; }
+:root[data-density="compact"] .sx-rail { margin: 8px 0 10px 10px; }
+:root[data-density="compact"] .sx-scroll { padding: 6px 14px 8px; }
+:root[data-density="compact"] .sx-routeln { height: 40px; padding: 0 14px; }
+:root[data-density="compact"] .sx-tape { padding: 6px 14px; }
+:root[data-density="compact"] .sx-tt.sx-spine .row { height: 25px; }
+:root[data-density="compact"] .sx-frontier { padding: 4px 8px 4px 5px; }
+:root[data-density="compact"] .sx-comp { margin: 0 10px 8px; }
+:root[data-density="compact"] .sx-sec { padding: 8px 0 4px; }
 
 .sl-idle { display: flex; align-items: center; gap: 8px; height: 100%; color: var(--on-chrome-3); font-size: 12px; }
 .sl-mark { width: 8px; height: 8px; border-radius: 50%; border: 1.5px dashed var(--on-chrome-3); flex: none; }
