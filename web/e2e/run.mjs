@@ -87,7 +87,7 @@ try {
   await shot(page, "04b-after-reload.png");
 
   step("Changes in the readout, Undo turn");
-  await showSessionDetails(page, "Changes");
+  await showSessionDetails(page);
   await until(async () => (await api(page, `/sessions/${sid}/changes`)).turns.length === 1, "the end-of-turn snapshot");
   await shot(page, "05-changes.png");
   step("Changes dialog and the palette");
@@ -140,27 +140,6 @@ try {
   await page.waitForTimeout(150);
   page.off("request", onDead);
   assert.deepEqual(toDead, [], "no request to the stopped server while it is gone");
-  // Still with the server gone: connection loss is visible at every width. Checked after the no-request check above,
-  // because resizing to a phone width remounts the session's panels (the inspector becomes a sheet), and a remount
-  // may read its data again; that is the resize's doing, not the page knocking on a dead server.
-  const vp0 = page.viewportSize();
-  for (const [w, h] of [[1440, 900], [1024, 800], [390, 844]]) {
-    await page.setViewportSize({ width: w, height: h });
-    const bar = await page.evaluate(() => {
-      const st = document.querySelector(".chrome .crumb.status");
-      const r = st.getBoundingClientRect(), cs = getComputedStyle(st);
-      const others = [...document.querySelectorAll(".chrome > *")].filter((e) => e !== st && getComputedStyle(e).display !== "none" && getComputedStyle(e).visibility !== "hidden" && e.getBoundingClientRect().width > 0);
-      return {
-        visible: cs.visibility !== "hidden" && cs.display !== "none" && r.width > 0,
-        whole: st.scrollWidth <= st.clientWidth + 1,
-        overlaps: others.filter((e) => { const o = e.getBoundingClientRect(); return Math.min(o.right, r.right) - Math.max(o.left, r.left) > 1 && Math.min(o.bottom, r.bottom) - Math.max(o.top, r.top) > 1; }).map((e) => e.className || e.tagName),
-        inside: r.left >= 0 && r.right <= window.innerWidth,
-      };
-    });
-    assert.ok(bar.visible && bar.whole && bar.inside, `${w}px: "reconnecting…" is shown whole in the top bar (${JSON.stringify(bar)})`);
-    assert.deepEqual(bar.overlaps, [], `${w}px: the connection status overlaps no other top-bar item`);
-  }
-  await page.setViewportSize(vp0);
   await page.goto("about:blank"); // the socket's probes stop with the page while the server restarts
   current = await startAura(startArgs);
   await page.goto(`${current.url}#/sessions/${sid}`, { waitUntil: "networkidle" });
@@ -177,9 +156,11 @@ try {
   const stored = await api(page, `/sessions/${sid}/events`);
   assert.equal(stored.live, false, "served from the stored transcript");
   assert.ok(stored.events.some((e) => e.type === "permission_decided"), "the stored events include the permission decision");
-  // The finished session's transcript still opens from the stored events.
-  await page.getByText("edit the file").first().waitFor();
-  await showSessionDetails(page, "Details");
+  // Finished sessions remain reachable through the grouped switcher.
+  await page.getByRole("button", { name: "Switch session" }).click();
+  await page.getByRole("dialog", { name: "Switch session" }).getByText("edit the file").first().waitFor();
+  await page.keyboard.press("Escape");
+  await showSessionDetails(page);
   await page.locator("summary", { hasText: "Events" }).click();
   await page.getByText(/aura sessions show/).waitFor();
   await page.getByText("Last turn", { exact: true }).waitFor();
@@ -294,11 +275,13 @@ try {
   await need.getByRole("button", { name: /Allow once/ }).click();
   await until(async () => (await api(page, `/sessions/${firstShown}`)).status === "idle", "the remaining request answered");
 
-  step("the rail lists the task title and its accessible name");
-  const strip = page.getByRole("list", { name: "Live sessions" });
+  step("session switcher lists the task title and its accessible name");
+  await page.getByRole("button", { name: "Switch session" }).click();
+  const strip = page.getByRole("navigation", { name: "Sessions" });
   assert.equal(await strip.getByRole("link", { name: /edit the first file/ }).count(), 1);
   assert.equal(await strip.getByRole("link", { name: /edit the second file/ }).count(), 1);
   await strip.getByText("edit the second file").first().waitFor();
+  await page.keyboard.press("Escape");
 
   step("below 900px the More menu with Close session stays reachable; the palette closes a session too");
   await page.setViewportSize({ width: 800, height: 900 });
@@ -318,12 +301,7 @@ try {
   await page.evaluate(() => { location.hash = "#/fleet"; });
   const tbl = page.getByRole("table", { name: "Agents" });
   await tbl.waitFor();
-  // beside the rail, the full column set needs a wide window; below 1700px Version and Driver are written under the name
-  for (const h of ["Agent", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"]) await tbl.getByRole("columnheader", { name: h, exact: true }).waitFor();
-  await tbl.locator(".rk-vd").first().waitFor();
-  await page.setViewportSize({ width: 1760, height: 900 });
-  for (const h of ["Version", "Driver"]) await tbl.getByRole("columnheader", { name: h, exact: true }).waitFor();
-  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const h of ["Agent", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"]) await tbl.getByRole("columnheader", { name: h, exact: true }).waitFor();
   await until(async () => (await tbl.getByRole("row").count()) >= 2, "a header row and an agent row");
   assert.ok((await tbl.getByRole("cell").count()) >= 8, "cells, each under its column header");
   await shot(page, "10-fleet-table.png");
@@ -384,7 +362,7 @@ try {
   await until(async () => { const d = await api(page, `/sessions/${s3}`); return d.status === "idle" && d.turns.length === 1; }, "the shell-edit turn to end");
   const types3 = new Set((await api(page, `/sessions/${s3}/events`)).events.filter((e) => e.type === "tool_update").map((e) => (e.diff ? "diff" : "nodiff")));
   assert.deepEqual([...types3], ["nodiff"], "this turn emitted no structured diff");
-  await showSessionDetails(page, "Changes");
+  await showSessionDetails(page);
   await page.getByRole("button", { name: /Undo turn 01/ }).waitFor({ timeout: 20000 });
   await page.getByRole("button", { name: "Open diff" }).click();
   const dlg3 = page.getByRole("dialog", { name: /Changes/ });
@@ -418,15 +396,11 @@ try {
   const need4 = pop.getByRole("region", { name: "Needs you" });
   await need4.waitFor();
   assert.match(await need4.innerText(), /rm build/, "the request (tool and target) is listed");
-  await need4.getByRole("button", { name: /edit for the popover/ }).waitFor(); // the card's Open names the session's title
-  assert.match(await need4.innerText(), /wants to/, "the request reads as a sentence");
+  assert.match(await need4.innerText(), /edit for the popover/, "with its session's title");
   const live4 = pop.getByRole("region", { name: "Live" });
   await live4.waitFor();
   assert.match(await live4.innerText(), /Needs you/i, "the live session is listed as needing you");
-  await pop.getByRole("button", { name: "Settings" }).click();
-  await pop.getByRole("radiogroup").waitFor();
-  assert.equal(await pop.getByRole("menuitem", { name: /^Quit/ }).count(), 0, "a browser tab has nothing to quit");
-  await pop.keyboard.press("Escape");
+  assert.equal(await pop.getByRole("button", { name: /^Quit/ }).count(), 0, "a browser tab has nothing to quit");
   const over = await pop.evaluate(() => ({ w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight, bw: document.body.scrollWidth }));
   assert.ok(over.w <= 380 && over.bw <= 380 && over.h <= 520, `the popover never scrolls or overflows: ${JSON.stringify(over)}`);
   await shot(pop, "12-menubar-needs-you.png");
@@ -456,13 +430,12 @@ try {
     await route.fulfill({ response: r, json: j });
   });
   await pop.reload({ waitUntil: "networkidle" });
-  await pop.locator(".mb-spend .chg-mark").waitFor();
+  await pop.locator(".chrome .cash .chg-mark").waitFor();
   const clip = await pop.evaluate(() => {
-    const box = document.querySelector(".mb-hd").getBoundingClientRect(); const mark = document.querySelector(".mb-spend .chg-mark").getBoundingClientRect();
-    const pill = document.querySelector(".mb-pill").getBoundingClientRect();
-    return { boxLeft: box.left, boxRight: box.right, markLeft: mark.left, markRight: mark.right, pillRight: pill.right };
+    const box = document.querySelector(".chrome .cash"); const mark = box.querySelector(".chg-mark");
+    return { box: box.getBoundingClientRect().left, mark: mark.getBoundingClientRect().left, overflow: getComputedStyle(box).overflow };
   });
-  assert.ok(clip.markLeft >= clip.pillRight - 0.5 && clip.markRight <= clip.boxRight + 0.5, `the at-least sign lies inside the header, clear of the state pill: ${JSON.stringify(clip)}`);
+  assert.ok(clip.mark >= clip.box - 0.5, `the at-least sign lies inside the menu bar's clipping box: ${JSON.stringify(clip)}`);
   await pop.unroute("**/api/v1/money*");
   await pop.close();
 
@@ -471,9 +444,7 @@ try {
   await dpop.addInitScript(() => { window.__auraShell = "desktop"; });
   await dpop.setViewportSize({ width: 380, height: 520 });
   await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
-  await dpop.getByRole("button", { name: "Settings" }).click();
-  await dpop.getByRole("menuitem", { name: /^Quit \(stops 1 session\)$/ }).waitFor();
-  await dpop.keyboard.press("Escape");
+  await dpop.getByRole("button", { name: /^Quit \(stops 1 session\)$/ }).waitFor();
   const asked = [];
   dpop.on("request", (r) => r.isNavigationRequest() && asked.push(new URL(r.url()).pathname + new URL(r.url()).search));
   const nav = (btn) => Promise.all([dpop.waitForEvent("framenavigated"), btn.click()]).catch(() => undefined);
@@ -587,13 +558,13 @@ try {
   for (const [w, h] of [[1280, 860], [1512, 900]]) {
     for (const theme of ["light", "dark"]) {
       await page.setViewportSize({ width: w, height: h });
-      await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "details"); } catch { /* none */ } });
+      await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); } catch { /* none */ } });
       await setTheme(theme);
       const at = `${w}x${h} ${theme}`;
       await showSessionDetails(page);
-      const folded = await checkAlign(`${at}, Details tab`);
+      const folded = await checkAlign(`${at}, Session tab`);
       const top0 = await scrollTop();
-      assert.equal(await tabSel("Details").getAttribute("aria-selected"), "true", `${at}: the remembered tab (Details)`);
+      assert.equal(await tabSel("Session").getAttribute("aria-selected"), "true", `${at}: the Session tab by default`);
       if (w === 1280) await tapeBar.focus().then(() => tapeBar.press("Enter")); else await tapeBar.click();
       await ctxPanel.waitFor();
       await page.waitForTimeout(250);
@@ -613,32 +584,26 @@ try {
       assert.ok(ra.coverComposer === false, `${at}: nothing covers the transcript or the composer`);
       assert.ok(ra.emptyBottom <= 24, `${at}: no empty band at the panel's bottom (${ra.emptyBottom} px)`);
       assert.ok(ra.scrolls === 0 || /auto|scroll/.test(ra.scrollY), `${at}: the Context tab fits its panel or scrolls up and down (nothing cut at its bottom): ${JSON.stringify([ra.scrolls, ra.scrollY])}`);
-      // the left rail (248 px) and the 440 px inspector leave 592 px at 1280; the reading column (528 px of it) is still a page line
-      assert.ok(ra.stageW >= 560, `${at}: the transcript keeps its room beside the wide panel (${ra.stageW} px)`);
+      assert.ok(ra.stageW >= 640, `${at}: the transcript keeps its room beside the wide panel (${ra.stageW} px)`);
       measured.push({ at, folded, open, width: ra.width, stageW: ra.stageW, rail: ra.rail, panes: ra.panes, emptyBottom: ra.emptyBottom, scrolls: ra.scrolls });
       if (w === 1512 && theme === "light") await shot(page, "20-session-context-tab.png");
       if (w === 1512 && theme === "dark") await shot(page, "21-session-context-tab-dark.png");
-      // the tab is remembered; Esc closes the panel (and the focus goes back to the Details button)
+      // the tab is remembered; Esc in the Context tab goes back to Session (and the focus to its tab)
       await page.reload({ waitUntil: "networkidle" });
       await showSessionDetails(page);
       await ctxPanel.waitFor();
       assert.equal(await tabSel("Context").getAttribute("aria-selected"), "true", `${at}: the tab choice is remembered`);
       await tabSel("Context").focus();
       await page.keyboard.press("Escape");
-      await page.getByTestId("readout").waitFor({ state: "detached" });
-      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Session details", `${at}: Esc returns the focus to the Details button`);
-      assert.equal(await scrollTop(), top0, `${at}: with the panel closed, the transcript is where it was`);
-      // a proper tablist: arrows and End/Home move between the tabs
-      await showSessionDetails(page);
-      await tabSel("Context").focus();
-      await page.keyboard.press("ArrowRight");
-      assert.equal(await tabSel("Details").getAttribute("aria-selected"), "true", `${at}: the arrow moves to the next tab`);
       await ctxPanel.waitFor({ state: "detached" });
-      await page.keyboard.press("End");
-      assert.equal(await tabSel("Changes").getAttribute("aria-selected"), "true", `${at}: End goes to the last tab`);
-      await page.keyboard.press("Home");
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "sx-tab-session", `${at}: Esc returns to Session`);
+      assert.equal(await scrollTop(), top0, `${at}: back on Session, the transcript is where it was`);
+      // a proper tablist: arrows and End/Home move between the tabs
+      await page.keyboard.press("ArrowRight");
       await ctxPanel.waitFor();
-      assert.equal(await page.evaluate(() => document.activeElement?.id), "sx-tab-context", `${at}: Home goes to the first tab`);
+      await page.keyboard.press("Home");
+      await ctxPanel.waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => document.activeElement?.id), "sx-tab-session", `${at}: Home goes to the first tab`);
     }
   }
   console.log("context tab measurements:", JSON.stringify(measured));
@@ -695,7 +660,7 @@ try {
       const sid2 = await rStart();
       await rPost(`/api/v1/sessions/${sid2}/prompt`, { text: "STREAM 600 a long reply" });
       await idle(sid2, 1);
-      await rp.evaluate(() => { try { localStorage.setItem("aura-right-tab", "details"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+      await rp.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
       await rp.evaluate((id) => { location.hash = `#/sessions/${id}`; }, sid2);
       await rp.reload({ waitUntil: "networkidle" });
       await rp.getByText("END-OF-STREAM").waitFor();
@@ -718,8 +683,7 @@ try {
       await rp.getByTestId("context-panel").waitFor({ state: "detached" });
       await rp.waitForTimeout(400);
       const t2 = await tail();
-      // Esc now closes the whole inspector, so the transcript gets its 440 px back (it was the Context tab only before)
-      check(t2.gap <= 1 && t2.lastBelow <= 1 && t2.width >= t0.width, `and when it closes again (${JSON.stringify(t2)})`);
+      check(t2.gap <= 1 && t2.lastBelow <= 1 && Math.abs(t2.width - t0.width) <= 1, `and when it closes again (${JSON.stringify(t2)})`);
       // streamed text does not render the Context tab again (its view does not change): under 100 chunks the fake agent sends text only
       await rp.locator(".sx-tape-in").click();
       await rp.getByTestId("context-panel").waitFor();
@@ -732,34 +696,16 @@ try {
       console.log("Context tab renders during a 95-chunk text-only stream (no tool call):", JSON.stringify(rr));
       assert.ok(rr.commits >= 20, `the stream committed (${rr.commits})`);
       check(rr.panel <= 2 * rr.pushes + 1, `the Context tab rendered ${rr.panel} times in ${rr.commits} streamed commits, for ${rr.pushes} context pushes (budget: two per push, one more)`);
+      await rp.getByRole("button", { name: "Switch session" }).click();
+      await rp.getByRole("dialog").getByRole("heading", { name: "Earlier sessions" }).waitFor();
+      await rp.keyboard.press("Escape");
+      check(await rp.getByRole("button", { name: "Switch session" }).evaluate((e) => document.activeElement === e), "session switcher returns focus");
       await rp.setViewportSize({ width: 880, height: 900 });
       const sheet = rp.getByRole("dialog", { name: "Session details" });
       await sheet.getByTestId("context-panel").waitFor();
       await sheet.getByRole("button", { name: "Done" }).click();
       check(await rp.getByLabel("Message to the agent").isVisible(), "the composer returns when details close");
       await rp.screenshot({ path: path.join(shots, "20c-session-context-stacked-880.png"), fullPage: true });
-      // the rail's Earlier group: an ended session is reachable from it, and Show all appears only past 8 ended sessions
-      await rp.setViewportSize({ width: 1440, height: 900 });
-      await rp.evaluate((id) => { location.hash = `#/sessions/${id}`; }, sid2);
-      const earlier = rp.getByRole("list", { name: "Earlier sessions" });
-      await earlier.waitFor();
-      const showAll = rp.getByRole("button", { name: /^Show all/ });
-      check(await earlier.getByRole("listitem").count() === 1 && await showAll.count() === 0, "one ended session: listed under Earlier, no Show all");
-      const endedLink = earlier.getByRole("link", { name: /, ended/ }).first();
-      await endedLink.click();
-      await rp.getByText("This session has ended.").waitFor();
-      check((await rp.evaluate(() => location.hash)).endsWith(`/${old}`), "the ended session opens from the rail's Earlier group");
-      for (let i = 0; i < 7; i++) await closeSession(rp, await rStart());
-      await until(async () => await earlier.getByRole("listitem").count() === 8, "eight ended sessions listed under Earlier");
-      check(await showAll.count() === 0, "eight ended sessions: no Show all");
-      const ninth = await rStart();
-      await closeSession(rp, ninth);
-      await showAll.waitFor();
-      check((await showAll.innerText()) === "Show all 9" && await earlier.getByRole("listitem").count() === 8, `nine ended sessions: eight listed and "Show all 9" (${await showAll.innerText()})`);
-      await showAll.click();
-      check(await earlier.getByRole("listitem").count() === 9, "Show all lists the ninth");
-      await rp.getByRole("button", { name: "Show fewer" }).click();
-      check(await earlier.getByRole("listitem").count() === 8, "Show fewer folds back to eight");
     } finally {
       await rCtx.close();
       stopAura(rAura.child);
@@ -848,7 +794,7 @@ try {
         if (size[0] === 1512 && theme === "dark" && who === "claude") await shot(cx, "18-context-claude-dark-1512.png");
       }
       for (const who of Object.keys(agentsCx)) assert.deepEqual(rects[who], rects.claude, `${who} has exactly Claude's layout at ${size.join("x")} ${theme}`);
-      assert.equal(rects.claude.foot[1] + rects.claude.foot[3], size[1] - 14, `the last line ends at the window's bottom padding (14 px in the new window, 12 px before) at ${size.join("x")} (no empty band)`);
+      assert.equal(rects.claude.foot[1] + rects.claude.foot[3], size[1] - 12, `the last line ends at the window's bottom padding at ${size.join("x")} (no empty band)`);
       assert.equal(rects.claude.core[1] + rects.claude.core[3], rects.claude.side[1] + rects.claude.side[3], `the core and the side end on one line at ${size.join("x")}`);
       assert.equal(rects.claude.core[1], rects.claude.side[1], `the core and the side start on one line at ${size.join("x")}`);
     }
@@ -1128,7 +1074,7 @@ try {
     for (let i = errors.length - 1; i >= 0; i--) if (/ERR_FAILED|Failed to load resource/.test(errors[i])) errors.splice(i, 1);
   }
   console.log("the tab's Changes bar:", JSON.stringify(barSizes));
-  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "details"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
 
   step("an edit whose restart (and its recovery) lose the conversation stops edits and turns; Reconcile brings the original conversation back and turns go on (fake Claude that ignores its first two --resume)");
   await closeSession(page, gid);
@@ -1232,7 +1178,7 @@ try {
     if (w === 1280) await shot(page, "37-tab-many-layers-1280.png");
     else await shot(page, "38-tab-many-layers-1200.png");
   }
-  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "details"); } catch { /* none */ } });
+  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); } catch { /* none */ } });
   await cx.close();
   assert.deepEqual(cxErrors, [], "no console errors in the context window");
 
@@ -1316,9 +1262,7 @@ function cxAudit() {
   const cv = document.createElement("canvas"); cv.width = cv.height = 1;
   const g = cv.getContext("2d", { willReadFrequently: true });
   const rgba = (col) => { g.clearRect(0, 0, 1, 1); g.fillStyle = "#000"; g.fillStyle = col; g.fillRect(0, 0, 1, 1); return g.getImageData(0, 0, 1, 1).data; };
-  // the cards are transparent in the new design: what a grey is measured against is the first opaque background behind one
-  const behind = (el) => { for (let e = el; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (rgba(c)[3] > 0) return c; } return "#fff"; };
-  const panel = rgba(behind(page.querySelector(".cx-card")));
+  const panel = rgba(getComputedStyle(page.querySelector(".cx-card")).backgroundColor);
   const grey = (col) => { if (!col || col === "none" || col.startsWith("url(")) return false; const [r, gg, b, a] = rgba(col); return a >= 13 && Math.max(r, gg, b) - Math.min(r, gg, b) < 18 && Math.abs(r - panel[0]) + Math.abs(gg - panel[1]) + Math.abs(b - panel[2]) > 30; };
   const greys = [];
   for (const e of page.querySelectorAll("*")) {
@@ -1327,9 +1271,6 @@ function cxAudit() {
     if (e.closest(".chip, .cx-strip, .bi")) continue;
     const b = e.getBoundingClientRect();
     if (b.width * b.height <= 300) continue;
-    // the design draws meter tracks and progress bars as thin neutral greys on purpose: a track at most 8px tall (or 8px
-    // wide for a vertical bar) is exempt, anything thicker is a grey block and still flagged
-    if (Math.min(b.width, b.height) <= 8) continue;
     const cs = getComputedStyle(e);
     if (e instanceof SVGElement ? ["rect", "polygon", "path"].includes(e.tagName) && grey(cs.fill) : grey(cs.backgroundColor)) greys.push(e.getAttribute("class") || e.tagName);
   }
@@ -1408,9 +1349,6 @@ function rpAudit() {
     if (e.closest(".chip, .bi")) continue;
     const b = e.getBoundingClientRect();
     if (b.width * b.height <= 300) continue;
-    // the design draws meter tracks and progress bars as thin neutral greys on purpose: a track at most 8px tall (or 8px
-    // wide for a vertical bar) is exempt, anything thicker is a grey block and still flagged
-    if (Math.min(b.width, b.height) <= 8) continue;
     const cs = getComputedStyle(e);
     if (e instanceof SVGElement ? ["rect", "polygon", "path"].includes(e.tagName) && grey(cs.fill) : grey(cs.backgroundColor)) greys.push(e.getAttribute("class") || e.tagName);
   }

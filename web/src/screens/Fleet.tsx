@@ -9,10 +9,10 @@ import { useStore } from "../state/store";
 import { Who } from "../components/Who";
 import { stateWord } from "./Start";
 
-/** Status glyph: a calm grey ring when ready, green while it runs a live session, orange when blocked. */
+/** Signature AURA dashed-ring status indicator: calm neutral ring when ready, accent ring when running a live session, attn when blocked. */
 function StatusRing({ ok, active }: { ok: boolean; active: boolean }) {
-  const ring = !ok ? "var(--attn)" : active ? "var(--accent)" : "var(--ink-4)";
-  const core = !ok ? "var(--attn)" : active ? "var(--accent)" : "var(--ink-3)";
+  const ring = !ok ? "var(--attn)" : active ? "var(--accent)" : "var(--line-2)";
+  const core = ok ? "var(--accent)" : "var(--attn)";
   return (
     <svg className="rk-ring" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
       <circle cx="9" cy="9" r="7" fill="none" style={{ stroke: ring }} strokeWidth="1.6" strokeDasharray="2.6 1.8" />

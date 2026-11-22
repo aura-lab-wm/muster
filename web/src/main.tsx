@@ -22,6 +22,5 @@ import "./styles/menubar.css";
 import "./styles/skeleton.css";
 import "./styles/brand.css";
 import "./styles/context.css";
-import "./styles/shared.css";
 
 createRoot(document.getElementById("root") as HTMLElement).render(<StrictMode>{window.location.pathname === "/menubar" ? <MenubarApp /> : <App />}</StrictMode>);

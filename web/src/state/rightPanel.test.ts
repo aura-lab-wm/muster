@@ -5,54 +5,42 @@ const mem = () => { const m = new Map<string, string>(); return { getItem: (k: s
 const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
 
 describe("the right panel's tab", () => {
-  it("is remembered; Context by default", () => {
+  it("is remembered; Session by default", () => {
     const s = mem();
-    expect(readTab(s)).toBe("context");
-    writeTab("details", s);
-    expect(readTab(s)).toBe("details");
-    writeTab("changes", s);
-    expect(readTab(s)).toBe("changes");
+    expect(readTab(s)).toBe("session");
     writeTab("context", s);
     expect(readTab(s)).toBe("context");
+    writeTab("session", s);
+    expect(readTab(s)).toBe("session");
   });
-  it("a tab name an older build stored opens the Context tab", () => {
-    const s = mem();
-    s.setItem("aura-right-tab", "session");
-    expect(readTab(s)).toBe("context");
-  });
-  it("storage that throws or is missing: Context, no throw", () => {
-    expect(() => writeTab("details", broken)).not.toThrow();
-    expect(readTab(broken)).toBe("context");
-    expect(readTab(null)).toBe("context");
+  it("storage that throws or is missing: Session, no throw", () => {
+    expect(() => writeTab("context", broken)).not.toThrow();
+    expect(readTab(broken)).toBe("session");
+    expect(readTab(null)).toBe("session");
   });
   it("the context bar opens the Context tab, shows the panel and asks for the focus", () => {
-    rightPanel.setTab("details");
+    rightPanel.setTab("session");
     if (!rightPanel.get().shown) rightPanel.toggleShown();
     rightPanel.toggleShown();
     expect(rightPanel.get().shown).toBe(false);
     const f = rightPanel.get().focus;
     rightPanel.openContext();
     expect(rightPanel.get()).toMatchObject({ tab: "context", shown: true, focus: f + 1 });
-    rightPanel.setTab("details");
-    expect(rightPanel.get().tab).toBe("details");
-  });
-  it("show() opens the panel on the tab asked for", () => {
-    if (rightPanel.get().shown) rightPanel.toggleShown();
-    rightPanel.show("changes");
-    expect(rightPanel.get()).toMatchObject({ tab: "changes", shown: true });
+    rightPanel.setTab("session");
+    expect(rightPanel.get().tab).toBe("session");
   });
   it("tablist keys: arrows wrap, Home and End go to the ends, other keys do nothing", () => {
-    expect(tabForKey("ArrowRight", "context")).toBe("details");
-    expect(tabForKey("ArrowRight", "changes")).toBe("context");
-    expect(tabForKey("ArrowLeft", "context")).toBe("changes");
-    expect(tabForKey("Home", "changes")).toBe("context");
-    expect(tabForKey("End", "context")).toBe("changes");
-    expect(tabForKey("a", "context")).toBeNull();
+    expect(tabForKey("ArrowRight", "session")).toBe("context");
+    expect(tabForKey("ArrowRight", "context")).toBe("session");
+    expect(tabForKey("ArrowLeft", "session")).toBe("context");
+    expect(tabForKey("Home", "context")).toBe("session");
+    expect(tabForKey("End", "session")).toBe("context");
+    expect(tabForKey("a", "session")).toBeNull();
   });
 });
 
 describe("width per display class", () => {
-  it("one width for every tab, growing with the window; a sheet below 901", () => {
+  it("one width for both tabs, growing with the window; a sheet below 901", () => {
     expect([900, 1024, 1280, 1512, 1920, 2560].map(panelWidth)).toEqual([null, 440, 440, 500, 600, 720]);
   });
 });

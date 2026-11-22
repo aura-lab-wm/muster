@@ -29,9 +29,6 @@ tauri = { version = "2", default-features = false, features = ["wry", "compressi
 # crate that does not exist yet cannot even be declared, because Cargo reads its manifest):
 aura-server = { path = "../../crates/aura-server", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
-# The "needs you" notification reads the server's JSON over loopback and answers its permission requests.
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 
 # The menu bar item (macOS only): the tray and its PNG icons. Cargo unifies these features with the
 # line above on macOS, so Windows and Linux builds are unchanged and need no tray library.
@@ -40,10 +37,6 @@ tauri = { version = "2", default-features = false, features = ["wry", "compressi
 # Thaw's in-place request is a distributed notification; these crates are already in the tree via tao.
 objc2 = "0.6"
 block2 = "0.6"
-# The global hotkey and the macOS notification, both driven from Rust only: no capability file is added, so the
-# plugins' own commands stay unreachable from any page.
-tauri-plugin-global-shortcut = "2"
-tauri-plugin-notification = "2"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString", "NSDictionary", "NSObject"] }
 
 [build-dependencies]

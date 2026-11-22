@@ -165,7 +165,7 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
                   const y = ph - (t / max) * ph;
                   return (
                     <g key={t}>
-                      <line x1={0} x2={pw} y1={y} y2={y} stroke="var(--hair-2)" strokeWidth={1} />
+                      <line x1={0} x2={pw} y1={y} y2={y} stroke="var(--line)" strokeWidth={1} />
                       <text x={-12} y={y + 4} textAnchor="end" className="mn-tick">{money(t)}</text>
                     </g>
                   );
@@ -178,8 +178,8 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
                   return (
                     <g key={b.day}>
                       <title>{`${s.weekday} ${s.date}: ${inc ? "at least " : ""}${money(b.value)} charged${inc ? " (incomplete: the meter's ledger does not cover the whole day)" : ""}, ~${money(b.est)} API value`}</title>
-                      <rect x={b.x} y={ph - top} width={b.w} height={top} rx={1} fill={b.value <= 0 ? "var(--seg-off)" : b.day === days[days.length - 1].day ? "var(--accent)" : "var(--ink-4)"} />
-                      {b.est > 0 && <path d={`M${b.x - 8} ${b.estY} H${b.x + b.w + 8}`} stroke="var(--ink-3)" strokeWidth={1.5} strokeDasharray="4 3" />}
+                      <rect x={b.x} y={ph - top} width={b.w} height={top} rx={2} fill={b.value > 0 ? "var(--ink-3)" : "var(--seg-off)"} />
+                      {b.est > 0 && <path d={`M${b.x - 8} ${b.estY} H${b.x + b.w + 8}`} stroke="var(--cache)" strokeWidth={2} strokeDasharray="4 3" />}
                       {b.value > 0 && <text x={cx} y={b.y - 6} textAnchor="middle" className="mn-val">{inc ? "≥ " : ""}{money(b.value)}</text>}
                       <text x={cx} y={ph + 19} textAnchor="middle" className="mn-day">{s.weekday} {s.date.split(" ")[1]}</text>
                       <text x={cx} y={ph + 35} textAnchor="middle" className="mn-sub">{inc ? `≥ ${money(b.value)}` : money(b.value)}</text>
@@ -191,9 +191,8 @@ function History({ days, note }: { days: HistoryDay[]; note?: string }) {
           </div>
         )}
         <div className="mn-legend">
-          <span><i className="mn-sw" style={{ background: "var(--ink-4)" }} />Charged (ledger)</span>
-          <span><i className="mn-sw" style={{ background: "var(--accent)" }} />Today</span>
-          <span><svg className="mn-sw-line" viewBox="0 0 18 10" aria-hidden="true"><path d="M0 5 H18" stroke="var(--ink-3)" strokeWidth={1.5} strokeDasharray="4 3" fill="none" /></svg>~API value (estimate, not billed)</span>
+          <span><i className="mn-sw" style={{ background: "var(--ink-3)" }} />Charged (ledger)</span>
+          <span><svg className="mn-sw-line" viewBox="0 0 18 10" aria-hidden="true"><path d="M0 5 H18" stroke="var(--cache)" strokeWidth={2} strokeDasharray="4 3" fill="none" /></svg>~API value (estimate, not billed)</span>
           <Button size="sm" aria-pressed={asTable} onClick={() => setAsTable(!asTable)}>{asTable ? "Show chart" : "Show table"}</Button>
         </div>
         <div className="mn-scroll">

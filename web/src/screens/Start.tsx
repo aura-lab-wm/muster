@@ -104,17 +104,6 @@ export function readPreselect(hash: string): { agent?: string; build?: string; r
   return { agent: clean("agent", 40), build: clean("build", 60), route: clean("route", 120), cwd: clean("cwd", 1000) };
 }
 
-type Preselect = ReturnType<typeof readPreselect>;
-
-/** What a new `#/start?...` link asks for while Start is already open: the folder when it is absolute and not the one
- *  the previous link named, and whether the agent, build or route changed (so they are taken again). A hash that
- *  parses to the same values asks for nothing, so an unrelated hash change never resets what the user picked. */
-export function preselectChange(prev: Preselect, next: Preselect): { cwd?: string; again: boolean } {
-  const cwd = next.cwd && isAbsolutePath(next.cwd) && next.cwd !== prev.cwd ? next.cwd : undefined;
-  const again = next.agent !== prev.agent || next.build !== prev.build || next.route !== prev.route;
-  return { cwd, again };
-}
-
 export function StartScreen() {
   const { agents, agentsError, boot, money, accounts, say } = useStore();
   // the same cached checks as the Doctor screen (and the fetch-ahead): a visit soon after either asks nothing
@@ -134,23 +123,6 @@ export function StartScreen() {
   const home = userHome(boot?.home);
   const pre = useRef(readPreselect(window.location.hash));
   const preDone = useRef({ agent: false, route: false });
-  // the popover's "start in a recent folder" sets this hash while Start is already open: take what changed
-  const [preTick, setPreTick] = useState(0);
-  useEffect(() => {
-    const on = () => {
-      if (!/^#\/?start(\?|$)/.test(window.location.hash)) return;
-      const next = readPreselect(window.location.hash);
-      const d = preselectChange(pre.current, next);
-      pre.current = next;
-      if (d.cwd) setCwd(d.cwd);
-      if (d.again) {
-        preDone.current = { agent: false, route: false };
-        setPreTick((n) => n + 1);
-      }
-    };
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
   useEffect(() => {
     if (!boot || cwd) return;
     const c = pre.current.cwd;
@@ -171,7 +143,7 @@ export function StartScreen() {
     setAgent(a.name);
     if (a.builds.some((b) => b.name === pre.current.build)) setBuild(pre.current.build ?? null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agents, doctor.data, preTick]);
+  }, [agents, doctor.data]);
   const selected = agents.find((a) => a.name === agent) ?? agents.find((a) => a.installed && !guard(a)) ?? null;
   const buildName = selected?.builds.find((b) => b.name === build)?.name ?? selected?.builds[0]?.name ?? null;
   const docs = useRouteDocs(agents.map((a) => a.name), selected?.name);
@@ -196,15 +168,13 @@ export function StartScreen() {
   useEffect(() => {
     const want = pre.current.route;
     if (preDone.current.route || !want || !selected || !doc || !preDone.current.agent) return;
-    // the routes of the agent the link names, not those still shown for the agent picked before it
-    if (pre.current.agent && selected.name !== pre.current.agent) return;
     preDone.current.route = true;
     const r = doc.routes.find((x) => x.id === want);
     if (r && !r.disabled) {
       setRouteId(r.id);
       if (hiddenGroups.has(groupKey(r))) setShowHidden(true);
     }
-  }, [doc, selected, hiddenGroups, preTick]);
+  }, [doc, selected, hiddenGroups]);
   const pickAgent = (name: string) => { setAgent(name); setBuild(null); setRouteId(null); };
 
   const start = async () => {

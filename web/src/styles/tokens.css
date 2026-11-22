@@ -1,17 +1,12 @@
 /* aura-ai Console tokens: the ONE place with colour literals. Every stylesheet and TSX style uses var(--...).
    White/Light Instrument Palette across main app and menubar app, paired with Geist Sans + Geist Mono typography.
-   Quiet Instrument structure (PR #33: left rail, hairlines, one signal colour, capital labels) is drawn in this palette:
-   the names --hair, --hair-2, --ink-4, --signal, --signal-bg, --pop-shadow, --cap-*, --rail-w, --top-h, --radius-lg
-   are defined here from the Carbon values below, so the components keep their names and the look stays one.
    Personalization sets data-theme, data-density and data-text on <html> without re-rendering React. */
 
 :root, .app, :root.t-dark, :root[data-theme="dark"], .app.t-dark {
   --ui: "Geist Sans", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --code: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --ui-size: 14.5px; --label-size: 12px; --code-size: 12.5px; --label-track: .015em; --display-weight: 600;
-  --radius: 8px; --radius-sm: 5px; --radius-lg: 10px;
-  --cap-size: 10.5px; --cap-track: .08em;
-  --rail-w: 248px; --top-h: 48px; --rule-w: 1px;
+  --radius: 8px; --radius-sm: 5px;
   --ctrl-h: 34px; --ctrl-sm-h: 30px; --ctrl-lg-h: 42px;
   --space-1: 6px; --space-2: 10px; --space-3: 16px; --space-4: 24px;
   --pad-page-x: 32px; --pad-page-y: 24px; --pad-card: 16px;
@@ -25,17 +20,14 @@
   --chrome-line: #1e2723; --chrome-accent: #27d190; --chrome-attn: #f28c4e;
   --chrome-field: #101614; --chrome-field-line: #27322d; --chrome-btn-line: #2d3a34; --chrome-active: #141e1a;
 
-  --bg: #f4f7f5; --panel: #ffffff; --raised: #ffffff; --sunken: #f7f9f8;
-  --line: #dfe5e2; --card-line: #ccd5d0; --hover: #f3f7f5;
-  --shadow-xs: 0 1px 2px #0b141012;
-  --card-shadow: 0 1px 2px #0b14100f, 0 8px 22px -14px #0b141028;
-  --line-2: #bbc6c0; --rule: #0d1411;
-  --ink: #0d1411; --ink-2: #35403b; --ink-3: #525f59; --ink-4: #7f8c86;
-  --hair: var(--line); --hair-2: #e9eeeb;
-  --pop-shadow: 0 14px 34px -14px #0b141040, 0 2px 6px -2px #0b141018;
+  --bg: #edf2ef; --panel: #ffffff; --raised: #ffffff; --sunken: #f5f8f6;
+  --line: #dce3df; --card-line: #c2cec8; --hover: #f1f6f3;
+  --shadow-xs: 0 1px 2px #0b141014;
+  --card-shadow: 0 1px 3px #0b141014, 0 10px 24px -14px #0b141030;
+  --line-2: #b5c2bc; --rule: #0d1411;
+  --ink: #0d1411; --ink-2: #35403b; --ink-3: #525f59;
 
   --accent: #006e3e; --accent-fill: #006e3e; --accent-hover: #005c34; --on-accent: #ffffff; --accent-bg: #e6f4ec;
-  --signal: var(--accent); --signal-bg: var(--accent-bg);
   --cache: #166f5a;
   --attn: #b53a08; --attn-fill: #bd3e0a; --attn-hover: #a33508; --on-attn: #ffffff; --attn-bg: #fef1ea;
   --bar: #7f8c86; --bar-live: #008c4f;
