@@ -10,6 +10,7 @@ Nothing else in the repo needs the generator at build time; the outputs are comm
 """
 import math, os, shutil, struct, subprocess, tempfile
 
+os.environ["TMPDIR"] = "/tmp"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # Anodized Obsidian-Carbon Chassis + Kinetic Emerald & Amber Signal Palette
@@ -322,7 +323,8 @@ def main():
                    [(f"Square{n}x{n}Logo.png", n) for n in (30, 44, 71, 89, 107, 142, 150, 284, 310)]:
         plate(out, px)
     subprocess.run(["magick", os.path.join(HERE, "source-macos-1024.png"), "-background", CARBON_BOT,
-                    "-alpha", "remove", "-alpha", "off", os.path.join(HERE, "source-macos-1024.png")], check=True)
+                    "-alpha", "remove", "-alpha", "on", "-define", "png:color-type=6",
+                    os.path.join(HERE, "source-macos-1024.png")], check=True)
 
     with tempfile.TemporaryDirectory() as tmp:
         iset = os.path.join(tmp, "icon.iconset")
@@ -333,11 +335,10 @@ def main():
                 svg = "source-macos-small.svg" if px <= 44 else "source-macos.svg"
                 out = os.path.join(iset, f"icon_{base}x{base}{suffix}.png")
                 subprocess.run(["rsvg-convert", "-w", str(px), "-h", str(px), os.path.join(HERE, svg), "-o", out], check=True)
-                subprocess.run(["magick", out, "-background", CARBON_BOT, "-alpha", "remove", "-alpha", "off", out], check=True)
+                subprocess.run(["magick", out, "-background", CARBON_BOT, "-alpha", "remove", "-alpha", "on",
+                                "-define", "png:color-type=6", out], check=True)
         icns_out = os.path.join(HERE, "icon.icns")
-        res = subprocess.run(["iconutil", "-c", "icns", iset, "-o", icns_out], capture_output=True)
-        if res.returncode != 0:
-            write_icns(iset, icns_out)
+        subprocess.run(["iconutil", "-c", "icns", iset, "-o", icns_out], check=True)
         ico = []
         for px in (32, 16, 24, 48, 64, 256):
             p = os.path.join(tmp, f"{px}.png")
