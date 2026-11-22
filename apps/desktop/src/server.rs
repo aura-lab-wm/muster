@@ -4,6 +4,7 @@
 //! * default: a tiny loopback listener serves the static placeholder page, so the window (and
 //!   `--selftest`) behave the same in both builds: one `http://127.0.0.1:<port>/` origin.
 
+use crate::loopback::Loopback;
 use crate::tray_logic::Counts;
 use std::net::SocketAddr;
 
@@ -31,6 +32,12 @@ impl Running {
             self.addr.port(),
             self.token
         )
+    }
+
+    /// A loopback client for this server's `/api/v1` (the notification reads and answers requests with it).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the notification is macOS only
+    pub fn api(&self) -> Loopback {
+        Loopback::new(self.addr.port(), self.token.clone())
     }
 
     /// Live and needs-you counts for the menu bar item, read in process.
