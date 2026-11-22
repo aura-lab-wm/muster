@@ -117,15 +117,20 @@ pub fn run() -> i32 {
 fn check() -> Result<Vec<String>, String> {
     let srv = server::start()?;
     let addr = srv.addr;
-    let mut out = vec![format!(
-        "server: {} on {addr} (token: {} chars, never printed)",
-        if srv.real {
-            "aura-server"
-        } else {
-            "placeholder"
-        },
-        srv.token.len()
-    )];
+    let banner = crate::version_banner();
+    crate::log_startup(&format!("{banner} --selftest on {addr}"));
+    let mut out = vec![
+        format!("release: {banner}"),
+        format!(
+            "server: {} on {addr} (token: {} chars, never printed)",
+            if srv.real {
+                "aura-server"
+            } else {
+                "placeholder"
+            },
+            srv.token.len()
+        ),
+    ];
     let result = (|| -> Result<(), String> {
         if srv.real {
             // 1. no cookie: the API must refuse

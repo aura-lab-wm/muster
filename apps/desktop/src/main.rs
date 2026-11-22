@@ -45,8 +45,40 @@ fn context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+pub(crate) fn version_banner() -> String {
+    format!(
+        "aura-ai v{} (commit {})",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("AURA_BUILD_GIT_SHA").unwrap_or("unknown")
+    )
+}
+
+pub(crate) fn log_startup(line: &str) {
+    console::println(line);
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let dir = std::path::PathBuf::from(home).join(".aura-ai");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("aura-ai.log"))
+        {
+            use std::io::Write;
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(f, "[{ts}] {line}");
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        console::println(&version_banner());
+        std::process::exit(0);
+    }
     if args.iter().any(|a| a == "--selftest") {
         std::process::exit(selftest::run());
     }
@@ -68,6 +100,10 @@ fn main() {
         }
     };
     let port = running.addr.port();
+    log_startup(&format!(
+        "{} started · server listening on 127.0.0.1:{port}",
+        version_banner()
+    ));
     let url: Url = running.url().parse().expect("a loopback URL parses");
     #[cfg(target_os = "macos")]
     let popover_url: Url = running
