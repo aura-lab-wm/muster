@@ -204,47 +204,61 @@
 .sx-trk i.lv { background: var(--bar-live); animation: pulse 1.4s infinite; }
 .sx-tt .r { text-align: right; font-family: var(--code); font-size: 11.5px; white-space: nowrap; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; }
 
-/* Kinetic Execution Spine (.sx-trace.sx-spine): borderless vertical execution rail instead of heavy boxed spreadsheet tables */
+/* Kinetic Execution Spine (.sx-trace.sx-spine): professional structured tool pills + click-to-inspect drawers */
 .sx-tt.sx-spine {
   position: relative;
   border: 0;
   border-radius: 0;
   background: transparent;
-  margin: 4px 0 6px;
-  padding-left: 16px;
+  margin: 6px 0 8px;
+  padding-left: 18px;
   overflow: visible;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 .sx-tt.sx-spine::before {
   content: "";
   position: absolute;
   left: 6px;
-  top: 6px;
-  bottom: 6px;
+  top: 8px;
+  bottom: 8px;
   width: 1.5px;
   background: var(--line-2);
   border-radius: 1px;
 }
-.sx-tt.sx-spine .row {
-  position: relative;
-  border-top: 0;
-  height: 27px;
-  padding: 0 8px 0 6px;
-  grid-template-columns: 22px 58px minmax(0, 1fr) 104px 62px;
-  gap: 8px;
-  border-radius: var(--radius-sm);
+.sx-step-wrap {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
 }
-.sx-tt.sx-spine .row:hover {
+.sx-tt.sx-spine .row {
+  position: relative;
+  border: 1px solid transparent;
+  height: 30px;
+  padding: 0 10px 0 8px;
+  grid-template-columns: 22px 84px minmax(0, 1fr) 110px 72px;
+  gap: 10px;
+  border-radius: var(--radius-sm);
+  min-width: 0;
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+}
+.sx-tt.sx-spine .row.clickable {
+  cursor: pointer;
+}
+.sx-tt.sx-spine .row:hover,
+.sx-step-wrap.is-open > .row {
   background: var(--sunken);
+  border-color: var(--line);
 }
 .sx-tt.sx-spine .row::before {
   content: "";
   position: absolute;
-  left: -13.25px;
+  left: -15.25px;
   top: 50%;
-  width: 7px;
-  height: 7px;
-  margin-top: -3.5px;
+  width: 7.5px;
+  height: 7.5px;
+  margin-top: -3.75px;
   border-radius: 50%;
   background: var(--panel);
   border: 1.5px solid var(--bar);
@@ -254,9 +268,14 @@
   border-color: var(--horizon);
   background: var(--horizon-soft);
 }
+.sx-tt.sx-spine .row[data-kind="edit"]::before,
+.sx-tt.sx-spine .row[data-kind="create"]::before,
+.sx-tt.sx-spine .row[data-kind="run"]::before {
+  border-color: var(--accent);
+}
 .sx-tt.sx-spine .row.lv {
   background: var(--accent-bg);
-  box-shadow: none;
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
 }
 .sx-tt.sx-spine .row.lv::before {
   border-color: var(--accent);
@@ -265,12 +284,161 @@
 }
 .sx-tt.sx-spine .row.th.lv {
   background: var(--horizon-soft);
-  box-shadow: none;
+  border-color: color-mix(in srgb, var(--horizon) 30%, var(--line));
 }
 .sx-tt.sx-spine .row.th.lv::before {
   border-color: var(--horizon);
   background: var(--horizon);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--horizon) 22%, transparent);
+}
+
+/* Structured Tool Pill Badge */
+.sk-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  font-family: var(--code);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.sk[data-kind="thought"] .sk-pill,
+.sk[data-kind="think"] .sk-pill {
+  border-color: color-mix(in srgb, var(--horizon) 40%, var(--line-2));
+  background: var(--horizon-soft);
+  color: var(--horizon);
+}
+.sk[data-kind="run"] .sk-pill {
+  border-color: var(--chrome-btn-line);
+  background: var(--chrome);
+  color: var(--on-chrome);
+}
+.sk[data-kind="edit"] .sk-pill,
+.sk[data-kind="create"] .sk-pill {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line-2));
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.sk-ic { flex: none; display: inline-block; }
+
+.sx-tt.sx-spine .tg {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sx-tt.sx-spine .tg-main {
+  font-family: var(--code);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sx-tt.sx-spine .tg-cmd {
+  font-family: var(--code);
+  font-size: 11px;
+  color: var(--ink-3);
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.sx-tt.sx-spine .r {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.sx-step-chev {
+  color: var(--ink-3);
+  flex: none;
+  transition: transform var(--dur-1) var(--ease-out);
+}
+.sx-step-chev.on {
+  transform: rotate(90deg);
+  color: var(--ink);
+}
+
+/* Expandable Inline Tool Execution Inspector Drawer */
+.sx-step-drawer {
+  margin: 2px 0 6px 22px;
+  border: 1px solid var(--line-2);
+  border-left: 2.5px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  overflow: hidden;
+  animation: rise-in var(--dur-1) var(--ease-out) both;
+}
+.sd-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 26px;
+  padding: 3px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-family: var(--code);
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.sd-tag {
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: .03em;
+}
+.sd-cmd {
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.sd-time {
+  margin-left: auto;
+  color: var(--ink-3);
+  flex: none;
+}
+.sd-out {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow: auto;
+  background: var(--chrome);
+  color: var(--on-chrome);
+  font-family: var(--code);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sd-thought {
+  padding: 8px 10px;
+  font-size: 12.5px;
+  font-style: italic;
+  line-height: 1.5;
+  color: var(--ink-2);
+  background: var(--horizon-soft);
+}
+.sd-diff {
+  max-height: 220px;
+  overflow: auto;
+}
+.sd-meta {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--ink-2);
 }
 
 @container (max-width: 530px) {
@@ -325,6 +493,264 @@
 .sx-comp .btn { height: 34px; }
 .sx-comp .menu { left: 10px; bottom: 36px; max-height: 280px; overflow: auto; min-width: 340px; }
 .sx-comp .menu button { justify-content: space-between; gap: 14px; }
+
+/* ---- Effort & Reasoning Level Interactive Control + Technical Impact Popover ---- */
+.sx-ebars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 12px;
+  flex: none;
+}
+.sx-ebars > i {
+  width: 2.5px;
+  border-radius: 1px;
+  background: var(--line-2);
+  display: block;
+}
+.sx-ebars > i.on {
+  background: var(--horizon);
+}
+[data-tier="xhigh"] .sx-ebars > i.on {
+  background: var(--attn);
+}
+[data-tier="low"] .sx-ebars > i.on {
+  background: var(--accent);
+}
+
+.sx-effort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+}
+.sx-effort-btn:hover,
+.sx-effort-btn.on {
+  background: var(--horizon-soft);
+  border-color: var(--horizon);
+}
+.sx-effort-btn[data-tier="xhigh"]:hover,
+.sx-effort-btn[data-tier="xhigh"].on {
+  background: var(--attn-bg);
+  border-color: var(--attn);
+}
+.sx-effort-btn .ef-k {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.sx-effort-btn .ef-v {
+  color: var(--horizon);
+  font-weight: 700;
+}
+.sx-effort-btn[data-tier="xhigh"] .ef-v {
+  color: var(--attn);
+}
+.sx-effort-btn[data-tier="low"] .ef-v {
+  color: var(--accent);
+}
+.sx-effort-btn .ef-b {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  padding-left: 6px;
+  border-left: 1px solid var(--line-2);
+}
+
+.sx-effort-pop {
+  position: absolute;
+  left: 12px;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  width: min(520px, calc(100vw - 32px));
+  padding: 14px 16px;
+  border: 1px solid var(--card-line);
+  border-top: 2.5px solid var(--horizon);
+  border-radius: var(--radius);
+  background: var(--raised);
+  box-shadow: 0 18px 44px -12px var(--shadow), var(--card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: rise-in var(--dur-2) var(--ease-out) both;
+}
+.ef-pop-hd {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ef-pop-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.ef-pop-title b {
+  color: var(--horizon);
+}
+.ef-pop-sub {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  margin-top: 2px;
+}
+.ef-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--horizon);
+  background: var(--horizon-soft);
+  color: var(--horizon);
+  white-space: nowrap;
+}
+.ef-badge[data-tier="xhigh"] {
+  border-color: var(--attn);
+  background: var(--attn-bg);
+  color: var(--attn);
+}
+
+.ef-seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  background: var(--sunken);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+}
+.ef-seg button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.ef-seg button:hover:not(.on) {
+  background: var(--hover);
+}
+.ef-seg button.on {
+  background: var(--panel);
+  border-color: var(--horizon);
+  box-shadow: inset 0 -2px 0 var(--horizon), var(--shadow-xs);
+}
+.ef-seg button[data-tier="xhigh"].on {
+  border-color: var(--attn);
+  box-shadow: inset 0 -2px 0 var(--attn), var(--shadow-xs);
+}
+.ef-seg .r1 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.ef-seg .r2 {
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.ef-specs {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 6px 12px;
+  padding: 10px 12px;
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.ef-specs > div {
+  display: contents;
+}
+.ef-specs dt {
+  color: var(--ink-3);
+  font-weight: 600;
+}
+.ef-specs dd {
+  margin: 0;
+  color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ef-specs dd.code {
+  font-size: 11px;
+  color: var(--horizon);
+}
+.ef-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+/* Readout panel: Effort & Reasoning Share bar under This Turn */
+.sx-effort-readout {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sx-effort-readout .er-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.sx-effort-readout .er-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sx-effort-readout .er-lbl b {
+  color: var(--horizon);
+  font-weight: 600;
+}
+.sx-effort-readout[data-tier="xhigh"] .er-lbl b {
+  color: var(--attn);
+}
+.sx-effort-readout .er-lbl .code {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.sx-effort-readout .er-ratio {
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.sx-effort-readout .er-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--seg-off);
+  overflow: hidden;
+}
+.sx-effort-readout .er-bar > i.th {
+  display: block;
+  height: 100%;
+  background: var(--horizon);
+  border-radius: 2px;
+}
 .sx-endbar { flex: none; display: flex; align-items: center; gap: 16px; padding: 12px 22px; background: var(--sunken); border-top: 1px solid var(--line-2); flex-wrap: wrap; }
 .sx-endbar .msgt { flex: 1 1 360px; color: var(--ink); font-size: 13.5px; }
 .sx-endbar .msgt b { font-weight: 700; }

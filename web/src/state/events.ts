@@ -112,6 +112,8 @@ export interface SessionState {
   /** Where the latest agent init came: the transcript position right after it and its turn. A context version applied
    *  through a restart is confirmed there, and its commit (so its event) can trail that turn. */
   initAt: { item: number; turn: number } | null;
+  /** Reasoning effort reported by the agent driver in session_started capabilities (e.g. Codex/ACP reasoning_effort). */
+  reasoningEffort: string | null;
 }
 
 export function initSession(id: string): SessionState {
@@ -120,7 +122,7 @@ export function initSession(id: string): SessionState {
     items: [], turns: [], open: null, plan: [], pending: [], decided: [],
     context: null, baseTokens: null, cacheRead: null, cacheTurn: null, compactAt: null, rateLimits: {}, compactions: [],
     counts: {}, exitCode: undefined, truncated: false, lastT: 0, cacheT: null, lastSeq: 0,
-    family: "default", perCall: false, initAt: null,
+    family: "default", perCall: false, initAt: null, reasoningEffort: null,
   };
 }
 
@@ -314,12 +316,16 @@ export function applyEvent(s: SessionState, ev: AuraEvent, seq?: number, cloned:
   inc(s.counts, ev.type === "user_prompt" ? "user_prompt" : ev.type);
 
   switch (ev.type) {
-    case "session_started":
+    case "session_started": {
       s.agent = ev.agent; s.build = ev.build; s.route = ev.route; s.modelReported = ev.model_reported;
       s.family = familyOf(ev.model_reported, ev.agent);
       s.perCall = perCallDriver(ev.agent, ev.capabilities);
       s.initAt = { item: s.items.length, turn: s.open ?? s.turns.length };
+      const caps = ev.capabilities as Record<string, unknown> | null | undefined;
+      const re = caps && typeof caps.reasoning_effort === "string" ? caps.reasoning_effort : null;
+      if (re) s.reasoningEffort = re;
       break;
+    }
 
     case "user_prompt": {
       if (s.open === null) openTurn(s, ev.t, ev.text, cloned);
@@ -706,6 +712,97 @@ export function workingOf(s: SessionState): WorkingView | null {
     state = tool ? "tool" : t.streaming === "tool" ? "tool_input" : t.streaming === "text" ? "writing" : t.streaming === "thought" || t.firstChunkT === null ? "thinking" : "working";
   }
   return { open, n: t.n, startT: t.startT, endT: t.endT, out: v.out, think: v.think, estimated: v.estimated, thinkEstimated: v.thinkEstimated, rate: turnTokensPerSec(t, s.lastT, s), state, tool };
+}
+
+export type EffortTier = "low" | "medium" | "high" | "xhigh";
+
+export interface EffortSpec {
+  tier: EffortTier;
+  bars: 1 | 2 | 3 | 4;
+  label: string;
+  shortLabel: string;
+  budgetTokens: number;
+  budgetLabel: string;
+  wireProtocol: string;
+  billingNote: string;
+  latencyNote: string;
+  compactionNote: string;
+}
+
+const EFFORT_SPECS: Record<EffortTier, Omit<EffortSpec, "wireProtocol">> = {
+  low: {
+    tier: "low",
+    bars: 1,
+    label: "Low effort",
+    shortLabel: "Low",
+    budgetTokens: 4096,
+    budgetLabel: "≤ 4k think tok",
+    billingNote: "Minimal output-token burn (~1–3% of turn budget)",
+    latencyNote: "Fastest first token (~0.4–1.2s TTFT); direct tool dispatch",
+    compactionNote: "Light context footprint; rarely triggers thinking-block trim",
+  },
+  medium: {
+    tier: "medium",
+    bars: 2,
+    label: "Medium effort",
+    shortLabel: "Med",
+    budgetTokens: 16384,
+    budgetLabel: "≤ 16k think tok",
+    billingNote: "Standard output-token rate; balanced 5h session bar usage",
+    latencyNote: "Balanced first token (~1.2–3.0s TTFT); multi-step verification",
+    compactionNote: "Older thought blocks cleared at compaction (clear_thinking_20251015)",
+  },
+  high: {
+    tier: "high",
+    bars: 3,
+    label: "High effort",
+    shortLabel: "High",
+    budgetTokens: 31999,
+    budgetLabel: "≤ 32k think tok",
+    billingNote: "Thinking tokens billed as output tokens; higher 5h & weekly bar draw",
+    latencyNote: "Deep pre-tool synthesis (~3–8s TTFT); architecture & root-cause analysis",
+    compactionNote: "High thought-token deposit; auto-cleared across turn horizons",
+  },
+  xhigh: {
+    tier: "xhigh",
+    bars: 4,
+    label: "Max / xHigh effort",
+    shortLabel: "xHigh",
+    budgetTokens: 63999,
+    budgetLabel: "≤ 64k think tok",
+    billingNote: "Heavy 5h & weekly bar consumption (every thought token = 1 output token)",
+    latencyNote: "Extended internal search (8–20s+ TTFT before first visible chunk)",
+    compactionNote: "Aggressive thought deposit; pruned first on context compaction",
+  },
+};
+
+export function detectEffortTier(
+  routeId?: string | null,
+  modelLabel?: string | null,
+  reported?: string | null,
+): EffortTier {
+  const raw = `${reported ?? ""} ${routeId ?? ""} ${modelLabel ?? ""}`.toLowerCase();
+  if (/\b(xhigh|max|ultra)\b|[-_(]xhigh\b/.test(raw)) return "xhigh";
+  if (/\beffort\s+high\b|[-_(]high\b|^high$/.test(raw)) return "high";
+  if (/\beffort\s+medium\b|[-_(]medium\b|^medium$/.test(raw)) return "medium";
+  if (/\beffort\s+low\b|[-_(]low\b|^low$/.test(raw)) return "low";
+  if (/opus|astra|gpt-6|o3|grok-4/.test(raw)) return "high";
+  if (/haiku|flash|mini/.test(raw)) return "low";
+  return "medium";
+}
+
+export function effortSpecOf(agent: string | null | undefined, tier: EffortTier): EffortSpec {
+  const base = EFFORT_SPECS[tier];
+  const ag = (agent ?? "").toLowerCase();
+  let wireProtocol: string;
+  if (ag === "claude") {
+    wireProtocol = `thinking: { type: "enabled", budget_tokens: ${base.budgetTokens} }`;
+  } else if (ag === "codex") {
+    wireProtocol = `turn/start · reasoningEffort: "${tier}" (-c model_reasoning_effort=${tier})`;
+  } else {
+    wireProtocol = `ACP session/set_config_option · configId: "reasoning_effort", value: "${tier}"`;
+  }
+  return { ...base, wireProtocol };
 }
 
 export type LivePhase = "starting" | WorkingState;

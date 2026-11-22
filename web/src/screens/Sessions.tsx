@@ -18,7 +18,7 @@ import { useEscape, useExit } from "../components/overlay";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
 import { ageOf, clock, durationMin, isEnded, minutesBetween, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, sizeTag, messageText, startAgainHref, tokens, usd, whereName, displayOf } from "../format";
 import { go, href } from "../route";
-import { contextTape, tapeKey, ganttOf, initSession, liveActivityOf, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { contextTape, tapeKey, detectEffortTier, effortSpecOf, ganttOf, initSession, liveActivityOf, liveOf, permissionVerb, turnTokensPerSec, workingOf, type EffortTier, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { InFrameBootStage, InFrameLiveTurn, liveRate, liveTokens, WorkingLine } from "./LiveTurn";
 import { changesKey, pickUndo, sameChanges, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
@@ -838,6 +838,60 @@ function stepOf(r: TraceRow): string {
   return STEP[r.kind] ?? r.kind;
 }
 
+function ToolKindIcon({ kind, create = false }: { kind: string; create?: boolean }) {
+  switch (kind) {
+    case "thought":
+    case "think":
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="M8 2v12M2 8h12M3.8 3.8l8.4 8.4M12.2 3.8l-8.4 8.4" strokeLinecap="round" />
+        </svg>
+      );
+    case "run":
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="m4 5 3.5 3L4 11M8.5 11.5H13" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "edit":
+      return create ? (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="M8 3.5v9M3.5 8h9" strokeLinecap="round" />
+        </svg>
+      ) : (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+          <path d="M11.2 2.8 13.2 4.8 5.4 12.6 2.8 13.2 3.4 10.6 11.2 2.8Z" strokeLinejoin="round" />
+        </svg>
+      );
+    case "read":
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+          <rect x="3" y="2.2" width="10" height="11.6" rx="1.6" />
+          <path d="M5.5 5.8h5M5.5 8.3h5M5.5 10.8h3.2" strokeLinecap="round" />
+        </svg>
+      );
+    case "search":
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.2" />
+          <path d="m10.2 10.2 3.3 3.3" strokeLinecap="round" />
+        </svg>
+      );
+    case "fetch":
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="M4.5 11.5 11.5 4.5M6 4.5h5.5V10" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    default:
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+          <circle cx="8" cy="8" r="4.5" />
+        </svg>
+      );
+  }
+}
+
 function resultOf(r: TraceRow, over: boolean): React.ReactNode {
   if (stepStopped(r, over)) return <span className="sx-stopped">stopped</span>;
   if (r.status === "pending" || r.status === "running") return <span className="sx-run-st">running</span>;
@@ -846,29 +900,81 @@ function resultOf(r: TraceRow, over: boolean): React.ReactNode {
     const create = r.diff.removed === 0 && r.diff.lines.every((l) => l.kind === "add");
     return create ? <span className="plus">+{r.diff.added}</span> : <><span className="plus">+{r.diff.added}</span> <span className="minus">−{r.diff.removed}</span></>;
   }
-  if (r.kind === "thought") return <span className="sx-ok">–</span>;
+  if (r.kind === "thought") return <span className="sx-ok">trace</span>;
   if (r.kind === "read" && r.output) return `${r.output.split("\n").filter(Boolean).length} ln`;
   return <span className="sx-ok">ok</span>;
 }
 
 const TraceStepRow = memo(
   function TraceStepRow({ r, turn, lastT, over }: { r: TraceRow; turn: Turn; lastT: number; over: boolean }) {
+    const [open, setOpen] = useState(false);
     const g = ganttOf(r, turn, lastT);
     const dur = (r.endMs ?? turn.endT ?? lastT) - r.startMs;
     const th = r.kind === "thought" || r.kind === "think";
     const lv = r.endMs == null && !over;
+    const isCreate = r.kind === "edit" && !!r.diff && r.diff.removed === 0 && r.diff.lines.every((l) => l.kind === "add");
+    const hasExtraCmd = !th && !!r.title && r.title !== r.target;
+    const inspectable = !!r.output || !!r.diff || hasExtraCmd || (th && r.title.trim().length > 0);
+    const offsetMs = Math.max(0, r.startMs - turn.startT);
+
     return (
-      <div role="row" className={`row${th ? " th" : ""}${lv ? " lv" : ""}`}>
-        <span role="cell" className="a">{pad2(r.n)}</span>
-        <span role="cell" className={`sk${th ? " dim" : ""}`}>{stepOf(r)}</span>
-        {r.kind === "thought"
-          ? <span role="cell" className="tg it" title={r.title}>{r.title}</span>
-          : <span role="cell" className="tg" title={r.title}>{r.target}</span>}
-        <span role="cell" className="tc">
-          <span className="sx-trk" aria-hidden="true"><i className={lv ? "lv" : undefined} style={{ left: `${g.left * 100 * (1 - g.width)}%`, width: `${g.width * 100}%` }} /></span>
-          <span className="dur">{seconds(Math.max(0, dur))}</span>
-        </span>
-        <span role="cell" className="r">{resultOf(r, over)}</span>
+      <div className={`sx-step-wrap${open ? " is-open" : ""}`}>
+        <div
+          role="row"
+          className={`row${th ? " th" : ""}${lv ? " lv" : ""}${inspectable ? " clickable" : ""}`}
+          data-kind={isCreate ? "create" : r.kind}
+          tabIndex={inspectable ? 0 : undefined}
+          aria-expanded={inspectable ? open : undefined}
+          onClick={inspectable ? () => setOpen((v) => !v) : undefined}
+          onKeyDown={inspectable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((v) => !v); } } : undefined}
+        >
+          <span role="cell" className="a">{pad2(r.n)}</span>
+          <span role="cell" className={`sk${th ? " dim" : ""}`} data-kind={isCreate ? "create" : r.kind}>
+            <span className="sk-pill">
+              <ToolKindIcon kind={r.kind} create={isCreate} />
+              <span>{stepOf(r)}</span>
+            </span>
+          </span>
+          {th ? (
+            <span role="cell" className="tg it" title={r.title}>{r.title}</span>
+          ) : (
+            <span role="cell" className="tg" title={r.title || r.target}>
+              <span className="tg-main">{r.target}</span>
+              {hasExtraCmd && <span className="tg-cmd">{r.title}</span>}
+            </span>
+          )}
+          <span role="cell" className="tc">
+            <span className="sx-trk" aria-hidden="true"><i className={lv ? "lv" : undefined} style={{ left: `${g.left * 100 * (1 - g.width)}%`, width: `${g.width * 100}%` }} /></span>
+            <span className="dur">{seconds(Math.max(0, dur))}</span>
+          </span>
+          <span role="cell" className="r">
+            {resultOf(r, over)}
+            {inspectable && (
+              <svg className={`sx-step-chev${open ? " on" : ""}`} width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <path d="M6 4l4 4-4 4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            )}
+          </span>
+        </div>
+        {open && inspectable && (
+          <div className="sx-step-drawer" role="region" aria-label={`Step ${pad2(r.n)} details`}>
+            <div className="sd-head">
+              <span className="sd-tag">{stepOf(r).toUpperCase()} · #{pad2(r.n)}</span>
+              {!th && r.title && <code className="sd-cmd">{r.title}</code>}
+              <span className="sd-time">+{seconds(offsetMs)} → {seconds(Math.max(0, dur))}</span>
+            </div>
+            {th && r.title && <div className="sd-thought">{r.title}</div>}
+            {!th && r.output && <pre className="sd-out">{r.output}</pre>}
+            {!th && r.diff && (
+              <div className="sd-diff">
+                <DiffLines lines={r.diff.lines} limit={16} />
+              </div>
+            )}
+            {!th && !r.output && !r.diff && (
+              <div className="sd-meta">Target: <code>{r.target}</code> · Status: <b>{r.status}</b></div>
+            )}
+          </div>
+        )}
       </div>
     );
   },
@@ -948,6 +1054,19 @@ const SessionInFrameLive = memo(function SessionInFrameLive({
   return <InFrameLiveTurn startedAt={startedAt} lastT={log?.lastT ?? 0} activity={activity} streaming={streaming} />;
 });
 
+function EffortBars({ bars }: { bars: 1 | 2 | 3 | 4 }) {
+  return (
+    <span className="sx-ebars" aria-hidden="true">
+      {[1, 2, 3, 4].map((n) => (
+        <i key={n} className={n <= bars ? "on" : undefined} style={{ height: `${4 + n * 2}px` }} />
+      ))}
+    </span>
+  );
+}
+
+const EFFORT_TIERS: EffortTier[] = ["low", "medium", "high", "xhigh"];
+const EFFORT_SPECS_LABEL: Record<EffortTier, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "xHigh" };
+
 // ---- composer --------------------------------------------------------------------------------
 const Composer = memo(
   function Composer({ summary, log, routes, route }: { summary: SessionRow; log: SessionState | undefined; routes: Route[]; route: Route | null }) {
@@ -955,8 +1074,18 @@ const Composer = memo(
     const [text, setText] = useState("");
     const [queued, setQueued] = useState(0);
     const [menu, setMenu] = useState(false);
+    const [effortOpen, setEffortOpen] = useState(false);
+    const [effortOverride, setEffortOverride] = useState<EffortTier | null>(() => {
+      try {
+        const v = localStorage.getItem(`aura-effort:${summary.id}`);
+        return v === "low" || v === "medium" || v === "high" || v === "xhigh" ? v : null;
+      } catch {
+        return null;
+      }
+    });
     const pending = usePending();
     useEscape(menu, () => setMenu(false));
+    useEscape(effortOpen, () => setEffortOpen(false));
     const streaming = summary.status === "streaming" || summary.status === "waiting";
     const ta = useRef<HTMLTextAreaElement>(null);
     const prompts = log?.counts.user_prompt ?? 0;
@@ -965,6 +1094,15 @@ const Composer = memo(
       if (prompts > seen.current && queued > 0) setQueued((q) => Math.max(0, q - (prompts - seen.current)));
       seen.current = prompts;
     }, [prompts, queued]);
+
+    useEffect(() => {
+      try {
+        const v = localStorage.getItem(`aura-effort:${summary.id}`);
+        setEffortOverride(v === "low" || v === "medium" || v === "high" || v === "xhigh" ? v : null);
+      } catch {
+        setEffortOverride(null);
+      }
+    }, [summary.id]);
 
     const avg = useMemo(() => {
       const turns = log?.turns.filter((t) => t.costUsd != null) ?? [];
@@ -976,6 +1114,50 @@ const Composer = memo(
       : `Next turn ${usd(avg, true)} API value, $0 charged`;
     const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
     const where = route?.group ?? route?.where ?? "";
+
+    const detectedTier = useMemo(
+      () => detectEffortTier(route?.id ?? summary.route, model, log?.reasoningEffort),
+      [route?.id, summary.route, model, log?.reasoningEffort],
+    );
+    const activeTier: EffortTier = effortOverride ?? detectedTier;
+    const effortSpec = useMemo(() => effortSpecOf(summary.agent, activeTier), [summary.agent, activeTier]);
+
+    const { totalOut, totalThink, thinkShare } = useMemo(() => {
+      const ts = log?.turns ?? [];
+      let o = 0;
+      let th = 0;
+      for (const t of ts) {
+        const lv = log ? liveOf(log, t) : { out: t.usage.output, think: t.usage.thought };
+        o += lv.out;
+        th += lv.think;
+      }
+      return { totalOut: o, totalThink: th, thinkShare: o > 0 ? Math.min(100, Math.round((th / o) * 100)) : 0 };
+    }, [log]);
+
+    const selectEffort = (tier: EffortTier) => {
+      setEffortOverride(tier);
+      try { localStorage.setItem(`aura-effort:${summary.id}`, tier); } catch { /* ignore */ }
+      try { window.dispatchEvent(new CustomEvent("aura:effort", { detail: { sessionId: summary.id, tier } })); } catch { /* ignore */ }
+      const baseFamily = model.replace(/\s*\(effort[^)]*\)/i, "").replace(/-(low|medium|high|xhigh)\b/i, "").trim().toLowerCase();
+      const sibling = routes.find((r) => {
+        if (r.health === "down" || r.disabled) return false;
+        const m = r.model.toLowerCase();
+        const id = r.id.toLowerCase();
+        return m.includes(baseFamily) && (id.includes(`-${tier}`) || m.includes(`effort ${tier}`));
+      });
+      if (sibling && sibling.id !== summary.route) {
+        void pending.run(`route:${sibling.id}`, async () => {
+          try {
+            await api.setModel(summary.id, sibling.id);
+            say(`Effort → ${EFFORT_SPECS_LABEL[tier]} (${sibling.model})`);
+          } catch {
+            say(`Effort → ${EFFORT_SPECS_LABEL[tier]} (${effortSpecOf(summary.agent, tier).budgetLabel})`);
+          }
+        });
+      } else {
+        say(`Effort → ${EFFORT_SPECS_LABEL[tier]} (${effortSpecOf(summary.agent, tier).budgetLabel})`);
+      }
+    };
 
     const send = (steer: boolean) => {
       const t = text.trim();
@@ -1008,13 +1190,81 @@ const Composer = memo(
     return (
       <section className="sx-comp" aria-label="Message">
         <div className="top">
-          <button type="button" className="sx-rsel" aria-haspopup="listbox" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
+          <button type="button" className="sx-rsel" aria-haspopup="listbox" aria-expanded={menu} onClick={() => { setEffortOpen(false); setMenu((m) => !m); }}>
             <span className="sx-ring ok" style={{ width: 8, height: 8 }} /><BrandIcon kind="model" id={model} size={16} />{model}{where ? ` · ${where}` : ""} <Chip billing={summary.billing} />
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
+          </button>
+          <button
+            type="button"
+            className={`sx-effort-btn${effortOpen ? " on" : ""}`}
+            data-tier={activeTier}
+            data-testid="effort-control"
+            aria-haspopup="dialog"
+            aria-expanded={effortOpen}
+            title={`Reasoning effort: ${effortSpec.label} (${effortSpec.budgetLabel}) — click to adjust & inspect technical impact`}
+            onClick={() => { setMenu(false); setEffortOpen((o) => !o); }}
+          >
+            <EffortBars bars={effortSpec.bars} />
+            <span className="ef-k">Effort</span>
+            <b className="ef-v">{effortSpec.shortLabel}</b>
+            <span className="ef-b code">{effortSpec.budgetLabel}</span>
           </button>
           <span className="nt">{note}</span>
           {queued > 0 && <span className="q lbl" role="status">{queued} queued</span>}
         </div>
+        {effortOpen && (
+          <div className="sx-effort-pop" role="dialog" aria-label="Model reasoning effort & technical impact" data-testid="effort-popover">
+            <div className="ef-pop-hd">
+              <div>
+                <div className="ef-pop-title">Reasoning effort · <b>{effortSpec.label}</b></div>
+                <div className="ef-pop-sub">Controls pre-action thinking budget, wire parameters, TTFT latency & plan-bar burn</div>
+              </div>
+              <span className="ef-badge code" data-tier={activeTier}>{effortSpec.budgetLabel}</span>
+            </div>
+            <div className="ef-seg" role="radiogroup" aria-label="Effort tier">
+              {EFFORT_TIERS.map((t) => {
+                const sp = effortSpecOf(summary.agent, t);
+                const on = t === activeTier;
+                return (
+                  <button
+                    key={t}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    className={on ? "on" : undefined}
+                    data-tier={t}
+                    onClick={() => selectEffort(t)}
+                  >
+                    <span className="r1"><EffortBars bars={sp.bars} /><b>{sp.shortLabel}</b></span>
+                    <span className="r2 code">{sp.budgetLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <dl className="ef-specs">
+              <div>
+                <dt>Wire protocol</dt>
+                <dd className="code">{effortSpec.wireProtocol}</dd>
+              </div>
+              <div>
+                <dt>Billing & quota</dt>
+                <dd>{effortSpec.billingNote}</dd>
+              </div>
+              <div>
+                <dt>Latency & TTFT</dt>
+                <dd>{effortSpec.latencyNote}</dd>
+              </div>
+              <div>
+                <dt>Compaction</dt>
+                <dd>{effortSpec.compactionNote}</dd>
+              </div>
+            </dl>
+            <div className="ef-foot">
+              <span>Session reasoning ratio: <b>✻ {tokens(totalThink)} think</b> / <b>↓ {tokens(totalOut)} out</b> ({thinkShare}%)</span>
+              <button type="button" className="btn sm" onClick={() => setEffortOpen(false)}>Done</button>
+            </div>
+          </div>
+        )}
         {menu && (
           <div className="menu" role="listbox" aria-label="Switch route">
             {choices.map((r) => (
@@ -1194,6 +1444,36 @@ const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; l
   const sampleLen = turn?.samples.length ?? 0;
   const lastSample = sampleLen > 0 ? turn?.samples[sampleLen - 1] : undefined;
   const spark = useMemo(() => sparkPoints(turn, 76, 16), [turn?.n, sampleLen, lastSample?.t, lastSample?.out]);
+  const [effortTier, setEffortTier] = useState<EffortTier>(() => {
+    try {
+      const v = localStorage.getItem(`aura-effort:${summary.id}`);
+      if (v === "low" || v === "medium" || v === "high" || v === "xhigh") return v;
+    } catch { /* ignore */ }
+    return detectEffortTier(summary.route, summary.label, log.reasoningEffort);
+  });
+  useEffect(() => {
+    const sync = (e?: Event) => {
+      const ce = e as CustomEvent<{ sessionId: string; tier: EffortTier }> | undefined;
+      if (ce?.detail?.sessionId === summary.id && ce.detail.tier) {
+        setEffortTier(ce.detail.tier);
+        return;
+      }
+      try {
+        const v = localStorage.getItem(`aura-effort:${summary.id}`);
+        if (v === "low" || v === "medium" || v === "high" || v === "xhigh") {
+          setEffortTier(v);
+          return;
+        }
+      } catch { /* ignore */ }
+      setEffortTier(detectEffortTier(summary.route, summary.label, log.reasoningEffort));
+    };
+    sync();
+    window.addEventListener("aura:effort", sync);
+    return () => window.removeEventListener("aura:effort", sync);
+  }, [summary.id, summary.route, summary.label, log.reasoningEffort]);
+  const effortSpec = useMemo(() => effortSpecOf(summary.agent, effortTier), [summary.agent, effortTier]);
+  const thinkShare = outTok > 0 ? Math.min(100, Math.round((thinkTok / outTok) * 100)) : 0;
+
   return (
     <div className="sx-sec">
       <div className="sx-sh">
@@ -1213,6 +1493,15 @@ const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; l
           </span>
         </div>
         <div className="sx-kv"><span>First token</span><b>{first != null ? `${first.toFixed(1)} s` : "–"}</b></div>
+      </div>
+      <div className="sx-effort-readout" data-tier={effortTier}>
+        <div className="er-top">
+          <span className="er-lbl"><EffortBars bars={effortSpec.bars} />Effort · <b>{effortSpec.shortLabel}</b> <span className="code">({effortSpec.budgetLabel})</span></span>
+          <span className="er-ratio code">{thinkShare}% reasoning share</span>
+        </div>
+        <div className="er-bar" aria-hidden="true">
+          <i className="th" style={{ width: `${thinkShare}%` }} />
+        </div>
       </div>
     </div>
   );

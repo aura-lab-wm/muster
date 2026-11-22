@@ -250,4 +250,23 @@ describe("in-frame coding agent live phase transition view (liveActivityOf)", ()
     });
     expect(aDone.stages.every((st) => st.status === "done")).toBe(true);
   });
+
+  it("resolves model reasoning effort tiers and driver-specific technical specs", () => {
+    expect(E.detectEffortTier("claude-opus-5-5[1m]", "Opus 5.5 [1M]", null)).toBe("high");
+    expect(E.detectEffortTier("gpt-6-astra", "gpt-6-astra (effort high)", null)).toBe("high");
+    expect(E.detectEffortTier("gemini-4-carbon-medium", "Gemini 4 Carbon", null)).toBe("medium");
+    expect(E.detectEffortTier("haiku", "Haiku 5.5", null)).toBe("low");
+    expect(E.detectEffortTier("grok-4.7", "grok-4.7", "xhigh")).toBe("xhigh");
+
+    const claudeHigh = E.effortSpecOf("claude", "high");
+    expect(claudeHigh.budgetTokens).toBe(31999);
+    expect(claudeHigh.wireProtocol).toContain("budget_tokens: 31999");
+
+    const codexMed = E.effortSpecOf("codex", "medium");
+    expect(codexMed.wireProtocol).toContain('reasoningEffort: "medium"');
+
+    const acpXhigh = E.effortSpecOf("grok", "xhigh");
+    expect(acpXhigh.wireProtocol).toContain("session/set_config_option");
+    expect(acpXhigh.bars).toBe(4);
+  });
 });
