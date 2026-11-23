@@ -27,14 +27,19 @@ import { sectionAtBoundary } from "./context/sectionAtBoundary";
 const loadTrajectory = () => import("./context/Trajectory").then(m => ({ default: m.Trajectory }));
 const loadInventory = () => import("./context/Inventory").then(m => ({ default: m.Inventory }));
 const loadContextHistory = () => import("./context/ContextHistory").then(m => ({ default: m.ContextHistory }));
-/** Fetch the three section chunks ahead of the click (a failed fetch is retried by the real render, so it is dropped here). */
+const loadCacheLab = () => import("./context/CacheLab").then(m => ({ default: m.CacheLab }));
+const loadPatcherBridge = () => import("./context/PatcherBridge").then(m => ({ default: m.PatcherBridge }));
+/** Fetch the inspector section chunks ahead of the click (a failed fetch is retried by the real render, so it is dropped here). */
 const preloadInspectorChunks = () => {
-  for (const load of [loadTrajectory, loadContextHistory, loadInventory]) load().catch(() => undefined);
+  for (const load of [loadTrajectory, loadContextHistory, loadInventory, loadCacheLab, loadPatcherBridge]) load().catch(() => undefined);
 };
 const Trajectory = lazy(loadTrajectory);
 const Inventory = lazy(loadInventory);
 const ContextHistory = lazy(loadContextHistory);
-const inspectorTabs = { overview: "Overview", trajectory: "Trajectory", history: "Context history", inventory: "Latest inventory" } as const;
+const CacheLab = lazy(loadCacheLab);
+const PatcherBridge = lazy(loadPatcherBridge);
+const PATCHER_SUPPORTED_AGENTS = new Set(["claude", "codex", "qwen", "kimi", "agy", "grok"]);
+const inspectorTabs = { overview: "Overview", trajectory: "Trajectory", history: "Context history", inventory: "Latest inventory", cache: "Cache & patcher" } as const;
 type InspectorTab = keyof typeof inspectorTabs;
 
 type SectionName = Exclude<InspectorTab, "overview">;
@@ -115,6 +120,16 @@ export function ContextScreen({ id }: { id: string }) {
   const [changeId, setChangeId] = useState<number>();
   const [jump, setJump] = useState<Jump>({ target: "trajectory", serial: 0 });
   const [navigationKey, setNavigationKey] = useState(0);
+  const [simDelta, setSimDelta] = useState<{ delta: number; label: string; seq: number } | null>(null);
+  const cacheSectionRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { setSimDelta(null); }, [id]);
+  const onSimulateDelta = useCallback((delta: number, label: string) => {
+    setSimDelta(prev => ({ delta, label, seq: (prev?.seq ?? 0) + 1 }));
+    requestAnimationFrame(() => {
+      const sim = cacheSectionRef.current?.querySelector<HTMLElement>("[data-cache-sim], .cl-sim-body") ?? cacheSectionRef.current;
+      sim?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }, []);
   const goTo = useCallback((next: InspectorTab) => {
     setTab(next);
     if (next !== "overview") setJump(old => ({ target: next, serial: old.serial + 1 }));
@@ -175,10 +190,31 @@ export function ContextScreen({ id }: { id: string }) {
   const totalTurns = logTurns ?? turn ?? null;
   const changeCount = changes.report?.events?.length ?? null;
   const skillCount = view?.latest?.skills?.count ?? null;
+  const cachePct = core && core.cache != null && core.total > 0 ? Math.round((core.cache * 100) / core.total) : null;
+  const cacheBusts = (() => {
+    const pts = view?.series;
+    if (!pts || pts.length < 2) return 0;
+    let busts = 0;
+    let prevCache: number | null = null;
+    for (const p of pts) {
+      if (p.cache_read == null) continue;
+      if (prevCache != null && prevCache >= 1000 && p.cache_read < prevCache * 0.5) busts++;
+      prevCache = p.cache_read;
+    }
+    return busts;
+  })();
+  const cacheBadge = cacheBusts > 0
+    ? `${cacheBusts} ${cacheBusts === 1 ? "bust" : "busts"}`
+    : cachePct != null
+      ? `${cachePct}%`
+      : core?.cache != null
+        ? tokens(core.cache)
+        : undefined;
   const tabBadges: Partial<Record<InspectorTab, string>> = {
     trajectory: totalTurns != null && totalTurns > 0 ? `${totalTurns} ${totalTurns === 1 ? "turn" : "turns"}` : undefined,
     history: changeCount != null && changeCount > 0 ? `${changeCount} ${changeCount === 1 ? "change" : "changes"}` : view?.series.length ? `${view.series.length} pts` : undefined,
     inventory: skillCount != null ? `${skillCount.toLocaleString()} skills` : undefined,
+    cache: cacheBadge,
   };
   const limitTokens = core && core.max > 0 ? core.max : fallbackMax && fallbackMax > 0 ? fallbackMax : null;
   const usedLabel = core ? tokens(core.total) : "–";
@@ -186,7 +222,6 @@ export function ContextScreen({ id }: { id: string }) {
   const pctLabel = pct != null ? `${pct < 1 && pct > 0 ? "<1" : Math.round(pct)}%` : null;
   const measuredPct = core && core.total > 0 ? Math.round((core.measured * 100) / core.total) : 100;
   const allMeasured = !!core && core.measured >= core.total;
-  const cachePct = core && core.cache != null && core.total > 0 ? Math.round((core.cache * 100) / core.total) : null;
 
   return (
     <EditProvider value={edit}>
@@ -212,12 +247,13 @@ export function ContextScreen({ id }: { id: string }) {
               <RefreshIcon />{busy ? "Refreshing…" : "Refresh"}
             </button>
           </div>
-          <div className="ci-bar">
+          <div className="ci-bar" style={{ gap: "8px 10px" }}>
             <nav className="ci-tabs" aria-label="Session inspector" onPointerEnter={preloadInspectorChunks} onFocus={preloadInspectorChunks}>
               {(Object.keys(inspectorTabs) as InspectorTab[]).map(key => (
                 <button
                   key={key}
                   type="button"
+                  style={{ padding: "0 9px", gap: 5 }}
                   data-badge={tabBadges[key]}
                   aria-current={tab === key ? (key === "overview" ? "page" : "location") : undefined}
                   onClick={() => goTo(key)}
@@ -226,9 +262,9 @@ export function ContextScreen({ id }: { id: string }) {
                 </button>
               ))}
             </nav>
-            <div className="ci-horizon" title="Live session token budget and cache telemetry">
+            <div className="ci-horizon" style={{ gap: 8, padding: "3px 8px" }} title="Live session token budget and cache telemetry">
               {core ? (
-                <span className="ci-mini-tape cs-tape" aria-hidden="true">
+                <span className="ci-mini-tape cs-tape" style={{ width: 76 }} aria-hidden="true">
                   {core.layers.map((layer) => {
                     const denom = Math.max(core.max, core.total, 1);
                     return (
@@ -244,7 +280,7 @@ export function ContextScreen({ id }: { id: string }) {
                   )}
                 </span>
               ) : (
-                <span className="ci-mini-tape cs-tape standby" aria-hidden="true">
+                <span className="ci-mini-tape cs-tape standby" style={{ width: 76 }} aria-hidden="true">
                   <span className="cs-seg st-b" />
                   <span className="cs-seg st-d" />
                   <span className="cs-seg st-t" />
@@ -284,6 +320,30 @@ export function ContextScreen({ id }: { id: string }) {
             history: <ContextHistory changes={changes} changeId={changeId} changeAt={changeAt} navigationKey={navigationKey}
               view={view} turn={selectedTurn} onTurn={setSelectedTurn} onTrajectory={onTrajectory} />,
             inventory: <Inventory id={id} view={view} who={agentName} />,
+            cache: (
+              <div ref={cacheSectionRef} className="ci-stack">
+                <CacheLab
+                  sessionId={id}
+                  agent={agentId}
+                  model={modelName || view?.latest?.model || null}
+                  view={view}
+                  externalSimDelta={simDelta}
+                />
+                {PATCHER_SUPPORTED_AGENTS.has(agentId.toLowerCase()) ? (
+                  <PatcherBridge agent={agentId} onSimulateDelta={onSimulateDelta} />
+                ) : (
+                  <section className="cx-card" aria-label="agent-patcher workbench">
+                    <div className="cx-ct">
+                      <span className="lab">Prompt patcher</span>
+                      <span className="sum">{agentName}</span>
+                    </div>
+                    <p className="ci-sub" style={{ margin: "6px 0 0" }}>
+                      <code>agent-patcher</code> currently targets Claude Code, Codex, Qwen Code, Kimi Code, Antigravity (AGY), and Grok. Prompt block patching is not available for {agentName}.
+                    </p>
+                  </section>
+                )}
+              </div>
+            ),
           }} />
         </Suspense>}
       </main>

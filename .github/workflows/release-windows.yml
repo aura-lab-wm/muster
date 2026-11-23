@@ -1,0 +1,229 @@
+name: release-windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version override (defaults to apps/desktop/tauri.conf.json version)"
+        required: false
+        type: string
+      prerelease:
+        description: "Publish as GitHub prerelease"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows-x86_64:
+    name: release-windows (x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Determine release metadata
+        id: meta
+        run: |
+          CONF_VER="$(python -c 'import json; print(json.load(open("apps/desktop/tauri.conf.json"))["version"])')"
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VERSION="${TAG#v}"
+          else
+            VERSION="${{ github.event.inputs.version }}"
+            VERSION="${VERSION:-$CONF_VER}"
+            VERSION="${VERSION#v}"
+            TAG="v${VERSION}"
+          fi
+          BASE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "base_url=${BASE_URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "apps/desktop -> apps/desktop/target"
+          shared-key: release-windows-x86_64
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Tauri CLI
+        run: npm install --global @tauri-apps/cli@^2 && tauri --version
+
+      - name: Build web frontend (web/dist)
+        working-directory: web
+        run: npm ci && npm run build
+
+      - name: Lint and unit test desktop crate
+        working-directory: apps/desktop
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build Windows MSI installer
+        working-directory: apps/desktop
+        env:
+          AURA_APP_VERSION: ${{ steps.meta.outputs.version }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          python - "$VERSION" <<'PYEOF'
+          import json
+          import sys
+          from pathlib import Path
+
+          conf_path = Path("tauri.conf.json")
+          cfg = json.loads(conf_path.read_text(encoding="utf-8"))
+          cfg["version"] = sys.argv[1]
+          conf_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          PYEOF
+          tauri build --bundles msi
+
+      - name: Selftest staged release binary (headless)
+        working-directory: apps/desktop
+        run: |
+          BIN="target/release/aura-ai.exe"
+          "$BIN" --version
+          "$BIN" --selftest > selftest.out 2>&1
+          cat selftest.out
+          grep -q "^server: aura-server on " selftest.out
+
+      - name: Stage MSI, compute SHA-256 checksums, and generate Windows OTA manifest
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          BASE_URL: ${{ steps.meta.outputs.base_url }}
+        run: |
+          mkdir -p dist
+          MSI_SRC="$(find apps/desktop/target/release/bundle/msi -maxdepth 1 -type f -name '*.msi' | head -n 1)"
+          if [[ -z "$MSI_SRC" || ! -f "$MSI_SRC" ]]; then
+            echo "ERROR: Built MSI installer not found under apps/desktop/target/release/bundle/msi" >&2
+            exit 1
+          fi
+          MSI_NAME="AURA-${VERSION}-x86_64.msi"
+          cp "$MSI_SRC" "dist/${MSI_NAME}"
+
+          python - "$VERSION" "$TAG" "$BASE_URL" "dist/${MSI_NAME}" "dist/SHA256SUMS-windows.txt" "dist/latest-windows.json" <<'PYEOF'
+          import hashlib
+          import json
+          import sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          version, tag, base_url, msi_path_s, sums_path_s, manifest_path_s = sys.argv[1:7]
+          msi_path = Path(msi_path_s)
+          h = hashlib.sha256()
+          with msi_path.open("rb") as f:
+              while chunk := f.read(1024 * 1024):
+                  h.update(chunk)
+          digest = h.hexdigest()
+
+          Path(sums_path_s).write_text(f"{digest}  {msi_path.name}\n", encoding="utf-8")
+
+          base = base_url.rstrip("/")
+          msi_url = f"{base}/{msi_path.name}"
+          payload = {
+              "version": version,
+              "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "notes": f"AURA {tag} Windows x86_64 release",
+              "platforms": {
+                  "windows-x86_64": {
+                      "url": msi_url,
+                      "sha256": digest,
+                      "msi_url": msi_url,
+                      "msi_sha256": digest,
+                  }
+              },
+          }
+          Path(manifest_path_s).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+          print(f"MSI: {msi_path.name}")
+          print(f"SHA256: {digest}")
+          PYEOF
+
+          (cd dist && sha256sum -c SHA256SUMS-windows.txt)
+          cat dist/latest-windows.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aura-windows-x86_64-${{ steps.meta.outputs.tag }}
+          if-no-files-found: error
+          path: |
+            dist/AURA-*.msi
+            dist/SHA256SUMS-windows.txt
+            dist/latest-windows.json
+
+      - name: Create or update GitHub Release and upload Windows assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ github.event.inputs.prerelease || false }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            RELEASE_ARGS=(
+              "$TAG"
+              --title "AURA v${VERSION}"
+              --target "$GITHUB_SHA"
+              --generate-notes
+            )
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              RELEASE_ARGS+=(--prerelease)
+            fi
+            if ! gh release create "${RELEASE_ARGS[@]}"; then
+              # Tolerate concurrent release creation by a sibling platform workflow.
+              gh release view "$TAG" >/dev/null
+            fi
+          fi
+
+          # Merge windows-x86_64 entry into existing latest.json if already uploaded (e.g. by macOS release)
+          if gh release download "$TAG" -p "latest.json" -D dist --clobber >/dev/null 2>&1; then
+            python - dist/latest.json dist/latest-windows.json <<'PYEOF'
+          import json
+          import sys
+          from pathlib import Path
+
+          existing_path, win_path = Path(sys.argv[1]), Path(sys.argv[2])
+          existing = json.loads(existing_path.read_text(encoding="utf-8"))
+          win = json.loads(win_path.read_text(encoding="utf-8"))
+          platforms = existing.get("platforms", {})
+          if not isinstance(platforms, dict):
+              platforms = {}
+          platforms.update(win.get("platforms", {}))
+          existing["platforms"] = platforms
+          existing_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+          PYEOF
+          else
+            cp dist/latest-windows.json dist/latest.json
+          fi
+
+          gh release upload "$TAG" \
+            dist/AURA-*.msi \
+            dist/SHA256SUMS-windows.txt \
+            dist/latest-windows.json \
+            dist/latest.json \
+            --clobber

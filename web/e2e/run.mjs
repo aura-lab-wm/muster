@@ -848,7 +848,7 @@ try {
   const sections = cx.locator(".ci-sections");
   const skillSearch = sections.getByRole("searchbox", { name: "Search skills" });
   await skillSearch.fill("commit");
-  assert.equal(await sections.locator(":scope > section").count(), 3);
+  assert.equal(await sections.locator(":scope > section").count(), 4);
   await inspectorNav.getByRole("button", { name: "Context history" }).click();
   await until(async () => sections.locator('[data-section="history"]').evaluate(el =>
     Math.abs(el.getBoundingClientRect().top - el.parentElement.getBoundingClientRect().top) < 4), "jump to history");

@@ -3,11 +3,13 @@
 //! Security invariants:
 //! - Only `https://` URLs (with HTTPS-only redirects) or `http://127.0.0.1` / `http://localhost`
 //!   (local test servers, no redirects) are permitted for manifest checks and artifact downloads.
-//! - Downloaded update archives are verified against the manifest's exact SHA-256 hex digest using
-//!   pure-Rust `sha2::Sha256` + constant-time comparison, failing closed on any mismatch.
+//! - Downloaded update artifacts (macOS `.app.tar.gz`, Windows `.msi` / `.zip`, Linux archives)
+//!   are verified against the manifest's exact SHA-256 hex digest using pure-Rust `sha2::Sha256`
+//!   + constant-time comparison, failing closed on any mismatch.
 //! - Tar entries are inspected before extraction to reject path traversal (`..`), absolute paths,
 //!   backslashes, embedded newlines, symlinks, hardlinks, device nodes, FIFOs, and any path outside
-//!   `AURA.app`.
+//!   `AURA.app`. Windows `.msi` installers are verified against the OLE2 compound binary header,
+//!   and `.zip` archives are inspected against central-directory traversal and symlinks.
 
 use crate::api::blocking;
 use crate::util::{bad, conflict, ct_eq, err, now_rfc3339, read_plain_file};
@@ -75,6 +77,8 @@ struct PersistedUpdateState {
     error: Option<String>,
     #[serde(default)]
     staged_version: Option<String>,
+    #[serde(default)]
+    staged_artifact: Option<String>,
 }
 
 impl Default for PersistedUpdateState {
@@ -90,6 +94,7 @@ impl Default for PersistedUpdateState {
             status: default_idle(),
             error: None,
             staged_version: None,
+            staged_artifact: None,
         }
     }
 }
@@ -449,8 +454,145 @@ fn updates_path(aura_home: &Path) -> PathBuf {
     aura_home.join("updates.json")
 }
 
-fn staged_app_path(aura_home: &Path) -> PathBuf {
-    aura_home.join("updates").join("staged").join("AURA.app")
+fn staged_root_dir(aura_home: &Path) -> PathBuf {
+    aura_home.join("updates").join("staged")
+}
+
+/// Canonical staged update artifact path for the current OS:
+/// - macOS: `<aura_home>/updates/staged/AURA.app`
+/// - Windows: `<aura_home>/updates/staged/AURA-setup.msi`
+/// - Linux/other: `<aura_home>/updates/staged`
+pub fn staged_artifact_path(aura_home: &Path) -> PathBuf {
+    let staged = staged_root_dir(aura_home);
+    if cfg!(target_os = "macos") {
+        staged.join("AURA.app")
+    } else if cfg!(target_os = "windows") {
+        staged.join("AURA-setup.msi")
+    } else {
+        staged
+    }
+}
+
+fn is_plain_staged_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0'])
+        && !name.chars().any(|c| c.is_control())
+}
+
+fn is_real_non_symlink(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| !m.file_type().is_symlink() && (m.is_dir() || m.is_file()))
+        .unwrap_or(false)
+}
+
+fn staged_artifact_exists(aura_home: &Path, staged_artifact: Option<&str>) -> bool {
+    let root = staged_root_dir(aura_home);
+    if let Some(name) = staged_artifact.filter(|n| is_plain_staged_name(n)) {
+        return is_real_non_symlink(&root.join(name));
+    }
+    let default_path = staged_artifact_path(aura_home);
+    if cfg!(target_os = "macos") {
+        std::fs::symlink_metadata(&default_path)
+            .map(|m| !m.file_type().is_symlink() && m.is_dir())
+            .unwrap_or(false)
+    } else if cfg!(target_os = "windows") {
+        is_real_non_symlink(&default_path)
+            || is_real_non_symlink(&root.join("AURA-update.zip"))
+            || std::fs::symlink_metadata(root.join("AURA.app"))
+                .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                .unwrap_or(false)
+    } else {
+        std::fs::read_dir(&default_path)
+            .ok()
+            .and_then(|mut it| it.next())
+            .is_some()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArtifactKind {
+    TarGz,
+    Msi,
+    Zip,
+}
+
+fn detect_artifact_kind(url: &str) -> ArtifactKind {
+    let path_only = url.split(&['?', '#'][..]).next().unwrap_or(url);
+    let lower = path_only.to_ascii_lowercase();
+    if lower.ends_with(".msi") {
+        ArtifactKind::Msi
+    } else if lower.ends_with(".zip") {
+        ArtifactKind::Zip
+    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
+        ArtifactKind::TarGz
+    } else if cfg!(target_os = "windows") {
+        ArtifactKind::Msi
+    } else {
+        ArtifactKind::TarGz
+    }
+}
+
+#[cfg(any(windows, test))]
+fn resolve_windows_system32_bin(system_root: Option<&std::ffi::OsStr>, exe: &str) -> PathBuf {
+    if let Some(root) = system_root.filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(root).join("System32").join(exe);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from(exe)
+}
+
+fn curl_bin() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR"));
+        resolve_windows_system32_bin(root.as_deref(), "curl.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("curl")
+    }
+}
+
+fn tar_bin() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR"));
+        resolve_windows_system32_bin(root.as_deref(), "tar.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("tar")
+    }
+}
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn apply_no_window_tokio(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+fn apply_no_window_std(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
 }
 
 fn load_state(aura_home: &Path) -> PersistedUpdateState {
@@ -460,7 +602,11 @@ fn load_state(aura_home: &Path) -> PersistedUpdateState {
     }
 }
 
-fn save_state(aura_home: &Path, state: &PersistedUpdateState) -> Result<(), String> {
+fn save_state_inner(
+    aura_home: &Path,
+    state: &mut PersistedUpdateState,
+    preserve_prefs: bool,
+) -> Result<(), String> {
     fsx::create_private_dir_all(aura_home).map_err(|e| format!("cannot create state dir: {e}"))?;
     let lock_file = fsx::private_open_options()
         .read(true)
@@ -472,6 +618,12 @@ fn save_state(aura_home: &Path, state: &PersistedUpdateState) -> Result<(), Stri
     lock_file
         .lock()
         .map_err(|e| format!("cannot lock updates state: {e}"))?;
+
+    if preserve_prefs {
+        let latest_prefs = load_state(aura_home);
+        state.channel = latest_prefs.channel;
+        state.auto_check = latest_prefs.auto_check;
+    }
 
     let mut temp = tempfile::NamedTempFile::new_in(aura_home)
         .map_err(|e| format!("cannot create updates temp file: {e}"))?;
@@ -496,6 +648,20 @@ fn save_state(aura_home: &Path, state: &PersistedUpdateState) -> Result<(), Stri
     Ok(())
 }
 
+fn save_state(aura_home: &Path, state: &PersistedUpdateState) -> Result<(), String> {
+    let mut copy = state.clone();
+    save_state_inner(aura_home, &mut copy, false)
+}
+
+/// Persist `state` while re-reading live `channel` and `auto_check` under the lock so concurrent
+/// `/updates/prefs` updates during a check or download are never clobbered.
+fn save_state_preserving_prefs(
+    aura_home: &Path,
+    state: &mut PersistedUpdateState,
+) -> Result<(), String> {
+    save_state_inner(aura_home, state, true)
+}
+
 fn to_doc(aura_home: &Path, persisted: &PersistedUpdateState) -> UpdateStatusDoc {
     let cur = current_version();
     let channel = if persisted.channel == "beta" {
@@ -509,7 +675,7 @@ fn to_doc(aura_home: &Path, persisted: &PersistedUpdateState) -> UpdateStatusDoc
         .and_then(|latest| is_newer_version(&cur, latest, &channel).ok())
         .unwrap_or(false);
 
-    let staged_exists = staged_app_path(aura_home).is_dir();
+    let staged_exists = staged_artifact_exists(aura_home, persisted.staged_artifact.as_deref());
     let status = match persisted.status.as_str() {
         "ready_to_restart" if staged_exists && update_available => "ready_to_restart",
         "ready_to_restart" if persisted.latest_version.is_some() && !update_available => {
@@ -562,7 +728,8 @@ fn to_doc(aura_home: &Path, persisted: &PersistedUpdateState) -> UpdateStatusDoc
 }
 
 async fn curl_fetch_bytes(url: &str, kind: UrlKind) -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::new(curl_bin());
+    apply_no_window_tokio(&mut cmd);
     cmd.args(["-fsS", "--connect-timeout", "10", "--max-time", "30"]);
     cmd.args(["--max-filesize", &MAX_MANIFEST_BYTES.to_string()]);
     match kind {
@@ -603,7 +770,8 @@ async fn curl_fetch_bytes(url: &str, kind: UrlKind) -> Result<Vec<u8>, String> {
 }
 
 async fn curl_download_file(url: &str, kind: UrlKind, dest: &Path) -> Result<(), String> {
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::new(curl_bin());
+    apply_no_window_tokio(&mut cmd);
     cmd.args([
         "-fsS",
         "--connect-timeout",
@@ -733,21 +901,212 @@ fn verify_extracted_tree_no_symlinks(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn verify_sha256_or_err(path: &Path, expected_sha: &str) -> Result<(), String> {
+    let actual_sha = sha256_file(path)?;
+    if !ct_eq(&actual_sha, expected_sha) {
+        return Err(format!(
+            "SHA-256 checksum mismatch (expected {}, got {})",
+            &expected_sha[..expected_sha.len().min(12)],
+            &actual_sha[..actual_sha.len().min(12)]
+        ));
+    }
+    Ok(())
+}
+
+fn remove_path_if_exists(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() && !m.file_type().is_symlink() => std::fs::remove_dir_all(path)
+            .map_err(|e| format!("cannot clear previous staged update: {e}")),
+        Ok(_) => std::fs::remove_file(path)
+            .map_err(|e| format!("cannot clear previous staged update: {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot stat previous staged update: {e}")),
+    }
+}
+
+fn stage_verified_file(aura_home: &Path, src: &Path, staged_name: &str) -> Result<String, String> {
+    let staged_root = staged_root_dir(aura_home);
+    fsx::create_private_dir_all(&staged_root)
+        .map_err(|e| format!("cannot create staged directory: {e}"))?;
+    let dest = staged_root.join(staged_name);
+    remove_path_if_exists(&dest)?;
+    if std::fs::rename(src, &dest).is_err() {
+        std::fs::copy(src, &dest).map_err(|e| format!("cannot stage {staged_name}: {e}"))?;
+    }
+    fsx::set_private_file(&dest).map_err(|e| format!("cannot tighten staged permissions: {e}"))?;
+    Ok(staged_name.to_string())
+}
+
+/// Validate that `path` starts with the OLE2 Compound Binary File signature shared by all `.msi`
+/// installers (`D0 CF 11 E0 A1 B1 1A E1`).
+fn validate_msi_header(path: &Path) -> Result<(), String> {
+    const OLE2_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    let mut f =
+        std::fs::File::open(path).map_err(|e| format!("cannot open downloaded MSI: {e}"))?;
+    let mut hdr = [0u8; 8];
+    f.read_exact(&mut hdr)
+        .map_err(|_| "downloaded MSI is truncated or empty".to_string())?;
+    if hdr != OLE2_MAGIC {
+        return Err("downloaded file is not a valid Windows MSI installer".to_string());
+    }
+    Ok(())
+}
+
+/// Inspect a `.zip` archive's End-of-Central-Directory and Central Directory headers in pure Rust:
+/// rejects empty archives, ZIP64 sentinels, spoofed EOCD comments, trailing uninspected central
+/// directory bytes, invalid UTF-8 entry names, path traversal (`..`), absolute paths, backslashes,
+/// drive prefixes (`:`), NUL/CR/LF bytes, and Unix/Darwin symlinks.
+pub fn validate_zip_file(path: &Path) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom};
+
+    let mut f =
+        std::fs::File::open(path).map_err(|e| format!("cannot open downloaded ZIP: {e}"))?;
+    let len = f
+        .metadata()
+        .map_err(|e| format!("cannot stat downloaded ZIP: {e}"))?
+        .len();
+    if len < 22 {
+        return Err("downloaded ZIP archive is truncated".to_string());
+    }
+
+    let tail_len = len.min(65_557) as usize;
+    f.seek(SeekFrom::End(-(tail_len as i64)))
+        .map_err(|e| format!("cannot seek downloaded ZIP: {e}"))?;
+    let mut tail = vec![0u8; tail_len];
+    f.read_exact(&mut tail)
+        .map_err(|e| format!("cannot read ZIP directory: {e}"))?;
+
+    let eocd_pos = (0..=tail.len() - 22)
+        .rev()
+        .find(|&i| {
+            if tail[i..i + 4] != [0x50, 0x4B, 0x05, 0x06] {
+                return false;
+            }
+            let comment_len = u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize;
+            i + 22 + comment_len == tail.len()
+        })
+        .ok_or_else(|| "downloaded file is not a valid ZIP archive".to_string())?;
+
+    let entries_on_disk = u16::from_le_bytes([tail[eocd_pos + 8], tail[eocd_pos + 9]]);
+    let entries_total_u16 = u16::from_le_bytes([tail[eocd_pos + 10], tail[eocd_pos + 11]]);
+    let cd_size_u32 = u32::from_le_bytes([
+        tail[eocd_pos + 12],
+        tail[eocd_pos + 13],
+        tail[eocd_pos + 14],
+        tail[eocd_pos + 15],
+    ]);
+    let cd_offset_u32 = u32::from_le_bytes([
+        tail[eocd_pos + 16],
+        tail[eocd_pos + 17],
+        tail[eocd_pos + 18],
+        tail[eocd_pos + 19],
+    ]);
+
+    if entries_on_disk == 0xFFFF
+        || entries_total_u16 == 0xFFFF
+        || cd_size_u32 == 0xFFFF_FFFF
+        || cd_offset_u32 == 0xFFFF_FFFF
+    {
+        return Err("ZIP64 archives are not supported".to_string());
+    }
+
+    let entries_total = entries_total_u16 as usize;
+    let cd_size = cd_size_u32 as usize;
+    let cd_offset = cd_offset_u32 as u64;
+    let eocd_file_offset = len - (tail.len() - eocd_pos) as u64;
+
+    if entries_total == 0 {
+        return Err("ZIP archive is empty".to_string());
+    }
+    if cd_size > 16 * 1024 * 1024 || cd_offset.saturating_add(cd_size as u64) > eocd_file_offset {
+        return Err("ZIP central directory bounds are invalid".to_string());
+    }
+
+    f.seek(SeekFrom::Start(cd_offset))
+        .map_err(|e| format!("cannot seek ZIP central directory: {e}"))?;
+    let mut cd = vec![0u8; cd_size];
+    f.read_exact(&mut cd)
+        .map_err(|e| format!("cannot read ZIP central directory: {e}"))?;
+
+    let mut pos = 0usize;
+    for _ in 0..entries_total {
+        if pos + 46 > cd.len() || cd[pos..pos + 4] != [0x50, 0x4B, 0x01, 0x02] {
+            return Err("ZIP central directory entry is corrupt".to_string());
+        }
+        let version_made_by = u16::from_le_bytes([cd[pos + 4], cd[pos + 5]]);
+        let name_len = u16::from_le_bytes([cd[pos + 28], cd[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([cd[pos + 30], cd[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([cd[pos + 32], cd[pos + 33]]) as usize;
+        let ext_attrs =
+            u32::from_le_bytes([cd[pos + 38], cd[pos + 39], cd[pos + 40], cd[pos + 41]]);
+
+        let name_start = pos + 46;
+        let name_end = name_start + name_len;
+        let next_pos = name_end + extra_len + comment_len;
+        if next_pos > cd.len() {
+            return Err("ZIP entry metadata exceeds central directory".to_string());
+        }
+
+        // Reject Unix (host OS == 3) and macOS/Darwin (host OS == 19) symlinks encoded in
+        // external file attributes.
+        let host_os = version_made_by >> 8;
+        if matches!(host_os, 3 | 19) && ((ext_attrs >> 16) & 0o170000) == 0o120000 {
+            return Err("ZIP archive contains a disallowed symlink".to_string());
+        }
+
+        let name = std::str::from_utf8(&cd[name_start..name_end])
+            .map_err(|_| "ZIP entry path is not valid UTF-8".to_string())?;
+        if name.is_empty() || name.contains(['\0', '\r', '\n', '\\', ':']) || name.starts_with('/')
+        {
+            return Err(format!(
+                "ZIP entry {name:?} contains illegal path characters"
+            ));
+        }
+        for part in name.split('/') {
+            if part == ".." {
+                return Err(format!("ZIP entry {name:?} contains path traversal"));
+            }
+        }
+        pos = next_pos;
+    }
+
+    if pos != cd.len() {
+        return Err("ZIP central directory has unexpected trailing bytes".to_string());
+    }
+
+    Ok(())
+}
+
+fn verify_and_stage_msi(
+    aura_home: &Path,
+    archive_path: &Path,
+    expected_sha: &str,
+) -> Result<String, String> {
+    verify_sha256_or_err(archive_path, expected_sha)?;
+    validate_msi_header(archive_path)?;
+    stage_verified_file(aura_home, archive_path, "AURA-setup.msi")
+}
+
+fn verify_and_stage_zip(
+    aura_home: &Path,
+    archive_path: &Path,
+    expected_sha: &str,
+) -> Result<String, String> {
+    verify_sha256_or_err(archive_path, expected_sha)?;
+    validate_zip_file(archive_path)?;
+    stage_verified_file(aura_home, archive_path, "AURA-update.zip")
+}
+
 fn verify_and_stage_tarball(
     aura_home: &Path,
     archive_path: &Path,
     expected_sha: &str,
 ) -> Result<(), String> {
-    let actual_sha = sha256_file(archive_path)?;
-    if !ct_eq(&actual_sha, expected_sha) {
-        return Err(format!(
-            "SHA-256 checksum mismatch (expected {}, got {})",
-            &expected_sha[..12],
-            &actual_sha[..12]
-        ));
-    }
+    verify_sha256_or_err(archive_path, expected_sha)?;
 
-    let list_tzf = std::process::Command::new("tar")
+    let mut list_tzf_cmd = std::process::Command::new(tar_bin());
+    apply_no_window_std(&mut list_tzf_cmd);
+    let list_tzf = list_tzf_cmd
         .arg("-tzf")
         .arg(archive_path)
         .output()
@@ -755,7 +1114,10 @@ fn verify_and_stage_tarball(
     if !list_tzf.status.success() {
         return Err("invalid tar.gz archive".to_string());
     }
-    let list_tvzf = std::process::Command::new("tar")
+
+    let mut list_tvzf_cmd = std::process::Command::new(tar_bin());
+    apply_no_window_std(&mut list_tvzf_cmd);
+    let list_tvzf = list_tvzf_cmd
         .arg("-tvzf")
         .arg(archive_path)
         .output()
@@ -778,7 +1140,9 @@ fn verify_and_stage_tarball(
         .tempdir_in(&tmp_base)
         .map_err(|e| format!("cannot create extract staging dir: {e}"))?;
 
-    let extract_out = std::process::Command::new("tar")
+    let mut extract_cmd = std::process::Command::new(tar_bin());
+    apply_no_window_std(&mut extract_cmd);
+    let extract_out = extract_cmd
         .arg("-xzf")
         .arg(archive_path)
         .arg("-C")
@@ -798,17 +1162,30 @@ fn verify_and_stage_tarball(
     }
     verify_extracted_tree_no_symlinks(&extracted_app)?;
 
-    let staged_root = aura_home.join("updates").join("staged");
+    let staged_root = staged_root_dir(aura_home);
     fsx::create_private_dir_all(&staged_root)
         .map_err(|e| format!("cannot create staged directory: {e}"))?;
     let staged_app = staged_root.join("AURA.app");
-    if staged_app.exists() {
-        std::fs::remove_dir_all(&staged_app)
-            .map_err(|e| format!("cannot clear previous staged update: {e}"))?;
-    }
+    remove_path_if_exists(&staged_app)?;
     std::fs::rename(&extracted_app, &staged_app)
         .map_err(|e| format!("cannot stage AURA.app: {e}"))?;
     Ok(())
+}
+
+fn verify_and_stage_artifact(
+    aura_home: &Path,
+    archive_path: &Path,
+    download_url: &str,
+    expected_sha: &str,
+) -> Result<String, String> {
+    match detect_artifact_kind(download_url) {
+        ArtifactKind::Msi => verify_and_stage_msi(aura_home, archive_path, expected_sha),
+        ArtifactKind::Zip => verify_and_stage_zip(aura_home, archive_path, expected_sha),
+        ArtifactKind::TarGz => {
+            verify_and_stage_tarball(aura_home, archive_path, expected_sha)?;
+            Ok("AURA.app".to_string())
+        }
+    }
 }
 
 /// `GET /api/v1/updates/status`
@@ -898,7 +1275,10 @@ pub async fn check(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
                         let staged_same = persisted.status == "ready_to_restart"
                             && persisted.staged_version.as_deref()
                                 == persisted.latest_version.as_deref()
-                            && staged_app_path(&st.home).is_dir();
+                            && staged_artifact_exists(
+                                &st.home,
+                                persisted.staged_artifact.as_deref(),
+                            );
                         persisted.status = if staged_same && avail && has_plat {
                             "ready_to_restart".to_string()
                         } else if avail && has_plat {
@@ -932,11 +1312,8 @@ pub async fn check(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
 
     let home = st.home.clone();
     let doc = blocking(move || {
-        // Re-read channel & auto_check so concurrent /updates/prefs writes are never clobbered.
-        let latest_prefs = load_state(&home);
-        persisted.channel = latest_prefs.channel;
-        persisted.auto_check = latest_prefs.auto_check;
-        save_state(&home, &persisted).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        save_state_preserving_prefs(&home, &mut persisted)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         Ok::<_, Response>(to_doc(&home, &persisted))
     })
     .await??;
@@ -973,48 +1350,59 @@ pub async fn apply(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
         persisted.status = "downloading".to_string();
         persisted.error = None;
         let home_dl = st.home.clone();
-        let p_dl = persisted.clone();
-        blocking(move || save_state(&home_dl, &p_dl))
+        let mut p_dl = persisted.clone();
+        blocking(move || save_state_preserving_prefs(&home_dl, &mut p_dl))
             .await?
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
         let tmp_dir = st.home.join("updates").join("tmp");
         let tmp_dir_clone = tmp_dir.clone();
-        let temp_file = blocking(move || {
+        // Convert to `TempPath` immediately so the OS file handle is closed before `curl.exe`
+        // writes to it (Windows rejects overwriting or renaming an open `NamedTempFile`).
+        let temp_path_guard = blocking(move || {
             fsx::create_private_dir_all(&tmp_dir_clone)
                 .map_err(|e| format!("cannot create updates tmp dir: {e}"))?;
             tempfile::NamedTempFile::new_in(&tmp_dir_clone)
+                .map(|f| f.into_temp_path())
                 .map_err(|e| format!("cannot create download temp file: {e}"))
         })
         .await?
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        let temp_path = temp_file.path().to_path_buf();
+        let temp_path = temp_path_guard.to_path_buf();
 
         if let Err(dl_err) = curl_download_file(&url, url_kind, &temp_path).await {
+            drop(temp_path_guard);
             persisted.status = "error".to_string();
             persisted.error = Some(sanitize::clean_trunc(&dl_err, 240));
             let home_err = st.home.clone();
-            let p_err = persisted.clone();
-            let _ = blocking(move || save_state(&home_err, &p_err)).await;
+            let mut p_err = persisted.clone();
+            let _ = blocking(move || save_state_preserving_prefs(&home_err, &mut p_err)).await;
             return Err(err(StatusCode::BAD_GATEWAY, dl_err));
         }
 
         let home_stage = st.home.clone();
+        let url_stage = url.clone();
         let stage_res = blocking(move || {
-            let res = verify_and_stage_tarball(&home_stage, temp_file.path(), &expected_sha);
-            drop(temp_file);
+            let res = verify_and_stage_artifact(
+                &home_stage,
+                temp_path_guard.as_ref(),
+                &url_stage,
+                &expected_sha,
+            );
+            drop(temp_path_guard);
             res
         })
         .await?;
 
         match stage_res {
-            Ok(()) => {
+            Ok(staged_name) => {
                 persisted.status = "ready_to_restart".to_string();
                 persisted.staged_version = persisted.latest_version.clone();
+                persisted.staged_artifact = Some(staged_name);
                 persisted.error = None;
                 let home_ok = st.home.clone();
                 let doc = blocking(move || {
-                    save_state(&home_ok, &persisted)
+                    save_state_preserving_prefs(&home_ok, &mut persisted)
                         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
                     Ok::<_, Response>(to_doc(&home_ok, &persisted))
                 })
@@ -1025,8 +1413,8 @@ pub async fn apply(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
                 persisted.status = "error".to_string();
                 persisted.error = Some(sanitize::clean_trunc(&stage_err, 240));
                 let home_err = st.home.clone();
-                let p_err = persisted.clone();
-                let _ = blocking(move || save_state(&home_err, &p_err)).await;
+                let mut p_err = persisted.clone();
+                let _ = blocking(move || save_state_preserving_prefs(&home_err, &mut p_err)).await;
                 Err(bad(stage_err))
             }
         }
@@ -1149,7 +1537,7 @@ mod tests {
         std::fs::write(mac_dir.join("aura-ai"), b"binary-bytes").unwrap();
 
         let archive = home.path().join("bundle.tar.gz");
-        let status = std::process::Command::new("tar")
+        let status = std::process::Command::new(tar_bin())
             .arg("-czf")
             .arg(&archive)
             .arg("-C")
@@ -1165,15 +1553,306 @@ mod tests {
         // Wrong digest must fail closed and leave nothing staged.
         let wrong_sha = "0".repeat(64);
         assert!(verify_and_stage_tarball(home.path(), &archive, &wrong_sha).is_err());
-        assert!(!staged_app_path(home.path()).exists());
+        assert!(!staged_root_dir(home.path()).join("AURA.app").exists());
 
         // Exact digest succeeds and stages AURA.app.
         verify_and_stage_tarball(home.path(), &archive, &actual_sha).unwrap();
-        assert!(staged_app_path(home.path()).is_dir());
+        let staged_app = staged_root_dir(home.path()).join("AURA.app");
+        assert!(staged_app.is_dir());
         assert_eq!(
-            std::fs::read(staged_app_path(home.path()).join("Contents/MacOS/aura-ai")).unwrap(),
+            std::fs::read(staged_app.join("Contents/MacOS/aura-ai")).unwrap(),
             b"binary-bytes"
         );
+    }
+
+    #[test]
+    fn windows_msi_staging_verifies_sha256_and_ole2_magic_header() {
+        let home = tempfile::tempdir().unwrap();
+        let dl = tempfile::tempdir().unwrap();
+
+        // Valid OLE2/MSI header + payload
+        let msi_path = dl.path().join("AURA-0.9.1-x86_64.msi");
+        let mut msi_bytes = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+        msi_bytes.extend_from_slice(b"simulated-msi-payload");
+        std::fs::write(&msi_path, &msi_bytes).unwrap();
+        let msi_sha = sha256_file(&msi_path).unwrap();
+
+        // Wrong checksum fails closed
+        let wrong_sha = "0".repeat(64);
+        assert!(verify_and_stage_artifact(
+            home.path(),
+            &msi_path,
+            "https://example.com/AURA-0.9.1-x86_64.msi",
+            &wrong_sha
+        )
+        .is_err());
+        assert!(!staged_root_dir(home.path()).join("AURA-setup.msi").exists());
+
+        // Non-MSI payload with matching checksum is still rejected
+        let bogus_path = dl.path().join("fake.msi");
+        std::fs::write(&bogus_path, b"<html>not an msi</html>").unwrap();
+        let bogus_sha = sha256_file(&bogus_path).unwrap();
+        assert!(verify_and_stage_artifact(
+            home.path(),
+            &bogus_path,
+            "https://example.com/fake.msi",
+            &bogus_sha
+        )
+        .is_err());
+
+        // Valid MSI stages cleanly as AURA-setup.msi
+        let staged_name = verify_and_stage_artifact(
+            home.path(),
+            &msi_path,
+            "https://example.com/AURA-0.9.1-x86_64.msi",
+            &msi_sha,
+        )
+        .unwrap();
+        assert_eq!(staged_name, "AURA-setup.msi");
+        assert!(staged_artifact_exists(home.path(), Some(&staged_name)));
+        assert_eq!(
+            std::fs::read(staged_root_dir(home.path()).join("AURA-setup.msi")).unwrap(),
+            msi_bytes
+        );
+    }
+
+    fn build_minimal_zip(entries: &[(&str, u16, u32)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for &(name, version_made_by, ext_attrs) in entries {
+            let local_offset = out.len() as u32;
+            let name_bytes = name.as_bytes();
+            // Local file header
+            out.extend_from_slice(&[0x50, 0x4B, 0x03, 0x04]);
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+
+            // Central directory header
+            cd.extend_from_slice(&[0x50, 0x4B, 0x01, 0x02]);
+            cd.extend_from_slice(&version_made_by.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&ext_attrs.to_le_bytes());
+            cd.extend_from_slice(&local_offset.to_le_bytes());
+            cd.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = cd.len() as u32;
+        out.extend_from_slice(&cd);
+        // End of central directory
+        out.extend_from_slice(&[0x50, 0x4B, 0x05, 0x06]);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn zip_staging_rejects_traversal_and_symlinks_and_stages_valid_zip() {
+        let home = tempfile::tempdir().unwrap();
+        let dl = tempfile::tempdir().unwrap();
+
+        let bad_zip = dl.path().join("bad.zip");
+        std::fs::write(&bad_zip, build_minimal_zip(&[("../evil.exe", 0, 0)])).unwrap();
+        let bad_sha = sha256_file(&bad_zip).unwrap();
+        assert!(verify_and_stage_artifact(
+            home.path(),
+            &bad_zip,
+            "https://example.com/bad.zip",
+            &bad_sha
+        )
+        .is_err());
+
+        let symlink_zip = dl.path().join("sym.zip");
+        std::fs::write(
+            &symlink_zip,
+            build_minimal_zip(&[("aura/link", 3 << 8 | 20, 0o120777 << 16)]),
+        )
+        .unwrap();
+        let sym_sha = sha256_file(&symlink_zip).unwrap();
+        assert!(verify_and_stage_artifact(
+            home.path(),
+            &symlink_zip,
+            "https://example.com/sym.zip",
+            &sym_sha
+        )
+        .is_err());
+
+        // macOS/Darwin (host OS == 19) symlink must also be rejected
+        let darwin_sym_zip = dl.path().join("darwin-sym.zip");
+        std::fs::write(
+            &darwin_sym_zip,
+            build_minimal_zip(&[("aura/darwin_link", 19 << 8 | 20, 0o120777 << 16)]),
+        )
+        .unwrap();
+        assert!(validate_zip_file(&darwin_sym_zip).is_err());
+
+        let good_zip = dl.path().join("good.zip");
+        std::fs::write(&good_zip, build_minimal_zip(&[("aura/aura-ai.exe", 0, 0)])).unwrap();
+        let good_sha = sha256_file(&good_zip).unwrap();
+        let staged = verify_and_stage_artifact(
+            home.path(),
+            &good_zip,
+            "https://example.com/good.zip",
+            &good_sha,
+        )
+        .unwrap();
+        assert_eq!(staged, "AURA-update.zip");
+        assert!(staged_artifact_exists(home.path(), Some(&staged)));
+    }
+
+    #[test]
+    fn zip_validation_hardens_eocd_comment_zip64_and_trailing_cd_bytes() {
+        let dl = tempfile::tempdir().unwrap();
+
+        // 1. Spoofed EOCD signature inside a ZIP comment cannot fool EOCD scan.
+        //    Attach a comment containing a fake PK\x05\x06 record followed by extra bytes
+        //    to a malicious ZIP containing "../evil.exe": scanner must skip the spoofed EOCD
+        //    and inspect the real central directory (rejecting the traversal).
+        let mut evil_with_spoof = build_minimal_zip(&[("../evil.exe", 0, 0)]);
+        let mut fake_comment = Vec::new();
+        fake_comment.extend_from_slice(&[0x50, 0x4B, 0x05, 0x06]);
+        fake_comment.extend_from_slice(&[0u8; 18]); // fake comment_len = 0, but followed by bytes
+        fake_comment.extend_from_slice(b"trailing-comment-bytes");
+        let eocd_comment_len_offset = evil_with_spoof.len() - 2;
+        evil_with_spoof[eocd_comment_len_offset..eocd_comment_len_offset + 2]
+            .copy_from_slice(&(fake_comment.len() as u16).to_le_bytes());
+        evil_with_spoof.extend_from_slice(&fake_comment);
+        let spoof_evil_path = dl.path().join("spoof-evil.zip");
+        std::fs::write(&spoof_evil_path, &evil_with_spoof).unwrap();
+        assert!(validate_zip_file(&spoof_evil_path).is_err());
+
+        // Same fake EOCD inside a valid ZIP's comment must still validate the real EOCD.
+        let mut good_with_spoof = build_minimal_zip(&[("aura/aura-ai.exe", 0, 0)]);
+        let eocd_len_off = good_with_spoof.len() - 2;
+        good_with_spoof[eocd_len_off..eocd_len_off + 2]
+            .copy_from_slice(&(fake_comment.len() as u16).to_le_bytes());
+        good_with_spoof.extend_from_slice(&fake_comment);
+        let spoof_good_path = dl.path().join("spoof-good.zip");
+        std::fs::write(&spoof_good_path, &good_with_spoof).unwrap();
+        assert!(validate_zip_file(&spoof_good_path).is_ok());
+
+        // 2. Reject ZIP64 sentinels (entries_on_disk, entries_total, cd_size, cd_offset).
+        let base = build_minimal_zip(&[("aura/aura-ai.exe", 0, 0)]);
+        let eocd_start = base.len() - 22;
+        for (name, range, sentinel) in [
+            ("entries_on_disk", 8..10, vec![0xFF, 0xFF]),
+            ("entries_total", 10..12, vec![0xFF, 0xFF]),
+            ("cd_size", 12..16, vec![0xFF, 0xFF, 0xFF, 0xFF]),
+            ("cd_offset", 16..20, vec![0xFF, 0xFF, 0xFF, 0xFF]),
+        ] {
+            let mut z = base.clone();
+            z[eocd_start + range.start..eocd_start + range.end].copy_from_slice(&sentinel);
+            let p = dl.path().join(format!("zip64-{name}.zip"));
+            std::fs::write(&p, &z).unwrap();
+            assert!(
+                validate_zip_file(&p).is_err(),
+                "expected ZIP64 sentinel {name} to be rejected"
+            );
+        }
+
+        // 3. Reject central directory with trailing uninspected bytes (entries_total < actual CD).
+        let mut hidden_entry = build_minimal_zip(&[("aura/ok.exe", 0, 0), ("../hidden.exe", 0, 0)]);
+        let eocd_off = hidden_entry.len() - 22;
+        hidden_entry[eocd_off + 8..eocd_off + 10].copy_from_slice(&1u16.to_le_bytes());
+        hidden_entry[eocd_off + 10..eocd_off + 12].copy_from_slice(&1u16.to_le_bytes());
+        let trailing_cd_path = dl.path().join("trailing-cd.zip");
+        std::fs::write(&trailing_cd_path, &hidden_entry).unwrap();
+        assert!(validate_zip_file(&trailing_cd_path).is_err());
+    }
+
+    #[test]
+    fn windows_system32_bin_resolver_prefers_inbox_and_falls_back_cleanly() {
+        let fake_root = tempfile::tempdir().unwrap();
+        let sys32 = fake_root.path().join("System32");
+        std::fs::create_dir_all(&sys32).unwrap();
+        let inbox_tar = sys32.join("tar.exe");
+        let inbox_curl = sys32.join("curl.exe");
+        std::fs::write(&inbox_tar, b"bsdtar").unwrap();
+        std::fs::write(&inbox_curl, b"curl").unwrap();
+
+        assert_eq!(
+            resolve_windows_system32_bin(Some(fake_root.path().as_os_str()), "tar.exe"),
+            inbox_tar
+        );
+        assert_eq!(
+            resolve_windows_system32_bin(Some(fake_root.path().as_os_str()), "curl.exe"),
+            inbox_curl
+        );
+        assert_eq!(
+            resolve_windows_system32_bin(Some(fake_root.path().as_os_str()), "missing.exe"),
+            PathBuf::from("missing.exe")
+        );
+        assert_eq!(
+            resolve_windows_system32_bin(None, "tar.exe"),
+            PathBuf::from("tar.exe")
+        );
+    }
+
+    #[test]
+    fn save_state_preserving_prefs_retains_concurrent_channel_and_auto_check() {
+        let home = tempfile::tempdir().unwrap();
+        let initial = PersistedUpdateState {
+            channel: "stable".to_string(),
+            auto_check: true,
+            status: "available".to_string(),
+            ..PersistedUpdateState::default()
+        };
+        save_state(home.path(), &initial).unwrap();
+
+        // Simulate a concurrent /updates/prefs write while apply() holds an older snapshot.
+        let mut stale_apply_copy = load_state(home.path());
+        let mut live_prefs = load_state(home.path());
+        live_prefs.channel = "beta".to_string();
+        live_prefs.auto_check = false;
+        save_state(home.path(), &live_prefs).unwrap();
+
+        stale_apply_copy.status = "ready_to_restart".to_string();
+        save_state_preserving_prefs(home.path(), &mut stale_apply_copy).unwrap();
+
+        assert_eq!(stale_apply_copy.channel, "beta");
+        assert!(!stale_apply_copy.auto_check);
+        let reloaded = load_state(home.path());
+        assert_eq!(reloaded.status, "ready_to_restart");
+        assert_eq!(reloaded.channel, "beta");
+        assert!(!reloaded.auto_check);
+    }
+
+    #[test]
+    fn staged_artifact_path_matches_platform_convention() {
+        let home = Path::new("/tmp/aura-home");
+        let p = staged_artifact_path(home);
+        if cfg!(target_os = "macos") {
+            assert!(p.ends_with("AURA.app"));
+        } else if cfg!(target_os = "windows") {
+            assert!(p.ends_with("AURA-setup.msi"));
+        } else {
+            assert!(p.ends_with("staged"));
+        }
     }
 
     fn make_test_tarball(
@@ -1198,13 +1877,43 @@ mod tests {
             let name = name.unwrap().file_name().to_string_lossy().into_owned();
             args.push(name);
         }
-        let st = std::process::Command::new("tar")
+        let st = std::process::Command::new(tar_bin())
             .args(&args)
             .status()
             .unwrap();
         assert!(st.success());
         let sha = sha256_file(&archive).unwrap();
         (archive, sha)
+    }
+
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct AsyncEnvGuard {
+        _lock: tokio::sync::MutexGuard<'static, ()>,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl AsyncEnvGuard {
+        async fn set(vars: &[(&'static str, &str)]) -> Self {
+            let lock = ENV_LOCK.lock().await;
+            let mut saved = Vec::with_capacity(vars.len());
+            for &(k, v) in vars {
+                saved.push((k, std::env::var_os(k)));
+                std::env::set_var(k, v);
+            }
+            Self { _lock: lock, saved }
+        }
+    }
+
+    impl Drop for AsyncEnvGuard {
+        fn drop(&mut self) {
+            for (k, prev) in self.saved.drain(..).rev() {
+                match prev {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -1270,10 +1979,11 @@ mod tests {
         let good_url = format!("http://127.0.0.1:{}/good.tar.gz", mock_addr.port());
         let outside_url = format!("http://127.0.0.1:{}/outside.tar.gz", mock_addr.port());
 
-        let prev_manifest_env = std::env::var_os("AURA_UPDATE_MANIFEST_URL");
-        let prev_ver_env = std::env::var_os("AURA_APP_VERSION");
-        std::env::set_var("AURA_UPDATE_MANIFEST_URL", &manifest_url);
-        std::env::set_var("AURA_APP_VERSION", "0.9.0");
+        let _env_guard = AsyncEnvGuard::set(&[
+            ("AURA_UPDATE_MANIFEST_URL", &manifest_url),
+            ("AURA_APP_VERSION", "0.9.0"),
+        ])
+        .await;
 
         let home = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
@@ -1395,7 +2105,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad_sha_apply.status(), 400);
-        assert!(!staged_app_path(home.path()).exists());
+        assert!(!staged_root_dir(home.path()).join("AURA.app").exists());
 
         // 5. Path outside AURA.app fails closed
         *mock_state.lock().await = serde_json::json!({
@@ -1426,7 +2136,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad_tar_apply.status(), 400);
-        assert!(!staged_app_path(home.path()).exists());
+        assert!(!staged_root_dir(home.path()).join("AURA.app").exists());
 
         // 6. Valid artifact succeeds and transitions to ready_to_restart
         *mock_state.lock().await = serde_json::json!({
@@ -1468,18 +2178,15 @@ mod tests {
             .unwrap();
         assert_eq!(ok_apply.status, "ready_to_restart");
         assert_eq!(
-            std::fs::read(staged_app_path(home.path()).join("Contents/MacOS/aura-ai")).unwrap(),
+            std::fs::read(
+                staged_root_dir(home.path())
+                    .join("AURA.app")
+                    .join("Contents/MacOS/aura-ai")
+            )
+            .unwrap(),
             b"new-aura-binary"
         );
 
-        match prev_manifest_env {
-            Some(v) => std::env::set_var("AURA_UPDATE_MANIFEST_URL", v),
-            None => std::env::remove_var("AURA_UPDATE_MANIFEST_URL"),
-        }
-        match prev_ver_env {
-            Some(v) => std::env::set_var("AURA_APP_VERSION", v),
-            None => std::env::remove_var("AURA_APP_VERSION"),
-        }
         mock_handle.abort();
         handle.stop().await;
     }

@@ -60,8 +60,8 @@ export interface WorkingLineProps {
 function LiveRingLed() {
   return (
     <svg className="sx-ring-led" width="12" height="12" viewBox="0 0 14 14" aria-hidden="true">
-      <circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2.3 1.5" />
-      <circle cx="7" cy="7" r="2.6" fill="currentColor" />
+      <circle cx="7" cy="7" r="5.4" fill="none" stroke="currentColor" strokeWidth="1.45" strokeDasharray="2.4 1.6" strokeLinecap="round" />
+      <circle cx="7" cy="7" r="2.5" fill="currentColor" />
     </svg>
   );
 }

@@ -200,9 +200,10 @@
   font-size: 12.5px;
   color: var(--ink);
   text-overflow: ellipsis;
+  transition: border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
 }
 .st-fld:hover { border-color: var(--ink-3); }
-.st-fld:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
+.st-fld:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 18%, transparent); }
 
 .st-view {
   display: inline-flex;
@@ -278,6 +279,7 @@
   font-family: var(--ui);
   color: var(--ink);
   text-align: left;
+  transition: background var(--dur-1) var(--ease-out);
 }
 .st-rt:hover:not(:disabled):not(.sel) { background: var(--hover); }
 .st-rt.sel { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
@@ -315,8 +317,9 @@
   color: var(--ink-3);
 }
 
-/* ---- Prompt-First Studio Canvas (Claude / Cursor / Codex archetype) ---- */
+/* ---- Museum-Grade Prompt-First Studio Canvas ---- */
 .canvas-launch {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -324,12 +327,20 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: clamp(24px, 6vh, 64px) 20px clamp(40px, 10vh, 96px);
-  background: var(--bg);
+  padding: clamp(28px, 6vh, 64px) 20px clamp(44px, 10vh, 96px);
+  background:
+    radial-gradient(62% 46% at 50% 24%, color-mix(in srgb, var(--accent) 3.5%, transparent) 0%, transparent 72%),
+    var(--bg);
+}
+:is(.t-dark, [data-theme="dark"]) .canvas-launch {
+  background:
+    radial-gradient(58% 42% at 50% 22%, color-mix(in srgb, var(--accent) 5%, transparent) 0%, transparent 70%),
+    radial-gradient(42% 32% at 50% 18%, color-mix(in srgb, var(--ink) 2.5%, transparent) 0%, transparent 66%),
+    var(--bg);
 }
 
 .canvas-center {
-  width: min(100%, 720px);
+  width: min(100%, 732px);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -339,22 +350,32 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  margin-bottom: 10px;
+  gap: 14px;
+  margin-bottom: 12px;
   text-align: center;
+}
+.canvas-emblem {
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(180deg, var(--panel) 0%, var(--panel-2) 100%);
+  border: 1px solid var(--line-2);
+  box-shadow: var(--shadow-sm), inset 0 1px 0 color-mix(in srgb, var(--ink) 6%, transparent);
 }
 .canvas-logo {
   display: block;
-  width: 34px;
-  height: 34px;
-  opacity: .94;
+  width: 26px;
+  height: 26px;
+  opacity: .96;
 }
 .canvas-hero h1 {
   margin: 0;
-  font-size: calc(var(--ui-size) + 12px);
+  font-size: calc(var(--ui-size) + 14px);
   font-weight: 600;
-  letter-spacing: -.028em;
-  line-height: 1.2;
+  letter-spacing: -.032em;
+  line-height: 1.18;
   color: var(--ink);
 }
 
@@ -365,28 +386,31 @@
   background: var(--panel);
   border: 1px solid var(--line-2);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-md);
-  transition: border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+  box-shadow: var(--shadow-md), inset 0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent);
+  transition: border-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
 }
 .canvas-composer:hover {
-  border-color: color-mix(in srgb, var(--ink-3) 55%, var(--line-2));
+  border-color: color-mix(in srgb, var(--ink-3) 48%, var(--line-2));
 }
 .canvas-composer:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line-2));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent), var(--shadow-md);
+  border-color: color-mix(in srgb, var(--accent) 56%, var(--line-2));
+  box-shadow:
+    0 0 0 3.5px color-mix(in srgb, var(--accent) 13%, transparent),
+    var(--shadow-lg),
+    inset 0 1px 0 color-mix(in srgb, var(--ink) 5%, transparent);
 }
 
 .canvas-input {
   width: 100%;
-  min-height: 92px;
-  max-height: 240px;
-  padding: 18px 20px 10px;
+  min-height: 98px;
+  max-height: 248px;
+  padding: 18px 20px 12px;
   border: 0;
   background: transparent;
   color: var(--ink);
   font-family: var(--ui);
   font-size: calc(var(--ui-size) + 1px);
-  line-height: 1.55;
+  line-height: 1.56;
   resize: none;
   outline: none;
   caret-color: var(--accent);
@@ -398,6 +422,7 @@
 }
 .canvas-input::placeholder {
   color: var(--ink-3);
+  opacity: .86;
 }
 
 .canvas-bar {
@@ -405,8 +430,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 12px 11px 14px;
-  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  padding: 8px 12px 10px 14px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
+  background: color-mix(in srgb, var(--sunken) 42%, transparent);
+  border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
 }
 
 .canvas-pills {
@@ -421,33 +448,37 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  max-width: 240px;
+  height: 29px;
+  max-width: 248px;
   padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--panel-2);
+  border: 1px solid color-mix(in srgb, var(--line-2) 82%, transparent);
+  background: var(--panel);
   color: var(--ink);
   font-family: var(--ui);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+  box-shadow: var(--shadow-xs);
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
 }
 .cpill .bi { margin-right: 0; flex: none; }
 .cpill:hover, .cpill.on {
   background: var(--hover);
-  border-color: var(--line-2);
+  border-color: color-mix(in srgb, var(--ink-3) 50%, var(--line-2));
 }
+.cpill:active { transform: scale(.985); }
 .cpill-quiet {
   background: transparent;
   border-color: transparent;
   color: var(--ink-2);
+  box-shadow: none;
 }
 .cpill-quiet:hover, .cpill-quiet.on {
-  background: var(--panel-2);
-  border-color: var(--line);
+  background: var(--panel);
+  border-color: color-mix(in srgb, var(--line-2) 82%, transparent);
   color: var(--ink);
+  box-shadow: var(--shadow-xs);
 }
 .cpill-lbl {
   min-width: 0;
@@ -456,42 +487,54 @@
   white-space: nowrap;
 }
 .cpill-tag {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
-  padding: 1px 6px;
+  letter-spacing: .01em;
+  padding: 1.5px 6px;
   border-radius: 999px;
-  background: var(--panel);
+  background: var(--panel-2);
   border: 1px solid var(--line);
   color: var(--ink-2);
   flex: none;
 }
 .cpill-caret {
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
   color: var(--ink-3);
   margin-left: -1px;
   flex: none;
+  transition: color var(--dur-1) var(--ease-out);
 }
+.cpill:hover .cpill-caret { color: var(--ink-2); }
 
 .cpill-perm {
   background: transparent;
   border-color: transparent;
   color: var(--ink-2);
   font-size: 12px;
+  box-shadow: none;
 }
 .cpill-perm:hover {
-  background: var(--panel-2);
-  border-color: var(--line);
+  background: var(--panel);
+  border-color: color-mix(in srgb, var(--line-2) 82%, transparent);
   color: var(--ink);
+  box-shadow: var(--shadow-xs);
+}
+.cpill-perm.is-bypass:hover {
+  border-color: color-mix(in srgb, var(--attn) 40%, var(--line-2));
 }
 .cpill-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--ink-3);
+  border: 1.5px solid var(--ink-3);
+  background: transparent;
   flex: none;
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
 }
 .cpill-perm.is-bypass .cpill-dot {
   background: var(--attn);
+  border-color: var(--attn);
 }
 
 .cpill-pop-wrap {
@@ -500,18 +543,19 @@
 .folder-pop {
   position: absolute;
   left: 0;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 9px);
   z-index: 40;
-  width: 340px;
+  width: 348px;
   max-width: calc(100vw - 40px);
-  padding: 12px;
+  padding: 12px 13px;
   background: var(--raised);
   border: 1px solid var(--line-2);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
+  border-radius: 12px;
+  box-shadow: var(--shadow-lg), 0 0 0 1px color-mix(in srgb, var(--ink) 4%, transparent);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
+  animation: rise-in var(--dur-2) var(--ease-out) both;
 }
 .folder-pop-lbl {
   font-size: 11.5px;
@@ -526,7 +570,7 @@
 }
 .launch-fchip {
   height: 24px;
-  padding: 0 8px;
+  padding: 0 9px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--panel-2);
@@ -537,14 +581,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: border-color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
 }
 .launch-fchip:hover:not(.on) {
   border-color: var(--line-2);
+  background: var(--hover);
   color: var(--ink);
 }
 .launch-fchip.on {
   background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
   color: var(--accent-ink);
   font-weight: 600;
 }
@@ -556,8 +602,8 @@
   flex: none;
 }
 .canvas-send {
-  width: 34px;
-  height: 34px;
+  width: 33px;
+  height: 33px;
   border: 0;
   border-radius: 999px;
   background: var(--accent-fill);
@@ -565,15 +611,21 @@
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: background var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out), opacity var(--dur-1) var(--ease-out);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 22%, transparent), 0 2px 8px -2px color-mix(in srgb, var(--accent-fill) 42%, transparent);
+  transition: background var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out), opacity var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
 }
 .canvas-send:hover:not(:disabled) {
   background: var(--accent-hover);
   transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 22%, transparent), 0 4px 12px -2px color-mix(in srgb, var(--accent-fill) 48%, transparent);
+}
+.canvas-send:active:not(:disabled) {
+  transform: scale(.96);
 }
 .canvas-send:disabled {
-  opacity: .4;
+  opacity: .38;
   cursor: not-allowed;
+  box-shadow: none;
 }
 .canvas-spin {
   width: 14px;
@@ -590,7 +642,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 6px;
+  padding: 0 8px;
   font-size: 12px;
   color: var(--ink-3);
 }
@@ -620,12 +672,21 @@
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  padding: 2px 4px;
-  border-radius: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  transition: color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
 }
 .canvas-back:hover {
   color: var(--ink);
   background: var(--hover);
+}
+.canvas-back kbd {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--ink-3);
 }
 .canvas-alert {
   padding: 9px 12px;
@@ -646,7 +707,7 @@
 
 @media (max-width: 600px) {
   .canvas-launch { padding: 20px 12px 32px; justify-content: flex-start; }
-  .canvas-input { padding: 14px 14px 8px; min-height: 80px; }
+  .canvas-input { padding: 14px 14px 8px; min-height: 82px; }
   .canvas-bar { padding: 8px 10px 10px; }
   .canvas-meta { flex-direction: column; align-items: flex-start; gap: 6px; }
 }

@@ -19,6 +19,9 @@
   "bundle": {
     "active": true,
     "targets": ["app", "dmg", "msi", "appimage", "deb"],
+    "publisher": "AURA Lab",
+    "homepage": "https://github.com/aura-lab-wm/project-aura-ai",
+    "copyright": "Copyright (c) AURA Lab",
     "category": "DeveloperTool",
     "shortDescription": "One app for every coding agent",
     "icon": [
@@ -27,6 +30,23 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "allowDowngrades": false,
+      "wix": {
+        "language": "en-US",
+        "upgradeCode": "8F3A4D2C-9E6B-4A17-B5C3-2D8E6F1A4B90",
+        "enableElevatedUpdateTask": false
+      },
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "installMode": "currentUser",
+        "languages": ["English"]
+      }
+    }
   }
 }

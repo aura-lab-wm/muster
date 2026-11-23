@@ -7,6 +7,7 @@
 
 mod api;
 mod assets;
+mod cache_api;
 mod compact;
 mod compactions;
 mod context;
@@ -313,6 +314,9 @@ fn router(st: Arc<AppState>) -> Router {
         .route("/api/v1/updates/check", post(updates::check))
         .route("/api/v1/updates/prefs", post(updates::prefs))
         .route("/api/v1/updates/apply", post(updates::apply))
+        .route("/api/v1/patcher/overview", get(cache_api::patcher_overview))
+        .route("/api/v1/patcher/prompts", get(cache_api::patcher_prompts))
+        .route("/api/v1/patcher/action", post(cache_api::patcher_action))
         .route("/api/v1/money", get(money::money))
         .route("/api/v1/sessions", get(sessions).post(create_session))
         .route("/api/v1/sessions/{id}", get(session_detail))
@@ -323,6 +327,14 @@ fn router(st: Arc<AppState>) -> Router {
         .route("/api/v1/sessions/{id}/permission", post(permission))
         .route("/api/v1/sessions/{id}/model", post(set_model))
         .route("/api/v1/sessions/{id}/context", get(context::context))
+        .route(
+            "/api/v1/sessions/{id}/context/cache",
+            get(cache_api::session_cache),
+        )
+        .route(
+            "/api/v1/sessions/{id}/context/cache/simulate",
+            post(cache_api::simulate_cache),
+        )
         .route(
             "/api/v1/sessions/{id}/context/compactions",
             get(compactions::inspect),

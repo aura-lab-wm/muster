@@ -96,6 +96,8 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
     return inventory.filter((i) => i.count != null && !visibleLayers.some((l) => l.id === i.layer));
   }, [model, visibleLayers]);
   const logCols = w >= 600 ? 3 : w >= 350 ? 2 : 1;
+  const cacheHitPct = core && core.cache != null && core.total > 0 ? Math.min(100, Math.round((core.cache * 100) / core.total)) : null;
+  const timeNote = overTimeNote(model, core, who);
   return (
     <EditProvider value={edit}>
     <div id={panelId} className="cp" role="region" aria-label="Context in detail" data-testid="context-panel">
@@ -105,7 +107,13 @@ export const CorePanel = memo(function CorePanel({ id, who, fallbackMax, onView,
         <EditBar e={edit} who={who} live={view?.live ?? false} running={!!view?.running} compact viewLoaded={view !== null} />
       </div>
       <section className="cp-sec cp-time" aria-label="Over time">
-        <div className="cp-lab">Over time<span>{overTimeNote(model, core, who)}</span></div>
+        <div className="cp-lab">
+          Over time
+          <span title={cacheHitPct != null ? `${cacheHitPct}% cache hit (${tk(core!.cache!)} read) · ${timeNote}` : undefined}>
+            {cacheHitPct != null && <><b style={{ color: "var(--cache)", fontWeight: 600 }}>{cacheHitPct}% cache</b>{" · "}</>}
+            {timeNote}
+          </span>
+        </div>
         <OverTime model={model} threshold={core?.threshold ?? null} core={core} versions={view?.versions} fallbackMax={fallbackMax} />
       </section>
       <section ref={fill} className="cp-sec cp-fill" aria-label="What fills it">

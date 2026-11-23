@@ -4,6 +4,7 @@
 //! child processes unchanged.
 
 pub mod accounts;
+pub mod cache_analysis;
 pub mod catalogue;
 pub mod clock;
 pub mod compaction;
@@ -19,6 +20,7 @@ pub mod labels;
 pub mod manifest;
 pub mod mcpconfig;
 pub mod patcher;
+pub mod patcher_bridge;
 pub mod paths;
 pub mod plan_windows;
 pub mod probe;

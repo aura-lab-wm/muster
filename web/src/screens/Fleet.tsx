@@ -1,15 +1,35 @@
-import { useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../api/client";
 import { BrandIcon } from "../components/BrandIcon";
 import { PageHead, Page } from "../components/PageHead";
+import { PickerSheet } from "../components/PickerSheet";
 import { ErrorLine, Skeleton, SkeletonGroup } from "../components/ui";
-import { ageOf, agentDisplay, counted, driverLabel, isEnded, liveCount } from "../format";
+import { ageOf, agentDisplay, counted, driverLabel, isEnded, liveCount, titleCase, tokens } from "../format";
 import { useFleet } from "../api/queries";
 import { useStore } from "../state/store";
 import { Who } from "../components/Who";
 import { stateWord } from "./Start";
-import type { FleetRow } from "../api/types";
+import type { FleetRow, PatcherAgentSummary, PatcherOverviewDoc } from "../api/types";
 
 type FleetFilter = "all" | "ok" | "attn" | "live";
+
+const PATCHER_SUPPORTED_AGENTS = new Set(["claude", "codex", "qwen", "kimi", "agy", "grok"]);
+
+const PatcherBridge = lazy(() =>
+  import("./context/PatcherBridge").then((m) => ({ default: m.PatcherBridge })),
+);
+
+function patcherStateInfo(state: string): { label: string; patched: boolean } {
+  const s = state.trim().toLowerCase();
+  if (s === "patched") return { label: "Patched", patched: true };
+  if (s === "stock" || s === "unpatched" || s === "none" || !s) return { label: "Stock", patched: false };
+  return { label: titleCase(s), patched: false };
+}
+
+function formatSavedPct(value: number | null): string | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  return `${+Math.abs(value).toFixed(1)}%`;
+}
 
 /** Signature AURA dashed-ring status indicator: calm neutral ring when ready, accent ring when running a live session, attn when blocked. */
 function StatusRing({ ok, active }: { ok: boolean; active: boolean }) {
@@ -41,8 +61,43 @@ export function FleetScreen() {
   const { sessions, agents } = useStore();
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [filter, setFilter] = useState<FleetFilter>("all");
+  const [patcherOverview, setPatcherOverview] = useState<PatcherOverviewDoc | null>(null);
+  const [selectedPatcherAgent, setSelectedPatcherAgent] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  const loadPatcherOverview = useCallback(() => {
+    api.patcherOverview().then(
+      (doc) => { if (mountedRef.current) setPatcherOverview(doc); },
+      () => { /* fail silently when offline or agent-patcher is not installed */ },
+    );
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    loadPatcherOverview();
+    return () => { mountedRef.current = false; };
+  }, [loadPatcherOverview]);
+
+  const closePatcherSheet = useCallback(() => {
+    setSelectedPatcherAgent(null);
+    loadPatcherOverview();
+  }, [loadPatcherOverview]);
+
+  const patcherByAgent = useMemo(() => {
+    const m = new Map<string, PatcherAgentSummary>();
+    if (patcherOverview?.agents) {
+      for (const entry of patcherOverview.agents) {
+        m.set(entry.agent.toLowerCase(), entry);
+      }
+    }
+    return m;
+  }, [patcherOverview]);
 
   const rows = data ?? [];
+  const selectedPatcherRow = useMemo(
+    () => (selectedPatcherAgent ? rows.find((r) => r.agent === selectedPatcherAgent) ?? null : null),
+    [rows, selectedPatcherAgent],
+  );
   const ok = rows.filter((r) => r.health === "ok").length;
   const blocked = rows.length - ok;
   const live = liveCount(sessions);
@@ -199,6 +254,19 @@ export function FleetScreen() {
               const namedAcct = !!r.account?.account;
               const authed = isAgentAuthed(r);
               const barPct = r.sessions_7d > 0 ? Math.max(8, (r.sessions_7d / maxSess) * 100) : 0;
+              const patcherSummary = patcherByAgent.get(r.agent.toLowerCase()) ?? null;
+              const patcherState = patcherSummary ? patcherStateInfo(patcherSummary.state) : null;
+              const hasPatchSavings = patcherSummary != null && patcherSummary.tokens_saved != null;
+              const savedTokens = hasPatchSavings ? patcherSummary.tokens_saved! : 0;
+              const savedPct = hasPatchSavings ? formatSavedPct(patcherSummary.saved_pct) : null;
+              const savedBadgeText = hasPatchSavings
+                ? savedTokens > 0
+                  ? `-${tokens(savedTokens)} tok${savedPct ? ` (-${savedPct})` : ""}`
+                  : savedTokens < 0
+                    ? `+${tokens(Math.abs(savedTokens))} tok${savedPct ? ` (+${savedPct})` : ""}`
+                    : `0 tok${savedPct ? ` (${savedPct})` : ""}`
+                : "";
+              const supportsPatcher = PATCHER_SUPPORTED_AGENTS.has(r.agent.toLowerCase()) || patcherSummary != null;
 
               return (
                 <article
@@ -303,6 +371,35 @@ export function FleetScreen() {
                     </div>
                   </div>
 
+                  {/* Prefix Patch Savings Strip */}
+                  {hasPatchSavings && patcherSummary && patcherState && (
+                    <div
+                      className={`fl-patch-strip${patcherState.patched ? " patched" : ""}${patcherSummary.drift ? " has-drift" : ""}`}
+                      aria-label="Prefix patch savings"
+                    >
+                      <div className="fl-patch-top">
+                        <span className="fl-patch-status">
+                          <span className={`fl-patch-dot${patcherState.patched ? " ok" : ""}`} aria-hidden="true" />
+                          <span className={`fl-patch-state${patcherState.patched ? " ok" : ""}`}>{patcherState.label}</span>
+                        </span>
+                        <span className={`fl-patch-badge${savedTokens > 0 ? " saved" : ""}`}>
+                          {savedBadgeText}
+                        </span>
+                      </div>
+                      <div className="fl-patch-meta">
+                        <span>
+                          {patcherSummary.blocks_suppressed ?? 0} suppressed · {patcherSummary.blocks_edited ?? 0} edited
+                        </span>
+                      </div>
+                      {patcherSummary.drift && (
+                        <div className="fl-patch-drift" title={patcherSummary.drift}>
+                          <span className="fl-patch-drift-dot" aria-hidden="true" />
+                          <span>{patcherSummary.drift}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* Health Note / Expandable Detail */}
                   {short && !isOpen && <div className="rk-short">{short}</div>}
                   {hasDetail && isOpen && (
@@ -337,6 +434,15 @@ export function FleetScreen() {
                     >
                       Routes
                     </button>
+                    {supportsPatcher && (
+                      <button
+                        type="button"
+                        className={`btn sm fl-patch-btn${patcherState?.patched ? " patched" : ""}`}
+                        onClick={() => setSelectedPatcherAgent(r.agent)}
+                      >
+                        Prompt patches
+                      </button>
+                    )}
                     {hasDetail && (
                       <button
                         type="button"
@@ -355,6 +461,29 @@ export function FleetScreen() {
           </div>
         )}
       </div>
+
+      {selectedPatcherAgent && (
+        <PickerSheet
+          title={`${agentDisplay(selectedPatcherAgent, selectedPatcherRow?.display)} · Prompt patches`}
+          subtitle="agent-patcher prefix blocks & token savings"
+          close={closePatcherSheet}
+        >
+          <div className="fl-patcher-sheet">
+            <Suspense
+              fallback={
+                <SkeletonGroup label="Loading prompt patches" className="fl-patcher-skel">
+                  <Skeleton h={64} w="100%" />
+                  <Skeleton h={44} w="100%" />
+                  <Skeleton h={44} w="100%" />
+                  <Skeleton h={44} w="100%" />
+                </SkeletonGroup>
+              }
+            >
+              <PatcherBridge agent={selectedPatcherAgent} />
+            </Suspense>
+          </div>
+        </PickerSheet>
+      )}
     </Page>
   );
 }

@@ -218,6 +218,7 @@ function Shell() {
         permission={permission}
         newSession={screen !== "start"}
         updateAvailable={updateAvailable}
+        platform={boot?.platform}
       />
       {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={openPalette} />}
       {screen === "start" && <StartScreen />}

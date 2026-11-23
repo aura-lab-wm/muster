@@ -172,8 +172,33 @@ jobs:
             if [[ "$IS_PRERELEASE" == "true" ]]; then
               RELEASE_ARGS+=(--prerelease)
             fi
-            gh release create "${RELEASE_ARGS[@]}"
+            if ! gh release create "${RELEASE_ARGS[@]}"; then
+              # Tolerate concurrent release creation by a sibling platform workflow.
+              gh release view "$TAG" >/dev/null
+            fi
           fi
+
+          # Merge macOS platform entries into existing latest.json if already uploaded (e.g. by Windows release).
+          EXISTING_DIR="$RUNNER_TEMP/existing-release-manifest"
+          mkdir -p "$EXISTING_DIR"
+          if gh release download "$TAG" -p "latest.json" -D "$EXISTING_DIR" --clobber >/dev/null 2>&1; then
+            python3 - "$EXISTING_DIR/latest.json" dist/latest.json <<'PYEOF'
+          import json
+          import sys
+          from pathlib import Path
+
+          existing_path, mac_path = Path(sys.argv[1]), Path(sys.argv[2])
+          existing = json.loads(existing_path.read_text(encoding="utf-8"))
+          mac = json.loads(mac_path.read_text(encoding="utf-8"))
+          platforms = existing.get("platforms", {})
+          if not isinstance(platforms, dict):
+              platforms = {}
+          platforms.update(mac.get("platforms", {}))
+          mac["platforms"] = platforms
+          mac_path.write_text(json.dumps(mac, indent=2) + "\n", encoding="utf-8")
+          PYEOF
+          fi
+
           gh release upload "$TAG" \
             dist/AURA-*.dmg \
             dist/AURA-*.app.tar.gz \
