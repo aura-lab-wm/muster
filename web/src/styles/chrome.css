@@ -16,9 +16,9 @@
 }
 
 .chrome:not(.mb-head) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  gap: 12px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
 }
 
 .chrome-left {
@@ -26,7 +26,7 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
-  justify-self: start;
+  flex: 0 0 auto;
 }
 
 .chrome-right {
@@ -34,7 +34,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  justify-self: end;
+  flex: 0 0 auto;
 }
 
 .chrome .brand {
@@ -121,8 +121,10 @@
 }
 
 .chrome .search {
-  width: clamp(220px, 21vw, 310px);
-  min-width: 0;
+  flex: 1 1 220px;
+  max-width: 300px;
+  min-width: 150px;
+  margin-inline: auto;
   height: 32px;
   display: flex;
   align-items: center;
@@ -135,7 +137,6 @@
   font-size: 12.5px;
   cursor: pointer;
   text-align: left;
-  justify-self: center;
   box-shadow: var(--chrome-field-shadow);
   transition: border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
 }
@@ -426,8 +427,8 @@
 @media (min-width: 1181px) and (max-width: 1360px) {
   .chrome { padding: 0 14px; gap: 10px; }
   .app .chrome .nav a { padding: 0 9px; }
-  .chrome .search { width: clamp(200px, 19vw, 250px); }
-  .chrome .crumb { max-width: 130px; }
+  .chrome .search { max-width: 240px; min-width: 140px; }
+  .chrome .crumb { max-width: 120px; }
 }
 @media (min-width: 901px) and (max-width: 1180px) {
   .chrome:not(.mb-head) { display: flex; align-items: center; gap: 8px; padding: 0 14px; }
