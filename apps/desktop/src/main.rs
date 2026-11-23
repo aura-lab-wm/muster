@@ -36,8 +36,9 @@ mod server;
 mod tray;
 mod tray_logic;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
 
 /// The one place the app context is generated (the macro may be expanded once per binary).
@@ -127,14 +128,25 @@ fn main() {
     let app = builder
         .setup(move |app| {
             #[allow(unused_variables)]
+            let main_shown = Arc::new(AtomicBool::new(false));
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("AURA")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(900.0, 600.0)
+                .visible(false)
+                .background_color(context_window::WINDOW_BG)
                 .devtools(cfg!(debug_assertions))
-                // a fixed flag for the page (not IPC): it runs inside the desktop shell, so the app binds Cmd-[ and
-                // Cmd-] (previous / next session) there; in a browser they stay Back and Forward.
-                .initialization_script("window.__auraShell = 'desktop';")
+                // a fixed flag + pre-paint theme bootstrap for the page (not IPC): it runs inside the desktop shell,
+                // so the app binds Cmd-[ and Cmd-] (previous / next session) there; in a browser they stay Back and Forward.
+                .initialization_script(context_window::INIT_SCRIPT)
+                .on_page_load(move |w, payload| {
+                    if matches!(payload.event(), PageLoadEvent::Finished)
+                        && !main_shown.swap(true, Ordering::SeqCst)
+                    {
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                })
                 // the shell's own request paths (`/desktop/...`) are taken from the popover only,
                 // except `/desktop/context?session=<uuid>`, which opens the Context window
                 .on_navigation({

@@ -5,6 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>AURA</title>
     <link rel="icon" type="image/png" href="/app-icon.png" />
+    <style>
+      html, body { margin: 0; background: #f7f8fa; color-scheme: light dark; }
+      @media (prefers-color-scheme: dark) {
+        html:not([data-theme="light"]), html:not([data-theme="light"]) body { background: #0c0d10; }
+      }
+      html[data-theme="dark"], html[data-theme="dark"] body { background: #0c0d10; }
+    </style>
     <!-- Font: Fira Sans (SIL OFL 1.1), bundled; notice in ./licenses/. Code uses system monospace fonts -->
   </head>
   <body>

@@ -5,8 +5,30 @@
 //! request paths, no new windows, no devtools in release builds, and no IPC (there is none).
 
 use crate::tray_logic::{context_window, main_nav_allowed};
-use tauri::webview::NewWindowResponse;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use tauri::window::Color;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
+
+/// Neutral graphite canvas (`#0c0d10`) used as the native WebView backing color so windows never
+/// flash bright white while loading on macOS.
+pub(crate) const WINDOW_BG: Color = Color(12, 13, 16, 255);
+
+/// Runs via WKUserScript before the document's first paint: marks the desktop shell and applies
+/// the saved/system theme synchronously so neither main nor Context windows flash between themes.
+pub(crate) const INIT_SCRIPT: &str = r#"(function(){
+  window.__auraShell = 'desktop';
+  try {
+    var t = localStorage.getItem('aura-theme') || 'system';
+    var d = t === 'dark' || (t === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    var r = document.documentElement;
+    r.setAttribute('data-theme', d ? 'dark' : 'light');
+    if (d) r.classList.add('t-dark'); else r.classList.remove('t-dark');
+    r.style.colorScheme = d ? 'dark' : 'light';
+    r.style.backgroundColor = d ? '#0c0d10' : '#f7f8fa';
+  } catch (e) {}
+})();"#;
 
 /// Open the Context window of `id`, or focus it when it is already open. Anything but a canonical
 /// UUID does nothing.
@@ -23,13 +45,24 @@ pub fn open(app: &AppHandle, port: u16, id: &str) {
     let Ok(url) = spec.url.parse::<Url>() else {
         return;
     };
+    let shown = Arc::new(AtomicBool::new(false));
     let _ = WebviewWindowBuilder::new(app, &spec.label, WebviewUrl::External(url))
         .title(spec.title.replace("aura-ai", "AURA"))
         .inner_size(spec.size.0, spec.size.1)
         .min_inner_size(spec.min_size.0, spec.min_size.1)
+        .visible(false)
+        .background_color(WINDOW_BG)
         .devtools(cfg!(debug_assertions))
-        // the same fixed flag the main window has (not IPC)
-        .initialization_script("window.__auraShell = 'desktop';")
+        // the same fixed flag + pre-paint theme bootstrap the main window has (not IPC)
+        .initialization_script(INIT_SCRIPT)
+        .on_page_load(move |w, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished)
+                && !shown.swap(true, Ordering::SeqCst)
+            {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        })
         .on_navigation(move |u| main_nav_allowed(u, port))
         .on_new_window(|_url, _features| NewWindowResponse::Deny)
         .build();
