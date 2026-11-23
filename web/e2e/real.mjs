@@ -19,7 +19,9 @@ try {
   await chooseLaunch(page, "Agent", /^Claude/);
   await chooseLaunch(page, "Route", /Haiku 5\.5/);
   await shot(page, "real-1-start.png");
+  await page.getByRole("button", { name: "Working folder" }).click();
   await page.locator("#cwd").fill(fs.realpathSync(work)); // the offered folder is the last session's or home
+  await page.locator("#cwd").press("Escape");
   await page.getByRole("button", { name: /Start session/ }).click();
   await page.waitForURL(/#\/sessions\/[0-9a-f-]{36}/);
   const sid = page.url().split("/").pop();

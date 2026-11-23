@@ -36,8 +36,9 @@ mod server;
 mod tray;
 mod tray_logic;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::webview::NewWindowResponse;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
 
 /// The one place the app context is generated (the macro may be expanded once per binary).
@@ -45,8 +46,55 @@ fn context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+pub(crate) fn version_banner() -> String {
+    format!(
+        "AURA v{} (commit {})",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("AURA_BUILD_GIT_SHA").unwrap_or("unknown")
+    )
+}
+
+pub(crate) fn log_startup(line: &str) {
+    console::println(line);
+    let dir = std::env::var_os("AURA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| std::path::PathBuf::from(h).join(".aura-ai"))
+        });
+    if let Some(dir) = dir {
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        if let Ok(mut f) = opts.open(dir.join("aura-ai.log")) {
+            use std::io::Write;
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(f, "[{ts}] {line}");
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        console::println(&version_banner());
+        std::process::exit(0);
+    }
     if args.iter().any(|a| a == "--selftest") {
         std::process::exit(selftest::run());
     }
@@ -68,6 +116,10 @@ fn main() {
         }
     };
     let port = running.addr.port();
+    log_startup(&format!(
+        "{} started · server listening on 127.0.0.1:{port}",
+        version_banner()
+    ));
     let url: Url = running.url().parse().expect("a loopback URL parses");
     #[cfg(target_os = "macos")]
     let popover_url: Url = running
@@ -90,15 +142,26 @@ fn main() {
         .plugin(tauri_plugin_notification::init());
     let app = builder
         .setup(move |app| {
+            let main_shown = Arc::new(AtomicBool::new(false));
             #[allow(unused_variables)]
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("aura-ai")
+                .title("AURA")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(900.0, 600.0)
+                .visible(false)
+                .background_color(context_window::WINDOW_BG)
                 .devtools(cfg!(debug_assertions))
-                // a fixed flag for the page (not IPC): it runs inside the desktop shell, so the app binds Cmd-[ and
-                // Cmd-] (previous / next session) there; in a browser they stay Back and Forward.
-                .initialization_script("window.__auraShell = 'desktop';")
+                // a fixed flag + pre-paint theme bootstrap for the page (not IPC): it runs inside the desktop shell,
+                // so the app binds Cmd-[ and Cmd-] (previous / next session) there; in a browser they stay Back and Forward.
+                .initialization_script(context_window::INIT_SCRIPT)
+                .on_page_load(move |w, payload| {
+                    if matches!(payload.event(), PageLoadEvent::Finished)
+                        && !main_shown.swap(true, Ordering::SeqCst)
+                    {
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                })
                 // the shell's own request paths (`/desktop/...`) are taken from the popover only,
                 // except `/desktop/context?session=<uuid>`, which opens the Context window
                 .on_navigation({
@@ -137,7 +200,7 @@ fn main() {
             Ok(())
         })
         .build(context())
-        .expect("cannot build the aura-ai shell");
+        .expect("cannot build the AURA shell");
 
     app.run(move |app, event| match event {
         RunEvent::Exit => {

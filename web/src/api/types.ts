@@ -98,6 +98,43 @@ export interface AccountsDoc {
   };
 }
 
+export interface ProviderConnection {
+  id: string;
+  name: string;
+  brand: string;
+  agents: string[];
+  connected: boolean;
+  method: "oauth" | "api_key" | "env" | "none";
+  identity: string | null;
+  env_var: string;
+  cli_command: string | null;
+  supports_api_key: boolean;
+  note: string | null;
+}
+
+export interface SetupStateDoc {
+  completed: boolean;
+  default_cwd: string;
+  default_agent: string | null;
+  permission: "bypass" | "ask";
+  providers: ProviderConnection[];
+}
+
+export interface UpdateStatusDoc {
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  channel: "stable" | "beta";
+  auto_check: boolean;
+  manifest_url: string;
+  checked_at: string | null;
+  notes: string | null;
+  download_url: string | null;
+  sha256: string | null;
+  status: "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready_to_restart" | "error";
+  error: string | null;
+}
+
 export interface RoutesDoc {
   agent: string;
   /** The account a launch of this build would use; plan use is read for it. */

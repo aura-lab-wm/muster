@@ -22,16 +22,15 @@ export const THEME_KEY = "aura-theme";
 export const DENSITY_KEY = "aura-density";
 export const TEXT_KEY = "aura-text";
 
-// Light is the default (his choice, 2026-11-15): with nothing saved, the OS preference is NOT followed. "System" is
-// an explicit choice in the Appearance popover.
+// System is the default: follows macOS Light/Dark automatically unless the user picks Light or Dark explicitly.
 export const DEFAULT_APPEARANCE: Readonly<Appearance> = {
-  theme: "light",
+  theme: "system",
   density: "comfortable",
   text: "default",
 };
 
 export function parseThemeMode(v: unknown): ThemeMode {
-  return v === "light" || v === "dark" || v === "system" ? v : "light";
+  return v === "light" || v === "dark" || v === "system" ? v : "system";
 }
 
 export function parseDensity(v: unknown): Density {
@@ -103,6 +102,7 @@ export function applyAppearance(
   root.setAttribute("data-text", appearance.text);
   root.classList.toggle("t-dark", resolved === "dark");
   root.style.colorScheme = resolved;
+  root.style.backgroundColor = "";
   const doc = root.ownerDocument;
   if (doc) {
     for (const el of doc.querySelectorAll(".app")) {

@@ -151,3 +151,122 @@ describe("the count through the store's structural sharing (live batches)", () =
     expect(liveOf(s)).toEqual({ out: textTokens(text, "claude"), think: 0, estimated: true });
   });
 });
+
+describe("in-frame coding agent live phase transition view (liveActivityOf)", () => {
+  it("transitions across starting -> thinking -> tool_input -> tool -> needs_you -> writing -> done with 4-stage pipeline", () => {
+    const s0 = run([started("claude", "claude-opus-5-5")]);
+    expect(E.liveActivityOf(s0, true)).toMatchObject({
+      open: true,
+      phase: "starting",
+      stages: [
+        { id: "think", status: "active" },
+        { id: "tools", status: "idle" },
+        { id: "edits", status: "idle" },
+        { id: "write", status: "idle" },
+      ],
+    });
+
+    const evs: AuraEvent[] = [started("claude", "claude-opus-5-5"), prompt(0)];
+    // Right after prompt before first chunk: starting
+    expect(E.liveActivityOf(run(evs), true)).toMatchObject({
+      open: true,
+      phase: "starting",
+    });
+
+    // Thought streams in: thinking with live thoughtPreview
+    evs.push(chunk(120, "thought", "Inspecting session state and checking route health."));
+    const aThink = E.liveActivityOf(run(evs), true)!;
+    expect(aThink.phase).toBe("thinking");
+    expect(aThink.thoughtPreview).toBe("Inspecting session state and checking route health.");
+    expect(aThink.stages.find((st) => st.id === "think")?.status).toBe("active");
+
+    // Tool input streams in: tool_input
+    evs.push(toolInput(200, 1200));
+    const aInput = E.liveActivityOf(run(evs), true)!;
+    expect(aInput.phase).toBe("tool_input");
+    expect(aInput.stages.find((st) => st.id === "think")?.status).toBe("done");
+    expect(aInput.stages.find((st) => st.id === "tools")?.status).toBe("active");
+
+    // Tool call starts: tool
+    evs.push({
+      session: S,
+      t: 300,
+      type: "tool_call",
+      id: "t1",
+      kind: "run",
+      title: "cargo test --workspace",
+      status: "running",
+      locations: ["crates/aura-server/src/lib.rs"],
+      tool: "Bash",
+    } as AuraEvent);
+    const aTool = E.liveActivityOf(run(evs), true)!;
+    expect(aTool.phase).toBe("tool");
+    expect(aTool.activeTool).toMatchObject({ verb: "Run", target: "crates/aura-server/src/lib.rs" });
+
+    // Permission request: needs_you
+    evs.push({
+      session: S,
+      t: 350,
+      type: "permission_request",
+      id: "p1",
+      tool: "run",
+      title: "cargo test --workspace",
+      options: ["allow_once"],
+    } as AuraEvent);
+    expect(E.liveActivityOf(run(evs), true)?.phase).toBe("needs_you");
+
+    // Permission resolved + tool finishes with a file diff
+    evs.push({ session: S, t: 400, type: "permission_decided", id: "p1", option: "allow_once", by: "user" } as AuraEvent);
+    evs.push({
+      session: S,
+      t: 500,
+      type: "tool_update",
+      id: "t1",
+      status: "ok",
+      output_delta: "test result: ok. 74 passed",
+      diff: { path: "src/lib.rs", old: "a\n", new: "a\nb\nc\n" },
+    } as unknown as AuraEvent);
+
+    // Agent streams response text: writing
+    evs.push(chunk(600, "agent", "All 74 tests pass."));
+    const aWrite = E.liveActivityOf(run(evs), true)!;
+    expect(aWrite.phase).toBe("writing");
+    expect(aWrite.editFiles).toBe(1);
+    expect(aWrite.stages.map((st) => [st.id, st.status])).toEqual([
+      ["think", "done"],
+      ["tools", "done"],
+      ["edits", "done"],
+      ["write", "active"],
+    ]);
+
+    // Turn ends: settled done receipt
+    evs.push(usage(700, { output: 42, thought: 18 }), end(800));
+    const aDone = E.liveActivityOf(run(evs), false)!;
+    expect(aDone).toMatchObject({
+      open: false,
+      phase: "done",
+      out: 42,
+      think: 18,
+    });
+    expect(aDone.stages.every((st) => st.status === "done")).toBe(true);
+  });
+
+  it("resolves model reasoning effort tiers and driver-specific technical specs", () => {
+    expect(E.detectEffortTier("claude-opus-5-5[1m]", "Opus 5.5 [1M]", null)).toBe("high");
+    expect(E.detectEffortTier("gpt-6-astra", "gpt-6-astra (effort high)", null)).toBe("high");
+    expect(E.detectEffortTier("gemini-4-carbon-medium", "Gemini 4 Carbon", null)).toBe("medium");
+    expect(E.detectEffortTier("haiku", "Haiku 5.5", null)).toBe("low");
+    expect(E.detectEffortTier("grok-4.7", "grok-4.7", "xhigh")).toBe("xhigh");
+
+    const claudeHigh = E.effortSpecOf("claude", "high");
+    expect(claudeHigh.budgetTokens).toBe(31999);
+    expect(claudeHigh.wireProtocol).toContain("budget_tokens: 31999");
+
+    const codexMed = E.effortSpecOf("codex", "medium");
+    expect(codexMed.wireProtocol).toContain('reasoningEffort: "medium"');
+
+    const acpXhigh = E.effortSpecOf("grok", "xhigh");
+    expect(acpXhigh.wireProtocol).toContain("session/set_config_option");
+    expect(acpXhigh.bars).toBe(4);
+  });
+});

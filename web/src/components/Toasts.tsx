@@ -67,7 +67,7 @@ export function ToastStack({ toast }: { toast: Toast | null }) {
   if (list.length === 0) return null;
   return (
     <div className="toasts">
-      {list.map((t) => <div key={t.id} className={`toast${t.out ? " out" : ""}`} role="status">{t.text}{t.n > 1 && <span className="toast-n" aria-label={`${t.n} times`}> ×{t.n}</span>}</div>)}
+      {list.map((t) => <div key={t.id} className={`toast${t.out ? " out" : ""}`} role="status"><span className="toast-dot" aria-hidden="true" /><span>{t.text}{t.n > 1 && <span className="toast-n" aria-label={`${t.n} times`}> ×{t.n}</span>}</span></div>)}
     </div>
   );
 }

@@ -4,11 +4,11 @@
 
 [package]
 name = "aura-ai"
-version = "0.1.0"
+version = "0.9.0"
 edition = "2021"
 license = "UNLICENSED"
 publish = false
-description = "aura-ai: the desktop shell (one window onto the local aura-server)"
+description = "AURA: the desktop shell (one window onto the local aura-server)"
 build = "build.rs"
 
 [[bin]]

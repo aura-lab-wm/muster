@@ -133,8 +133,8 @@ async function once(browser, base) {
     await ctx.close();
   }
   if (want("startType")) {
-    const { ctx, page, errors } = await open(browser, `${base}/#/start`, "#cwd");
-    await page.click("#cwd");
+    const { ctx, page, errors } = await open(browser, `${base}/#/start`, "#start-prompt");
+    await page.click("#start-prompt");
     await page.evaluate(() => { const P = window.__s; P.lat = []; P.work = []; P.commits = 0; P.keyOn = true; });
     const text = "abcdefghijklmnopqrstuvwxyz";
     for (let i = 0; i < 40; i++) { await page.keyboard.press(text[i % text.length], { delay: 30 }); await sleep(40); }

@@ -80,7 +80,7 @@ export const CoreColumn = memo(function CoreColumn({ core }: { core: Core | null
         {c.bufferTop != null && c.limitY != null && <rect style={{ fill: `url(#${pid}-bedrock)` }} className="cs-buffer" x={c.x} y={c.bufferTop} width={c.w} height={c.limitY - c.bufferTop} />}
         {g.layers.map((l) => (
           <rect key={l.id} className={`cs-l f-${family(l.kind)}${l.alt ? " alt" : ""}${l.prov === "estimate" ? " est" : ""}${opener ? " act" : ""}`} style={l.prov === "estimate" ? { fill: `url(#${pid}-${family(l.kind)})` } : undefined} x={c.x} y={l.y} width={c.w} height={l.h} {...(opener ? { ...opener(layerRefOf(l.id, l.label, l.tokens)), tabIndex: -1 } : {})}>
-            <title>{`${l.label}: ${l.prov === "estimate" ? "≈" : ""}${tk(l.tokens)} (${l.prov === "estimate" ? "aura estimate" : "measured"})`}</title>
+            <title>{`${l.label}: ${l.prov === "estimate" ? "≈" : ""}${tk(l.tokens)} (${l.prov === "estimate" ? "AURA estimate" : "measured"})`}</title>
           </rect>
         ))}
         {g.falls.map((y, i) => <path key={i} className="cs-fall" d={wavy(c.x, c.x + c.w, y)} />)}
@@ -146,7 +146,7 @@ export function overTimeNote(model: ContextModel | null, core: Core | null, who:
   if (!model) return "0 API calls · waiting for turn 1";
   if (model.series.length) return `${plural(model.series.length, "API call")} · ${plural(model.turns, "turn")} · one band per turn`;
   const est = (core?.layers ?? []).some((l) => (l.kind === "turn" || l.kind === "older") && l.prov === "estimate");
-  return `per-call context not reported by ${who}; turns from ${est ? "aura's estimate" : `${who}'s totals`}`;
+  return `per-call context not reported by ${who}; turns from ${est ? "AURA's estimate" : `${who}'s totals`}`;
 }
 
 /** Over time: context per API call; for an agent that reports none, the core's turn layers as steps; before the first
@@ -307,13 +307,13 @@ export const Headline = memo(function Headline({ core, fallbackMax }: { core: Co
   return <div className="cs-head" data-testid="context-headline"><b className="num">{h.used}</b><span className="rest">{h.rest.map((r, i) => <span key={i} className={r.startsWith("compacts") || r.startsWith("at the compaction") ? "cmp" : undefined}>{i > 0 ? " · " : ""}{r}</span>)}</span></div>;
 });
 
-/** How much of the context is measured by the agent vs estimated by aura: the signature, in one bar. */
+/** How much of the context is measured by the agent vs estimated by AURA: the signature, in one bar. */
 export const ProvMeter = memo(function ProvMeter({ core, who }: { core: Core | null; who: string }) {
   const m = core && core.total > 0 ? Math.round((core.measured * 100) / core.total) : null;
   return (
-    <div className="cs-prov" title="Solid: measured by the agent. Hatched: aura's estimate.">
+    <div className="cs-prov" title="Solid: measured by the agent. Hatched: AURA's estimate.">
       <span className={`cs-pbar${m == null ? " standby" : ""}`} aria-hidden="true">{m != null ? <><i className="m" style={{ width: `${m}%` }} /><i className="e" style={{ width: `${100 - m}%` }} /></> : <><i className="m" style={{ width: "55%" }} /><i className="e" style={{ width: "45%" }} /></>}</span>
-      <span>{m == null ? "solid = measured · hatched = estimate" : core!.measured >= core!.total ? `all measured by ${who}` : core!.measured <= 0 ? "all aura estimates" : m === 0 ? <><b>&lt;1%</b> measured by {who} · <b>&gt;99%</b> aura estimate</> : m === 100 ? <><b>&gt;99%</b> measured by {who} · <b>&lt;1%</b> aura estimate</> : <><b>{m}%</b> measured by {who} · <b>{100 - m}%</b> aura estimate</>}</span>
+      <span>{m == null ? "solid = measured · hatched = estimate" : core!.measured >= core!.total ? `all measured by ${who}` : core!.measured <= 0 ? "all AURA estimates" : m === 0 ? <><b>&lt;1%</b> measured by {who} · <b>&gt;99%</b> AURA estimate</> : m === 100 ? <><b>&gt;99%</b> measured by {who} · <b>&lt;1%</b> AURA estimate</> : <><b>{m}%</b> measured by {who} · <b>{100 - m}%</b> AURA estimate</>}</span>
     </div>
   );
 });
@@ -420,7 +420,7 @@ export const TurnsLedger = memo(function TurnsLedger({ model, view, core }: { mo
         })}
         {restTurns.length > 0 && <div className="cx-r more"><span className="nm">+{plural(restTurns.length, "older layer")}</span><span className="num">+{tk(restTurns.reduce((a, l) => a + l.tokens, 0))}</span></div>}
         {tools.length > 0 && nTools > 0 && <>
-          <div className="cx-sub">Tools by calls{model?.toolTokensEst ? " · tokens are aura estimates" : ""}</div>
+          <div className="cx-sub">Tools by calls{model?.toolTokensEst ? " · tokens are AURA estimates" : ""}</div>
           {tools.slice(0, nTools).map((t) => <div className="cx-r" key={t.label}><i className="cs-sw tool" aria-hidden="true" /><span className="nm code">{t.label}</span><span className="dt">{plural(t.calls, "call")}</span><span className="num">{t.tokens > 0 ? `${t.est ? "≈" : ""}${tk(t.tokens)}` : ""}</span></div>)}
           {tools.length > nTools && <div className="cx-r more"><span className="nm">+{plural(tools.length - nTools, "more tool")}</span></div>}
         </>}
@@ -500,7 +500,7 @@ export const NotVisible = memo(function NotVisible({ view, model, who, compact =
   return (
     <div className="cs-foot" data-testid="not-visible">
       <span className="lg"><i className="cs-sw f-turn" />{compact ? "measured" : `measured by ${who}`}</span>
-      <span className="lg"><i className="cs-sw f-turn est" />aura estimate</span>
+      <span className="lg"><i className="cs-sw f-turn est" />AURA estimate</span>
       <span className="lg"><i className="cs-lim" />compaction</span>
       <span className="nv">{!view ? " " : nv.length ? <>Not visible for {who}: {nv.join(", ")}</> : <>Everything here is visible for {who}</>}</span>
     </div>

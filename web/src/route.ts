@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 
-export type Screen = "sessions" | "start" | "routes" | "fleet" | "money" | "doctor";
+export type Screen = "sessions" | "start" | "routes" | "fleet" | "money" | "doctor" | "setup";
 export interface Loc { screen: Screen; id: string | null }
 
 export function parse(hash: string): Loc {
   const parts = hash.replace(/^#\/?/, "").split("?")[0].split("/").filter(Boolean);
   const s = parts[0] as Screen | undefined;
-  if (s === "start" || s === "routes" || s === "fleet" || s === "money" || s === "doctor") return { screen: s, id: null };
+  if (s === "start" || s === "routes" || s === "fleet" || s === "money" || s === "doctor" || s === "setup") return { screen: s, id: null };
   return { screen: "sessions", id: parts[0] === "sessions" ? parts[1] ?? null : null };
 }
 

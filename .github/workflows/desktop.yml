@@ -67,7 +67,7 @@ jobs:
       - name: Selftest the built binary (no window is created)
         working-directory: apps/desktop
         run: |
-          if [ "$RUNNER_OS" = "macOS" ]; then BIN="target/release/bundle/macos/aura-ai.app/Contents/MacOS/aura-ai"
+          if [ "$RUNNER_OS" = "macOS" ]; then BIN="target/release/bundle/macos/AURA.app/Contents/MacOS/aura-ai"
           elif [ "$RUNNER_OS" = "Windows" ]; then BIN="target/release/aura-ai.exe"
           else BIN="target/release/aura-ai"; fi
           set +e
@@ -82,7 +82,7 @@ jobs:
         if: runner.os == 'macOS'
         working-directory: apps/desktop
         run: |
-          BIN="target/release/bundle/macos/aura-ai.app/Contents/MacOS/aura-ai"
+          BIN="target/release/bundle/macos/AURA.app/Contents/MacOS/aura-ai"
           set +e
           "$BIN" --selftest-tray > selftest-tray.out 2>&1
           code=$?

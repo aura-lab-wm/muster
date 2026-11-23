@@ -9,14 +9,14 @@ import { api } from "../api/client";
 import type { ContextView } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { Chip } from "../components/ui";
-import { displayOf, middleEllipsis, sizeTag, tildePath, userHome, whereName } from "../format";
+import { displayOf, middleEllipsis, sizeTag, tildePath, tokens, userHome, whereName } from "../format";
 import type { ContextModel } from "../state/contextModel";
 import type { Core } from "../state/coreSample";
 import { useRoutes } from "../state/routes";
 import { useSession } from "../api/queries";
 import { useStore, useStoreSel } from "../state/store";
 import { useContextView } from "../state/useContextView";
-import { CoreColumn, Headline, overTimeNote, useCore, McpLedger, NotVisible, OverTime, ProvMeter, ROW, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
+import { CoreColumn, family, Headline, overTimeNote, useCore, McpLedger, NotVisible, OverTime, ProvMeter, ROW, StartLedger, startRows, turnRowsWanted, TurnsLedger } from "./context/Strata";
 import { EditBar, EditProvider, LayerDrawer, useContextEdit } from "./context/Edit";
 import { Strip } from "./context/Strip";
 import { useSize } from "./context/useSize";
@@ -46,9 +46,10 @@ function InspectorSections({ jump, sections, onSection }: { onSection: (section:
   const lastSectionRef = useRef<SectionName>(jump.target);
   useLayoutEffect(() => {
     lastSectionRef.current = jump.target;
-    const section = root.current?.querySelector<HTMLElement>(`[data-section="${jump.target}"]`);
-    if (!section) return;
-    section.scrollIntoView({ block: "start" });
+    const vp = root.current;
+    const section = vp?.querySelector<HTMLElement>(`[data-section="${jump.target}"]`);
+    if (!vp || !section) return;
+    vp.scrollTop += section.getBoundingClientRect().top - vp.getBoundingClientRect().top;
     section.focus({ preventScroll: true });
   }, [jump]);
   useEffect(() => () => {
@@ -147,9 +148,10 @@ export function ContextScreen({ id }: { id: string }) {
 
   const fallbackMax = logSize ?? summary?.context?.size ?? null;
   const { model, core } = useCore(view, fallbackMax);
+  const logTurns = useStoreSel((c) => c.logs[id]?.turns.length ?? null);
 
   useEffect(() => {
-    document.title = "Context · aura-ai";
+    document.title = "Context · AURA";
     // when the page is idle, so the first paint of the overview never waits behind them; hover or focus on the tabs asks sooner
     if (typeof window.requestIdleCallback === "function") {
       const h = window.requestIdleCallback(preloadInspectorChunks, { timeout: 2000 });
@@ -170,6 +172,21 @@ export function ContextScreen({ id }: { id: string }) {
   const turn = model?.turn;
   const pct = core && core.max > 0 ? Math.min(100, (core.total * 100) / core.max) : null;
   const edit = useContextEdit(id, view, say);
+  const totalTurns = logTurns ?? turn ?? null;
+  const changeCount = changes.report?.events?.length ?? null;
+  const skillCount = view?.latest?.skills?.count ?? null;
+  const tabBadges: Partial<Record<InspectorTab, string>> = {
+    trajectory: totalTurns != null && totalTurns > 0 ? `${totalTurns} ${totalTurns === 1 ? "turn" : "turns"}` : undefined,
+    history: changeCount != null && changeCount > 0 ? `${changeCount} ${changeCount === 1 ? "change" : "changes"}` : view?.series.length ? `${view.series.length} pts` : undefined,
+    inventory: skillCount != null ? `${skillCount.toLocaleString()} skills` : undefined,
+  };
+  const limitTokens = core && core.max > 0 ? core.max : fallbackMax && fallbackMax > 0 ? fallbackMax : null;
+  const usedLabel = core ? tokens(core.total) : "–";
+  const limitLabel = limitTokens != null ? tokens(limitTokens) : "–";
+  const pctLabel = pct != null ? `${pct < 1 && pct > 0 ? "<1" : Math.round(pct)}%` : null;
+  const measuredPct = core && core.total > 0 ? Math.round((core.measured * 100) / core.total) : 100;
+  const allMeasured = !!core && core.measured >= core.total;
+  const cachePct = core && core.cache != null && core.total > 0 ? Math.round((core.cache * 100) / core.total) : null;
 
   return (
     <EditProvider value={edit}>
@@ -195,9 +212,66 @@ export function ContextScreen({ id }: { id: string }) {
               <RefreshIcon />{busy ? "Refreshing…" : "Refresh"}
             </button>
           </div>
-          <nav className="ci-tabs" aria-label="Session inspector" onPointerEnter={preloadInspectorChunks} onFocus={preloadInspectorChunks}>
-            {(Object.keys(inspectorTabs) as InspectorTab[]).map(key => <button key={key} type="button" aria-current={tab === key ? (key === "overview" ? "page" : "location") : undefined} onClick={() => goTo(key)}>{inspectorTabs[key]}</button>)}
-          </nav>
+          <div className="ci-bar">
+            <nav className="ci-tabs" aria-label="Session inspector" onPointerEnter={preloadInspectorChunks} onFocus={preloadInspectorChunks}>
+              {(Object.keys(inspectorTabs) as InspectorTab[]).map(key => (
+                <button
+                  key={key}
+                  type="button"
+                  data-badge={tabBadges[key]}
+                  aria-current={tab === key ? (key === "overview" ? "page" : "location") : undefined}
+                  onClick={() => goTo(key)}
+                >
+                  {inspectorTabs[key]}
+                </button>
+              ))}
+            </nav>
+            <div className="ci-horizon" title="Live session token budget and cache telemetry">
+              {core ? (
+                <span className="ci-mini-tape cs-tape" aria-hidden="true">
+                  {core.layers.map((layer) => {
+                    const denom = Math.max(core.max, core.total, 1);
+                    return (
+                      <span
+                        key={layer.id}
+                        className={`cs-seg f-${family(layer.kind)}${layer.prov === "estimate" ? " est" : ""}`}
+                        style={{ width: `${Math.max(1.5, (layer.tokens / denom) * 100).toFixed(1)}%` }}
+                      />
+                    );
+                  })}
+                  {core.threshold != null && core.max > 0 && (
+                    <i className="cs-mk" style={{ left: `${Math.min(100, (core.threshold / core.max) * 100).toFixed(1)}%` }} />
+                  )}
+                </span>
+              ) : (
+                <span className="ci-mini-tape cs-tape standby" aria-hidden="true">
+                  <span className="cs-seg st-b" />
+                  <span className="cs-seg st-d" />
+                  <span className="cs-seg st-t" />
+                </span>
+              )}
+              <span className="ci-budget">
+                <b className="ci-horizon-num">{usedLabel}</b>
+                <span className="ci-budget-sep">/</span>
+                <span className="ci-budget-lim">{limitLabel}</span>
+                {pctLabel && <span className="ci-budget-pct">· <b>{pctLabel}</b></span>}
+              </span>
+              <span
+                className={`ci-cache-badge${core?.cache != null ? " active" : !core ? " standby" : ""}`}
+                title={core?.cache != null ? `Read from cache: ${tokens(core.cache)}${cachePct != null ? ` (${cachePct}% of context)` : ""}` : core ? "Cache read not reported on latest measurement" : "Cache telemetry appears after turn 1"}
+              >
+                <i className="ci-cache-dot" aria-hidden="true" />
+                {core?.cache != null ? `${tokens(core.cache)} cached` : core ? "No cache read" : "Cache pending"}
+              </span>
+              <span
+                className="ci-prov-tag"
+                title={core ? (allMeasured ? `All measured by ${agentName}` : `${measuredPct}% measured by ${agentName} · ≈ AURA estimate`) : "Solid = measured · Hatched = AURA estimate"}
+              >
+                <i className={core ? (allMeasured ? "sw-solid" : "sw-hatch") : "sw-solid"} aria-hidden="true" />
+                {core ? (allMeasured ? `Measured` : `${measuredPct}% measured`) : "Standby"}
+              </span>
+            </div>
+          </div>
           {tab === "overview" && <><div className="cx-h2"><Headline core={core} fallbackMax={fallbackMax} /><ProvMeter core={core} who={agentName} /></div>
           <EditBar e={edit} who={agentName} live={live} running={!!view?.running} viewLoaded={view !== null} /></>}
         </header>
@@ -225,11 +299,11 @@ const Body = memo(function Body({ model, core, view, who, fallbackMax }: { model
   const wait = !model;
   const s = startRows(model, view, core);
   const rows = Math.min(8, Math.max(wait ? 4 : 3, s.rows.length + (s.deferred > 0 ? 1 : 0), wait ? 4 : turnRowsWanted(model, core)));
-  // card padding (9 + 10) + borders (2) + head (24 + 6) + the rows
-  const ledgerH = 51 + rows * ROW;
+  // card padding (11 + 11) + borders (2) + head (25 + 7) + the rows
+  const ledgerH = 56 + rows * ROW;
   const [side, { h: sideH }] = useSize<HTMLDivElement>();
-  // the MCP list gets what is left after over time's minimum (160), the ledgers, the gaps and its own chrome (~102)
-  const mcpRows = Math.max(2, Math.min(10, Math.floor((sideH - 160 - ledgerH - 24 - 102) / ROW)));
+  // the MCP list gets what is left after over time's minimum (160), the ledgers, the gaps and its own chrome (~103)
+  const mcpRows = Math.max(2, Math.min(10, Math.floor((sideH - 160 - ledgerH - 24 - 103) / ROW)));
   return (
     <div className="cx-body" data-panes="body">
       <section className="cx-card cx-core" aria-label="Core sample">

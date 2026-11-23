@@ -93,18 +93,90 @@ export function DiffPaneSkeleton() {
   );
 }
 
-/** A table-like page body (Doctor, Fleet) before its data arrives: `sections` headed blocks of `rows` rows each `rowH` tall. */
+/** A table-like page body before its data arrives: `sections` headed card blocks of `rows` rows each `rowH` tall. */
 export function SectionsSkeleton({ label, sections = 1, rows = 5, rowH = 56 }: { label: string; sections?: number; rows?: number; rowH?: number }) {
   return (
     <SkeletonGroup label={label} className="sk-sections">
       {Array.from({ length: sections }, (_, g) => (
         <div key={g} className="sk-block">
-          <div className="sk-gh"><Skeleton w={90} h={11} /><Skeleton w={70} h={11} /></div>
+          <div className="sk-gh"><Skeleton w={110} h={12} /><Skeleton w={72} h={11} /></div>
           {Array.from({ length: rows }, (_, i) => (
             <div key={i} className="sk-row" style={{ height: rowH }}><Skeleton w={w(i + g)} h={13} /><Skeleton w={w(i + g + 5)} h={11} /></div>
           ))}
         </div>
       ))}
+    </SkeletonGroup>
+  );
+}
+
+/** Financial & Quota Studio loading skeleton matching the KPI hero strip and 2-column grid. */
+export function MoneySkeleton() {
+  return (
+    <SkeletonGroup label="Loading what it costs" className="sk-money">
+      <div className="sk-hero">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="sk-kpi">
+            <Skeleton w="54%" h={11} />
+            <Skeleton w="46%" h={28} />
+            <Skeleton w="76%" h={11} />
+          </div>
+        ))}
+      </div>
+      <div className="sk-two">
+        <div className="sk-block">
+          <div className="sk-gh"><Skeleton w={132} h={12} /><Skeleton w={88} h={11} /></div>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="sk-row" style={{ height: 68 }}>
+              <Skeleton w={w(i)} h={14} />
+              <Skeleton w="100%" h={8} />
+              <Skeleton w="48%" h={10} />
+            </div>
+          ))}
+        </div>
+        <div className="sk-block">
+          <div className="sk-gh"><Skeleton w={148} h={12} /><Skeleton w={80} h={11} /></div>
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="sk-row" style={{ height: 54 }}>
+              <Skeleton w={w(i + 2)} h={13} />
+              <Skeleton w="100%" h={6} />
+            </div>
+          ))}
+        </div>
+      </div>
+    </SkeletonGroup>
+  );
+}
+
+/** System Diagnostics loading skeleton matching the health banner and grouped diagnostic cards. */
+export function DoctorSkeleton() {
+  return (
+    <SkeletonGroup label="Running the checks" className="sk-doctor">
+      <div className="sk-banner">
+        <div className="sk-banner-l">
+          <Skeleton w={36} h={36} round />
+          <div className="sk-banner-tx"><Skeleton w={180} h={16} /><Skeleton w={280} h={12} /></div>
+        </div>
+        <div className="sk-banner-r">
+          <Skeleton w={72} h={26} />
+          <Skeleton w={84} h={26} />
+          <Skeleton w={72} h={26} />
+          <Skeleton w={92} h={30} />
+        </div>
+      </div>
+      <div className="sk-dr-cols">
+        <div className="sk-block">
+          <div className="sk-gh"><Skeleton w={128} h={12} /><Skeleton w={76} h={11} /></div>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="sk-row" style={{ height: 56 }}><Skeleton w={w(i)} h={13} /><Skeleton w={w(i + 4)} h={11} /></div>
+          ))}
+        </div>
+        <div className="sk-block">
+          <div className="sk-gh"><Skeleton w={116} h={12} /><Skeleton w={76} h={11} /></div>
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="sk-row" style={{ height: 54 }}><Skeleton w={w(i + 1)} h={13} /><Skeleton w={w(i + 5)} h={11} /></div>
+          ))}
+        </div>
+      </div>
     </SkeletonGroup>
   );
 }
@@ -154,7 +226,15 @@ export function ScreenSkeleton({ name }: { name: string }) {
       <section className="ph">
         <div className="ph-title"><Skeleton w={96} h={11} /><Skeleton w={260} h={32} style={{ marginTop: 10 }} /></div>
       </section>
-      {name === "fleet" ? <RackSkeleton label="Loading the agents" /> : <SectionsSkeleton label={`Loading ${name}`} sections={2} rows={4} rowH={52} />}
+      <div className="sk-page-wrap">
+        {name === "fleet"
+          ? <RackSkeleton label="Loading the agents" />
+          : name === "money"
+            ? <MoneySkeleton />
+            : name === "doctor"
+              ? <DoctorSkeleton />
+              : <SectionsSkeleton label={`Loading ${name}`} sections={2} rows={4} rowH={52} />}
+      </div>
     </main>
   );
 }

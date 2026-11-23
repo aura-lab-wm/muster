@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api/client";
+import type { UpdateStatusDoc } from "./api/types";
 import { BrandIcon } from "./components/BrandIcon";
 import { Chrome } from "./components/Chrome";
 import { Palette, type Cmd } from "./components/Palette";
-import { Rail, drawerShown, returnsFocusToMenu, usePhone } from "./components/Rail";
 import { ToastStack } from "./components/Toasts";
 import { contextId, go } from "./route";
 import { useLoc } from "./route";
@@ -34,24 +34,23 @@ function Shell() {
   // subscribed: a theme change (rare, user-made) re-renders the shell so its class and the palette's label follow
   const [theme] = useTheme();
   const [palette, setPalette] = useState(false);
-  // phone width: the rail is a drawer; it closes on a screen change as well as on its own links
-  const [drawer, setDrawer] = useState(false);
-  const phone = usePhone();
-  const drawerOpen = drawerShown(drawer, phone);
-  // opening the palette closes the drawer first, so the palette is the only thing over the screen
-  const openPalette = useCallback(() => { setDrawer(false); setPalette(true); }, []);
-  const toggleDrawer = useCallback(() => setDrawer((d) => !d), []);
-  const closeDrawer = useCallback(() => setDrawer(false), []);
-  // the drawer state does not outlive the phone layout: growing the window past 900px resets it
-  useEffect(() => { if (!phone) setDrawer(false); }, [phone]);
-  // closing the drawer returns the focus to the menu button that opened it
-  const wasOpen = useRef(false);
-  const paletteOpen = useRef(palette);
-  paletteOpen.current = palette;
+  const openPalette = useCallback(() => setPalette(true), []);
+  const [updateAvailable, setUpdateAvailable] = useState<{ version: string; status: UpdateStatusDoc["status"] } | null>(null);
   useEffect(() => {
-    if (returnsFocusToMenu(wasOpen.current, drawerOpen, paletteOpen.current)) document.querySelector<HTMLElement>(".chrome .menu-btn")?.focus({ preventScroll: true });
-    wasOpen.current = drawerOpen;
-  }, [drawerOpen]);
+    let live = true;
+    const sync = (u: UpdateStatusDoc | null | undefined) => {
+      if (!live || !u) return;
+      if (u.update_available || u.status === "ready_to_restart") {
+        setUpdateAvailable({ version: u.latest_version ?? u.current_version ?? "", status: u.status });
+      } else {
+        setUpdateAvailable(null);
+      }
+    };
+    api.updateStatus().then(sync).catch(() => undefined);
+    const onStatus = (e: Event) => sync((e as CustomEvent<UpdateStatusDoc>).detail);
+    window.addEventListener("aura:update-status", onStatus);
+    return () => { live = false; window.removeEventListener("aura:update-status", onStatus); };
+  }, []);
   // `logs` changes with every streamed chunk: the shell reads it only through the inbox selector and, when undo runs, on demand
   const { sessions, boot, toast, say, conn, agents, money } = useStore();
   const getState = useStoreGet();
@@ -116,7 +115,7 @@ function Shell() {
       const t = e.target as HTMLElement | null;
       const typing = isTyping(t);
       const dialogOpen = !!document.querySelector("[role=dialog]");
-      if (mod && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) { e.preventDefault(); setDrawer(false); setPalette((p) => !p); return; }
+      if (mod && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) { e.preventDefault(); setPalette((p) => !p); return; }
       if (palette || dialogOpen) return;
       if (mod && e.key.toLowerCase() === "t") { e.preventDefault(); go("start"); return; }
       if (mod && e.key === "Enter" && !(t && t.hasAttribute("data-composer"))) {
@@ -169,33 +168,60 @@ function Shell() {
       "⌘R": () => go("routes"),
       esc: noop,
     }, desktop ? [] : ["⌘[", "⌘]"]),
-    { id: "theme", group: "Theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: toggleResolvedTheme },
-    ...(current && !isEnded(current) ? [{ id: "close", group: "Session", label: "Close session", run: () => void api.close(current.id).then(() => say("Session closed")).catch((e: Error) => say(e.message)) } as Cmd] : []),
+    {
+      id: "setup",
+      group: "Setup",
+      label: "Setup, accounts & updates",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flex: "none", color: "var(--ink-2)" }}>
+          <circle cx="8" cy="8" r="2.2" />
+          <path d="M8 1.7v1.5M8 12.8v1.5M1.7 8h1.5M12.8 8h1.5M3.55 3.55l1.06 1.06M11.39 11.39l1.06 1.06M12.45 3.55l-1.06 1.06M4.61 11.39l-1.06 1.06" />
+        </svg>
+      ),
+      run: () => go("setup"),
+    },
+    {
+      id: "theme",
+      group: "Theme",
+      label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true" style={{ flex: "none", color: "var(--ink-2)" }}>
+          <circle cx="9" cy="9" r="6.5" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2.7 1.8" />
+          <circle cx="9" cy="9" r="2.8" fill="currentColor" />
+        </svg>
+      ),
+      run: toggleResolvedTheme,
+    },
+    ...(current && !isEnded(current)
+      ? [{
+          id: "close",
+          group: "Session",
+          label: "Close session",
+          icon: (
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" style={{ flex: "none", color: "var(--ink-2)" }}>
+              <circle cx="8" cy="8" r="6" />
+              <path d="M5.75 5.75 10.25 10.25M10.25 5.75 5.75 10.25" />
+            </svg>
+          ),
+          run: () => void api.close(current.id).then(() => say("Session closed")).catch((e: Error) => say(e.message)),
+        } as Cmd]
+      : []),
     ...routeCmds,
   ];
 
   const screen = loc.screen;
-  useEffect(() => setDrawer(false), [screen, loc.id]);
-  // primitives first, so the bar's prop keeps its identity while unrelated session data moves
-  const waitingList = sessions.filter((s) => s.needs_you && !isEnded(s));
-  const waitN = waitingList.length;
-  const waitNext = waitingList.find((s) => s.id !== current?.id) ?? waitingList[0];
-  const waitId = waitNext?.id ?? null;
-  const waitWho = waitNext ? displayOf(agents, waitNext.agent) : null;
-  const waiting = useMemo(() => (waitN && waitId ? { n: waitN, id: waitId, who: waitWho ?? "an agent" } : null), [waitN, waitId, waitWho]);
   return (
     <div className={`app t-${theme}`}>
-      <Rail screen={screen} currentId={current?.id ?? null} open={drawerOpen} onClose={closeDrawer} conn={conn} week={cash.week} />
       <Chrome
         screen={screen} theme={theme} onTheme={toggleResolvedTheme} onPalette={openPalette}
         folder={cwd ? folder : undefined} branch={branch} status={conn ? undefined : "reconnecting…"} cash={cash}
-        permission={permission} waiting={waiting}
-        onMenu={toggleDrawer} menuOpen={drawerOpen}
+        permission={permission}
         newSession={screen !== "start"}
+        updateAvailable={updateAvailable}
       />
       {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={openPalette} />}
       {screen === "start" && <StartScreen />}
-      {(screen === "routes" || screen === "fleet" || screen === "money" || screen === "doctor") && <LazyScreen name={screen} />}
+      {(screen === "routes" || screen === "fleet" || screen === "money" || screen === "doctor" || screen === "setup") && <LazyScreen name={screen} />}
       {palette && <Palette cmds={cmds} onClose={() => setPalette(false)} />}
       <ToastStack toast={toast} />
     </div>

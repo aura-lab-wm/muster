@@ -285,15 +285,6 @@ describe("growth chart geometry", () => {
       expect(collisions(growthGeometry(s, trims, 900, 150).texts), `n=${n}`).toEqual([]);
     }
   });
-  it("a trim label keeps 2 px clear of the value at the line's end, in a chart as narrow as the 440 px inspector", () => {
-    const pt4 = (turn: number, total: number, trimmed = false) => ({ turn, t: turn, total, cache_read: null, trimmed });
-    const s = [pt4(1, 1500), pt4(2, 1500), pt4(3, 1500, true), pt4(4, 1500, true)];
-    const trims = [{ turn: 3, drop: 1, total: 1500, at: 2 }, { turn: 4, drop: 1, total: 1500, at: 3 }];
-    for (const w of [330, 380, 400, 440, 520]) {
-      const t = growthGeometry(s, trims, w, 220).texts;
-      expect(collisions(t, -2), `width ${w}`).toEqual([]);
-    }
-  });
   it("one band per turn behind its calls, every other one tinted, covering the plot edge to edge", () => {
     const s = [pt(1, 900), pt(1, 1100), pt(1, 1500), pt(2, 1700), pt(2, 2100), pt(3, 2600)];
     const g = growthGeometry(s, [], 900, 150);

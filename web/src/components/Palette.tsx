@@ -46,7 +46,7 @@ export function Palette({ cmds, onClose: closed }: { cmds: Cmd[]; onClose: () =>
     <div className={`scrim${leaving ? " leaving" : ""}`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dlg pal" role="dialog" aria-modal="true" aria-label="Command palette">
         <div className="pin">
-          <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
+          <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" strokeLinecap="round" /></svg>
           <input ref={input} className="q" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-activedescendant={shown[i] ? `pal-${i}` : undefined}
             aria-label="Search sessions, switch route, run a command" placeholder="Search sessions, switch route, run a command" value={q} onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
@@ -55,6 +55,7 @@ export function Palette({ cmds, onClose: closed }: { cmds: Cmd[]; onClose: () =>
               else if (e.key === "ArrowUp") { e.preventDefault(); setI((x) => Math.max(0, x - 1)); }
               else if (e.key === "Enter") { e.preventDefault(); run(shown[i]); }
             }} />
+          {words.length > 0 && <span className="pal-count" aria-hidden="true">{shown.length}</span>}
           <span className="kb">esc</span>
         </div>
         <div id="pal-list" role="listbox" aria-label="Results" className="plist">

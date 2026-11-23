@@ -1,5 +1,4 @@
-import { humanExit } from "../state/steps";
-import { stepStopped } from "../state/steps";
+import { humanExit, stepStopped } from "../state/steps";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api/client";
 import type { PermOption, Route, SessionStatus } from "../api/types";
@@ -9,21 +8,22 @@ import { Chip, Meter, Rich } from "../components/ui";
 import { StatusStrip } from "../components/StatusStrip";
 import { openContext } from "../state/contextOpen";
 import { barFigures, compactShare, fitCache, sessionCompactShare, tapeLayers } from "../state/coreSample";
-import { panelWidth, rightPanel, setPanelView, tabForKey, TABS, usePanelView, useRightPanel, useWindowWidth, type RightTab } from "../state/rightPanel";
+import { rightPanel, setPanelView, tabForKey, usePanelView, useRightPanel, useWindowWidth, type RightTab } from "../state/rightPanel";
 import { CorePanel, type PanelView } from "./context/CorePanel";
 import { CoreTape, type TapeSeg } from "./context/Strata";
 import { shellKind } from "../state/menubar";
 import { ReadoutSkeleton, TranscriptSkeleton, TurnsSkeleton } from "../components/Skeletons";
 import { useEscape, useExit } from "../components/overlay";
 import { DiffDialog, DiffLines } from "../components/DiffDialog";
-import { clock, isEnded, middleEllipsis, pad2, pct, price, resetDate, seconds, sessionHeadline, sizeTag, messageText, startAgainHref, tildePath, tokens, userHome, usd, whereName, displayOf } from "../format";
+import { ageOf, clock, durationMin, folderOf, isEnded, modelOf, pad2, pct, rowTitle, price, resetDate, seconds, sessionHeadline, sizeTag, messageText, startAgainHref, tokens, usd, whereName, displayOf } from "../format";
 import { go, href } from "../route";
-import { contextTape, tapeKey, ganttOf, initSession, liveOf, permissionVerb, turnTokensPerSec, workingOf, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
-import { liveRate, liveTokens, WorkingLine } from "./LiveTurn";
+import { contextTape, tapeKey, detectEffortTier, effortSpecOf, ganttOf, initSession, liveActivityOf, liveOf, permissionVerb, turnTokensPerSec, workingOf, type EffortTier, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
+import { InFrameBootStage, InFrameLiveTurn, liveRate, liveTokens, WorkingLine } from "./LiveTurn";
 import { changesKey, pickUndo, sameChanges, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
-import { inboxOf, pickShown, selectRequest, selectSessionInbox, stepRequest, useInboxSel, type Req } from "../state/inbox";
+import { inboxOf, pickShown, selectRequest, selectSessionInbox, useInboxSel, type Req } from "../state/inbox";
+import { stepRequest } from "../state/inbox";
 import { useRoutes } from "../state/routes";
 import { emptyView } from "../state/emptyView";
 import { isFolded } from "../state/fold";
@@ -34,9 +34,28 @@ import { sessionWindows } from "../state/weekly";
 import { useAsync, useStoreActions, useStoreSel, type History, type SessionRow } from "../state/store";
 import { useClockText } from "../state/clock";
 import { changesRetryDue, useSession } from "../api/queries";
-import { answerRequest, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
+import { answerRequest, answeringSessions, pendingWord, useHiddenRequests, withoutHidden } from "../state/answered";
 import { usePending } from "../state/pending";
 import { closeSession } from "../state/closing";
+
+const EARLIER_CAP = 30;
+const RAIL_KEY = "aura-sessions-rail";
+
+function readRailPref(): boolean {
+  try {
+    return localStorage.getItem(RAIL_KEY) !== "closed";
+  } catch {
+    return true;
+  }
+}
+
+function writeRailPref(open: boolean): void {
+  try {
+    localStorage.setItem(RAIL_KEY, open ? "open" : "closed");
+  } catch {
+    /* ignore */
+  }
+}
 
 function errText(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : String(e);
@@ -44,12 +63,28 @@ function errText(e: unknown): string {
 
 const mmss = (sec: number) => `${Math.floor(sec / 60)}:${pad2(Math.max(0, Math.floor(sec % 60)))}`;
 
+function splitFilePath(p: string): [string, string] {
+  const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+  return i >= 0 ? [p.slice(0, i + 1), p.slice(i + 1)] : ["", p];
+}
+
 // ---- clocks: tiny leaves on the one shared clock (state/clock.ts). Each re-renders only itself, and only when its text
 // changes; nothing above them renders again because time passed.
 /** "m:ss" since `from` (ms since the epoch). */
 function Mmss({ from }: { from: number }) {
   return <>{useClockText((now) => mmss(Math.max(0, Math.round((now - from) / 1000))))}</>;
 }
+/** "N min" since `from` (ms since the epoch). */
+function MinSince({ from }: { from: number }) {
+  return <>{useClockText((now) => durationMin(Math.max(0, Math.round((now - from) / 60_000))))}</>;
+}
+/** "N min ago" since an ISO time. */
+function Ago({ iso }: { iso: string }) {
+  return <>{useClockText((now) => ageOf(iso, now))}</>;
+}
+
+/** Same members in the same order (selected lists of logs, requests). */
+const sameList = <T,>(a: readonly T[], b: readonly T[]) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
 const sameReqs = (a: Req[], b: Req[]) => a === b || (a.length === b.length && a.every((x, i) => x.session === b[i].session && x.perm === b[i].perm));
 const NO_ROUTES: Route[] = [];
 /** How often the live turn's step tables move (see Transcript). */
@@ -85,7 +120,15 @@ function Led({ status }: { status: SessionStatus }) {
   return <i className="sx-led off" aria-hidden="true" />;
 }
 
-const STATUS_WORD: Record<SessionStatus, string> = { starting: "Starting", streaming: "Streaming", waiting: "Needs you", idle: "Idle", done: "Done", error: "Error", exited: "Exited" };
+const STATUS_WORD: Record<SessionStatus, string> = {
+  starting: "Starting",
+  streaming: "Streaming",
+  waiting: "Needs you",
+  idle: "Idle",
+  done: "Done",
+  error: "Error",
+  exited: "Exited",
+};
 
 // ---------------------------------------------------------------------------------------------
 // Memoised on the route id alone: the app shell renders again for its own reasons (a toast, the palette) and passes a
@@ -94,6 +137,30 @@ export const SessionsScreen = memo(function SessionsScreen({ id, onPalette }: { 
   void onPalette;
   const sessions = useStoreSel((c) => c.sessions);
   const { select } = useStoreActions();
+  const width = useWindowWidth();
+  const wide = width >= 1100;
+  const [railPref, setRailPref] = useState<boolean>(readRailPref);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  const railShown = sessions.length > 0 && (wide ? railPref : drawerOpen);
+  const toggleRail = useCallback(() => {
+    if (wide) {
+      setRailPref((prev) => {
+        const next = !prev;
+        writeRailPref(next);
+        return next;
+      });
+    } else {
+      setDrawerOpen((prev) => !prev);
+    }
+  }, [wide]);
+
+  useEffect(() => {
+    if (wide) setDrawerOpen(false);
+  }, [wide]);
+
+  useEscape(!wide && drawerOpen, () => setDrawerOpen(false));
+
   const current = useMemo(() => {
     if (id) return sessions.find((s) => s.id === id) ?? null;
     return sessions.find((s) => s.needs_you) ?? sessions.find((s) => s.status === "streaming") ?? sessions[0] ?? null;
@@ -110,16 +177,40 @@ export const SessionsScreen = memo(function SessionsScreen({ id, onPalette }: { 
 
   return (
     <div className="sx">
+      {!wide && drawerOpen && sessions.length > 0 && (
+        <div className="sx-rail-scrim" onClick={() => setDrawerOpen(false)} aria-hidden="true" />
+      )}
+      {railShown && (
+        <SessionsRail
+          current={currentId}
+          isDrawer={!wide}
+          close={() => (wide ? setRailPref(() => { writeRailPref(false); return false; }) : setDrawerOpen(false))}
+        />
+      )}
       <div className="sx-main">
         {current ? (
           <Fragment key={current.id}>
             <div className="sx-body">
-              <Stage summary={current} log={log} hist={hist} />
+              <Stage
+                summary={current}
+                log={log}
+                hist={hist}
+                railShown={railShown}
+                onToggleRail={toggleRail}
+                hasSessions={sessions.length > 0}
+              />
               <Readout summary={current} log={log} hist={hist} />
             </div>
           </Fragment>
         ) : (
-          <NoSession gone={emptyView(id, sessions) === "gone"} />
+          <>
+            {sessions.length > 0 && (
+              <div className="sx-headbar sx-headbar-bare">
+                <SessionsToggleBtn railShown={railShown} onToggle={toggleRail} />
+              </div>
+            )}
+            <NoSession gone={emptyView(id, sessions) === "gone"} />
+          </>
         )}
       </div>
     </div>
@@ -130,23 +221,257 @@ const NoSession = memo(function NoSession({ gone }: { gone: boolean }) {
   if (gone) {
     return (
       <main className="sx-empty">
-        <div>
+        <div className="sx-empty-card">
           <div className="h">This session is not in your history any more</div>
-          <div style={{ marginBottom: 16 }}>It was archived or removed. Pick another session, or start a new one.</div>
-          <button type="button" className="btn lg" onClick={() => go("sessions")}>Back to sessions</button>{" "}
-          <button type="button" className="btn fill lg" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
+          <p>It was archived or removed. Pick another session from the rail, or start a new one.</p>
+          <div className="sx-empty-acts">
+            <button type="button" className="btn lg" onClick={() => go("sessions")}>Back to sessions</button>
+            <button type="button" className="btn fill lg" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
+          </div>
         </div>
       </main>
     );
   }
   return (
     <main className="sx-empty">
-      <div>
+      <div className="sx-empty-card">
         <div className="h">No sessions yet</div>
-        <div style={{ marginBottom: 16 }}>Start one with an agent, a build and a route.</div>
-        <button type="button" className="btn fill lg" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
+        <p>Start a session with an agent, a build and a route to open the AURA studio.</p>
+        <div className="sx-empty-acts">
+          <button type="button" className="btn fill lg" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
+        </div>
       </div>
     </main>
+  );
+});
+
+const SessionsToggleBtn = memo(function SessionsToggleBtn({ railShown, onToggle }: { railShown: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      className={`sx-ib sx-rail-btn${railShown ? " on" : ""}`}
+      aria-label="Switch session"
+      aria-pressed={railShown}
+      aria-expanded={railShown}
+      aria-controls="sx-sessions-rail"
+      title={railShown ? "Hide sessions sidebar" : "Show sessions sidebar"}
+      onClick={onToggle}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" aria-hidden="true">
+        <rect x="2" y="3" width="12" height="10" rx="1.5" />
+        <path d="M6.2 3v10" />
+      </svg>
+      <span>Sessions</span>
+    </button>
+  );
+});
+
+const SessionsRail = memo(function SessionsRail({
+  current,
+  isDrawer,
+  close,
+}: {
+  current: string | null;
+  isDrawer: boolean;
+  close: () => void;
+}) {
+  const sessions = useStoreSel((c) => c.sessions);
+  const agents = useStoreSel((c) => c.agents);
+  const [query, setQuery] = useState("");
+  const [all, setAll] = useState(false);
+
+  const q = query.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    if (!q) return sessions;
+    return sessions.filter((s) => {
+      const ag = displayOf(agents, s.agent).toLowerCase();
+      const mod = modelOf(s).toLowerCase();
+      const ttl = rowTitle(s).toLowerCase();
+      const fld = folderOf(s.cwd).toLowerCase();
+      return ttl.includes(q) || ag.includes(q) || mod.includes(q) || fld.includes(q) || s.id.toLowerCase().includes(q);
+    });
+  }, [sessions, agents, q]);
+
+  const live = filtered.filter((s) => !isEnded(s));
+  const earlier = filtered.filter(isEnded);
+  const listed = q ? [...live, ...earlier] : [...live, ...(all ? earlier : earlier.slice(0, EARLIER_CAP))];
+  const logs = useStoreSel((c) => listed.map((s) => c.logs[s.id]), sameList);
+  const inbox = useStoreSel((c) => inboxOf(c.sessions, c.logs), sameReqs);
+  const answering = answeringSessions(inbox, useHiddenRequests());
+
+  return (
+    <aside
+      id="sx-sessions-rail"
+      className={`sx-rail${isDrawer ? " drawer" : ""}`}
+      role={isDrawer ? "dialog" : "complementary"}
+      aria-modal={isDrawer || undefined}
+      aria-label="Sessions"
+    >
+      <div className="sx-rail-top">
+        <div className="sx-rail-hd">
+          <span className="sx-rail-t">Sessions</span>
+          <span className="sx-rail-cnt code">{live.length > 0 ? `${live.length} live` : sessions.length}</span>
+          <button type="button" className="sx-ib sx-rail-close" aria-label="Hide sessions sidebar" title="Hide sessions sidebar" onClick={close}>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <path d="M10 3.5 5.5 8 10 12.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+        </div>
+        <button
+          type="button"
+          className="btn fill sx-rail-new"
+          onClick={() => {
+            if (isDrawer) close();
+            go("start");
+          }}
+        >
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="M8 3v10M3 8h10" strokeLinecap="round" />
+          </svg>
+          <span>New session</span>
+          <kbd>⌘T</kbd>
+        </button>
+        <div className="sx-rail-search">
+          <svg className="srch-ic" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="m10.5 10.5 3.3 3.3" strokeLinecap="round" />
+          </svg>
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter sessions…"
+            aria-label="Filter sessions"
+          />
+          {query && (
+            <button type="button" className="srch-clr" aria-label="Clear filter" onClick={() => setQuery("")}>
+              ×
+            </button>
+          )}
+        </div>
+      </div>
+
+      <nav
+        className="sx-rail-list"
+        aria-label="Session list"
+        onClick={(e) => {
+          if (isDrawer && (e.target as HTMLElement).closest("a")) close();
+        }}
+      >
+        {listed.length === 0 && (
+          <div className="sx-rail-empty">No sessions match “{query.trim()}”.</div>
+        )}
+        {listed.map((s, i) => (
+          <Fragment key={s.id}>
+            {(i === 0 || i === live.length) && (
+              <div className="sx-rail-grp">
+                <span>{isEnded(s) ? "Earlier" : "Live"}</span>
+                <span className="code">{isEnded(s) ? earlier.length : live.length}</span>
+              </div>
+            )}
+            <Channel
+              s={s}
+              n={isEnded(s) ? undefined : i + 1}
+              sel={s.id === current}
+              name={displayOf(agents, s.agent)}
+              log={logs[i]}
+              answering={answering.has(s.id)}
+            />
+          </Fragment>
+        ))}
+        {!q && earlier.length > EARLIER_CAP && (
+          <button type="button" className="btn sm sx-rail-more" onClick={() => setAll(!all)}>
+            {all ? "Show fewer" : `Show all ${earlier.length} earlier`}
+          </button>
+        )}
+      </nav>
+    </aside>
+  );
+});
+
+/** One session row in the left rail. Memoised: renders again only when its own session, log or selection changes. */
+const Channel = memo(function Channel({
+  s,
+  n,
+  sel,
+  name,
+  log,
+  answering = false,
+}: {
+  s: SessionRow;
+  n?: number;
+  sel: boolean;
+  name: string;
+  log: SessionState | undefined;
+  answering?: boolean;
+}) {
+  const ended = isEnded(s);
+  const size = s.context?.size ?? null;
+  const p = s.context ? pct(s.context.used, size) : 0;
+  const model = modelOf(s);
+  const startMs = Date.parse(s.started_at);
+  const perm = log?.pending[0];
+  const turn = log?.turns[log.turns.length - 1];
+  const rate = s.status === "streaming" && log && turn ? turnTokensPerSec(turn, log.lastT, log) : null;
+  const rateEst = !!(log && turn && liveOf(log, turn).estimated);
+  const status = answering ? "Answering…" : STATUS_WORD[s.status];
+  const isLive = !ended && !s.needs_you && (s.status === "streaming" || s.status === "starting");
+  const isAttn = s.needs_you && !answering;
+  const hasTitle = !!s.title?.trim();
+  const cls = ["sx-ch", sel ? "sel" : "", isAttn ? "attn" : "", isLive ? "live" : "", ended ? "ended" : ""].filter(Boolean).join(" ");
+  const dotCls = isAttn ? "attn" : s.status === "error" ? "err" : isLive ? "live" : ended ? "ended" : "idle";
+
+  return (
+    <a
+      href={href("sessions", s.id)}
+      className={cls}
+      aria-current={sel ? "true" : undefined}
+      onClick={() => selectRequest({ session: s.id })}
+      aria-label={`${n ? `Channel ${n}, ` : ""}${name}, ${model}, ${rowTitle(s)}, ${ended ? `ended ${ageOf(s.ended_at ?? s.started_at)}` : status.toLowerCase()}`}
+    >
+      <div className="sx-ch-r1">
+        <span className={`sx-sdot ${dotCls}`} aria-hidden="true" />
+        <span className={`sx-ch-title${hasTitle ? "" : " dim"}`} title={rowTitle(s)}>
+          {rowTitle(s)}
+        </span>
+        <span className="sx-ch-tm code">
+          {ended ? (
+            <Ago iso={s.ended_at ?? s.started_at} />
+          ) : s.status === "waiting" ? (
+            perm ? <Mmss from={startMs + perm.t} /> : mmss(0)
+          ) : (
+            <MinSince from={startMs} />
+          )}
+        </span>
+      </div>
+      <div className="sx-ch-r2">
+        <span className="sx-ch-badge">
+          <BrandIcon kind="agent" id={s.agent} name={name} size={14} />
+          <span className="ag">{name}</span>
+          <span className="sep" aria-hidden="true">·</span>
+          <span className="md code">{model}</span>
+        </span>
+        <span className="sx-ch-right">
+          {isAttn ? (
+            <span className="sx-ch-pill attn">Needs you</span>
+          ) : (s.status === "streaming" || s.status === "starting") && rate != null ? (
+            <span className="sx-ch-pill live code" data-testid="row-rate">
+              {rateEst ? "≈" : ""}{Math.round(rate)} tok/s
+            </span>
+          ) : !ended && s.context ? (
+            <span className="sx-ch-pill code">{Math.round(p)}%</span>
+          ) : null}
+        </span>
+      </div>
+      {isAttn && perm && (
+        <div className="sx-ch-perm code" title={perm.title}>{perm.title}</div>
+      )}
+      {!ended && s.context && (sel || isLive) && (
+        <div className="sx-ch-bar" aria-hidden="true">
+          <i style={{ width: `${Math.min(100, Math.max(2, p))}%` }} />
+        </div>
+      )}
+    </a>
   );
 });
 
@@ -201,21 +526,52 @@ const NeedsYouBar = memo(function NeedsYouBar({ current }: { current: string }) 
 });
 
 // ---- stage -----------------------------------------------------------------------------------
-const Stage = memo(function Stage({ summary, log, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
+const Stage = memo(function Stage({
+  summary,
+  log,
+  hist,
+  railShown,
+  onToggleRail,
+  hasSessions,
+}: {
+  summary: SessionRow;
+  log: SessionState | undefined;
+  hist: History | undefined;
+  railShown: boolean;
+  onToggleRail: () => void;
+  hasSessions: boolean;
+}) {
   const agents = useStoreSel((c) => c.agents);
+  const sessions = useStoreSel((c) => c.sessions);
   const doc = useRoutes(summary.agent);
   const route = doc?.routes.find((r) => r.id === summary.route) ?? null;
   const agent = agents.find((a) => a.name === summary.agent);
   const ended = isEnded(summary);
   const turnN = ended ? Math.max(summary.turns, log?.turns.length ?? 0) : (log?.turns.length ?? summary.turns);
+  const waiting = sessions.filter((s) => s.needs_you);
+  const nextRequest = waiting.find((s) => s.id !== summary.id) ?? waiting[0];
+  const agentName = displayOf(agents, summary.agent);
+
   return (
-    <main className="sx-stage" data-session-id={summary.id} aria-label={`Session ${displayOf(agents, summary.agent)}`}>
+    <main className="sx-stage" data-session-id={summary.id} aria-label={`Session ${agentName}`}>
+      <SessionHeader
+        summary={summary}
+        agentName={agentName}
+        waitingCount={waiting.length}
+        nextRequest={nextRequest}
+        railShown={railShown}
+        onToggleRail={onToggleRail}
+        hasSessions={hasSessions}
+      />
       {ended && (
-        <div className="sx-eyebrow lbl" data-testid="ended-head"><i className="sx-led off" aria-hidden="true" /><span>{sessionHeadline(summary, turnN)}</span></div>
+        <div className="sx-eyebrow lbl" data-testid="ended-head">
+          <i className="sx-led off" aria-hidden="true" />
+          <span>{sessionHeadline(summary, turnN)}</span>
+        </div>
       )}
-      <SessionHead summary={summary} route={route} agentName={displayOf(agents, summary.agent)} version={agent?.version ?? null} log={log} />
+      <RouteLine summary={summary} route={route} agentName={agentName} version={agent?.version ?? null} log={log} />
       <Tape summary={summary} log={log} />
-      <Transcript summary={summary} log={log} hist={hist} agentName={displayOf(agents, summary.agent).split(" ")[0]} />
+      <Transcript summary={summary} log={log} hist={hist} agentName={agentName.split(" ")[0]} />
       <NeedsYouBar current={summary.id} />
       {ended ? <EndedBar summary={summary} route={route} /> : <Composer summary={summary} log={log} routes={doc?.routes ?? NO_ROUTES} route={route} />}
       {!ended && summary.agent === "claude" && <StatusStrip key={summary.id} session={summary.id} />}
@@ -226,57 +582,156 @@ const Stage = memo(function Stage({ summary, log, hist }: { summary: SessionRow;
 const SplitToggle = memo(function SplitToggle() {
   const { shown } = useRightPanel();
   return (
-    <button type="button" className={`sx-ib${shown ? " on" : ""}`} aria-label="Session details" aria-pressed={shown} title="Show the inspector: context, details, changes" onClick={() => rightPanel.toggleShown()}>
+    <button
+      type="button"
+      className={`sx-ib${shown ? " on" : ""}`}
+      aria-label="Session details"
+      aria-pressed={shown}
+      title="Session details"
+      onClick={() => rightPanel.toggleShown()}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+        <rect x="2" y="3" width="12" height="10" rx="1.5" />
+        <path d="M9.5 3v10" />
+      </svg>
       <span>Details</span>
     </button>
   );
 });
 
-/** The quiet session header: the title with its id and start, the actions, then agent, model, provider and billing as a
- *  labelled row. Memoised: of the log it reads only the context size, so a streamed chunk does not render it again. */
-const SessionHead = memo(function SessionHead({ summary, log, route, agentName, version }: { summary: SessionRow; log: SessionState | undefined; route: Route | null; agentName: string; version: string | null }) {
+const SessionHeader = memo(function SessionHeader({
+  summary,
+  agentName,
+  waitingCount,
+  nextRequest,
+  railShown,
+  onToggleRail,
+  hasSessions,
+}: {
+  summary: SessionRow;
+  agentName: string;
+  waitingCount: number;
+  nextRequest: SessionRow | undefined;
+  railShown: boolean;
+  onToggleRail: () => void;
+  hasSessions: boolean;
+}) {
   const [menu, setMenu] = useState(false);
   const { say } = useStoreActions();
+  const agents = useStoreSel((c) => c.agents);
   const pending = usePending();
   useEscape(menu, () => setMenu(false));
+  const title = summary.title?.trim() || `${agentName} session`;
+  const isLive = summary.status === "streaming" || summary.status === "starting";
+  const isWait = summary.status === "waiting";
+  const stCls = isWait ? "wait" : isLive ? "live" : summary.status === "error" ? "err" : "idle";
+
+  return (
+    <header className="sx-headbar">
+      {hasSessions && <SessionsToggleBtn railShown={railShown} onToggle={onToggleRail} />}
+      <div className="sx-head-title">
+        <h1 title={title}>{title}</h1>
+        <span className={`sx-head-st ${stCls}`}>
+          <Led status={summary.status} />
+          <span>{STATUS_WORD[summary.status]}</span>
+        </span>
+      </div>
+      {nextRequest && nextRequest.id !== summary.id && (
+        <a
+          className="btn sm sx-waiting"
+          href={href("sessions", nextRequest.id)}
+          aria-label={`Review request from ${displayOf(agents, nextRequest.agent)}`}
+        >
+          {waitingCount} waiting
+        </a>
+      )}
+      <div className="sx-acts">
+        <button
+          type="button"
+          className="sx-ib sx-ctxbtn"
+          aria-label="Open the context window"
+          title="Open the context window in its own window"
+          onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(summary.id)}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+            <rect x="2.5" y="2.5" width="11" height="3" rx="1" />
+            <rect x="2.5" y="6.5" width="11" height="3" rx="1" />
+            <rect x="2.5" y="10.5" width="11" height="3" rx="1" />
+          </svg>
+          <span className="t">Context</span>
+          <span aria-hidden="true">↗</span>
+        </button>
+        <SplitToggle />
+        <button
+          type="button"
+          className="sx-ib"
+          aria-label="More"
+          aria-haspopup="menu"
+          aria-expanded={menu}
+          onClick={() => setMenu((m) => !m)}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <circle cx="3.5" cy="8" r="1.1" />
+            <circle cx="8" cy="8" r="1.1" />
+            <circle cx="12.5" cy="8" r="1.1" />
+          </svg>
+        </button>
+      </div>
+      {menu && (
+        <div className="menu" role="menu" style={{ right: 16, top: 44 }}>
+          <button
+            role="menuitem"
+            disabled={pending.busy("close")}
+            aria-busy={pending.busy("close") || undefined}
+            onClick={() =>
+              void pending.run("close", async () => {
+                try {
+                  say((await closeSession(api.close, summary)) === "closed" ? "Session closed" : "Session already ended");
+                } catch (e) {
+                  say(errText(e));
+                } finally {
+                  setMenu(false);
+                }
+              })
+            }
+          >
+            {pending.busy("close") ? "Closing…" : "Close session"}
+          </button>
+          <button
+            role="menuitem"
+            onClick={() => {
+              setMenu(false);
+              void (navigator.clipboard?.writeText(summary.id) ?? Promise.reject(new Error("no clipboard"))).then(
+                () => say(`Copied ${summary.id}`),
+                () => say("Could not copy the session id"),
+              );
+            }}
+          >
+            Copy session id
+          </button>
+        </div>
+      )}
+    </header>
+  );
+});
+
+/** Memoised: of the log it reads only the context size, so a streamed chunk does not render it again. */
+const RouteLine = memo(function RouteLine({ summary, log, route, agentName, version }: { summary: SessionRow; log: SessionState | undefined; route: Route | null; agentName: string; version: string | null }) {
   const size = log?.context?.size ?? summary.context?.size ?? null;
   const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
   // "Google" beside its PLAN chip, as Start and Routes write it (not "Google plan" and PLAN again)
   const where = route ? whereName(route) : (summary.label.split("·")[2]?.trim() ?? "").replace(/ plan$/, "");
-  const ended = isEnded(summary);
   const down = route ? route.health === "down" : false;
   const ok = !down && summary.status !== "error" && summary.status !== "exited";
-  const state = summary.status === "waiting" ? "need" : (summary.status === "streaming" || summary.status === "starting") && ok ? "live" : "";
-  const title = summary.title?.trim() || `${agentName} session`;
+  const wireCls = summary.status === "waiting" ? " wait" : (summary.status === "streaming" || summary.status === "starting") && ok ? " live" : "";
   return (
-    <header className="sx-head">
-      <div className="sx-title-row">
-        <h1 title={title}>{title}</h1>
-        <span className="sx-sid code">{summary.id.slice(0, 8)} · started {clock(Date.parse(summary.started_at))}</span>
-        {!ended && state && <span className={`sx-state ${state}`}><i aria-hidden="true" />{STATUS_WORD[summary.status]}</span>}
-        <div className="sx-acts">
-          <button type="button" className="sx-ib sx-ctxbtn" aria-label="Open the context window" title="Open the context window in its own window" onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(summary.id)}>
-            <span className="t">Context</span><span aria-hidden="true">↗</span>
-          </button>
-          <SplitToggle />
-          <button type="button" className="sx-ib" aria-label="More" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1" /><circle cx="8" cy="8" r="1" /><circle cx="12.5" cy="8" r="1" /></svg>
-          </button>
-        </div>
-        {menu && (
-          <div className="menu" role="menu" style={{ right: 0, top: 34 }}>
-            <button role="menuitem" disabled={pending.busy("close")} aria-busy={pending.busy("close") || undefined} onClick={() => void pending.run("close", async () => { try { say((await closeSession(api.close, summary)) === "closed" ? "Session closed" : "Session already ended"); } catch (e) { say(errText(e)); } finally { setMenu(false); } })}>{pending.busy("close") ? "Closing…" : "Close session"}</button>
-            <button role="menuitem" onClick={() => { setMenu(false); void (navigator.clipboard?.writeText(summary.id) ?? Promise.reject(new Error("no clipboard"))).then(() => say(`Copied ${summary.id}`), () => say("Could not copy the session id")); }}>Copy session id</button>
-          </div>
-        )}
-      </div>
-      <dl className="sx-facts" aria-label={`Route: ${agentName} ${version ?? ""} ${summary.build}, to ${model}, running on ${where}, billed ${summary.billing === "plan" ? "to your plan" : summary.billing}`}>
-        <div><dt>Agent</dt><dd>{agentName}{version || summary.build ? <small>{[version, summary.build].filter(Boolean).join(" · ")}</small> : null}</dd></div>
-        <div><dt>Model</dt><dd>{model}{sizeTag(model, size) && !/\[[^\]]*\]/.test(model) ? <small>{sizeTag(model, size)}</small> : null}</dd></div>
-        <div><dt>Provider</dt><dd>{where || "Route"}</dd></div>
-        <div><dt>Billing</dt><dd><Chip billing={summary.billing} /></dd></div>
-      </dl>
-    </header>
+    <section className={`sx-routeln${wireCls}`} aria-label={`Route: ${agentName} ${version ?? ""} ${summary.build}, to ${model}, running on ${where}, billed ${summary.billing === "plan" ? "to your plan" : summary.billing}`}>
+      <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><BrandIcon kind="agent" id={summary.agent} name={agentName} size={18} /><span className="nm">{agentName}</span><span className="v">{version ? `${version} · ` : ""}{summary.build}</span></div>
+      <span className="sx-wire" aria-hidden="true" />
+      <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><BrandIcon kind="model" id={model} size={18} /><span className="nm">{model}</span>{sizeTag(model, size) ? <span className="v">{sizeTag(model, size)}</span> : null}</div>
+      <span className="sx-wire" aria-hidden="true" />
+      <div className="sx-hop"><span className={`sx-ring${ok ? " ok" : ""}`} /><BrandIcon kind="provider" id={route?.where ?? where} name={where} size={18} /><span className="nm">{where || "Route"}</span><Chip billing={summary.billing} /></div>
+    </section>
   );
 }, (a, b) => a.summary === b.summary && a.route === b.route && a.agentName === b.agentName && a.version === b.version && a.log?.context?.size === b.log?.context?.size);
 
@@ -291,7 +746,7 @@ function cachedTapeKey(log: SessionState | undefined): string {
 }
 
 /** Memoised on what it draws (the context, the cache and the turns): a streamed chunk changes none of them. The bar is
- *  the core sample sideways (solid = measured by the agent, hatched = aura's estimate, the orange mark = where THIS
+ *  the core sample sideways (solid = measured by the agent, hatched = AURA's estimate, the orange mark = where THIS
  *  agent compacts), the compact indicator above the transcript. A click (or Enter/Space) opens the same core sample in
  *  full in the right panel's Context tab and gives that tab the focus; the transcript never moves and is never covered. */
 const Tape = memo(function Tape({ summary, log }: { summary: SessionRow; log: SessionState | undefined }) {
@@ -358,15 +813,16 @@ const TurnHead = memo(function TurnHead({ n, ts, live = false }: { n: number; ts
   );
 });
 
-/** The agent's speaker label, a small caps line above its reply. */
+/** The agent's speaker label. In a user row it is drawn hidden behind "You", so every row's speaker column is as wide
+ *  as the agent's name: the columns line up and a long name ("Antigravity") never runs into the text. */
 function AgentLabel({ agentName, agentId }: { agentName: string; agentId: string }) {
-  return <span className="bi-row"><BrandIcon kind="agent" id={agentId} name={agentName} size={14} />{agentName}</span>;
+  return <span className="bi-row"><BrandIcon kind="agent" id={agentId} name={agentName} size={16} />{agentName}</span>;
 }
 
-const UserMsg = memo(function UserMsg({ item }: { item: UserItem }) {
+const UserMsg = memo(function UserMsg({ item, agentName, agentId }: { item: UserItem; agentName: string; agentId: string }) {
   return (
     <div className={`sx-msg user${item.steer ? " steer" : ""}`}>
-      <span className="lbl w">{item.steer ? "Steer" : "You"}</span>
+      <span className="lbl w"><span>{item.steer ? "Steer" : "You"}</span><span className="sx-ghost" aria-hidden="true"><AgentLabel agentName={agentName} agentId={agentId} /></span></span>
       <div className="usr"><p><Rich text={item.text} /></p></div>
     </div>
   );
@@ -379,12 +835,13 @@ const sameTurnCosts = (a: Turn[] | undefined, b: Turn[] | undefined) =>
   a === b || (!!a && !!b && a.length === b.length && a.every((t, i) => t.costUsd === b[i].costUsd));
 
 const AgentBlock = memo(
-  function AgentBlock({ items, turn, lastT, session, agentName, agentId, cursor, over = false }: { items: Item[]; turn: Turn | undefined; lastT: number; session: string; agentName: string; agentId: string; cursor: Item | null; over?: boolean }) {
+  function AgentBlock({ items, turn, lastT, session, agentName, agentId, cursor, over = false, tailSlot = null }: { items: Item[]; turn: Turn | undefined; lastT: number; session: string; agentName: string; agentId: string; cursor: Item | null; over?: boolean; tailSlot?: React.ReactNode }) {
     return (
       <div className="sx-msg agent">
         <span className="lbl w cl"><AgentLabel agentName={agentName} agentId={agentId} /></span>
         <div className="ag" style={{ minWidth: 0 }}>
           {items.map((it, ii) => <AgentItem key={ii} it={it} turn={turn} lastT={lastT} session={session} cursor={cursor === it} over={over} />)}
+          {tailSlot}
         </div>
       </div>
     );
@@ -395,17 +852,19 @@ const AgentBlock = memo(
     a.agentId === b.agentId &&
     a.cursor === b.cursor &&
     a.over === b.over &&
+    a.tailSlot === b.tailSlot &&
     sameItems(a.items, b.items) &&
     (!b.items.some((it) => it.k === "trace") || (a.lastT === b.lastT && sameTurnTiming(a.turn, b.turn))),
 );
 
 /** Draws a run of blocks with their turn heads. A block's key is its turn and its place in that turn, not its place in the
  *  list: when earlier turns unfold above, the blocks already on screen keep their keys and are left alone. */
-function renderBlocks(blocks: Block[], c: { turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null }): React.ReactNode[] {
+function renderBlocks(blocks: Block[], c: { turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null; tailSlot?: React.ReactNode }): React.ReactNode[] {
   let lastTurn = -1;
   let inTurn = 0;
   const out: React.ReactNode[] = [];
-  blocks.forEach((b) => {
+  blocks.forEach((b, idx) => {
+    const isLast = idx === blocks.length - 1;
     const turnN = b.k === "user" ? b.item.turn : b.items[0].turn;
     const turn = c.turns[turnN - 1];
     const fin = !!turn && turn.endT != null;
@@ -415,12 +874,22 @@ function renderBlocks(blocks: Block[], c: { turns: Turn[]; startMs: number; sess
       out.push(<TurnHead key={`h${turnN}`} n={turnN} ts={turn ? clock(c.startMs + turn.startT) : null} live={!fin && !c.ended} />);
     }
     const key = `b${turnN}.${inTurn++}`;
-    if (b.k === "user") out.push(<UserMsg key={key} item={b.item} />);
-    else {
+    if (b.k === "user") {
+      out.push(<UserMsg key={key} item={b.item} agentName={c.agentName} agentId={c.agent} />);
+      if (isLast && c.tailSlot) {
+        out.push(
+          <div key={`b${turnN}.${inTurn++}`} className="sx-msg agent">
+            <span className="lbl w cl"><AgentLabel agentName={c.agentName} agentId={c.agent} /></span>
+            <div className="ag" style={{ minWidth: 0 }}>{c.tailSlot}</div>
+          </div>,
+        );
+      }
+    } else {
       out.push(
         <AgentBlock
           key={key} items={b.items} turn={turn} lastT={fin ? 0 : c.liveT} session={c.session} agentName={c.agentName} agentId={c.agent} over={c.ended}
           cursor={c.cursor && b.items.includes(c.cursor) ? c.cursor : null}
+          tailSlot={isLast ? c.tailSlot : null}
         />,
       );
     }
@@ -431,11 +900,11 @@ function renderBlocks(blocks: Block[], c: { turns: Turn[]; startMs: number; sess
 /** A group of turns, memoised on what it draws: its blocks, the timing of its turns, and (while one of its turns is
  *  live) the step-table clock and the cursor. The next chunk of a reply leaves every older group alone. */
 const TurnGroup = memo(
-  function TurnGroup({ blocks, turns, startMs, session, agent, agentName, ended, liveT, cursor }: { blocks: Block[]; turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null }) {
-    return <div className="sx-grp">{renderBlocks(blocks, { turns, startMs, session, agent, agentName, ended, liveT, cursor })}</div>;
+  function TurnGroup({ blocks, turns, startMs, session, agent, agentName, ended, liveT, cursor, tailSlot = null }: { blocks: Block[]; turns: Turn[]; startMs: number; session: string; agent: string; agentName: string; ended: boolean; liveT: number; cursor: Item | null; tailSlot?: React.ReactNode }) {
+    return <div className="sx-grp">{renderBlocks(blocks, { turns, startMs, session, agent, agentName, ended, liveT, cursor, tailSlot })}</div>;
   },
   (a, b) => {
-    if (a.session !== b.session || a.agent !== b.agent || a.agentName !== b.agentName || a.startMs !== b.startMs || a.ended !== b.ended || a.liveT !== b.liveT || a.cursor !== b.cursor) return false;
+    if (a.session !== b.session || a.agent !== b.agent || a.agentName !== b.agentName || a.startMs !== b.startMs || a.ended !== b.ended || a.liveT !== b.liveT || a.cursor !== b.cursor || a.tailSlot !== b.tailSlot) return false;
     return sameGroup(a.blocks, a.turns, b.blocks, b.turns);
   },
 );
@@ -505,7 +974,14 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
     return out;
   }, [items, hidden]);
 
-  if (!L) return <NoLog summary={summary} hist={hist} />;
+  const isStreaming = summary.status === "streaming" || summary.status === "starting";
+  const tailSlot = useMemo(
+    () => <SessionInFrameLive sessionId={summary.id} startedAt={summary.started_at} streaming={isStreaming} />,
+    [summary.id, summary.started_at, isStreaming],
+  );
+  const modelLabel = summary.label.split("·")[1]?.trim() ?? summary.route;
+
+  if (!L) return <NoLog summary={summary} hist={hist} agentName={agentName} model={modelLabel} />;
 
   const collapsed = turns.slice(0, hidden);
   let lastAgentItem: Item | undefined;
@@ -519,13 +995,14 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
   // Blocks are drawn in groups of turns (state/groups.ts): a streamed chunk renders the newest group only, and the
   // browser lays out one box per older group instead of every message in it.
   const runs = groupRuns(blocks.map((b) => (b.k === "user" ? b.item.turn : b.items[0].turn)));
-  const out: React.ReactNode[] = runs.map((r) => {
+  const out: React.ReactNode[] = runs.map((r, rIdx) => {
     const mine = blocks.slice(r.from, r.to);
     const unfinished = mine.some((b) => { const t = turns[(b.k === "user" ? b.item.turn : b.items[0].turn) - 1]; return !t || t.endT == null; });
     const held = cursor && mine.some((b) => b.k === "agent" && b.items.includes(cursor)) ? cursor : null;
+    const isLastRun = rIdx === runs.length - 1;
     return (
       <TurnGroup key={r.key} blocks={mine} turns={turns} startMs={startMs} session={summary.id} agent={summary.agent} agentName={agentName}
-        ended={ended} liveT={unfinished ? liveT : 0} cursor={held} />
+        ended={ended} liveT={unfinished ? liveT : 0} cursor={held} tailSlot={isLastRun ? tailSlot : null} />
     );
   });
 
@@ -567,7 +1044,11 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
         </button>
       )}
       {expanded && turns.length > 1 && <button type="button" className="btn sm" style={{ marginBottom: 8 }} onClick={() => setExpanded(false)}>Collapse earlier turns</button>}
-      {out.length === 0 && <div style={{ color: "var(--ink-3)", padding: "12px 0" }}>{isEnded(summary) ? "This session has no messages." : "No messages yet. Send a prompt below."}</div>}
+      {out.length === 0 && (
+        isEnded(summary)
+          ? <div style={{ color: "var(--ink-3)", padding: "12px 0" }}>This session has no messages.</div>
+          : <InFrameBootStage agentName={agentName} model={modelLabel} streaming={isStreaming} />
+      )}
       {out}
       {L.truncated && <div role="status" className="sx-note n code">This transcript stops here: the stored copy reached its size limit.</div>}
       {away && (
@@ -593,12 +1074,20 @@ const Transcript = memo(function Transcript({ summary, log, hist, agentName }: {
 );
 
 /** What the transcript pane shows while there is no log: loading, no transcript, or the turn records. */
-const NoLog = memo(function NoLog({ summary, hist }: { summary: SessionRow; hist: History | undefined }) {
+const NoLog = memo(function NoLog({ summary, hist, agentName, model }: { summary: SessionRow; hist: History | undefined; agentName?: string; model?: string }) {
   const ended = isEnded(summary);
   if (hist === "empty") return <section className="sx-pane" aria-label="Transcript">The transcript contains no events.</section>;
   if (hist === "error") return <section className="sx-pane" aria-label="Transcript">The transcript could not be loaded. It loads again when the connection is back.</section>;
   if (!ended) {
-    return hist === "none" ? <section className="sx-pane" aria-label="Transcript">No messages yet. Send a prompt below.</section> : <TranscriptSkeleton />;
+    return hist === "none" ? (
+      <section className="sx-pane" aria-label="Transcript">
+        <InFrameBootStage
+          agentName={agentName ?? summary.agent}
+          model={model ?? summary.route}
+          streaming={summary.status === "starting" || summary.status === "streaming"}
+        />
+      </section>
+    ) : <TranscriptSkeleton />;
   }
   if (hist !== "none") return <TranscriptSkeleton />;
   return <LegacyTurns summary={summary} />;
@@ -612,7 +1101,7 @@ const LegacyTurns = memo(function LegacyTurns({ summary }: { summary: SessionRow
   const cols = { gridTemplateColumns: "56px repeat(4, minmax(0, 1fr))", minWidth: 0 } as const;
   return (
     <section className="sx-pane" aria-label="Transcript">
-      <div data-testid="no-transcript" style={{ padding: "12px 14px", background: "var(--sunken)", borderLeft: "2px solid var(--hair)", color: "var(--ink-2)", fontSize: 14, lineHeight: 1.5 }}>
+      <div data-testid="no-transcript" style={{ padding: "12px 14px", background: "var(--sunken)", boxShadow: "inset 3px 0 0 var(--line-2)", color: "var(--ink-2)", fontSize: 14, lineHeight: 1.5 }}>
         {summary.recording_issues && "transcript" in summary.recording_issues
           ? "The transcript could not be saved. Turn records are shown below."
           : "No saved transcript is available for this session."}
@@ -665,19 +1154,27 @@ const AgentItem = memo(function AgentItem({ it, turn, lastT, session, cursor, ov
       );
     case "trace":
       return turn ? <TraceTable rows={it.rows} turn={turn} lastT={lastT} over={over} /> : null;
-    case "diff":
+    case "diff": {
+      const [dir, base] = splitFilePath(it.diff.path);
       return (
         <div className="sx-diff">
           <div className="sx-dh">
-            <span>{it.diff.path}</span>
+            <span className="dh-path" title={it.diff.path}>
+              {dir && <span className="dir">{dir}</span>}
+              <span>{base}</span>
+            </span>
             <span className="hk">{it.diff.header}</span>
-            <span className="cn"><span className="plus">+{it.diff.added}</span><span className="minus">−{it.diff.removed}</span>
-              <a href="#open-diff" onClick={(e) => { e.preventDefault(); setOpen({ turn: it.turn, path: it.diff.path }); }}>Open diff →</a></span>
+            <span className="cn">
+              <span className="plus">+{it.diff.added}</span>
+              <span className="minus">−{it.diff.removed}</span>
+              <a href="#open-diff" onClick={(e) => { e.preventDefault(); setOpen({ turn: it.turn, path: it.diff.path }); }}>Open diff →</a>
+            </span>
           </div>
           <DiffLines lines={it.diff.lines} limit={40} />
           {open && <DiffDialog session={session} turn={open.turn} path={open.path} onClose={() => setOpen(null)} />}
         </div>
       );
+    }
     case "version":
       return <div role="status" className="sx-ver" data-version={it.n}><span className="hz" aria-hidden="true" /><b>Context v{it.n}</b><span>{it.from ? `v${it.from} brought back · ` : ""}{it.summary} · {it.via === "resume" ? "restarted on the same conversation" : it.via === "live+resume" ? "live, then restarted on the same conversation" : "live"}</span><button type="button" className="lnk" onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(session)}>Open context</button><span className="hz" aria-hidden="true" /></div>;
     case "note":
@@ -694,6 +1191,60 @@ function stepOf(r: TraceRow): string {
   return STEP[r.kind] ?? r.kind;
 }
 
+function ToolKindIcon({ kind, create = false }: { kind: string; create?: boolean }) {
+  switch (kind) {
+    case "thought":
+    case "think":
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="M8 2v12M2 8h12M3.8 3.8l8.4 8.4M12.2 3.8l-8.4 8.4" strokeLinecap="round" />
+        </svg>
+      );
+    case "run":
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="m4 5 3.5 3L4 11M8.5 11.5H13" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "edit":
+      return create ? (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="M8 3.5v9M3.5 8h9" strokeLinecap="round" />
+        </svg>
+      ) : (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+          <path d="M11.2 2.8 13.2 4.8 5.4 12.6 2.8 13.2 3.4 10.6 11.2 2.8Z" strokeLinejoin="round" />
+        </svg>
+      );
+    case "read":
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+          <rect x="3" y="2.2" width="10" height="11.6" rx="1.6" />
+          <path d="M5.5 5.8h5M5.5 8.3h5M5.5 10.8h3.2" strokeLinecap="round" />
+        </svg>
+      );
+    case "search":
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.2" />
+          <path d="m10.2 10.2 3.3 3.3" strokeLinecap="round" />
+        </svg>
+      );
+    case "fetch":
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <path d="M4.5 11.5 11.5 4.5M6 4.5h5.5V10" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    default:
+      return (
+        <svg className="sk-ic" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+          <circle cx="8" cy="8" r="4.5" />
+        </svg>
+      );
+  }
+}
+
 function resultOf(r: TraceRow, over: boolean): React.ReactNode {
   if (stepStopped(r, over)) return <span className="sx-stopped">stopped</span>;
   if (r.status === "pending" || r.status === "running") return <span className="sx-run-st">running</span>;
@@ -702,29 +1253,82 @@ function resultOf(r: TraceRow, over: boolean): React.ReactNode {
     const create = r.diff.removed === 0 && r.diff.lines.every((l) => l.kind === "add");
     return create ? <span className="plus">+{r.diff.added}</span> : <><span className="plus">+{r.diff.added}</span> <span className="minus">−{r.diff.removed}</span></>;
   }
-  if (r.kind === "thought") return <span className="sx-ok">–</span>;
+  if (r.kind === "thought") return <span className="sx-ok">trace</span>;
   if (r.kind === "read" && r.output) return `${r.output.split("\n").filter(Boolean).length} ln`;
   return <span className="sx-ok">ok</span>;
 }
 
 const TraceStepRow = memo(
   function TraceStepRow({ r, turn, lastT, over }: { r: TraceRow; turn: Turn; lastT: number; over: boolean }) {
+    const [open, setOpen] = useState(false);
     const g = ganttOf(r, turn, lastT);
     const dur = (r.endMs ?? turn.endT ?? lastT) - r.startMs;
     const th = r.kind === "thought" || r.kind === "think";
     const lv = r.endMs == null && !over;
+    const isCreate = r.kind === "edit" && !!r.diff && r.diff.removed === 0 && r.diff.lines.every((l) => l.kind === "add");
+    const hasExtraCmd = !th && !!r.title && r.title !== r.target;
+    const inspectable = !!r.output || !!r.diff || hasExtraCmd || (th && r.title.trim().length > 0);
+    const offsetMs = Math.max(0, r.startMs - turn.startT);
+    const failed = r.status === "failed";
+
     return (
-      <div role="row" className={`row${th ? " th" : ""}${lv ? " lv" : ""}`}>
-        <span role="cell" className="a">{pad2(r.n)}</span>
-        <span role="cell" className={`sk${th ? " dim" : ""}`}>{stepOf(r)}</span>
-        {r.kind === "thought"
-          ? <span role="cell" className="tg it" title={r.title}>{r.title}</span>
-          : <span role="cell" className="tg" title={r.title}>{r.target}</span>}
-        <span role="cell" className="tc">
-          <span className="sx-trk" aria-hidden="true"><i className={lv ? "lv" : undefined} style={{ left: `${g.left * 100}%`, width: `${Math.min(g.width, 1 - g.left) * 100}%` }} /></span>
-          <span className="dur">{seconds(Math.max(0, dur))}</span>
-        </span>
-        <span role="cell" className="r">{resultOf(r, over)}</span>
+      <div className={`sx-step-wrap${open ? " is-open" : ""}`}>
+        <div
+          role="row"
+          className={`row${th ? " th" : ""}${lv ? " lv" : ""}${failed ? " fail" : ""}${inspectable ? " clickable" : ""}`}
+          data-kind={isCreate ? "create" : r.kind}
+          tabIndex={inspectable ? 0 : undefined}
+          aria-expanded={inspectable ? open : undefined}
+          onClick={inspectable ? () => setOpen((v) => !v) : undefined}
+          onKeyDown={inspectable ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setOpen((v) => !v); } } : undefined}
+        >
+          <span role="cell" className="a">{pad2(r.n)}</span>
+          <span role="cell" className={`sk${th ? " dim" : ""}`} data-kind={isCreate ? "create" : r.kind}>
+            <span className="sk-pill">
+              <ToolKindIcon kind={r.kind} create={isCreate} />
+              <span>{stepOf(r)}</span>
+            </span>
+          </span>
+          {th ? (
+            <span role="cell" className="tg it" title={r.title}>{r.title}</span>
+          ) : (
+            <span role="cell" className="tg" title={r.title || r.target}>
+              <span className="tg-main">{r.target}</span>
+              {hasExtraCmd && <span className="tg-cmd">{r.title}</span>}
+            </span>
+          )}
+          <span role="cell" className="tc">
+            <span className="sx-trk" aria-hidden="true"><i className={lv ? "lv" : undefined} style={{ left: `${g.left * 100 * (1 - g.width)}%`, width: `${g.width * 100}%` }} /></span>
+            <span className="dur">{seconds(Math.max(0, dur))}</span>
+          </span>
+          <span role="cell" className="r">
+            {resultOf(r, over)}
+            {inspectable && (
+              <svg className={`sx-step-chev${open ? " on" : ""}`} width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                <path d="M6 4l4 4-4 4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            )}
+          </span>
+        </div>
+        {open && inspectable && (
+          <div className="sx-step-drawer" data-kind={isCreate ? "create" : r.kind} role="region" aria-label={`Step ${pad2(r.n)} details`}>
+            <div className="sd-head">
+              <span className="sd-tag">{stepOf(r).toUpperCase()} · #{pad2(r.n)}</span>
+              {!th && r.title && <code className="sd-cmd">{r.title}</code>}
+              <span className="sd-time">+{seconds(offsetMs)} → {seconds(Math.max(0, dur))}</span>
+            </div>
+            {th && r.title && <div className="sd-thought">{r.title}</div>}
+            {!th && r.output && <pre className="sd-out">{r.output}</pre>}
+            {!th && r.diff && (
+              <div className="sd-diff">
+                <DiffLines lines={r.diff.lines} limit={16} />
+              </div>
+            )}
+            {!th && !r.output && !r.diff && (
+              <div className="sd-meta">Target: <code>{r.target}</code> · Status: <b>{r.status}</b></div>
+            )}
+          </div>
+        )}
       </div>
     );
   },
@@ -751,10 +1355,10 @@ const TraceTable = memo(
     const over = sessionOver || turn.endT != null;
     const span = (turn.endT ?? lastT) - turn.startT;
     return (
-      <div className="sx-tt sx-trace" role="table" aria-label="Steps this turn">
-        <div role="row" className="row h">
+      <div className="sx-tt sx-trace sx-spine" role="table" aria-label="Steps this turn">
+        <div role="row" className="row h sr-only">
           <span role="columnheader">#</span><span role="columnheader">Step</span><span role="columnheader">Target</span>
-          <span role="columnheader" className="ax" aria-label={`Time, from 0 to ${seconds(span)}`}><span>0</span><span>{seconds(span)}</span></span><span role="columnheader" style={{ textAlign: "right" }}>Result</span>
+          <span role="columnheader">Time · {seconds(span)}</span><span role="columnheader" style={{ textAlign: "right" }}>Result</span>
         </div>
         {rows.map((r) => <TraceStepRow key={r.id} r={r} turn={turn} lastT={lastT} over={over} />)}
       </div>
@@ -790,6 +1394,33 @@ const SessionWorkingLine = memo(function SessionWorkingLine({
   return <WorkingLine startedAt={startedAt} lastT={log?.lastT ?? 0} view={working} streaming={streaming} />;
 });
 
+const SessionInFrameLive = memo(function SessionInFrameLive({
+  sessionId,
+  startedAt,
+  streaming,
+}: {
+  sessionId: string;
+  startedAt: string;
+  streaming: boolean;
+}) {
+  const log = useStoreSel((c) => c.logs[sessionId]);
+  const activity = useMemo(() => liveActivityOf(log, streaming), [log, streaming]);
+  return <InFrameLiveTurn startedAt={startedAt} lastT={log?.lastT ?? 0} activity={activity} streaming={streaming} />;
+});
+
+function EffortBars({ bars }: { bars: 1 | 2 | 3 | 4 }) {
+  return (
+    <span className="sx-ebars" aria-hidden="true">
+      {[1, 2, 3, 4].map((n) => (
+        <i key={n} className={n <= bars ? "on" : undefined} style={{ height: `${4 + n * 2}px` }} />
+      ))}
+    </span>
+  );
+}
+
+const EFFORT_TIERS: EffortTier[] = ["low", "medium", "high", "xhigh"];
+const EFFORT_SPECS_LABEL: Record<EffortTier, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "xHigh" };
+
 // ---- composer --------------------------------------------------------------------------------
 const Composer = memo(
   function Composer({ summary, log, routes, route }: { summary: SessionRow; log: SessionState | undefined; routes: Route[]; route: Route | null }) {
@@ -797,8 +1428,18 @@ const Composer = memo(
     const [text, setText] = useState("");
     const [queued, setQueued] = useState(0);
     const [menu, setMenu] = useState(false);
+    const [effortOpen, setEffortOpen] = useState(false);
+    const [effortOverride, setEffortOverride] = useState<EffortTier | null>(() => {
+      try {
+        const v = localStorage.getItem(`aura-effort:${summary.id}`);
+        return v === "low" || v === "medium" || v === "high" || v === "xhigh" ? v : null;
+      } catch {
+        return null;
+      }
+    });
     const pending = usePending();
     useEscape(menu, () => setMenu(false));
+    useEscape(effortOpen, () => setEffortOpen(false));
     const streaming = summary.status === "streaming" || summary.status === "waiting";
     const ta = useRef<HTMLTextAreaElement>(null);
     const prompts = log?.counts.user_prompt ?? 0;
@@ -808,16 +1449,80 @@ const Composer = memo(
       seen.current = prompts;
     }, [prompts, queued]);
 
+    useEffect(() => {
+      try {
+        const v = localStorage.getItem(`aura-effort:${summary.id}`);
+        setEffortOverride(v === "low" || v === "medium" || v === "high" || v === "xhigh" ? v : null);
+      } catch {
+        setEffortOverride(null);
+      }
+    }, [summary.id]);
+
+    useLayoutEffect(() => {
+      const el = ta.current;
+      if (!el) return;
+      el.style.height = "auto";
+      if (text) {
+        el.style.height = `${Math.min(132, el.scrollHeight)}px`;
+      } else {
+        el.style.height = "";
+      }
+    }, [text]);
+
     const avg = useMemo(() => {
       const turns = log?.turns.filter((t) => t.costUsd != null) ?? [];
       return turns.length ? turns.reduce((a, t) => a + (t.costUsd ?? 0), 0) / turns.length : null;
     }, [log?.turns]);
     const note = avg == null ? "Cost of the next turn shows after the first turn finishes"
-      : summary.billing === "plan" ? `Next turn ${usd(avg, true)} API value, covered by your plan`
-      : summary.billing === "metered" ? `Next turn ${usd(avg, true)}, counts toward caps`
-      : `Next turn ${usd(avg, true)} API value, $0 charged`;
+      : summary.billing === "plan" ? `Next turn ${usd(avg, true)} API value · covered by plan`
+      : summary.billing === "metered" ? `Next turn ${usd(avg, true)} · metered`
+      : `Next turn ${usd(avg, true)} API value · $0 charged`;
     const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
     const where = route?.group ?? route?.where ?? "";
+
+    const detectedTier = useMemo(
+      () => detectEffortTier(route?.id ?? summary.route, model, log?.reasoningEffort),
+      [route?.id, summary.route, model, log?.reasoningEffort],
+    );
+    const activeTier: EffortTier = effortOverride ?? detectedTier;
+    const effortSpec = useMemo(() => effortSpecOf(summary.agent, activeTier), [summary.agent, activeTier]);
+
+    const { totalOut, totalThink, thinkShare } = useMemo(() => {
+      const ts = log?.turns ?? [];
+      let o = 0;
+      let th = 0;
+      for (const t of ts) {
+        const lv = log ? liveOf(log, t) : { out: t.usage.output, think: t.usage.thought };
+        o += lv.out;
+        th += lv.think;
+      }
+      return { totalOut: o, totalThink: th, thinkShare: o > 0 ? Math.min(100, Math.round((th / o) * 100)) : 0 };
+    }, [log]);
+
+    const selectEffort = (tier: EffortTier) => {
+      setEffortOverride(tier);
+      try { localStorage.setItem(`aura-effort:${summary.id}`, tier); } catch { /* ignore */ }
+      try { window.dispatchEvent(new CustomEvent("aura:effort", { detail: { sessionId: summary.id, tier } })); } catch { /* ignore */ }
+      const baseFamily = model.replace(/\s*\(effort[^)]*\)/i, "").replace(/-(low|medium|high|xhigh)\b/i, "").trim().toLowerCase();
+      const sibling = routes.find((r) => {
+        if (r.health === "down" || r.disabled) return false;
+        const m = r.model.toLowerCase();
+        const id = r.id.toLowerCase();
+        return m.includes(baseFamily) && (id.includes(`-${tier}`) || m.includes(`effort ${tier}`));
+      });
+      if (sibling && sibling.id !== summary.route) {
+        void pending.run(`route:${sibling.id}`, async () => {
+          try {
+            await api.setModel(summary.id, sibling.id);
+            say(`Effort → ${EFFORT_SPECS_LABEL[tier]} (${sibling.model})`);
+          } catch {
+            say(`Effort → ${EFFORT_SPECS_LABEL[tier]} (${effortSpecOf(summary.agent, tier).budgetLabel})`);
+          }
+        });
+      } else {
+        say(`Effort → ${EFFORT_SPECS_LABEL[tier]} (${effortSpecOf(summary.agent, tier).budgetLabel})`);
+      }
+    };
 
     const send = (steer: boolean) => {
       const t = text.trim();
@@ -850,13 +1555,81 @@ const Composer = memo(
     return (
       <section className="sx-comp" aria-label="Message">
         <div className="top">
-          <button type="button" className="sx-rsel" aria-haspopup="listbox" aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
+          <button type="button" className="sx-rsel" aria-haspopup="listbox" aria-expanded={menu} onClick={() => { setEffortOpen(false); setMenu((m) => !m); }}>
             <span className="sx-ring ok" style={{ width: 8, height: 8 }} /><BrandIcon kind="model" id={model} size={16} />{model}{where ? ` · ${where}` : ""} <Chip billing={summary.billing} />
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
+          </button>
+          <button
+            type="button"
+            className={`sx-effort-btn${effortOpen ? " on" : ""}`}
+            data-tier={activeTier}
+            data-testid="effort-control"
+            aria-haspopup="dialog"
+            aria-expanded={effortOpen}
+            title={`Reasoning effort: ${effortSpec.label} (${effortSpec.budgetLabel}) — click to adjust & inspect technical impact`}
+            onClick={() => { setMenu(false); setEffortOpen((o) => !o); }}
+          >
+            <EffortBars bars={effortSpec.bars} />
+            <span className="ef-k">Effort</span>
+            <b className="ef-v">{effortSpec.shortLabel}</b>
+            <span className="ef-b code">{effortSpec.budgetLabel}</span>
           </button>
           <span className="nt">{note}</span>
           {queued > 0 && <span className="q lbl" role="status">{queued} queued</span>}
         </div>
+        {effortOpen && (
+          <div className="sx-effort-pop" role="dialog" aria-label="Model reasoning effort & technical impact" data-testid="effort-popover">
+            <div className="ef-pop-hd">
+              <div>
+                <div className="ef-pop-title">Reasoning effort · <b>{effortSpec.label}</b></div>
+                <div className="ef-pop-sub">Controls pre-action thinking budget, wire parameters, TTFT latency & plan-bar burn</div>
+              </div>
+              <span className="ef-badge code" data-tier={activeTier}>{effortSpec.budgetLabel}</span>
+            </div>
+            <div className="ef-seg" role="radiogroup" aria-label="Effort tier">
+              {EFFORT_TIERS.map((t) => {
+                const sp = effortSpecOf(summary.agent, t);
+                const on = t === activeTier;
+                return (
+                  <button
+                    key={t}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    className={on ? "on" : undefined}
+                    data-tier={t}
+                    onClick={() => selectEffort(t)}
+                  >
+                    <span className="r1"><EffortBars bars={sp.bars} /><b>{sp.shortLabel}</b></span>
+                    <span className="r2 code">{sp.budgetLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <dl className="ef-specs">
+              <div>
+                <dt>Wire protocol</dt>
+                <dd className="code">{effortSpec.wireProtocol}</dd>
+              </div>
+              <div>
+                <dt>Billing & quota</dt>
+                <dd>{effortSpec.billingNote}</dd>
+              </div>
+              <div>
+                <dt>Latency & TTFT</dt>
+                <dd>{effortSpec.latencyNote}</dd>
+              </div>
+              <div>
+                <dt>Compaction</dt>
+                <dd>{effortSpec.compactionNote}</dd>
+              </div>
+            </dl>
+            <div className="ef-foot">
+              <span>Session reasoning ratio: <b>✻ {tokens(totalThink)} think</b> / <b>↓ {tokens(totalOut)} out</b> ({thinkShare}%)</span>
+              <button type="button" className="btn sm" onClick={() => setEffortOpen(false)}>Done</button>
+            </div>
+          </div>
+        )}
         {menu && (
           <div className="menu" role="listbox" aria-label="Switch route">
             {choices.map((r) => (
@@ -874,8 +1647,8 @@ const Composer = memo(
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(e.metaKey || e.ctrlKey); }
             }} />
           <div className="btns">
-            {streaming && <button type="button" className="btn" onClick={() => void send(true)} disabled={!text.trim() || pending.busy("steer") || pending.busy("send")} aria-busy={pending.busy("steer") || undefined}>{pending.busy("steer") ? "Steering…" : "Steer now"}</button>}
-            {streaming && <button type="button" className="btn" onClick={() => void stop()} disabled={pending.busy("stop")} aria-busy={pending.busy("stop") || undefined}>{pending.busy("stop") ? "Stopping…" : "Stop"} <kbd>esc</kbd></button>}
+            {streaming && <button type="button" className="btn sx-steer-btn" onClick={() => void send(true)} disabled={!text.trim() || pending.busy("steer") || pending.busy("send")} aria-busy={pending.busy("steer") || undefined}>{pending.busy("steer") ? "Steering…" : "Steer now"}</button>}
+            {streaming && <button type="button" className="btn sx-stop-btn" onClick={() => void stop()} disabled={pending.busy("stop")} aria-busy={pending.busy("stop") || undefined}>{pending.busy("stop") ? "Stopping…" : "Stop"} <kbd>esc</kbd></button>}
             <button type="button" className="btn fill" onClick={() => void send(false)} disabled={!text.trim() || pending.busy("send") || pending.busy("steer")} aria-busy={pending.busy("send") || undefined}>{pending.busy("send") ? (streaming ? "Queueing…" : "Sending…") : streaming ? "Queue" : "Send"} <kbd>⏎</kbd></button>
           </div>
         </div>
@@ -891,16 +1664,14 @@ const Composer = memo(
     sameTurnCosts(a.log?.turns, b.log?.turns),
 );
 
-// ---- inspector: the right panel, three tabs ---------------------------------------------------------------------------
-const TAB_ID: Record<RightTab, string> = { context: "sx-tab-context", details: "sx-tab-details", changes: "sx-tab-changes" };
-const TAB_PANEL: Record<RightTab, string> = { context: "sx-tabpanel-context", details: "sx-tabpanel-details", changes: "sx-tabpanel-changes" };
-const TAB_NAME: Record<RightTab, string> = { context: "Context", details: "Details", changes: "Changes" };
+// ---- readout: the right panel, two tabs ------------------------------------------------------------------------------
+const TAB_ID: Record<RightTab, string> = { session: "sx-tab-session", context: "sx-tab-context" };
+const TAB_PANEL: Record<RightTab, string> = { session: "sx-tabpanel-session", context: "sx-tabpanel-context" };
 
-/** The inspector: the Context tab (the ring and the per-turn context, then the core sample in full), the Details tab
- *  (the session's facts, this turn, money, plan, events) and the Changes tab (the files changed, with undo). The tab is
- *  remembered; arrows, Home and End move between the tabs; Esc closes the panel. */
+/** The right panel (`308px` on desktop): the Session tab (context dial, this turn, effort, money, changes, plan, events)
+ *  and the Context tab (the core sample in full). */
 const Readout = memo(function Readout({ summary, log: given, hist }: { summary: SessionRow; log: SessionState | undefined; hist: History | undefined }) {
-  // An ended session may have no stored events: the inspector still works from the summary and turn records.
+  // An ended session may have no stored events: the readout still works from the summary and turn records.
   const empty = useMemo(() => initSession(summary.id), [summary.id]);
   const log = given ?? empty;
   const settled = !!given || hist === "none" || hist === "error" || isEnded(summary);
@@ -920,54 +1691,52 @@ const Readout = memo(function Readout({ summary, log: given, hist }: { summary: 
   const ctx = tab === "context";
   const pick = (t: RightTab) => { rightPanel.setTab(t); tabs.current[t]?.focus({ preventScroll: true }); };
   const onKey = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape" && !e.defaultPrevented) {
-      e.preventDefault(); e.stopPropagation(); rightPanel.toggleShown();
-      // the panel is gone: the focus goes back to the button that opens it
-      queueMicrotask(() => document.querySelector<HTMLElement>('.sx-acts [aria-label="Session details"]')?.focus());
-    }
+    if (e.key === "Escape" && ctx && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); pick("session"); }
   };
-  const w = panelWidth(width); // the same on every tab: switching tabs never resizes the panel
+  const isSheet = width <= 900;
   const size = log.context?.size ?? summary.context?.size ?? null;
   // the tab's figure is the bar's: the open panel's own core while it is open, the session's usage otherwise
   const p = ctx && pv && pv.max > 0 ? Math.round(pct(pv.total, pv.max)) : size ? Math.round(pct(log.context?.used ?? summary.context?.used ?? 0, size)) : null;
-  const body = !settled ? <ReadoutSkeleton /> : null;
   const panel = (
-    <aside className={`sx-readout${ctx ? " ctx" : ""}`} aria-label="Readout" style={w != null ? { width: w } : undefined} onKeyDown={onKey} data-testid="readout">
-      <div className="sx-tabs" role="tablist" aria-label="Side panel">
-        {TABS.map((t) => (
-          <button key={t} ref={(el) => { tabs.current[t] = el; }} type="button" role="tab" id={TAB_ID[t]} aria-selected={tab === t} aria-controls={TAB_PANEL[t]} tabIndex={tab === t ? 0 : -1}
-            onClick={() => pick(t)} onKeyDown={(e) => { const n = tabForKey(e.key, tab); if (n) { e.preventDefault(); pick(n); } }}>
-            {t === "context" ? <>Context{p != null && <span className="pc">{p}%</span>}</> : TAB_NAME[t]}
+    <aside className={`sx-readout${ctx ? " ctx" : ""}`} aria-label="Readout" onKeyDown={onKey} data-testid="readout">
+      <div className="sx-tabs-bar">
+        <div className="sx-tabs" role="tablist" aria-label="Side panel">
+          {(["session", "context"] as const).map((t) => (
+            <button key={t} ref={(el) => { tabs.current[t] = el; }} type="button" role="tab" id={TAB_ID[t]} aria-selected={tab === t} aria-controls={TAB_PANEL[t]} tabIndex={tab === t ? 0 : -1}
+              onClick={() => pick(t)} onKeyDown={(e) => { const n = tabForKey(e.key, tab); if (n) { e.preventDefault(); pick(n); } }}>
+              {t === "session" ? "Session" : <>Context{p != null && <span className="pc">{p}%</span>}</>}
+            </button>
+          ))}
+        </div>
+        {!isSheet && (
+          <button type="button" className="sx-ib sx-rd-close" aria-label="Close readout" title="Hide details" onClick={() => rightPanel.toggleShown()}>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" strokeLinecap="round" />
+            </svg>
           </button>
-        ))}
+        )}
       </div>
-      <div role="tabpanel" id={TAB_PANEL[tab]} aria-labelledby={TAB_ID[tab]} className="sx-tp">
-        {tab === "context" ? (
-          <>
-            {body ?? (
-              <>
-                <ContextSec summary={summary} log={log} />
-                <TurnContextSec summary={summary} log={log} />
-              </>
-            )}
-            <div className="sx-sec sx-full">
-              <button type="button" className="sx-open" onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(summary.id)}>Open the full context window <span aria-hidden="true">↗</span></button>
-            </div>
-            <CorePanel id={summary.id} who={displayOf(agents, summary.agent)} fallbackMax={size} onView={onView} panelId={`ctx-panel-${summary.id}`} />
-          </>
-        ) : body ?? (tab === "details" ? (
-          <>
-            <FactsSec summary={summary} />
-            <TurnSec summary={summary} log={log} />
-            <MoneySec summary={summary} log={log} />
-            {log.plan.length > 0 && <PlanSec log={log} />}
-            <EventsSec log={log} summary={summary} recorded={!!given} />
-          </>
-        ) : <ChangesSec summary={summary} log={log} />)}
-      </div>
+      {ctx ? (
+        <div role="tabpanel" id={TAB_PANEL.context} aria-labelledby={TAB_ID.context} className="sx-tp ctx">
+          <CorePanel id={summary.id} who={displayOf(agents, summary.agent)} fallbackMax={size} onView={onView} panelId={`ctx-panel-${summary.id}`} />
+        </div>
+      ) : (
+        <div role="tabpanel" id={TAB_PANEL.session} aria-labelledby={TAB_ID.session} className="sx-tp">
+          {!settled ? <ReadoutSkeleton /> : (
+            <>
+              <ContextSec summary={summary} log={log} />
+              <TurnSec summary={summary} log={log} />
+              <MoneySec summary={summary} log={log} />
+              <ChangesSec summary={summary} log={log} />
+              {log.plan.length > 0 && <PlanSec log={log} />}
+              <EventsSec log={log} summary={summary} recorded={!!given} />
+            </>
+          )}
+        </div>
+      )}
     </aside>
   );
-  return w === null ? <PickerSheet title="Session details" close={() => rightPanel.toggleShown()}>{panel}</PickerSheet> : panel;
+  return isSheet ? <PickerSheet title="Session details" close={() => rightPanel.toggleShown()}>{panel}</PickerSheet> : panel;
 });
 
 /** The cache, on the shared clock: `text(left ms | null)` re-renders its reader only when it changes, and the clock
@@ -991,10 +1760,10 @@ function SessionRing({ pct: raw, compactAt }: { pct: number; compactAt: number |
   const p = Math.max(0, Math.min(100, Number.isFinite(raw) ? raw : 0));
   const cmp = compactAt != null ? Math.round(compactAt * 100) : null;
   return (
-    <svg className="sx-cring" width="76" height="76" viewBox="0 0 80 80" aria-hidden="true">
-      <circle cx="40" cy="40" r="32" fill="none" stroke="var(--hair-2)" strokeWidth="4" />
-      {p > 0 && <circle cx="40" cy="40" r="32" fill="none" stroke="var(--ink)" strokeWidth="4" pathLength="100" strokeDasharray={`${p} ${100 - p}`} transform="rotate(-90 40 40)" />}
-      {cmp != null && <circle cx="40" cy="40" r="32" fill="none" stroke="var(--attn)" strokeWidth="8" pathLength="100" strokeDasharray="1.1 98.9" strokeDashoffset={-(cmp - 0.55)} transform="rotate(-90 40 40)" />}
+    <svg className="sx-cring" width="68" height="68" viewBox="0 0 80 80" aria-hidden="true">
+      <circle cx="40" cy="40" r="32" fill="none" stroke="var(--line-2)" strokeWidth="6" strokeDasharray="3.4 2.2" />
+      {p > 0 && <circle cx="40" cy="40" r="32" fill="none" stroke="var(--cache)" strokeWidth="6" pathLength="100" strokeDasharray={`${p} ${100 - p}`} transform="rotate(-90 40 40)" />}
+      {cmp != null && <circle cx="40" cy="40" r="32" fill="none" stroke="var(--attn)" strokeWidth="9.5" pathLength="100" strokeDasharray="1.1 98.9" strokeDashoffset={-(cmp - 0.55)} transform="rotate(-90 40 40)" />}
     </svg>
   );
 }
@@ -1019,7 +1788,7 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
           <div className="sx-big">{size ? <>{Math.round(p)}<small>%</small></> : "–"}</div>
         </div>
         <div className="sx-ctx-kvs">
-          <div className="sx-kv"><span>Used</span><b>{size ? `${tokens(used)} of ${tokens(size)}` : tokens(used)}</b></div>
+          <div className="sx-kv"><span>Used</span><b>{size ? `${tokens(used)} / ${tokens(size)}` : tokens(used)}</b></div>
           <div className="sx-kv"><span>From cache</span><b className="g">{cache != null ? tokens(cache) : "–"}</b></div>
           <div className="sx-kv"><span>Cache expires</span><CacheLeft agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
           <div className="sx-kv"><span>Compacts at</span><b>{compactAt != null ? `${Math.round(compactAt * 100)}%` : "–"}</b></div>
@@ -1028,64 +1797,6 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
     </div>
   );
 }, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT && a.log.compactAt === b.log.compactAt);
-
-/** The turns' context, newest last: what the context held after each turn, as a hairline bar of the window. */
-const TURN_ROWS = 12;
-const TurnContextSec = memo(function TurnContextSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
-  const size = log.context?.size ?? summary.context?.size ?? null;
-  const rows = log.turns.filter((t) => t.contextEnd != null);
-  if (rows.length === 0) return null;
-  const shown = rows.slice(-TURN_ROWS);
-  return (
-    <div className="sx-sec">
-      <div className="sx-sh"><span className="sh-t">By turn</span><span className="sh-m">{rows.length > shown.length ? `latest ${shown.length} of ${rows.length}` : `${rows.length} turn${rows.length === 1 ? "" : "s"}`}</span></div>
-      <div className="sx-tctx" role="list" aria-label="Context after each turn">
-        {shown.map((t) => {
-          const used = t.contextEnd ?? 0;
-          const w = size ? Math.max(0, Math.min(100, (used / size) * 100)) : 0;
-          return (
-            <div role="listitem" className="r" key={t.n}>
-              <span className="n">Turn {pad2(t.n)}</span>
-              <span className="trk" aria-hidden="true"><i style={{ width: `${w}%` }} /></span>
-              <b>{tokens(used)}</b>
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.turns.length === b.log.turns.length && a.log.turns.every((t, i) => t.contextEnd === b.log.turns[i].contextEnd));
-
-/** The facts of the session: agent, model, provider, billing, route and where it runs. */
-const FactsSec = memo(function FactsSec({ summary }: { summary: SessionRow }) {
-  const agents = useStoreSel((c) => c.agents);
-  const home = useStoreSel((c) => c.boot?.home);
-  const doc = useRoutes(summary.agent);
-  const det = useSession(summary.id).data;
-  const route = doc?.routes.find((r) => r.id === summary.route) ?? null;
-  const agent = agents.find((a) => a.name === summary.agent);
-  const model = route?.model ?? summary.label.split("·")[1]?.trim() ?? summary.route;
-  const where = route ? whereName(route) : (summary.label.split("·")[2]?.trim() ?? "").replace(/ plan$/, "");
-  const cwd = det?.cwd ? middleEllipsis(tildePath(det.cwd, userHome(home)), 40) : null;
-  const rows: [string, React.ReactNode][] = [
-    ["Agent", displayOf(agents, summary.agent)],
-    ["Version", agent?.version ?? "–"],
-    ["Mode", summary.build],
-    ["Model", model],
-    ["Provider", where || "–"],
-    ["Billing", <Chip key="b" billing={summary.billing} />],
-    ["Route", summary.route],
-    ["Folder", cwd ?? "–"],
-    ["Branch", det?.branch ?? "–"],
-    ["Session", summary.id.slice(0, 8)],
-  ];
-  return (
-    <div className="sx-sec">
-      <div className="sx-sh"><span className="sh-t">Session</span></div>
-      <dl className="sx-dl">{rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-    </div>
-  );
-});
 
 const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const det = useSession(summary.id).data;
@@ -1105,7 +1816,37 @@ const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; l
   const first = turn && turn.firstChunkT != null ? Math.max(0, turn.firstChunkT - turn.startT) / 1000 : null;
   const sampleLen = turn?.samples.length ?? 0;
   const lastSample = sampleLen > 0 ? turn?.samples[sampleLen - 1] : undefined;
-  const spark = useMemo(() => sparkPoints(turn, 76, 16), [turn?.n, sampleLen, lastSample?.t, lastSample?.out]);
+  const spark = useMemo(() => sparkPoints(turn, 68, 16), [turn?.n, sampleLen, lastSample?.t, lastSample?.out]);
+  const [effortTier, setEffortTier] = useState<EffortTier>(() => {
+    try {
+      const v = localStorage.getItem(`aura-effort:${summary.id}`);
+      if (v === "low" || v === "medium" || v === "high" || v === "xhigh") return v;
+    } catch { /* ignore */ }
+    return detectEffortTier(summary.route, summary.label, log.reasoningEffort);
+  });
+  useEffect(() => {
+    const sync = (e?: Event) => {
+      const ce = e as CustomEvent<{ sessionId: string; tier: EffortTier }> | undefined;
+      if (ce?.detail?.sessionId === summary.id && ce.detail.tier) {
+        setEffortTier(ce.detail.tier);
+        return;
+      }
+      try {
+        const v = localStorage.getItem(`aura-effort:${summary.id}`);
+        if (v === "low" || v === "medium" || v === "high" || v === "xhigh") {
+          setEffortTier(v);
+          return;
+        }
+      } catch { /* ignore */ }
+      setEffortTier(detectEffortTier(summary.route, summary.label, log.reasoningEffort));
+    };
+    sync();
+    window.addEventListener("aura:effort", sync);
+    return () => window.removeEventListener("aura:effort", sync);
+  }, [summary.id, summary.route, summary.label, log.reasoningEffort]);
+  const effortSpec = useMemo(() => effortSpecOf(summary.agent, effortTier), [summary.agent, effortTier]);
+  const thinkShare = outTok > 0 ? Math.min(100, Math.round((thinkTok / outTok) * 100)) : 0;
+
   return (
     <div className="sx-sec">
       <div className="sx-sh">
@@ -1120,11 +1861,20 @@ const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; l
       <div className="sx-turn-meta">
         <div className="sx-kv"><span>Speed</span>
           <span className="sx-spark">
-            <svg width="76" height="16" viewBox="0 0 76 16" role="img" aria-label="Output speed over the turn">{spark ? <polyline points={spark} fill="none" stroke={live ? "var(--bar-live)" : "currentColor"} strokeWidth="1.6" /> : <path d="M0 13 L76 13" stroke="var(--line-2)" strokeWidth="1.5" />}</svg>
+            <svg width="68" height="16" viewBox="0 0 68 16" role="img" aria-label="Output speed over the turn">{spark ? <polyline points={spark} fill="none" stroke={live ? "var(--bar-live)" : "currentColor"} strokeWidth="1.6" /> : <path d="M0 13 L68 13" stroke="var(--line-2)" strokeWidth="1.5" />}</svg>
             <b data-testid="turn-rate">{liveRate(rate, est)}</b>
           </span>
         </div>
         <div className="sx-kv"><span>First token</span><b>{first != null ? `${first.toFixed(1)} s` : "–"}</b></div>
+      </div>
+      <div className="sx-effort-readout" data-tier={effortTier}>
+        <div className="er-top">
+          <span className="er-lbl"><EffortBars bars={effortSpec.bars} />Effort · <b>{effortSpec.shortLabel}</b> <span className="code">({effortSpec.budgetLabel})</span></span>
+          <span className="er-ratio code">{thinkShare}% think</span>
+        </div>
+        <div className="er-bar" aria-hidden="true">
+          <i className="th" style={{ width: `${thinkShare}%` }} />
+        </div>
       </div>
     </div>
   );
@@ -1171,7 +1921,7 @@ const MoneySec = memo(function MoneySec({ summary, log }: { summary: SessionRow;
         </div>
       ))}
       {wins.length > 0 && !has5 && <div className="sx-fine">5 hours not reported</div>}
-      <div className="sx-fine">~ estimate from the price table · charged amounts come from the ledger</div>
+      <div className="sx-fine">~ estimate from price table · ledger charged</div>
     </div>
   );
 }, (a, b) => a.summary === b.summary && sameTurnCosts(a.log.turns, b.log.turns));
@@ -1266,7 +2016,7 @@ const EventsSec = memo(function EventsSec({ log, summary, recorded }: { log: Ses
         <span className="sh-m code">{COUNT.format(total)}</span>
       </summary>
       {!recorded && <div className="sx-fine">No events were recorded for this session.</div>}
-      {open && <div className="sx-ev-grid">{Object.entries(log.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11.5 }}>{k}</span><b>{COUNT.format(n)}</b></div>)}</div>}
+      {open && <div className="sx-ev-grid">{Object.entries(log.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11 }}>{k}</span><b>{COUNT.format(n)}</b></div>)}</div>}
       {recorded && isEnded(summary) && <div className="code sx-fine" style={{ overflowWrap: "anywhere" }}>aura sessions show {summary.id.slice(0, 8)}</div>}
     </details>
   );

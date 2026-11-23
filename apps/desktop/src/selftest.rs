@@ -117,15 +117,20 @@ pub fn run() -> i32 {
 fn check() -> Result<Vec<String>, String> {
     let srv = server::start()?;
     let addr = srv.addr;
-    let mut out = vec![format!(
-        "server: {} on {addr} (token: {} chars, never printed)",
-        if srv.real {
-            "aura-server"
-        } else {
-            "placeholder"
-        },
-        srv.token.len()
-    )];
+    let banner = crate::version_banner();
+    crate::log_startup(&format!("{banner} --selftest on {addr}"));
+    let mut out = vec![
+        format!("release: {banner}"),
+        format!(
+            "server: {} on {addr} (token: {} chars, never printed)",
+            if srv.real {
+                "aura-server"
+            } else {
+                "placeholder"
+            },
+            srv.token.len()
+        ),
+    ];
     let result = (|| -> Result<(), String> {
         if srv.real {
             // 1. no cookie: the API must refuse
@@ -233,7 +238,7 @@ fn check() -> Result<Vec<String>, String> {
             out.push(format!("GET / -> {} {}", r.status, short(&r.body)));
             let csp = r.header("content-security-policy").unwrap_or("");
             out.push(format!("Content-Security-Policy: {csp}"));
-            if r.status != 200 || !r.body.contains("aura-ai") {
+            if r.status != 200 || (!r.body.contains("aura-ai") && !r.body.contains("AURA")) {
                 return Err("the placeholder page did not answer 200".into());
             }
             if !csp.contains(&format!("ws://127.0.0.1:{}", addr.port())) {

@@ -173,9 +173,8 @@ export function growthGeometry(s: ContextPoint[], trims: Trim[], W0: number, H: 
     const prev = i > 0 ? s[i - 1].total : t.total + t.drop;
     const tx = x(i), ty = y(t.total), y0 = y(prev);
     tm.push({ x: tx, y: ty, y0 });
-    const label: TextItem = { id: `trim${i}`, text: `trim −${tokens(t.drop)}`, x: Math.max(plot.l + 30, Math.min(plot.r - 30, tx)), y: Math.max(SMALL, Math.min(y0, ty) - 6), size: SMALL, weight: 500, anchor: "middle", cls: "t2" };
-    // the page draws .t2 at weight 500 and a measured width is a few px short of a drawn one: keep 2 px clear of the neighbours
-    if (collisions([...texts, label], -2).length === 0) texts.push(label);
+    const label: TextItem = { id: `trim${i}`, text: `trim −${tokens(t.drop)}`, x: Math.max(plot.l + 30, Math.min(plot.r - 30, tx)), y: Math.max(SMALL, Math.min(y0, ty) - 6), size: SMALL, weight: 400, anchor: "middle", cls: "t2" };
+    if (collisions([...texts, label]).length === 0) texts.push(label);
   }
   // the turn bands: each turn from halfway before its first point to halfway after its last
   const bands: GrowthGeom["bands"] = [];
