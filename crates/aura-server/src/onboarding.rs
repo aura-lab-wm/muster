@@ -487,8 +487,8 @@ fn save_setup_changes(
 
     let _lock = acquire_lock(aura_home, "setup.lock")
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut current = load_setup_file_checked(aura_home)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut current =
+        load_setup_file_checked(aura_home).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if let Some(c) = body.completed {
         current.completed = c;
     }

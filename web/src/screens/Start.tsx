@@ -372,7 +372,13 @@ export function StartScreen() {
                       value={tildePath(cwd, home)}
                       title={cwd}
                       onChange={(e) => setCwd(expandTilde(e.target.value, home))}
-                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === "Escape") setFolderOpen(false); }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setFolderOpen(false);
+                        }
+                      }}
                       spellCheck={false}
                       autoFocus
                     />
