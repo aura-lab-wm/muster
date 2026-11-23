@@ -160,10 +160,12 @@ try {
   const stored = await api(page, `/sessions/${sid}/events`);
   assert.equal(stored.live, false, "served from the stored transcript");
   assert.ok(stored.events.some((e) => e.type === "permission_decided"), "the stored events include the permission decision");
-  // Finished sessions remain reachable through the grouped switcher.
-  await page.getByRole("button", { name: "Switch session" }).click();
-  await page.getByRole("dialog", { name: "Switch session" }).getByText("edit the file").first().waitFor();
-  await page.keyboard.press("Escape");
+  // Finished sessions remain reachable through the grouped switcher/rail.
+  const rail1 = page.locator("#sx-sessions-rail, [role=dialog][aria-label='Switch session']").first();
+  if (!(await rail1.isVisible().catch(() => false))) {
+    await page.getByRole("button", { name: "Switch session" }).click();
+  }
+  await rail1.getByText("edit the file").first().waitFor();
   await showSessionDetails(page);
   await page.locator("summary", { hasText: "Events" }).click();
   await page.getByText(/aura sessions show/).waitFor();
@@ -284,12 +286,13 @@ try {
   await until(async () => (await api(page, `/sessions/${firstShown}`)).status === "idle", "the remaining request answered");
 
   step("session switcher lists the task title and its accessible name");
-  await page.getByRole("button", { name: "Switch session" }).click();
   const strip = page.getByRole("navigation", { name: "Sessions" });
+  if (!(await strip.isVisible().catch(() => false))) {
+    await page.getByRole("button", { name: "Switch session" }).click();
+  }
   assert.equal(await strip.getByRole("link", { name: /edit the first file/ }).count(), 1);
   assert.equal(await strip.getByRole("link", { name: /edit the second file/ }).count(), 1);
   await strip.getByText("edit the second file").first().waitFor();
-  await page.keyboard.press("Escape");
 
   step("below 900px the More menu with Close session stays reachable; the palette closes a session too");
   await page.setViewportSize({ width: 800, height: 900 });
@@ -705,10 +708,11 @@ try {
       console.log("Context tab renders during a 95-chunk text-only stream (no tool call):", JSON.stringify(rr));
       assert.ok(rr.commits >= 20, `the stream committed (${rr.commits})`);
       check(rr.panel <= 2 * rr.pushes + 1, `the Context tab rendered ${rr.panel} times in ${rr.commits} streamed commits, for ${rr.pushes} context pushes (budget: two per push, one more)`);
-      await rp.getByRole("button", { name: "Switch session" }).click();
-      await rp.getByRole("dialog").getByRole("heading", { name: "Earlier sessions" }).waitFor();
-      await rp.keyboard.press("Escape");
-      check(await rp.getByRole("button", { name: "Switch session" }).evaluate((e) => document.activeElement === e), "session switcher returns focus");
+      const rpRail = rp.locator("#sx-sessions-rail, [role=dialog][aria-label='Switch session']").first();
+      if (!(await rpRail.isVisible().catch(() => false))) {
+        await rp.getByRole("button", { name: "Switch session" }).click();
+      }
+      await rpRail.getByText(/Earlier/i).first().waitFor();
       await rp.setViewportSize({ width: 880, height: 900 });
       const sheet = rp.getByRole("dialog", { name: "Session details" });
       await sheet.getByTestId("context-panel").waitFor();

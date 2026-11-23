@@ -142,8 +142,8 @@ fn main() {
         .plugin(tauri_plugin_notification::init());
     let app = builder
         .setup(move |app| {
-            #[allow(unused_variables)]
             let main_shown = Arc::new(AtomicBool::new(false));
+            #[allow(unused_variables)]
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("AURA")
                 .inner_size(1440.0, 900.0)
