@@ -90,7 +90,19 @@ jobs:
         working-directory: apps/desktop
         env:
           AURA_APP_VERSION: ${{ steps.meta.outputs.version }}
-        run: tauri build --bundles msi
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          python - "$VERSION" <<'PYEOF'
+          import json
+          import sys
+          from pathlib import Path
+
+          conf_path = Path("tauri.conf.json")
+          cfg = json.loads(conf_path.read_text(encoding="utf-8"))
+          cfg["version"] = sys.argv[1]
+          conf_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          PYEOF
+          tauri build --bundles msi
 
       - name: Selftest staged release binary (headless)
         working-directory: apps/desktop
@@ -182,7 +194,10 @@ jobs:
             if [[ "$IS_PRERELEASE" == "true" ]]; then
               RELEASE_ARGS+=(--prerelease)
             fi
-            gh release create "${RELEASE_ARGS[@]}"
+            if ! gh release create "${RELEASE_ARGS[@]}"; then
+              # Tolerate concurrent release creation by a sibling platform workflow.
+              gh release view "$TAG" >/dev/null
+            fi
           fi
 
           # Merge windows-x86_64 entry into existing latest.json if already uploaded (e.g. by macOS release)

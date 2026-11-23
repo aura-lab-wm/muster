@@ -3,7 +3,7 @@
 
 use anyhow::{anyhow, bail, Result};
 use aura_core::cache_analysis::{self, CacheInspectorDoc, CacheSimDoc, CacheSimRequest};
-use aura_core::ctxversion;
+use aura_core::ctxversion::{self, ContextVersion};
 use aura_core::patcher_bridge::{
     self, PatcherAgentSummary, PatcherOverviewDoc, PatcherPromptBlock, PatcherPromptsDoc,
 };
@@ -13,6 +13,7 @@ use aura_server::report;
 use clap::Subcommand;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::process::ExitCode;
 
@@ -58,6 +59,16 @@ pub enum PatcherCmd {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Execute an allowlisted agent-patcher action (toggle, suppress, enable, apply, depatch)
+    Action {
+        /// Agent name (e.g. claude, codex, qwen, kimi, agy, grok)
+        agent: String,
+        /// Action to run (toggle, suppress, enable, apply, depatch)
+        action: String,
+        /// Target prompt block id (required for toggle/suppress/enable; omitted for apply/depatch)
+        #[arg(long)]
+        target: Option<String>,
+    },
 }
 
 fn print_json<T: Serialize>(v: &T) -> Result<()> {
@@ -82,6 +93,11 @@ pub fn run_patcher(action: PatcherCmd, json_out: bool) -> Result<ExitCode> {
     match action {
         PatcherCmd::Status => patcher_status(json_out),
         PatcherCmd::Prompts { agent, limit } => patcher_prompts(&agent, limit, json_out),
+        PatcherCmd::Action {
+            agent,
+            action,
+            target,
+        } => patcher_action(&agent, &action, target.as_deref(), json_out),
     }
 }
 
@@ -107,10 +123,57 @@ fn infer_input_price_per_m(model: Option<&str>) -> f64 {
 }
 
 fn validate_price(price: f64) -> Result<f64> {
-    if !price.is_finite() || price < 0.0 {
-        bail!("--price must be a finite non-negative USD/1M number");
+    if !price.is_finite() || price <= 0.0 {
+        bail!("--price must be a finite positive USD/1M number");
     }
     Ok(price)
+}
+
+/// Convert stored `ContextVersion` records into sanitized JSON enriched with `at_point`/`turn`
+/// from the context view's event log, stripping any on-disk prompt filename.
+fn merge_versions(disk_versions: &[ContextVersion], view: &Value) -> Vec<Value> {
+    let view_versions = view
+        .get("versions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    if disk_versions.is_empty() {
+        return view_versions;
+    }
+
+    let by_n: HashMap<u64, &Value> = view_versions
+        .iter()
+        .filter_map(|v| {
+            let n = v
+                .get("n")
+                .or_else(|| v.get("version"))
+                .and_then(Value::as_u64)?;
+            Some((n, v))
+        })
+        .collect();
+
+    disk_versions
+        .iter()
+        .map(|v| {
+            let mut j = serde_json::to_value(v).unwrap_or(Value::Null);
+            j["summary"] = json!(v.changes.summary());
+            if let Some(p) = j.pointer_mut("/changes/system_prompt") {
+                if let Some(o) = p.as_object_mut() {
+                    o.remove("file");
+                }
+            }
+            if let Some(ev) = by_n.get(&(v.n as u64)) {
+                if let Some(at_point) = ev.get("at_point").and_then(Value::as_u64) {
+                    j["at_point"] = json!(at_point);
+                }
+                if let Some(turn) = ev.get("turn").and_then(Value::as_u64) {
+                    j["turn"] = json!(turn);
+                }
+            }
+            j
+        })
+        .collect()
 }
 
 fn inspect(
@@ -132,14 +195,8 @@ fn inspect(
         Some(p) => validate_price(p)?,
         None => infer_input_price_per_m(model),
     };
-    let versions: Vec<Value> = ctxversion::load(&home, &id)
-        .iter()
-        .map(|v| {
-            let mut j = serde_json::to_value(v).unwrap_or(Value::Null);
-            j["summary"] = json!(v.changes.summary());
-            j
-        })
-        .collect();
+    let disk_versions = ctxversion::load(&home, &id);
+    let versions = merge_versions(&disk_versions, &view);
     let doc = cache_analysis::analyze_context_view(&id, agent, model, &view, &versions, price);
     if json_out {
         print_json(&doc)?;
@@ -193,6 +250,51 @@ fn patcher_prompts(agent: &str, limit: Option<usize>, json_out: bool) -> Result<
         print_json(&doc)?;
     } else {
         print!("{}", format_patcher_prompts(&doc, total_blocks));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Debug, Serialize)]
+struct PatcherActionResult<'a> {
+    ok: bool,
+    agent: &'a str,
+    action: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<&'a str>,
+    output: String,
+}
+
+fn patcher_action(
+    agent: &str,
+    action: &str,
+    target: Option<&str>,
+    json_out: bool,
+) -> Result<ExitCode> {
+    let output = patcher_bridge::run_action(agent, action, target).map_err(|e| anyhow!(e))?;
+    if json_out {
+        print_json(&PatcherActionResult {
+            ok: true,
+            agent,
+            action,
+            target,
+            output,
+        })?;
+    } else if output.is_empty() {
+        match target {
+            Some(t) => println!(
+                "patcher action ok: {} {} {}",
+                clean_cell(agent, 24),
+                clean_cell(action, 16),
+                clean_cell(t, 128)
+            ),
+            None => println!(
+                "patcher action ok: {} {}",
+                clean_cell(agent, 24),
+                clean_cell(action, 16)
+            ),
+        }
+    } else {
+        println!("{output}");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -788,5 +890,114 @@ mod tests {
         assert!(out.contains("10/6/2"), "{out}");
         assert!(out.contains("14.2k / 22.0k"), "{out}");
         assert!(out.contains("35.5%"), "{out}");
+    }
+
+    #[test]
+    fn validates_price_strictly_positive_and_finite() {
+        assert!(validate_price(0.0).is_err());
+        assert!(validate_price(-0.0).is_err());
+        assert!(validate_price(-3.0).is_err());
+        assert!(validate_price(f64::NAN).is_err());
+        assert!(validate_price(f64::INFINITY).is_err());
+        assert!(validate_price(f64::NEG_INFINITY).is_err());
+        assert!((validate_price(3.0).unwrap() - 3.0).abs() < 1e-9);
+        assert!((validate_price(0.15).unwrap() - 0.15).abs() < 1e-9);
+    }
+
+    #[test]
+    fn merges_versions_with_at_point_turn_and_strips_prompt_file() {
+        use aura_core::ctxversion::{Changes, PromptEdit};
+
+        let disk = vec![ContextVersion {
+            n: 2,
+            at_turn: 3,
+            created_at: "2026-11-23T00:00:00Z".into(),
+            reason: "apply".into(),
+            restored_from: None,
+            changes: Changes {
+                mcp_off: vec!["github".into()],
+                skills_off: false,
+                system_prompt: Some(PromptEdit {
+                    mode: "append".into(),
+                    file: "prompt-v2.txt".into(),
+                    chars: 42,
+                    lines: 2,
+                }),
+            },
+            applied_via: "live+resume".into(),
+            claude_folder_key: None,
+            key_error: None,
+            total_before: Some(40_000),
+            total_after: Some(32_000),
+        }];
+        let view = json!({
+            "versions": [{"n": 2, "turn": 3, "at_point": 7}]
+        });
+        let merged = merge_versions(&disk, &view);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0]["at_point"], 7);
+        assert_eq!(merged[0]["turn"], 3);
+        assert!(merged[0].pointer("/changes/system_prompt/file").is_none());
+        assert_eq!(merged[0]["changes"]["system_prompt"]["chars"], 42);
+
+        // Falls back to view["versions"] when disk_versions is empty.
+        let fallback = merge_versions(&[], &view);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0]["at_point"], 7);
+    }
+
+    #[test]
+    fn parses_patcher_action_subcommand_and_rejects_bad_args() {
+        let cli = TestCli::try_parse_from([
+            "aura",
+            "patcher",
+            "action",
+            "claude",
+            "toggle",
+            "--target",
+            "skill-model-migration-guide",
+            "--json",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        match cli.cmd {
+            TestRoot::Patcher {
+                action:
+                    PatcherCmd::Action {
+                        agent,
+                        action,
+                        target,
+                    },
+            } => {
+                assert_eq!(agent, "claude");
+                assert_eq!(action, "toggle");
+                assert_eq!(target.as_deref(), Some("skill-model-migration-guide"));
+            }
+            _ => panic!("expected PatcherCmd::Action"),
+        }
+
+        let apply_cli =
+            TestCli::try_parse_from(["aura", "patcher", "action", "claude", "apply"]).unwrap();
+        assert!(!apply_cli.json);
+        match apply_cli.cmd {
+            TestRoot::Patcher {
+                action:
+                    PatcherCmd::Action {
+                        agent,
+                        action,
+                        target,
+                    },
+            } => {
+                assert_eq!(agent, "claude");
+                assert_eq!(action, "apply");
+                assert!(target.is_none());
+            }
+            _ => panic!("expected PatcherCmd::Action"),
+        }
+
+        // Validation errors propagate cleanly before executing any subprocess.
+        assert!(patcher_action("claude", "toggle", Some("foo & calc"), false).is_err());
+        assert!(patcher_action("claude", "toggle", None, false).is_err());
+        assert!(patcher_action("unknown", "apply", None, false).is_err());
     }
 }

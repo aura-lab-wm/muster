@@ -39,6 +39,7 @@
       "allowDowngrades": false,
       "wix": {
         "language": "en-US",
+        "upgradeCode": "8F3A4D2C-9E6B-4A17-B5C3-2D8E6F1A4B90",
         "enableElevatedUpdateTask": false
       },
       "nsis": {

@@ -13,9 +13,10 @@ use crate::api::blocking;
 use crate::live::lock;
 use crate::util::{bad, err};
 use crate::AppState;
-use aura_core::cache_analysis::{self, CacheInspectorDoc, CacheSimDoc, CacheSimRequest};
+use aura_core::cache_analysis::{self, CacheInspectorDoc, CacheSimRequest};
 use aura_core::ctxversion::{self, ContextVersion};
 use aura_core::patcher_bridge::{self, PatcherOverviewDoc, PatcherPromptsDoc};
+use aura_core::sanitize;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -68,7 +69,7 @@ fn validate_agent(raw: &str) -> Result<String, Response> {
     if !patcher_bridge::PATCHER_AGENTS.contains(&raw) {
         return Err(bad(format!(
             "unknown or invalid patcher agent: {:?}; expected one of: {}",
-            raw,
+            sanitize::clean_trunc(raw, 64),
             patcher_bridge::PATCHER_AGENTS.join(", ")
         )));
     }
@@ -76,7 +77,7 @@ fn validate_agent(raw: &str) -> Result<String, Response> {
 }
 
 /// Validate a prompt block or category target identifier (matches `patcher_bridge` rules:
-/// blocks flag injection, path traversal, control chars, and leading/trailing whitespace).
+/// blocks flag injection, path traversal, control chars, shell metacharacters, and whitespace).
 fn validate_target(raw: &str) -> Result<String, Response> {
     if raw.is_empty()
         || raw.trim() != raw
@@ -85,7 +86,7 @@ fn validate_target(raw: &str) -> Result<String, Response> {
         || raw.contains("..")
         || !raw
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-' | '/' | '&'))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
     {
         return Err(bad("malformed patcher target"));
     }
@@ -106,12 +107,16 @@ fn validate_action(
     } else if AGENT_WIDE_ACTIONS.contains(&raw_action) {
         if let Some(t) = raw_target.filter(|s| !s.is_empty()) {
             return Err(bad(format!(
-                "action {raw_action:?} does not accept a target ({t:?})"
+                "action {raw_action:?} does not accept a target ({:?})",
+                sanitize::clean_trunc(t, 64)
             )));
         }
         Ok((raw_action.to_string(), None))
     } else {
-        Err(bad(format!("unknown patcher action: {raw_action:?}")))
+        Err(bad(format!(
+            "unknown patcher action: {:?}",
+            sanitize::clean_trunc(raw_action, 64)
+        )))
     }
 }
 
@@ -137,21 +142,10 @@ fn validate_sim_request(req: &CacheSimRequest) -> Result<(), Response> {
     Ok(())
 }
 
-/// Map `patcher_bridge` errors to HTTP responses: client validation errors return 400,
-/// operational/runtime failures return 502.
+/// Map post-validation `patcher_bridge` failures directly to 502 Bad Gateway.
+/// Inputs (`agent`, `action`, `target`) are already validated before invoking `patcher_bridge`.
 fn map_patcher_error(msg: String) -> Response {
-    let lower = msg.to_ascii_lowercase();
-    if lower.contains("unknown")
-        || lower.contains("invalid")
-        || lower.contains("unsupported")
-        || lower.contains("malformed")
-        || lower.contains("requires a target")
-        || lower.contains("missing target")
-    {
-        bad(msg)
-    } else {
-        err(StatusCode::BAD_GATEWAY, msg)
-    }
+    err(StatusCode::BAD_GATEWAY, msg)
 }
 
 /// Load a session's canonical `ContextView` JSON (live or archived), returning 404 when missing.
@@ -367,7 +361,7 @@ pub async fn simulate_cache(
     State(st): St,
     Path(id): Path<String>,
     Json(req): Json<CacheSimRequest>,
-) -> Result<Json<CacheSimDoc>, Response> {
+) -> Result<Json<Value>, Response> {
     validate_sim_request(&req)?;
     let view = load_session_context(&st, &id).await?;
     let model = view
@@ -382,8 +376,19 @@ pub async fn simulate_cache(
 
     let prefix = current_prefix_tokens(&view);
     let price = resolve_input_price(&st, &id, model.as_deref()).await;
-    let doc = cache_analysis::simulate_manipulation(prefix, price, &req);
-    Ok(Json(doc))
+    let effective_price = if price.is_finite() && price > 0.0 {
+        price
+    } else {
+        DEFAULT_INPUT_PRICE_PER_M
+    };
+    let doc = cache_analysis::simulate_manipulation(prefix, effective_price, &req);
+    let mut val = serde_json::to_value(&doc)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.entry("input_price_per_m")
+            .or_insert_with(|| json!(effective_price));
+    }
+    Ok(Json(val))
 }
 
 /// `GET /api/v1/patcher/overview`
@@ -456,8 +461,8 @@ mod tests {
             ("toggle".into(), Some("system/core_rules".into()))
         );
         assert_eq!(
-            validate_action("suppress", Some("API & Integration")).unwrap(),
-            ("suppress".into(), Some("API & Integration".into()))
+            validate_action("suppress", Some("api/integration_v1")).unwrap(),
+            ("suppress".into(), Some("api/integration_v1".into()))
         );
         assert_eq!(
             validate_action("enable", Some("block-a.v2")).unwrap(),
@@ -483,7 +488,7 @@ mod tests {
                 StatusCode::BAD_REQUEST
             );
         }
-        // Malformed targets (flag injection, traversal, shell chars, leading/trailing whitespace, oversized)
+        // Malformed targets (flag injection, traversal, shell chars, spaces, ampersand, oversized)
         let huge = "a".repeat(MAX_TARGET_LEN + 1);
         for bad_t in [
             "--flag",
@@ -491,6 +496,9 @@ mod tests {
             "a\\b",
             " leading",
             "trailing ",
+            "foo & calc",
+            "foo bar",
+            "API & Integration",
             "a;ls",
             "a:b",
             huge.as_str(),
@@ -513,6 +521,45 @@ mod tests {
             validate_action("exec", Some("sh")).unwrap_err().status(),
             StatusCode::BAD_REQUEST
         );
+    }
+
+    #[tokio::test]
+    async fn validation_400_responses_truncate_reflected_input() {
+        use axum::body::to_bytes;
+
+        let giant = "x".repeat(2048);
+
+        for resp in [
+            validate_agent(&giant).unwrap_err(),
+            validate_action(&giant, None).unwrap_err(),
+            validate_action("apply", Some(&giant)).unwrap_err(),
+        ] {
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+            let text = String::from_utf8(bytes.to_vec()).unwrap();
+            assert!(
+                text.len() < 300,
+                "expected truncated 400 body, got {} bytes",
+                text.len()
+            );
+            assert!(text.contains('…'), "expected ellipsis in {text:?}");
+        }
+    }
+
+    #[test]
+    fn post_validation_patcher_errors_always_map_to_bad_gateway() {
+        for msg in [
+            "invalid json from subprocess",
+            "unknown error from binary",
+            "unsupported version on disk",
+            "patcher binary exited 1",
+        ] {
+            assert_eq!(
+                map_patcher_error(msg.to_string()).status(),
+                StatusCode::BAD_GATEWAY,
+                "{msg}"
+            );
+        }
     }
 
     #[test]
@@ -761,8 +808,8 @@ mod tests {
         assert_eq!(doc.summary.total_calls, 1);
         assert!(!doc.breakpoints.is_empty());
 
-        // 4. Valid recorded session POST /context/cache/simulate -> 200
-        let Json(sim) = simulate_cache(
+        // 4. Valid recorded session POST /context/cache/simulate -> 200 (with input_price_per_m)
+        let Json(sim_val) = simulate_cache(
             State(st.clone()),
             Path(SID.into()),
             Json(CacheSimRequest {
@@ -773,6 +820,11 @@ mod tests {
         )
         .await
         .unwrap();
+        let sim_price = sim_val["input_price_per_m"]
+            .as_f64()
+            .expect("simulate response must include input_price_per_m");
+        assert!((sim_price - 3.0).abs() < 1e-9);
+        let sim: aura_core::cache_analysis::CacheSimDoc = serde_json::from_value(sim_val).unwrap();
         assert_eq!(sim.current_prefix_tokens, 20_000);
         assert_eq!(sim.new_prefix_tokens, 16_000);
         assert_eq!(sim.delta_prefix_tokens, -4_000);

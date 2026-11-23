@@ -650,7 +650,21 @@ export function SetupScreen() {
       const doc = await api.applyUpdate();
       if (mounted.current) {
         publishUpdate(doc);
-        if (doc.status === "ready_to_restart") say("Update staged at ~/.aura-ai/updates/staged/AURA.app");
+        if (doc.status === "ready_to_restart") {
+          const stagedPath = (doc as UpdateStatusDoc & { staged_path?: string | null }).staged_path?.trim();
+          const isWin = boot?.platform
+            ? /^win/i.test(boot.platform)
+            : typeof navigator !== "undefined" && /\bwin/i.test(navigator.platform || navigator.userAgent || "");
+          const isMac = boot?.platform
+            ? /^(mac|darwin)/i.test(boot.platform)
+            : typeof navigator !== "undefined" && /\bmac/i.test(navigator.platform || navigator.userAgent || "");
+          const fallbackPath = isWin
+            ? "~/.aura-ai/updates/staged/AURA-setup.msi"
+            : isMac
+              ? "~/.aura-ai/updates/staged/AURA.app"
+              : "~/.aura-ai/updates/staged";
+          say(`Update staged at ${stagedPath || fallbackPath}`);
+        }
       }
     } catch (err) {
       if (mounted.current) {

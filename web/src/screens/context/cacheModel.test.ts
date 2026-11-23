@@ -9,8 +9,10 @@ import type {
 } from "../../api/types";
 import {
   CACHE_TTL_SECONDS,
+  DEFAULT_INPUT_PRICE_PER_M,
   deriveCacheDocFromView,
   eventBadgeMeta,
+  inferInputPricePerM,
   prefixTokensOf,
   simulateCacheLocally,
 } from "./cacheModel";
@@ -214,6 +216,54 @@ describe("prefixTokensOf", () => {
     expect(prefixTokensOf(doc)).toBe(20_000);
   });
 
+  it("includes Turn-1 static prefix layers even when marked volatile by the server", () => {
+    const doc: CacheInspectorDoc = {
+      session_id: "sess-turn1",
+      agent: "claude",
+      model: "claude-opus-4-6",
+      summary: {
+        total_calls: 1,
+        avg_hit_ratio: 0,
+        latest_hit_ratio: 0,
+        total_cache_read: 0,
+        total_cache_write: 32_000,
+        bust_count: 0,
+        ttl_expiry_count: 0,
+        edit_horizon_count: 0,
+        estimated_saved_usd: 0,
+        estimated_bust_cost_usd: 0,
+        ttl_seconds: CACHE_TTL_SECONDS,
+      },
+      breakpoints: [
+        { id: "system_prompt", label: "System prompt", tokens: 6_000, share_pct: 18.8, mutable: true, status: "volatile", source: "measured" },
+        { id: "system_tools", label: "System tools", tokens: 4_000, share_pct: 12.5, mutable: false, status: "volatile", source: "measured" },
+        { id: "mcp_tools", label: "MCP tools", tokens: 8_000, share_pct: 25.0, mutable: true, status: "volatile", source: "measured" },
+        { id: "messages", label: "Messages", tokens: 14_000, share_pct: 43.7, mutable: false, status: "volatile", source: "measured" },
+      ],
+      events: [
+        {
+          seq: 0,
+          turn: 1,
+          ts_ms: 0,
+          kind: "cache_warm",
+          label: "Cache Warm",
+          detail: "Initial prefix warm",
+          total_tokens: 32_000,
+          cache_read: 0,
+          cache_write: 32_000,
+          uncached_input: 32_000,
+          hit_ratio: 0,
+          delta_cached: 0,
+          version: null,
+          shifted_layers: [],
+          bust_cost_usd: null,
+        },
+      ],
+    };
+    // 6,000 + 4,000 + 8,000 = 18,000 (keeps Turn-1 static prefix layers, excludes messages)
+    expect(prefixTokensOf(doc)).toBe(18_000);
+  });
+
   it("falls back to total_tokens of the latest call when no prefix breakpoints exist", () => {
     const doc: CacheInspectorDoc = deriveCacheDocFromView(
       "sess-no-bp",
@@ -305,18 +355,22 @@ describe("simulateCacheLocally", () => {
     expect(sim.label).toContain("Add");
   });
 
-  it("models a 0-token-delta rewrite as a 1-turn cache bust with break_even_turns: null", () => {
+  it("keeps Turn 1 warm with zero bust cost and zero net delta when delta_prefix_tokens === 0", () => {
     const sim = simulateCacheLocally(40_000, 0, 5, 3.0);
 
     expect(sim.delta_prefix_tokens).toBe(0);
-    // 40k * $3/M * (1.25 - 0.10) = $0.138
-    expect(sim.one_turn_bust_cost_usd).toBeCloseTo(0.138, 6);
+    expect(sim.label).toBe("No prefix change");
+    expect(sim.one_turn_bust_cost_usd).toBe(0);
     expect(sim.per_turn_steady_savings_usd).toBe(0);
     expect(sim.break_even_turns).toBeNull();
-    expect(sim.net_savings_over_horizon_usd).toBeCloseTo(-0.138, 6);
-    expect(sim.turns[0].cache_write).toBe(40_000);
-    expect(sim.turns[0].cache_read).toBe(0);
-    expect(sim.turns[1].cache_read).toBe(40_000);
+    expect(sim.net_savings_over_horizon_usd).toBe(0);
+    expect(sim.turns).toHaveLength(5);
+    for (const t of sim.turns) {
+      expect(t.modified_cost_usd).toBe(t.baseline_cost_usd);
+      expect(t.cumulative_delta_usd).toBe(0);
+      expect(t.cache_read).toBe(40_000);
+      expect(t.cache_write).toBe(0);
+    }
   });
 
   it("clamps new_prefix_tokens at 0 and breaks even on turn 1 when entire prefix is removed", () => {
@@ -356,5 +410,23 @@ describe("eventBadgeMeta", () => {
     expect(eventBadgeMeta("prompt_patch").tone).toBe("accent");
     expect(eventBadgeMeta("cache_warm").tone).toBe("muted");
     expect(eventBadgeMeta("compaction_trim").tone).toBe("warn");
+  });
+});
+
+describe("inferInputPricePerM", () => {
+  it("matches aura-core pricing across Claude, OpenAI, Gemini, Qwen, and unknown fallback models", () => {
+    expect(inferInputPricePerM("claude-opus-4-6")).toBe(15.0);
+    expect(inferInputPricePerM("claude-sonnet-4-5")).toBe(3.0);
+    expect(inferInputPricePerM("claude-haiku-4-5")).toBe(0.8);
+    expect(inferInputPricePerM("gpt-5")).toBe(2.5);
+    expect(inferInputPricePerM("o3-mini")).toBe(2.5);
+    expect(inferInputPricePerM("gpt-4o")).toBe(2.5);
+    expect(inferInputPricePerM("gpt-4o-mini")).toBe(0.15);
+    expect(inferInputPricePerM("gemini-2.5-pro")).toBe(1.25);
+    expect(inferInputPricePerM("gemini-2.5-flash")).toBe(0.15);
+    expect(inferInputPricePerM("qwen3-coder")).toBe(0.4);
+    expect(inferInputPricePerM(null)).toBe(DEFAULT_INPUT_PRICE_PER_M);
+    expect(inferInputPricePerM(undefined)).toBe(DEFAULT_INPUT_PRICE_PER_M);
+    expect(inferInputPricePerM("custom-unpriced-model")).toBe(DEFAULT_INPUT_PRICE_PER_M);
   });
 });

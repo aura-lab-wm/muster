@@ -38,6 +38,7 @@ const Inventory = lazy(loadInventory);
 const ContextHistory = lazy(loadContextHistory);
 const CacheLab = lazy(loadCacheLab);
 const PatcherBridge = lazy(loadPatcherBridge);
+const PATCHER_SUPPORTED_AGENTS = new Set(["claude", "codex", "qwen", "kimi", "agy", "grok"]);
 const inspectorTabs = { overview: "Overview", trajectory: "Trajectory", history: "Context history", inventory: "Latest inventory", cache: "Cache & patcher" } as const;
 type InspectorTab = keyof typeof inspectorTabs;
 
@@ -328,7 +329,19 @@ export function ContextScreen({ id }: { id: string }) {
                   view={view}
                   externalSimDelta={simDelta}
                 />
-                <PatcherBridge agent={agentId} onSimulateDelta={onSimulateDelta} />
+                {PATCHER_SUPPORTED_AGENTS.has(agentId.toLowerCase()) ? (
+                  <PatcherBridge agent={agentId} onSimulateDelta={onSimulateDelta} />
+                ) : (
+                  <section className="cx-card" aria-label="agent-patcher workbench">
+                    <div className="cx-ct">
+                      <span className="lab">Prompt patcher</span>
+                      <span className="sum">{agentName}</span>
+                    </div>
+                    <p className="ci-sub" style={{ margin: "6px 0 0" }}>
+                      <code>agent-patcher</code> currently targets Claude Code, Codex, Qwen Code, Kimi Code, Antigravity (AGY), and Grok. Prompt block patching is not available for {agentName}.
+                    </p>
+                  </section>
+                )}
               </div>
             ),
           }} />

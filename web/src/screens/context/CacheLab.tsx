@@ -14,9 +14,11 @@ import type {
 } from "../../api/types";
 import { pad2, tokens as fmtTok, usd as fmtUsd } from "../../format";
 import {
+  CACHE_READ_MULTIPLIER,
   CACHE_TTL_SECONDS,
   deriveCacheDocFromView,
   eventBadgeMeta,
+  inferInputPricePerM,
   prefixTokensOf,
   simulateCacheLocally,
 } from "./cacheModel";
@@ -521,21 +523,50 @@ export function CacheLab({
   view,
   externalSimDelta,
 }: CacheLabProps): JSX.Element {
-  // 1. Instant fallback derived from ContextView + seamless upgrade from server telemetry
-  const derivedDoc = useMemo<CacheInspectorDoc>(
-    () => (view ? deriveCacheDocFromView(sessionId, agent, model, view) : emptyDoc(sessionId, agent, model)),
-    [sessionId, agent, model, view],
-  );
-
   const [serverDoc, setServerDoc] = useState<CacheInspectorDoc | null>(null);
   const [loading, setLoading] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [refreshSeq, setRefreshSeq] = useState(0);
+  const [syncedPricePerM, setSyncedPricePerM] = useState<number | null>(null);
+
+  // 1. Instant fallback derived from ContextView + seamless upgrade from server telemetry
+  const derivedPricePerM = syncedPricePerM ?? inferInputPricePerM(model ?? view?.latest?.model);
+  const derivedDoc = useMemo<CacheInspectorDoc>(
+    () =>
+      view
+        ? deriveCacheDocFromView(sessionId, agent, model, view, derivedPricePerM)
+        : emptyDoc(sessionId, agent, model),
+    [sessionId, agent, model, view, derivedPricePerM],
+  );
+
+  const viewSeriesLen = view?.series?.length ?? 0;
+  const viewRev = view?.rev;
+  const liveChangeRef = useRef<{ sessionId: string; len: number; rev: number | undefined }>({
+    sessionId,
+    len: viewSeriesLen,
+    rev: viewRev,
+  });
 
   useEffect(() => {
     setServerDoc(null);
     setSyncError(null);
+    setSyncedPricePerM(null);
   }, [sessionId]);
+
+  // Debounced refresh whenever the live session's ContextView advances (series length or rev).
+  useEffect(() => {
+    const prev = liveChangeRef.current;
+    if (prev.sessionId !== sessionId) {
+      liveChangeRef.current = { sessionId, len: viewSeriesLen, rev: viewRev };
+      return;
+    }
+    if (prev.len === viewSeriesLen && prev.rev === viewRev) return;
+    liveChangeRef.current = { sessionId, len: viewSeriesLen, rev: viewRev };
+    const timer = window.setTimeout(() => {
+      setRefreshSeq((n) => n + 1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [sessionId, viewSeriesLen, viewRev]);
 
   useEffect(() => {
     let alive = true;
@@ -559,7 +590,8 @@ export function CacheLab({
     };
   }, [sessionId, refreshSeq]);
 
-  const usingServer = serverDoc != null && serverDoc.session_id === sessionId;
+  const serverBehind = Boolean(view && serverDoc && view.series.length > serverDoc.events.length);
+  const usingServer = serverDoc != null && serverDoc.session_id === sessionId && !serverBehind;
   const doc = usingServer ? serverDoc : derivedDoc;
   const summary = doc.summary;
   const resolvedModel = doc.model ?? model;
@@ -636,11 +668,83 @@ export function CacheLab({
 
   const simUsingReferencePrefix = prefixTokens <= 0;
   const simBasePrefix = simUsingReferencePrefix ? SIM_REFERENCE_PREFIX : prefixTokens;
+  const effectivePricePerM = syncedPricePerM ?? inferInputPricePerM(resolvedModel);
 
-  const simDoc = useMemo<CacheSimDoc>(
-    () => simulateCacheLocally(simBasePrefix, simDelta, turnsAhead, undefined, simLabel),
-    [simBasePrefix, simDelta, turnsAhead, simLabel],
+  const [serverSim, setServerSim] = useState<{
+    sessionId: string;
+    prefixTokens: number;
+    delta: number;
+    turnsAhead: number;
+    label: string;
+    doc: CacheSimDoc;
+  } | null>(null);
+  const simReqSeqRef = useRef(0);
+
+  useEffect(() => {
+    setServerSim(null);
+  }, [sessionId]);
+
+  // Debounced sync with backend /context/cache/simulate for authoritative model/gateway pricing.
+  useEffect(() => {
+    if (simUsingReferencePrefix) {
+      setServerSim(null);
+      return;
+    }
+    const seq = ++simReqSeqRef.current;
+    const timer = window.setTimeout(() => {
+      api
+        .simulateCache(sessionId, {
+          delta_prefix_tokens: simDelta,
+          turns_ahead: turnsAhead,
+          label: simLabel,
+        })
+        .then((res) => {
+          if (seq !== simReqSeqRef.current) return;
+          if (res.current_prefix_tokens > 0) {
+            setServerSim({
+              sessionId,
+              prefixTokens,
+              delta: simDelta,
+              turnsAhead,
+              label: simLabel,
+              doc: res,
+            });
+            const baseTurn = res.turns[0];
+            if (res.current_prefix_tokens >= 1000 && baseTurn && baseTurn.baseline_cost_usd >= 0.0001) {
+              const inferred =
+                (baseTurn.baseline_cost_usd * 1_000_000) /
+                (res.current_prefix_tokens * CACHE_READ_MULTIPLIER);
+              if (Number.isFinite(inferred) && inferred > 0) {
+                setSyncedPricePerM(Math.round(inferred * 1000) / 1000);
+              }
+            }
+          }
+        })
+        .catch(() => {
+          // Graceful fallback to instant local model when offline/mocked.
+        });
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+      simReqSeqRef.current += 1;
+    };
+  }, [sessionId, simDelta, turnsAhead, simLabel, simUsingReferencePrefix, prefixTokens]);
+
+  const localSimDoc = useMemo<CacheSimDoc>(
+    () => simulateCacheLocally(simBasePrefix, simDelta, turnsAhead, effectivePricePerM, simLabel),
+    [simBasePrefix, simDelta, turnsAhead, effectivePricePerM, simLabel],
   );
+
+  const useServerSim =
+    !simUsingReferencePrefix &&
+    serverSim != null &&
+    serverSim.sessionId === sessionId &&
+    serverSim.prefixTokens === prefixTokens &&
+    serverSim.delta === simDelta &&
+    serverSim.turnsAhead === turnsAhead &&
+    serverSim.label === simLabel;
+
+  const simDoc = useServerSim ? serverSim.doc : localSimDoc;
 
   const handleSelectPreset = useCallback((preset: SimPreset) => {
     setSimDelta(preset.delta);

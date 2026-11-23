@@ -133,7 +133,12 @@ fn effective_price(input_price_per_m: f64) -> f64 {
 }
 
 fn round6(v: f64) -> f64 {
-    (v * 1_000_000.0).round() / 1_000_000.0
+    let r = (v * 1_000_000.0).round() / 1_000_000.0;
+    if r == 0.0 {
+        0.0
+    } else {
+        r
+    }
 }
 
 fn round4(v: f64) -> f64 {
@@ -174,6 +179,23 @@ fn is_mutable_layer(id: &str) -> bool {
         id,
         "system_prompt" | "mcp_tools" | "mcp_instructions" | "skills" | "memory_files"
     )
+}
+
+fn is_turn_layer(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "messages"
+            | "conversation"
+            | "turns"
+            | "turn"
+            | "chat"
+            | "history"
+            | "user_messages"
+            | "assistant_messages"
+    ) || lower.starts_with("messages")
+        || lower.starts_with("turn_")
+        || lower.starts_with("turn-")
 }
 
 fn extract_categories(context_view: &Value) -> Vec<RawCategory> {
@@ -372,7 +394,7 @@ fn match_version_horizon(
             continue;
         }
         let matched = if let (Some(ap), Some(pn)) = (ver.at_point, point_n) {
-            pn >= ap
+            pn > ap
         } else if let Some(vt) = ver.turn {
             vt == turn || (vt > prev_turn && vt < turn)
         } else {
@@ -458,14 +480,20 @@ fn build_breakpoints(
                         "unmeasured".to_string()
                     } else if ev.cache_read == 0 {
                         if ev.kind == "cache_warm" {
-                            "volatile".to_string()
+                            if is_turn_layer(&cat.id) {
+                                "volatile".to_string()
+                            } else {
+                                "uncached".to_string()
+                            }
                         } else {
                             "invalidated".to_string()
                         }
                     } else if cum_end <= ev.cache_read {
                         "cached".to_string()
-                    } else {
+                    } else if is_turn_layer(&cat.id) {
                         "volatile".to_string()
+                    } else {
+                        "uncached".to_string()
                     }
                 }
             };
@@ -539,13 +567,15 @@ pub fn analyze_context_view(
         let point_n = p.get("n").and_then(Value::as_u64);
         let ts_ms = parse_ts_ms(p);
         let total_tokens = p.get("total").and_then(Value::as_u64).unwrap_or(0);
-        let raw_cache_read = p.get("cache_read").and_then(Value::as_u64).unwrap_or(0);
+        let cache_read_opt = p.get("cache_read").and_then(Value::as_u64);
+        let unmeasured_cache = cache_read_opt.is_none();
+        let raw_cache_read = cache_read_opt.unwrap_or(0);
         let cache_read = if total_tokens > 0 {
             raw_cache_read.min(total_tokens)
         } else {
             raw_cache_read
         };
-        let uncached_input = total_tokens.saturating_sub(cache_read);
+        let non_cached = total_tokens.saturating_sub(cache_read);
         let hit_ratio = if total_tokens > 0 {
             round4((cache_read as f64 / total_tokens as f64).clamp(0.0, 1.0))
         } else {
@@ -569,7 +599,13 @@ pub fn analyze_context_view(
         let mut version_num: Option<u64> = None;
         let mut shifted_layers: Vec<String> = Vec::new();
         let (kind, label, detail): (&str, String, String) = if seq == 0 {
-            if cache_read > 0 {
+            if unmeasured_cache {
+                (
+                    "cache_warm",
+                    "Cache Warm".to_string(),
+                    format!("Cache telemetry unmeasured ({total_tokens} tokens)"),
+                )
+            } else if cache_read > 0 {
                 (
                     "cache_hit",
                     "Cache Hit".to_string(),
@@ -614,6 +650,12 @@ pub fn analyze_context_view(
                 "Compaction Trim".to_string(),
                 format!("Context trimmed by {dropped} tokens ({prev_total} -> {total_tokens})"),
             )
+        } else if unmeasured_cache {
+            (
+                "cache_warm",
+                "Cache Warm".to_string(),
+                format!("Cache telemetry unmeasured ({total_tokens} tokens)"),
+            )
         } else if is_ttl_expired(ts_ms, prev_ts_ms, cache_read, prev_cache_read) {
             let gap_s = ts_ms
                 .zip(prev_ts_ms)
@@ -638,6 +680,12 @@ pub fn analyze_context_view(
                 "Prefix Bust".to_string(),
                 format!("Cached prefix dropped {prev_cache_read} -> {cache_read} tokens"),
             )
+        } else if cache_read == 0 && prev_cache_read == 0 && prev_total > 2_000 {
+            (
+                "cache_warm",
+                "Cache Warm".to_string(),
+                format!("Cold repeat — cache still unwarmed ({total_tokens} tokens)"),
+            )
         } else {
             (
                 "cache_hit",
@@ -649,10 +697,16 @@ pub fn analyze_context_view(
             )
         };
 
-        let cache_write = explicit_cache_write.unwrap_or(match kind {
-            "cache_hit" => 0,
-            _ => uncached_input,
-        });
+        let cache_write = explicit_cache_write
+            .map(|cw| {
+                if total_tokens > 0 {
+                    cw.min(non_cached)
+                } else {
+                    cw
+                }
+            })
+            .unwrap_or(if kind == "cache_hit" { 0 } else { non_cached });
+        let uncached_input = non_cached.saturating_sub(cache_write);
 
         let bust_cost_usd = match kind {
             "prefix_bust" | "ttl_expired" | "mcp_toggle" | "prompt_patch" | "compaction_trim"
@@ -761,7 +815,7 @@ pub fn simulate_manipulation(
             } else if effective_delta > 0 {
                 format!("Add {} prefix tokens", effective_delta)
             } else {
-                "Rewrite prefix (0 token delta)".to_string()
+                "No prefix change (0 token delta)".to_string()
             }
         });
 
@@ -770,7 +824,11 @@ pub fn simulate_manipulation(
     let new_write_cost = new_prefix_tokens as f64 * price * CACHE_WRITE_MULTIPLIER / 1_000_000.0;
     let new_read_cost = new_prefix_tokens as f64 * price * CACHE_READ_MULTIPLIER / 1_000_000.0;
 
-    let turn1_net_delta = new_write_cost - baseline_read_cost;
+    let turn1_net_delta = if effective_delta == 0 {
+        0.0
+    } else {
+        new_write_cost - baseline_read_cost
+    };
     let one_turn_bust_cost_usd = round6(turn1_net_delta.max(0.0));
     let per_turn_steady_savings_usd = round6(baseline_read_cost - new_read_cost);
 
@@ -794,7 +852,7 @@ pub fn simulate_manipulation(
     let mut cumulative_delta = 0.0_f64;
 
     for t in 1..=horizon {
-        let (modified_cost, cache_read, cache_write) = if t == 1 {
+        let (modified_cost, cache_read, cache_write) = if t == 1 && effective_delta != 0 {
             (new_write_cost, 0, new_prefix_tokens)
         } else {
             (new_read_cost, new_prefix_tokens, 0)
@@ -1112,5 +1170,180 @@ mod tests {
         assert_eq!(doc.events[1].kind, "cache_hit");
         assert_eq!(doc.events[2].kind, "compaction_trim");
         assert_eq!(doc.summary.bust_count, 0);
+    }
+
+    #[test]
+    fn version_horizon_at_point_attributes_strictly_after_at_point() {
+        let view = json!({
+            "series": [
+                { "n": 1, "turn": 1, "total": 20_000, "cache_read": 0 },
+                { "n": 2, "turn": 2, "total": 22_000, "cache_read": 20_000 },
+                { "n": 3, "turn": 3, "total": 24_000, "cache_read": 22_000 },
+                { "n": 4, "turn": 4, "total": 26_000, "cache_read": 24_000 },
+                { "n": 5, "turn": 5, "total": 28_000, "cache_read": 26_000 },
+                { "n": 6, "turn": 6, "total": 25_000, "cache_read": 10_000 }
+            ]
+        });
+        let versions = vec![json!({
+            "n": 2,
+            "at_point": 5,
+            "summary": "Disabled github MCP",
+            "changes": { "mcp_off": ["github"] }
+        })];
+
+        let doc = analyze_context_view("horizon", "claude", None, &view, &versions, 3.0);
+        assert_eq!(doc.events.len(), 6);
+        // Call n=5 (index 4) occurred BEFORE version v2 took effect; n=6 (index 5) gets it.
+        assert_eq!(doc.events[4].version, None);
+        assert_eq!(doc.events[4].kind, "cache_hit");
+        assert_eq!(doc.events[5].version, Some(2));
+        assert_eq!(doc.events[5].kind, "mcp_toggle");
+    }
+
+    #[test]
+    fn token_accounting_sums_to_total_across_warm_hit_and_bust() {
+        let view = json!({
+            "points": [
+                // warm (no explicit cache_write)
+                { "turn": 1, "ts_ms": 1_000, "total": 25_000, "cache_read": 0 },
+                // hit (no explicit cache_write)
+                { "turn": 2, "ts_ms": 10_000, "total": 30_000, "cache_read": 24_000 },
+                // bust (no explicit cache_write)
+                { "turn": 3, "ts_ms": 20_000, "total": 32_000, "cache_read": 8_000 },
+                // hit with explicit cache_write within non_cached
+                { "turn": 4, "ts_ms": 30_000, "total": 35_000, "cache_read": 20_000, "cache_write": 10_000 },
+                // bust with oversized explicit cache_write (clamped to non_cached)
+                { "turn": 5, "ts_ms": 40_000, "total": 36_000, "cache_read": 6_000, "cache_write": 99_000 }
+            ]
+        });
+
+        let doc = analyze_context_view("acct", "claude", None, &view, &[], 3.0);
+        assert_eq!(doc.events[0].kind, "cache_warm");
+        assert_eq!(doc.events[0].cache_write, 25_000);
+        assert_eq!(doc.events[0].uncached_input, 0);
+
+        assert_eq!(doc.events[1].kind, "cache_hit");
+        assert_eq!(doc.events[1].cache_write, 0);
+        assert_eq!(doc.events[1].uncached_input, 6_000);
+
+        assert_eq!(doc.events[2].kind, "prefix_bust");
+        assert_eq!(doc.events[2].cache_write, 24_000);
+        assert_eq!(doc.events[2].uncached_input, 0);
+
+        assert_eq!(doc.events[3].cache_write, 10_000);
+        assert_eq!(doc.events[3].uncached_input, 5_000);
+
+        assert_eq!(doc.events[4].cache_write, 30_000);
+        assert_eq!(doc.events[4].uncached_input, 0);
+
+        for ev in &doc.events {
+            assert_eq!(
+                ev.cache_read + ev.cache_write + ev.uncached_input,
+                ev.total_tokens,
+                "token invariant failed on seq {} ({})",
+                ev.seq,
+                ev.kind
+            );
+        }
+    }
+
+    #[test]
+    fn unmeasured_and_cold_repeat_calls_are_never_classified_as_cache_hit() {
+        let unmeasured_view = json!({
+            "points": [
+                { "turn": 1, "ts_ms": 1_000, "total": 12_000, "cache_read": null },
+                { "turn": 2, "ts_ms": 10_000, "total": 14_000, "cache_read": null },
+                { "turn": 3, "ts_ms": 20_000, "total": 16_000 }
+            ]
+        });
+        let unmeasured_doc =
+            analyze_context_view("unmeasured", "codex", None, &unmeasured_view, &[], 3.0);
+        assert_eq!(unmeasured_doc.events.len(), 3);
+        for ev in &unmeasured_doc.events {
+            assert_eq!(ev.kind, "cache_warm");
+            assert!(
+                ev.detail.to_ascii_lowercase().contains("unmeasured"),
+                "expected unmeasured detail, got {:?}",
+                ev.detail
+            );
+            assert_ne!(ev.kind, "cache_hit");
+        }
+
+        let cold_repeat_view = json!({
+            "points": [
+                { "turn": 1, "ts_ms": 1_000, "total": 22_000, "cache_read": 0 },
+                { "turn": 2, "ts_ms": 10_000, "total": 24_000, "cache_read": 0 },
+                { "turn": 3, "ts_ms": 20_000, "total": 26_000, "cache_read": 0 }
+            ]
+        });
+        let cold_doc = analyze_context_view("cold", "claude", None, &cold_repeat_view, &[], 3.0);
+        assert_eq!(cold_doc.events.len(), 3);
+        for ev in &cold_doc.events {
+            assert_eq!(ev.kind, "cache_warm");
+            assert_ne!(ev.kind, "cache_hit");
+        }
+    }
+
+    #[test]
+    fn simulate_zero_delta_keeps_turn_one_warm_with_zero_penalty() {
+        let req = CacheSimRequest {
+            delta_prefix_tokens: 0,
+            turns_ahead: Some(8),
+            label: None,
+        };
+        let sim = simulate_manipulation(50_000, 3.0, &req);
+        assert_eq!(sim.current_prefix_tokens, 50_000);
+        assert_eq!(sim.new_prefix_tokens, 50_000);
+        assert_eq!(sim.delta_prefix_tokens, 0);
+        assert_eq!(sim.one_turn_bust_cost_usd, 0.0);
+        assert_eq!(sim.per_turn_steady_savings_usd, 0.0);
+        assert_eq!(sim.break_even_turns, None);
+        assert_eq!(sim.net_savings_over_horizon_usd, 0.0);
+        assert!(!sim.net_savings_over_horizon_usd.is_sign_negative());
+        assert_eq!(sim.turns.len(), 8);
+        for t in &sim.turns {
+            assert_eq!(t.modified_cost_usd, t.baseline_cost_usd);
+            assert_eq!(t.cumulative_delta_usd, 0.0);
+            assert_eq!(t.cache_write, 0);
+            assert_eq!(t.cache_read, 50_000);
+        }
+    }
+
+    #[test]
+    fn cold_start_and_partial_hit_reserve_volatile_for_turn_layers() {
+        let cold_view = json!({
+            "latest": {
+                "categories": [
+                    { "id": "system_prompt", "label": "System", "tokens": 10_000 },
+                    { "id": "mcp_tools", "label": "MCP", "tokens": 8_000 },
+                    { "id": "messages", "label": "Messages", "tokens": 12_000 }
+                ]
+            },
+            "points": [
+                { "turn": 1, "total": 30_000, "cache_read": 0 }
+            ]
+        });
+        let cold_doc = analyze_context_view("cold-bp", "claude", None, &cold_view, &[], 3.0);
+        assert_eq!(cold_doc.breakpoints[0].status, "uncached");
+        assert_eq!(cold_doc.breakpoints[1].status, "uncached");
+        assert_eq!(cold_doc.breakpoints[2].status, "volatile");
+
+        let partial_view = json!({
+            "latest": {
+                "categories": [
+                    { "id": "system_prompt", "label": "System", "tokens": 10_000 },
+                    { "id": "mcp_tools", "label": "MCP", "tokens": 8_000 },
+                    { "id": "messages", "label": "Messages", "tokens": 12_000 }
+                ]
+            },
+            "points": [
+                { "turn": 1, "total": 30_000, "cache_read": 12_000 }
+            ]
+        });
+        let partial_doc =
+            analyze_context_view("partial-bp", "claude", None, &partial_view, &[], 3.0);
+        assert_eq!(partial_doc.breakpoints[0].status, "cached");
+        assert_eq!(partial_doc.breakpoints[1].status, "uncached");
+        assert_eq!(partial_doc.breakpoints[2].status, "volatile");
     }
 }

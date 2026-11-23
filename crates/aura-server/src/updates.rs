@@ -534,19 +534,38 @@ fn detect_artifact_kind(url: &str) -> ArtifactKind {
     }
 }
 
-fn curl_bin() -> &'static str {
-    if cfg!(windows) {
-        "curl.exe"
-    } else {
-        "curl"
+#[cfg(any(windows, test))]
+fn resolve_windows_system32_bin(system_root: Option<&std::ffi::OsStr>, exe: &str) -> PathBuf {
+    if let Some(root) = system_root.filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(root).join("System32").join(exe);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from(exe)
+}
+
+fn curl_bin() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR"));
+        resolve_windows_system32_bin(root.as_deref(), "curl.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("curl")
     }
 }
 
-fn tar_bin() -> &'static str {
-    if cfg!(windows) {
-        "tar.exe"
-    } else {
-        "tar"
+fn tar_bin() -> PathBuf {
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR"));
+        resolve_windows_system32_bin(root.as_deref(), "tar.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("tar")
     }
 }
 
@@ -583,7 +602,11 @@ fn load_state(aura_home: &Path) -> PersistedUpdateState {
     }
 }
 
-fn save_state(aura_home: &Path, state: &PersistedUpdateState) -> Result<(), String> {
+fn save_state_inner(
+    aura_home: &Path,
+    state: &mut PersistedUpdateState,
+    preserve_prefs: bool,
+) -> Result<(), String> {
     fsx::create_private_dir_all(aura_home).map_err(|e| format!("cannot create state dir: {e}"))?;
     let lock_file = fsx::private_open_options()
         .read(true)
@@ -595,6 +618,12 @@ fn save_state(aura_home: &Path, state: &PersistedUpdateState) -> Result<(), Stri
     lock_file
         .lock()
         .map_err(|e| format!("cannot lock updates state: {e}"))?;
+
+    if preserve_prefs {
+        let latest_prefs = load_state(aura_home);
+        state.channel = latest_prefs.channel;
+        state.auto_check = latest_prefs.auto_check;
+    }
 
     let mut temp = tempfile::NamedTempFile::new_in(aura_home)
         .map_err(|e| format!("cannot create updates temp file: {e}"))?;
@@ -617,6 +646,20 @@ fn save_state(aura_home: &Path, state: &PersistedUpdateState) -> Result<(), Stri
         .map_err(|e| format!("cannot persist updates state: {}", e.error))?;
     fsx::set_private_file(&dest).map_err(|e| format!("cannot tighten permissions: {e}"))?;
     Ok(())
+}
+
+fn save_state(aura_home: &Path, state: &PersistedUpdateState) -> Result<(), String> {
+    let mut copy = state.clone();
+    save_state_inner(aura_home, &mut copy, false)
+}
+
+/// Persist `state` while re-reading live `channel` and `auto_check` under the lock so concurrent
+/// `/updates/prefs` updates during a check or download are never clobbered.
+fn save_state_preserving_prefs(
+    aura_home: &Path,
+    state: &mut PersistedUpdateState,
+) -> Result<(), String> {
+    save_state_inner(aura_home, state, true)
 }
 
 fn to_doc(aura_home: &Path, persisted: &PersistedUpdateState) -> UpdateStatusDoc {
@@ -910,8 +953,9 @@ fn validate_msi_header(path: &Path) -> Result<(), String> {
 }
 
 /// Inspect a `.zip` archive's End-of-Central-Directory and Central Directory headers in pure Rust:
-/// rejects empty archives, invalid UTF-8 entry names, path traversal (`..`), absolute paths,
-/// backslashes, drive prefixes (`:`), NUL/CR/LF bytes, and Unix symlinks.
+/// rejects empty archives, ZIP64 sentinels, spoofed EOCD comments, trailing uninspected central
+/// directory bytes, invalid UTF-8 entry names, path traversal (`..`), absolute paths, backslashes,
+/// drive prefixes (`:`), NUL/CR/LF bytes, and Unix/Darwin symlinks.
 pub fn validate_zip_file(path: &Path) -> Result<(), String> {
     use std::io::{Seek, SeekFrom};
 
@@ -934,27 +978,47 @@ pub fn validate_zip_file(path: &Path) -> Result<(), String> {
 
     let eocd_pos = (0..=tail.len() - 22)
         .rev()
-        .find(|&i| tail[i..i + 4] == [0x50, 0x4B, 0x05, 0x06])
+        .find(|&i| {
+            if tail[i..i + 4] != [0x50, 0x4B, 0x05, 0x06] {
+                return false;
+            }
+            let comment_len = u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize;
+            i + 22 + comment_len == tail.len()
+        })
         .ok_or_else(|| "downloaded file is not a valid ZIP archive".to_string())?;
 
-    let entries_total = u16::from_le_bytes([tail[eocd_pos + 10], tail[eocd_pos + 11]]) as usize;
-    let cd_size = u32::from_le_bytes([
+    let entries_on_disk = u16::from_le_bytes([tail[eocd_pos + 8], tail[eocd_pos + 9]]);
+    let entries_total_u16 = u16::from_le_bytes([tail[eocd_pos + 10], tail[eocd_pos + 11]]);
+    let cd_size_u32 = u32::from_le_bytes([
         tail[eocd_pos + 12],
         tail[eocd_pos + 13],
         tail[eocd_pos + 14],
         tail[eocd_pos + 15],
-    ]) as usize;
-    let cd_offset = u32::from_le_bytes([
+    ]);
+    let cd_offset_u32 = u32::from_le_bytes([
         tail[eocd_pos + 16],
         tail[eocd_pos + 17],
         tail[eocd_pos + 18],
         tail[eocd_pos + 19],
-    ]) as u64;
+    ]);
+
+    if entries_on_disk == 0xFFFF
+        || entries_total_u16 == 0xFFFF
+        || cd_size_u32 == 0xFFFF_FFFF
+        || cd_offset_u32 == 0xFFFF_FFFF
+    {
+        return Err("ZIP64 archives are not supported".to_string());
+    }
+
+    let entries_total = entries_total_u16 as usize;
+    let cd_size = cd_size_u32 as usize;
+    let cd_offset = cd_offset_u32 as u64;
+    let eocd_file_offset = len - (tail.len() - eocd_pos) as u64;
 
     if entries_total == 0 {
         return Err("ZIP archive is empty".to_string());
     }
-    if cd_size > 16 * 1024 * 1024 || cd_offset.saturating_add(cd_size as u64) > len {
+    if cd_size > 16 * 1024 * 1024 || cd_offset.saturating_add(cd_size as u64) > eocd_file_offset {
         return Err("ZIP central directory bounds are invalid".to_string());
     }
 
@@ -983,8 +1047,10 @@ pub fn validate_zip_file(path: &Path) -> Result<(), String> {
             return Err("ZIP entry metadata exceeds central directory".to_string());
         }
 
-        // Reject Unix symlinks encoded in external file attributes (host OS == 3).
-        if (version_made_by >> 8) == 3 && ((ext_attrs >> 16) & 0o170000) == 0o120000 {
+        // Reject Unix (host OS == 3) and macOS/Darwin (host OS == 19) symlinks encoded in
+        // external file attributes.
+        let host_os = version_made_by >> 8;
+        if matches!(host_os, 3 | 19) && ((ext_attrs >> 16) & 0o170000) == 0o120000 {
             return Err("ZIP archive contains a disallowed symlink".to_string());
         }
 
@@ -1002,6 +1068,10 @@ pub fn validate_zip_file(path: &Path) -> Result<(), String> {
             }
         }
         pos = next_pos;
+    }
+
+    if pos != cd.len() {
+        return Err("ZIP central directory has unexpected trailing bytes".to_string());
     }
 
     Ok(())
@@ -1242,11 +1312,8 @@ pub async fn check(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
 
     let home = st.home.clone();
     let doc = blocking(move || {
-        // Re-read channel & auto_check so concurrent /updates/prefs writes are never clobbered.
-        let latest_prefs = load_state(&home);
-        persisted.channel = latest_prefs.channel;
-        persisted.auto_check = latest_prefs.auto_check;
-        save_state(&home, &persisted).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        save_state_preserving_prefs(&home, &mut persisted)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         Ok::<_, Response>(to_doc(&home, &persisted))
     })
     .await??;
@@ -1283,8 +1350,8 @@ pub async fn apply(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
         persisted.status = "downloading".to_string();
         persisted.error = None;
         let home_dl = st.home.clone();
-        let p_dl = persisted.clone();
-        blocking(move || save_state(&home_dl, &p_dl))
+        let mut p_dl = persisted.clone();
+        blocking(move || save_state_preserving_prefs(&home_dl, &mut p_dl))
             .await?
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -1308,8 +1375,8 @@ pub async fn apply(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
             persisted.status = "error".to_string();
             persisted.error = Some(sanitize::clean_trunc(&dl_err, 240));
             let home_err = st.home.clone();
-            let p_err = persisted.clone();
-            let _ = blocking(move || save_state(&home_err, &p_err)).await;
+            let mut p_err = persisted.clone();
+            let _ = blocking(move || save_state_preserving_prefs(&home_err, &mut p_err)).await;
             return Err(err(StatusCode::BAD_GATEWAY, dl_err));
         }
 
@@ -1335,7 +1402,7 @@ pub async fn apply(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
                 persisted.error = None;
                 let home_ok = st.home.clone();
                 let doc = blocking(move || {
-                    save_state(&home_ok, &persisted)
+                    save_state_preserving_prefs(&home_ok, &mut persisted)
                         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
                     Ok::<_, Response>(to_doc(&home_ok, &persisted))
                 })
@@ -1346,8 +1413,8 @@ pub async fn apply(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
                 persisted.status = "error".to_string();
                 persisted.error = Some(sanitize::clean_trunc(&stage_err, 240));
                 let home_err = st.home.clone();
-                let p_err = persisted.clone();
-                let _ = blocking(move || save_state(&home_err, &p_err)).await;
+                let mut p_err = persisted.clone();
+                let _ = blocking(move || save_state_preserving_prefs(&home_err, &mut p_err)).await;
                 Err(bad(stage_err))
             }
         }
@@ -1470,7 +1537,7 @@ mod tests {
         std::fs::write(mac_dir.join("aura-ai"), b"binary-bytes").unwrap();
 
         let archive = home.path().join("bundle.tar.gz");
-        let status = std::process::Command::new("tar")
+        let status = std::process::Command::new(tar_bin())
             .arg("-czf")
             .arg(&archive)
             .arg("-C")
@@ -1635,6 +1702,15 @@ mod tests {
         )
         .is_err());
 
+        // macOS/Darwin (host OS == 19) symlink must also be rejected
+        let darwin_sym_zip = dl.path().join("darwin-sym.zip");
+        std::fs::write(
+            &darwin_sym_zip,
+            build_minimal_zip(&[("aura/darwin_link", 19 << 8 | 20, 0o120777 << 16)]),
+        )
+        .unwrap();
+        assert!(validate_zip_file(&darwin_sym_zip).is_err());
+
         let good_zip = dl.path().join("good.zip");
         std::fs::write(&good_zip, build_minimal_zip(&[("aura/aura-ai.exe", 0, 0)])).unwrap();
         let good_sha = sha256_file(&good_zip).unwrap();
@@ -1647,6 +1723,123 @@ mod tests {
         .unwrap();
         assert_eq!(staged, "AURA-update.zip");
         assert!(staged_artifact_exists(home.path(), Some(&staged)));
+    }
+
+    #[test]
+    fn zip_validation_hardens_eocd_comment_zip64_and_trailing_cd_bytes() {
+        let dl = tempfile::tempdir().unwrap();
+
+        // 1. Spoofed EOCD signature inside a ZIP comment cannot fool EOCD scan.
+        //    Attach a comment containing a fake PK\x05\x06 record followed by extra bytes
+        //    to a malicious ZIP containing "../evil.exe": scanner must skip the spoofed EOCD
+        //    and inspect the real central directory (rejecting the traversal).
+        let mut evil_with_spoof = build_minimal_zip(&[("../evil.exe", 0, 0)]);
+        let mut fake_comment = Vec::new();
+        fake_comment.extend_from_slice(&[0x50, 0x4B, 0x05, 0x06]);
+        fake_comment.extend_from_slice(&[0u8; 18]); // fake comment_len = 0, but followed by bytes
+        fake_comment.extend_from_slice(b"trailing-comment-bytes");
+        let eocd_comment_len_offset = evil_with_spoof.len() - 2;
+        evil_with_spoof[eocd_comment_len_offset..eocd_comment_len_offset + 2]
+            .copy_from_slice(&(fake_comment.len() as u16).to_le_bytes());
+        evil_with_spoof.extend_from_slice(&fake_comment);
+        let spoof_evil_path = dl.path().join("spoof-evil.zip");
+        std::fs::write(&spoof_evil_path, &evil_with_spoof).unwrap();
+        assert!(validate_zip_file(&spoof_evil_path).is_err());
+
+        // Same fake EOCD inside a valid ZIP's comment must still validate the real EOCD.
+        let mut good_with_spoof = build_minimal_zip(&[("aura/aura-ai.exe", 0, 0)]);
+        let eocd_len_off = good_with_spoof.len() - 2;
+        good_with_spoof[eocd_len_off..eocd_len_off + 2]
+            .copy_from_slice(&(fake_comment.len() as u16).to_le_bytes());
+        good_with_spoof.extend_from_slice(&fake_comment);
+        let spoof_good_path = dl.path().join("spoof-good.zip");
+        std::fs::write(&spoof_good_path, &good_with_spoof).unwrap();
+        assert!(validate_zip_file(&spoof_good_path).is_ok());
+
+        // 2. Reject ZIP64 sentinels (entries_on_disk, entries_total, cd_size, cd_offset).
+        let base = build_minimal_zip(&[("aura/aura-ai.exe", 0, 0)]);
+        let eocd_start = base.len() - 22;
+        for (name, range, sentinel) in [
+            ("entries_on_disk", 8..10, vec![0xFF, 0xFF]),
+            ("entries_total", 10..12, vec![0xFF, 0xFF]),
+            ("cd_size", 12..16, vec![0xFF, 0xFF, 0xFF, 0xFF]),
+            ("cd_offset", 16..20, vec![0xFF, 0xFF, 0xFF, 0xFF]),
+        ] {
+            let mut z = base.clone();
+            z[eocd_start + range.start..eocd_start + range.end].copy_from_slice(&sentinel);
+            let p = dl.path().join(format!("zip64-{name}.zip"));
+            std::fs::write(&p, &z).unwrap();
+            assert!(
+                validate_zip_file(&p).is_err(),
+                "expected ZIP64 sentinel {name} to be rejected"
+            );
+        }
+
+        // 3. Reject central directory with trailing uninspected bytes (entries_total < actual CD).
+        let mut hidden_entry = build_minimal_zip(&[("aura/ok.exe", 0, 0), ("../hidden.exe", 0, 0)]);
+        let eocd_off = hidden_entry.len() - 22;
+        hidden_entry[eocd_off + 8..eocd_off + 10].copy_from_slice(&1u16.to_le_bytes());
+        hidden_entry[eocd_off + 10..eocd_off + 12].copy_from_slice(&1u16.to_le_bytes());
+        let trailing_cd_path = dl.path().join("trailing-cd.zip");
+        std::fs::write(&trailing_cd_path, &hidden_entry).unwrap();
+        assert!(validate_zip_file(&trailing_cd_path).is_err());
+    }
+
+    #[test]
+    fn windows_system32_bin_resolver_prefers_inbox_and_falls_back_cleanly() {
+        let fake_root = tempfile::tempdir().unwrap();
+        let sys32 = fake_root.path().join("System32");
+        std::fs::create_dir_all(&sys32).unwrap();
+        let inbox_tar = sys32.join("tar.exe");
+        let inbox_curl = sys32.join("curl.exe");
+        std::fs::write(&inbox_tar, b"bsdtar").unwrap();
+        std::fs::write(&inbox_curl, b"curl").unwrap();
+
+        assert_eq!(
+            resolve_windows_system32_bin(Some(fake_root.path().as_os_str()), "tar.exe"),
+            inbox_tar
+        );
+        assert_eq!(
+            resolve_windows_system32_bin(Some(fake_root.path().as_os_str()), "curl.exe"),
+            inbox_curl
+        );
+        assert_eq!(
+            resolve_windows_system32_bin(Some(fake_root.path().as_os_str()), "missing.exe"),
+            PathBuf::from("missing.exe")
+        );
+        assert_eq!(
+            resolve_windows_system32_bin(None, "tar.exe"),
+            PathBuf::from("tar.exe")
+        );
+    }
+
+    #[test]
+    fn save_state_preserving_prefs_retains_concurrent_channel_and_auto_check() {
+        let home = tempfile::tempdir().unwrap();
+        let initial = PersistedUpdateState {
+            channel: "stable".to_string(),
+            auto_check: true,
+            status: "available".to_string(),
+            ..PersistedUpdateState::default()
+        };
+        save_state(home.path(), &initial).unwrap();
+
+        // Simulate a concurrent /updates/prefs write while apply() holds an older snapshot.
+        let mut stale_apply_copy = load_state(home.path());
+        let mut live_prefs = load_state(home.path());
+        live_prefs.channel = "beta".to_string();
+        live_prefs.auto_check = false;
+        save_state(home.path(), &live_prefs).unwrap();
+
+        stale_apply_copy.status = "ready_to_restart".to_string();
+        save_state_preserving_prefs(home.path(), &mut stale_apply_copy).unwrap();
+
+        assert_eq!(stale_apply_copy.channel, "beta");
+        assert!(!stale_apply_copy.auto_check);
+        let reloaded = load_state(home.path());
+        assert_eq!(reloaded.status, "ready_to_restart");
+        assert_eq!(reloaded.channel, "beta");
+        assert!(!reloaded.auto_check);
     }
 
     #[test]
@@ -1684,13 +1877,43 @@ mod tests {
             let name = name.unwrap().file_name().to_string_lossy().into_owned();
             args.push(name);
         }
-        let st = std::process::Command::new("tar")
+        let st = std::process::Command::new(tar_bin())
             .args(&args)
             .status()
             .unwrap();
         assert!(st.success());
         let sha = sha256_file(&archive).unwrap();
         (archive, sha)
+    }
+
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct AsyncEnvGuard {
+        _lock: tokio::sync::MutexGuard<'static, ()>,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl AsyncEnvGuard {
+        async fn set(vars: &[(&'static str, &str)]) -> Self {
+            let lock = ENV_LOCK.lock().await;
+            let mut saved = Vec::with_capacity(vars.len());
+            for &(k, v) in vars {
+                saved.push((k, std::env::var_os(k)));
+                std::env::set_var(k, v);
+            }
+            Self { _lock: lock, saved }
+        }
+    }
+
+    impl Drop for AsyncEnvGuard {
+        fn drop(&mut self) {
+            for (k, prev) in self.saved.drain(..).rev() {
+                match prev {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -1756,10 +1979,11 @@ mod tests {
         let good_url = format!("http://127.0.0.1:{}/good.tar.gz", mock_addr.port());
         let outside_url = format!("http://127.0.0.1:{}/outside.tar.gz", mock_addr.port());
 
-        let prev_manifest_env = std::env::var_os("AURA_UPDATE_MANIFEST_URL");
-        let prev_ver_env = std::env::var_os("AURA_APP_VERSION");
-        std::env::set_var("AURA_UPDATE_MANIFEST_URL", &manifest_url);
-        std::env::set_var("AURA_APP_VERSION", "0.9.0");
+        let _env_guard = AsyncEnvGuard::set(&[
+            ("AURA_UPDATE_MANIFEST_URL", &manifest_url),
+            ("AURA_APP_VERSION", "0.9.0"),
+        ])
+        .await;
 
         let home = tempfile::tempdir().unwrap();
         let repo = tempfile::tempdir().unwrap();
@@ -1963,14 +2187,6 @@ mod tests {
             b"new-aura-binary"
         );
 
-        match prev_manifest_env {
-            Some(v) => std::env::set_var("AURA_UPDATE_MANIFEST_URL", v),
-            None => std::env::remove_var("AURA_UPDATE_MANIFEST_URL"),
-        }
-        match prev_ver_env {
-            Some(v) => std::env::set_var("AURA_APP_VERSION", v),
-            None => std::env::remove_var("AURA_APP_VERSION"),
-        }
         mock_handle.abort();
         handle.stop().await;
     }

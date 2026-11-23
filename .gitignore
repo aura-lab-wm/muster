@@ -2,3 +2,5 @@
 *.swp
 .DS_Store
 web/e2e/screenshots/tour/
+__pycache__/
+*.pyc

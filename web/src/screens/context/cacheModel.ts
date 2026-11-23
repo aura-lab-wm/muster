@@ -22,6 +22,24 @@ export const CACHE_TTL_SECONDS = 300;
 /** Default base input token price ($/1M tokens, Claude Sonnet tier) when route pricing is unknown. */
 export const DEFAULT_INPUT_PRICE_PER_M = 3.0;
 
+/**
+ * Heuristic USD / 1M base input token price by model identifier, mirroring `aura-core` / `aura-server`.
+ * Falls back to `DEFAULT_INPUT_PRICE_PER_M` ($3.0/1M) when the model is unknown or omitted.
+ */
+export function inferInputPricePerM(model?: string | null): number {
+  const m = (model ?? "").trim().toLowerCase();
+  if (!m) return DEFAULT_INPUT_PRICE_PER_M;
+  if (m.includes("opus")) return 15.0;
+  if (m.includes("haiku")) return 0.8;
+  if (m.includes("sonnet")) return 3.0;
+  if (m.includes("gpt-4o-mini")) return 0.15;
+  if (m.includes("gpt-4o") || m.includes("gpt-5") || /\bo[13]\b/.test(m) || m.includes("codex")) return 2.5;
+  if (m.includes("flash")) return 0.15;
+  if (m.includes("gemini")) return 1.25;
+  if (m.includes("qwen")) return 0.4;
+  return DEFAULT_INPUT_PRICE_PER_M;
+}
+
 export type CacheBadgeTone = "ok" | "warn" | "bad" | "accent" | "muted";
 export interface CacheBadgeMeta {
   label: string;
@@ -80,14 +98,10 @@ function isTurnLayerId(id: string): boolean {
   return TURN_LAYER_IDS.has(lower) || lower.startsWith("messages") || lower.startsWith("turn_") || lower.startsWith("turn-");
 }
 
-function isTurnBreakpoint(bp: CacheLayerBreakpoint): boolean {
-  return bp.status === "volatile" || isTurnLayerId(bp.id);
-}
-
 /** Sum of non-turn breakpoint layers, falling back to `total_tokens` of the latest recorded call. */
 export function prefixTokensOf(doc: CacheInspectorDoc): number {
   const prefixSum = doc.breakpoints
-    .filter((bp) => !isTurnBreakpoint(bp) && bp.tokens > 0)
+    .filter((bp) => !isTurnLayerId(bp.id) && bp.tokens > 0)
     .reduce((sum, bp) => sum + bp.tokens, 0);
   if (prefixSum > 0) return prefixSum;
   const latest = doc.events.at(-1);
@@ -258,7 +272,8 @@ export function deriveCacheDocFromView(
   view: ContextView,
   inputPricePerM?: number,
 ): CacheInspectorDoc {
-  const pricePerM = sanitizePrice(inputPricePerM);
+  const resolvedModel = model ?? view.latest?.model ?? null;
+  const pricePerM = sanitizePrice(inputPricePerM ?? inferInputPricePerM(resolvedModel));
   const baseRate = pricePerM / 1_000_000;
   const writeRate = CACHE_WRITE_MULTIPLIER * baseRate;
   const savePerReadRate = (1.0 - CACHE_READ_MULTIPLIER) * baseRate;
@@ -447,9 +462,10 @@ export function simulateCacheLocally(
   const modifiedSteadyPerTurnRaw = newPrefix * readRate;
   const perTurnSteadySavingsRaw = baselinePerTurnRaw - modifiedSteadyPerTurnRaw;
 
-  const turn1ModifiedRaw = newPrefix * writeRate;
-  const turn1NetDeltaRaw = turn1ModifiedRaw - baselinePerTurnRaw;
-  const oneTurnBustCostRaw = Math.max(0, turn1NetDeltaRaw);
+  const isChanged = delta !== 0;
+  const turn1ModifiedRaw = isChanged ? newPrefix * writeRate : modifiedSteadyPerTurnRaw;
+  const turn1NetDeltaRaw = isChanged ? turn1ModifiedRaw - baselinePerTurnRaw : 0;
+  const oneTurnBustCostRaw = isChanged ? Math.max(0, turn1NetDeltaRaw) : 0;
 
   let breakEvenTurns: number | null = null;
   if (delta < 0) {
@@ -470,7 +486,7 @@ export function simulateCacheLocally(
   let cumulativeDeltaRaw = 0;
 
   for (let turn = 1; turn <= horizon; turn++) {
-    const isBustTurn = turn === 1;
+    const isBustTurn = isChanged && turn === 1;
     const modCostRaw = isBustTurn ? turn1ModifiedRaw : modifiedSteadyPerTurnRaw;
     cumulativeDeltaRaw += modCostRaw - baselinePerTurnRaw;
 
@@ -491,7 +507,7 @@ export function simulateCacheLocally(
         ? `Trim ${Math.abs(delta).toLocaleString()} prefix tokens`
         : delta > 0
           ? `Add ${delta.toLocaleString()} prefix tokens`
-          : "Rewrite prefix (0 token delta)";
+          : "No prefix change";
 
   return {
     label: resolvedLabel,

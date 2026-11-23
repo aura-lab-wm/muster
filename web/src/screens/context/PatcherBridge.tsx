@@ -21,6 +21,8 @@ const AGENT_NAMES: Record<string, string> = {
   codex: "Codex",
   qwen: "Qwen Code",
   kimi: "Kimi Code",
+  agy: "Antigravity",
+  grok: "Grok",
   gemini: "Gemini CLI",
   opencode: "OpenCode",
 };
@@ -216,15 +218,25 @@ function SummaryMeters({ summary, blocks }: { summary: PatcherAgentSummary; bloc
   const hasTokens = summary.tokens_stock != null && summary.tokens_stock > 0 && summary.tokens_live != null;
   const stockTok = summary.tokens_stock ?? 0;
   const liveTok = summary.tokens_live ?? 0;
-  const savedTok = summary.tokens_saved ?? (hasTokens ? Math.max(0, stockTok - liveTok) : 0);
+  const savedTok = summary.tokens_saved ?? (hasTokens ? stockTok - liveTok : 0);
   const savedPct =
     summary.saved_pct != null
       ? summary.saved_pct
       : stockTok > 0
         ? (savedTok / stockTok) * 100
         : 0;
+  const grew = savedTok < 0;
+  const growthTok = grew ? Math.abs(savedTok) : 0;
+  const growthPct = grew
+    ? Math.abs(savedPct) > 0
+      ? Math.abs(savedPct)
+      : stockTok > 0
+        ? (growthTok / stockTok) * 100
+        : 0
+    : 0;
 
-  const livePct = stockTok > 0 ? Math.min(100, Math.max(0, (liveTok / stockTok) * 100)) : 0;
+  const rawLivePct = stockTok > 0 ? Math.max(0, (liveTok / stockTok) * 100) : 0;
+  const livePct = Math.min(100, rawLivePct);
   const savedBarPct = stockTok > 0 ? Math.min(100 - livePct, Math.max(0, (savedTok / stockTok) * 100)) : 0;
 
   // Derive block counts from summary if provided, otherwise fall back to loaded blocks array
@@ -256,11 +268,15 @@ function SummaryMeters({ summary, blocks }: { summary: PatcherAgentSummary; bloc
               <span className="pb-meter-readout">
                 <strong>{fmtTokens(liveTok)}</strong>
                 <span>/ {fmtTokens(stockTok)} tok</span>
-                {savedTok > 0 && (
+                {savedTok > 0 ? (
                   <span className="pb-saved-tag">
-                    · Saved {fmtTokens(savedTok)} (-{savedPct.toFixed(1)}%)
+                    · Saved {fmtTokens(savedTok)} (-{Math.abs(savedPct).toFixed(1)}%)
                   </span>
-                )}
+                ) : grew ? (
+                  <span className="pb-cap-headroom is-over">
+                    · +{fmtTokens(growthTok)} tok (+{growthPct.toFixed(1)}%)
+                  </span>
+                ) : null}
               </span>
             ) : (
               <span className="pb-meter-readout">Token breakdown unavailable</span>
@@ -272,16 +288,26 @@ function SummaryMeters({ summary, blocks }: { summary: PatcherAgentSummary; bloc
               <div
                 className="pb-split-bar"
                 role="img"
-                aria-label={`Live prefix ${fmtTokens(liveTok)} of ${fmtTokens(stockTok)} stock tokens, saved ${fmtTokens(savedTok)} (${savedPct.toFixed(1)}%)`}
+                aria-label={
+                  grew
+                    ? `Live prefix ${fmtTokens(liveTok)} of ${fmtTokens(stockTok)} stock tokens, grew +${fmtTokens(growthTok)} (+${growthPct.toFixed(1)}%)`
+                    : `Live prefix ${fmtTokens(liveTok)} of ${fmtTokens(stockTok)} stock tokens, saved ${fmtTokens(savedTok)} (${Math.abs(savedPct).toFixed(1)}%)`
+                }
               >
                 <div className="pb-split-live" style={{ width: `${livePct}%` }} />
                 {savedBarPct > 0 && <div className="pb-split-saved" style={{ width: `${savedBarPct}%` }} />}
               </div>
               <div className="pb-bar-props">
-                <span className="is-live">Patched {livePct.toFixed(1)}%</span>
-                <span className={savedTok > 0 ? "is-saved" : undefined}>
-                  {savedTok > 0 ? `Trimmed -${savedPct.toFixed(1)}%` : "Stock 100%"}
-                </span>
+                <span className="is-live">Patched {rawLivePct.toFixed(1)}%</span>
+                {savedTok > 0 ? (
+                  <span className="is-saved">Trimmed -{Math.abs(savedPct).toFixed(1)}%</span>
+                ) : grew ? (
+                  <span className="pb-cap-headroom is-over">
+                    +{fmtTokens(growthTok)} tok (+{growthPct.toFixed(1)}%)
+                  </span>
+                ) : (
+                  <span>Stock 100%</span>
+                )}
               </div>
             </div>
           )}
@@ -319,9 +345,10 @@ function SummaryMeters({ summary, blocks }: { summary: PatcherAgentSummary; bloc
             <div
               className="pb-cap-bar"
               role="progressbar"
-              aria-valuenow={Math.round(capRatio)}
+              aria-valuenow={Math.min(100, Math.max(0, Math.round(capRatio)))}
               aria-valuemin={0}
               aria-valuemax={100}
+              aria-valuetext={`${Math.round(capRatio)}% of budget cap`}
               aria-label="Harness byte cap usage"
             >
               <div
@@ -370,6 +397,12 @@ export function PatcherBridge({ agent, compact = false, onSimulateDelta }: Patch
 
   const reqSeqRef = useRef(0);
   const mountedRef = useRef(true);
+  const activeAgentRef = useRef(agent);
+  const agentEpochRef = useRef(0);
+  if (activeAgentRef.current !== agent) {
+    activeAgentRef.current = agent;
+    agentEpochRef.current += 1;
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -380,19 +413,21 @@ export function PatcherBridge({ agent, compact = false, onSimulateDelta }: Patch
 
   const load = useCallback(
     async (silent = false) => {
+      const targetAgent = agent;
+      const epoch = agentEpochRef.current;
       const seq = ++reqSeqRef.current;
       if (silent) setRefreshing(true);
       else setLoading(true);
       setFetchError(null);
       try {
-        const res = await api.patcherPrompts(agent);
-        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        const res = await api.patcherPrompts(targetAgent);
+        if (!mountedRef.current || seq !== reqSeqRef.current || activeAgentRef.current !== targetAgent || agentEpochRef.current !== epoch) return;
         setDoc(res);
       } catch (e) {
-        if (!mountedRef.current || seq !== reqSeqRef.current) return;
+        if (!mountedRef.current || seq !== reqSeqRef.current || activeAgentRef.current !== targetAgent || agentEpochRef.current !== epoch) return;
         setFetchError(errMsg(e));
       } finally {
-        if (mountedRef.current && seq === reqSeqRef.current) {
+        if (mountedRef.current && seq === reqSeqRef.current && activeAgentRef.current === targetAgent && agentEpochRef.current === epoch) {
           setLoading(false);
           setRefreshing(false);
         }
@@ -492,6 +527,8 @@ export function PatcherBridge({ agent, compact = false, onSimulateDelta }: Patch
 
   const handleToggleBlock = useCallback(
     async (block: PatcherPromptBlock) => {
+      const targetAgent = agent;
+      const epoch = agentEpochRef.current;
       const action: PatcherActionReq["action"] = block.status === "suppressed" ? "enable" : "suppress";
       setBusyIds((prev) => {
         const next = new Set(prev);
@@ -500,8 +537,8 @@ export function PatcherBridge({ agent, compact = false, onSimulateDelta }: Patch
       });
       setBanner(null);
       try {
-        const updated = await api.patcherAction({ agent, action, target: block.id });
-        if (!mountedRef.current) return;
+        const updated = await api.patcherAction({ agent: targetAgent, action, target: block.id });
+        if (!mountedRef.current || activeAgentRef.current !== targetAgent || agentEpochRef.current !== epoch) return;
         setDoc(updated);
         if (updated.error) {
           setBanner({ tone: "err", text: updated.error });
@@ -512,10 +549,10 @@ export function PatcherBridge({ agent, compact = false, onSimulateDelta }: Patch
           });
         }
       } catch (e) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || activeAgentRef.current !== targetAgent || agentEpochRef.current !== epoch) return;
         setBanner({ tone: "err", text: `Failed to ${action} ${block.id}: ${errMsg(e)}` });
       } finally {
-        if (mountedRef.current) {
+        if (mountedRef.current && activeAgentRef.current === targetAgent && agentEpochRef.current === epoch) {
           setBusyIds((prev) => {
             const next = new Set(prev);
             next.delete(block.id);
@@ -529,12 +566,14 @@ export function PatcherBridge({ agent, compact = false, onSimulateDelta }: Patch
 
   const handleConfirmApply = useCallback(async () => {
     if (applying) return;
+    const targetAgent = agent;
+    const epoch = agentEpochRef.current;
     setApplying(true);
     setConfirmApply(false);
-    setBanner({ tone: "info", text: `Applying agent-patcher changes for ${displayAgent(agent)}…` });
+    setBanner({ tone: "info", text: `Applying agent-patcher changes for ${displayAgent(targetAgent)}…` });
     try {
-      const updated = await api.patcherAction({ agent, action: "apply" });
-      if (!mountedRef.current) return;
+      const updated = await api.patcherAction({ agent: targetAgent, action: "apply" });
+      if (!mountedRef.current || activeAgentRef.current !== targetAgent || agentEpochRef.current !== epoch) return;
       setDoc(updated);
       if (updated.error) {
         setBanner({ tone: "err", text: updated.error });
@@ -544,15 +583,17 @@ export function PatcherBridge({ agent, compact = false, onSimulateDelta }: Patch
           tone: "ok",
           text:
             saved != null && saved > 0
-              ? `Patches applied to ${displayAgent(agent)} (${fmtTokens(saved)} prefix tokens saved).`
-              : `Patches applied to ${displayAgent(agent)}.`,
+              ? `Patches applied to ${displayAgent(targetAgent)} (${fmtTokens(saved)} prefix tokens saved).`
+              : `Patches applied to ${displayAgent(targetAgent)}.`,
         });
       }
     } catch (e) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || activeAgentRef.current !== targetAgent || agentEpochRef.current !== epoch) return;
       setBanner({ tone: "err", text: `Apply patches failed: ${errMsg(e)}` });
     } finally {
-      if (mountedRef.current) setApplying(false);
+      if (mountedRef.current && activeAgentRef.current === targetAgent && agentEpochRef.current === epoch) {
+        setApplying(false);
+      }
     }
   }, [agent, applying]);
 

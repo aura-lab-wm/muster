@@ -251,10 +251,9 @@ fn parse_prompt_list_line(line: &str) -> Option<PatcherPromptBlock> {
         ("active", r)
     } else if let Some(r) = trimmed.strip_prefix("[ ]") {
         ("suppressed", r)
-    } else if let Some(r) = trimmed.strip_prefix("[e]") {
-        ("edited", r)
     } else {
-        return None;
+        let r = trimmed.strip_prefix("[e]")?;
+        ("edited", r)
     };
 
     let rest = rest.trim_start();
@@ -377,24 +376,21 @@ fn is_python_script(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("py"))
 }
 
-#[cfg(windows)]
 fn resolve_candidate_file(bin: &Path) -> Option<PathBuf> {
-    if bin.is_file() {
-        return Some(bin.to_path_buf());
+    if let Some(resolved) = paths::resolve_file(bin) {
+        return Some(resolved);
     }
-    paths::resolve_file(bin).or_else(|| {
+    #[cfg(windows)]
+    {
+        if bin.is_file() && is_python_script(bin) {
+            return Some(bin.to_path_buf());
+        }
         let py = bin.with_extension("py");
-        py.is_file().then_some(py)
-    })
-}
-
-#[cfg(not(windows))]
-fn resolve_candidate_file(bin: &Path) -> Option<PathBuf> {
-    if bin.is_file() {
-        Some(bin.to_path_buf())
-    } else {
-        paths::resolve_file(bin)
+        if py.is_file() {
+            return Some(py);
+        }
     }
+    None
 }
 
 #[cfg(windows)]
@@ -512,7 +508,7 @@ fn validate_target(target: &str) -> Result<(), String> {
     }
     if !target
         .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ' ' | '-' | '/' | '&'))
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
     {
         return Err("target contains disallowed characters".to_string());
     }
@@ -929,6 +925,29 @@ balance  Abliteration invalid
         assert!(resolve_command_prefix(missing).is_none());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_executable_plain_file_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = dir.path().join("agent-patcher");
+        std::fs::write(&bin, "#!/bin/sh\necho ok\n").expect("write stub");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
+
+        assert!(
+            resolve_candidate_file(&bin).is_none(),
+            "non-executable plain file must be rejected on Unix"
+        );
+        assert!(resolve_command_prefix(&bin).is_none());
+
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        assert_eq!(resolve_candidate_file(&bin), Some(bin.clone()));
+        let (resolved, prefix) = resolve_command_prefix(&bin).expect("executable file resolves");
+        assert_eq!(resolved, bin);
+        assert_eq!(prefix, vec![bin.to_string_lossy().into_owned()]);
+    }
+
     #[test]
     fn rejects_invalid_agents_actions_and_flag_or_shell_injections() {
         // Invalid agents
@@ -1007,6 +1026,10 @@ balance  Abliteration invalid
             "id?glob",
             "id$HOME",
             "id(sub)",
+            "foo & calc",
+            "foo bar",
+            "API & Integration",
+            "a-b_c.d/e & f",
             "café",
             too_long.as_str(),
         ];
@@ -1026,9 +1049,8 @@ balance  Abliteration invalid
         for good in [
             "skill-model-migration-guide",
             "02_headless_operation_process_safety",
-            "API & Integration",
             "foo/bar.baz",
-            "a-b_c.d/e & f",
+            "a-b_c.d/e",
             exact_128.as_str(),
         ] {
             assert!(
