@@ -124,14 +124,26 @@ export function StartScreen() {
   const [build, setBuild] = useState<string | null>(null);
   const [routeId, setRouteId] = useState<string | null>(null);
   const [picker, setPicker] = useState<"Agent" | "Build" | "Route" | null>(null);
+  const [folderOpen, setFolderOpen] = useState(false);
   const [view, setView] = useState<"map" | "list">("list");
   const [showHidden, setShowHidden] = useState(false);
   const [permission, setPermission] = useState<"bypass" | "ask">("bypass");
   const [cwd, setCwd] = useState("");
   const [prompt, setPrompt] = useState("");
+  const folderRef = useRef<HTMLDivElement>(null);
+  const promptRef = useRef<HTMLTextAreaElement>(null);
   const pending = usePending();
   const busy = pending.busy("start");
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!folderOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (folderRef.current && !folderRef.current.contains(e.target as Node)) setFolderOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [folderOpen]);
 
   const home = userHome(boot?.home);
   const pre = useRef(readPreselect(window.location.hash));
@@ -267,214 +279,27 @@ export function StartScreen() {
   const selBuild = selected?.builds.find((b) => b.name === buildName);
   const binary = selBuild?.via ? tildePath(selBuild.via.split(" -> ")[0], home) : selected?.path ? tildePath(selected.path, home) : null;
   const routeWhere = route ? whereName(route) : "";
-  const fields = { Agent: display, Build: buildName, Route: route?.model };
   const pickerTitles = { Agent: "Choose an agent", Build: "Choose a build", Route: "Choose a route" };
-  const readyAgents = agents.filter((a) => !guard(a));
+  const folderShort = folderOf(cwd) || tildePath(cwd, home) || "~";
 
   return (
-    <main className="st launch">
-      <div className="launch-work">
-        <header className="launch-hero">
-          <div className="launch-mark" aria-hidden="true">
-            <img src={markUrl} alt="" width="28" height="28" />
-          </div>
-          <div className="launch-hero-tx">
-            <div className="launch-eyebrow">AURA Studio Launcher</div>
-            <h1>Start a session</h1>
-            <p className="launch-sub">Select an agent, model route, and working folder — or jump straight in with a prompt.</p>
-          </div>
+    <main className="st canvas-launch">
+      <div className="canvas-center">
+        <header className="canvas-hero">
+          <img className="canvas-logo" src={markUrl} alt="" width="34" height="34" />
+          <h1>What are we building?</h1>
         </header>
 
-        <div className="launch-path" role="group" aria-label="Signal path">
-          {selected && (
-            <span className="launch-hop">
-              <span className="launch-dot on" aria-hidden="true" />
-              <BrandIcon kind="agent" id={selected.name} size={18} />
-              <b>{display}</b>
-              {buildName && <span className="launch-btag">{buildName}</span>}
-            </span>
-          )}
-          {route && (
-            <>
-              <span className="launch-hop">
-                <span className="launch-arrow" aria-hidden="true">──▶</span>
-                <BrandIcon kind="model" id={route.model} size={18} />
-                <b>{route.model}</b>
-              </span>
-              <span className="launch-hop">
-                <span className="launch-arrow" aria-hidden="true">──▶</span>
-                <ProviderMark title={routeWhere} agentName={selected?.name} providerLabel={launch?.provider_label} />
-                <span>{routeWhere}</span>
-                <Chip billing={route.billing} platform={boot?.platform} />
-              </span>
-            </>
-          )}
-        </div>
-
-        {readyAgents.length > 1 && (
-          <div className="launch-agents" role="group" aria-label="Available agents">
-            {readyAgents.map((a) => {
-              const name = a.display && a.display.length ? a.display : a.name;
-              const on = selected?.name === a.name;
-              const routeCount = docs[a.name]?.routes.length;
-              return (
-                <button
-                  key={a.name}
-                  type="button"
-                  className={`launch-ag-pill${on ? " on" : ""}`}
-                  aria-label={`Select agent ${name}`}
-                  aria-pressed={on}
-                  onClick={() => pickAgent(a.name)}
-                >
-                  <BrandIcon kind="agent" id={a.name} name={name} size={18} />
-                  <span className="ag-n">{name}</span>
-                  {routeCount != null && <span className="ag-c code">{routeCount}</span>}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        <div className="launch-grid">
-          <button
-            type="button"
-            className="launch-choice"
-            aria-haspopup="dialog"
-            aria-label="Choose agent"
-            aria-describedby="selection-Agent"
-            onClick={() => setPicker("Agent")}
-          >
-            <span className="lc-k">Agent</span>
-            <span className="lc-v">
-              {selected && <BrandIcon kind="agent" id={selected.name} name={display} size={18} />}
-              <b id="selection-Agent">{fields.Agent || pickerTitles.Agent}</b>
-            </span>
-            <span className="lc-meta">
-              <span>{selected?.version ? `v${selected.version}` : "Choose"}</span>
-              <span aria-hidden="true">⌄</span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className="launch-choice"
-            aria-haspopup="dialog"
-            aria-label="Choose build"
-            aria-describedby="selection-Build"
-            onClick={() => setPicker("Build")}
-          >
-            <span className="lc-k">Build</span>
-            <span className="lc-v">
-              <b id="selection-Build">{fields.Build || pickerTitles.Build}</b>
-            </span>
-            <span className="lc-meta">
-              <span>{buildName ? buildKind(buildName).tag : "Choose"}</span>
-              <span aria-hidden="true">⌄</span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            className="launch-choice"
-            aria-haspopup="dialog"
-            aria-label="Choose route"
-            aria-describedby="selection-Route"
-            onClick={() => setPicker("Route")}
-          >
-            <span className="lc-k">Route</span>
-            <span className="lc-v">
-              {route && <BrandIcon kind="model" id={route.model} size={18} />}
-              <b id="selection-Route">{fields.Route || pickerTitles.Route}</b>
-            </span>
-            <span className="lc-meta">
-              {route ? <Chip billing={route.billing} platform={boot?.platform} /> : <span>Choose</span>}
-              <span aria-hidden="true">⌄</span>
-            </span>
-          </button>
-        </div>
-
-        {route && (
-          <div className="launch-note">
-            <span>{summaryText(route, boot?.platform)}</span>
-            {launch && route.billing === "plan" && launch.provider_label.toLowerCase() === routeWhere.toLowerCase() && (
-              <>
-                {" · "}
-                <span data-testid="path-account">
-                  <Who label={launch.label} email={launch.account?.email} />
-                </span>
-              </>
-            )}
-          </div>
-        )}
-
-        <div className="st-side st-cfg launch-cfg">
-          <div className="launch-cfg-col">
-            <div className="sh">
-              <label className="st-shl" htmlFor="cwd">Working folder</label>
-            </div>
-            <input
-              id="cwd"
-              className="code st-fld"
-              value={tildePath(cwd, home)}
-              title={cwd}
-              onChange={(e) => setCwd(expandTilde(e.target.value, home))}
-              spellCheck={false}
-            />
-            {recentFolders.length > 0 && (
-              <div className="launch-folders" role="group" aria-label="Recent folders">
-                {recentFolders.map((f) => {
-                  const active = f === cwd;
-                  const short = folderOf(f) || tildePath(f, home);
-                  return (
-                    <button
-                      key={f}
-                      type="button"
-                      className={`launch-fchip code${active ? " on" : ""}`}
-                      title={tildePath(f, home)}
-                      onClick={() => setCwd(f)}
-                    >
-                      {short}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="launch-cfg-col">
-            <div className="sh">
-              <span className="st-shl">Permissions</span>
-            </div>
-            <div className="st-seg" role="radiogroup" aria-label="Permissions" onKeyDown={radioKeys}>
-              {(["bypass", "ask"] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  role="radio"
-                  aria-checked={permission === m}
-                  tabIndex={permission === m ? 0 : -1}
-                  className={permission === m ? "on" : undefined}
-                  onClick={() => setPermission(m)}
-                >
-                  {m === "bypass" ? "Bypass" : "Ask first"}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="launch-prompt-wrap">
-          <div className="sh">
-            <label className="st-shl" htmlFor="start-prompt">Initial prompt</label>
-            <span className="launch-prompt-hint">Optional · sent immediately on launch</span>
-          </div>
+        <div className="canvas-composer">
           <textarea
+            ref={promptRef}
             id="start-prompt"
-            className="launch-prompt"
-            rows={2}
+            className="canvas-input"
+            rows={3}
+            autoFocus
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Describe a task, bug, or refactor to start immediately…"
+            placeholder="Ask AURA to build, debug, refactor, or explore a codebase…"
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -482,8 +307,161 @@ export function StartScreen() {
               }
             }}
           />
+
+          <div className="canvas-bar">
+            <div className="canvas-pills">
+              <button
+                type="button"
+                className="cpill"
+                aria-haspopup="dialog"
+                aria-label="Choose agent"
+                onClick={() => setPicker("Agent")}
+              >
+                {selected && <BrandIcon kind="agent" id={selected.name} name={display} size={15} />}
+                <span className="cpill-lbl">{display || "Agent"}</span>
+                <span className="cpill-caret" aria-hidden="true">⌄</span>
+              </button>
+
+              <button
+                type="button"
+                className="cpill cpill-model"
+                aria-haspopup="dialog"
+                aria-label="Choose route"
+                onClick={() => setPicker("Route")}
+              >
+                {route && <BrandIcon kind="model" id={route.model} size={15} />}
+                <span className="cpill-lbl">{route?.model || "Model"}</span>
+                {route && <span className="cpill-tag">{billingLabel(route.billing, boot?.platform)}</span>}
+                <span className="cpill-caret" aria-hidden="true">⌄</span>
+              </button>
+
+              {selected && selected.builds.length > 1 && (
+                <button
+                  type="button"
+                  className="cpill cpill-quiet"
+                  aria-haspopup="dialog"
+                  aria-label="Choose build"
+                  onClick={() => setPicker("Build")}
+                >
+                  <span className="cpill-lbl code">{buildName}</span>
+                  <span className="cpill-caret" aria-hidden="true">⌄</span>
+                </button>
+              )}
+
+              <div className="cpill-pop-wrap" ref={folderRef}>
+                <button
+                  type="button"
+                  className={`cpill cpill-quiet${folderOpen ? " on" : ""}`}
+                  aria-expanded={folderOpen}
+                  aria-label="Working folder"
+                  title={cwd}
+                  onClick={() => setFolderOpen((v) => !v)}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                    <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
+                  </svg>
+                  <span className="cpill-lbl code">{folderShort}</span>
+                </button>
+
+                {folderOpen && (
+                  <div className="folder-pop" role="dialog" aria-label="Working folder">
+                    <label className="folder-pop-lbl" htmlFor="cwd">Working folder</label>
+                    <input
+                      id="cwd"
+                      className="code st-fld"
+                      value={tildePath(cwd, home)}
+                      title={cwd}
+                      onChange={(e) => setCwd(expandTilde(e.target.value, home))}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === "Escape") setFolderOpen(false); }}
+                      spellCheck={false}
+                      autoFocus
+                    />
+                    {recentFolders.length > 0 && (
+                      <div className="launch-folders" role="group" aria-label="Recent folders">
+                        {recentFolders.map((f) => {
+                          const active = f === cwd;
+                          const short = folderOf(f) || tildePath(f, home);
+                          return (
+                            <button
+                              key={f}
+                              type="button"
+                              className={`launch-fchip code${active ? " on" : ""}`}
+                              title={tildePath(f, home)}
+                              onClick={() => { setCwd(f); setFolderOpen(false); }}
+                            >
+                              {short}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                className={`cpill cpill-perm${permission === "bypass" ? " is-bypass" : ""}`}
+                aria-label={`Permissions: ${permission === "bypass" ? "Bypass" : "Ask first"}`}
+                title="Click to toggle Bypass / Ask first"
+                onClick={() => setPermission((p) => (p === "bypass" ? "ask" : "bypass"))}
+              >
+                <span className="cpill-dot" aria-hidden="true" />
+                <span>{permission === "bypass" ? "Bypass" : "Ask"}</span>
+              </button>
+            </div>
+
+            <div className="canvas-actions">
+              <button
+                type="button"
+                className="canvas-send"
+                disabled={!route || !buildName || busy}
+                aria-busy={busy || undefined}
+                aria-label={prompt.trim() ? "Send and start session" : "Start session"}
+                title={prompt.trim() ? "Send and start session (⏎)" : "Start session (⏎)"}
+                onClick={() => void start()}
+              >
+                {busy ? (
+                  <span className="canvas-spin" aria-hidden="true" />
+                ) : (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M8 12.5V3.5M4 7.5 8 3.5l4 4" />
+                  </svg>
+                )}
+              </button>
+            </div>
+          </div>
         </div>
 
+        <div className="canvas-meta">
+          <span className="canvas-meta-l">
+            {route && (
+              <>
+                <span>{routeWhere}</span>
+                {" · "}
+                <span>{summaryText(route, boot?.platform)}</span>
+                {launch && route.billing === "plan" && launch.provider_label.toLowerCase() === routeWhere.toLowerCase() && (
+                  <>
+                    {" · "}
+                    <span data-testid="path-account">
+                      <Who label={launch.label} email={launch.account?.email} />
+                    </span>
+                  </>
+                )}
+              </>
+            )}
+          </span>
+          <span className="canvas-meta-r">
+            <span>Today <Charged {...chargedToday(money)} /></span>
+            {sessions.length > 0 && (
+              <button type="button" className="canvas-back" onClick={() => go("sessions")}>
+                Back to sessions <kbd>esc</kbd>
+              </button>
+            )}
+          </span>
+        </div>
+
+        {error && <div role="alert" className="canvas-alert">{error}</div>}
         {launch?.fix && <p className="launch-fix">{launch.fix}</p>}
         {!selected && agents.length > 0 && (
           <p className="launch-fix">No agents are ready. <a href="#/doctor">Check installation in Doctor</a>.</p>
@@ -491,23 +469,6 @@ export function StartScreen() {
         {agentsError && <ErrorLine error={agentsError} />}
         {doctor.error && <ErrorLine error={`The checks could not be read, so an agent that cannot start is not marked: ${doctor.error}`} />}
       </div>
-
-      <footer className="launch-footer">
-        <span className="launch-charge">Charged today <Charged {...chargedToday(money)} /></span>
-        {error && <span role="alert" className="perr">{error}</span>}
-        <div className="acts">
-          <button type="button" className="btn" onClick={() => go("sessions")}>Cancel <kbd>esc</kbd></button>
-          <button
-            type="button"
-            className="btn fill st-go"
-            disabled={!route || !buildName || busy}
-            aria-busy={busy || undefined}
-            onClick={() => void start()}
-          >
-            {busy ? "Starting…" : "Start session"} <kbd>⏎</kbd>
-          </button>
-        </div>
-      </footer>
 
       {picker && (
         <PickerSheet title={pickerTitles[picker]} close={() => setPicker(null)}>
