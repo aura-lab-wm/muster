@@ -612,12 +612,17 @@ export function SetupScreen() {
     }
   };
 
+  const publishUpdate = (doc: UpdateStatusDoc) => {
+    setUpdateStatus(doc);
+    window.dispatchEvent(new CustomEvent("aura:update-status", { detail: doc }));
+  };
+
   const handleCheckUpdates = async () => {
     setCheckingUpdates(true);
     setUpdateActionError(null);
     try {
       const doc = await api.checkUpdates();
-      if (mounted.current) setUpdateStatus(doc);
+      if (mounted.current) publishUpdate(doc);
     } catch (err) {
       if (mounted.current) setUpdateActionError((err as Error).message || "Update check failed.");
     } finally {
@@ -630,7 +635,7 @@ export function SetupScreen() {
     setUpdateActionError(null);
     try {
       const doc = await api.setUpdatePrefs(body);
-      if (mounted.current) setUpdateStatus(doc);
+      if (mounted.current) publishUpdate(doc);
     } catch (err) {
       if (mounted.current) setUpdateActionError((err as Error).message || "Could not save update preferences.");
     } finally {
@@ -644,11 +649,14 @@ export function SetupScreen() {
     try {
       const doc = await api.applyUpdate();
       if (mounted.current) {
-        setUpdateStatus(doc);
-        if (doc.status === "ready_to_restart") say("Update ready — restart AURA to apply");
+        publishUpdate(doc);
+        if (doc.status === "ready_to_restart") say("Update staged at ~/.aura-ai/updates/staged/AURA.app");
       }
     } catch (err) {
-      if (mounted.current) setUpdateActionError((err as Error).message || "Could not install update.");
+      if (mounted.current) {
+        setUpdateActionError((err as Error).message || "Could not install update.");
+        api.updateStatus().then((doc) => { if (mounted.current) publishUpdate(doc); }).catch(() => undefined);
+      }
     } finally {
       if (mounted.current) setApplyingUpdate(false);
     }

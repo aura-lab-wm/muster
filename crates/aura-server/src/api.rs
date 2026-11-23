@@ -963,6 +963,14 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
     .await?
     .map_err(bad)?;
     let mut planned = planned;
+    // Inject saved provider API keys from credentials.json unless already set in planned/child_env.
+    for (k, v) in crate::onboarding::saved_env_vars(&st.home) {
+        if !planned.spec.env.iter().any(|(ek, _)| ek == &k)
+            && !st.child_env.iter().any(|(ek, _)| ek == &k)
+        {
+            planned.spec.env.push((k, v));
+        }
+    }
     planned.spec.env.extend(st.child_env.iter().cloned());
     aura_drivers::timing::mark(&sid, "create.planned");
 

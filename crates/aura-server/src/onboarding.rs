@@ -288,20 +288,44 @@ fn write_private_json<T: Serialize>(
     Ok(())
 }
 
-fn load_setup_file(aura_home: &Path) -> SetupFile {
+fn load_setup_file_checked(aura_home: &Path) -> Result<SetupFile, String> {
     let p = setup_path(aura_home);
-    match read_plain_file(&p, MAX_STATE_BYTES) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(_) => SetupFile::default(),
+    if !p.exists() {
+        return Ok(SetupFile::default());
     }
+    let bytes = read_plain_file(&p, MAX_STATE_BYTES)
+        .map_err(|e| format!("cannot read setup.json safely: {e}"))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("corrupt setup.json: {e}"))
+}
+
+fn load_credentials_map_checked(aura_home: &Path) -> Result<BTreeMap<String, String>, String> {
+    let p = credentials_path(aura_home);
+    if !p.exists() {
+        return Ok(BTreeMap::new());
+    }
+    let bytes = read_plain_file(&p, MAX_STATE_BYTES)
+        .map_err(|e| format!("cannot read credentials.json safely: {e}"))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("corrupt credentials.json: {e}"))
+}
+
+fn load_setup_file(aura_home: &Path) -> SetupFile {
+    load_setup_file_checked(aura_home).unwrap_or_default()
 }
 
 fn load_credentials_map(aura_home: &Path) -> BTreeMap<String, String> {
-    let p = credentials_path(aura_home);
-    match read_plain_file(&p, MAX_STATE_BYTES) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(_) => BTreeMap::new(),
+    load_credentials_map_checked(aura_home).unwrap_or_default()
+}
+
+/// Return `(ENV_VAR, api_key)` pairs from `<aura_home>/credentials.json` for launched agent sessions.
+pub(crate) fn saved_env_vars(aura_home: &Path) -> Vec<(String, String)> {
+    let creds = load_credentials_map(aura_home);
+    let mut out = Vec::new();
+    for spec in PROVIDERS {
+        if let Some(key) = creds.get(spec.id).filter(|k| !k.trim().is_empty()) {
+            out.push((spec.env_var.to_string(), key.clone()));
+        }
     }
+    out
 }
 
 fn build_setup_state_with(
@@ -463,7 +487,8 @@ fn save_setup_changes(
 
     let _lock = acquire_lock(aura_home, "setup.lock")
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut current = load_setup_file(aura_home);
+    let mut current = load_setup_file_checked(aura_home)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if let Some(c) = body.completed {
         current.completed = c;
     }
@@ -491,7 +516,8 @@ fn connect_provider_key(
 
     let _lock = acquire_lock(aura_home, "credentials.lock")
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut creds = load_credentials_map(aura_home);
+    let mut creds = load_credentials_map_checked(aura_home)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     creds.insert(provider_id.to_string(), key);
     write_private_json(aura_home, &credentials_path(aura_home), &creds)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
@@ -502,7 +528,8 @@ fn disconnect_provider_key(aura_home: &Path, provider: &str) -> Result<(), (Stat
 
     let _lock = acquire_lock(aura_home, "credentials.lock")
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut creds = load_credentials_map(aura_home);
+    let mut creds = load_credentials_map_checked(aura_home)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if creds.remove(provider_id).is_some() || credentials_path(aura_home).exists() {
         write_private_json(aura_home, &credentials_path(aura_home), &creds)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -516,7 +543,7 @@ pub async fn setup_state(State(st): St) -> Result<Json<SetupStateDoc>, Response>
         let _g = crate::live::lock(&st.onboarding_lock);
         build_setup_state(
             &st.home,
-            &aura_core::paths::home(),
+            &st.claude_home,
             &Env::from_process(),
             &st.cwd_default,
         )
@@ -535,7 +562,7 @@ pub async fn complete_setup(
         save_setup_changes(&st.home, &st.reg, body)?;
         Ok::<_, (StatusCode, String)>(build_setup_state(
             &st.home,
-            &aura_core::paths::home(),
+            &st.claude_home,
             &Env::from_process(),
             &st.cwd_default,
         ))
@@ -558,7 +585,7 @@ pub async fn connect_account(
         connect_provider_key(&st.home, &body.provider, &body.api_key)?;
         Ok::<_, (StatusCode, String)>(build_setup_state(
             &st.home,
-            &aura_core::paths::home(),
+            &st.claude_home,
             &Env::from_process(),
             &st.cwd_default,
         ))
@@ -581,7 +608,7 @@ pub async fn disconnect_account(
         disconnect_provider_key(&st.home, &body.provider)?;
         Ok::<_, (StatusCode, String)>(build_setup_state(
             &st.home,
-            &aura_core::paths::home(),
+            &st.claude_home,
             &Env::from_process(),
             &st.cwd_default,
         ))

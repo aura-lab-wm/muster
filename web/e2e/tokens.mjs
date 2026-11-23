@@ -40,7 +40,9 @@ try {
 
   await chooseLaunch(page, "Agent", new RegExp(`^${agent}`));
   await chooseLaunch(page, "Route", route);
+  await page.getByRole("button", { name: "Working folder" }).click();
   await page.locator("#cwd").fill(fs.realpathSync.native(work));
+  await page.locator("#cwd").press("Escape");
   await page.getByRole("button", { name: /Start session/ }).click();
   await page.waitForURL(/#\/sessions\/[0-9a-f-]{36}/);
   sid = page.url().split("/").pop();

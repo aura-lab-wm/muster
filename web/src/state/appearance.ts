@@ -102,6 +102,7 @@ export function applyAppearance(
   root.setAttribute("data-text", appearance.text);
   root.classList.toggle("t-dark", resolved === "dark");
   root.style.colorScheme = resolved;
+  root.style.backgroundColor = "";
   const doc = root.ownerDocument;
   if (doc) {
     for (const el of doc.querySelectorAll(".app")) {

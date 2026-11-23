@@ -124,7 +124,7 @@ fn build_tray(app: &AppHandle, blur: Option<Blur>) -> tauri::Result<TrayIcon> {
     TrayIconBuilder::with_id("main")
         .icon(image(idle.glyph)?)
         .icon_as_template(true)
-        .tooltip(&tooltip_text(&idle.tooltip))
+        .tooltip(tooltip_text(&idle.tooltip))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, ev| match ev.id().as_ref() {

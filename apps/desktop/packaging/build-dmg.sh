@@ -103,22 +103,40 @@ if [[ "$DO_BUILD" -eq 1 ]]; then
     (cd "$REPO_ROOT/web" && npm run build)
   fi
 
-  echo "==> Building aura-ai release binary..."
-  CARGO_ARGS=(build --manifest-path "$DESKTOP_DIR/Cargo.toml" --release)
-  if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
-    CARGO_ARGS+=(--target "$CARGO_BUILD_TARGET")
+  echo "==> Building aura-ai release binary ($ARCH)..."
+  TARGET_TRIPLE="${CARGO_BUILD_TARGET:-}"
+  if [[ -z "$TARGET_TRIPLE" ]]; then
+    if [[ "$ARCH" == "arm64" ]]; then
+      TARGET_TRIPLE="aarch64-apple-darwin"
+    else
+      TARGET_TRIPLE="x86_64-apple-darwin"
+    fi
   fi
-  cargo "${CARGO_ARGS[@]}"
+  CARGO_BUILD_TARGET="$TARGET_TRIPLE"
+  cargo build --manifest-path "$DESKTOP_DIR/Cargo.toml" --release --target "$CARGO_BUILD_TARGET"
 fi
 
 BIN_PATH=""
-if [[ -n "${CARGO_BUILD_TARGET:-}" && -x "$DESKTOP_DIR/target/${CARGO_BUILD_TARGET}/release/aura-ai" ]]; then
-  BIN_PATH="$DESKTOP_DIR/target/${CARGO_BUILD_TARGET}/release/aura-ai"
+if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
+  if [[ -x "$DESKTOP_DIR/target/${CARGO_BUILD_TARGET}/release/aura-ai" ]]; then
+    BIN_PATH="$DESKTOP_DIR/target/${CARGO_BUILD_TARGET}/release/aura-ai"
+  else
+    echo "Cross-targeted release binary not found at $DESKTOP_DIR/target/${CARGO_BUILD_TARGET}/release/aura-ai" >&2
+    exit 1
+  fi
 elif [[ -x "$DESKTOP_DIR/target/release/aura-ai" ]]; then
   BIN_PATH="$DESKTOP_DIR/target/release/aura-ai"
 else
   echo "Release binary not found at $DESKTOP_DIR/target/release/aura-ai (pass --build to compile it)." >&2
   exit 1
+fi
+
+if command -v lipo >/dev/null 2>&1; then
+  BIN_ARCHS="$(lipo -archs "$BIN_PATH" 2>/dev/null || true)"
+  if [[ -n "$BIN_ARCHS" && "$BIN_ARCHS" != *"$ARCH"* ]]; then
+    echo "Binary architecture mismatch: $BIN_PATH has '$BIN_ARCHS', expected '$ARCH'." >&2
+    exit 1
+  fi
 fi
 
 ICON_SRC="$DESKTOP_DIR/icons/icon.icns"

@@ -38,15 +38,18 @@ function Shell() {
   const [updateAvailable, setUpdateAvailable] = useState<{ version: string; status: UpdateStatusDoc["status"] } | null>(null);
   useEffect(() => {
     let live = true;
-    api.updateStatus().then((u) => {
+    const sync = (u: UpdateStatusDoc | null | undefined) => {
       if (!live || !u) return;
       if (u.update_available || u.status === "ready_to_restart") {
         setUpdateAvailable({ version: u.latest_version ?? u.current_version ?? "", status: u.status });
       } else {
         setUpdateAvailable(null);
       }
-    }).catch(() => undefined);
-    return () => { live = false; };
+    };
+    api.updateStatus().then(sync).catch(() => undefined);
+    const onStatus = (e: Event) => sync((e as CustomEvent<UpdateStatusDoc>).detail);
+    window.addEventListener("aura:update-status", onStatus);
+    return () => { live = false; window.removeEventListener("aura:update-status", onStatus); };
   }, []);
   // `logs` changes with every streamed chunk: the shell reads it only through the inbox selector and, when undo runs, on demand
   const { sessions, boot, toast, say, conn, agents, money } = useStore();

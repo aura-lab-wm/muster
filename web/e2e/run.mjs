@@ -37,15 +37,19 @@ try {
 
   step("Start screen: pick agent, build, route, ask first");
   await chooseLaunch(page, "Agent", /^Grok/);
-  await chooseLaunch(page, "Build", /default/);
-  await page.getByRole("radio", { name: "Ask first" }).click();
+  if (await page.getByRole("button", { name: "Choose build" }).count()) {
+    await chooseLaunch(page, "Build", /default/);
+  }
+  await page.getByRole("button", { name: /^Permissions:/ }).click();
   await chooseLaunch(page, "Route", /grok-4\.7/);
   // Windows: the server shows the canonical `\\?\C:\...` long path; compare without the prefix
   // no session has run yet, so the folder offered is the user's home, never the server's own working folder
+  await page.getByRole("button", { name: "Working folder" }).click();
   const offered = (await page.locator("#cwd").inputValue()).replace(/^\\\\\?\\/, "");
   assert.ok(offered === "~" || offered === userHome || offered === fs.realpathSync.native(userHome), `offered folder ${offered}`);
   await page.locator("#cwd").fill(fs.realpathSync.native(repo));
   assert.equal((await page.locator("#cwd").inputValue()).replace(/^\\\\\?\\/, ""), fs.realpathSync.native(repo));
+  await page.locator("#cwd").press("Escape");
   await shot(page, "01-start.png");
   await page.getByRole("button", { name: /Start session/ }).click();
 
@@ -182,10 +186,14 @@ try {
     await page.getByRole("button", { name: /New session/ }).first().click();
 
     await chooseLaunch(page, "Agent", /^Grok/);
-    await chooseLaunch(page, "Build", /default/);
-    await page.getByRole("radio", { name: "Ask first" }).click();
+    if (await page.getByRole("button", { name: "Choose build" }).count()) {
+      await chooseLaunch(page, "Build", /default/);
+    }
+    await page.getByRole("button", { name: /^Permissions:/ }).click();
     await chooseLaunch(page, "Route", /grok-4\.7/);
+    await page.getByRole("button", { name: "Working folder" }).click();
     await page.locator("#cwd").fill(fs.realpathSync.native(current.cwd)); // the offered folder is the last session's or home
+    await page.locator("#cwd").press("Escape");
     await page.getByRole("button", { name: /Start session/ }).click();
     await page.waitForURL(/#\/sessions\/[0-9a-f-]{36}/);
     const id = page.url().split("/").pop();
@@ -430,9 +438,10 @@ try {
     await route.fulfill({ response: r, json: j });
   });
   await pop.reload({ waitUntil: "networkidle" });
-  await pop.locator(".chrome .cash .chg-mark").waitFor();
+  await pop.locator(".mb-tel-val .chg-mark, .chrome .cash .chg-mark").first().waitFor();
   const clip = await pop.evaluate(() => {
-    const box = document.querySelector(".chrome .cash"); const mark = box.querySelector(".chg-mark");
+    const box = document.querySelector(".mb-tel-val") || document.querySelector(".chrome .cash");
+    const mark = box.querySelector(".chg-mark");
     return { box: box.getBoundingClientRect().left, mark: mark.getBoundingClientRect().left, overflow: getComputedStyle(box).overflow };
   });
   assert.ok(clip.mark >= clip.box - 0.5, `the at-least sign lies inside the menu bar's clipping box: ${JSON.stringify(clip)}`);
@@ -450,9 +459,9 @@ try {
   const nav = (btn) => Promise.all([dpop.waitForEvent("framenavigated"), btn.click()]).catch(() => undefined);
   await nav(dpop.getByRole("button", { name: /edit for the popover/ }));
   await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
-  await nav(dpop.getByRole("button", { name: "New session" }).last());
+  await nav(dpop.getByRole("button", { name: /New session/i }).last());
   await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
-  await nav(dpop.getByRole("button", { name: "Open aura-ai" }));
+  await nav(dpop.getByRole("button", { name: /Open Window|Open AURA|Open aura-ai/i }));
   assert.ok(asked.includes(`/desktop/open?session=${s4}`), `Open on a live session asks for it by id: ${asked}`);
   assert.ok(asked.includes("/desktop/open?view=start"), `New session asks for the Start screen: ${asked}`);
   assert.ok(asked.includes("/desktop/open"), `Open aura-ai asks to open: ${asked}`);

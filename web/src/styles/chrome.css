@@ -34,7 +34,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
 }
 
 .chrome .brand {
@@ -433,9 +433,9 @@
 @media (min-width: 901px) and (max-width: 1180px) {
   .chrome:not(.mb-head) { display: flex; align-items: center; gap: 8px; padding: 0 14px; }
   .chrome-trace { display: none; }
-  .chrome .crumb:not(.chrome-reconnect) { display: none; }
-  .chrome .search { width: auto; flex: 0 1 200px; min-width: 136px; margin-inline: auto; }
-  .app .chrome .nav a { padding: 0 9px; font-size: 12.5px; }
+  .chrome .crumb:not(.chrome-reconnect), .chrome-status { display: none; }
+  .chrome .search { width: auto; flex: 1 1 160px; max-width: 220px; min-width: 120px; margin-inline: auto; }
+  .app .chrome .nav a { padding: 0 8px; font-size: 12.5px; }
   .chrome-right > .btn kbd { display: none; }
 }
 @media (max-width: 900px) {

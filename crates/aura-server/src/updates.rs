@@ -442,10 +442,7 @@ fn platform_keys() -> &'static [&'static str] {
 }
 
 fn select_platform(platforms: &BTreeMap<String, OtaPlatform>) -> Option<&OtaPlatform> {
-    platform_keys()
-        .iter()
-        .find_map(|k| platforms.get(*k))
-        .or_else(|| platforms.get("darwin-aarch64"))
+    platform_keys().iter().find_map(|k| platforms.get(*k))
 }
 
 fn updates_path(aura_home: &Path) -> PathBuf {
@@ -891,6 +888,7 @@ pub async fn check(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
                             .notes
                             .map(|n| sanitize::clean_trunc(n.trim(), 8192))
                             .filter(|n| !n.is_empty());
+                        let has_plat = plat.is_some();
                         persisted.latest_version = Some(ver_clean);
                         persisted.checked_at = Some(now);
                         persisted.notes = notes;
@@ -901,9 +899,9 @@ pub async fn check(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
                             && persisted.staged_version.as_deref()
                                 == persisted.latest_version.as_deref()
                             && staged_app_path(&st.home).is_dir();
-                        persisted.status = if staged_same && avail {
+                        persisted.status = if staged_same && avail && has_plat {
                             "ready_to_restart".to_string()
-                        } else if avail {
+                        } else if avail && has_plat {
                             "available".to_string()
                         } else {
                             "up_to_date".to_string()
@@ -934,6 +932,10 @@ pub async fn check(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
 
     let home = st.home.clone();
     let doc = blocking(move || {
+        // Re-read channel & auto_check so concurrent /updates/prefs writes are never clobbered.
+        let latest_prefs = load_state(&home);
+        persisted.channel = latest_prefs.channel;
+        persisted.auto_check = latest_prefs.auto_check;
         save_state(&home, &persisted).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         Ok::<_, Response>(to_doc(&home, &persisted))
     })
