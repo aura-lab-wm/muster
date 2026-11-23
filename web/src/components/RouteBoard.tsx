@@ -28,6 +28,20 @@ export function shownRoutes(routes: Route[], open: boolean, selectedId: string |
   return sel && !head.includes(sel) ? [...head.slice(0, BOARD_SHOWN - 1), sel] : head;
 }
 
+/** Crisp semantic badge metadata for a route row. */
+function routeHealthBadge(r: Route): { text: "Ready" | "Cold" | "Limit" | "Down"; cls: "ok" | "cold" | "lim" | "down" } {
+  if (r.limit) return { text: "Limit", cls: "lim" };
+  if (r.health === "down" || r.disabled) return { text: "Down", cls: "down" };
+  if (r.health === "cold") return { text: "Cold", cls: "cold" };
+  return { text: "Ready", cls: "ok" };
+}
+
+/** Tabular pricing / plan cell text without overflowing narrow columns. */
+function compactPrice(r: Route, forAcct: string | null): string {
+  if (r.price) return price(r).replace(" per 1M", "");
+  return planNote(price(r), forAcct);
+}
+
 type ColumnProps = {
   g: BoardGroup;
   /** The column shows every model (its own "Show all", or "Expand all"). */
@@ -35,6 +49,7 @@ type ColumnProps = {
   expandAll: boolean;
   /** The selected route when it is in THIS column, else null: picking a model draws only the two columns it touches. */
   selectedId: string | null;
+  activeRouteIds?: ReadonlySet<string>;
   agentsOf: (routes: Route[]) => BoardAgent[];
   accountsOf?: (g: BoardGroup) => LaunchAccount[];
   onPick: (id: string) => void;
@@ -42,10 +57,11 @@ type ColumnProps = {
   platform?: string;
 };
 
-const RouteColumn = memo(function RouteColumn({ g, isOpen, expandAll, selectedId, agentsOf, accountsOf, onPick, onToggle, platform }: ColumnProps) {
+const RouteColumn = memo(function RouteColumn({ g, isOpen, expandAll, selectedId, activeRouteIds, agentsOf, accountsOf, onPick, onToggle, platform }: ColumnProps) {
   const total = g.routes.length;
-  const up = g.routes.filter((r) => r.health === "ok").length;
-  const cold = g.routes.filter((r) => r.health === "cold").length;
+  const up = g.routes.filter((r) => r.health === "ok" && !r.disabled && !r.limit).length;
+  const cold = g.routes.filter((r) => r.health === "cold" && !r.disabled && !r.limit).length;
+  const downCount = Math.max(0, total - up - cold);
   const shown = shownRoutes(g.routes, isOpen, selectedId);
   const agents = useMemo(() => agentsOf(g.routes), [agentsOf, g.routes]);
   // the header names the one account a plan column runs on, so its rows do not repeat it
@@ -53,19 +69,24 @@ const RouteColumn = memo(function RouteColumn({ g, isOpen, expandAll, selectedId
   const forAcct = accts.length === 1 ? accts[0].label : null;
   const upPct = total > 0 ? Math.round((up / total) * 100) : 0;
   const coldPct = total > 0 ? Math.round((cold / total) * 100) : 0;
+  const hasLive = activeRouteIds ? g.routes.some((r) => activeRouteIds.has(r.id)) : false;
+
   return (
-  <section className="rb-col" role="listitem" aria-label={`${g.title}: ${total} routes, ${up} answering`}>
+  <section className={`rb-col${hasLive ? " has-live" : ""}${up === 0 && cold === 0 ? " all-down" : ""}`} role="listitem" aria-label={`${g.title}: ${total} routes, ${up} answering`}>
     <header className="rb-h">
       <div className="rb-t">
-        <BrandIcon kind="provider" id={g.routes[0]?.where ?? g.title} name={g.title} size={20} />
+        <span className="rb-ico" aria-hidden="true">
+          <BrandIcon kind="provider" id={g.routes[0]?.where ?? g.title} name={g.title} size={20} />
+        </span>
         <b>{g.title}</b>
         <Chip billing={g.billing} platform={platform} />
       </div>
       <div className="rb-meta">
         <span><b>{total}</b> route{total === 1 ? "" : "s"}</span>
         <span className="rb-sep" aria-hidden="true">·</span>
-        <span className={up > 0 ? "rb-up" : "rb-dim"}>{up} answering</span>
+        <span className={up > 0 ? "rb-up" : "rb-dim"}>{up} ready</span>
         {cold > 0 && <><span className="rb-sep" aria-hidden="true">·</span><span className="rb-cold">{cold} cold</span></>}
+        {downCount > 0 && <><span className="rb-sep" aria-hidden="true">·</span><span className="rb-down-ct">{downCount} down</span></>}
       </div>
       <div className="rb-hbar" aria-hidden="true">
         {upPct > 0 && <i className="ok" style={{ width: `${upPct}%` }} />}
@@ -82,8 +103,8 @@ const RouteColumn = memo(function RouteColumn({ g, isOpen, expandAll, selectedId
           <div className="rb-ag-list">
             {agents.map((a) => (
               <span key={a.name} className="rb-ag" title={a.display}>
-                <BrandIcon kind="agent" id={a.name} name={a.display} size={15} />
-                {agents.length <= 2 && <span className="rb-ag-n">{a.display}</span>}
+                <BrandIcon kind="agent" id={a.name} name={a.display} size={14} />
+                <span className="rb-ag-n">{a.display}</span>
               </span>
             ))}
           </div>
@@ -91,27 +112,31 @@ const RouteColumn = memo(function RouteColumn({ g, isOpen, expandAll, selectedId
       )}
     </header>
     <div className="rb-subh" aria-hidden="true">
-      <span>Model · health</span>
-      <span>Price · ctx</span>
+      <span>Model</span>
+      <span>Health</span>
+      <span className="r">Ctx</span>
+      <span className="r">{g.billing === "plan" ? "Plan use" : "$/1M"}</span>
     </div>
     <ul className="rb-list">
       {shown.map((r) => {
         const down = r.health === "down" || !!r.disabled || !!r.limit;
         const active = r.id === selectedId;
-        const hText = r.limit ? "Limit reached" : r.disabled ? "Unavailable" : r.health === "ok" ? "Answering" : r.health === "cold" ? "Cold" : "Not answering";
+        const inUse = !!activeRouteIds?.has(r.id);
+        const badge = routeHealthBadge(r);
         return (
           <li key={r.id}>
-            <button type="button" className={`rb-m${active ? " sel" : ""}${down ? " dim" : ""}`} aria-pressed={active} onClick={() => onPick(r.id)}>
-              <span className="rb-r1">
+            <button type="button" className={`rb-m${active ? " sel" : ""}${inUse ? " in-use" : ""}${down ? " dim" : ""}`} aria-pressed={active} onClick={() => onPick(r.id)}>
+              <span className="rb-col-model">
                 <span className={`dot ${r.health}`} aria-label={r.health === "ok" ? "answering" : r.health === "cold" ? "cold" : "not answering"} />
                 <BrandIcon kind="model" id={r.model || r.label} size={16} />
                 <span className="rb-n" title={r.label}>{r.model || r.label}</span>
-                <span className="rb-cx code">{r.context ? tokens(r.context) : "–"}</span>
+                {inUse && <span className="rb-live-tag">Active</span>}
               </span>
-              <span className="rb-r2">
-                <span className={`rb-hl${r.limit ? " lim" : r.health === "ok" ? " ok" : ""}`}>{hText}</span>
-                <span className="rb-s">{planNote(price(r), forAcct)}</span>
+              <span className="rb-col-health">
+                <span className={`rb-badge ${badge.cls}`}>{badge.text}</span>
               </span>
+              <span className="rb-cx code">{r.context ? tokens(r.context) : "–"}</span>
+              <span className="rb-s" title={price(r)}>{compactPrice(r, forAcct)}</span>
             </button>
           </li>
         );
@@ -132,12 +157,13 @@ const RouteColumn = memo(function RouteColumn({ g, isOpen, expandAll, selectedId
  * and its models (folded to the first few; "Show all" or "Expand all" opens them). Picking a model shows it in
  * the side panel.
  */
-export const RouteBoard = memo(function RouteBoard({ groups, agentsOf, accountsOf, selectedId, onPick, platform, expandAll }: {
+export const RouteBoard = memo(function RouteBoard({ groups, agentsOf, accountsOf, selectedId, activeRouteIds, onPick, platform, expandAll }: {
   groups: BoardGroup[];
   agentsOf: (routes: Route[]) => BoardAgent[];
   /** The accounts a plan column's routes would launch with (one per distinct account). */
   accountsOf?: (g: BoardGroup) => LaunchAccount[];
   selectedId: string | null;
+  activeRouteIds?: ReadonlySet<string>;
   onPick: (id: string) => void;
   platform?: string;
   expandAll: boolean;
@@ -151,6 +177,7 @@ export const RouteBoard = memo(function RouteBoard({ groups, agentsOf, accountsO
         <RouteColumn
           key={g.key} g={g} isOpen={expandAll || !!open[g.key]} expandAll={expandAll}
           selectedId={selectedId && g.routes.some((r) => r.id === selectedId) ? selectedId : null}
+          activeRouteIds={activeRouteIds}
           agentsOf={agentsOf} accountsOf={accountsOf} onPick={onPick} onToggle={toggle} platform={platform}
         />
       ))}

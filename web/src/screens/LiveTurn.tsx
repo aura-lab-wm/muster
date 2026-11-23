@@ -149,7 +149,7 @@ function PhaseGlyph({ phase, open }: { phase: LivePhase; open: boolean }) {
   if (!open) {
     if (phase === "stopped") return <i className="sx-led off" aria-hidden="true" />;
     return (
-      <svg className="sx-fr-glyph done" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+      <svg className="sx-fr-glyph done" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" aria-hidden="true">
         <path d="M3.2 8.4 6.5 11.7 12.8 4.8" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     );
@@ -322,9 +322,10 @@ export const InFrameLiveTurn = memo(
               })}
             </div>
             {activity.subline && (
-              <span className="sx-fr-subtxt" key={`sub:${activity.phase}:${activity.subline.slice(0, 24)}`}>
-                {activity.subline}
-              </span>
+              <div className="sx-fr-ticker" key={`sub:${activity.phase}:${activity.subline.slice(0, 24)}`}>
+                <span className="tk-bar" aria-hidden="true" />
+                <span className="tk-txt" title={activity.subline}>{activity.subline}</span>
+              </div>
             )}
           </div>
         </div>
@@ -359,7 +360,7 @@ export const InFrameBootStage = memo(function InFrameBootStage({
         <div className="sx-fr-line">
           <span className="sx-fr-badge">{streaming ? "Starting" : "Ready"}</span>
           <span className="sx-boot-title">
-            {streaming ? `Booting ${agentName} runtime on ${model}…` : "No messages yet. Send a prompt below."}
+            {streaming ? `Booting ${agentName} runtime on ${model}…` : "Ready for your first prompt below."}
           </span>
           <div className="sx-fr-trail" aria-hidden="true">
             {["Reason", "Tools", "Diffs", "Output"].map((lbl, idx) => (

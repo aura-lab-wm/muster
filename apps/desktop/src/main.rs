@@ -47,7 +47,7 @@ fn context() -> tauri::Context<tauri::Wry> {
 
 pub(crate) fn version_banner() -> String {
     format!(
-        "aura-ai v{} (commit {})",
+        "AURA v{} (commit {})",
         env!("CARGO_PKG_VERSION"),
         option_env!("AURA_BUILD_GIT_SHA").unwrap_or("unknown")
     )
@@ -128,7 +128,7 @@ fn main() {
         .setup(move |app| {
             #[allow(unused_variables)]
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("aura-ai")
+                .title("AURA")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(900.0, 600.0)
                 .devtools(cfg!(debug_assertions))
@@ -173,7 +173,7 @@ fn main() {
             Ok(())
         })
         .build(context())
-        .expect("cannot build the aura-ai shell");
+        .expect("cannot build the AURA shell");
 
     app.run(move |app, event| match event {
         RunEvent::Exit => {

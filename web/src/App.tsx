@@ -151,8 +151,32 @@ function Shell() {
       "⌘R": () => go("routes"),
       esc: noop,
     }, desktop ? [] : ["⌘[", "⌘]"]),
-    { id: "theme", group: "Theme", label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme", run: toggleResolvedTheme },
-    ...(current && !isEnded(current) ? [{ id: "close", group: "Session", label: "Close session", run: () => void api.close(current.id).then(() => say("Session closed")).catch((e: Error) => say(e.message)) } as Cmd] : []),
+    {
+      id: "theme",
+      group: "Theme",
+      label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true" style={{ flex: "none", color: "var(--ink-2)" }}>
+          <circle cx="9" cy="9" r="6.5" stroke="currentColor" strokeWidth="1.4" strokeDasharray="2.7 1.8" />
+          <circle cx="9" cy="9" r="2.8" fill="currentColor" />
+        </svg>
+      ),
+      run: toggleResolvedTheme,
+    },
+    ...(current && !isEnded(current)
+      ? [{
+          id: "close",
+          group: "Session",
+          label: "Close session",
+          icon: (
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true" style={{ flex: "none", color: "var(--ink-2)" }}>
+              <circle cx="8" cy="8" r="6" />
+              <path d="M5.75 5.75 10.25 10.25M10.25 5.75 5.75 10.25" />
+            </svg>
+          ),
+          run: () => void api.close(current.id).then(() => say("Session closed")).catch((e: Error) => say(e.message)),
+        } as Cmd]
+      : []),
     ...routeCmds,
   ];
 

@@ -3,31 +3,143 @@ import { api } from "../api/client";
 import type { DoctorAgent } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { PageHead, Page } from "../components/PageHead";
-import { SectionsSkeleton } from "../components/Skeletons";
+import { DoctorSkeleton } from "../components/Skeletons";
 import { Button, ErrorLine, Rich } from "../components/ui";
 import { agentDisplay, driverLabel } from "../format";
 import { useDoctor } from "../api/queries";
 import { useStore } from "../state/store";
 
-function Check({
-  ok, label, detail, headline, fix, recheck, checking, verdict,
-}: {
-  ok: boolean; verdict?: string; label: ReactNode; detail?: ReactNode; headline?: string; fix?: string | null; recheck?: () => void; checking?: boolean;
-}) {
-  const fixLine = fix ? fix.replace(/^([A-Z])([a-z])/, (_, a, b) => a.toLowerCase() + b) : null;
+type CheckStatus = "ok" | "warn" | "fail";
+
+function StatusIcon({ status, size = 14 }: { status: CheckStatus; size?: number }) {
+  if (status === "ok") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.25" />
+        <path d="M5.2 8.2 7.1 10.1 10.9 6.1" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  if (status === "warn") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" aria-hidden="true">
+        <path d="M8 2.1 14.3 13.1H1.7L8 2.1Z" strokeLinejoin="round" />
+        <path d="M8 6.2v3.3" strokeLinecap="round" />
+        <circle cx="8" cy="11.4" r=".7" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
   return (
-    <div className={`dr-rw${ok ? "" : " bad"}`}>
-      <span className={`dr-verdict ${ok ? "pass" : "fail"}`}>
-        <span className="dr-led" aria-hidden="true" />
-        {verdict ?? (ok ? "Pass" : "Fail")}
-      </span>
-      <span className="dr-nm">{label}</span>
-      <span className="dr-det">
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.25" />
+      <path d="M5.8 5.8 10.2 10.2M10.2 5.8 5.8 10.2" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function StatusBadge({ status, label }: { status: CheckStatus; label?: string }) {
+  const text = label ?? (status === "ok" ? "OK" : status === "warn" ? "Warn" : "Fail");
+  return (
+    <span className={`dr-verdict ${status}`}>
+      <StatusIcon status={status} size={13} />
+      <span>{text}</span>
+    </span>
+  );
+}
+
+function extractFixCommand(fix: string): string | null {
+  const fenced = fix.match(/```[A-Za-z0-9_+-]*\n([\s\S]*?)```/);
+  if (fenced && fenced[1].trim()) return fenced[1].trim();
+  const inline = fix.match(/`([^`\n]+)`/);
+  if (inline && inline[1].trim()) return inline[1].trim();
+  return null;
+}
+
+function FixBox({ fix }: { fix: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number>();
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const fixLine = fix.replace(/^([A-Z])([a-z])/, (_, a, b) => a.toLowerCase() + b);
+  const cmd = extractFixCommand(fix);
+
+  const copyCmd = () => {
+    if (!cmd) return;
+    const done = () => {
+      setCopied(true);
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setCopied(false), 1800);
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(cmd).then(done).catch(() => undefined);
+    }
+  };
+
+  return (
+    <div className="dr-fix">
+      <span className="dr-fix-copy"><b>To fix:</b> <Rich text={fixLine} /></span>
+      {cmd && (
+        <div className="dr-cmd-bar">
+          <code className="dr-cmd-code">{cmd}</code>
+          <button
+            type="button"
+            className={`dr-copy${copied ? " copied" : ""}`}
+            onClick={copyCmd}
+            aria-label={`Copy command: ${cmd}`}
+          >
+            {copied ? (
+              <>
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M3.5 8.5 6.5 11.5 12.5 4.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                Copied
+              </>
+            ) : (
+              <>
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                  <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+                  <path d="M10.5 3.5H4a1.5 1.5 0 0 0-1.5 1.5v6.5" strokeLinecap="round" />
+                </svg>
+                Copy
+              </>
+            )}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Check({
+  status,
+  label,
+  detail,
+  headline,
+  fix,
+  recheck,
+  checking,
+  verdict,
+}: {
+  status: CheckStatus;
+  verdict?: string;
+  label: ReactNode;
+  detail?: ReactNode;
+  headline?: string;
+  fix?: string | null;
+  recheck?: () => void;
+  checking?: boolean;
+}) {
+  const isBad = status !== "ok";
+  return (
+    <div className={`dr-rw ${status}${isBad ? " bad" : ""}`}>
+      <StatusBadge status={status} label={verdict} />
+      <div className="dr-nm">{label}</div>
+      <div className="dr-det">
         {headline && <span className="b">{headline}</span>}
-        {detail}
-        {fixLine && <span className="dr-fix"><b>To fix:</b> <Rich text={fixLine} /></span>}
-      </span>
-      {!ok && recheck ? (
+        {detail && <div className="dr-det-line">{detail}</div>}
+        {fix && <FixBox fix={fix} />}
+      </div>
+      {isBad && recheck ? (
         <Button size="sm" className="dr-again" onClick={recheck} disabled={checking} aria-busy={checking || undefined}>
           {checking ? "Checking…" : "Run the check again"}
         </Button>
@@ -41,15 +153,31 @@ function Check({
 const SERVICE: Record<string, string> = { hub: "Hub", meter_front_door: "Meter front door" };
 const val = (v: unknown): string => (v == null ? "–" : typeof v === "string" ? v : typeof v === "object" ? JSON.stringify(v, null, 1) : String(v));
 
-function Head({ children, right, bad }: { children: string; right?: string; bad?: boolean }) {
-  return <div className={`lbl dr-head${bad ? " bad" : ""}`}><span>{children}</span>{right && <span className="r">{right}</span>}</div>;
+function hasDrift(d: unknown): boolean {
+  if (d == null || d === false) return false;
+  if (Array.isArray(d)) return d.length > 0;
+  if (typeof d === "object") return Object.keys(d as object).length > 0;
+  return Boolean(d);
+}
+
+function Head({ children, right, tone }: { children: string; right?: string; tone?: CheckStatus }) {
+  return (
+    <div className={`lbl dr-head${tone && tone !== "ok" ? ` ${tone} bad` : ""}`}>
+      <span>{children}</span>
+      {right && <span className="r">{right}</span>}
+    </div>
+  );
 }
 
 export function DoctorScreen() {
   // "Run the check again" also asks each agent for the models it offers (read on the next load only).
   const again = useRef(false);
   // shared with Start and the fetch-ahead: a visit soon after either paints at once and asks nothing
-  const { data: d, error, refreshing, answers, reload } = useDoctor(() => { const r = again.current; again.current = false; return api.doctor(r); });
+  const { data: d, error, refreshing, answers, reload } = useDoctor(() => {
+    const r = again.current;
+    again.current = false;
+    return api.doctor(r);
+  });
   const { agents } = useStore();
   // "Run the check again" shows Checking… until a fresh answer (or an error, or 8 s) arrives, and cannot be pressed twice.
   const [checking, setChecking] = useState(false);
@@ -60,118 +188,216 @@ export function DoctorScreen() {
     const t = setTimeout(() => setChecking(false), 8000);
     return () => clearTimeout(t);
   }, [checking]);
-  const recheck = () => { if (!checking) { setChecking(true); again.current = true; reload(); } };
+
+  const recheck = () => {
+    if (!checking) {
+      setChecking(true);
+      again.current = true;
+      reload();
+    }
+  };
+
   const isReady = (a: DoctorAgent) => a.ready ?? (a.binary_found && a.headless_resolved && a.start_allowed);
-  const ready = d ? d.agents.filter(isReady).length : 0;
-  const agentFails = d ? d.agents.length - ready : 0;
-  const svc = d ? Object.entries(d.services).map(([k, s]) => ({ key: k, ok: s.reachable && s.healthy !== false, s })) : [];
-  const patcherOk = d ? !d.agent_patcher.error && d.agent_patcher.drift.length === 0 : true;
-  const svcPass = svc.filter((x) => x.ok).length + (patcherOk ? 1 : 0);
-  const svcTotal = svc.length + 1;
-  const svcFails = d ? svcTotal - svcPass : 0;
-  const totalIssues = agentFails + svcFails;
+  const agentStatus = (a: DoctorAgent): CheckStatus => {
+    if (!isReady(a)) return "fail";
+    if (hasDrift(a.drift) || /drift/i.test(a.patch?.state ?? "")) return "warn";
+    return "ok";
+  };
+
+  const svcRows = d
+    ? Object.entries(d.services).map(([key, s]) => {
+        const status: CheckStatus = !s.reachable ? "fail" : s.healthy === false ? "warn" : "ok";
+        return { key, status, s };
+      })
+    : [];
+  const patcherStatus: CheckStatus = !d
+    ? "ok"
+    : d.agent_patcher.error
+      ? "fail"
+      : d.agent_patcher.drift.length > 0
+        ? "warn"
+        : "ok";
+
+  const agentRows = d ? d.agents.map((a) => ({ a, status: agentStatus(a) })) : [];
+  const allStatuses: CheckStatus[] = [
+    ...svcRows.map((x) => x.status),
+    ...(d ? [patcherStatus] : []),
+    ...agentRows.map((x) => x.status),
+  ];
+
+  const passCount = allStatuses.filter((s) => s === "ok").length;
+  const warnCount = allStatuses.filter((s) => s === "warn").length;
+  const failCount = allStatuses.filter((s) => s === "fail").length;
+
+  const readyCount = d ? d.agents.filter(isReady).length : 0;
+  const agentFails = d ? d.agents.length - readyCount : 0;
+  const svcPass = svcRows.filter((x) => x.status === "ok").length + (patcherStatus === "ok" ? 1 : 0);
+  const svcTotal = svcRows.length + 1;
+  const svcTone: CheckStatus = svcRows.some((x) => x.status === "fail") || patcherStatus === "fail"
+    ? "fail"
+    : svcRows.some((x) => x.status === "warn") || patcherStatus === "warn"
+      ? "warn"
+      : "ok";
+  const agentsTone: CheckStatus = agentFails > 0 ? "fail" : agentRows.some((x) => x.status === "warn") ? "warn" : "ok";
+  const overallTone: CheckStatus = failCount > 0 ? "fail" : warnCount > 0 ? "warn" : "ok";
 
   return (
     <Page refreshing={refreshing}>
       <PageHead
-        label="Checks · services, binaries and headless handshakes"
+        label="System Diagnostics · services, binaries and headless handshakes"
         title="Is everything"
         accent="healthy"
         stats={[
           { v: d ? String(d.summary.agents_total) : "–", l: "Agents" },
-          { v: d ? String(ready) : "–", l: "Ready to start" },
-          { v: d ? String(totalIssues) : "–", l: "Needs attention", attn: totalIssues > 0 },
+          { v: d ? String(readyCount) : "–", l: "Ready to start" },
+          { v: d ? String(failCount) : "–", l: "Needs attention", attn: failCount > 0 },
         ]}
       />
       <div className="dr-page">
         {error && <ErrorLine error={`The checks could not be run: ${error}`} />}
-        {!d && !error && <SectionsSkeleton label="Running the checks" sections={2} rows={4} rowH={52} />}
+        {!d && !error && <DoctorSkeleton />}
         {d && (
           <>
-            <section className="dr-sec" aria-label="Services">
-              <Head right={`${svcPass} of ${svcTotal} pass`} bad={svcFails > 0}>Services</Head>
-              {svc.map(({ key, ok, s }) => (
-                <Check
-                  key={key}
-                  ok={ok}
-                  recheck={recheck}
-                  checking={checking}
-                  label={SERVICE[key] ?? key.replace(/_/g, " ")}
-                  detail={
-                    <>
-                      <span>{s.reachable ? (s.healthy === false ? "Reachable, but not healthy on " : "Answering on ") : "Not answering on "}</span>
-                      <span className="code dr-addr">{s.addr}</span>
-                      {s.http_status ? <span>{` · HTTP ${s.http_status}`}</span> : null}
-                      {s.error ? <span>{` · ${s.error}`}</span> : null}
-                    </>
-                  }
-                  fix={s.reachable ? null : key === "hub" ? "start the hub, then run the check again." : null}
-                />
-              ))}
-              <Check
-                ok={patcherOk}
-                recheck={recheck}
-                checking={checking}
-                label={<span className="code dr-svc-code">agent-patcher</span>}
-                detail={d.agent_patcher.error ?? (d.agent_patcher.drift.length === 0 ? "Found · no drift" : `Drift in ${d.agent_patcher.drift.length} agents`)}
-              />
+            <section className={`dr-banner ${overallTone}`} aria-label="Overall health">
+              <div className="dr-banner-lead">
+                <span className={`dr-banner-icon ${overallTone}`} aria-hidden="true">
+                  <StatusIcon status={overallTone} size={20} />
+                </span>
+                <div className="dr-banner-text">
+                  <h2>
+                    {overallTone === "ok"
+                      ? "All systems operational"
+                      : overallTone === "warn"
+                        ? `Healthy with ${warnCount} ${warnCount === 1 ? "warning" : "warnings"}`
+                        : `${failCount} ${failCount === 1 ? "issue needs" : "issues need"} attention`}
+                  </h2>
+                  <p>
+                    {overallTone === "ok"
+                      ? `All ${allStatuses.length} diagnostic checks passed across services, agent-patcher, and ${d.agents.length} coding agents.`
+                      : `${passCount} passed · ${warnCount} ${warnCount === 1 ? "warning" : "warnings"} · ${failCount} ${failCount === 1 ? "issue" : "issues"} across ${allStatuses.length} checks.`}
+                  </p>
+                </div>
+              </div>
+              <div className="dr-banner-right">
+                <div className="dr-pills" aria-label="Diagnostic summary counts">
+                  <span className="dr-pill ok"><StatusIcon status="ok" size={12} /><b>{passCount}</b> Pass</span>
+                  <span className={`dr-pill warn${warnCount === 0 ? " dim" : ""}`}><StatusIcon status="warn" size={12} /><b>{warnCount}</b> {warnCount === 1 ? "Warning" : "Warnings"}</span>
+                  <span className={`dr-pill fail${failCount === 0 ? " dim" : ""}`}><StatusIcon status="fail" size={12} /><b>{failCount}</b> {failCount === 1 ? "Issue" : "Issues"}</span>
+                </div>
+                <Button
+                  variant={failCount > 0 ? "attn" : "fill"}
+                  size="sm"
+                  className="dr-recheck"
+                  onClick={recheck}
+                  disabled={checking}
+                  aria-busy={checking || undefined}
+                >
+                  <svg className={checking ? "dr-spin" : undefined} width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" aria-hidden="true">
+                    <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.7h-2.7" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  {checking ? "Checking…" : "Re-check"}
+                </Button>
+              </div>
             </section>
-            <section className="dr-sec" aria-label="Agents">
-              <Head right={agentFails > 0 ? `${ready} ready · ${agentFails} blocked` : `All ${ready} ready`} bad={agentFails > 0}>Agents</Head>
-              {d.agents.map((a) => {
-                const ok = isReady(a);
-                const rawDetail = a.patch?.detail?.replace(/\b(\w+)\s+\1\b/gi, "$1");
-                const note = a.patch?.state === "unpatched" || !a.patch?.state
-                  ? "no patch"
-                  : a.patch?.state
-                    ? `${a.patch.state}${rawDetail && rawDetail.length <= 32 && !/\d/.test(rawDetail) ? ` · ${rawDetail}` : ""}`
-                    : null;
-                const detail = ok ? [driverLabel(a.driver), note].filter(Boolean).join(" · ") : undefined;
-                const name = agentDisplay(a.name, a.display);
-                const meta = [name.toLowerCase() !== a.name.toLowerCase() ? a.name : null, a.version].filter(Boolean).join(" · ");
-                return (
+
+            <div className="dr-cols">
+              <div className="dr-col-side">
+                <section className="dr-sec" aria-label="Services">
+                  <Head right={`${svcPass} of ${svcTotal} pass`} tone={svcTone}>Services &amp; infrastructure</Head>
+                  {svcRows.map(({ key, status, s }) => (
+                    <Check
+                      key={key}
+                      status={status}
+                      recheck={recheck}
+                      checking={checking}
+                      label={SERVICE[key] ?? key.replace(/_/g, " ")}
+                      detail={
+                        <>
+                          <span>{s.reachable ? (s.healthy === false ? "Reachable, but not healthy on " : "Answering on ") : "Not answering on "}</span>
+                          <span className="code dr-addr">{s.addr}</span>
+                          {s.http_status ? <span>{` · HTTP ${s.http_status}`}</span> : null}
+                          {s.error ? <span>{` · ${s.error}`}</span> : null}
+                        </>
+                      }
+                      fix={s.reachable ? null : key === "hub" ? "start the hub, then run the check again." : null}
+                    />
+                  ))}
                   <Check
-                    key={a.name}
-                    ok={ok}
-                    verdict={ok ? "Ready" : "Blocked"}
+                    status={patcherStatus}
                     recheck={recheck}
                     checking={checking}
-                    label={
-                      <>
-                        <span className="bi-row"><BrandIcon kind="agent" id={a.name} name={name} size={20} />{name}</span>
-                        {meta ? <span className="dr-id">{meta}</span> : null}
-                      </>
-                    }
-                    headline={ok ? undefined : a.headline ?? "Needs attention"}
-                    detail={detail}
-                    fix={ok ? null : a.fix}
+                    label={<span className="code dr-svc-code">agent-patcher</span>}
+                    detail={d.agent_patcher.error ?? (d.agent_patcher.drift.length === 0 ? "Found · no drift" : `Drift detected in ${d.agent_patcher.drift.length} agents`)}
                   />
-                );
-              })}
-            </section>
-            {d.probes && d.probes.length > 0 && (
-              <section className="dr-sec" aria-label="Probe sheets">
-                <Head right={`${d.probes.length} recorded`}>Probe sheets · handshake only, no prompt</Head>
-                <div className="dr-sheets">
-                  {d.probes.map((p) => {
-                    const facts = (p.sheet.facts && typeof p.sheet.facts === "object" ? p.sheet.facts : p.sheet) as Record<string, unknown>;
-                    const disp = agentDisplay(p.agent, agents.find((x) => x.name === p.agent)?.display);
-                    return (
-                      <details key={p.agent} className="dr-sh">
-                        <summary>
-                          <span className="bi-row"><BrandIcon kind="agent" id={p.agent} name={disp} size={18} />{disp}</span>
-                          <span className="dr-id">{driverLabel(String(p.sheet.driver ?? ""))}</span>
-                        </summary>
-                        <dl className="dr-sheet">
-                          {Object.entries(facts).map(([k, v]) => (<div key={k}><dt>{k}</dt><dd>{val(v)}</dd></div>))}
-                        </dl>
-                        {p.at && <div className="dr-sheetnote">Probed {p.at}</div>}
-                      </details>
-                    );
-                  })}
-                </div>
+                </section>
+
+                {d.probes && d.probes.length > 0 && (
+                  <section className="dr-sec" aria-label="Probe sheets">
+                    <Head right={`${d.probes.length} recorded`}>Probe sheets · handshake only</Head>
+                    <div className="dr-sheets">
+                      {d.probes.map((p) => {
+                        const facts = (p.sheet.facts && typeof p.sheet.facts === "object" ? p.sheet.facts : p.sheet) as Record<string, unknown>;
+                        const disp = agentDisplay(p.agent, agents.find((x) => x.name === p.agent)?.display);
+                        return (
+                          <details key={p.agent} className="dr-sh">
+                            <summary>
+                              <span className="bi-row"><BrandIcon kind="agent" id={p.agent} name={disp} size={18} />{disp}</span>
+                              <span className="dr-id">{driverLabel(String(p.sheet.driver ?? ""))}</span>
+                            </summary>
+                            <dl className="dr-sheet">
+                              {Object.entries(facts).map(([k, v]) => (<div key={k}><dt>{k}</dt><dd>{val(v)}</dd></div>))}
+                            </dl>
+                            {p.at && <div className="dr-sheetnote">Probed {p.at}</div>}
+                          </details>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+              </div>
+
+              <section className="dr-sec dr-sec-agents" aria-label="Agents">
+                <Head
+                  right={agentFails > 0 ? `${readyCount} ready · ${agentFails} blocked` : `All ${readyCount} ready`}
+                  tone={agentsTone}
+                >
+                  Coding agents
+                </Head>
+                {agentRows.map(({ a, status }) => {
+                  const rawDetail = a.patch?.detail?.replace(/\b(\w+)\s+\1\b/gi, "$1");
+                  const note = a.patch?.state === "unpatched" || !a.patch?.state
+                    ? "no patch"
+                    : a.patch?.state
+                      ? `${a.patch.state}${rawDetail && rawDetail.length <= 32 && !/\d/.test(rawDetail) ? ` · ${rawDetail}` : ""}`
+                      : null;
+                  const detail = status === "ok"
+                    ? [driverLabel(a.driver), note].filter(Boolean).join(" · ")
+                    : status === "warn"
+                      ? [driverLabel(a.driver), note, "drift detected"].filter(Boolean).join(" · ")
+                      : undefined;
+                  const name = agentDisplay(a.name, a.display);
+                  const meta = [name.toLowerCase() !== a.name.toLowerCase() ? a.name : null, a.version].filter(Boolean).join(" · ");
+                  return (
+                    <Check
+                      key={a.name}
+                      status={status}
+                      verdict={status === "ok" ? "OK" : status === "warn" ? "Warn" : "Fail"}
+                      recheck={recheck}
+                      checking={checking}
+                      label={
+                        <>
+                          <span className="bi-row"><BrandIcon kind="agent" id={a.name} name={name} size={20} />{name}</span>
+                          {meta ? <span className="dr-id">{meta}</span> : null}
+                        </>
+                      }
+                      headline={status === "fail" ? a.headline ?? "Needs attention" : status === "warn" ? "Patch drift detected" : undefined}
+                      detail={detail}
+                      fix={status === "ok" ? null : a.fix}
+                    />
+                  );
+                })}
               </section>
-            )}
+            </div>
           </>
         )}
       </div>

@@ -1,11 +1,11 @@
-/* UI 3 · Latest Inventory (5-Segment Hardware Bank + Provenance Toolbar + Solid/Hatched Epistemic Bars).
+/* Latest Inventory (5-Segment Hardware Bank + Provenance Toolbar + Solid/Hatched Epistemic Bars).
    Tokens only from styles/tokens.css. */
 
 .cinv {
   display: grid;
-  grid-template-columns: minmax(0, 1.94fr) minmax(308px, 0.96fr);
+  grid-template-columns: minmax(0, 1.92fr) minmax(320px, 0.98fr);
   align-items: start;
-  gap: 14px;
+  gap: 16px;
   min-width: 0;
   color: var(--ink);
 }
@@ -19,12 +19,22 @@
   box-shadow: var(--card-shadow);
 }
 
+.cinv-detail {
+  position: sticky;
+  top: 16px;
+}
+
 .inv-prov-note {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--sunken);
   font-size: 11.5px;
-  color: var(--ink-3);
+  font-weight: 500;
+  color: var(--ink-2);
   white-space: nowrap;
 }
 
@@ -33,12 +43,12 @@
 .cinv-filters {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 3px;
-  margin: 10px 14px 8px;
+  gap: 4px;
+  margin: 12px 16px 8px;
   padding: 3px;
   background: var(--sunken);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
 }
 
 .inv-seg,
@@ -47,15 +57,16 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  height: 30px;
+  height: 31px;
   padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: 4px;
+  border-radius: calc(var(--radius) - 2px);
   background: transparent;
   color: var(--ink-2);
   font: 500 12.5px var(--ui);
   cursor: pointer;
   white-space: nowrap;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
 }
 
 .cinv-filters button:hover {
@@ -72,18 +83,24 @@
 }
 
 .cinv-filters b {
-  font: 600 11.5px var(--code);
+  font: 600 11px/1 var(--code);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: var(--panel);
+  border: 1px solid var(--line);
   color: var(--ink-3);
 }
 
 .cinv-filters button[aria-pressed="true"] b {
-  color: var(--accent);
+  color: var(--accent-ink);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line-2));
 }
 
 .cinv-origin,
 .cinv-summary {
   margin: 0;
-  padding: 4px 14px 6px;
+  padding: 4px 16px 8px;
   color: var(--ink-3);
   font: 400 12px/1.45 var(--ui);
 }
@@ -93,7 +110,8 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 6px;
-  padding-top: 8px;
+  padding-top: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .cinv-summary strong {
@@ -106,7 +124,7 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 2px 14px 10px;
+  padding: 2px 16px 12px;
 }
 
 .inv-search-wrap,
@@ -127,12 +145,19 @@
 .cinv-search input {
   width: 100%;
   height: 32px;
-  padding: 0 72px 0 30px;
+  padding: 0 76px 0 30px;
   border: 1px solid var(--line-2);
   border-radius: var(--radius-sm);
   background: var(--panel);
   font: 13px var(--ui);
   color: var(--ink);
+  transition: border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+}
+
+.cinv-search input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 .cinv-search input::placeholder {
@@ -142,10 +167,11 @@
 .inv-match-pill {
   position: absolute;
   right: 7px;
-  font: 500 11px var(--code);
-  color: var(--ink-3);
+  font: 600 11px/1.1 var(--code);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
   background: var(--sunken);
-  padding: 1px 6px;
+  padding: 2px 6px;
   border-radius: 3px;
   border: 1px solid var(--line);
   pointer-events: none;
@@ -155,17 +181,32 @@
 .cinv-loaded {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   height: 32px;
-  padding: 0 10px;
+  padding: 0 11px;
   border: 1px solid var(--line-2);
   border-radius: var(--radius-sm);
   background: var(--panel);
   font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--ink-2);
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.cinv-loaded:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.cinv-loaded:has(input:checked) {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  box-shadow: inset 0 -1.5px 0 var(--accent);
 }
 
 .cinv-loaded input {
@@ -176,10 +217,10 @@
 /* Table Columns & Dense Rows */
 .cinv-cols {
   display: grid;
-  grid-template-columns: minmax(0, 2.7fr) minmax(90px, 1fr) minmax(88px, 0.9fr);
-  column-gap: 10px;
+  grid-template-columns: minmax(0, 2.7fr) minmax(96px, 1fr) minmax(92px, 0.9fr);
+  column-gap: 12px;
   align-items: center;
-  padding: 0 14px;
+  padding: 0 16px;
 }
 
 .cinv-cols > :last-child {
@@ -188,9 +229,9 @@
 
 .cinv-columns,
 .inv-thead {
-  height: 28px;
+  height: 30px;
   background: var(--sunken);
-  border-block: 1px solid var(--line);
+  border-block: 1px solid var(--line-2);
   font: 600 10.5px/1 var(--ui);
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -205,8 +246,8 @@
 
 .cinv-row {
   width: 100%;
-  min-height: 43px;
-  padding-block: 6px;
+  min-height: 46px;
+  padding-block: 7px;
   border: 0;
   border-bottom: 1px solid var(--line);
   background: transparent;
@@ -214,6 +255,7 @@
   color: var(--ink-2);
   font: 400 13px/1.35 var(--ui);
   cursor: pointer;
+  transition: background var(--dur-1) var(--ease-out);
 }
 
 .cinv-row:hover {
@@ -233,7 +275,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
 }
 
 .cinv-row strong {
@@ -256,7 +298,7 @@
 .cinv-source {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -264,10 +306,10 @@
   display: inline-flex;
   align-items: center;
   height: 20px;
-  padding: 0 6px;
+  padding: 0 7px;
   width: fit-content;
-  border-radius: 3px;
-  border: 1px solid var(--line);
+  border-radius: 4px;
+  border: 1px solid var(--line-2);
   background: var(--sunken);
   font: 500 11px var(--ui);
   color: var(--ink-2);
@@ -278,8 +320,13 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font: 400 11px var(--ui);
+  font: 500 11px var(--ui);
   color: var(--ink-3);
+}
+
+.inv-load-pill[data-loaded="true"] {
+  color: var(--accent-ink);
+  font-weight: 600;
 }
 
 .inv-dot {
@@ -291,10 +338,11 @@
 
 .inv-dot.on {
   background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 .inv-dot.off {
-  border: 1.2px solid var(--ink-3);
+  border: 1.3px solid var(--ink-3);
 }
 
 .cinv-number,
@@ -302,18 +350,20 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 4px;
-  font: 500 12px/1.2 var(--code);
+  gap: 5px;
+  font: 600 12px/1.2 var(--code);
+  font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
 
 .inv-bar,
 .cinv-number i {
   display: block;
-  width: 56px;
-  height: 5px;
+  width: 64px;
+  height: 6px;
   background: var(--seg-off);
-  border-radius: 1.5px;
+  border: 1px solid color-mix(in srgb, var(--line-2) 65%, transparent);
+  border-radius: 2px;
   overflow: hidden;
 }
 
@@ -335,10 +385,11 @@
   justify-content: space-between;
   align-items: center;
   gap: 10px;
-  padding: 8px 14px;
+  padding: 9px 16px;
   border-top: 1px solid var(--line);
   background: var(--sunken);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--ink-3);
 }
 
@@ -349,7 +400,7 @@
 
 .cinv-note {
   margin: 0;
-  padding: 12px 14px;
+  padding: 14px 16px;
   font-size: 12.5px;
   color: var(--ink-3);
   overflow-wrap: anywhere;
@@ -360,17 +411,17 @@
 }
 
 .cinv-description {
-  margin: 4px 0 0;
+  margin: 5px 0 0;
   font-size: 12.5px;
   color: var(--ink-2);
-  line-height: 1.45;
+  line-height: 1.48;
   overflow-wrap: anywhere;
 }
 
 .cinv-path,
 .cinv-contents pre {
   background: var(--sunken);
-  padding: 8px 10px;
+  padding: 9px 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--line);
   margin: 0;
@@ -407,13 +458,17 @@
 .cinv-contents li {
   font: 12px var(--code);
   overflow-wrap: anywhere;
-  padding: 5px 0;
+  padding: 6px 0;
   border-bottom: 1px solid var(--line);
 }
 
 /* Compact Mode (inside Overview LayerDrawer) */
 .cinv-compact {
   grid-template-columns: minmax(0, 1fr);
+}
+
+.cinv-compact .cinv-detail {
+  position: static;
 }
 
 .cinv-compact .cinv-card {
@@ -426,18 +481,24 @@
 }
 
 .cinv-compact :is(.inv-toolbar, .cinv-origin, .cinv-summary, .cinv-foot, .cinv-detailbody, .cinv-cols, .cinv-detailhead, .cinv-note) {
-  padding-inline: 10px;
+  padding-inline: 12px;
 }
 
 @container (max-width: 720px) {
   .cinv {
     grid-template-columns: minmax(0, 1fr);
   }
+  .cinv-detail {
+    position: static;
+  }
 }
 
 @media (max-width: 960px) {
   .cinv {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .cinv-detail {
+    position: static;
   }
   .inv-bank,
   .cinv-filters {

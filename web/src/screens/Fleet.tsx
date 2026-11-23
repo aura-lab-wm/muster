@@ -1,13 +1,15 @@
 import { useMemo, useState } from "react";
 import { BrandIcon } from "../components/BrandIcon";
 import { PageHead, Page } from "../components/PageHead";
-import { ErrorLine } from "../components/ui";
-import { ageOf, agentDisplay, driverLabel, isEnded, liveCount } from "../format";
-import { RackSkeleton } from "../components/Skeletons";
+import { ErrorLine, Skeleton, SkeletonGroup } from "../components/ui";
+import { ageOf, agentDisplay, counted, driverLabel, isEnded, liveCount } from "../format";
 import { useFleet } from "../api/queries";
 import { useStore } from "../state/store";
 import { Who } from "../components/Who";
 import { stateWord } from "./Start";
+import type { FleetRow } from "../api/types";
+
+type FleetFilter = "all" | "ok" | "attn" | "live";
 
 /** Signature AURA dashed-ring status indicator: calm neutral ring when ready, accent ring when running a live session, attn when blocked. */
 function StatusRing({ ok, active }: { ok: boolean; active: boolean }) {
@@ -21,25 +23,69 @@ function StatusRing({ ok, active }: { ok: boolean; active: boolean }) {
   );
 }
 
+function isAgentInstalled(r: FleetRow, installedMap: Map<string, boolean>): boolean {
+  if (installedMap.has(r.agent)) return installedMap.get(r.agent)!;
+  if (r.health_label && /not installed/i.test(r.health_label)) return false;
+  return r.version != null || r.builds.length > 0 || r.health === "ok";
+}
+
+function isAgentAuthed(r: FleetRow): boolean {
+  const a = r.account;
+  if (!a || a.kind === "none") return false;
+  return a.state !== "not_signed_in" && a.state !== "no_licence";
+}
+
 export function FleetScreen() {
   // the held fleet paints at once on a later visit (or after a fetch-ahead) while it is asked for again
   const { data, error } = useFleet();
-  const { sessions } = useStore();
+  const { sessions, agents } = useStore();
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [filter, setFilter] = useState<FleetFilter>("all");
+
   const rows = data ?? [];
   const ok = rows.filter((r) => r.health === "ok").length;
   const blocked = rows.length - ok;
   const live = liveCount(sessions);
+
   const liveByAgent = useMemo(() => {
     const m = new Map<string, number>();
     for (const s of sessions) if (!isEnded(s)) m.set(s.agent, (m.get(s.agent) ?? 0) + 1);
     return m;
   }, [sessions]);
+
+  const installedMap = useMemo(() => new Map(agents.map((a) => [a.name, a.installed])), [agents]);
+
+  const summary = useMemo(() => {
+    let installed = 0;
+    let authed = 0;
+    let needsAuth = 0;
+    let sessions7d = 0;
+    let active7dAgents = 0;
+    let liveAgents = 0;
+    for (const r of rows) {
+      if (isAgentInstalled(r, installedMap)) installed++;
+      if (isAgentAuthed(r)) authed++;
+      else if (r.account) needsAuth++;
+      sessions7d += r.sessions_7d;
+      if (r.sessions_7d > 0) active7dAgents++;
+      if ((liveByAgent.get(r.agent) ?? 0) > 0) liveAgents++;
+    }
+    return { installed, authed, needsAuth, sessions7d, active7dAgents, liveAgents };
+  }, [rows, installedMap, liveByAgent]);
+
+  const filteredRows = useMemo(() => {
+    if (filter === "ok") return rows.filter((r) => r.health === "ok");
+    if (filter === "attn") return rows.filter((r) => r.health !== "ok");
+    if (filter === "live") return rows.filter((r) => (liveByAgent.get(r.agent) ?? 0) > 0);
+    return rows;
+  }, [rows, filter, liveByAgent]);
+
   const maxSess = Math.max(1, ...rows.map((r) => r.sessions_7d));
+
   return (
     <Page>
       <PageHead
-        label="Fleet · agents installed on this Mac"
+        label="Fleet · AURA agents installed on this workstation"
         title="The"
         accent="fleet"
         stats={[
@@ -50,98 +96,264 @@ export function FleetScreen() {
       />
       <div className="rackwrap">
         {error && <ErrorLine error={`The fleet could not be read: ${error}`} />}
-        <div className="rack" role="table" aria-label="Agents">
-          <div className="rk-row rk-hdr" role="row">
-            <span aria-hidden="true" />
-            <span role="columnheader" className="lbl"><span className="sr-only">Status</span></span>
-            {["Agent", "Account", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"].map((h) => (
-              <span key={h} role="columnheader" className={`lbl h-${h.toLowerCase().replace(/ /g, "-")}`}>{h}</span>
-            ))}
+
+        {/* Fleet Summary Strip */}
+        <section className="fl-summary" aria-label="Fleet summary">
+          <div className="fl-sum-card">
+            <span className="fl-sum-k">Installed Agents</span>
+            <div className="fl-sum-row">
+              <b className="fl-sum-v">{data ? summary.installed : "–"}</b>
+              <span className="fl-sum-of">{data ? `of ${rows.length}` : ""}</span>
+            </div>
+            <span className="fl-sum-sub">{data ? `${rows.reduce((n, r) => n + r.builds.length, 0)} configured builds` : "Scanning binaries…"}</span>
           </div>
-          {!data && !error && <RackSkeleton label="Loading the agents" />}
-          {rows.map((r) => {
-            const isOk = r.health === "ok";
-            const activeCount = liveByAgent.get(r.agent) ?? 0;
-            const label = r.health_label ?? (isOk ? "Ready" : "Blocked");
-            const short = r.health_short ?? (isOk ? null : r.health_reason);
-            const hasDetail = !!r.health_reason && !isOk;
-            const isOpen = !!open[r.agent];
-            const started = ageOf(r.last_started_at);
-            const route = r.last_route_label ?? r.last_route;
-            const name = agentDisplay(r.agent, r.display);
-            const patch = r.patch_state ?? "none";
-            const acctBad = r.account ? stateWord(r.account) : null;
-            const namedAcct = !!r.account?.account;
-            return (
-              <div key={r.agent} role="rowgroup" className={`mod${isOk ? "" : " down"}${activeCount > 0 ? " active" : ""}`}>
-                <div className="rk-row" role="row">
-                  <span aria-hidden="true" />
-                  <span className={`led${isOk ? " on" : ""}`} role="cell" aria-label={`Status: ${label}`}>
-                    <StatusRing ok={isOk} active={activeCount > 0} />
-                  </span>
-                  <div className="rk-nm" role="cell">
-                    <b className="bi-row"><BrandIcon kind="agent" id={r.agent} name={name} size={20} />{name}</b>
-                    {name.toLowerCase() !== r.agent.toLowerCase() && <span className="code rk-id">{r.agent}</span>}
-                    {/* a narrower window has no Version and Driver columns: they are written under the name instead */}
-                    <span className="code rk-vd">{[name.toLowerCase() !== r.agent.toLowerCase() ? r.agent : null, r.version, driverLabel(r.driver)].filter(Boolean).join(" · ")}</span>
-                  </div>
-                  <div className="rk-ac" role="cell" data-l="Account">
-                    {r.account ? (
-                      acctBad && !namedAcct ? (
-                        <>
-                          <span className="acct-bad" title={r.account.fix ?? undefined}>{acctBad}</span>
-                          <span className="acct-sub" title={r.account.fix ?? undefined}>{r.account.provider_label}</span>
-                        </>
-                      ) : (
-                        <>
-                          <span className={namedAcct ? "acct-named" : "acct-anon"}>
-                            {namedAcct ? <Who label={r.account.label} email={r.account.account!.email} /> : r.account.label}
-                          </span>
-                          {acctBad ? (
+          <div className={`fl-sum-card${data && summary.needsAuth > 0 ? " warn" : ""}`}>
+            <span className="fl-sum-k">Authenticated</span>
+            <div className="fl-sum-row">
+              <b className="fl-sum-v">{data ? summary.authed : "–"}</b>
+              <span className="fl-sum-of">{data ? `of ${rows.length}` : ""}</span>
+            </div>
+            <span className="fl-sum-sub">
+              {!data ? "Reading credentials…" : summary.needsAuth > 0 ? `${summary.needsAuth} need sign-in` : "All active accounts linked"}
+            </span>
+          </div>
+          <div className={`fl-sum-card${data && blocked > 0 ? " attn" : " ok"}`}>
+            <span className="fl-sum-k">Ready to Run</span>
+            <div className="fl-sum-row">
+              <b className="fl-sum-v">{data ? ok : "–"}</b>
+              <span className="fl-sum-of">{data ? `of ${rows.length}` : ""}</span>
+            </div>
+            <span className="fl-sum-sub">
+              {!data ? "Checking drivers…" : blocked > 0 ? `${blocked} blocked · check Doctor` : `${live} active right now`}
+            </span>
+          </div>
+          <div className="fl-sum-card">
+            <span className="fl-sum-k">7-Day Activity</span>
+            <div className="fl-sum-row">
+              <b className="fl-sum-v">{data ? summary.sessions7d : "–"}</b>
+              <span className="fl-sum-of">{data ? `sessions` : ""}</span>
+            </div>
+            <span className="fl-sum-sub">
+              {!data ? "Counting recent runs…" : `Across ${counted(summary.active7dAgents, "agent")}${live > 0 ? ` · ${live} live` : ""}`}
+            </span>
+          </div>
+        </section>
+
+        {/* Filter Bar */}
+        {data && rows.length > 0 && (
+          <div className="fl-toolbar" role="group" aria-label="Filter agents">
+            <div className="fl-pills">
+              <button type="button" aria-pressed={filter === "all"} className={`fl-pill${filter === "all" ? " on" : ""}`} onClick={() => setFilter("all")}>
+                All <span>{rows.length}</span>
+              </button>
+              <button type="button" aria-pressed={filter === "ok"} className={`fl-pill${filter === "ok" ? " on" : ""}`} onClick={() => setFilter("ok")}>
+                Ready <span>{ok}</span>
+              </button>
+              <button type="button" aria-pressed={filter === "attn"} className={`fl-pill${filter === "attn" ? " on" : ""}`} onClick={() => setFilter("attn")}>
+                Needs attention <span>{blocked}</span>
+              </button>
+              <button type="button" aria-pressed={filter === "live"} className={`fl-pill${filter === "live" ? " on" : ""}`} onClick={() => setFilter("live")}>
+                Live <span>{summary.liveAgents}</span>
+              </button>
+            </div>
+            <span className="fl-showing">Showing {filteredRows.length} of {rows.length} agents</span>
+          </div>
+        )}
+
+        {!data && !error && (
+          <SkeletonGroup label="Loading the agents" className="fl-skel-grid">
+            {Array.from({ length: 6 }, (_, i) => <Skeleton key={i} h={272} w="100%" />)}
+          </SkeletonGroup>
+        )}
+
+        {data && filteredRows.length === 0 && (
+          <div className="fl-empty">
+            <b>No agents match this filter</b>
+            <span>Switch back to All to inspect every AURA agent card.</span>
+            <button type="button" className="btn sm fill" onClick={() => setFilter("all")}>Show all agents</button>
+          </div>
+        )}
+
+        {data && filteredRows.length > 0 && (
+          <div className="fl-grid" role="table" aria-label="Agents">
+            <div className="rk-hdr sr-only" role="row">
+              <span aria-hidden="true" />
+              <span role="columnheader" className="lbl"><span className="sr-only">Status</span></span>
+              {["Agent", "Account", "Version", "Driver", "Builds", "Patch", "7 days", "Last route", "Last started", "Health"].map((h) => (
+                <span key={h} role="columnheader" className={`lbl h-${h.toLowerCase().replace(/ /g, "-")}`}>{h}</span>
+              ))}
+            </div>
+
+            {filteredRows.map((r) => {
+              const isOk = r.health === "ok";
+              const activeCount = liveByAgent.get(r.agent) ?? 0;
+              const label = r.health_label ?? (isOk ? "Ready" : "Blocked");
+              const short = r.health_short ?? (isOk ? null : r.health_reason);
+              const hasDetail = !!r.health_reason && !isOk;
+              const isOpen = !!open[r.agent];
+              const started = ageOf(r.last_started_at);
+              const route = r.last_route_label ?? r.last_route;
+              const name = agentDisplay(r.agent, r.display);
+              const patch = r.patch_state ?? "none";
+              const acctBad = r.account ? stateWord(r.account) : null;
+              const namedAcct = !!r.account?.account;
+              const authed = isAgentAuthed(r);
+              const barPct = r.sessions_7d > 0 ? Math.max(8, (r.sessions_7d / maxSess) * 100) : 0;
+
+              return (
+                <article
+                  key={r.agent}
+                  role="row"
+                  className={`fl-card rk-row${isOk ? "" : " down"}${activeCount > 0 ? " active" : ""}`}
+                >
+                  {/* Card Header: Icon, Name, Version/Driver/Patch badges, Health Status */}
+                  <header className="fl-head">
+                    <div className="fl-ico">
+                      <BrandIcon kind="agent" id={r.agent} name={name} size={26} />
+                    </div>
+                    <div className="fl-title-col">
+                      <div className="rk-nm" role="cell">
+                        <b>{name}</b>
+                        {name.toLowerCase() !== r.agent.toLowerCase() && <span className="code rk-id">{r.agent}</span>}
+                      </div>
+                      <div className="fl-badges">
+                        <span className="fl-ver rk-ver" role="cell" data-l="Version">{r.version ? `v${r.version}` : "No version"}</span>
+                        <span className="fl-drv rk-drv" role="cell" data-l="Driver">{driverLabel(r.driver)}</span>
+                        <span className="pt" role="cell" data-l="Patch">
+                          <span className={`tag${patch === "none" || patch === "unpatched" ? " none" : patch === "patched" ? " ok" : ""}`}>{patch}</span>
+                        </span>
+                      </div>
+                    </div>
+                    <div className="fl-status-col">
+                      <span className={`led${isOk ? " on" : ""}`} role="cell" aria-label={`Status: ${label}`}>
+                        <StatusRing ok={isOk} active={activeCount > 0} />
+                      </span>
+                      <span className={`rk-hw${isOk ? " ok" : " bad"}`} role="cell">
+                        <span className="rk-hw-lbl">{activeCount > 0 && isOk ? `Live · ${activeCount}` : label}</span>
+                      </span>
+                    </div>
+                  </header>
+
+                  {/* Auth / Account Status Row */}
+                  <div className={`fl-acct rk-ac${acctBad ? " bad" : authed ? " ok" : ""}`} role="cell" data-l="Account">
+                    <span className={`fl-acct-dot${acctBad ? " bad" : authed ? " ok" : ""}`} aria-hidden="true" />
+                    <div className="fl-acct-body">
+                      {r.account ? (
+                        acctBad && !namedAcct ? (
+                          <>
                             <span className="acct-bad" title={r.account.fix ?? undefined}>{acctBad}</span>
-                          ) : (
-                            <span className="acct-sub">{r.account.kind === "api_key" ? "API key" : r.account.provider_label}</span>
-                          )}
-                        </>
-                      )
-                    ) : (
-                      <span className="acct-sub">–</span>
-                    )}
-                  </div>
-                  <span className="rk-ver" role="cell" data-l="Version">{r.version ?? "–"}</span>
-                  <span className="rk-drv" role="cell" data-l="Driver">{driverLabel(r.driver)}</span>
-                  <div className="rk-builds" role="cell" data-l="Builds">{r.builds.map((b) => <span key={b} className="bt">{b}</span>)}</div>
-                  <span className="pt" role="cell" data-l="Patch">
-                    <span className={`tag${patch === "none" || patch === "unpatched" ? " none" : patch === "patched" ? " ok" : ""}`}>{patch}</span>
-                  </span>
-                  <span className="rk-sess" role="cell">
-                    <b>{r.sessions_7d}</b>
-                    <span className="bar" aria-hidden="true">
-                      <i className={activeCount > 0 ? "live" : undefined} style={{ width: `${r.sessions_7d > 0 ? Math.max(8, (r.sessions_7d / maxSess) * 100) : 0}%` }} />
+                            <span className="acct-sub" title={r.account.fix ?? undefined}>{r.account.provider_label}</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className={namedAcct ? "acct-named" : "acct-anon"}>
+                              {namedAcct ? <Who label={r.account.label} email={r.account.account!.email} /> : r.account.label}
+                            </span>
+                            {acctBad ? (
+                              <span className="acct-bad" title={r.account.fix ?? undefined}>{acctBad}</span>
+                            ) : (
+                              <span className="acct-sub">{r.account.kind === "api_key" ? "API key" : r.account.provider_label}</span>
+                            )}
+                          </>
+                        )
+                      ) : (
+                        <span className="acct-sub">No account linked</span>
+                      )}
+                    </div>
+                    <span className={`fl-auth-pill${acctBad ? " bad" : authed ? " ok" : ""}`}>
+                      {acctBad ? "Auth needed" : r.account?.kind === "api_key" ? "API key" : authed ? "Signed in" : "None"}
                     </span>
-                  </span>
-                  <span role="cell" data-l="Last route" className={`rk-rt${route ? "" : " no"}`} title={route ?? undefined}>
-                    {route ? <span className="bi-row rk-rt-in"><BrandIcon kind="model" id={route} size={15} /><span className="code rk-rt-tx">{route}</span></span> : "No sessions in 7 days"}
-                  </span>
-                  <span role="cell" data-l="Last started" className={`rk-st${started ? "" : " no"}`}>{started || "Never"}</span>
-                  <span className={`rk-hw${isOk ? " ok" : " bad"}`} role="cell">
-                    <span className="rk-hw-lbl">{activeCount > 0 && isOk ? `Live · ${activeCount}` : label}</span>
-                    {hasDetail && <button type="button" aria-expanded={isOpen} aria-controls={`fl-${r.agent}`} onClick={() => setOpen({ ...open, [r.agent]: !isOpen })}>Detail</button>}
-                  </span>
-                </div>
-                {short && !isOpen && <div className="rk-short" role="row"><span role="cell">{short}</span></div>}
-                {hasDetail && isOpen && (
-                  <div className="rk-detail" id={`fl-${r.agent}`} role="row">
-                    <div role="cell">
+                  </div>
+
+                  {/* Builds & Last Started */}
+                  <div className="fl-meta-row">
+                    <div className="fl-builds-wrap">
+                      <span className="fl-k">Builds</span>
+                      <div className="rk-builds" role="cell" data-l="Builds">
+                        {r.builds.length > 0 ? r.builds.map((b) => <span key={b} className="bt">{b}</span>) : <span className="fl-dim">None</span>}
+                      </div>
+                    </div>
+                    <div className="fl-started-wrap">
+                      <span className="fl-k">Last run</span>
+                      <span role="cell" data-l="Last started" className={`rk-st${started ? "" : " no"}`}>{started || "Never"}</span>
+                    </div>
+                  </div>
+
+                  {/* 7-Day Activity & Last Route */}
+                  <div className="fl-activity">
+                    <div className="fl-act-top">
+                      <span className="fl-k">7-day activity</span>
+                      <span className="rk-sess" role="cell">
+                        <b>{r.sessions_7d}</b>
+                        <span className="fl-sess-unit">{r.sessions_7d === 1 ? "session" : "sessions"}</span>
+                      </span>
+                    </div>
+                    <span className="fl-bar" aria-hidden="true">
+                      <i className={activeCount > 0 ? "live" : undefined} style={{ width: `${barPct}%` }} />
+                    </span>
+                    <div role="cell" data-l="Last route" className={`rk-rt${route ? "" : " no"}`} title={route ?? undefined}>
+                      {route ? (
+                        <span className="bi-row rk-rt-in">
+                          <BrandIcon kind="model" id={route} size={14} />
+                          <span className="code rk-rt-tx">{route}</span>
+                        </span>
+                      ) : (
+                        <span>No sessions in 7 days</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Health Note / Expandable Detail */}
+                  {short && !isOpen && <div className="rk-short">{short}</div>}
+                  {hasDetail && isOpen && (
+                    <div className="rk-detail" id={`fl-${r.agent}`}>
                       <h3>{short ?? label}</h3>
                       <p className="code">{r.health_reason}</p>
                     </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                  )}
+
+                  {/* Quick Actions */}
+                  <footer className="fl-actions">
+                    <button
+                      type="button"
+                      className="btn sm fill"
+                      disabled={!isOk}
+                      title={!isOk ? (short ?? "Agent is not ready to start") : `Start a session with ${name}`}
+                      onClick={() => { window.location.hash = `#/start?agent=${encodeURIComponent(r.agent)}`; }}
+                    >
+                      Start session
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => { window.location.hash = "#/doctor"; }}
+                    >
+                      Configure
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm quiet"
+                      onClick={() => { window.location.hash = `#/routes?agent=${encodeURIComponent(r.agent)}`; }}
+                    >
+                      Routes
+                    </button>
+                    {hasDetail && (
+                      <button
+                        type="button"
+                        className="btn sm quiet fl-det-btn"
+                        aria-expanded={isOpen}
+                        aria-controls={`fl-${r.agent}`}
+                        onClick={() => setOpen((prev) => ({ ...prev, [r.agent]: !isOpen }))}
+                      >
+                        {isOpen ? "Hide" : "Detail"}
+                      </button>
+                    )}
+                  </footer>
+                </article>
+              );
+            })}
+          </div>
+        )}
       </div>
     </Page>
   );

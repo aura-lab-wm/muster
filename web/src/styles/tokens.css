@@ -1,38 +1,53 @@
-/* aura-ai Console tokens: the ONE place with colour literals. Every stylesheet and TSX style uses var(--...).
-   Light Instrument Palette is the default; Dark Carbon Studio activates cleanly when data-theme="dark" / .t-dark.
+/* AURA Studio tokens: the ONE place with colour literals. Every stylesheet and TSX style uses var(--...).
+   Light Carbon Studio is the default; Dark Carbon Studio activates cleanly when data-theme="dark" / .t-dark.
    Personalization sets data-theme, data-density and data-text on <html> without re-rendering React. */
 
 :root, .app {
   --ui: "Geist Sans", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --code: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --ui-size: 14.5px; --label-size: 12px; --code-size: 12.5px; --label-track: .015em; --display-weight: 600;
-  --radius: 8px; --radius-sm: 5px;
+  --ui-size: 14px; --label-size: 12px; --code-size: 12.5px; --title-size: 30px; --stat-size: 25px;
+  --label-track: .015em; --display-weight: 600;
+
+  --radius-sm: 6px; --radius-md: 10px; --radius-lg: 14px;
+  --radius: var(--radius-md);
+
+  --chrome-h: 50px;
   --ctrl-h: 34px; --ctrl-sm-h: 30px; --ctrl-lg-h: 42px;
   --space-1: 6px; --space-2: 10px; --space-3: 16px; --space-4: 24px;
-  --pad-page-x: 32px; --pad-page-y: 24px; --pad-card: 16px;
-  --row-pad-y: 13px; --row-pad-x: 18px;
+  --pad-page-x: 28px; --pad-page-y: 20px; --pad-card: 16px;
+  --row-pad-y: 12px; --row-pad-x: 18px;
 
   --dur-1: 120ms; --dur-2: 150ms; --dur-3: 180ms;
   --ease-out: cubic-bezier(.2, .7, .2, 1);
   --rise: 5px;
 
-  --chrome: #070a09; --on-chrome: #f3f7f5; --on-chrome-2: #c0cac5; --on-chrome-3: #929e98;
-  --chrome-line: #1e2723; --chrome-accent: #27d190; --chrome-attn: #f28c4e;
-  --chrome-field: #101614; --chrome-field-line: #27322d; --chrome-btn-line: #2d3a34; --chrome-active: #141e1a;
+  /* Top studio chrome (always anodized carbon) */
+  --chrome: #0a0f0d; --chrome-2: #111916; --on-chrome: #f3f7f5; --on-chrome-2: #c2cdc7; --on-chrome-3: #8fa098;
+  --chrome-line: #1d2823; --chrome-accent: #27d190; --chrome-attn: #f28c4e;
+  --chrome-field: #121a17; --chrome-field-line: #25332d; --chrome-btn-line: #2d3d36; --chrome-active: #16221d;
+  --chrome-shadow: 0 2px 12px -4px rgba(0, 0, 0, 0.45);
+  --chrome-field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.36);
 
-  --bg: #eef2f0; --panel: #ffffff; --raised: #ffffff; --sunken: #f6f8f7;
-  --line: #e2e8e5; --card-line: #cdd7d2; --hover: #f0f5f2;
-  --shadow-xs: 0 1px 2px #09120e0d;
-  --card-shadow: 0 1px 2px #09120e0f, 0 8px 20px -12px #09120e22;
-  --line-2: #bcc8c2; --rule: #0b120f;
-  --ink: #0b120f; --ink-2: #333f3a; --ink-3: #5a6862;
+  /* Light Carbon Studio surfaces & semantic elevation */
+  --bg: #eef2ef; --panel: #ffffff; --panel-2: #f6f9f7; --panel-3: #f3f7f5;
+  --raised: #ffffff; --sunken: #f6f9f7; --hover: #edf4f0;
+  --line: #e1e8e4; --line-2: #c6d2cc; --card-line: #ccd8d2; --rule: #0b120f;
+  --ink: #0b120f; --ink-2: #36443e; --ink-3: #5d6c65;
 
-  --accent: #007243; --accent-fill: #007243; --accent-hover: #005c36; --on-accent: #ffffff; --accent-bg: #e7f6ee;
+  --shadow-xs: 0 1px 2px rgba(7, 14, 11, 0.05);
+  --shadow-sm: 0 1px 2px rgba(7, 14, 11, 0.05), 0 3px 8px -3px rgba(7, 14, 11, 0.07);
+  --shadow-md: 0 6px 18px -5px rgba(7, 14, 11, 0.10), 0 14px 32px -14px rgba(7, 14, 11, 0.14);
+  --shadow-lg: 0 16px 40px -10px rgba(7, 14, 11, 0.16), 0 32px 68px -20px rgba(7, 14, 11, 0.24);
+  --card-shadow: var(--shadow-sm);
+
+  /* Primary emerald studio accent */
+  --accent: #007544; --accent-fill: #007243; --accent-hover: #005c36; --on-accent: #ffffff;
+  --accent-bg: #e1f5eb; --accent-soft: #e1f5eb; --accent-ink: #005c36;
   --cache: #166f5a;
   --attn: #b83c08; --attn-fill: #bd3e0a; --attn-hover: #a33508; --on-attn: #ffffff; --attn-bg: #fef2eb;
   --bar: #7f8c86; --bar-live: #009658;
   --seg-off: #dce3df; --seg-on: #009658;
-  --focus: #bd3e0a; --scrim: #0509078c; --shadow: #060b0938;
+  --focus: #bd3e0a; --scrim: rgba(5, 9, 7, 0.52); --shadow: rgba(6, 11, 9, 0.22);
 
   --del-bg: #fcf0ef; --del-ink: #991b1b; --del-mark: #c0392b;
   --add-bg: #edf7f1; --add-ink: #055e39; --add-mark: #008c4f;
@@ -49,23 +64,33 @@
   --strata-turn: #d2b47c; --strata-turn-alt: #e6d3ab; --strata-turn-old: #b99a64; --strata-turn-soft: #f3ead6;
   --strata-ink: #3d2e14; --core-fill: #2ba079;
   --horizon: #53468c; --horizon-soft: #ece7fa;
+
+  /* Appearance theme mini-preview swatches */
+  --preview-light-bg: #eef2ef; --preview-light-panel: #ffffff; --preview-light-line: #ccd8d2;
+  --preview-dark-bg: #0b100e; --preview-dark-panel: #151e1a; --preview-dark-line: #283831;
+  --preview-chrome: #0a0f0d; --preview-accent: #27d190;
 }
 
 /* Dark Carbon Studio theme: activated by Appearance -> Dark or System (when OS is dark) */
 :root[data-theme="dark"], :root.t-dark, :root[data-theme="dark"] .app, .app.t-dark {
-  --bg: #0c110f; --panel: #121916; --raised: #17201c; --sunken: #0e1412;
-  --line: #1e2924; --card-line: #26342e; --hover: #19241f;
-  --shadow-xs: 0 1px 2px #00000055;
-  --card-shadow: 0 2px 6px #00000066, 0 12px 28px -14px #00000099;
-  --line-2: #30413a; --rule: #d5e0da;
-  --ink: #eef4f1; --ink-2: #b4c2bc; --ink-3: #82948c;
+  --bg: #0a0f0d; --panel: #111815; --panel-2: #161f1b; --panel-3: #19231f;
+  --raised: #161f1b; --sunken: #0d1310; --hover: #19241f;
+  --line: #1d2823; --line-2: #2c3d36; --card-line: #25342e; --rule: #d5e0da;
+  --ink: #eff5f2; --ink-2: #b2c2bb; --ink-3: #7f938a;
 
-  --accent: #27d190; --accent-fill: #179b68; --accent-hover: #1db379; --on-accent: #04120c; --accent-bg: #102a20;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.36);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.42), 0 4px 12px -4px rgba(0, 0, 0, 0.46);
+  --shadow-md: 0 8px 22px -5px rgba(0, 0, 0, 0.58), 0 16px 36px -14px rgba(0, 0, 0, 0.68);
+  --shadow-lg: 0 20px 48px -10px rgba(0, 0, 0, 0.74), 0 36px 76px -22px rgba(0, 0, 0, 0.84);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), var(--shadow-sm);
+
+  --accent: #27d190; --accent-fill: #179b68; --accent-hover: #1db379; --on-accent: #04120c;
+  --accent-bg: #102e22; --accent-soft: #102e22; --accent-ink: #4de0a4;
   --cache: #34c3a0;
   --attn: #f28c4e; --attn-fill: #d4692b; --attn-hover: #e57736; --on-attn: #140803; --attn-bg: #2b180e;
   --bar: #6b7d75; --bar-live: #27d190;
   --seg-off: #1f2b26; --seg-on: #27d190;
-  --focus: #f28c4e; --scrim: #000000a8; --shadow: #00000080;
+  --focus: #f28c4e; --scrim: rgba(0, 0, 0, 0.68); --shadow: rgba(0, 0, 0, 0.56);
 
   --del-bg: #2a1414; --del-ink: #fca5a5; --del-mark: #ef4444;
   --add-bg: #0f291e; --add-ink: #6ee7b7; --add-mark: #27d190;
@@ -85,12 +110,18 @@
 }
 
 :root[data-density="compact"], :root[data-density="compact"] .app {
-  --radius: 6px; --radius-sm: 4px;
-  --ctrl-h: 29px; --ctrl-sm-h: 26px; --ctrl-lg-h: 36px;
-  --space-1: 4px; --space-2: 7px; --space-3: 10px; --space-4: 16px;
+  --chrome-h: 44px;
+  --radius-sm: 5px; --radius-md: 8px; --radius-lg: 11px;
+  --radius: var(--radius-md);
+  --ctrl-h: 29px; --ctrl-sm-h: 25px; --ctrl-lg-h: 36px;
+  --space-1: 4px; --space-2: 7px; --space-3: 11px; --space-4: 16px;
   --pad-page-x: 20px; --pad-page-y: 12px; --pad-card: 10px;
   --row-pad-y: 7px; --row-pad-x: 12px;
 }
 
-:root[data-text="small"], :root[data-text="small"] .app { --ui-size: 13px; --label-size: 11px; --code-size: 11.5px; }
-:root[data-text="large"], :root[data-text="large"] .app { --ui-size: 16px; --label-size: 13px; --code-size: 13.5px; }
+:root[data-text="small"], :root[data-text="small"] .app {
+  --ui-size: 12.5px; --label-size: 11px; --code-size: 11.5px; --title-size: 26px; --stat-size: 22px;
+}
+:root[data-text="large"], :root[data-text="large"] .app {
+  --ui-size: 15.5px; --label-size: 13px; --code-size: 13.5px; --title-size: 34px; --stat-size: 28px;
+}

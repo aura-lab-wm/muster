@@ -66,13 +66,17 @@ fn image(g: Glyph) -> tauri::Result<Image<'static>> {
     })
 }
 
+fn tooltip_text(raw: &str) -> String {
+    raw.replace("aura-ai", "AURA")
+}
+
 /// Show one state: the image (a template for idle and live, which the menu bar tints; pre-coloured
 /// for needs, whose orange badge a template would flatten), the title and the tooltip.
 fn apply(tray: &TrayIcon, v: &TrayView) -> tauri::Result<()> {
     tray.set_icon(Some(image(v.glyph)?))?;
     tray.set_icon_as_template(v.glyph != Glyph::Needs)?;
     tray.set_title(v.title.as_deref())?;
-    tray.set_tooltip(Some(&v.tooltip))
+    tray.set_tooltip(Some(&tooltip_text(&v.tooltip)))
 }
 
 /// Show, unminimise and focus the main window.
@@ -111,16 +115,16 @@ fn perform_async(app: &AppHandle, action: Action) {
 
 /// The status item with its right-click menu. `blur` is `None` in the windowless selftest.
 fn build_tray(app: &AppHandle, blur: Option<Blur>) -> tauri::Result<TrayIcon> {
-    let open = MenuItem::with_id(app, "open", "Open aura-ai", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open AURA", true, None::<&str>)?;
     let new = MenuItem::with_id(app, "new", "New session", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit aura-ai", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit AURA", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &new, &sep, &quit])?;
     let idle = view(Counts::default());
     TrayIconBuilder::with_id("main")
         .icon(image(idle.glyph)?)
         .icon_as_template(true)
-        .tooltip(&idle.tooltip)
+        .tooltip(&tooltip_text(&idle.tooltip))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, ev| match ev.id().as_ref() {
@@ -356,7 +360,7 @@ mod thaw {
 fn build_popover(app: &tauri::App, port: u16, url: Url, blur: Blur) -> tauri::Result<()> {
     let handle = app.handle().clone();
     let pop = WebviewWindowBuilder::new(app, "menubar", WebviewUrl::External(url))
-        .title("aura-ai")
+        .title("AURA")
         .inner_size(POPOVER.0, POPOVER.1)
         .resizable(false)
         .decorations(false)

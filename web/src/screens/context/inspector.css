@@ -1,20 +1,26 @@
-/* Precision Carbon Session Inspector — Shared Shell, Horizon Ribbon, Dark-Chrome Bezels & Context History (UI 2).
-   Every colour derives strictly from styles/tokens.css. */
+/* Studio Telemetry Session Inspector — Shared Shell, Pill Switcher, Telemetry Readout,
+   Dark-Chrome Bezels & Context History. Every colour derives strictly from styles/tokens.css. */
 
 .ci-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  border-bottom: 2px solid var(--rule);
-  min-height: 36px;
+  gap: 12px 16px;
+  padding-bottom: 8px;
+  border-bottom: 1.5px solid var(--line-2);
+  min-height: 42px;
   flex-wrap: wrap;
 }
 
+/* Sleek pill-tabbed Session inspector switcher inside a recessed track */
 .ci-tabs {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--sunken);
   flex-wrap: wrap;
 }
 
@@ -23,74 +29,136 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 13px 8px;
-  border: 0;
-  border-bottom: 3px solid transparent;
-  margin-bottom: -2px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius) - 2px);
   background: transparent;
   color: var(--ink-2);
-  font: 500 13.5px var(--ui);
+  font: 500 13px/1 var(--ui);
   cursor: pointer;
   white-space: nowrap;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
 }
 
 .ci-tabs button:hover {
   color: var(--ink);
   background: var(--hover);
-  border-radius: 4px 4px 0 0;
 }
 
 .ci-tabs button[aria-current] {
-  color: var(--accent);
+  background: var(--panel);
+  color: var(--ink);
   font-weight: 600;
-  border-bottom-color: var(--accent);
+  border-color: var(--card-line);
+  box-shadow: inset 0 -2px 0 var(--accent), var(--shadow-xs);
 }
 
 .ci-tabs button[data-badge]::after {
   content: attr(data-badge);
-  font: 500 11px/1 var(--code);
-  padding: 2px 5px;
-  border-radius: 3px;
-  background: var(--sunken);
+  font: 600 10.5px/1 var(--code);
+  font-variant-numeric: tabular-nums;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--panel);
   border: 1px solid var(--line);
   color: var(--ink-3);
 }
 
 .ci-tabs button[aria-current][data-badge]::after {
-  background: var(--accent-bg);
-  border-color: var(--accent);
-  color: var(--accent);
-  font-weight: 600;
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line-2));
+  color: var(--accent-ink);
 }
 
-/* Live Context Horizon Pill (keeps Core Sample awareness alive across Trajectory, History & Inventory) */
+/* Live Studio Telemetry Readout (token budget + cache status + provenance across all 4 views) */
 .ci-horizon {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 3px 0 5px;
+  min-height: 30px;
+  padding: 3px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow-xs);
   font-size: 12px;
   color: var(--ink-2);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .ci-mini-tape {
-  width: 148px;
+  width: 112px;
   flex: none;
 }
 
-.ci-mini-tape .cs-tape {
-  height: 12px;
-  border-radius: 2.5px;
+.ci-mini-tape.cs-tape {
+  height: 11px;
+  border-radius: 3px;
 }
 
 .ci-mini-tape .cs-seg {
   font-size: 0;
 }
 
+.ci-budget {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  font: 500 12px/1 var(--code);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+
 .ci-horizon-num {
-  font: 600 12px var(--code);
+  font: 700 12.5px/1 var(--code);
   color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ci-budget-sep {
+  color: var(--ink-3);
+}
+
+.ci-budget-lim {
+  color: var(--ink-2);
+}
+
+.ci-budget-pct b {
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
+.ci-cache-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--sunken);
+  font: 600 11px/1 var(--code);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.ci-cache-badge.active {
+  border-color: color-mix(in srgb, var(--cache) 45%, var(--line-2));
+  color: var(--cache);
+}
+
+.ci-cache-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1.3px solid var(--ink-3);
+  flex: none;
+}
+
+.ci-cache-badge.active .ci-cache-dot {
+  background: var(--cache);
+  border-color: var(--cache);
 }
 
 .ci-prov-tag {
@@ -98,15 +166,16 @@
   align-items: center;
   gap: 5px;
   font-size: 11.5px;
-  color: var(--ink-3);
-  padding-left: 8px;
+  font-weight: 500;
+  color: var(--ink-2);
+  padding-left: 9px;
   border-left: 1px solid var(--line-2);
 }
 
 .sw-solid {
   width: 9px;
   height: 9px;
-  border-radius: 1.5px;
+  border-radius: 2px;
   background: var(--core-fill);
   display: inline-block;
   flex: none;
@@ -115,21 +184,21 @@
 .sw-hatch {
   width: 9px;
   height: 9px;
-  border-radius: 1.5px;
+  border-radius: 2px;
   display: inline-block;
   flex: none;
   background: repeating-linear-gradient(135deg, var(--strata-deposit) 0 2px, var(--strata-deposit-soft) 2px 5px);
   box-shadow: inset 0 0 0 1px var(--strata-deposit);
 }
 
-/* Unified Inspector Scroll Container */
+/* Unified Inspector Scroll Container (keeps exact top/side framing as Overview for zero layout shift) */
 .cx-main.cx-inspecting {
   height: 100%;
   min-height: 0;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   gap: 0;
-  padding-bottom: 0;
+  padding: 12px 20px 0;
   overflow: hidden;
 }
 
@@ -145,7 +214,7 @@
 }
 
 .ci-sections > section {
-  padding: 14px 2px 18px;
+  padding: 16px 2px 22px;
   scroll-margin-top: 0;
 }
 
@@ -165,16 +234,22 @@
 .ci-grid-2,
 .ci-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.94fr) minmax(308px, 0.96fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1.92fr) minmax(320px, 0.98fr);
+  gap: 16px;
   align-items: start;
 }
 
 .ci-stack {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
+}
+
+.ci-grid-2 > .ci-stack:last-child,
+.ci-grid-2 > .ci-bezel {
+  position: sticky;
+  top: 16px;
 }
 
 /* Left Primary Instrument Sheet */
@@ -195,17 +270,17 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  min-height: 40px;
-  padding: 7px 14px;
-  border-bottom: 1.5px solid var(--line-2);
+  min-height: 44px;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--line-2);
   background: var(--panel);
 }
 
 .ci-hd-title {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.005em;
+  font-size: 14.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
   color: var(--ink);
   white-space: nowrap;
 }
@@ -225,13 +300,14 @@
   font-size: 12px;
   color: var(--ink-2);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Inline Stepper Control ([‹] Turn 15 of 24 [›]) */
 .ci-stepper {
   display: inline-flex;
   align-items: center;
-  height: 26px;
+  height: 28px;
   border: 1px solid var(--line-2);
   border-radius: var(--radius-sm);
   background: var(--sunken);
@@ -239,7 +315,7 @@
 }
 
 .ci-stepper button {
-  width: 24px;
+  width: 26px;
   height: 100%;
   border: 0;
   background: transparent;
@@ -249,6 +325,7 @@
   display: grid;
   place-items: center;
   padding: 0;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
 }
 
 .ci-stepper button:hover:not(:disabled) {
@@ -262,9 +339,10 @@
 }
 
 .ci-stepper span {
-  padding: 0 9px;
+  padding: 0 10px;
   border-inline: 1px solid var(--line);
   font: 600 12px var(--code);
+  font-variant-numeric: tabular-nums;
   color: var(--ink);
   white-space: nowrap;
 }
@@ -273,12 +351,13 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 4px;
-  border: 1px solid var(--line);
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-2);
   background: var(--sunken);
-  font: 500 11.5px var(--code);
+  font: 600 11.5px var(--code);
+  font-variant-numeric: tabular-nums;
   color: var(--ink-2);
   white-space: nowrap;
 }
@@ -287,14 +366,13 @@
   border-color: var(--attn);
   background: var(--attn-bg);
   color: var(--attn);
-  font-weight: 600;
 }
 
 .ci-badge.live {
   border-color: var(--accent);
-  background: var(--accent-bg);
-  color: var(--accent);
-  font-weight: 600;
+  background: var(--panel);
+  color: var(--accent-ink);
+  box-shadow: inset 0 -1.5px 0 var(--accent);
 }
 
 /* Dark-Chrome Right Inspection Bezel (.dr-hd heritage) */
@@ -315,9 +393,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 36px;
-  padding: 4px 14px;
-  background: var(--chrome);
+  min-height: 38px;
+  padding: 5px 16px;
+  background: linear-gradient(180deg, var(--chrome-2) 0%, var(--chrome) 100%);
   color: var(--on-chrome);
   border-bottom: 1px solid var(--chrome-line);
 }
@@ -345,20 +423,22 @@
   align-items: center;
   gap: 6px;
   font: 500 11.5px var(--code);
+  font-variant-numeric: tabular-nums;
   color: var(--on-chrome-2);
   flex: none;
 }
 
 .ci-bezel-nav small {
   font: 500 11.5px var(--code);
+  font-variant-numeric: tabular-nums;
   color: var(--on-chrome-2);
 }
 
 .ci-bezel-nav button {
-  width: 21px;
-  height: 21px;
+  width: 22px;
+  height: 22px;
   border: 1px solid var(--chrome-btn-line);
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--chrome-field);
   color: var(--on-chrome-2);
   font: 600 12px/1 var(--ui);
@@ -366,12 +446,13 @@
   display: grid;
   place-items: center;
   padding: 0;
+  transition: border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
 }
 
 .ci-bezel-nav button.ci-bezel-pill {
   width: auto;
-  padding: 0 7px;
-  font: 600 10.5px/1 var(--ui);
+  padding: 0 8px;
+  font: 600 11px/1 var(--ui);
 }
 
 .ci-bezel-nav button:hover:not(:disabled) {
@@ -385,10 +466,10 @@
 }
 
 .ci-bezel-body {
-  padding: 14px 16px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -397,14 +478,14 @@
 .ci-bezel-head h3 {
   margin: 0;
   font-size: 17px;
-  font-weight: 600;
+  font-weight: 650;
   letter-spacing: -0.015em;
   line-height: 1.25;
   color: var(--ink);
 }
 
 .ci-bezel-head p {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   font-size: 12.5px;
   color: var(--ink-2);
   line-height: 1.45;
@@ -413,7 +494,7 @@
 .ci-bezel-submono {
   font: 500 11.5px var(--code);
   color: var(--ink-3);
-  margin-top: 3px;
+  margin-top: 4px;
   display: block;
   overflow-wrap: anywhere;
 }
@@ -422,7 +503,7 @@
 .ci-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
   margin: 0;
 }
 
@@ -432,7 +513,7 @@
 
 .ci-mcell {
   border-top: 2px solid var(--line-2);
-  padding: 6px 2px 2px;
+  padding: 7px 2px 2px;
   min-width: 0;
 }
 
@@ -455,8 +536,9 @@
 }
 
 .ci-mcell dd {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   font: 600 13px/1.25 var(--code);
+  font-variant-numeric: tabular-nums;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
@@ -468,7 +550,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 9px 16px;
+  padding: 10px 18px;
   border-top: 1px solid var(--line);
   background: var(--sunken);
 }
@@ -476,6 +558,7 @@
 .ci-bezel-seq {
   font-size: 11px;
   color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 
 .ci-jump-link {
@@ -485,7 +568,7 @@
   border: 0;
   background: transparent;
   padding: 0;
-  color: var(--accent);
+  color: var(--accent-ink);
   font: 600 12.5px var(--ui);
   cursor: pointer;
 }
@@ -500,7 +583,7 @@
   letter-spacing: 0.03em;
   text-transform: uppercase;
   color: var(--ink-3);
-  margin: 0 0 5px;
+  margin: 0 0 6px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -514,7 +597,7 @@
 
 .ci-codebox {
   margin: 0;
-  padding: 8px 10px;
+  padding: 9px 11px;
   background: var(--sunken);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
@@ -527,10 +610,10 @@
 }
 
 /* ==========================================================================
-   UI 2 · CONTEXT HISTORY & COMPACTION (Strata Curve + Tick Scrubber + Bridge)
+   CONTEXT HISTORY & COMPACTION (Strata Curve + Tick Scrubber + Bridge)
    ========================================================================== */
 .ch-plot-wrap {
-  padding: 8px 14px 4px;
+  padding: 10px 16px 6px;
 }
 
 .ci-plot {
@@ -543,6 +626,7 @@
 .ci-plot text {
   fill: var(--ink-3);
   font: 500 11px var(--code);
+  font-variant-numeric: tabular-nums;
 }
 
 .ci-plot text.strong {
@@ -554,6 +638,7 @@
   fill: var(--horizon);
   font-weight: 700;
   font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .ci-plot path,
@@ -561,12 +646,17 @@
   vector-effect: non-scaling-stroke;
 }
 
+.ch-band {
+  fill: color-mix(in srgb, var(--strata-turn-soft) 72%, transparent);
+}
+
 .ci-grid-base {
   stroke: var(--line-2);
+  stroke-width: 1.25;
 }
 
 .ci-grid {
-  stroke: var(--line);
+  stroke: color-mix(in srgb, var(--line-2) 72%, transparent);
   stroke-dasharray: 2 3;
 }
 
@@ -577,7 +667,7 @@
 .ci-total {
   fill: none;
   stroke: var(--core-fill);
-  stroke-width: 2.2px;
+  stroke-width: 2.3px;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -586,24 +676,53 @@
   fill: none;
   stroke: var(--cache);
   stroke-dasharray: 5 3;
-  stroke-width: 1.6px;
+  stroke-width: 1.7px;
+  stroke-linecap: round;
+}
+
+.ci-pt {
+  fill: var(--panel);
+  stroke: var(--core-fill);
+  stroke-width: 1.5;
+}
+
+.ch-ver-line {
+  stroke: var(--horizon);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 2.5;
+}
+
+.ch-ver-pill {
+  fill: var(--horizon-soft);
+  stroke: var(--horizon);
+  stroke-width: 1.15;
+}
+
+.ch-cliff {
+  stroke: var(--attn);
+  stroke-width: 2;
 }
 
 .ci-cursor {
   stroke: var(--ink-3);
   stroke-dasharray: 2 2;
+  stroke-width: 1.2;
+}
+
+.ci-dot-halo {
+  fill: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 .ci-dot {
   fill: var(--panel);
   stroke: var(--accent);
-  stroke-width: 2.4;
+  stroke-width: 2.5;
 }
 
 .ci-mark {
   fill: var(--attn);
   stroke: var(--panel);
-  stroke-width: 1.2;
+  stroke-width: 1.5;
 }
 
 .ch-leg-line {
@@ -611,6 +730,7 @@
   height: 2.5px;
   background: var(--core-fill);
   display: inline-block;
+  border-radius: 1px;
 }
 
 .ch-leg-cache {
@@ -623,32 +743,33 @@
 .ch-scrubber {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 14px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 9px 16px;
   border-top: 1px solid var(--line);
   background: var(--sunken);
 }
 
 .ch-rail {
   flex: 1;
-  height: 24px;
+  height: 26px;
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  padding: 3px 4px;
+  padding: 3px 5px;
   border: 1px solid var(--line-2);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: var(--panel);
   cursor: pointer;
-  min-width: 80px;
+  min-width: 100px;
 }
 
 .ch-tick {
   flex: 1;
   min-width: 3px;
-  border-radius: 1px;
-  background: var(--seg-off);
-  transition: background var(--dur-1) var(--ease-out);
+  border-radius: 1.5px;
+  background: color-mix(in srgb, var(--line-2) 78%, var(--seg-off));
+  transition: background var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
 }
 
 .ch-tick:hover {
@@ -667,12 +788,12 @@
 /* Unconformity Ledger Table */
 .ch-row {
   width: 100%;
-  min-height: 38px;
+  min-height: 40px;
   display: grid;
-  grid-template-columns: 84px minmax(130px, 1.3fr) 72px minmax(120px, 1.2fr) 86px;
+  grid-template-columns: 90px minmax(130px, 1.3fr) 74px minmax(130px, 1.2fr) 90px;
   column-gap: 10px;
   align-items: center;
-  padding: 6px 14px;
+  padding: 7px 16px;
   border: 0;
   border-bottom: 1px solid var(--line);
   background: transparent;
@@ -680,6 +801,7 @@
   cursor: pointer;
   font: 13px var(--ui);
   color: var(--ink);
+  transition: background var(--dur-1) var(--ease-out);
 }
 
 .ch-row:last-of-type {
@@ -697,13 +819,14 @@
 
 .ch-turn {
   font: 600 12px var(--code);
+  font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
 
 .ch-kind {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   font-weight: 500;
   min-width: 0;
 }
@@ -716,11 +839,13 @@
 
 .ch-time {
   font: 400 12px var(--code);
+  font-variant-numeric: tabular-nums;
   color: var(--ink-3);
 }
 
 .ch-bridge-inline {
   font: 500 12px var(--code);
+  font-variant-numeric: tabular-nums;
   color: var(--ink-2);
   text-align: right;
   white-space: nowrap;
@@ -728,6 +853,7 @@
 
 .ch-delta {
   font: 600 12px var(--code);
+  font-variant-numeric: tabular-nums;
   color: var(--attn);
   text-align: right;
   white-space: nowrap;
@@ -735,27 +861,32 @@
 
 .ch-empty-row {
   margin: 0;
-  padding: 12px 14px;
+  padding: 14px 16px;
   font-size: 12.5px;
   color: var(--ink-3);
 }
 
 .ch-foot-note {
   margin: 0;
-  padding: 8px 14px;
+  padding: 9px 16px;
   border-top: 1px solid var(--line);
 }
 
 /* Before -> After Compaction Bridge */
 .ci-bridge {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 8px 10px;
+  align-items: center;
   margin: 0;
-  padding: 10px 12px;
+  padding: 12px 14px;
   background: var(--sunken);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-2);
   border-radius: var(--radius-sm);
+}
+
+.ci-bridge.is-reported {
+  border-left: 3px solid var(--attn);
 }
 
 .ci-bridge-col {
@@ -766,6 +897,24 @@
   text-align: right;
 }
 
+.ci-bridge-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  color: var(--ink-2);
+  font: 600 12px/1 var(--ui);
+}
+
+.ci-bridge.is-reported .ci-bridge-arrow {
+  border-color: color-mix(in srgb, var(--attn) 50%, var(--line-2));
+  color: var(--attn);
+}
+
 .ci-bridge-lbl {
   font: 600 10.5px/1 var(--ui);
   text-transform: uppercase;
@@ -774,7 +923,7 @@
 }
 
 .ci-bridge-val {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
   font: 700 19px/1.2 var(--code);
   color: var(--ink);
   white-space: nowrap;
@@ -784,38 +933,61 @@
 .ci-bridge-val.unavail {
   color: var(--ink-3);
   font-weight: 500;
-  font-size: 15px;
+  font-size: 14.5px;
 }
 
 .ci-bridge-src {
   display: block;
   font: 400 11px/1.2 var(--ui);
   color: var(--ink-3);
-  margin-top: 2px;
+  margin-top: 3px;
   white-space: nowrap;
 }
 
 .ci-bridge-net {
   grid-column: 1 / -1;
   margin-top: 4px;
-  padding-top: 7px;
+  padding-top: 8px;
   border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ci-bridge-net-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-size: 12px;
   color: var(--ink-2);
 }
 
-.ci-bridge-net b {
+.ci-bridge-net-row b {
   font: 600 12px var(--code);
+  font-variant-numeric: tabular-nums;
   color: var(--attn);
+}
+
+.ci-bridge-track {
+  height: 5px;
+  width: 100%;
+  border-radius: 2px;
+  background: var(--seg-off);
+  overflow: hidden;
+}
+
+.ci-bridge-track > i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--core-fill);
 }
 
 .ci-ev-block {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .ci-ev-block h4 {
@@ -838,10 +1010,10 @@
 
 .ci-ev-list li {
   display: grid;
-  grid-template-columns: 74px minmax(0, 1fr);
+  grid-template-columns: 78px minmax(0, 1fr);
   gap: 8px;
   align-items: baseline;
-  padding: 6px 10px;
+  padding: 7px 10px;
   border-bottom: 1px solid var(--line);
   font-size: 12px;
   color: var(--ink);
@@ -868,7 +1040,7 @@
 }
 
 .ci-ev-tag.ret {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .ci-mini-tbl {
@@ -883,7 +1055,7 @@
   text-transform: uppercase;
   letter-spacing: 0.03em;
   color: var(--ink-3);
-  padding: 4px 4px 5px;
+  padding: 5px 4px 6px;
   border-bottom: 1px solid var(--line-2);
 }
 
@@ -899,9 +1071,10 @@
 }
 
 .ci-mini-tbl td {
-  padding: 5px 4px;
+  padding: 6px 4px;
   border-bottom: 1px solid var(--line);
   font: 500 11.5px var(--code);
+  font-variant-numeric: tabular-nums;
   text-align: right;
   color: var(--ink-2);
 }
@@ -913,6 +1086,7 @@
 
 .ci-hero-num {
   font: 700 28px/1.1 var(--code);
+  font-variant-numeric: tabular-nums;
   letter-spacing: -0.025em;
   color: var(--ink);
 }
@@ -920,7 +1094,7 @@
 .ci-meter-wrap {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
 .ci-sub,
@@ -928,6 +1102,7 @@
   color: var(--ink-3);
   font-size: 12.5px;
   margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .ci-pages {
@@ -935,9 +1110,11 @@
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
-  padding: 8px 14px;
+  padding: 9px 16px;
   border-top: 1px solid var(--line);
+  background: var(--sunken);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--ink-2);
 }
 
@@ -947,9 +1124,16 @@
   border-radius: var(--radius-sm);
   background: var(--panel);
   font: 600 12.5px var(--ui);
-  color: var(--accent);
+  color: var(--accent-ink);
   cursor: pointer;
-  padding: 6px 10px;
+  padding: 6px 11px;
+  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+}
+
+.ci-action:hover:not(:disabled),
+.ci-pages button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--ink-3);
 }
 
 .ci-action.ci-jump-link {
@@ -958,14 +1142,25 @@
   padding: 0;
 }
 
+.ci-action.ci-jump-link:hover {
+  background: transparent;
+}
+
 .ci-pages button:disabled {
   opacity: 0.45;
+  cursor: default;
 }
 
 .ci-embedded-evidence {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+}
+
+@media (max-width: 1120px) {
+  .ci-horizon {
+    display: none;
+  }
 }
 
 @media (max-width: 960px) {
@@ -973,8 +1168,9 @@
   .ci-layout {
     grid-template-columns: minmax(0, 1fr);
   }
-  .ci-horizon {
-    display: none;
+  .ci-grid-2 > .ci-stack:last-child,
+  .ci-grid-2 > .ci-bezel {
+    position: static;
   }
   .ch-row {
     grid-template-columns: 74px minmax(110px, 1fr) auto;

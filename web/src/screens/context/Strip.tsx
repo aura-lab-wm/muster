@@ -16,7 +16,7 @@ const TileRing = memo(function TileRing({ pct, live }: { pct: number | null; liv
     <svg className="mini" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
       <circle className="trk" cx="10" cy="10" r="7.2" fill="none" strokeWidth="2.4" strokeDasharray="2.2 1.5" />
       {pct != null && p > 0 && (
-        <circle className={`arc${live ? " live" : ""}`} cx="10" cy="10" r="7.2" fill="none" strokeWidth="2.4" pathLength="100" strokeDasharray={`${Math.max(4, p)} ${100 - Math.max(4, p)}`} transform="rotate(-90 10 10)" />
+        <circle className={`arc${live ? " live" : ""}`} cx="10" cy="10" r="7.2" fill="none" strokeWidth="2.4" strokeLinecap="round" pathLength="100" strokeDasharray={`${Math.max(4, p)} ${100 - Math.max(4, p)}`} transform="rotate(-90 10 10)" />
       )}
     </svg>
   );

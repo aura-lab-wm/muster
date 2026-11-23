@@ -4,6 +4,7 @@ import { queries, useQuery } from "../../api/query";
 import type { ContextView } from "../../api/types";
 import { filteredRows, groups, inventoryRows, listDocument, rowStats, sameInventoryView, snapshotCount } from "./inventoryModel";
 import type { Group, InventoryRow, Origin } from "./inventoryModel";
+import "./inspector.css";
 import "../../styles/inventory.css";
 
 type Props = { id: string; view: ContextView | null; who: string };
@@ -373,7 +374,7 @@ const RowDetail = memo(function RowDetail({ id, group, who, view, row, origin, a
   const path = file?.item.path || memory?.file.path || row.path;
   const toolCount = mcp?.tools_known ? mcp.tools.length : mcp?.server.tools || row.value;
   const value = group.key === "mcp" ? toolCount : file?.item.tokens ?? row.value;
-  const source = group.key === "mcp" && origin === "aura" ? "Aura" : sourceLabel(origin, who, !!view?.live);
+  const source = group.key === "mcp" && origin === "aura" ? "AURA" : sourceLabel(origin, who, !!view?.live);
   return (
     <div className="ci-bezel-body cinv-detailbody">
       <div className="ci-bezel-head">

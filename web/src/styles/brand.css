@@ -2,7 +2,7 @@
 .bi { display: inline-block; flex: none; vertical-align: -0.22em; margin-right: 7px; }
 .bi-img { object-fit: contain; }
 .bi-mono { background: currentColor; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: center; mask-position: center; -webkit-mask-size: contain; mask-size: contain; }
-.bi-tile { display: inline-grid; place-items: center; background: var(--sunken); color: var(--ink-2); border: 1px solid var(--line-2); border-radius: 4px; font-family: var(--code); font-weight: 600; line-height: 1; letter-spacing: 0; }
+.bi-tile { display: inline-grid; place-items: center; background: var(--panel-2); color: var(--ink-2); border: 1px solid var(--line-2); border-radius: var(--radius-sm); font-family: var(--code); font-weight: 600; line-height: 1; letter-spacing: 0; }
 .bi-glyph { display: inline-grid; place-items: center; color: var(--ink-2); }
 .bi-glyph > svg { display: block; }
 .bi-lg { margin-right: 10px; }

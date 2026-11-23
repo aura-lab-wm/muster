@@ -1,4 +1,19 @@
-/* The loading layouts (components/Skeletons.tsx). Sizes follow the real layouts they stand for. */
+/* Loading skeleton layouts (components/Skeletons.tsx). All colours use tokens.css + color-mix(). */
+.sk-page-wrap { padding: 18px 28px 32px; overflow: auto; flex: 1; min-height: 0; }
+.skel-grp .skel { background: color-mix(in srgb, var(--line-2) 44%, var(--sunken)); }
+.skel-grp .skel::after {
+  background: linear-gradient(
+    105deg,
+    transparent 15%,
+    color-mix(in srgb, var(--panel) 58%, transparent) 45%,
+    color-mix(in srgb, var(--ink) 7%, transparent) 55%,
+    transparent 85%
+  );
+  animation-duration: 1.75s;
+}
+.skel-grp > :nth-child(2n) .skel::after { animation-delay: 140ms; }
+.skel-grp > :nth-child(3n) .skel::after { animation-delay: 260ms; }
+
 .sk-transcript { gap: 8px; }
 .sk-transcript .sk-gap { display: block; height: 14px; }
 .sk-turns { gap: 10px; margin-top: 8px; }
@@ -7,18 +22,44 @@
 .sk-sec:last-child { border-bottom: 0; }
 .sk-routes { gap: 0; }
 .sk-grp { display: grid; }
-.sk-gh { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 16px; margin-top: 2px; border-bottom: 1.5px solid var(--rule); }
+.sk-gh { display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 0 16px; border-bottom: 1px solid var(--line-2); }
 .sk-rt { display: grid; grid-template-columns: 14px minmax(0, 1fr) 92px 100px 180px 56px; column-gap: 12px; align-items: center; height: 30px; padding: 0 16px; min-width: 640px; border-bottom: 1px solid var(--line); }
 .sk-rt .skel:last-child { justify-self: end; }
 .sk-tlist { gap: 0; }
 .sk-tn { display: grid; gap: 8px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .sk-diff { gap: 8px; padding: 14px 16px; }
 .sx-dpane .skel-grp.sk-diff { flex: 1; align-content: start; }
-.sk-sections { gap: 24px; }
-.sk-block { display: grid; }
+
+.sk-sections { gap: 16px; }
+.sk-block { display: grid; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); padding: 0 20px 6px; }
 .sk-block .sk-gh { padding: 0; }
 .sk-row { display: grid; align-content: center; gap: 8px; border-bottom: 1px solid var(--line); }
+.sk-row:last-child { border-bottom: 0; }
 .sk-rows { gap: 0; }
 .sk-rack { gap: 0; }
 .sk-rack .mod { border-bottom: 1px solid var(--line); }
-@media (max-width: 900px) { .sk-rack .rk-row { grid-template-areas: none; grid-template-columns: 34px 20px minmax(0, 1fr); } .sk-rack .rk-row > .skel:nth-child(n+5) { display: none; } }
+
+/* Money & Doctor skeleton silhouettes */
+.sk-money, .sk-doctor { gap: 16px; }
+.sk-hero { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.sk-kpi { display: grid; gap: 10px; padding: 14px 18px; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+.sk-two { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+
+.sk-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 14px 20px; background: var(--panel); border: 1px solid var(--card-line); border-radius: var(--radius); box-shadow: var(--card-shadow); }
+.sk-banner-l { display: flex; align-items: center; gap: 14px; }
+.sk-banner-tx { display: grid; gap: 6px; }
+.sk-banner-r { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sk-dr-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr); gap: 16px; align-items: start; }
+
+@media (max-width: 1120px) {
+  .sk-hero { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sk-two, .sk-dr-cols { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 900px) {
+  .sk-page-wrap { padding: 12px; }
+  .sk-rack .rk-row { grid-template-areas: none; grid-template-columns: 34px 20px minmax(0, 1fr); }
+  .sk-rack .rk-row > .skel:nth-child(n+5) { display: none; }
+}
+@media (max-width: 640px) {
+  .sk-hero { grid-template-columns: minmax(0, 1fr); }
+}

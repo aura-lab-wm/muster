@@ -52,13 +52,16 @@ function EventContent({ row }: { row: TrajectoryEvent }) {
           <span>Compaction transition</span>
           <span>{ch?.trigger ? `${ch.trigger} trigger` : "agent boundary"}</span>
         </div>
-        <dl className="ci-pair ci-bridge">
+        <dl className="ci-pair ci-bridge is-reported">
           <div className="ci-bridge-col">
             <dt className="ci-bridge-lbl">Before</dt>
             <dd className={`ci-bridge-val${before == null ? " unavail" : ""}`}>
               {before == null ? "Unavailable" : before.toLocaleString()}
             </dd>
             <small className="ci-bridge-src">{ch?.before_source === "reported" ? "Agent-reported" : before != null ? "Observed tokens" : "Not reported"}</small>
+          </div>
+          <div className="ci-bridge-arrow" aria-hidden="true">
+            <span>→</span>
           </div>
           <div className="ci-bridge-col after">
             <dt className="ci-bridge-lbl">After</dt>
@@ -68,8 +71,15 @@ function EventContent({ row }: { row: TrajectoryEvent }) {
             <small className="ci-bridge-src">{ch?.after_source === "reported" ? "Agent-reported" : after != null ? "Observed tokens" : "Not reported"}</small>
           </div>
           <div className="ci-bridge-net">
-            <span>{ch?.summarized.length ? `${ch.summarized.length} summary checkpoint` : "Boundary recorded in turn"}</span>
-            <b>{delta != null ? `${delta > 0 ? "+" : "−"}${Math.abs(delta).toLocaleString()} tok` : "Boundary recorded"}</b>
+            <div className="ci-bridge-net-row">
+              <span>{ch?.summarized.length ? `${ch.summarized.length} summary checkpoint` : "Boundary recorded in turn"}</span>
+              <b>{delta != null ? `${delta > 0 ? "+" : "−"}${Math.abs(delta).toLocaleString()} tok` : "Boundary recorded"}</b>
+            </div>
+            {before != null && before > 0 && after != null && (
+              <div className="ci-bridge-track" aria-hidden="true">
+                <i style={{ width: `${Math.max(2, Math.min(100, Math.round((after * 100) / before)))}%` }} />
+              </div>
+            )}
           </div>
         </dl>
       </div>

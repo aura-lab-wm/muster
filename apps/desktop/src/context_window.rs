@@ -24,7 +24,7 @@ pub fn open(app: &AppHandle, port: u16, id: &str) {
         return;
     };
     let _ = WebviewWindowBuilder::new(app, &spec.label, WebviewUrl::External(url))
-        .title(spec.title)
+        .title(spec.title.replace("aura-ai", "AURA"))
         .inner_size(spec.size.0, spec.size.1)
         .min_inner_size(spec.min_size.0, spec.min_size.1)
         .devtools(cfg!(debug_assertions))

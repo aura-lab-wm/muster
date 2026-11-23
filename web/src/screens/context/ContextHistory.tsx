@@ -85,19 +85,34 @@ export const ChangeDetail = memo(function ChangeDetail({
         </div>
       )}
 
-      <dl className="ci-pair ci-bridge">
-        {(["before", "after"] as const).map((side, idx) => (
-          <div key={side} className={`ci-bridge-col${idx === 1 ? " after" : ""}`}>
-            <dt className="ci-bridge-lbl">{side === "before" ? "Before" : "After"}</dt>
-            <dd className={`ci-bridge-val${event[side] == null ? " unavail" : ""}`}>
-              {event[side] == null ? "Unavailable" : num(event[side])}
-            </dd>
-            {event[side] != null && <small className="ci-bridge-src">{totalSource(event[`${side}_source`])}</small>}
-          </div>
-        ))}
+      <dl className={`ci-pair ci-bridge${reported ? " is-reported" : ""}`}>
+        <div className="ci-bridge-col">
+          <dt className="ci-bridge-lbl">Before</dt>
+          <dd className={`ci-bridge-val${event.before == null ? " unavail" : ""}`}>
+            {event.before == null ? "Unavailable" : num(event.before)}
+          </dd>
+          {event.before != null && <small className="ci-bridge-src">{totalSource(event.before_source)}</small>}
+        </div>
+        <div className="ci-bridge-arrow" aria-hidden="true">
+          <span>→</span>
+        </div>
+        <div className="ci-bridge-col after">
+          <dt className="ci-bridge-lbl">After</dt>
+          <dd className={`ci-bridge-val${event.after == null ? " unavail" : ""}`}>
+            {event.after == null ? "Unavailable" : num(event.after)}
+          </dd>
+          {event.after != null && <small className="ci-bridge-src">{totalSource(event.after_source)}</small>}
+        </div>
         <div className="ci-bridge-net">
-          <span>Net window change</span>
-          <b>{netDelta}</b>
+          <div className="ci-bridge-net-row">
+            <span>Net window change</span>
+            <b>{netDelta}</b>
+          </div>
+          {event.before != null && event.before > 0 && event.after != null && (
+            <div className="ci-bridge-track" aria-hidden="true">
+              <i style={{ width: `${Math.max(2, Math.min(100, Math.round((event.after * 100) / event.before)))}%` }} />
+            </div>
+          )}
         </div>
       </dl>
 
@@ -247,7 +262,7 @@ function HistoryChart({
     const rawMax = points.reduce((max, p) => Math.max(max, p.total, p.cache_read ?? 0), 1);
     const ceiling = niceCeiling(rawMax);
     const x = (i: number) => (points.length <= 1 ? 400 : 62 + (i * 676) / Math.max(1, points.length - 1));
-    const y = (n: number) => 174 - (148 * Math.min(n, ceiling)) / ceiling;
+    const y = (n: number) => 176 - (146 * Math.min(n, ceiling)) / ceiling;
     const line = (key: "total" | "cache_read") => {
       if (points.length === 1 && key === "total") {
         const py = y(points[0].total).toFixed(1);
@@ -271,8 +286,8 @@ function HistoryChart({
     const totalLine = line("total");
     const area =
       points.length === 1
-        ? `${totalLine} L738,174 L62,174 Z`
-        : `${totalLine} L${x(points.length - 1).toFixed(1)},174 L${x(0).toFixed(1)},174 Z`;
+        ? `${totalLine} L738,176 L62,176 Z`
+        : `${totalLine} L${x(points.length - 1).toFixed(1)},176 L${x(0).toFixed(1)},176 Z`;
     return { ceiling, x, y, total: totalLine, area, cache: line("cache_read") };
   }, [points]);
 
@@ -297,23 +312,51 @@ function HistoryChart({
 
   const versionMarks = useMemo(() => {
     if (!versions?.length || points.length < 2) return [];
-    const out: { idx: number; label: string }[] = [];
+    const raw: { idx: number; label: string; lineX: number }[] = [];
     for (const v of versions) {
       if (v.n <= 1) continue;
       const idx = v.at_point > 0 && v.at_point < points.length ? v.at_point : points.findIndex((p) => p.turn > v.turn);
-      if (idx > 0) out.push({ idx, label: `v${v.n}` });
+      if (idx > 0) raw.push({ idx, label: `v${v.n}`, lineX: geom.x(idx) });
     }
-    return out;
-  }, [versions, points]);
+    raw.sort((a, b) => a.lineX - b.lineX);
+    let lastRight = -Infinity;
+    return raw.map((vm) => {
+      const w = Math.max(26, vm.label.length * 7.2 + 10);
+      const bx = Math.max(62 + w / 2, Math.min(738 - w / 2, vm.lineX));
+      const showPill = bx - w / 2 >= lastRight + 6;
+      if (showPill) lastRight = bx + w / 2;
+      return { ...vm, showPill, badgeX: bx, badgeW: w };
+    });
+  }, [versions, points, geom]);
 
   const { ceiling, x, y } = geom;
   const p = points[index];
   if (!points.length) return null;
 
+  const firstTurn = points[0].turn;
+  const lastPt = points[points.length - 1];
+  const lastTurn = lastPt.turn;
+  const midIdx = Math.floor(points.length / 2);
+  const midTurn = points[midIdx]?.turn;
+  const midX = x(midIdx);
+  const showMidLabel =
+    points.length > 4 &&
+    midTurn != null &&
+    midTurn !== firstTurn &&
+    midTurn !== lastTurn &&
+    midX >= 185 &&
+    midX <= 615;
+  const endAxisLabel =
+    lastTurn !== firstTurn
+      ? turnLabel(lastTurn)
+      : lastPt.call != null && lastPt.call > 0
+        ? `API call ${lastPt.call}`
+        : `Pt ${points.length}`;
+
   return (
     <div className="ch-plot-wrap">
       <svg
-        viewBox="0 0 760 204"
+        viewBox="0 0 760 208"
         className="ci-plot ch-svg"
         role="img"
         aria-labelledby={id}
@@ -330,7 +373,7 @@ function HistoryChart({
         </title>
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--core-fill)" stopOpacity="0.22" />
+            <stop offset="0%" stopColor="var(--core-fill)" stopOpacity="0.24" />
             <stop offset="100%" stopColor="var(--core-fill)" stopOpacity="0.02" />
           </linearGradient>
         </defs>
@@ -345,11 +388,10 @@ function HistoryChart({
               <rect
                 key={`band-${i}`}
                 x={x1}
-                y={22}
+                y={30}
                 width={Math.max(0, x2 - x1)}
-                height={152}
-                fill="var(--strata-turn-soft)"
-                opacity="0.52"
+                height={146}
+                className="ch-band"
               />
             );
           })}
@@ -373,30 +415,45 @@ function HistoryChart({
         {geom.cache && <path className="ci-cache" d={geom.cache} />}
         <path className="ci-total" d={geom.total} />
 
+        {points.length >= 2 &&
+          points.length <= 45 &&
+          points.map((pt, i) => (
+            <circle
+              key={`pt-${i}`}
+              className="ci-pt"
+              cx={x(i)}
+              cy={y(pt.total)}
+              r="2.2"
+              pointerEvents="none"
+            />
+          ))}
+
         {/* Version horizon markers */}
         {versionMarks.map((vm) => (
           <g key={vm.label}>
+            <title>Context {vm.label}</title>
             <line
-              x1={x(vm.idx)}
-              x2={x(vm.idx)}
-              y1="22"
-              y2="174"
-              stroke="var(--horizon)"
-              strokeWidth="1.4"
-              strokeDasharray="4 2.5"
+              x1={vm.lineX}
+              x2={vm.lineX}
+              y1="25"
+              y2="176"
+              className="ch-ver-line"
             />
-            <rect
-              x={x(vm.idx) - 12}
-              y="8"
-              width="24"
-              height="13"
-              rx="2.5"
-              fill="var(--horizon-soft)"
-              stroke="var(--horizon)"
-            />
-            <text x={x(vm.idx)} y="17.5" textAnchor="middle" className="hor-lbl">
-              {vm.label}
-            </text>
+            {vm.showPill && (
+              <>
+                <rect
+                  x={vm.badgeX - vm.badgeW / 2}
+                  y="6"
+                  width={vm.badgeW}
+                  height="15"
+                  rx="3"
+                  className="ch-ver-pill"
+                />
+                <text x={vm.badgeX} y="16.5" textAnchor="middle" className="hor-lbl">
+                  {vm.label}
+                </text>
+              </>
+            )}
           </g>
         ))}
 
@@ -417,13 +474,14 @@ function HistoryChart({
               <title>
                 {turnLabel(event.turn)} · {changeName(event)}
               </title>
-              {i > 0 && <line x1={cx} x2={cx} y1={prevY} y2={cy} stroke="var(--attn)" strokeWidth="1.8" />}
+              {i > 0 && <line x1={cx} x2={cx} y1={prevY} y2={cy} className="ch-cliff" />}
               <circle cx={cx} cy={cy} r="11" fill="transparent" />
               <rect
-                x={cx - 4}
-                y={cy - 4}
-                width="8"
-                height="8"
+                x={cx - 4.5}
+                y={cy - 4.5}
+                width="9"
+                height="9"
+                rx="1"
                 transform={`rotate(45 ${cx} ${cy})`}
                 className="ci-mark"
               />
@@ -433,28 +491,29 @@ function HistoryChart({
 
         {p && (
           <g pointerEvents="none">
-            <line className="ci-cursor" x1={x(index)} x2={x(index)} y1="22" y2="174" />
-            <circle className="ci-dot" cx={x(index)} cy={y(p.total)} r="5" />
+            <line className="ci-cursor" x1={x(index)} x2={x(index)} y1="25" y2="176" />
+            <circle className="ci-dot-halo" cx={x(index)} cy={y(p.total)} r="8.5" />
+            <circle className="ci-dot" cx={x(index)} cy={y(p.total)} r="4.5" />
           </g>
         )}
 
         {points.length === 1 ? (
           <>
-            <text x="62" y="195">Session start</text>
-            <text x="400" y="195" textAnchor="middle" className="strong">
+            <text x="62" y="197">Session start</text>
+            <text x="400" y="197" textAnchor="middle" className="strong">
               {turnLabel(points[0].turn)} · {num(points[0].total)} tok
             </text>
-            <text x="738" y="195" textAnchor="end">Latest</text>
+            <text x="738" y="197" textAnchor="end">Latest</text>
           </>
         ) : (
           <>
-            <text x="62" y="195">{turnLabel(points[0].turn)}</text>
-            {points.length > 4 && (
-              <text x="400" y="195" textAnchor="middle">
-                {turnLabel(points[Math.floor(points.length / 2)].turn)}
+            <text x="62" y="197">{turnLabel(firstTurn)}</text>
+            {showMidLabel && (
+              <text x={midX} y="197" textAnchor="middle">
+                {turnLabel(midTurn)}
               </text>
             )}
-            <text x="738" y="195" textAnchor="end">{turnLabel(points[points.length - 1].turn)}</text>
+            <text x="738" y="197" textAnchor="end">{endAxisLabel}</text>
           </>
         )}
       </svg>
