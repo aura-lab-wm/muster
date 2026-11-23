@@ -383,29 +383,72 @@ fn parse_versions(versions: &[Value]) -> Vec<ParsedVersion> {
     out
 }
 
+struct MatchedVersion {
+    version: Option<u64>,
+    kind: &'static str,
+    summary: String,
+    shifted_layers: Vec<String>,
+}
+
 fn match_version_horizon(
     parsed_versions: &mut [ParsedVersion],
     turn: usize,
     prev_turn: usize,
     point_n: Option<u64>,
-) -> Option<&mut ParsedVersion> {
-    for ver in parsed_versions.iter_mut() {
+    prev_point_n: Option<u64>,
+) -> Option<MatchedVersion> {
+    let mut matched_indices: Vec<usize> = Vec::new();
+    for (idx, ver) in parsed_versions.iter_mut().enumerate() {
         if ver.consumed {
             continue;
         }
-        let matched = if let (Some(ap), Some(pn)) = (ver.at_point, point_n) {
-            pn > ap
+        if let (Some(ap), Some(pn)) = (ver.at_point, point_n) {
+            if let Some(prev_pn) = prev_point_n {
+                if ap < prev_pn {
+                    // Already preceded the previous point (e.g. pre-Turn-1 at_point: 0):
+                    // retire without leaking onto a later cache-hit turn.
+                    ver.consumed = true;
+                    continue;
+                }
+                if ap < pn {
+                    ver.consumed = true;
+                    matched_indices.push(idx);
+                }
+            } else if ap < pn {
+                ver.consumed = true;
+                if ap > 0 {
+                    matched_indices.push(idx);
+                }
+            }
         } else if let Some(vt) = ver.turn {
-            vt == turn || (vt > prev_turn && vt < turn)
-        } else {
-            false
-        };
-        if matched {
-            ver.consumed = true;
-            return Some(ver);
+            if prev_turn > 0 && vt < prev_turn {
+                ver.consumed = true;
+                continue;
+            }
+            if vt == turn || (vt > prev_turn && vt < turn) {
+                ver.consumed = true;
+                matched_indices.push(idx);
+            }
         }
     }
-    None
+    if matched_indices.is_empty() {
+        return None;
+    }
+    let last = &parsed_versions[*matched_indices.last().unwrap()];
+    let mut merged_layers: Vec<String> = Vec::new();
+    for &idx in &matched_indices {
+        for layer in &parsed_versions[idx].shifted_layers {
+            if !merged_layers.contains(layer) {
+                merged_layers.push(layer.clone());
+            }
+        }
+    }
+    Some(MatchedVersion {
+        version: last.version,
+        kind: last.kind,
+        summary: last.summary.clone(),
+        shifted_layers: merged_layers,
+    })
 }
 
 fn is_ttl_expired(
@@ -557,6 +600,7 @@ pub fn analyze_context_view(
     let mut prev_cache_read: u64 = 0;
     let mut prev_ts_ms: Option<u64> = None;
     let mut prev_turn: usize = 0;
+    let mut prev_point_n: Option<u64> = None;
 
     for (seq, p) in points.iter().enumerate() {
         let turn = p
@@ -622,10 +666,10 @@ pub fn analyze_context_view(
                 )
             }
         } else if let Some(ver) =
-            match_version_horizon(&mut parsed_versions, turn, prev_turn, point_n)
+            match_version_horizon(&mut parsed_versions, turn, prev_turn, point_n, prev_point_n)
         {
             version_num = ver.version;
-            shifted_layers = ver.shifted_layers.clone();
+            shifted_layers = ver.shifted_layers;
             let lbl = if ver.kind == "mcp_toggle" {
                 match ver.version {
                     Some(v) => format!("MCP Toggle (v{v})"),
@@ -637,7 +681,7 @@ pub fn analyze_context_view(
                     None => "Prompt Patch".to_string(),
                 }
             };
-            (ver.kind, lbl, ver.summary.clone())
+            (ver.kind, lbl, ver.summary)
         } else if compacted_flag
             || (prev_total > 0
                 && total_tokens < prev_total
@@ -680,7 +724,7 @@ pub fn analyze_context_view(
                 "Prefix Bust".to_string(),
                 format!("Cached prefix dropped {prev_cache_read} -> {cache_read} tokens"),
             )
-        } else if cache_read == 0 && prev_cache_read == 0 && prev_total > 2_000 {
+        } else if cache_read == 0 {
             (
                 "cache_warm",
                 "Cache Warm".to_string(),
@@ -741,6 +785,7 @@ pub fn analyze_context_view(
         prev_cache_read = cache_read;
         prev_ts_ms = ts_ms;
         prev_turn = turn;
+        prev_point_n = point_n;
     }
 
     let total_calls = events.len();
@@ -1345,5 +1390,79 @@ mod tests {
         assert_eq!(partial_doc.breakpoints[0].status, "cached");
         assert_eq!(partial_doc.breakpoints[1].status, "uncached");
         assert_eq!(partial_doc.breakpoints[2].status, "volatile");
+    }
+
+    #[test]
+    fn multi_edit_and_pre_turn_one_versions_never_leak_onto_later_cache_hits() {
+        let view = json!({
+            "points": [
+                { "n": 1, "turn": 1, "ts_ms": 1_000, "total": 20_000, "cache_read": 0 },
+                { "n": 2, "turn": 2, "ts_ms": 10_000, "total": 22_000, "cache_read": 19_500 },
+                { "n": 3, "turn": 3, "ts_ms": 20_000, "total": 24_000, "cache_read": 21_500 },
+                { "n": 4, "turn": 4, "ts_ms": 30_000, "total": 25_000, "cache_read": 23_000 },
+                { "n": 5, "turn": 5, "ts_ms": 40_000, "total": 26_000, "cache_read": 24_500 },
+                { "n": 6, "turn": 6, "ts_ms": 50_000, "total": 24_000, "cache_read": 6_000 },
+                { "n": 7, "turn": 7, "ts_ms": 60_000, "total": 25_000, "cache_read": 23_500 }
+            ]
+        });
+        let versions = vec![
+            // Pre-Turn-1 edit (at_point: 0) must not leak onto n = 2
+            json!({
+                "n": 1,
+                "reason": "apply",
+                "at_point": 0,
+                "changes": { "system_prompt": { "mode": "append" } },
+                "summary": "pre-start prompt tweak"
+            }),
+            // Two edits between n = 5 and n = 6 must both resolve onto n = 6, never spilling to n = 7
+            json!({
+                "n": 2,
+                "reason": "apply",
+                "at_point": 5,
+                "changes": { "mcp_off": ["github"] },
+                "summary": "disabled github MCP"
+            }),
+            json!({
+                "n": 3,
+                "reason": "apply",
+                "at_point": 5,
+                "changes": { "system_prompt": { "mode": "replace" } },
+                "summary": "trimmed system prompt"
+            }),
+        ];
+
+        let doc = analyze_context_view("no-leak", "claude", None, &view, &versions, 3.0);
+        assert_eq!(doc.events.len(), 7);
+        assert_eq!(doc.events[0].kind, "cache_warm");
+        // n = 2 is a clean cache hit (pre-Turn-1 edit did not leak)
+        assert_eq!(doc.events[1].kind, "cache_hit");
+        assert_eq!(doc.events[1].version, None);
+        // n = 6 attributes latest version v3 with merged shifted layers from v2 + v3
+        assert_eq!(doc.events[5].kind, "prompt_patch");
+        assert_eq!(doc.events[5].version, Some(3));
+        assert!(doc.events[5]
+            .shifted_layers
+            .contains(&"mcp_tools".to_string()));
+        assert!(doc.events[5]
+            .shifted_layers
+            .contains(&"system_prompt".to_string()));
+        // n = 7 is a clean cache hit (v3 did not spill over)
+        assert_eq!(doc.events[6].kind, "cache_hit");
+        assert_eq!(doc.events[6].version, None);
+        assert_eq!(doc.summary.edit_horizon_count, 1);
+    }
+
+    #[test]
+    fn small_prefix_cold_repeat_is_never_cache_hit() {
+        let view = json!({
+            "points": [
+                { "n": 1, "turn": 1, "ts_ms": 1_000, "total": 800, "cache_read": 0 },
+                { "n": 2, "turn": 2, "ts_ms": 5_000, "total": 1_100, "cache_read": 0 }
+            ]
+        });
+        let doc = analyze_context_view("small-cold", "claude", None, &view, &[], 3.0);
+        assert_eq!(doc.events[0].kind, "cache_warm");
+        assert_eq!(doc.events[1].kind, "cache_warm");
+        assert_ne!(doc.events[1].kind, "cache_hit");
     }
 }

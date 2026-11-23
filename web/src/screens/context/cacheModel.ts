@@ -242,9 +242,9 @@ function buildBreakpoints(
     } else if (lastEvent.kind === "compaction_trim") {
       status = runningPrefix < lastEvent.cache_read || lastEvent.cache_read > 0 ? "cached" : "invalidated";
     } else if (lastEvent.kind === "cache_warm") {
-      status = "cached";
+      status = lastEvent.cache_read > 0 && runningPrefix < lastEvent.cache_read ? "cached" : "uncached";
     } else {
-      status = lastEvent.cache_read > 0 && runningPrefix < lastEvent.cache_read ? "cached" : "unmeasured";
+      status = lastEvent.cache_read > 0 && runningPrefix < lastEvent.cache_read ? "cached" : "uncached";
     }
 
     runningPrefix += cat.tokens;

@@ -281,6 +281,35 @@ describe("prefixTokensOf", () => {
     expect(doc.breakpoints).toEqual([]);
     expect(prefixTokensOf(doc)).toBe(18_500);
   });
+
+  it("marks cold-start and partial-hit non-cached static layers as uncached while keeping messages volatile", () => {
+    const coldDoc = deriveCacheDocFromView(
+      "sess-cold",
+      "claude",
+      "claude-sonnet-4",
+      makeView([{ n: 1, turn: 1, t: 0, total: 32_000, cache_read: 0, trimmed: false }]),
+    );
+    const byIdCold = Object.fromEntries(coldDoc.breakpoints.map((b) => [b.id, b.status]));
+    expect(byIdCold.system_prompt).toBe("uncached");
+    expect(byIdCold.system_tools).toBe("uncached");
+    expect(byIdCold.mcp_tools).toBe("uncached");
+    expect(byIdCold.messages).toBe("volatile");
+
+    const partialDoc = deriveCacheDocFromView(
+      "sess-partial",
+      "claude",
+      "claude-sonnet-4",
+      makeView([
+        { n: 1, turn: 1, t: 0, total: 32_000, cache_read: 0, trimmed: false },
+        { n: 2, turn: 2, t: 5_000, total: 32_000, cache_read: 10_000, trimmed: false },
+      ]),
+    );
+    const byIdPartial = Object.fromEntries(partialDoc.breakpoints.map((b) => [b.id, b.status]));
+    expect(byIdPartial.system_prompt).toBe("cached");
+    expect(byIdPartial.system_tools).toBe("cached");
+    expect(byIdPartial.mcp_tools).toBe("uncached");
+    expect(byIdPartial.messages).toBe("volatile");
+  });
 });
 
 describe("simulateCacheLocally", () => {

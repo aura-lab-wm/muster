@@ -605,7 +605,7 @@ export interface CacheLayerBreakpoint {
   tokens: number;
   share_pct: number;
   mutable: boolean;
-  status: "cached" | "invalidated" | "volatile" | "unmeasured";
+  status: "cached" | "invalidated" | "volatile" | "uncached" | "unmeasured";
   source: "measured" | "estimated";
 }
 
@@ -649,6 +649,7 @@ export interface CacheSimTurn {
 
 export interface CacheSimDoc {
   label: string;
+  input_price_per_m?: number;
   current_prefix_tokens: number;
   new_prefix_tokens: number;
   delta_prefix_tokens: number;

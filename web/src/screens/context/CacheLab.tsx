@@ -709,13 +709,21 @@ export function CacheLab({
               label: simLabel,
               doc: res,
             });
-            const baseTurn = res.turns[0];
-            if (res.current_prefix_tokens >= 1000 && baseTurn && baseTurn.baseline_cost_usd >= 0.0001) {
-              const inferred =
-                (baseTurn.baseline_cost_usd * 1_000_000) /
-                (res.current_prefix_tokens * CACHE_READ_MULTIPLIER);
-              if (Number.isFinite(inferred) && inferred > 0) {
-                setSyncedPricePerM(Math.round(inferred * 1000) / 1000);
+            if (
+              typeof res.input_price_per_m === "number" &&
+              Number.isFinite(res.input_price_per_m) &&
+              res.input_price_per_m > 0
+            ) {
+              setSyncedPricePerM(Math.round(res.input_price_per_m * 1000) / 1000);
+            } else {
+              const baseTurn = res.turns[0];
+              if (res.current_prefix_tokens >= 1000 && baseTurn && baseTurn.baseline_cost_usd >= 0.0001) {
+                const inferred =
+                  (baseTurn.baseline_cost_usd * 1_000_000) /
+                  (res.current_prefix_tokens * CACHE_READ_MULTIPLIER);
+                if (Number.isFinite(inferred) && inferred > 0) {
+                  setSyncedPricePerM(Math.round(inferred * 1000) / 1000);
+                }
               }
             }
           }
@@ -974,7 +982,9 @@ export function CacheLab({
                         ? "Invalidated"
                         : bp.status === "volatile"
                           ? "Volatile"
-                          : "Unmeasured";
+                          : bp.status === "uncached"
+                            ? "Uncached"
+                            : "Unmeasured";
                   return (
                     <button
                       key={bp.id}
