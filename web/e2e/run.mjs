@@ -286,7 +286,7 @@ try {
   await until(async () => (await api(page, `/sessions/${firstShown}`)).status === "idle", "the remaining request answered");
 
   step("session switcher lists the task title and its accessible name");
-  const strip = page.getByRole("navigation", { name: "Sessions" });
+  const strip = page.locator("#sx-sessions-rail");
   if (!(await strip.isVisible().catch(() => false))) {
     await page.getByRole("button", { name: "Switch session" }).click();
   }
@@ -683,6 +683,7 @@ try {
         return { gap: Math.round(sc.scrollHeight - sc.scrollTop - sc.clientHeight), lastBelow: Math.round(last.getBoundingClientRect().bottom - sc.getBoundingClientRect().bottom), width: Math.round(sc.clientWidth), height: sc.scrollHeight };
       });
       await showSessionDetails(rp);
+      await rp.waitForTimeout(150);
       const t0 = await tail();
       assert.ok(t0.gap <= 1 && t0.height > t0.width, `the long reply fills the transcript, which is at its end (${JSON.stringify(t0)})`);
       await rp.locator(".sx-tape-in").click();

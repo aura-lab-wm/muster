@@ -84,7 +84,7 @@
 .cs-time .t2 { fill: var(--ink-2); font-weight: 500; }
 .cs-time .tb { font-weight: 600; font-size: 12px; }
 .ot-band { fill: transparent; }
-.ot-band.alt { fill: color-mix(in srgb, var(--strata-turn-soft) 72%, transparent); }
+.ot-band.alt { fill: var(--strata-turn-soft); }
 .ot-bsep { stroke: var(--line-2); stroke-width: 1; stroke-dasharray: 2 3; opacity: .75; }
 .ot-axis { stroke: var(--line-2); stroke-width: 1.2; }
 .ot-gr { stroke: color-mix(in srgb, var(--line-2) 65%, transparent); stroke-width: 1; stroke-dasharray: 2 3; }
