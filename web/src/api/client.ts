@@ -4,7 +4,7 @@ import { KEEP_ENDED } from "../state/history";
 import { normalizeEvents } from "./normalize";
 import type {
   AccountsDoc, AgentsDoc, Billing, Bootstrap, ChangesDoc, ContextChangesReport, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
-  Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, StatusLineView, WsMessage,
+  Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, SetupStateDoc, StatusLineView, UpdateStatusDoc, WsMessage,
 } from "./types";
 
 const BASE = "api/v1";
@@ -257,6 +257,15 @@ export const api = {
   /** Only the width goes to the server; the command is never sent. */
   statusline: (id: string, cols: number) => req<StatusLineView>("GET", `/sessions/${enc(id)}/statusline?cols=${Math.trunc(cols)}`),
   undo: (id: string, turn: number) => req<{ ok: boolean; redo_ref: string; restored?: number; removed?: number }>("POST", `/sessions/${enc(id)}/undo`, { turn }),
+  setupState: () => req<SetupStateDoc>("GET", "/setup/state"),
+  completeSetup: (body: { completed?: boolean; default_cwd?: string; default_agent?: string | null; permission?: "bypass" | "ask" }) =>
+    req<SetupStateDoc>("POST", "/setup/complete", body),
+  connectAccount: (provider: string, api_key: string) => req<SetupStateDoc>("POST", "/accounts/connect", { provider, api_key }),
+  disconnectAccount: (provider: string) => req<SetupStateDoc>("POST", "/accounts/disconnect", { provider }),
+  updateStatus: () => req<UpdateStatusDoc>("GET", "/updates/status"),
+  checkUpdates: () => req<UpdateStatusDoc>("POST", "/updates/check", {}),
+  setUpdatePrefs: (body: { channel?: "stable" | "beta"; auto_check?: boolean }) => req<UpdateStatusDoc>("POST", "/updates/prefs", body),
+  applyUpdate: () => req<UpdateStatusDoc>("POST", "/updates/apply", {}),
 };
 
 // ---- WebSocket ------------------------------------------------------------------------------

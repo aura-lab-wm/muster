@@ -16,6 +16,7 @@ import { useEscape, useExit } from "./overlay";
 import markUrl from "../assets/aura-mark-on-chrome.svg";
 import { go, href, type Screen } from "../route";
 import { preloadScreen } from "../screens/lazy";
+import type { UpdateStatusDoc } from "../api/types";
 import type { Theme } from "../theme";
 
 const NAV: { id: Screen; label: string }[] = [
@@ -24,6 +25,7 @@ const NAV: { id: Screen; label: string }[] = [
   { id: "fleet", label: "Fleet" },
   { id: "money", label: "Money" },
   { id: "doctor", label: "Doctor" },
+  { id: "setup", label: "Accounts" },
 ];
 
 const THEMES: { id: ThemeMode; label: string }[] = [
@@ -238,6 +240,7 @@ export const Chrome = memo(function Chrome(p: {
   cash?: { today: string; todayNote?: string | null; week: Weekly | null };
   permission?: "bypass" | "ask" | null;
   newSession?: boolean;
+  updateAvailable?: { version: string; status: UpdateStatusDoc["status"] } | null;
   extra?: ReactNode;
 }) {
   const active: Screen = p.screen === "start" ? "sessions" : p.screen;
@@ -299,6 +302,36 @@ export const Chrome = memo(function Chrome(p: {
             )}
           </div>
         )}
+        {p.updateAvailable && (() => {
+          const raw = p.updateAvailable.version.trim();
+          const ver = raw ? (raw.startsWith("v") ? raw : `v${raw}`) : "";
+          const ready = p.updateAvailable.status === "ready_to_restart";
+          const downloading = p.updateAvailable.status === "downloading";
+          const label = ready
+            ? (ver ? `Restart ${ver}` : "Restart to update")
+            : downloading
+              ? (ver ? `Downloading ${ver}` : "Downloading update")
+              : (ver ? `Update ${ver}` : "Update available");
+          const title = ready
+            ? `Update ${ver || "ready"} is ready to restart`
+            : downloading
+              ? `Downloading update ${ver}`.trim()
+              : `Update ${ver} available — open Setup & updates`.trim();
+          return (
+            <a
+              className={`chrome-update${ready ? " is-ready" : ""}`}
+              href={href("setup")}
+              title={title}
+              aria-label={title}
+              onPointerEnter={() => preloadScreen("setup")}
+              onFocus={() => preloadScreen("setup")}
+              onPointerDown={() => preloadScreen("setup")}
+            >
+              <i className="upd-dot" aria-hidden="true" />
+              <span>{label}</span>
+            </a>
+          );
+        })()}
         {p.extra}
         <AppearanceControl />
         {p.newSession !== false && (

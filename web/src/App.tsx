@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api/client";
+import type { UpdateStatusDoc } from "./api/types";
 import { BrandIcon } from "./components/BrandIcon";
 import { Chrome } from "./components/Chrome";
 import { Palette, type Cmd } from "./components/Palette";
@@ -34,6 +35,19 @@ function Shell() {
   const [theme] = useTheme();
   const [palette, setPalette] = useState(false);
   const openPalette = useCallback(() => setPalette(true), []);
+  const [updateAvailable, setUpdateAvailable] = useState<{ version: string; status: UpdateStatusDoc["status"] } | null>(null);
+  useEffect(() => {
+    let live = true;
+    api.updateStatus().then((u) => {
+      if (!live || !u) return;
+      if (u.update_available || u.status === "ready_to_restart") {
+        setUpdateAvailable({ version: u.latest_version ?? u.current_version ?? "", status: u.status });
+      } else {
+        setUpdateAvailable(null);
+      }
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, []);
   // `logs` changes with every streamed chunk: the shell reads it only through the inbox selector and, when undo runs, on demand
   const { sessions, boot, toast, say, conn, agents, money } = useStore();
   const getState = useStoreGet();
@@ -152,6 +166,18 @@ function Shell() {
       esc: noop,
     }, desktop ? [] : ["⌘[", "⌘]"]),
     {
+      id: "setup",
+      group: "Setup",
+      label: "Setup, accounts & updates",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flex: "none", color: "var(--ink-2)" }}>
+          <circle cx="8" cy="8" r="2.2" />
+          <path d="M8 1.7v1.5M8 12.8v1.5M1.7 8h1.5M12.8 8h1.5M3.55 3.55l1.06 1.06M11.39 11.39l1.06 1.06M12.45 3.55l-1.06 1.06M4.61 11.39l-1.06 1.06" />
+        </svg>
+      ),
+      run: () => go("setup"),
+    },
+    {
       id: "theme",
       group: "Theme",
       label: theme === "dark" ? "Switch to light theme" : "Switch to dark theme",
@@ -188,10 +214,11 @@ function Shell() {
         folder={cwd ? folder : undefined} branch={branch} status={conn ? undefined : "reconnecting…"} cash={cash}
         permission={permission}
         newSession={screen !== "start"}
+        updateAvailable={updateAvailable}
       />
       {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={openPalette} />}
       {screen === "start" && <StartScreen />}
-      {(screen === "routes" || screen === "fleet" || screen === "money" || screen === "doctor") && <LazyScreen name={screen} />}
+      {(screen === "routes" || screen === "fleet" || screen === "money" || screen === "doctor" || screen === "setup") && <LazyScreen name={screen} />}
       {palette && <Palette cmds={cmds} onClose={() => setPalette(false)} />}
       <ToastStack toast={toast} />
     </div>

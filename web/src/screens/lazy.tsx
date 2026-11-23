@@ -8,6 +8,7 @@ const loaders = {
   fleet: () => import("./Fleet").then((m) => ({ default: m.FleetScreen })),
   money: () => import("./Money").then((m) => ({ default: m.MoneyScreen })),
   doctor: () => import("./Doctor").then((m) => ({ default: m.DoctorScreen })),
+  setup: () => import("./Setup").then((m) => ({ default: m.SetupScreen })),
 };
 
 type Loader = () => Promise<{ default: ComponentType }>;

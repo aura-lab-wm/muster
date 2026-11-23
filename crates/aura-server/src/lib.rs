@@ -15,12 +15,14 @@ mod ctxedit;
 mod history;
 mod live;
 mod money;
+mod onboarding;
 mod recent;
 pub mod report;
 mod security;
 mod statusline;
 pub mod switch;
 mod swr;
+mod updates;
 mod util;
 mod ws;
 
@@ -143,6 +145,8 @@ pub struct AppState {
     pub(crate) close_errors: Mutex<std::collections::VecDeque<(String, String)>>,
     history: Mutex<history::History>,
     pub(crate) cache: Cache,
+    pub(crate) onboarding_lock: Mutex<()>,
+    pub(crate) update_op: tokio::sync::Mutex<()>,
     pub shutdown: watch::Sender<bool>,
 }
 
@@ -295,6 +299,20 @@ fn router(st: Arc<AppState>) -> Router {
         .route("/api/v1/doctor", get(doctor))
         .route("/api/v1/fleet", get(fleet))
         .route("/api/v1/accounts", get(accounts))
+        .route("/api/v1/setup/state", get(onboarding::setup_state))
+        .route("/api/v1/setup/complete", post(onboarding::complete_setup))
+        .route(
+            "/api/v1/accounts/connect",
+            post(onboarding::connect_account),
+        )
+        .route(
+            "/api/v1/accounts/disconnect",
+            post(onboarding::disconnect_account),
+        )
+        .route("/api/v1/updates/status", get(updates::status))
+        .route("/api/v1/updates/check", post(updates::check))
+        .route("/api/v1/updates/prefs", post(updates::prefs))
+        .route("/api/v1/updates/apply", post(updates::apply))
         .route("/api/v1/money", get(money::money))
         .route("/api/v1/sessions", get(sessions).post(create_session))
         .route("/api/v1/sessions/{id}", get(session_detail))
@@ -394,6 +412,8 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
             route_windows: swr::Swr::new(Duration::from_secs(2)),
             tools: swr::Swr::new(Duration::from_secs(20)),
         },
+        onboarding_lock: Mutex::new(()),
+        update_op: tokio::sync::Mutex::new(()),
         shutdown,
     });
     let history = Arc::clone(&st);
