@@ -1,0 +1,792 @@
+//! `aura cache` and `aura patcher`: headless CLI parity for the Cache Inspector and
+//! agent-patcher Bridge (`aura_core::cache_analysis` and `aura_core::patcher_bridge`).
+
+use anyhow::{anyhow, bail, Result};
+use aura_core::cache_analysis::{self, CacheInspectorDoc, CacheSimDoc, CacheSimRequest};
+use aura_core::ctxversion;
+use aura_core::patcher_bridge::{
+    self, PatcherAgentSummary, PatcherOverviewDoc, PatcherPromptBlock, PatcherPromptsDoc,
+};
+use aura_core::registry::Registry;
+use aura_core::sanitize;
+use aura_server::report;
+use clap::Subcommand;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::fmt::Write as _;
+use std::process::ExitCode;
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum CacheCmd {
+    /// Inspect prompt-cache hit ratio, breakpoints, busts, and timeline for a recorded session
+    Inspect {
+        /// A session id, or a prefix of one that matches a single session
+        session: String,
+        /// Override input price in USD per 1M tokens (default: inferred from session model)
+        #[arg(long)]
+        price: Option<f64>,
+    },
+    /// Simulate the bust cost, steady-state savings, and break-even turn of a prefix token delta
+    Simulate {
+        /// Current cached prefix size in tokens
+        #[arg(long)]
+        prefix: u64,
+        /// Signed token delta to apply to the prefix (e.g. -8000 or 4000)
+        #[arg(long, allow_hyphen_values = true)]
+        delta: i64,
+        /// Number of future turns to project
+        #[arg(long, default_value_t = 10)]
+        turns: u32,
+        /// Input price in USD per 1M tokens
+        #[arg(long, default_value_t = 3.0)]
+        price: f64,
+        /// Optional description for the simulated edit
+        #[arg(long)]
+        label: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum PatcherCmd {
+    /// Show agent-patcher status, block counts, live vs stock tokens, savings, and drift per agent
+    Status,
+    /// Show prompt blocks for an agent, sorted by absolute token savings
+    Prompts {
+        /// Agent name (e.g. claude, codex, qwen, kimi, agy, grok)
+        agent: String,
+        /// Maximum number of prompt blocks to display
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+}
+
+fn print_json<T: Serialize>(v: &T) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(v)?);
+    Ok(())
+}
+
+pub fn run_cache(reg: &Registry, action: CacheCmd, json_out: bool) -> Result<ExitCode> {
+    match action {
+        CacheCmd::Inspect { session, price } => inspect(reg, &session, price, json_out),
+        CacheCmd::Simulate {
+            prefix,
+            delta,
+            turns,
+            price,
+            label,
+        } => simulate(prefix, delta, turns, price, label, json_out),
+    }
+}
+
+pub fn run_patcher(action: PatcherCmd, json_out: bool) -> Result<ExitCode> {
+    match action {
+        PatcherCmd::Status => patcher_status(json_out),
+        PatcherCmd::Prompts { agent, limit } => patcher_prompts(&agent, limit, json_out),
+    }
+}
+
+/// Infer a reasonable USD / 1M input token price from the session's reported model when `--price`
+/// is not supplied.
+fn infer_input_price_per_m(model: Option<&str>) -> f64 {
+    let m = model.unwrap_or("").to_ascii_lowercase();
+    if m.contains("opus") {
+        15.0
+    } else if m.contains("haiku") {
+        0.80
+    } else if m.contains("sonnet") {
+        3.0
+    } else if m.contains("gpt-5") || m.contains("o3") || m.contains("o1") || m.contains("codex") {
+        2.50
+    } else if m.contains("gpt-4o-mini") || m.contains("flash") {
+        0.15
+    } else if m.contains("gemini") {
+        1.25
+    } else {
+        3.0
+    }
+}
+
+fn validate_price(price: f64) -> Result<f64> {
+    if !price.is_finite() || price < 0.0 {
+        bail!("--price must be a finite non-negative USD/1M number");
+    }
+    Ok(price)
+}
+
+fn inspect(
+    reg: &Registry,
+    query: &str,
+    price_override: Option<f64>,
+    json_out: bool,
+) -> Result<ExitCode> {
+    let home = aura_core::paths::aura_home();
+    let id = crate::sessions::resolve_session(&home, query)?;
+    let Some(view) = report::session_context(reg, &home, &id) else {
+        bail!("session {id} has no launch row in {}", home.display());
+    };
+    let agent = view["agent"].as_str().unwrap_or("unknown");
+    let model = view["latest"]["model"]
+        .as_str()
+        .or_else(|| view["model"].as_str());
+    let price = match price_override {
+        Some(p) => validate_price(p)?,
+        None => infer_input_price_per_m(model),
+    };
+    let versions: Vec<Value> = ctxversion::load(&home, &id)
+        .iter()
+        .map(|v| {
+            let mut j = serde_json::to_value(v).unwrap_or(Value::Null);
+            j["summary"] = json!(v.changes.summary());
+            j
+        })
+        .collect();
+    let doc = cache_analysis::analyze_context_view(&id, agent, model, &view, &versions, price);
+    if json_out {
+        print_json(&doc)?;
+    } else {
+        print!("{}", format_inspect(&doc));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn simulate(
+    prefix: u64,
+    delta: i64,
+    turns: u32,
+    price: f64,
+    label: Option<String>,
+    json_out: bool,
+) -> Result<ExitCode> {
+    let price = validate_price(price)?;
+    if turns == 0 {
+        bail!("--turns must be at least 1");
+    }
+    let req = CacheSimRequest {
+        delta_prefix_tokens: delta,
+        turns_ahead: Some(turns),
+        label,
+    };
+    let doc = cache_analysis::simulate_manipulation(prefix, price, &req);
+    if json_out {
+        print_json(&doc)?;
+    } else {
+        print!("{}", format_simulate(&doc, price));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn patcher_status(json_out: bool) -> Result<ExitCode> {
+    let doc = patcher_bridge::read_overview();
+    if json_out {
+        print_json(&doc)?;
+    } else {
+        print!("{}", format_patcher_status(&doc));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn patcher_prompts(agent: &str, limit: Option<usize>, json_out: bool) -> Result<ExitCode> {
+    let mut doc = patcher_bridge::read_prompts(agent).map_err(|e| anyhow!(e))?;
+    let total_blocks = doc.blocks.len();
+    sort_and_limit_blocks(&mut doc.blocks, limit);
+    if json_out {
+        print_json(&doc)?;
+    } else {
+        print!("{}", format_patcher_prompts(&doc, total_blocks));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn sort_and_limit_blocks(blocks: &mut Vec<PatcherPromptBlock>, limit: Option<usize>) {
+    blocks.sort_by(|a, b| {
+        b.delta_tokens
+            .unsigned_abs()
+            .cmp(&a.delta_tokens.unsigned_abs())
+            .then_with(|| b.tokens.cmp(&a.tokens))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    if let Some(n) = limit {
+        blocks.truncate(n);
+    }
+}
+
+fn fmt_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.2}M", n as f64 / 1e6)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+fn fmt_signed_tokens(n: i64) -> String {
+    if n == 0 {
+        "0".into()
+    } else if n > 0 {
+        format!("+{}", fmt_tokens(n as u64))
+    } else {
+        format!("-{}", fmt_tokens(n.unsigned_abs()))
+    }
+}
+
+fn fmt_usd(v: f64) -> String {
+    let a = v.abs();
+    let sign = if v < 0.0 { "-" } else { "" };
+    if a == 0.0 {
+        "$0.00".into()
+    } else if a < 0.01 {
+        format!("{sign}${a:.4}")
+    } else {
+        format!("{sign}${a:.2}")
+    }
+}
+
+fn fmt_signed_usd(v: f64) -> String {
+    if v == 0.0 {
+        "$0.00".into()
+    } else if v > 0.0 {
+        format!("+{}", fmt_usd(v))
+    } else {
+        fmt_usd(v)
+    }
+}
+
+fn fmt_ratio_pct(r: f64) -> String {
+    let pct = if (0.0..=1.0).contains(&r) {
+        r * 100.0
+    } else {
+        r
+    };
+    format!("{pct:.1}%")
+}
+
+fn clean_cell(s: &str, max: usize) -> String {
+    sanitize::mask_trunc(s, max)
+}
+
+pub fn format_inspect(doc: &CacheInspectorDoc) -> String {
+    let mut o = String::new();
+    let s = &doc.summary;
+    let _ = writeln!(
+        o,
+        "session {} · {} · {}",
+        clean_cell(&doc.session_id, 64),
+        clean_cell(&doc.agent, 24),
+        doc.model
+            .as_deref()
+            .map(|m| clean_cell(m, 48))
+            .unwrap_or_else(|| "model not named".into())
+    );
+    let _ = writeln!(
+        o,
+        "hit ratio: {} avg ({} latest) · {} API call{}",
+        fmt_ratio_pct(s.avg_hit_ratio),
+        fmt_ratio_pct(s.latest_hit_ratio),
+        s.total_calls,
+        if s.total_calls == 1 { "" } else { "s" }
+    );
+    let _ = writeln!(
+        o,
+        "tokens:    {} cached read · {} cache write",
+        fmt_tokens(s.total_cache_read),
+        fmt_tokens(s.total_cache_write)
+    );
+    let _ = writeln!(
+        o,
+        "events:    {} bust{} · {} TTL expir{} (TTL {}s) · {} edit horizon{}",
+        s.bust_count,
+        if s.bust_count == 1 { "" } else { "s" },
+        s.ttl_expiry_count,
+        if s.ttl_expiry_count == 1 { "y" } else { "ies" },
+        s.ttl_seconds,
+        s.edit_horizon_count,
+        if s.edit_horizon_count == 1 { "" } else { "s" }
+    );
+    let _ = writeln!(
+        o,
+        "cost est:  ~{} saved · ~{} bust cost",
+        fmt_usd(s.estimated_saved_usd),
+        fmt_usd(s.estimated_bust_cost_usd)
+    );
+
+    if !doc.breakpoints.is_empty() {
+        let _ = writeln!(o, "\nBreakpoints");
+        let _ = writeln!(
+            o,
+            "  {:<24} {:>9} {:>7} {:<7} {:<12} SOURCE",
+            "LAYER", "TOKENS", "SHARE", "MUTABLE", "STATUS"
+        );
+        for bp in &doc.breakpoints {
+            let _ = writeln!(
+                o,
+                "  {:<24} {:>9} {:>6.1}% {:<7} {:<12} {}",
+                clean_cell(&bp.label, 24),
+                fmt_tokens(bp.tokens),
+                bp.share_pct,
+                if bp.mutable { "yes" } else { "no" },
+                clean_cell(&bp.status, 12),
+                clean_cell(&bp.source, 24),
+            );
+        }
+    }
+
+    let _ = writeln!(o, "\nTimeline");
+    if doc.events.is_empty() {
+        let _ = writeln!(o, "  no cache timeline events recorded");
+    } else {
+        let _ = writeln!(
+            o,
+            "  {:>4} {:>4} {:<14} {:>8} {:>8} {:>8} {:>6} {:>9} {:>8} LABEL",
+            "SEQ", "TURN", "KIND", "TOTAL", "READ", "WRITE", "HIT%", "DELTA", "BUST$"
+        );
+        for ev in &doc.events {
+            let bust = ev.bust_cost_usd.map(fmt_usd).unwrap_or_else(|| "-".into());
+            let mut note = clean_cell(&ev.label, 40);
+            if !ev.detail.is_empty() {
+                let d = clean_cell(&ev.detail, 48);
+                if note.is_empty() {
+                    note = d;
+                } else {
+                    note = format!("{note} — {d}");
+                }
+            }
+            if let Some(v) = ev.version {
+                let _ = write!(note, " [v{v}]");
+            }
+            if !ev.shifted_layers.is_empty() {
+                let layers: Vec<String> = ev
+                    .shifted_layers
+                    .iter()
+                    .map(|l| clean_cell(l, 20))
+                    .collect();
+                let _ = write!(note, " (shifted: {})", layers.join(", "));
+            }
+            let _ = writeln!(
+                o,
+                "  {:>4} {:>4} {:<14} {:>8} {:>8} {:>8} {:>6} {:>9} {:>8} {}",
+                ev.seq,
+                ev.turn,
+                clean_cell(&ev.kind, 14),
+                fmt_tokens(ev.total_tokens),
+                fmt_tokens(ev.cache_read),
+                fmt_tokens(ev.cache_write),
+                fmt_ratio_pct(ev.hit_ratio),
+                fmt_signed_tokens(ev.delta_cached),
+                bust,
+                note
+            );
+        }
+    }
+    o
+}
+
+pub fn format_simulate(doc: &CacheSimDoc, price_per_m: f64) -> String {
+    let mut o = String::new();
+    let _ = writeln!(
+        o,
+        "cache simulate · {} · prefix {} -> {} ({}) @ ${price_per_m:.2}/1M input",
+        clean_cell(&doc.label, 48),
+        fmt_tokens(doc.current_prefix_tokens),
+        fmt_tokens(doc.new_prefix_tokens),
+        fmt_signed_tokens(doc.delta_prefix_tokens),
+    );
+    let _ = writeln!(
+        o,
+        "1-turn bust cost:           {}",
+        fmt_usd(doc.one_turn_bust_cost_usd)
+    );
+    let _ = writeln!(
+        o,
+        "steady-state savings/turn:  {}",
+        fmt_signed_usd(doc.per_turn_steady_savings_usd)
+    );
+    let _ = writeln!(
+        o,
+        "break-even turn:            {}",
+        doc.break_even_turns
+            .map(|t| format!("turn {t}"))
+            .unwrap_or_else(|| "none".into())
+    );
+    let _ = writeln!(
+        o,
+        "net savings ({} turn{}):     {}",
+        doc.turns.len(),
+        if doc.turns.len() == 1 { "" } else { "s" },
+        fmt_signed_usd(doc.net_savings_over_horizon_usd)
+    );
+    if !doc.turns.is_empty() {
+        let _ = writeln!(o, "\nTurn projection");
+        let _ = writeln!(
+            o,
+            "  {:>4} {:>10} {:>10} {:>11} {:>10} {:>11}",
+            "TURN", "BASELINE", "MODIFIED", "CUM DELTA", "CACHE READ", "CACHE WRITE"
+        );
+        for t in &doc.turns {
+            let _ = writeln!(
+                o,
+                "  {:>4} {:>10} {:>10} {:>11} {:>10} {:>11}",
+                t.turn,
+                fmt_usd(t.baseline_cost_usd),
+                fmt_usd(t.modified_cost_usd),
+                fmt_signed_usd(t.cumulative_delta_usd),
+                fmt_tokens(t.cache_read),
+                fmt_tokens(t.cache_write),
+            );
+        }
+    }
+    o
+}
+
+fn fmt_blocks(a: &PatcherAgentSummary) -> String {
+    if a.blocks_active.is_none() && a.blocks_suppressed.is_none() && a.blocks_edited.is_none() {
+        return "-".into();
+    }
+    let opt = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_else(|| "-".into());
+    format!(
+        "{}/{}/{}",
+        opt(a.blocks_active),
+        opt(a.blocks_suppressed),
+        opt(a.blocks_edited)
+    )
+}
+
+fn fmt_live_stock(a: &PatcherAgentSummary) -> String {
+    match (a.tokens_live, a.tokens_stock) {
+        (Some(l), Some(s)) => format!("{} / {}", fmt_tokens(l), fmt_tokens(s)),
+        (Some(l), None) => format!("{} / -", fmt_tokens(l)),
+        (None, Some(s)) => format!("- / {}", fmt_tokens(s)),
+        (None, None) => "-".into(),
+    }
+}
+
+pub fn format_patcher_status(doc: &PatcherOverviewDoc) -> String {
+    let mut o = String::new();
+    if !doc.installed {
+        let _ = writeln!(o, "agent-patcher: not installed");
+        if let Some(e) = &doc.error {
+            let _ = writeln!(o, "error: {}", clean_cell(e, 160));
+        }
+        return o;
+    }
+    if let Some(bin) = &doc.binary {
+        let _ = writeln!(o, "agent-patcher: {}", clean_cell(bin, 120));
+    }
+    if let Some(e) = &doc.error {
+        let _ = writeln!(o, "warning: {}", clean_cell(e, 160));
+    }
+    if doc.agents.is_empty() {
+        let _ = writeln!(o, "no agents reported");
+        return o;
+    }
+    let _ = writeln!(
+        o,
+        "{:<8} {:<10} {:<14} {:<17} {:>8} DRIFT",
+        "AGENT", "STATE", "BLOCKS A/S/E", "TOKENS LIVE/STK", "SAVED%"
+    );
+    for a in &doc.agents {
+        let saved = a
+            .saved_pct
+            .map(|p| format!("{p:.1}%"))
+            .unwrap_or_else(|| "-".into());
+        let mut drift = a
+            .drift
+            .as_deref()
+            .map(|d| clean_cell(d, 48))
+            .unwrap_or_else(|| "ok".into());
+        if a.cap_ok == Some(false) {
+            drift.push_str(" (over byte cap)");
+        }
+        let _ = writeln!(
+            o,
+            "{:<8} {:<10} {:<14} {:<17} {:>8} {}",
+            clean_cell(&a.agent, 8),
+            clean_cell(&a.state, 10),
+            fmt_blocks(a),
+            fmt_live_stock(a),
+            saved,
+            drift
+        );
+    }
+    o
+}
+
+pub fn format_patcher_prompts(doc: &PatcherPromptsDoc, total_blocks: usize) -> String {
+    let mut o = String::new();
+    let _ = write!(o, "patcher prompts · {}", clean_cell(&doc.agent, 24));
+    if let Some(s) = &doc.summary {
+        let saved = s
+            .saved_pct
+            .map(|p| format!(" · saved {p:.1}%"))
+            .unwrap_or_default();
+        let _ = write!(
+            o,
+            " · {} · blocks A/S/E {} · tokens {}{}",
+            clean_cell(&s.state, 16),
+            fmt_blocks(s),
+            fmt_live_stock(s),
+            saved
+        );
+    }
+    let _ = writeln!(o);
+    if let Some(e) = &doc.error {
+        let _ = writeln!(o, "warning: {}", clean_cell(e, 160));
+    }
+    if doc.blocks.is_empty() {
+        let _ = writeln!(o, "no prompt blocks reported");
+        return o;
+    }
+    let _ = writeln!(
+        o,
+        "{:<24} {:<14} {:<12} {:>8} {:>9} TITLE",
+        "ID", "CATEGORY", "STATUS", "TOKENS", "DELTA"
+    );
+    for b in &doc.blocks {
+        let _ = writeln!(
+            o,
+            "{:<24} {:<14} {:<12} {:>8} {:>9} {}",
+            clean_cell(&b.id, 24),
+            clean_cell(&b.category, 14),
+            clean_cell(&b.status, 12),
+            fmt_tokens(b.tokens),
+            fmt_signed_tokens(b.delta_tokens),
+            clean_cell(&b.title, 48),
+        );
+    }
+    if total_blocks > doc.blocks.len() {
+        let _ = writeln!(
+            o,
+            "showing {} of {} prompt blocks (sorted by absolute savings)",
+            doc.blocks.len(),
+            total_blocks
+        );
+    }
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aura_core::cache_analysis::{
+        CacheLayerBreakpoint, CacheSimTurn, CacheSummary, CacheTimelineEvent,
+    };
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct TestCli {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        cmd: TestRoot,
+    }
+
+    #[derive(Subcommand)]
+    enum TestRoot {
+        Cache {
+            #[command(subcommand)]
+            action: CacheCmd,
+        },
+        Patcher {
+            #[command(subcommand)]
+            action: PatcherCmd,
+        },
+    }
+
+    #[test]
+    fn parses_cache_simulate_with_negative_delta_and_json() {
+        let cli = TestCli::try_parse_from([
+            "aura", "cache", "simulate", "--prefix", "50000", "--delta", "-8000", "--turns", "12",
+            "--price", "15.0", "--json",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        match cli.cmd {
+            TestRoot::Cache {
+                action:
+                    CacheCmd::Simulate {
+                        prefix,
+                        delta,
+                        turns,
+                        price,
+                        label,
+                    },
+            } => {
+                assert_eq!(prefix, 50_000);
+                assert_eq!(delta, -8_000);
+                assert_eq!(turns, 12);
+                assert!((price - 15.0).abs() < 1e-9);
+                assert!(label.is_none());
+            }
+            _ => panic!("expected CacheCmd::Simulate"),
+        }
+    }
+
+    #[test]
+    fn parses_patcher_prompts_with_limit() {
+        let cli = TestCli::try_parse_from([
+            "aura", "patcher", "prompts", "claude", "--limit", "5", "--json",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        match cli.cmd {
+            TestRoot::Patcher {
+                action: PatcherCmd::Prompts { agent, limit },
+            } => {
+                assert_eq!(agent, "claude");
+                assert_eq!(limit, Some(5));
+            }
+            _ => panic!("expected PatcherCmd::Prompts"),
+        }
+    }
+
+    #[test]
+    fn formats_inspect_summary_breakpoints_and_timeline() {
+        let doc = CacheInspectorDoc {
+            session_id: "sess-123".into(),
+            agent: "claude".into(),
+            model: Some("claude-sonnet-4-5".into()),
+            summary: CacheSummary {
+                total_calls: 4,
+                avg_hit_ratio: 0.78,
+                latest_hit_ratio: 0.91,
+                total_cache_read: 120_000,
+                total_cache_write: 28_000,
+                bust_count: 1,
+                ttl_expiry_count: 1,
+                edit_horizon_count: 1,
+                estimated_saved_usd: 0.32,
+                estimated_bust_cost_usd: 0.08,
+                ttl_seconds: 300,
+            },
+            breakpoints: vec![CacheLayerBreakpoint {
+                id: "system".into(),
+                label: "System prompt".into(),
+                tokens: 14_000,
+                share_pct: 42.5,
+                mutable: true,
+                status: "stable".into(),
+                source: "agent".into(),
+            }],
+            events: vec![CacheTimelineEvent {
+                seq: 2,
+                turn: 2,
+                ts_ms: Some(1_700_000_000_000),
+                kind: "bust".into(),
+                label: "Prefix invalidated".into(),
+                detail: "MCP server toggled".into(),
+                total_tokens: 32_000,
+                cache_read: 0,
+                cache_write: 32_000,
+                uncached_input: 500,
+                hit_ratio: 0.0,
+                delta_cached: -24_000,
+                version: Some(2),
+                shifted_layers: vec!["mcp".into()],
+                bust_cost_usd: Some(0.12),
+            }],
+        };
+        let out = format_inspect(&doc);
+        assert!(out.contains("78.0% avg (91.0% latest)"), "{out}");
+        assert!(
+            out.contains("120.0k cached read · 28.0k cache write"),
+            "{out}"
+        );
+        assert!(out.contains("1 bust · 1 TTL expiry (TTL 300s)"), "{out}");
+        assert!(out.contains("System prompt"), "{out}");
+        assert!(out.contains("Prefix invalidated"), "{out}");
+        assert!(out.contains("[v2]"), "{out}");
+        assert!(out.contains("(shifted: mcp)"), "{out}");
+    }
+
+    #[test]
+    fn formats_simulate_output_with_break_even_and_turns() {
+        let doc = CacheSimDoc {
+            label: "Drop 2 MCPs".into(),
+            current_prefix_tokens: 50_000,
+            new_prefix_tokens: 42_000,
+            delta_prefix_tokens: -8_000,
+            one_turn_bust_cost_usd: 0.1575,
+            per_turn_steady_savings_usd: 0.0024,
+            break_even_turns: Some(66),
+            net_savings_over_horizon_usd: -0.1335,
+            turns: vec![CacheSimTurn {
+                turn: 1,
+                baseline_cost_usd: 0.015,
+                modified_cost_usd: 0.1725,
+                cumulative_delta_usd: -0.1575,
+                cache_read: 0,
+                cache_write: 42_000,
+            }],
+        };
+        let out = format_simulate(&doc, 3.0);
+        assert!(out.contains("50.0k -> 42.0k (-8.0k)"), "{out}");
+        assert!(out.contains("1-turn bust cost:"), "{out}");
+        assert!(out.contains("break-even turn:            turn 66"), "{out}");
+        assert!(out.contains("Turn projection"), "{out}");
+    }
+
+    #[test]
+    fn sorts_patcher_prompts_by_absolute_savings_and_limits() {
+        let mut blocks = vec![
+            PatcherPromptBlock {
+                id: "small".into(),
+                title: "Small".into(),
+                category: "core".into(),
+                status: "edited".into(),
+                tokens: 500,
+                delta_tokens: -200,
+            },
+            PatcherPromptBlock {
+                id: "big_cut".into(),
+                title: "Big cut".into(),
+                category: "tools".into(),
+                status: "suppressed".into(),
+                tokens: 0,
+                delta_tokens: -4_500,
+            },
+            PatcherPromptBlock {
+                id: "big_add".into(),
+                title: "Big add".into(),
+                category: "custom".into(),
+                status: "edited".into(),
+                tokens: 2_000,
+                delta_tokens: 1_800,
+            },
+        ];
+        sort_and_limit_blocks(&mut blocks, Some(2));
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].id, "big_cut");
+        assert_eq!(blocks[1].id, "big_add");
+    }
+
+    #[test]
+    fn formats_patcher_status_table() {
+        let doc = PatcherOverviewDoc {
+            installed: true,
+            binary: Some("/Users/test/.local/bin/agent-patcher".into()),
+            error: None,
+            agents: vec![PatcherAgentSummary {
+                agent: "claude".into(),
+                state: "patched".into(),
+                detail: "ok".into(),
+                drift: None,
+                blocks_total: Some(18),
+                blocks_active: Some(10),
+                blocks_suppressed: Some(6),
+                blocks_edited: Some(2),
+                tokens_live: Some(14_200),
+                tokens_stock: Some(22_000),
+                tokens_saved: Some(7_800),
+                saved_pct: Some(35.5),
+                bytes_live: None,
+                bytes_cap: None,
+                cap_ok: Some(true),
+            }],
+        };
+        let out = format_patcher_status(&doc);
+        assert!(out.contains("claude"), "{out}");
+        assert!(out.contains("10/6/2"), "{out}");
+        assert!(out.contains("14.2k / 22.0k"), "{out}");
+        assert!(out.contains("35.5%"), "{out}");
+    }
+}

@@ -2,7 +2,8 @@
 //! `/api/v1/accounts/connect`, `/api/v1/accounts/disconnect`).
 //!
 //! Credentials saved through this module live in `<aura_home>/credentials.json` with `0600`
-//! permissions on Unix. Raw API keys are never returned in HTTP responses or error messages.
+//! permissions on Unix (and the user-profile default ACL on Windows). Raw API keys are never
+//! returned in HTTP responses or error messages.
 
 use crate::api::blocking;
 use crate::util::{bad, err, read_plain_file};
@@ -328,6 +329,15 @@ pub(crate) fn saved_env_vars(aura_home: &Path) -> Vec<(String, String)> {
     out
 }
 
+fn resolve_fallback_cwd(fallback_cwd: &Path) -> String {
+    let raw = fallback_cwd.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." {
+        return aura_core::paths::home().to_string_lossy().into_owned();
+    }
+    trimmed.to_string()
+}
+
 fn build_setup_state_with(
     aura_home: &Path,
     user_home: &Path,
@@ -341,7 +351,7 @@ fn build_setup_state_with(
     let default_cwd = setup
         .default_cwd
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| fallback_cwd.to_string_lossy().into_owned());
+        .unwrap_or_else(|| resolve_fallback_cwd(fallback_cwd));
     let permission = match setup.permission.as_deref() {
         Some("ask") => "ask".to_string(),
         _ => "bypass".to_string(),
@@ -928,5 +938,40 @@ mod tests {
         );
 
         handle.stop().await;
+    }
+
+    #[test]
+    fn supports_windows_paths_and_home_fallback_for_default_cwd() {
+        let aura = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let reg = Registry::builtin().unwrap();
+
+        // Empty or "." fallback resolves to aura_core::paths::home() (USERPROFILE on Windows).
+        let doc_fallback = build_setup_state_with(
+            aura.path(),
+            user.path(),
+            &Env::default(),
+            Path::new("."),
+            |_| None,
+        );
+        assert_eq!(
+            doc_fallback.default_cwd,
+            aura_core::paths::home().to_string_lossy()
+        );
+
+        // Windows drive-letter backslash paths round-trip verbatim through setup.json.
+        let win_cwd = r"C:\Users\alice\Projects\aura-ai";
+        let body: CompleteSetupBody =
+            serde_json::from_value(serde_json::json!({ "default_cwd": win_cwd })).unwrap();
+        save_setup_changes(aura.path(), &reg, body).unwrap();
+
+        let doc = build_setup_state_with(
+            aura.path(),
+            user.path(),
+            &Env::default(),
+            Path::new("."),
+            |_| None,
+        );
+        assert_eq!(doc.default_cwd, win_cwd);
     }
 }

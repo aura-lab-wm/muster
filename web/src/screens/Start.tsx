@@ -286,7 +286,9 @@ export function StartScreen() {
     <main className="st canvas-launch">
       <div className="canvas-center">
         <header className="canvas-hero">
-          <img className="canvas-logo" src={markUrl} alt="" width="34" height="34" />
+          <div className="canvas-emblem" aria-hidden="true">
+            <img className="canvas-logo" src={markUrl} alt="" width="26" height="26" />
+          </div>
           <h1>What are we building?</h1>
         </header>
 
@@ -319,7 +321,11 @@ export function StartScreen() {
               >
                 {selected && <BrandIcon kind="agent" id={selected.name} name={display} size={15} />}
                 <span className="cpill-lbl">{display || "Agent"}</span>
-                <span className="cpill-caret" aria-hidden="true">⌄</span>
+                <span className="cpill-caret" aria-hidden="true">
+                  <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 4.5 6 7.5l3-3" />
+                  </svg>
+                </span>
               </button>
 
               <button
@@ -332,7 +338,11 @@ export function StartScreen() {
                 {route && <BrandIcon kind="model" id={route.model} size={15} />}
                 <span className="cpill-lbl">{route?.model || "Model"}</span>
                 {route && <span className="cpill-tag">{billingLabel(route.billing, boot?.platform)}</span>}
-                <span className="cpill-caret" aria-hidden="true">⌄</span>
+                <span className="cpill-caret" aria-hidden="true">
+                  <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 4.5 6 7.5l3-3" />
+                  </svg>
+                </span>
               </button>
 
               {selected && selected.builds.length > 1 && (
@@ -344,7 +354,11 @@ export function StartScreen() {
                   onClick={() => setPicker("Build")}
                 >
                   <span className="cpill-lbl code">{buildName}</span>
-                  <span className="cpill-caret" aria-hidden="true">⌄</span>
+                  <span className="cpill-caret" aria-hidden="true">
+                  <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 4.5 6 7.5l3-3" />
+                  </svg>
+                </span>
                 </button>
               )}
 

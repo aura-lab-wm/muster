@@ -8,6 +8,7 @@ use aura_core::doctor;
 use aura_core::probe::{self, ProbeOpts};
 use aura_core::registry::Registry;
 mod accounts;
+mod cache_cmd;
 mod ctxedit;
 mod live;
 mod money;
@@ -175,6 +176,20 @@ enum Cmd {
         /// Hard timeout per agent, in seconds
         #[arg(long, default_value_t = 20)]
         timeout: u64,
+    },
+    /// Inspect prompt-cache efficiency and simulate prefix mutations
+    Cache {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: cache_cmd::CacheCmd,
+    },
+    /// Inspect agent-patcher status and prompt-block savings across agents
+    Patcher {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: cache_cmd::PatcherCmd,
     },
 }
 
@@ -512,6 +527,8 @@ fn run() -> Result<ExitCode> {
         }) => return report::session_diff(&session, turn, &path, json),
         Some(Cmd::Sessions { json, action: None }) => return sessions::sessions(json),
         Some(Cmd::Money { since, json }) => return money::money(&since, json),
+        Some(Cmd::Cache { json, action }) => return cache_cmd::run_cache(&reg, action, json),
+        Some(Cmd::Patcher { json, action }) => return cache_cmd::run_patcher(action, json),
         Some(Cmd::Web {
             port,
             cwd,

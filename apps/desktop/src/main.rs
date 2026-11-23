@@ -54,17 +54,30 @@ pub(crate) fn version_banner() -> String {
     )
 }
 
+fn aura_log_dir() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("AURA_HOME").filter(|v| !v.is_empty()) {
+        return Some(std::path::PathBuf::from(p));
+    }
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
+        .or_else(|| {
+            let mut h = std::env::var_os("HOMEDRIVE")?;
+            let p = std::env::var_os("HOMEPATH")?;
+            h.push(p);
+            (!h.is_empty()).then_some(h)
+        });
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
+    home.map(|h| std::path::PathBuf::from(h).join(".aura-ai"))
+}
+
 pub(crate) fn log_startup(line: &str) {
     console::println(line);
-    let dir = std::env::var_os("AURA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .or_else(|| std::env::var_os("USERPROFILE"))
-                .map(|h| std::path::PathBuf::from(h).join(".aura-ai"))
-        });
-    if let Some(dir) = dir {
+    if let Some(dir) = aura_log_dir() {
         let _ = std::fs::create_dir_all(&dir);
         #[cfg(unix)]
         {
@@ -111,6 +124,7 @@ fn main() {
     let running = match server::start() {
         Ok(r) => r,
         Err(e) => {
+            log_startup(&format!("aura-ai startup error: {e}"));
             eprintln!("aura-ai: {e}");
             std::process::exit(1);
         }
@@ -143,7 +157,7 @@ fn main() {
     let app = builder
         .setup(move |app| {
             let main_shown = Arc::new(AtomicBool::new(false));
-            #[allow(unused_variables)]
+            let main_shown_on_load = main_shown.clone();
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("AURA")
                 .inner_size(1440.0, 900.0)
@@ -156,7 +170,7 @@ fn main() {
                 .initialization_script(context_window::INIT_SCRIPT)
                 .on_page_load(move |w, payload| {
                     if matches!(payload.event(), PageLoadEvent::Finished)
-                        && !main_shown.swap(true, Ordering::SeqCst)
+                        && !main_shown_on_load.swap(true, Ordering::SeqCst)
                     {
                         let _ = w.show();
                         let _ = w.set_focus();
@@ -178,6 +192,12 @@ fn main() {
                 })
                 .on_new_window(|_url, _features| NewWindowResponse::Deny)
                 .build()?;
+            context_window::schedule_show_fallback(
+                app.handle().clone(),
+                main.label().to_string(),
+                main_shown,
+                context_window::SHOW_FALLBACK_DELAY,
+            );
             #[cfg(target_os = "macos")]
             {
                 tray::hide_on_close(&main);

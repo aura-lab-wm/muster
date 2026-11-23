@@ -1759,11 +1759,39 @@ function CacheLeft({ agent, startMs, cacheT, ended }: { agent: string; startMs: 
 function SessionRing({ pct: raw, compactAt }: { pct: number; compactAt: number | null }) {
   const p = Math.max(0, Math.min(100, Number.isFinite(raw) ? raw : 0));
   const cmp = compactAt != null ? Math.round(compactAt * 100) : null;
+  const nearCompact = cmp != null && p >= cmp - 6;
   return (
-    <svg className="sx-cring" width="68" height="68" viewBox="0 0 80 80" aria-hidden="true">
-      <circle cx="40" cy="40" r="32" fill="none" stroke="var(--line-2)" strokeWidth="6" strokeDasharray="3.4 2.2" />
-      {p > 0 && <circle cx="40" cy="40" r="32" fill="none" stroke="var(--cache)" strokeWidth="6" pathLength="100" strokeDasharray={`${p} ${100 - p}`} transform="rotate(-90 40 40)" />}
-      {cmp != null && <circle cx="40" cy="40" r="32" fill="none" stroke="var(--attn)" strokeWidth="9.5" pathLength="100" strokeDasharray="1.1 98.9" strokeDashoffset={-(cmp - 0.55)} transform="rotate(-90 40 40)" />}
+    <svg className="sx-cring" width="70" height="70" viewBox="0 0 80 80" aria-hidden="true">
+      <circle cx="40" cy="40" r="32" fill="none" stroke="var(--seg-off)" strokeWidth="5.5" />
+      <circle cx="40" cy="40" r="32" fill="none" stroke="var(--line-2)" strokeWidth="1" strokeDasharray="2.4 3.4" opacity="0.55" />
+      {p > 0 && (
+        <circle
+          cx="40"
+          cy="40"
+          r="32"
+          fill="none"
+          stroke={nearCompact ? "var(--attn)" : "var(--cache)"}
+          strokeWidth="5.5"
+          strokeLinecap="round"
+          pathLength="100"
+          strokeDasharray={`${p} ${100 - p}`}
+          transform="rotate(-90 40 40)"
+        />
+      )}
+      {cmp != null && (
+        <circle
+          cx="40"
+          cy="40"
+          r="32"
+          fill="none"
+          stroke="var(--attn)"
+          strokeWidth="9.5"
+          pathLength="100"
+          strokeDasharray="1.2 98.8"
+          strokeDashoffset={-(cmp - 0.6)}
+          transform="rotate(-90 40 40)"
+        />
+      )}
     </svg>
   );
 }
@@ -1869,11 +1897,20 @@ const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; l
       </div>
       <div className="sx-effort-readout" data-tier={effortTier}>
         <div className="er-top">
-          <span className="er-lbl"><EffortBars bars={effortSpec.bars} />Effort · <b>{effortSpec.shortLabel}</b> <span className="code">({effortSpec.budgetLabel})</span></span>
+          <span className="er-lbl">
+            <EffortBars bars={effortSpec.bars} />
+            <span className="er-name">Effort</span>
+            <span className="er-sep" aria-hidden="true">·</span>
+            <b>{effortSpec.shortLabel}</b>
+          </span>
           <span className="er-ratio code">{thinkShare}% think</span>
         </div>
         <div className="er-bar" aria-hidden="true">
           <i className="th" style={{ width: `${thinkShare}%` }} />
+        </div>
+        <div className="er-sub">
+          <span className="er-sub-k">Budget</span>
+          <span className="er-budget code">{effortSpec.budgetLabel}</span>
         </div>
       </div>
     </div>
@@ -1967,7 +2004,7 @@ const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: Session
           <div className="sx-files">
             {paths.map((p) => {
               const f = files[p];
-              return <div className="sx-file" key={p}><span title={p}>{p.split(/[\\/]/).pop()}</span><span><span className="plus">+{f.added}</span> {f.removed ? <span className="minus">−{f.removed}</span> : null}</span></div>;
+              return <div className="sx-file" key={p}><span className="sx-file-nm" title={p}>{p.split(/[\\/]/).pop()}</span><span className="sx-file-diff"><span className="plus">+{f.added}</span>{f.removed ? <> <span className="minus">−{f.removed}</span></> : null}</span></div>;
             })}
           </div>
           <div className="sx-acts2">

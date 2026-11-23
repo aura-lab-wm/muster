@@ -8,8 +8,8 @@
   height: 32px;
   padding: 0 14px;
   border-top: 1px solid var(--line);
-  background: var(--sunken);
-  border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);
+  background: color-mix(in srgb, var(--sunken) 88%, var(--panel));
+  border-radius: 0 0 13px 13px;
   font-size: 12px;
   line-height: 1;
   color: var(--ink-2);
@@ -41,7 +41,7 @@
 .sx-work-n {
   flex: none;
   padding-left: 12px;
-  border-left: 1px solid var(--line);
+  border-left: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
 }
 .sx-work-n b {
   color: var(--ink);
@@ -76,9 +76,10 @@
   font-size: 10px;
   padding: 1px 5px;
   border: 1px solid var(--line-2);
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--panel);
   color: var(--ink-2);
+  box-shadow: inset 0 -1px 0 var(--line);
 }
 .sx-tri {
   display: inline-block;
@@ -113,7 +114,7 @@
 }
 @keyframes lc-halo {
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 28%, transparent); }
-  50% { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 0%, transparent); }
+  50% { box-shadow: 0 0 0 4.5px color-mix(in srgb, currentColor 0%, transparent); }
 }
 
 .sx-ring-led { animation: lc-spin 5.5s linear infinite; }
@@ -123,52 +124,52 @@
   position: relative;
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr);
-  column-gap: 10px;
+  column-gap: 11px;
   align-items: start;
-  margin: 8px 0 4px;
-  padding: 9px 12px 9px 10px;
-  border-radius: var(--radius-sm);
+  margin: 10px 0 4px;
+  padding: 10px 13px 10px 11px;
+  border-radius: 10px;
   font-variant-numeric: tabular-nums;
   animation: rise-in var(--dur-2) var(--ease-out) both;
   transition: background var(--dur-2) var(--ease-out), border-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
 }
 
 .sx-frontier.is-open {
-  background: linear-gradient(95deg, color-mix(in srgb, var(--accent) 10%, var(--panel)) 0%, var(--sunken) 52%, var(--panel) 100%);
+  background: linear-gradient(96deg, color-mix(in srgb, var(--accent) 10%, var(--panel)) 0%, color-mix(in srgb, var(--sunken) 78%, var(--panel)) 54%, var(--panel) 100%);
   border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line-2));
-  box-shadow: inset 3px 0 0 var(--accent), var(--shadow-xs);
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent), var(--shadow-xs);
 }
 
 .sx-frontier.is-open[data-phase="thinking"] {
-  background: linear-gradient(95deg, color-mix(in srgb, var(--horizon) 12%, var(--panel)) 0%, var(--sunken) 52%, var(--panel) 100%);
+  background: linear-gradient(96deg, color-mix(in srgb, var(--horizon) 12%, var(--panel)) 0%, color-mix(in srgb, var(--sunken) 78%, var(--panel)) 54%, var(--panel) 100%);
   border-color: color-mix(in srgb, var(--horizon) 36%, var(--line-2));
-  box-shadow: inset 3px 0 0 var(--horizon), var(--shadow-xs);
+  box-shadow: inset 3px 0 0 var(--horizon), inset 0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent), var(--shadow-xs);
 }
 
 .sx-frontier.is-open[data-phase="needs_you"],
 .sx-frontier[data-phase="error"] {
-  background: linear-gradient(95deg, color-mix(in srgb, var(--attn) 14%, var(--panel)) 0%, var(--attn-bg) 55%, var(--panel) 100%);
-  border-color: color-mix(in srgb, var(--attn) 65%, var(--line-2));
-  box-shadow: inset 3px 0 0 var(--attn), var(--shadow-xs);
+  background: linear-gradient(96deg, color-mix(in srgb, var(--attn) 14%, var(--panel)) 0%, color-mix(in srgb, var(--attn-bg) 72%, var(--panel)) 56%, var(--panel) 100%);
+  border-color: color-mix(in srgb, var(--attn) 60%, var(--line-2));
+  box-shadow: inset 3px 0 0 var(--attn), inset 0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent), var(--shadow-xs);
 }
 
 .sx-frontier.is-settled {
   grid-template-columns: 18px minmax(0, 1fr);
   column-gap: 8px;
-  padding: 6px 4px 2px 2px;
-  margin: 8px 0 0;
+  padding: 7px 4px 2px 2px;
+  margin: 10px 0 0;
   background: transparent;
   border: 0;
-  border-top: 1px dashed var(--line-2);
+  border-top: 1px dashed color-mix(in srgb, var(--line-2) 82%, transparent);
   border-radius: 0;
   color: var(--ink-3);
 }
 
 .sx-boot-spine {
-  padding: 11px 14px;
-  background: linear-gradient(95deg, color-mix(in srgb, var(--accent) 7%, var(--sunken)) 0%, var(--sunken) 65%, var(--panel) 100%);
+  padding: 12px 15px;
+  background: linear-gradient(96deg, color-mix(in srgb, var(--accent) 7%, var(--sunken)) 0%, color-mix(in srgb, var(--sunken) 85%, var(--panel)) 65%, var(--panel) 100%);
   border: 1px solid var(--line-2);
-  box-shadow: inset 3px 0 0 var(--accent), var(--shadow-xs);
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent), var(--shadow-xs);
 }
 
 .sx-fr-node {
@@ -196,12 +197,12 @@
   width: 17px;
   height: 17px;
   margin-top: 2px;
-  border-color: color-mix(in srgb, var(--accent) 32%, var(--line-2));
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line-2));
   background: color-mix(in srgb, var(--accent) 10%, var(--panel));
   color: var(--accent);
 }
 .sx-frontier.is-settled[data-phase="error"] .sx-fr-node {
-  border-color: color-mix(in srgb, var(--del-mark) 40%, var(--line-2));
+  border-color: color-mix(in srgb, var(--del-mark) 42%, var(--line-2));
   background: var(--del-bg);
   color: var(--del-ink);
 }
@@ -220,7 +221,7 @@
 .sx-boot-body {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -238,7 +239,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 20px;
+  min-height: 21px;
   min-width: 0;
   flex-wrap: wrap;
 }
@@ -248,9 +249,9 @@
   align-items: center;
   height: 20px;
   padding: 0 7px;
-  border-radius: 4px;
+  border-radius: 5px;
   background: color-mix(in srgb, var(--accent) 12%, var(--panel));
-  border: 1px solid color-mix(in srgb, var(--accent) 44%, var(--line-2));
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line-2));
   color: var(--accent);
   font-family: var(--code);
   font-size: 11px;
@@ -313,6 +314,7 @@
   font-size: 11.5px;
   color: var(--ink-3);
   white-space: nowrap;
+  transition: color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
 }
 
 .sx-fr-pill .arr {
@@ -335,15 +337,15 @@
 
 .sx-fr-pill[data-status="active"] {
   color: var(--ink);
-  padding: 1px 7px;
-  border-radius: 4px;
+  padding: 1.5px 8px;
+  border-radius: 5px;
   background: var(--panel);
-  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line-2));
+  border: 1px solid color-mix(in srgb, var(--accent) 44%, var(--line-2));
   box-shadow: var(--shadow-xs);
 }
 
 .sx-frontier[data-phase="thinking"] .sx-fr-pill[data-status="active"] {
-  border-color: color-mix(in srgb, var(--horizon) 45%, var(--line-2));
+  border-color: color-mix(in srgb, var(--horizon) 46%, var(--line-2));
 }
 
 .sx-fr-pill[data-status="active"] .s-dot {
@@ -427,6 +429,7 @@
   color: var(--ink-2);
   white-space: nowrap;
   flex: none;
+  font-variant-numeric: tabular-nums;
 }
 
 .sx-fr-tele .t-item {
@@ -472,7 +475,7 @@
 .sx-fr-ticker .tk-bar {
   width: 2px;
   height: 11px;
-  border-radius: 1px;
+  border-radius: 999px;
   background: var(--accent);
   flex: none;
 }

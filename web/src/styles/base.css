@@ -1,16 +1,67 @@
-/* Reset, root layout and shared primitives (.chip .btn .lbl .meter .code .glyph, focus ring, sr-only).
+/* Reset, root layout, cross-platform scrollbars and shared primitives (.chip .btn .lbl .meter .code .glyph).
    Colours only from tokens.css. */
 html, body, #root { height: 100%; margin: 0; }
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
 body { overflow: hidden; background: var(--bg); }
 *, *::before, *::after { box-sizing: border-box; }
+
+/* Ultra-refined cross-platform scrollbars (macOS + Windows WebView2 + Firefox) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--line-2) 85%, transparent) transparent;
+}
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--line-2) 88%, transparent);
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+*::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--ink-3) 84%, transparent);
+}
+*::-webkit-scrollbar-thumb:active {
+  background-color: var(--ink-3);
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--ink);
+}
+
 .app {
-  height: 100vh; display: grid; grid-template-rows: var(--chrome-h, 50px) minmax(0, 1fr); background: var(--bg); color: var(--ink);
-  font-family: var(--ui); font-size: var(--ui-size); line-height: 1.45; font-variant-numeric: tabular-nums; overflow: hidden; -webkit-font-smoothing: antialiased;
+  height: 100vh;
+  display: grid;
+  grid-template-rows: var(--chrome-h, 48px) minmax(0, 1fr);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--ui);
+  font-size: var(--ui-size);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 .app :where(button, input, textarea, select) { font-family: inherit; color: inherit; }
 .app a { color: var(--accent-ink); }
 .app :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.app .chrome :focus-visible { outline-color: var(--chrome-attn); }
+.app .chrome :focus-visible { outline-color: var(--chrome-accent); }
 .app .chrome .app-pop :focus-visible { outline-color: var(--focus); }
 @media (prefers-reduced-motion: reduce) { .app *, .app *::before, .app *::after { animation: none !important; transition: none !important; } }
 @keyframes pulse { 50% { opacity: .4; } }
@@ -33,14 +84,14 @@ code.c { font-size: var(--code-size); padding: 1px 6px; background: var(--sunken
 .chip.gpu  { color: var(--gpu-ink);  border-color: var(--gpu-line);  background: var(--gpu-bg); }
 .chip.mac  { color: var(--mac-ink);  border-color: var(--mac-line);  background: var(--mac-bg); }
 
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: var(--ctrl-h); padding: 0 13px; border: 1px solid var(--line-2); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); font-family: var(--ui); font-weight: 600; font-size: calc(var(--ui-size) - 1px); box-shadow: var(--shadow-xs); cursor: pointer; white-space: nowrap; transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: var(--ctrl-h); padding: 0 13px; border: 1px solid var(--line-2); border-radius: var(--radius-sm); background: var(--panel); color: var(--ink); font-family: var(--ui); font-weight: 600; font-size: calc(var(--ui-size) - 1px); box-shadow: var(--shadow-xs); cursor: pointer; white-space: nowrap; transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out); }
 .btn kbd { font-size: 10.5px; font-weight: 500; opacity: .88; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, currentColor 12%, transparent); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
-.btn:hover:not(:disabled) { background: var(--hover); border-color: var(--ink-3); }
+.btn:hover:not(:disabled) { background: var(--hover); border-color: color-mix(in srgb, var(--ink-3) 65%, var(--line-2)); }
 .btn:active:not(:disabled) { transform: translateY(.5px); }
-.btn.fill { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 18%, transparent), var(--shadow-xs); }
+.btn.fill { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 20%, transparent), var(--shadow-xs); }
 .btn.fill:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
-.btn.attn { background: var(--attn-fill); border-color: var(--attn-fill); color: var(--on-attn); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-attn) 16%, transparent), var(--shadow-xs); }
+.btn.attn { background: var(--attn-fill); border-color: var(--attn-fill); color: var(--on-attn); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-attn) 18%, transparent), var(--shadow-xs); }
 .btn.attn:hover:not(:disabled) { background: var(--attn-hover); border-color: var(--attn-hover); }
 .btn.quiet { border-color: var(--line); background: transparent; box-shadow: none; }
 .btn.quiet:hover:not(:disabled) { background: var(--hover); border-color: var(--line-2); }
@@ -136,7 +187,7 @@ code.c { font-size: var(--code-size); padding: 1px 6px; background: var(--sunken
 .sl-mark { width: 8px; height: 8px; border-radius: 50%; border: 1.5px dashed var(--on-chrome-3); flex: none; }
 
 /* Command palette & frosted dialog polish (Light + Dark) */
-.scrim { backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); }
+.scrim { backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
 .app .dlg.pal { border: 1px solid var(--line-2); border-radius: var(--radius-lg); background: var(--raised); box-shadow: var(--shadow-lg), 0 0 0 1px color-mix(in srgb, var(--ink) 5%, transparent); }
 .app .pal .pin { border-bottom-color: var(--line); }
 .app .pal .pin:focus-within { box-shadow: inset 0 -2px 0 var(--accent); }
@@ -153,9 +204,9 @@ code.c { font-size: var(--code-size); padding: 1px 6px; background: var(--sunken
 /* Floating toast stack (sharp in both Light and Dark themes) */
 .toasts { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 60; display: flex; flex-direction: column-reverse; align-items: center; gap: 8px; pointer-events: none; max-width: calc(100vw - 32px); }
 .toast { display: inline-flex; align-items: center; gap: 9px; padding: 9px 15px; background: var(--chrome); color: var(--on-chrome); border: 1px solid var(--chrome-btn-line); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); font-size: 13.5px; font-weight: 600; animation: rise-in var(--dur-3) var(--ease-out) both; pointer-events: auto; }
-.toast-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--chrome-accent); box-shadow: 0 0 8px color-mix(in srgb, var(--chrome-accent) 60%, transparent); flex: none; }
+.toast-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--chrome-accent); box-shadow: 0 0 8px color-mix(in srgb, var(--chrome-accent) 50%, transparent); flex: none; }
 :is(.t-dark, [data-theme="dark"]) .toast { background: var(--panel-3); color: var(--ink); border-color: var(--line-2); box-shadow: var(--shadow-lg), inset 0 1px 0 color-mix(in srgb, var(--ink) 6%, transparent); }
-:is(.t-dark, [data-theme="dark"]) .toast-dot { background: var(--accent); box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent); }
+:is(.t-dark, [data-theme="dark"]) .toast-dot { background: var(--accent); box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 50%, transparent); }
 .toast-n { font-variant-numeric: tabular-nums; color: var(--on-chrome-2); margin-left: 4px; }
 :is(.t-dark, [data-theme="dark"]) .toast-n { color: var(--ink-2); }
 .toast.out { animation: fade-out var(--dur-2) var(--ease-out) both; }
@@ -191,7 +242,7 @@ code.c { font-size: var(--code-size); padding: 1px 6px; background: var(--sunken
 .st .kv b .who-a { white-space: normal; }
 
 .picker-sheet { width: min(700px, calc(100vw - 32px)); max-height: min(80dvh, 820px); padding: 0; border: 1px solid var(--line-2); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); background: var(--panel); color: var(--ink); overflow: hidden; }
-.picker-sheet::backdrop { background: var(--scrim); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); }
+.picker-sheet::backdrop { background: var(--scrim); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); }
 .picker-inner { display: flex; flex-direction: column; max-height: inherit; }
 .picker-inner > header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .picker-inner h2 { margin: 0; font-size: calc(var(--ui-size) + 1px); font-weight: 600; line-height: 1.375; }

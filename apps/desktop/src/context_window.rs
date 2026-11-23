@@ -7,16 +7,41 @@
 use crate::tray_logic::{context_window, main_nav_allowed};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::window::Color;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 /// Neutral graphite canvas (`#0c0d10`) used as the native WebView backing color so windows never
-/// flash bright white while loading on macOS.
+/// flash bright white while loading on macOS (WKWebView), Windows (WebView2), or Linux (WebKitGTK).
 pub(crate) const WINDOW_BG: Color = Color(12, 13, 16, 255);
 
-/// Runs via WKUserScript before the document's first paint: marks the desktop shell and applies
-/// the saved/system theme synchronously so neither main nor Context windows flash between themes.
+/// Maximum time a newly created hidden window waits for `PageLoadEvent::Finished` before being
+/// shown unconditionally so a WebView2 / WebKit load-event quirk can never leave the app invisible.
+pub(crate) const SHOW_FALLBACK_DELAY: Duration = Duration::from_millis(2500);
+
+/// Schedule a one-shot fallback timer that reveals `label` if `PageLoadEvent::Finished` has not
+/// already triggered within `delay`.
+pub(crate) fn schedule_show_fallback(
+    app: AppHandle,
+    label: String,
+    shown: Arc<AtomicBool>,
+    delay: Duration,
+) {
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        if !shown.swap(true, Ordering::SeqCst) {
+            if let Some(w) = app.get_webview_window(&label) {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }
+    });
+}
+
+/// Runs before the document's first paint (WKUserScript / WebView2 AddScriptToExecuteOnDocumentCreated):
+/// marks the desktop shell and applies the saved/system theme synchronously so neither main nor
+/// Context windows flash between themes.
 pub(crate) const INIT_SCRIPT: &str = r#"(function(){
   window.__auraShell = 'desktop';
   try {
@@ -46,7 +71,8 @@ pub fn open(app: &AppHandle, port: u16, id: &str) {
         return;
     };
     let shown = Arc::new(AtomicBool::new(false));
-    let _ = WebviewWindowBuilder::new(app, &spec.label, WebviewUrl::External(url))
+    let shown_on_load = shown.clone();
+    if WebviewWindowBuilder::new(app, &spec.label, WebviewUrl::External(url))
         .title(spec.title.replace("aura-ai", "AURA"))
         .inner_size(spec.size.0, spec.size.1)
         .min_inner_size(spec.min_size.0, spec.min_size.1)
@@ -57,7 +83,7 @@ pub fn open(app: &AppHandle, port: u16, id: &str) {
         .initialization_script(INIT_SCRIPT)
         .on_page_load(move |w, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished)
-                && !shown.swap(true, Ordering::SeqCst)
+                && !shown_on_load.swap(true, Ordering::SeqCst)
             {
                 let _ = w.show();
                 let _ = w.set_focus();
@@ -65,7 +91,11 @@ pub fn open(app: &AppHandle, port: u16, id: &str) {
         })
         .on_navigation(move |u| main_nav_allowed(u, port))
         .on_new_window(|_url, _features| NewWindowResponse::Deny)
-        .build();
+        .build()
+        .is_ok()
+    {
+        schedule_show_fallback(app.clone(), spec.label, shown, SHOW_FALLBACK_DELAY);
+    }
 }
 
 /// Off the event-loop callback that asked (a window is built from another thread).

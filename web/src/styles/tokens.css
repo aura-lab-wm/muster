@@ -1,10 +1,10 @@
 /* AURA Studio tokens: the ONE place with colour literals. Every stylesheet and TSX style uses var(--...).
-   Default theme follows macOS System (Dark graphite/obsidian on Dark macOS, clean neutral Studio on Light macOS).
+   Default theme follows OS System preference (Deep Graphite/Obsidian on Dark, Clean Neutral Studio on Light).
    Personalization sets data-theme, data-density and data-text on <html> without re-rendering React. */
 
 :root, .app {
-  --ui: "Geist Sans", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --code: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ui: "Geist Sans", "Geist", "Inter", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --code: "Geist Mono", "JetBrains Mono", "SF Mono", "Cascadia Code", "Cascadia Mono", Consolas, Menlo, ui-monospace, monospace;
   --ui-size: 14px; --label-size: 12px; --code-size: 12.5px; --title-size: 28px; --stat-size: 24px;
   --label-track: .015em; --display-weight: 600;
 
@@ -17,27 +17,27 @@
   --pad-page-x: 28px; --pad-page-y: 20px; --pad-card: 16px;
   --row-pad-y: 12px; --row-pad-x: 18px;
 
-  --dur-1: 120ms; --dur-2: 150ms; --dur-3: 180ms;
-  --ease-out: cubic-bezier(.2, .7, .2, 1);
+  --dur-1: 120ms; --dur-2: 160ms; --dur-3: 210ms;
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
   --rise: 5px;
 
-  /* Light Studio top chrome (harmonized neutral surface — no harsh black clash) */
-  --chrome: #f1f3f6; --chrome-2: #f7f8fa; --on-chrome: #111827; --on-chrome-2: #4b5563; --on-chrome-3: #6b7280;
-  --chrome-line: #e2e6ec; --chrome-accent: #059669; --chrome-attn: #d97706;
-  --chrome-field: #ffffff; --chrome-field-line: #d5dbe4; --chrome-btn-line: #d0d7e2; --chrome-active: #ffffff;
-  --chrome-shadow: 0 1px 0 rgba(15, 23, 42, 0.04);
-  --chrome-field-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+  /* Light Studio top chrome (harmonized neutral surface — sculpted native macOS/Windows header) */
+  --chrome: #f4f6f9; --chrome-2: #fafbfc; --on-chrome: #0f172a; --on-chrome-2: #475569; --on-chrome-3: #64748b;
+  --chrome-line: #e2e6ee; --chrome-accent: #059669; --chrome-attn: #d97706;
+  --chrome-field: #ffffff; --chrome-field-line: #d8dee8; --chrome-btn-line: #cfd6e2; --chrome-active: #ffffff;
+  --chrome-shadow: 0 1px 0 rgba(15, 23, 42, 0.04), 0 3px 10px -6px rgba(15, 23, 42, 0.06);
+  --chrome-field-shadow: inset 0 1px 1.5px rgba(15, 23, 42, 0.03), 0 1px 0 rgba(255, 255, 255, 0.85);
 
   /* Clean Neutral Light Studio surfaces */
-  --bg: #f7f8fa; --panel: #ffffff; --panel-2: #f3f5f8; --panel-3: #eef1f5;
-  --raised: #ffffff; --sunken: #f3f5f8; --hover: #eef1f5;
-  --line: #e6e9ef; --line-2: #d2d8e2; --card-line: #dce1ea; --rule: #111827;
-  --ink: #111827; --ink-2: #4b5563; --ink-3: #6b7280;
+  --bg: #f7f8fa; --panel: #ffffff; --panel-2: #f3f5f8; --panel-3: #eceff4;
+  --raised: #ffffff; --sunken: #f3f5f8; --hover: #eef1f6;
+  --line: #e6e9f0; --line-2: #d3d9e4; --card-line: #dde2eb; --rule: #0f172a;
+  --ink: #0f172a; --ink-2: #475569; --ink-3: #64748b;
 
-  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 3px 10px -3px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 8px 24px -6px rgba(15, 23, 42, 0.08), 0 18px 38px -16px rgba(15, 23, 42, 0.12);
-  --shadow-lg: 0 18px 44px -10px rgba(15, 23, 42, 0.14), 0 32px 68px -20px rgba(15, 23, 42, 0.20);
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.045), 0 0 0 1px rgba(15, 23, 42, 0.02);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px -4px rgba(15, 23, 42, 0.07);
+  --shadow-md: 0 6px 20px -6px rgba(15, 23, 42, 0.08), 0 18px 40px -16px rgba(15, 23, 42, 0.12);
+  --shadow-lg: 0 16px 40px -10px rgba(15, 23, 42, 0.14), 0 32px 68px -20px rgba(15, 23, 42, 0.20);
   --card-shadow: var(--shadow-sm);
 
   /* Restrained emerald accent (active & primary actions only) */
@@ -47,7 +47,7 @@
   --attn: #c2410c; --attn-fill: #ea580c; --attn-hover: #c2410c; --on-attn: #ffffff; --attn-bg: #fff7ed;
   --bar: #94a3b8; --bar-live: #10b981;
   --seg-off: #e2e8f0; --seg-on: #10b981;
-  --focus: #10b981; --scrim: rgba(15, 23, 42, 0.45); --shadow: rgba(15, 23, 42, 0.16);
+  --focus: #10b981; --scrim: rgba(15, 23, 42, 0.42); --shadow: rgba(15, 23, 42, 0.16);
 
   --del-bg: #fef2f2; --del-ink: #991b1b; --del-mark: #dc2626;
   --add-bg: #ecfdf5; --add-ink: #065f46; --add-mark: #059669;
@@ -71,24 +71,24 @@
   --preview-chrome: #111318; --preview-accent: #34d399;
 }
 
-/* Deep Neutral Graphite / Obsidian Dark Studio (default on Dark macOS) */
+/* Deep Neutral Graphite / Obsidian Dark Studio (default on Dark OS) */
 :root[data-theme="dark"], :root.t-dark, :root[data-theme="dark"] .app, .app.t-dark {
-  --chrome: #0e1014; --chrome-2: #12151b; --on-chrome: #f3f4f6; --on-chrome-2: #9ca3af; --on-chrome-3: #6b7280;
-  --chrome-line: #1e222b; --chrome-accent: #34d399; --chrome-attn: #f59e0b;
-  --chrome-field: #161921; --chrome-field-line: #262b36; --chrome-btn-line: #2c3240; --chrome-active: #1b1f29;
-  --chrome-shadow: 0 1px 0 rgba(255, 255, 255, 0.03), 0 4px 16px -6px rgba(0, 0, 0, 0.55);
-  --chrome-field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.36);
+  --chrome: #0d0f13; --chrome-2: #11141a; --on-chrome: #f3f4f6; --on-chrome-2: #9ca3af; --on-chrome-3: #6b7280;
+  --chrome-line: #1d212b; --chrome-accent: #34d399; --chrome-attn: #f59e0b;
+  --chrome-field: #141821; --chrome-field-line: #242936; --chrome-btn-line: #2b3140; --chrome-active: #1a1f2b;
+  --chrome-shadow: 0 1px 0 rgba(255, 255, 255, 0.025), 0 6px 18px -8px rgba(0, 0, 0, 0.62);
+  --chrome-field-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.42);
 
   --bg: #0c0d10; --panel: #12141a; --panel-2: #171a22; --panel-3: #1c202a;
-  --raised: #171a22; --sunken: #0f1116; --hover: #1c202a;
-  --line: #1e222b; --line-2: #2a303d; --card-line: #232833; --rule: #e5e7eb;
-  --ink: #f3f4f6; --ink-2: #a1a8b8; --ink-3: #6c7486;
+  --raised: #171a23; --sunken: #0f1116; --hover: #1c202b;
+  --line: #1e222c; --line-2: #2b3140; --card-line: #232834; --rule: #e5e7eb;
+  --ink: #f3f4f6; --ink-2: #a1a8b8; --ink-3: #6e7689;
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.36);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.44), 0 4px 14px -4px rgba(0, 0, 0, 0.48);
-  --shadow-md: 0 10px 28px -6px rgba(0, 0, 0, 0.60), 0 20px 44px -14px rgba(0, 0, 0, 0.72);
-  --shadow-lg: 0 22px 52px -10px rgba(0, 0, 0, 0.76), 0 36px 80px -22px rgba(0, 0, 0, 0.86);
-  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), var(--shadow-sm);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.42);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.48), 0 5px 16px -4px rgba(0, 0, 0, 0.54);
+  --shadow-md: 0 10px 30px -6px rgba(0, 0, 0, 0.62), 0 22px 48px -14px rgba(0, 0, 0, 0.74);
+  --shadow-lg: 0 22px 54px -10px rgba(0, 0, 0, 0.78), 0 38px 82px -22px rgba(0, 0, 0, 0.88);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045), var(--shadow-sm);
 
   --accent: #34d399; --accent-fill: #10b981; --accent-hover: #34d399; --on-accent: #04120c;
   --accent-bg: #0f241d; --accent-soft: #0f241d; --accent-ink: #6ee7b7;

@@ -3,7 +3,7 @@
 import { KEEP_ENDED } from "../state/history";
 import { normalizeEvents } from "./normalize";
 import type {
-  AccountsDoc, AgentsDoc, Billing, Bootstrap, ChangesDoc, ContextChangesReport, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PermOption,
+  AccountsDoc, AgentsDoc, Billing, Bootstrap, CacheInspectorDoc, CacheSimDoc, CacheSimRequest, ChangesDoc, ContextChangesReport, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PatcherActionReq, PatcherOverviewDoc, PatcherPromptsDoc, PermOption,
   Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, SetupStateDoc, StatusLineView, UpdateStatusDoc, WsMessage,
 } from "./types";
 
@@ -254,6 +254,11 @@ export const api = {
   contextApply: (id: string, p: ContextPending) => req<{ ok: boolean; version: ContextVersionRow; confirming?: boolean }>("POST", `/sessions/${enc(id)}/context/apply`, p),
   contextReconcile: (id: string) => req<{ ok: boolean; version: ContextVersionRow; confirming?: boolean }>("POST", `/sessions/${enc(id)}/context/reconcile`, {}),
   contextRestore: (id: string, n: number) => req<{ ok: boolean; version: ContextVersionRow }>("POST", `/sessions/${enc(id)}/context/restore`, { n }),
+  contextCache: (id: string) => req<CacheInspectorDoc>("GET", `/sessions/${enc(id)}/context/cache`),
+  simulateCache: (id: string, body: CacheSimRequest) => req<CacheSimDoc>("POST", `/sessions/${enc(id)}/context/cache/simulate`, body),
+  patcherOverview: () => req<PatcherOverviewDoc>("GET", "/patcher/overview"),
+  patcherPrompts: (agent: string) => req<PatcherPromptsDoc>("GET", `/patcher/prompts?agent=${enc(agent)}`),
+  patcherAction: (body: PatcherActionReq) => req<PatcherPromptsDoc>("POST", "/patcher/action", body),
   /** Only the width goes to the server; the command is never sent. */
   statusline: (id: string, cols: number) => req<StatusLineView>("GET", `/sessions/${enc(id)}/statusline?cols=${Math.trunc(cols)}`),
   undo: (id: string, turn: number) => req<{ ok: boolean; redo_ref: string; restored?: number; removed?: number }>("POST", `/sessions/${enc(id)}/undo`, { turn }),

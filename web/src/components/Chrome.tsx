@@ -241,9 +241,15 @@ export const Chrome = memo(function Chrome(p: {
   permission?: "bypass" | "ask" | null;
   newSession?: boolean;
   updateAvailable?: { version: string; status: UpdateStatusDoc["status"] } | null;
+  platform?: string;
   extra?: ReactNode;
 }) {
   const active: Screen = p.screen === "start" ? "sessions" : p.screen;
+  const isWin = p.platform
+    ? /^win/i.test(p.platform)
+    : typeof navigator !== "undefined" && /\bwin/i.test(navigator.platform || navigator.userAgent || "");
+  const cmdK = isWin ? "Ctrl+K" : "⌘K";
+  const cmdT = isWin ? "Ctrl+T" : "⌘T";
   return (
     <header className="chrome">
       <div className="chrome-left">
@@ -271,7 +277,7 @@ export const Chrome = memo(function Chrome(p: {
       <button type="button" className="search" onClick={p.onPalette} aria-label="Search sessions, switch route, run a command">
         <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" strokeLinecap="round" /></svg>
         <span>Search or run command…</span>
-        <kbd>⌘K</kbd>
+        <kbd>{cmdK}</kbd>
       </button>
       <div className="chrome-right">
         {p.status ? (
@@ -339,14 +345,14 @@ export const Chrome = memo(function Chrome(p: {
             type="button"
             className="btn fill chrome-new"
             aria-label="New session"
-            title="New session (⌘T)"
+            title={`New session (${cmdT})`}
             onClick={() => go("start")}
           >
-            <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" aria-hidden="true">
               <path d="M8 3v10M3 8h10" />
             </svg>
             <span>New</span>
-            <kbd>⌘T</kbd>
+            <kbd>{cmdT}</kbd>
           </button>
         )}
       </div>

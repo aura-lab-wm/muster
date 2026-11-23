@@ -569,3 +569,139 @@ export type WsMessage =
   | { type: "sessions"; sessions: SessionSummary[] }
   /** The server lagged: expect a fresh snapshot, then replay each live session from its last seq. */
   | { type: "resync" };
+
+// ---- Live Cache Manipulation Inspector & agent-patcher Bridge ------------------------------
+
+export type CacheEventKind =
+  | "cache_hit"
+  | "cache_warm"
+  | "prefix_bust"
+  | "ttl_expired"
+  | "mcp_toggle"
+  | "prompt_patch"
+  | "compaction_trim";
+
+export interface CacheTimelineEvent {
+  seq: number;
+  turn: number;
+  ts_ms: number | null;
+  kind: CacheEventKind;
+  label: string;
+  detail: string;
+  total_tokens: number;
+  cache_read: number;
+  cache_write: number;
+  uncached_input: number;
+  hit_ratio: number;
+  delta_cached: number;
+  version: number | null;
+  shifted_layers: string[];
+  bust_cost_usd: number | null;
+}
+
+export interface CacheLayerBreakpoint {
+  id: string;
+  label: string;
+  tokens: number;
+  share_pct: number;
+  mutable: boolean;
+  status: "cached" | "invalidated" | "volatile" | "unmeasured";
+  source: "measured" | "estimated";
+}
+
+export interface CacheSummary {
+  total_calls: number;
+  avg_hit_ratio: number;
+  latest_hit_ratio: number;
+  total_cache_read: number;
+  total_cache_write: number;
+  bust_count: number;
+  ttl_expiry_count: number;
+  edit_horizon_count: number;
+  estimated_saved_usd: number;
+  estimated_bust_cost_usd: number;
+  ttl_seconds: number;
+}
+
+export interface CacheInspectorDoc {
+  session_id: string;
+  agent: string;
+  model: string | null;
+  summary: CacheSummary;
+  breakpoints: CacheLayerBreakpoint[];
+  events: CacheTimelineEvent[];
+}
+
+export interface CacheSimRequest {
+  delta_prefix_tokens: number;
+  turns_ahead?: number;
+  label?: string;
+}
+
+export interface CacheSimTurn {
+  turn: number;
+  baseline_cost_usd: number;
+  modified_cost_usd: number;
+  cumulative_delta_usd: number;
+  cache_read: number;
+  cache_write: number;
+}
+
+export interface CacheSimDoc {
+  label: string;
+  current_prefix_tokens: number;
+  new_prefix_tokens: number;
+  delta_prefix_tokens: number;
+  one_turn_bust_cost_usd: number;
+  per_turn_steady_savings_usd: number;
+  break_even_turns: number | null;
+  net_savings_over_horizon_usd: number;
+  turns: CacheSimTurn[];
+}
+
+export interface PatcherAgentSummary {
+  agent: string;
+  state: string;
+  detail: string;
+  drift: string | null;
+  blocks_total: number | null;
+  blocks_active: number | null;
+  blocks_suppressed: number | null;
+  blocks_edited: number | null;
+  tokens_live: number | null;
+  tokens_stock: number | null;
+  tokens_saved: number | null;
+  saved_pct: number | null;
+  bytes_live: number | null;
+  bytes_cap: number | null;
+  cap_ok: boolean | null;
+}
+
+export interface PatcherOverviewDoc {
+  installed: boolean;
+  binary: string | null;
+  error: string | null;
+  agents: PatcherAgentSummary[];
+}
+
+export interface PatcherPromptBlock {
+  id: string;
+  title: string;
+  category: string;
+  status: "active" | "suppressed" | "edited";
+  tokens: number;
+  delta_tokens: number;
+}
+
+export interface PatcherPromptsDoc {
+  agent: string;
+  summary: PatcherAgentSummary | null;
+  blocks: PatcherPromptBlock[];
+  error: string | null;
+}
+
+export interface PatcherActionReq {
+  agent: string;
+  action: "toggle" | "suppress" | "enable" | "apply" | "depatch";
+  target?: string;
+}
