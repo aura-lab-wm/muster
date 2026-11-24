@@ -1,0 +1,48 @@
+name: download-alerts
+
+# Polls GitHub Releases download counts every 5 minutes using the ephemeral repo-scoped
+# GITHUB_TOKEN (contents: read) and forwards counts to the Cloudflare Worker notifier,
+# which emails the instructor whenever a student downloads macOS, Windows, or Linux installers.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aura-download-alerts
+  cancel-in-progress: false
+
+jobs:
+  check-downloads:
+    name: check release downloads
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch release asset counts and notify Worker on increase
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTIFY_URL: ${{ secrets.AURA_DOWNLOAD_NOTIFY_URL }}
+          NOTIFY_SECRET: ${{ secrets.AURA_DOWNLOAD_NOTIFY_SECRET }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [[ -z "${NOTIFY_URL:-}" || -z "${NOTIFY_SECRET:-}" ]]; then
+            echo "AURA_DOWNLOAD_NOTIFY_URL or AURA_DOWNLOAD_NOTIFY_SECRET not configured; skipping."
+            exit 0
+          fi
+
+          PAYLOAD="$(gh api "repos/${REPO}/releases?per_page=25" --jq '{releases: [.[] | {tag_name, assets: [.assets[] | {name, download_count}]}]}')"
+          HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -sS -o response.json -w '%{http_code}' \
+            -A "aura-download-alerts/1.0" \
+            -X POST "${NOTIFY_URL%/}/ingest" \
+            -H "Authorization: Bearer ${NOTIFY_SECRET}" \
+            -H "Content-Type: application/json" \
+            --data-binary @-)"
+          cat response.json
+          echo ""
+          if [[ "$HTTP_CODE" -lt 200 || "$HTTP_CODE" -ge 300 ]]; then
+            echo "Notifier returned HTTP ${HTTP_CODE}" >&2
+            exit 1
+          fi

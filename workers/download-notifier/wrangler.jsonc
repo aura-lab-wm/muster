@@ -1,0 +1,24 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "aura-download-notifier",
+  "main": "src/index.js",
+  "compatibility_date": "2026-03-01",
+  "workers_dev": true,
+  "kv_namespaces": [
+    {
+      "binding": "AURA_DOWNLOAD_STATE",
+      "id": "886e05a90b6342a9abcd28377d179120"
+    }
+  ],
+  "send_email": [
+    {
+      "name": "NOTIFY_EMAIL",
+      "destination_address": "antoniomastropaolo1@gmail.com"
+    }
+  ],
+  "vars": {
+    "FROM_EMAIL": "aura-downloads@auralab.sh",
+    "TO_EMAIL": "antoniomastropaolo1@gmail.com",
+    "REPO_SLUG": "aura-lab-wm/project-aura-ai"
+  }
+}
