@@ -285,7 +285,7 @@ jobs:
                   h.update(chunk)
           digest = h.hexdigest()
 
-          Path(sums_path_s).write_text(f"{digest}  {msi_path.name}\n", encoding="utf-8")
+          Path(sums_path_s).write_text(f"{digest}  {msi_path.name}\n", encoding="utf-8", newline="\n")
 
           base = base_url.rstrip("/")
           msi_url = f"{base}/{msi_path.name}"
@@ -302,7 +302,7 @@ jobs:
                   }
               },
           }
-          Path(manifest_path_s).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+          Path(manifest_path_s).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
           PYEOF
 
           (cd dist && sha256sum -c SHA256SUMS-windows.txt)
