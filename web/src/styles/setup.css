@@ -78,6 +78,7 @@
 }
 
 .su-nav-btn {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -93,7 +94,20 @@
   font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+  transition: background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.su-nav-btn::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0;
+  transform: scaleY(.35);
+  transition: transform var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-nav-btn:hover:not(.on) {
@@ -107,6 +121,10 @@
   color: var(--ink);
   font-weight: 600;
   box-shadow: var(--shadow-xs);
+}
+.su-nav-btn.on::before {
+  opacity: 1;
+  transform: scaleY(1);
 }
 
 .su-nav-ic {
@@ -179,7 +197,7 @@
   text-decoration: none;
   padding: 4px 4px;
   border-radius: var(--radius-sm);
-  transition: color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
+  transition: color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-rail-link:hover {
@@ -207,11 +225,12 @@
   border: 1px solid var(--card-line);
   border-radius: var(--radius-lg);
   box-shadow: var(--card-shadow);
-  transition: border-color var(--dur-1) var(--ease-out);
+  transition: border-color var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-progress:hover {
   border-color: var(--line-2);
+  box-shadow: var(--shadow-md);
 }
 
 .su-prog-left {
@@ -279,7 +298,7 @@
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
-  transition: width var(--dur-3) var(--ease-out);
+  transition: width var(--dur-3) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-prog-sub {
@@ -374,11 +393,13 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--card-shadow);
   min-width: 0;
-  transition: border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
+  transition: transform var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-prov-card:hover {
   border-color: var(--line-2);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md);
 }
 
 .su-prov-card.is-connected {
@@ -389,6 +410,7 @@
 
 .su-prov-card.is-connected:hover {
   border-color: color-mix(in srgb, var(--accent) 52%, var(--line-2));
+  box-shadow: var(--shadow-md);
 }
 
 .su-prov-top {
@@ -590,7 +612,10 @@
   cursor: pointer;
   flex: none;
   white-space: nowrap;
-  transition: border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
+  transition: border-color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.su-mini-btn:active:not(:disabled) {
+  transform: scale(.97);
 }
 
 .su-mini-btn:hover:not(:disabled) {
@@ -657,7 +682,7 @@
   background: var(--sunken);
   border: 1px solid var(--line-2);
   box-shadow: inset 0 1px 2px color-mix(in srgb, var(--shadow) 14%, transparent);
-  animation: su-drawer-in var(--dur-2) var(--ease-out);
+  animation: su-drawer-in var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .su-key-row {
@@ -684,7 +709,7 @@
   background: var(--panel);
   color: var(--ink);
   font-size: calc(var(--ui-size) - 1px);
-  transition: border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+  transition: border-color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-input:hover {
@@ -715,6 +740,7 @@
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+  transition: color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-key-vis:hover {
@@ -753,11 +779,12 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--card-shadow);
   overflow: hidden;
-  transition: border-color var(--dur-1) var(--ease-out);
+  transition: border-color var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-agent-list:hover {
   border-color: var(--line-2);
+  box-shadow: var(--shadow-md);
 }
 
 .su-agent-row {
@@ -767,7 +794,7 @@
   align-items: center;
   padding: 14px 18px;
   border-bottom: 1px solid var(--line);
-  transition: background var(--dur-1) var(--ease-out);
+  transition: background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-agent-row:hover {
@@ -881,11 +908,12 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--card-shadow);
   min-width: 0;
-  transition: border-color var(--dur-1) var(--ease-out);
+  transition: border-color var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-card:hover {
   border-color: var(--line-2);
+  box-shadow: var(--shadow-md);
 }
 
 .su-card-hd {
@@ -971,6 +999,7 @@
   font-family: var(--ui);
   font-size: calc(var(--ui-size) - 1px);
   cursor: pointer;
+  transition: border-color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-select:hover {
@@ -1005,7 +1034,7 @@
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+  transition: background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-seg button:hover:not(.on):not(:disabled) {
@@ -1052,13 +1081,18 @@
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+  transition: transform var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-theme-card:hover:not(.on) {
   color: var(--ink);
   border-color: var(--line-2);
   background: var(--hover);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+.su-theme-card:active {
+  transform: translateY(0);
 }
 
 .su-theme-card.on {
@@ -1192,11 +1226,13 @@
   border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--card-line));
   border-radius: var(--radius-lg);
   box-shadow: var(--card-shadow);
-  transition: border-color var(--dur-1) var(--ease-out);
+  transition: transform var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-release-card:hover {
   border-color: color-mix(in srgb, var(--accent) 56%, var(--line-2));
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md);
 }
 
 .su-release-hd {
@@ -1261,7 +1297,7 @@
   background: var(--sunken);
   cursor: pointer;
   flex: none;
-  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+  transition: background var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-switch[aria-checked="true"] {
@@ -1281,7 +1317,7 @@
   border-radius: 50%;
   background: var(--panel);
   box-shadow: var(--shadow-xs);
-  transition: transform var(--dur-1) var(--ease-out);
+  transition: transform var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .su-switch[aria-checked="true"] .su-switch-knob {
@@ -1350,8 +1386,22 @@
     padding: 6px 10px;
   }
 
+  .su-nav-btn::before {
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: 0;
+    width: auto;
+    height: 2px;
+    transform: scaleX(.35);
+  }
+
+  .su-nav-btn.on::before {
+    transform: scaleX(1);
+  }
+
   .su-nav-btn.on {
-    box-shadow: inset 0 -2px 0 var(--accent), var(--shadow-xs);
+    box-shadow: var(--shadow-xs);
   }
 }
 
@@ -1368,5 +1418,19 @@
 
   .su-agent-right {
     justify-content: space-between;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .su-nav-btn, .su-nav-btn::before, .su-rail-link, .su-progress, .su-prog-fill,
+  .su-prov-card, .su-mini-btn, .su-key-form, .su-input, .su-key-vis,
+  .su-agent-list, .su-agent-row, .su-card, .su-select, .su-seg button,
+  .su-theme-card, .su-release-card, .su-switch, .su-switch-knob {
+    animation: none;
+    transition: none;
+  }
+  .su-prov-card:hover, .su-theme-card:hover:not(.on), .su-release-card:hover,
+  .su-mini-btn:active:not(:disabled) {
+    transform: none;
   }
 }

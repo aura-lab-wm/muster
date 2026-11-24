@@ -17,6 +17,8 @@ mod history;
 mod live;
 mod money;
 mod onboarding;
+mod perf_api;
+mod perf_cache;
 mod recent;
 pub mod report;
 mod security;
@@ -316,7 +318,19 @@ fn router(st: Arc<AppState>) -> Router {
         .route("/api/v1/updates/apply", post(updates::apply))
         .route("/api/v1/patcher/overview", get(cache_api::patcher_overview))
         .route("/api/v1/patcher/prompts", get(cache_api::patcher_prompts))
+        .route("/api/v1/patcher/diff", get(cache_api::patcher_diff))
+        .route("/api/v1/patcher/audit", get(cache_api::patcher_audit))
+        .route(
+            "/api/v1/patcher/snapshots",
+            get(cache_api::patcher_snapshots),
+        )
         .route("/api/v1/patcher/action", post(cache_api::patcher_action))
+        .route("/api/v1/perf/benchmarks", get(cache_api::perf_benchmarks))
+        .route(
+            "/api/v1/perf/benchmarks/run",
+            post(cache_api::run_perf_benchmarks),
+        )
+        .route("/api/v1/perf/live", get(perf_api::live_perf_handler))
         .route("/api/v1/money", get(money::money))
         .route("/api/v1/sessions", get(sessions).post(create_session))
         .route("/api/v1/sessions/{id}", get(session_detail))
@@ -369,6 +383,7 @@ fn router(st: Arc<AppState>) -> Router {
         .route("/ws", get(ws::handler))
         .fallback(assets::serve)
         .layer(DefaultBodyLimit::max(512 * 1024))
+        .layer(middleware::from_fn(perf_api::timing_middleware))
         .layer(middleware::from_fn_with_state(st.clone(), security::guard))
         .with_state(st)
 }
@@ -376,6 +391,7 @@ fn router(st: Arc<AppState>) -> Router {
 /// Bind 127.0.0.1 and serve. Returns the bound address, the per-launch token (the URL to open is
 /// `http://127.0.0.1:<port>/?t=<token>`) and a handle to stop the server.
 pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandle)> {
+    perf_api::init_uptime();
     let listener = match TcpListener::bind(("127.0.0.1", cfg.port)).await {
         Ok(l) => l,
         Err(e) if cfg.fallback_to_free_port && e.kind() == std::io::ErrorKind::AddrInUse => {

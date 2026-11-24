@@ -1,16 +1,18 @@
-//! `aura cache` and `aura patcher`: headless CLI parity for the Cache Inspector and
-//! agent-patcher Bridge (`aura_core::cache_analysis` and `aura_core::patcher_bridge`).
+//! `aura cache`, `aura patcher`, and `aura bench`: headless CLI parity for the Cache Inspector,
+//! agent-patcher Bridge, and Performance Benchmark harness (`aura_core::cache_analysis` and
+//! `aura_core::patcher_bridge`).
 
 use anyhow::{anyhow, bail, Result};
 use aura_core::cache_analysis::{self, CacheInspectorDoc, CacheSimDoc, CacheSimRequest};
 use aura_core::ctxversion::{self, ContextVersion};
 use aura_core::patcher_bridge::{
-    self, PatcherAgentSummary, PatcherOverviewDoc, PatcherPromptBlock, PatcherPromptsDoc,
+    self, PatcherAgentSummary, PatcherAuditDoc, PatcherDiffDoc, PatcherOverviewDoc,
+    PatcherPromptBlock, PatcherPromptsDoc, PatcherSnapshotsDoc, PerfBenchDoc, PerfBenchRun,
 };
 use aura_core::registry::Registry;
 use aura_core::sanitize;
 use aura_server::report;
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -59,17 +61,58 @@ pub enum PatcherCmd {
         #[arg(long)]
         limit: Option<usize>,
     },
-    /// Execute an allowlisted agent-patcher action (toggle, suppress, enable, apply, depatch)
+    /// Execute an allowlisted agent-patcher action (toggle, suppress, enable, apply, depatch, macro, snapshot, restore)
     Action {
         /// Agent name (e.g. claude, codex, qwen, kimi, agy, grok)
         agent: String,
-        /// Action to run (toggle, suppress, enable, apply, depatch)
+        /// Action to run (toggle, suppress, enable, apply, depatch, macro, snapshot, restore)
         action: String,
-        /// Target prompt block id (required for toggle/suppress/enable; omitted for apply/depatch)
+        /// Target prompt block id or snapshot id (required for toggle/suppress/enable/restore; optional for macro; omitted for apply/depatch/snapshot)
         #[arg(long)]
         target: Option<String>,
+        /// Allowlisted prompt macro (required for action=macro: strip-caps, strip-hedging, compact-whitespace)
+        #[arg(long = "macro")]
+        macro_name: Option<String>,
+    },
+    /// Show the 3-way prompt diff (stock/base vs live) and placeholder checks for a prompt block
+    Diff {
+        /// Agent name (e.g. claude, codex, qwen, kimi, agy, grok)
+        agent: String,
+        /// Prompt block id to diff
+        block_id: String,
+        /// Compare against the lobotomized baseline instead of pristine stock
+        #[arg(long)]
+        lobotomized: bool,
+    },
+    /// Run a prompt-workbench safety audit (byte cap, poison score, and syntax issues)
+    Audit {
+        /// Agent name (e.g. claude, codex, qwen, kimi, agy, grok)
+        agent: String,
+    },
+    /// List available time-machine prompt snapshots for an agent
+    Snapshots {
+        /// Agent name (e.g. claude, codex, qwen, kimi, agy, grok)
+        agent: String,
     },
 }
+
+#[derive(Args, Debug, Clone)]
+pub struct BenchArgs {
+    /// Number of measured iterations per benchmark case (1..=5)
+    #[arg(long, default_value_t = 3)]
+    pub runs: u8,
+    /// Optional short label for this benchmark run ([A-Za-z0-9._-]{1,40})
+    #[arg(long)]
+    pub label: Option<String>,
+    /// Show stored benchmark history instead of running a new benchmark
+    #[arg(long)]
+    pub history: bool,
+    /// Emit raw JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+const DEFAULT_BENCH_HISTORY_LIMIT: usize = 50;
 
 fn print_json<T: Serialize>(v: &T) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(v)?);
@@ -97,8 +140,55 @@ pub fn run_patcher(action: PatcherCmd, json_out: bool) -> Result<ExitCode> {
             agent,
             action,
             target,
-        } => patcher_action(&agent, &action, target.as_deref(), json_out),
+            macro_name,
+        } => patcher_action(
+            &agent,
+            &action,
+            target.as_deref(),
+            macro_name.as_deref(),
+            json_out,
+        ),
+        PatcherCmd::Diff {
+            agent,
+            block_id,
+            lobotomized,
+        } => patcher_diff(&agent, &block_id, lobotomized, json_out),
+        PatcherCmd::Audit { agent } => patcher_audit(&agent, json_out),
+        PatcherCmd::Snapshots { agent } => patcher_snapshots(&agent, json_out),
     }
+}
+
+#[derive(Debug, Serialize)]
+struct BenchRunResult {
+    ok: bool,
+    run: PerfBenchRun,
+}
+
+pub fn run_bench(args: BenchArgs) -> Result<ExitCode> {
+    if args.history {
+        let doc = patcher_bridge::read_bench_history(DEFAULT_BENCH_HISTORY_LIMIT);
+        if args.json {
+            print_json(&doc)?;
+        } else {
+            print!("{}", format_bench_history(&doc));
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if args.runs == 0 {
+        bail!("--runs must be at least 1");
+    }
+
+    let run =
+        patcher_bridge::run_bench(args.runs, args.label.as_deref()).map_err(|e| anyhow!(e))?;
+    if args.json {
+        let ok = run.cases.iter().all(|c| c.ok);
+        print_json(&BenchRunResult { ok, run })?;
+    } else {
+        let hist = patcher_bridge::read_bench_history(1);
+        print!("{}", format_bench_run(&run, hist.baseline.as_ref()));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Infer a reasonable USD / 1M input token price from the session's reported model when `--price`
@@ -261,6 +351,8 @@ struct PatcherActionResult<'a> {
     action: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "macro")]
+    macro_name: Option<&'a str>,
     output: String,
 }
 
@@ -268,26 +360,42 @@ fn patcher_action(
     agent: &str,
     action: &str,
     target: Option<&str>,
+    macro_name: Option<&str>,
     json_out: bool,
 ) -> Result<ExitCode> {
-    let output = patcher_bridge::run_action(agent, action, target).map_err(|e| anyhow!(e))?;
+    let output = patcher_bridge::run_action_ext(agent, action, target, macro_name)
+        .map_err(|e| anyhow!(e))?;
     if json_out {
         print_json(&PatcherActionResult {
             ok: true,
             agent,
             action,
             target,
+            macro_name,
             output,
         })?;
     } else if output.is_empty() {
-        match target {
-            Some(t) => println!(
+        match (macro_name, target) {
+            (Some(m), Some(t)) => println!(
+                "patcher action ok: {} {} {} {}",
+                clean_cell(agent, 24),
+                clean_cell(action, 16),
+                clean_cell(m, 32),
+                clean_cell(t, 128)
+            ),
+            (Some(m), None) => println!(
+                "patcher action ok: {} {} {}",
+                clean_cell(agent, 24),
+                clean_cell(action, 16),
+                clean_cell(m, 32)
+            ),
+            (None, Some(t)) => println!(
                 "patcher action ok: {} {} {}",
                 clean_cell(agent, 24),
                 clean_cell(action, 16),
                 clean_cell(t, 128)
             ),
-            None => println!(
+            (None, None) => println!(
                 "patcher action ok: {} {}",
                 clean_cell(agent, 24),
                 clean_cell(action, 16)
@@ -295,6 +403,46 @@ fn patcher_action(
         }
     } else {
         println!("{output}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn patcher_diff(
+    agent: &str,
+    block_id: &str,
+    lobotomized: bool,
+    json_out: bool,
+) -> Result<ExitCode> {
+    let base = if lobotomized {
+        Some("lobotomized")
+    } else {
+        None
+    };
+    let doc = patcher_bridge::read_diff(agent, block_id, base).map_err(|e| anyhow!(e))?;
+    if json_out {
+        print_json(&doc)?;
+    } else {
+        print!("{}", format_patcher_diff(&doc, lobotomized));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn patcher_audit(agent: &str, json_out: bool) -> Result<ExitCode> {
+    let doc = patcher_bridge::read_audit(agent).map_err(|e| anyhow!(e))?;
+    if json_out {
+        print_json(&doc)?;
+    } else {
+        print!("{}", format_patcher_audit(&doc));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn patcher_snapshots(agent: &str, json_out: bool) -> Result<ExitCode> {
+    let doc = patcher_bridge::read_snapshots(agent).map_err(|e| anyhow!(e))?;
+    if json_out {
+        print_json(&doc)?;
+    } else {
+        print!("{}", format_patcher_snapshots(&doc));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -365,6 +513,35 @@ fn fmt_ratio_pct(r: f64) -> String {
 
 fn clean_cell(s: &str, max: usize) -> String {
     sanitize::mask_trunc(s, max)
+}
+
+fn fmt_bytes(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.2} MB", n as f64 / 1e6)
+    } else if n >= 1_000 {
+        format!("{:.1} KB", n as f64 / 1e3)
+    } else {
+        format!("{n} B")
+    }
+}
+
+fn fmt_ms(ms: f64) -> String {
+    if !ms.is_finite() || ms < 0.0 {
+        "-".into()
+    } else {
+        format!("{ms:.1}ms")
+    }
+}
+
+fn fmt_speedup(baseline_ms: f64, current_ms: f64) -> String {
+    if !baseline_ms.is_finite()
+        || !current_ms.is_finite()
+        || baseline_ms <= 0.0
+        || current_ms <= 0.0
+    {
+        return "-".into();
+    }
+    format!("{:.2}x", baseline_ms / current_ms)
 }
 
 pub fn format_inspect(doc: &CacheInspectorDoc) -> String {
@@ -666,6 +843,302 @@ pub fn format_patcher_prompts(doc: &PatcherPromptsDoc, total_blocks: usize) -> S
     o
 }
 
+pub fn format_patcher_diff(doc: &PatcherDiffDoc, lobotomized: bool) -> String {
+    let mut o = String::new();
+    let base_label = if lobotomized {
+        "lobotomized"
+    } else {
+        "pristine"
+    };
+    let status = if doc.status.is_empty() {
+        "unknown"
+    } else {
+        doc.status.as_str()
+    };
+    let _ = writeln!(
+        o,
+        "patcher diff · {} · {} · {} · base {}",
+        clean_cell(&doc.agent, 24),
+        clean_cell(&doc.id, 64),
+        clean_cell(status, 16),
+        base_label,
+    );
+    if !doc.title.is_empty() {
+        let _ = writeln!(o, "title:        {}", clean_cell(&doc.title, 96));
+    }
+    if !doc.placeholders.is_empty() {
+        let vars: Vec<String> = doc.placeholders.iter().map(|v| clean_cell(v, 48)).collect();
+        let _ = writeln!(o, "placeholders: {}", vars.join(", "));
+    }
+    if !doc.missing_vars.is_empty() {
+        let missing: Vec<String> = doc.missing_vars.iter().map(|v| clean_cell(v, 48)).collect();
+        let _ = writeln!(o, "missing vars: {} (WARNING)", missing.join(", "));
+    }
+    let diff = sanitize::mask_secrets(&sanitize::clean_text(&doc.unified_diff));
+    if !diff.trim().is_empty() {
+        let _ = writeln!(o);
+        o.push_str(&diff);
+        if !o.ends_with('\n') {
+            o.push('\n');
+        }
+    } else if doc.base == doc.live {
+        let _ = writeln!(o, "no differences (live matches {base_label})");
+    } else {
+        let _ = writeln!(
+            o,
+            "diff unavailable (base {} · live {})",
+            fmt_bytes(doc.base.len() as u64),
+            fmt_bytes(doc.live.len() as u64),
+        );
+    }
+    o
+}
+
+pub fn format_patcher_audit(doc: &PatcherAuditDoc) -> String {
+    let mut o = String::new();
+    let verdict = if doc.ok { "PASS" } else { "FAIL" };
+    let _ = writeln!(
+        o,
+        "patcher audit · {} · {}",
+        clean_cell(&doc.agent, 24),
+        verdict
+    );
+    let cap_status = if doc.over_cap { "OVER CAP" } else { "ok" };
+    let pct = if doc.byte_cap > 0 {
+        format!(
+            " ({:.1}%)",
+            (doc.bytes_live as f64 / doc.byte_cap as f64) * 100.0
+        )
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        o,
+        "bytes:   {} / {}{} [{}]",
+        fmt_bytes(doc.bytes_live),
+        fmt_bytes(doc.byte_cap),
+        pct,
+        cap_status,
+    );
+    let _ = writeln!(o, "poison:  {}", doc.poison_count);
+    let _ = writeln!(o, "issues:  {}", doc.issues.len());
+    if !doc.issues.is_empty() {
+        let _ = writeln!(o, "\nIssues");
+        let _ = writeln!(o, "  {:<8} {:<16} {:<24} MESSAGE", "SEV", "CODE", "BLOCK");
+        for issue in &doc.issues {
+            let block = issue
+                .block_id
+                .as_deref()
+                .map(|b| clean_cell(b, 24))
+                .unwrap_or_else(|| "-".into());
+            let _ = writeln!(
+                o,
+                "  {:<8} {:<16} {:<24} {}",
+                clean_cell(&issue.severity, 8),
+                clean_cell(&issue.code, 16),
+                block,
+                clean_cell(&issue.message, 120),
+            );
+        }
+    }
+    o
+}
+
+pub fn format_patcher_snapshots(doc: &PatcherSnapshotsDoc) -> String {
+    let mut o = String::new();
+    let _ = writeln!(
+        o,
+        "patcher snapshots · {} · {} snapshot{}",
+        clean_cell(&doc.agent, 24),
+        doc.snapshots.len(),
+        if doc.snapshots.len() == 1 { "" } else { "s" }
+    );
+    if doc.snapshots.is_empty() {
+        let _ = writeln!(o, "no snapshots recorded");
+        return o;
+    }
+    let _ = writeln!(o, "{:<24} {:<24} {:>10} NOTE", "ID", "CREATED", "BYTES");
+    for s in &doc.snapshots {
+        let created = if s.created_at.is_empty() {
+            "-".into()
+        } else {
+            clean_cell(&s.created_at, 24)
+        };
+        let note = if s.note.is_empty() {
+            "-".into()
+        } else {
+            clean_cell(&s.note, 64)
+        };
+        let _ = writeln!(
+            o,
+            "{:<24} {:<24} {:>10} {}",
+            clean_cell(&s.id, 24),
+            created,
+            fmt_bytes(s.bytes),
+            note,
+        );
+    }
+    o
+}
+
+fn write_bench_cases_table(
+    o: &mut String,
+    indent: &str,
+    run: &PerfBenchRun,
+    baseline: Option<&PerfBenchRun>,
+) {
+    let base_by_case: HashMap<&str, f64> = baseline
+        .map(|b| {
+            b.cases
+                .iter()
+                .map(|c| (c.name.as_str(), c.p50_ms))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let _ = writeln!(
+        o,
+        "{indent}{:<28} {:<6} {:>9} {:>9} {:>9} {:>9}",
+        "CASE", "STATUS", "P50", "P95", "MIN", "SPEEDUP"
+    );
+    for c in &run.cases {
+        let speedup = base_by_case
+            .get(c.name.as_str())
+            .map(|&b_ms| fmt_speedup(b_ms, c.p50_ms))
+            .unwrap_or_else(|| "-".into());
+        let _ = writeln!(
+            o,
+            "{indent}{:<28} {:<6} {:>9} {:>9} {:>9} {:>9}",
+            clean_cell(&c.name, 28),
+            if c.ok { "ok" } else { "FAIL" },
+            fmt_ms(c.p50_ms),
+            fmt_ms(c.p95_ms),
+            fmt_ms(c.min_ms),
+            speedup,
+        );
+    }
+}
+
+pub fn format_bench_run(run: &PerfBenchRun, baseline: Option<&PerfBenchRun>) -> String {
+    let mut o = String::new();
+    let tag = if run.label.is_empty() {
+        clean_cell(&run.id, 32)
+    } else {
+        clean_cell(&run.label, 32)
+    };
+    let time = if run.iso_time.is_empty() {
+        "-".into()
+    } else {
+        clean_cell(&run.iso_time, 24)
+    };
+    let _ = writeln!(
+        o,
+        "bench run · {} · sha {} · {}",
+        tag,
+        clean_cell(&run.git_sha, 12),
+        time
+    );
+    let speedup_note = match baseline {
+        Some(base) => format!(
+            " · speedup {} vs baseline ({})",
+            fmt_speedup(base.p50_ms, run.p50_ms),
+            fmt_ms(base.p50_ms)
+        ),
+        None => String::new(),
+    };
+    let _ = writeln!(
+        o,
+        "summary: p50 {} · p95 {} · mean {}{}",
+        fmt_ms(run.p50_ms),
+        fmt_ms(run.p95_ms),
+        fmt_ms(run.mean_ms),
+        speedup_note
+    );
+    if run.cases.is_empty() {
+        let _ = writeln!(o, "no benchmark cases reported");
+    } else {
+        let _ = writeln!(o);
+        write_bench_cases_table(&mut o, "", run, baseline);
+    }
+    o
+}
+
+pub fn format_bench_history(doc: &PerfBenchDoc) -> String {
+    let mut o = String::new();
+    if doc.history.is_empty() {
+        let _ = writeln!(o, "bench history: no benchmark runs recorded");
+        return o;
+    }
+    let count = doc.history.len();
+    let _ = write!(
+        o,
+        "bench history · {} run{}",
+        count,
+        if count == 1 { "" } else { "s" }
+    );
+    if let Some(latest) = &doc.latest {
+        let _ = write!(
+            o,
+            " · latest p50 {} (p95 {})",
+            fmt_ms(latest.p50_ms),
+            fmt_ms(latest.p95_ms)
+        );
+        if let Some(base) = &doc.baseline {
+            let _ = write!(
+                o,
+                " · baseline {} · speedup {}",
+                fmt_ms(base.p50_ms),
+                fmt_speedup(base.p50_ms, latest.p50_ms)
+            );
+        }
+    }
+    let _ = writeln!(o);
+
+    let baseline_p50 = doc.baseline.as_ref().map(|b| b.p50_ms);
+    let _ = writeln!(
+        o,
+        "{:<20} {:<9} {:<20} {:>9} {:>9} {:>9} {:>9}",
+        "TIME", "SHA", "LABEL", "P50", "P95", "MEAN", "SPEEDUP"
+    );
+    for run in &doc.history {
+        let time = if run.iso_time.is_empty() {
+            clean_cell(&run.id, 20)
+        } else {
+            clean_cell(&run.iso_time, 20)
+        };
+        let label = if run.label.is_empty() {
+            "-".into()
+        } else {
+            clean_cell(&run.label, 20)
+        };
+        let speedup = baseline_p50
+            .map(|b_ms| fmt_speedup(b_ms, run.p50_ms))
+            .unwrap_or_else(|| "-".into());
+        let _ = writeln!(
+            o,
+            "{:<20} {:<9} {:<20} {:>9} {:>9} {:>9} {:>9}",
+            time,
+            clean_cell(&run.git_sha, 9),
+            label,
+            fmt_ms(run.p50_ms),
+            fmt_ms(run.p95_ms),
+            fmt_ms(run.mean_ms),
+            speedup,
+        );
+    }
+
+    if let Some(latest) = doc.latest.as_ref().filter(|l| !l.cases.is_empty()) {
+        let tag = if latest.label.is_empty() {
+            clean_cell(&latest.id, 32)
+        } else {
+            clean_cell(&latest.label, 32)
+        };
+        let _ = writeln!(o, "\nLatest cases ({tag})");
+        write_bench_cases_table(&mut o, "  ", latest, doc.baseline.as_ref());
+    }
+    o
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,6 +1165,7 @@ mod tests {
             #[command(subcommand)]
             action: PatcherCmd,
         },
+        Bench(BenchArgs),
     }
 
     #[test]
@@ -967,11 +1441,13 @@ mod tests {
                         agent,
                         action,
                         target,
+                        macro_name,
                     },
             } => {
                 assert_eq!(agent, "claude");
                 assert_eq!(action, "toggle");
                 assert_eq!(target.as_deref(), Some("skill-model-migration-guide"));
+                assert!(macro_name.is_none());
             }
             _ => panic!("expected PatcherCmd::Action"),
         }
@@ -986,18 +1462,410 @@ mod tests {
                         agent,
                         action,
                         target,
+                        macro_name,
                     },
             } => {
                 assert_eq!(agent, "claude");
                 assert_eq!(action, "apply");
                 assert!(target.is_none());
+                assert!(macro_name.is_none());
+            }
+            _ => panic!("expected PatcherCmd::Action"),
+        }
+
+        let macro_cli = TestCli::try_parse_from([
+            "aura",
+            "patcher",
+            "action",
+            "claude",
+            "macro",
+            "--macro",
+            "strip-caps",
+            "--target",
+            "skill-foo",
+            "--json",
+        ])
+        .unwrap();
+        assert!(macro_cli.json);
+        match macro_cli.cmd {
+            TestRoot::Patcher {
+                action:
+                    PatcherCmd::Action {
+                        agent,
+                        action,
+                        target,
+                        macro_name,
+                    },
+            } => {
+                assert_eq!(agent, "claude");
+                assert_eq!(action, "macro");
+                assert_eq!(target.as_deref(), Some("skill-foo"));
+                assert_eq!(macro_name.as_deref(), Some("strip-caps"));
             }
             _ => panic!("expected PatcherCmd::Action"),
         }
 
         // Validation errors propagate cleanly before executing any subprocess.
-        assert!(patcher_action("claude", "toggle", Some("foo & calc"), false).is_err());
-        assert!(patcher_action("claude", "toggle", None, false).is_err());
-        assert!(patcher_action("unknown", "apply", None, false).is_err());
+        assert!(patcher_action("claude", "toggle", Some("foo & calc"), None, false).is_err());
+        assert!(patcher_action("claude", "toggle", None, None, false).is_err());
+        assert!(patcher_action("unknown", "apply", None, None, false).is_err());
+        assert!(patcher_action("claude", "macro", None, Some("bad-macro"), false).is_err());
+        assert!(patcher_action("claude", "restore", Some("../snap"), None, false).is_err());
+    }
+
+    #[test]
+    fn parses_patcher_diff_audit_and_snapshots_subcommands() {
+        let diff_cli = TestCli::try_parse_from([
+            "aura",
+            "patcher",
+            "diff",
+            "claude",
+            "skill-model-migration-guide",
+            "--lobotomized",
+            "--json",
+        ])
+        .unwrap();
+        assert!(diff_cli.json);
+        match diff_cli.cmd {
+            TestRoot::Patcher {
+                action:
+                    PatcherCmd::Diff {
+                        agent,
+                        block_id,
+                        lobotomized,
+                    },
+            } => {
+                assert_eq!(agent, "claude");
+                assert_eq!(block_id, "skill-model-migration-guide");
+                assert!(lobotomized);
+            }
+            _ => panic!("expected PatcherCmd::Diff"),
+        }
+
+        let diff_pristine =
+            TestCli::try_parse_from(["aura", "patcher", "diff", "codex", "core-rules"]).unwrap();
+        assert!(!diff_pristine.json);
+        match diff_pristine.cmd {
+            TestRoot::Patcher {
+                action:
+                    PatcherCmd::Diff {
+                        agent,
+                        block_id,
+                        lobotomized,
+                    },
+            } => {
+                assert_eq!(agent, "codex");
+                assert_eq!(block_id, "core-rules");
+                assert!(!lobotomized);
+            }
+            _ => panic!("expected PatcherCmd::Diff"),
+        }
+
+        let audit_cli =
+            TestCli::try_parse_from(["aura", "patcher", "audit", "claude", "--json"]).unwrap();
+        assert!(audit_cli.json);
+        match audit_cli.cmd {
+            TestRoot::Patcher {
+                action: PatcherCmd::Audit { agent },
+            } => assert_eq!(agent, "claude"),
+            _ => panic!("expected PatcherCmd::Audit"),
+        }
+
+        let snaps_cli =
+            TestCli::try_parse_from(["aura", "patcher", "snapshots", "qwen", "--json"]).unwrap();
+        assert!(snaps_cli.json);
+        match snaps_cli.cmd {
+            TestRoot::Patcher {
+                action: PatcherCmd::Snapshots { agent },
+            } => assert_eq!(agent, "qwen"),
+            _ => panic!("expected PatcherCmd::Snapshots"),
+        }
+
+        // Validation rejects unknown agent / malicious block_id before spawning subprocesses.
+        assert!(patcher_diff("unknown", "block-1", false, false).is_err());
+        assert!(patcher_diff("claude", "--flag-inject", false, false).is_err());
+        assert!(patcher_audit("unknown", false).is_err());
+        assert!(patcher_snapshots("unknown", false).is_err());
+    }
+
+    #[test]
+    fn parses_top_level_bench_subcommand_and_validates() {
+        let default_cli = TestCli::try_parse_from(["aura", "bench"]).unwrap();
+        match default_cli.cmd {
+            TestRoot::Bench(args) => {
+                assert_eq!(args.runs, 3);
+                assert!(args.label.is_none());
+                assert!(!args.history);
+                assert!(!args.json);
+            }
+            _ => panic!("expected TestRoot::Bench"),
+        }
+
+        let run_cli = TestCli::try_parse_from([
+            "aura",
+            "bench",
+            "--runs",
+            "5",
+            "--label",
+            "after-json",
+            "--json",
+        ])
+        .unwrap();
+        match run_cli.cmd {
+            TestRoot::Bench(args) => {
+                assert_eq!(args.runs, 5);
+                assert_eq!(args.label.as_deref(), Some("after-json"));
+                assert!(!args.history);
+                assert!(args.json);
+            }
+            _ => panic!("expected TestRoot::Bench"),
+        }
+
+        let hist_cli = TestCli::try_parse_from(["aura", "bench", "--history", "--json"]).unwrap();
+        match hist_cli.cmd {
+            TestRoot::Bench(args) => {
+                assert!(args.history);
+                assert!(args.json);
+            }
+            _ => panic!("expected TestRoot::Bench"),
+        }
+
+        // Zero runs and malformed labels are rejected before spawning any subprocess.
+        assert!(run_bench(BenchArgs {
+            runs: 0,
+            label: None,
+            history: false,
+            json: false,
+        })
+        .is_err());
+        assert!(run_bench(BenchArgs {
+            runs: 1,
+            label: Some("--evil".into()),
+            history: false,
+            json: false,
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn formats_patcher_diff_with_placeholders_and_no_diff_state() {
+        let doc = PatcherDiffDoc {
+            agent: "claude".into(),
+            id: "skill-auto-mode".into(),
+            title: "Skill: Auto mode setup".into(),
+            status: "edited".into(),
+            stock: "hello ${USER}".into(),
+            base: "hello ${USER}".into(),
+            live: "hi".into(),
+            unified_diff: "--- base\n+++ live\n@@ -1 +1 @@\n-hello ${USER}\n+hi\n".into(),
+            placeholders: vec!["${USER}".into()],
+            missing_vars: vec!["${USER}".into()],
+        };
+        let out = format_patcher_diff(&doc, true);
+        assert!(
+            out.contains("patcher diff · claude · skill-auto-mode · edited · base lobotomized"),
+            "{out}"
+        );
+        assert!(out.contains("placeholders: ${USER}"), "{out}");
+        assert!(out.contains("missing vars: ${USER} (WARNING)"), "{out}");
+        assert!(out.contains("-hello ${USER}"), "{out}");
+
+        let clean_doc = PatcherDiffDoc {
+            agent: "claude".into(),
+            id: "core-rules".into(),
+            title: String::new(),
+            status: "active".into(),
+            stock: "same".into(),
+            base: "same".into(),
+            live: "same".into(),
+            unified_diff: String::new(),
+            placeholders: Vec::new(),
+            missing_vars: Vec::new(),
+        };
+        let clean_out = format_patcher_diff(&clean_doc, false);
+        assert!(clean_out.contains("base pristine"), "{clean_out}");
+        assert!(
+            clean_out.contains("no differences (live matches pristine)"),
+            "{clean_out}"
+        );
+    }
+
+    #[test]
+    fn formats_patcher_audit_pass_and_fail_with_issues() {
+        use aura_core::patcher_bridge::PatcherAuditIssue;
+
+        let fail_doc = PatcherAuditDoc {
+            agent: "claude".into(),
+            ok: false,
+            bytes_live: 275_000,
+            byte_cap: 250_000,
+            over_cap: true,
+            poison_count: 2,
+            issues: vec![PatcherAuditIssue {
+                severity: "error".into(),
+                code: "missing_var".into(),
+                block_id: Some("skill-auto".into()),
+                message: "Placeholder ${TOOL_NAME} removed".into(),
+            }],
+        };
+        let out = format_patcher_audit(&fail_doc);
+        assert!(out.contains("patcher audit · claude · FAIL"), "{out}");
+        assert!(
+            out.contains("275.0 KB / 250.0 KB (110.0%) [OVER CAP]"),
+            "{out}"
+        );
+        assert!(out.contains("poison:  2"), "{out}");
+        assert!(out.contains("missing_var"), "{out}");
+        assert!(out.contains("skill-auto"), "{out}");
+
+        let pass_doc = PatcherAuditDoc {
+            agent: "codex".into(),
+            ok: true,
+            bytes_live: 666,
+            byte_cap: 128_000,
+            over_cap: false,
+            poison_count: 0,
+            issues: Vec::new(),
+        };
+        let pass_out = format_patcher_audit(&pass_doc);
+        assert!(
+            pass_out.contains("patcher audit · codex · PASS"),
+            "{pass_out}"
+        );
+        assert!(
+            pass_out.contains("666 B / 128.0 KB (0.5%) [ok]"),
+            "{pass_out}"
+        );
+        assert!(!pass_out.contains("Issues"), "{pass_out}");
+    }
+
+    #[test]
+    fn formats_patcher_snapshots_table_and_empty_state() {
+        use aura_core::patcher_bridge::PatcherSnapshotRow;
+
+        let doc = PatcherSnapshotsDoc {
+            agent: "claude".into(),
+            snapshots: vec![PatcherSnapshotRow {
+                id: "20261124-010000".into(),
+                created_at: "2026-11-24T01:00:00Z".into(),
+                note: "before macro strip".into(),
+                bytes: 142_700,
+            }],
+        };
+        let out = format_patcher_snapshots(&doc);
+        assert!(
+            out.contains("patcher snapshots · claude · 1 snapshot"),
+            "{out}"
+        );
+        assert!(out.contains("20261124-010000"), "{out}");
+        assert!(out.contains("142.7 KB"), "{out}");
+        assert!(out.contains("before macro strip"), "{out}");
+
+        let empty = PatcherSnapshotsDoc {
+            agent: "codex".into(),
+            snapshots: Vec::new(),
+        };
+        let empty_out = format_patcher_snapshots(&empty);
+        assert!(empty_out.contains("0 snapshots"), "{empty_out}");
+        assert!(empty_out.contains("no snapshots recorded"), "{empty_out}");
+    }
+
+    #[test]
+    fn formats_bench_run_and_history_with_p50_p95_and_speedup() {
+        use aura_core::patcher_bridge::PerfBenchCase;
+
+        let baseline = PerfBenchRun {
+            id: "run-1".into(),
+            ts_ms: 1_700_000_000_000,
+            iso_time: "2026-11-24T00:10:00Z".into(),
+            git_sha: "f0db30a".into(),
+            label: "baseline".into(),
+            source: "agent-patcher".into(),
+            p50_ms: 100.0,
+            p95_ms: 130.0,
+            mean_ms: 104.5,
+            cases: vec![
+                PerfBenchCase {
+                    name: "cli_status".into(),
+                    p50_ms: 80.0,
+                    p95_ms: 100.0,
+                    min_ms: 75.0,
+                    ok: true,
+                },
+                PerfBenchCase {
+                    name: "cli_prompts_claude_list".into(),
+                    p50_ms: 120.0,
+                    p95_ms: 160.0,
+                    min_ms: 110.0,
+                    ok: true,
+                },
+            ],
+        };
+        let latest = PerfBenchRun {
+            id: "run-2".into(),
+            ts_ms: 1_700_000_060_000,
+            iso_time: "2026-11-24T01:15:00Z".into(),
+            git_sha: "a1b2c3d".into(),
+            label: "after-json".into(),
+            source: "agent-patcher".into(),
+            p50_ms: 50.0,
+            p95_ms: 65.0,
+            mean_ms: 52.0,
+            cases: vec![
+                PerfBenchCase {
+                    name: "cli_status".into(),
+                    p50_ms: 40.0,
+                    p95_ms: 50.0,
+                    min_ms: 38.0,
+                    ok: true,
+                },
+                PerfBenchCase {
+                    name: "cli_prompts_claude_list".into(),
+                    p50_ms: 60.0,
+                    p95_ms: 80.0,
+                    min_ms: 55.0,
+                    ok: false,
+                },
+            ],
+        };
+
+        let run_out = format_bench_run(&latest, Some(&baseline));
+        assert!(
+            run_out.contains("bench run · after-json · sha a1b2c3d"),
+            "{run_out}"
+        );
+        assert!(
+            run_out.contains(
+                "p50 50.0ms · p95 65.0ms · mean 52.0ms · speedup 2.00x vs baseline (100.0ms)"
+            ),
+            "{run_out}"
+        );
+        assert!(run_out.contains("cli_status"), "{run_out}");
+        assert!(run_out.contains("2.00x"), "{run_out}");
+        assert!(run_out.contains("FAIL"), "{run_out}");
+
+        let doc = PerfBenchDoc {
+            history: vec![baseline.clone(), latest.clone()],
+            latest: Some(latest),
+            baseline: Some(baseline),
+        };
+        let hist_out = format_bench_history(&doc);
+        assert!(
+            hist_out.contains("bench history · 2 runs · latest p50 50.0ms (p95 65.0ms) · baseline 100.0ms · speedup 2.00x"),
+            "{hist_out}"
+        );
+        assert!(hist_out.contains("1.00x"), "{hist_out}");
+        assert!(hist_out.contains("2.00x"), "{hist_out}");
+        assert!(hist_out.contains("Latest cases (after-json)"), "{hist_out}");
+
+        let empty_hist = format_bench_history(&PerfBenchDoc {
+            history: Vec::new(),
+            latest: None,
+            baseline: None,
+        });
+        assert!(
+            empty_hist.contains("bench history: no benchmark runs recorded"),
+            "{empty_hist}"
+        );
     }
 }

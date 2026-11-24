@@ -17,8 +17,13 @@
   --pad-page-x: 28px; --pad-page-y: 20px; --pad-card: 16px;
   --row-pad-y: 12px; --row-pad-x: 18px;
 
-  --dur-1: 120ms; --dur-2: 160ms; --dur-3: 210ms;
+  --dur-instant: 90ms;
+  --dur-1: 140ms;
+  --dur-2: 220ms;
+  --dur-3: 320ms;
   --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snappy: cubic-bezier(0.2, 0.9, 0.3, 1);
   --rise: 5px;
 
   /* Light Studio top chrome (harmonized neutral surface — sculpted native macOS/Windows header) */

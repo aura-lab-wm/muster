@@ -1,9 +1,10 @@
 // The one module that talks to the server: REST under /api/v1, WebSocket at /ws.
 // Same-origin cookies carry the session; every write carries `X-Aura: 1`.
 import { KEEP_ENDED } from "../state/history";
+import { parseServerTimingDur, recordApiTiming } from "../state/perfMonitor";
 import { normalizeEvents } from "./normalize";
 import type {
-  AccountsDoc, AgentsDoc, Billing, Bootstrap, CacheInspectorDoc, CacheSimDoc, CacheSimRequest, ChangesDoc, ContextChangesReport, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PatcherActionReq, PatcherOverviewDoc, PatcherPromptsDoc, PermOption,
+  AccountsDoc, AgentsDoc, Billing, Bootstrap, CacheInspectorDoc, CacheSimDoc, CacheSimRequest, ChangesDoc, ContextChangesReport, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PatcherActionReq, PatcherAuditDoc, PatcherDiffDoc, PatcherOverviewDoc, PatcherPromptsDoc, PatcherSnapshotsDoc, PerfBenchDoc, PerfBenchRunResponse, PerfLiveDoc, PermOption,
   Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, SetupStateDoc, StatusLineView, UpdateStatusDoc, WsMessage,
 } from "./types";
 
@@ -78,12 +79,16 @@ async function send<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
   const headers: Record<string, string> = { Accept: "application/json" };
   if (method !== "GET") headers["X-Aura"] = "1";
   if (body !== undefined) headers["Content-Type"] = "application/json";
+  const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const res = await fetch(`${BASE}${path}`, {
     method,
     headers,
     credentials: "same-origin",
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  const elapsed = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
+  const serverMs = parseServerTimingDur(res.headers?.get?.("Server-Timing") ?? null);
+  recordApiTiming(path, elapsed, serverMs);
   if (!res.ok) {
     let msg = res.statusText;
     try {
@@ -258,7 +263,19 @@ export const api = {
   simulateCache: (id: string, body: CacheSimRequest) => req<CacheSimDoc>("POST", `/sessions/${enc(id)}/context/cache/simulate`, body),
   patcherOverview: () => req<PatcherOverviewDoc>("GET", "/patcher/overview"),
   patcherPrompts: (agent: string) => req<PatcherPromptsDoc>("GET", `/patcher/prompts?agent=${enc(agent)}`),
+  patcherDiff: (agent: string, target: string, base?: "pristine" | "lobotomized"): Promise<PatcherDiffDoc> =>
+    req<PatcherDiffDoc>("GET", `/patcher/diff?agent=${enc(agent)}&target=${enc(target)}${base ? `&base=${enc(base)}` : ""}`),
+  patcherAudit: (agent: string): Promise<PatcherAuditDoc> => req<PatcherAuditDoc>("GET", `/patcher/audit?agent=${enc(agent)}`),
+  patcherSnapshots: (agent: string): Promise<PatcherSnapshotsDoc> => req<PatcherSnapshotsDoc>("GET", `/patcher/snapshots?agent=${enc(agent)}`),
   patcherAction: (body: PatcherActionReq) => req<PatcherPromptsDoc>("POST", "/patcher/action", body),
+  perfBenchmarks: (limit?: number): Promise<PerfBenchDoc> =>
+    req<PerfBenchDoc>(
+      "GET",
+      limit === undefined || !Number.isFinite(limit) ? "/perf/benchmarks" : `/perf/benchmarks?limit=${Math.trunc(limit)}`,
+    ),
+  runPerfBenchmarks: (body?: { runs?: number; label?: string }): Promise<PerfBenchRunResponse> =>
+    req<PerfBenchRunResponse>("POST", "/perf/benchmarks/run", body ?? {}),
+  perfLive: (): Promise<PerfLiveDoc> => req<PerfLiveDoc>("GET", "/perf/live"),
   /** Only the width goes to the server; the command is never sent. */
   statusline: (id: string, cols: number) => req<StatusLineView>("GET", `/sessions/${enc(id)}/statusline?cols=${Math.trunc(cols)}`),
   undo: (id: string, turn: number) => req<{ ok: boolean; redo_ref: string; restored?: number; removed?: number }>("POST", `/sessions/${enc(id)}/undo`, { turn }),

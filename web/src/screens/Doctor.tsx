@@ -3,6 +3,7 @@ import { api } from "../api/client";
 import type { DoctorAgent } from "../api/types";
 import { BrandIcon } from "../components/BrandIcon";
 import { PageHead, Page } from "../components/PageHead";
+import { PerfPanel } from "../components/PerfPanel";
 import { DoctorSkeleton } from "../components/Skeletons";
 import { Button, ErrorLine, Rich } from "../components/ui";
 import { agentDisplay, driverLabel } from "../format";
@@ -170,6 +171,7 @@ function Head({ children, right, tone }: { children: string; right?: string; ton
 }
 
 export function DoctorScreen() {
+  const [tab, setTab] = useState<"health" | "perf">("health");
   // "Run the check again" also asks each agent for the models it offers (read on the next load only).
   const again = useRef(false);
   // shared with Start and the fetch-ahead: a visit soon after either paints at once and asks nothing
@@ -259,9 +261,51 @@ export function DoctorScreen() {
   return (
     <Page refreshing={refreshing}>
       <PageHead
-        label="System Diagnostics · services, binaries and headless handshakes"
-        title="Is everything"
-        accent="healthy"
+        className="ph-doctor"
+        label={
+          tab === "health"
+            ? "System Diagnostics · services, binaries and headless handshakes"
+            : "Performance Lab · AURA and agent-patcher latency over time"
+        }
+        title={tab === "health" ? "Is everything" : "How fast is"}
+        accent={tab === "health" ? "healthy" : "the stack"}
+        under={
+          <div className="dr-mode-bar">
+            <div role="tablist" aria-label="Doctor view" className="dr-seg" data-active={tab}>
+              <span className="dr-seg-thumb" aria-hidden="true" />
+              <button
+                type="button"
+                role="tab"
+                id="dr-tab-health"
+                aria-selected={tab === "health"}
+                aria-controls="dr-panel-health"
+                className={tab === "health" ? "on" : undefined}
+                onClick={() => setTab("health")}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" aria-hidden="true">
+                  <path d="M2 8.5h2.7l1.8-4.5 2.6 8 1.9-3.5H14" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                Health
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="dr-tab-perf"
+                aria-selected={tab === "perf"}
+                aria-controls="dr-panel-perf"
+                className={tab === "perf" ? "on" : undefined}
+                onClick={() => setTab("perf")}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" aria-hidden="true">
+                  <path d="M2.5 11.5a5.5 5.5 0 1 1 11 0" strokeLinecap="round" />
+                  <path d="M8 10.5 11 6.5" strokeLinecap="round" />
+                  <circle cx="8" cy="10.5" r="1.15" fill="currentColor" stroke="none" />
+                </svg>
+                Performance
+              </button>
+            </div>
+          </div>
+        }
         stats={[
           { v: d ? String(d.summary.agents_total) : "–", l: "Agents" },
           { v: d ? String(readyCount) : "–", l: "Ready to start" },
@@ -269,10 +313,16 @@ export function DoctorScreen() {
         ]}
       />
       <div className="dr-page">
-        {error && <ErrorLine error={`The checks could not be run: ${error}`} />}
-        {!d && !error && <DoctorSkeleton />}
-        {d && (
-          <>
+        {tab === "perf" ? (
+          <div id="dr-panel-perf" role="tabpanel" aria-labelledby="dr-tab-perf" className="dr-panel-enter">
+            <PerfPanel />
+          </div>
+        ) : (
+          <div id="dr-panel-health" role="tabpanel" aria-labelledby="dr-tab-health" className="dr-health-panel">
+            {error && <ErrorLine error={`The checks could not be run: ${error}`} />}
+            {!d && !error && <DoctorSkeleton />}
+            {d && (
+              <>
             <section className={`dr-banner ${overallTone}`} aria-label="Overall health">
               <div className="dr-banner-lead">
                 <span className={`dr-banner-icon ${overallTone}`} aria-hidden="true">
@@ -445,6 +495,8 @@ export function DoctorScreen() {
               </section>
             </div>
           </>
+        )}
+          </div>
         )}
       </div>
     </Page>

@@ -44,11 +44,16 @@
   color: var(--ink);
   font-family: var(--ui);
   text-align: left;
-  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+  transition: background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .st-it:hover:not(:disabled):not(.sel) {
   background: var(--hover);
   border-color: var(--line);
+  box-shadow: var(--shadow-xs);
+  transform: translateY(-1px);
+}
+.st-it:active:not(:disabled) {
+  transform: translateY(0);
 }
 .st-it.sel {
   background: var(--accent-bg);
@@ -180,7 +185,7 @@
   font-size: 12.5px;
   cursor: pointer;
   color: var(--ink-2);
-  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+  transition: background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .st-seg button:hover:not(.on) { color: var(--ink); background: var(--hover); }
 .st-seg button.on {
@@ -200,7 +205,7 @@
   font-size: 12.5px;
   color: var(--ink);
   text-overflow: ellipsis;
-  transition: border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+  transition: border-color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .st-fld:hover { border-color: var(--ink-3); }
 .st-fld:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 18%, transparent); }
@@ -224,6 +229,7 @@
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  transition: background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .st-vb:hover:not(.on) { color: var(--ink); }
 .st-vb.on { background: var(--panel); color: var(--ink); box-shadow: var(--shadow-xs); }
@@ -279,7 +285,7 @@
   font-family: var(--ui);
   color: var(--ink);
   text-align: left;
-  transition: background var(--dur-1) var(--ease-out);
+  transition: background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .st-rt:hover:not(:disabled):not(.sel) { background: var(--hover); }
 .st-rt.sel { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
@@ -298,9 +304,20 @@
 .st-more { padding: 10px 16px; font-size: 12.5px; color: var(--ink-2); min-width: 680px; }
 
 /* ---- Studio PickerSheet Polish ---- */
+@keyframes st-sheet-in {
+  from { opacity: 0; transform: translateY(8px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes st-pop-in {
+  from { opacity: 0; transform: translateY(6px) scale(.98); }
+  to { opacity: 1; transform: none; }
+}
 .picker-sheet {
   border: 1px solid var(--line-2);
   background: var(--raised);
+}
+.picker-sheet[open] {
+  animation: st-sheet-in var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 .picker-head {
   background: var(--panel-2);
@@ -363,6 +380,11 @@
   background: linear-gradient(180deg, var(--panel) 0%, var(--panel-2) 100%);
   border: 1px solid var(--line-2);
   box-shadow: var(--shadow-sm), inset 0 1px 0 color-mix(in srgb, var(--ink) 6%, transparent);
+  transition: transform var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.canvas-emblem:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md), inset 0 1px 0 color-mix(in srgb, var(--ink) 6%, transparent);
 }
 .canvas-logo {
   display: block;
@@ -387,7 +409,7 @@
   border: 1px solid var(--line-2);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md), inset 0 1px 0 color-mix(in srgb, var(--ink) 4%, transparent);
-  transition: border-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+  transition: border-color var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .canvas-composer:hover {
   border-color: color-mix(in srgb, var(--ink-3) 48%, var(--line-2));
@@ -460,12 +482,16 @@
   font-weight: 500;
   cursor: pointer;
   box-shadow: var(--shadow-xs);
-  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
+  transition: background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .cpill .bi { margin-right: 0; flex: none; }
 .cpill:hover, .cpill.on {
   background: var(--hover);
   border-color: color-mix(in srgb, var(--ink-3) 50%, var(--line-2));
+}
+.cpill:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
 }
 .cpill:active { transform: scale(.985); }
 .cpill-quiet {
@@ -503,7 +529,7 @@
   color: var(--ink-3);
   margin-left: -1px;
   flex: none;
-  transition: color var(--dur-1) var(--ease-out);
+  transition: color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .cpill:hover .cpill-caret { color: var(--ink-2); }
 
@@ -530,7 +556,7 @@
   border: 1.5px solid var(--ink-3);
   background: transparent;
   flex: none;
-  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+  transition: background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), border-color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .cpill-perm.is-bypass .cpill-dot {
   background: var(--attn);
@@ -555,7 +581,7 @@
   display: flex;
   flex-direction: column;
   gap: 9px;
-  animation: rise-in var(--dur-2) var(--ease-out) both;
+  animation: st-pop-in var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 .folder-pop-lbl {
   font-size: 11.5px;
@@ -581,12 +607,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: border-color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+  transition: border-color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .launch-fchip:hover:not(.on) {
   border-color: var(--line-2);
   background: var(--hover);
   color: var(--ink);
+  transform: translateY(-1px);
+}
+.launch-fchip:active {
+  transform: translateY(0);
 }
 .launch-fchip.on {
   background: var(--accent-soft);
@@ -612,7 +642,7 @@
   place-items: center;
   cursor: pointer;
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 22%, transparent), 0 2px 8px -2px color-mix(in srgb, var(--accent-fill) 42%, transparent);
-  transition: background var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out), opacity var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+  transition: background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), transform var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), opacity var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), box-shadow var(--dur-2) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .canvas-send:hover:not(:disabled) {
   background: var(--accent-hover);
@@ -674,7 +704,7 @@
   cursor: pointer;
   padding: 2px 6px;
   border-radius: 5px;
-  transition: color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out);
+  transition: color var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1)), background var(--dur-1) var(--ease-spring, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .canvas-back:hover {
   color: var(--ink);
@@ -710,4 +740,20 @@
   .canvas-input { padding: 14px 14px 8px; min-height: 82px; }
   .canvas-bar { padding: 8px 10px 10px; }
   .canvas-meta { flex-direction: column; align-items: flex-start; gap: 6px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .st-it, .st-seg button, .st-fld, .st-vb, .st-rt, .picker-sheet[open],
+  .canvas-emblem, .canvas-composer, .cpill, .cpill-caret, .cpill-dot,
+  .folder-pop, .launch-fchip, .canvas-send, .canvas-back {
+    animation: none;
+    transition: none;
+  }
+  .st-it:hover:not(:disabled):not(.sel),
+  .canvas-emblem:hover,
+  .cpill:hover,
+  .launch-fchip:hover:not(.on),
+  .canvas-send:hover:not(:disabled) {
+    transform: none;
+  }
 }
