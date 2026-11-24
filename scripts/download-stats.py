@@ -16,12 +16,33 @@ import argparse
 import csv
 import json
 import os
+import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
 DEFAULT_REPO = "aura-lab-wm/project-aura-ai"
+
+
+def resolve_token() -> str | None:
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        return token.strip()
+    if shutil.which("gh"):
+        try:
+            out = subprocess.check_output(
+                ["gh", "auth", "token"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+            ).strip()
+            if out:
+                return out
+        except Exception:
+            pass
+    return None
 
 
 def classify_asset(name: str) -> str:
@@ -45,7 +66,7 @@ def fetch_releases(repo: str) -> list[dict]:
         "Accept": "application/vnd.github+json",
         "User-Agent": "aura-download-stats/1.0",
     }
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    token = resolve_token()
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
