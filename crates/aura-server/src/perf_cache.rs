@@ -93,7 +93,10 @@ impl<V: Clone> TtlCache<V> {
 
     /// Look up `key`, returning a cloned value if present and not expired.
     pub fn get(&self, key: &str) -> Option<V> {
-        let now = Instant::now();
+        self.get_at(key, Instant::now())
+    }
+
+    fn get_at(&self, key: &str, now: Instant) -> Option<V> {
         let saw_expired = {
             let guard = read_lock(&self.state);
             match guard.entries.get(key) {
@@ -109,7 +112,7 @@ impl<V: Clone> TtlCache<V> {
             let still_expired = guard
                 .entries
                 .get(key)
-                .is_some_and(|entry| self.is_expired(entry, Instant::now()));
+                .is_some_and(|entry| self.is_expired(entry, now));
             if still_expired {
                 guard.entries.remove(key);
             }
@@ -120,11 +123,14 @@ impl<V: Clone> TtlCache<V> {
     /// Insert or refresh `key` with `value`. When the cache is at capacity for a new key, all
     /// expired entries are purged first; if still full, the oldest entry is evicted.
     pub fn insert(&self, key: impl Into<String>, value: V) {
+        self.insert_at(key, value, Instant::now());
+    }
+
+    fn insert_at(&self, key: impl Into<String>, value: V, now: Instant) {
         if self.max_entries == 0 || self.ttl.is_zero() {
             return;
         }
         let key = key.into();
-        let now = Instant::now();
         let mut guard = write_lock(&self.state);
 
         if !guard.entries.contains_key(&key) && guard.entries.len() >= self.max_entries {
@@ -449,18 +455,19 @@ mod tests {
 
     #[test]
     fn ttl_cache_hit_miss_and_expiry() {
-        let cache: TtlCache<String> = TtlCache::new(Duration::from_millis(60), 8);
+        let cache: TtlCache<String> = TtlCache::new(Duration::from_secs(5), 8);
+        let t0 = Instant::now();
         assert!(cache.is_empty());
-        assert_eq!(cache.get("overview"), None);
+        assert_eq!(cache.get_at("overview", t0), None);
 
-        cache.insert("overview", "ok".to_string());
+        cache.insert_at("overview", "ok".to_string(), t0);
         assert_eq!(cache.len(), 1);
-        assert_eq!(cache.get("overview").as_deref(), Some("ok"));
+        assert_eq!(cache.get_at("overview", t0).as_deref(), Some("ok"));
 
-        // Wait past TTL and confirm clean expiration.
-        std::thread::sleep(Duration::from_millis(90));
-        assert_eq!(cache.get("overview"), None);
-        assert!(cache.is_empty());
+        // Advance past TTL deterministically and confirm clean expiration.
+        let t_expired = t0 + Duration::from_secs(6);
+        assert_eq!(cache.get_at("overview", t_expired), None);
+        assert_eq!(read_lock(&cache.state).entries.len(), 0);
     }
 
     #[test]
@@ -502,16 +509,17 @@ mod tests {
 
     #[test]
     fn ttl_cache_evicts_expired_before_live_entries() {
-        let cache: TtlCache<u32> = TtlCache::new(Duration::from_millis(60), 2);
-        cache.insert("stale", 1);
-        std::thread::sleep(Duration::from_millis(45));
-        cache.insert("fresh", 2);
-        std::thread::sleep(Duration::from_millis(25));
-        // "stale" is now >=70ms old (expired), while "fresh" is ~25ms old (still live).
-        cache.insert("newest", 3);
-        assert_eq!(cache.get("stale"), None);
-        assert_eq!(cache.get("fresh"), Some(2));
-        assert_eq!(cache.get("newest"), Some(3));
+        let cache: TtlCache<u32> = TtlCache::new(Duration::from_secs(10), 2);
+        let t0 = Instant::now();
+        cache.insert_at("stale", 1, t0);
+        cache.insert_at("fresh", 2, t0 + Duration::from_secs(6));
+
+        // At t0 + 12s, "stale" is 12s old (expired), while "fresh" is 6s old (still live).
+        let t_check = t0 + Duration::from_secs(12);
+        cache.insert_at("newest", 3, t_check);
+        assert_eq!(cache.get_at("stale", t_check), None);
+        assert_eq!(cache.get_at("fresh", t_check), Some(2));
+        assert_eq!(cache.get_at("newest", t_check), Some(3));
     }
 
     #[test]

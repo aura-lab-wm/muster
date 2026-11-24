@@ -611,9 +611,13 @@ function SummaryMeters({
   const capRatio = hasCap ? (summary.bytes_live! / summary.bytes_cap!) * 100 : 0;
   const capOk =
     summary.cap_ok ?? (hasCap ? summary.bytes_live! <= summary.bytes_cap! : true);
-  const capFillClass = !capOk ? "over" : capRatio >= 90 ? "near" : "";
+  // Some harnesses (e.g. Claude Code JS bundle) report a reference cap without enforcing a fixed
+  // byte ceiling (`cap_ok === true` even when `bytes_live > bytes_cap`). Surface that cleanly
+  // instead of contradicting "571% used" with "Within cap".
+  const capAdvisory = hasCap && capOk && summary.bytes_live! > summary.bytes_cap!;
+  const capFillClass = !capOk ? "over" : !capAdvisory && capRatio >= 90 ? "near" : "";
   const capHeadroomBytes = hasCap ? summary.bytes_cap! - summary.bytes_live! : 0;
-  const capScale = Math.min(1, Math.max(0, capRatio / 100));
+  const capScale = capAdvisory ? 1 : Math.min(1, Math.max(0, capRatio / 100));
 
   if (!hasTokens && !hasBlockCounts && !hasCap) return null;
 
@@ -730,11 +734,13 @@ function SummaryMeters({
             </div>
             <div className="pb-bar-props">
               <span className={`pb-cap-headroom${!capOk ? " is-over" : ""}`}>
-                {capOk
-                  ? `${fmtBytes(Math.max(0, capHeadroomBytes))} headroom`
-                  : `+${fmtBytes(Math.abs(capHeadroomBytes))} over cap`}
+                {capAdvisory
+                  ? "No fixed byte ceiling"
+                  : capOk
+                    ? `${fmtBytes(Math.max(0, capHeadroomBytes))} headroom`
+                    : `+${fmtBytes(Math.abs(capHeadroomBytes))} over cap`}
               </span>
-              <span>{capRatio.toFixed(1)}% used</span>
+              <span>{capAdvisory ? `${fmtBytes(summary.bytes_live)} live` : `${capRatio.toFixed(1)}% used`}</span>
             </div>
           </div>
 
@@ -743,7 +749,7 @@ function SummaryMeters({
               <b>{fmtBytes(summary.bytes_live)}</b> /{" "}
               {fmtBytes(summary.bytes_cap)}
             </span>
-            <b>{capOk ? "Within cap" : "Trim required"}</b>
+            <b>{capAdvisory ? "Dynamic harness" : capOk ? "Within cap" : "Trim required"}</b>
           </div>
         </div>
       )}
@@ -1163,7 +1169,7 @@ export function PatcherBridge({
     title: string;
     status: string;
   } | null>(null);
-  const [diffBaseMode, setDiffBaseMode] = useState<DiffBaseMode>("lobotomized");
+  const [diffBaseMode, setDiffBaseMode] = useState<DiffBaseMode>("pristine");
   const [diffTab, setDiffTab] = useState<DiffTab>("unified");
   const [diffDoc, setDiffDoc] = useState<PatcherDiffDoc | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
