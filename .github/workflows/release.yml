@@ -1,0 +1,559 @@
+name: release
+
+# Unified cross-platform release workflow: builds macOS (arm64), Windows (x86_64), and Linux (x86_64)
+# in parallel, then atomically merges all 3 platforms into one GitHub Release with SHA256SUMS.txt
+# and a combined OTA manifest (latest.json).
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version override (defaults to apps/desktop/tauri.conf.json version)"
+        required: false
+        type: string
+      prerelease:
+        description: "Publish as GitHub prerelease"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  meta:
+    name: release metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.calc.outputs.version }}
+      tag: ${{ steps.calc.outputs.tag }}
+      base_url: ${{ steps.calc.outputs.base_url }}
+      prerelease: ${{ steps.calc.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Determine version, tag, and download base URL
+        id: calc
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+        run: |
+          python3 - <<'PYEOF' >> "$GITHUB_OUTPUT"
+          import json, os, re
+          from pathlib import Path
+
+          conf_ver = json.loads(Path("apps/desktop/tauri.conf.json").read_text(encoding="utf-8"))["version"].strip()
+          if os.environ["EVENT_NAME"] == "push":
+              tag = os.environ["REF_NAME"].strip()
+              version = tag.removeprefix("v")
+          else:
+              raw = os.environ.get("INPUT_VERSION", "").strip() or conf_ver
+              version = raw.removeprefix("v")
+              tag = f"v{version}"
+
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version):
+              raise SystemExit(f"Invalid release version: {version!r}")
+
+          is_pre = os.environ.get("INPUT_PRERELEASE", "false").lower() == "true" or ("-" in version)
+          base_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/releases/download/{tag}"
+
+          print(f"version={version}")
+          print(f"tag={tag}")
+          print(f"base_url={base_url}")
+          print(f"prerelease={'true' if is_pre else 'false'}")
+          PYEOF
+
+  build-macos:
+    name: build-macos (arm64)
+    needs: meta
+    runs-on: macos-14
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "apps/desktop -> apps/desktop/target"
+          shared-key: release-macos-arm64
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Ensure SVG/image tooling for DMG background
+        run: |
+          if ! command -v rsvg-convert >/dev/null 2>&1; then
+            brew install librsvg
+          fi
+          python3 -m pip install --quiet --upgrade pillow
+
+      - name: Build web frontend (web/dist)
+        working-directory: web
+        run: npm ci && npm run build
+
+      - name: Lint and unit test desktop crate
+        working-directory: apps/desktop
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build release binary (aura-ai)
+        working-directory: apps/desktop
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Import Apple Developer ID certificate (if configured)
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          if [[ -z "${APPLE_CERTIFICATE_P12:-}" ]]; then
+            echo "APPLE_CERTIFICATE_P12 not set; build-dmg.sh will use ad-hoc codesigning (-)."
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/aura-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="$RUNNER_TEMP/signing-cert.p12"
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -k "$KEYCHAIN_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          rm -f "$CERT_PATH"
+
+      - name: Package macOS DMG, OTA tarball, checksums, and platform manifest
+        env:
+          CARGO_BUILD_TARGET: aarch64-apple-darwin
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          AURA_OTA_BASE_URL: ${{ needs.meta.outputs.base_url }}
+          AURA_RELEASE_NOTES: "AURA ${{ needs.meta.outputs.tag }} release"
+        run: |
+          chmod +x apps/desktop/packaging/build-dmg.sh
+          apps/desktop/packaging/build-dmg.sh \
+            --version "${{ needs.meta.outputs.version }}" \
+            --arch arm64 \
+            --out-dir dist \
+            --base-url "${{ needs.meta.outputs.base_url }}"
+          cp dist/SHA256SUMS.txt dist/SHA256SUMS-macos.txt
+          cp dist/latest.json dist/latest-macos.json
+
+      - name: Selftest staged release binary (headless)
+        run: |
+          BIN="apps/desktop/target/aarch64-apple-darwin/release/aura-ai"
+          "$BIN" --version
+          "$BIN" --selftest > selftest.out 2>&1
+          cat selftest.out
+          grep -q "^server: aura-server on " selftest.out
+          "$BIN" --selftest-tray > selftest-tray.out 2>&1
+          cat selftest-tray.out
+          grep -qx "tray ok: idle live needs" selftest-tray.out
+
+      - name: Verify macOS checksums
+        run: |
+          (cd dist && shasum -a 256 -c SHA256SUMS-macos.txt)
+          cat dist/latest-macos.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          if-no-files-found: error
+          path: |
+            dist/AURA-*.dmg
+            dist/AURA-*.app.tar.gz
+            dist/SHA256SUMS-macos.txt
+            dist/latest-macos.json
+
+  build-windows:
+    name: build-windows (x86_64)
+    needs: meta
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "apps/desktop -> apps/desktop/target"
+          shared-key: release-windows-x86_64
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Tauri CLI
+        run: npm install --global @tauri-apps/cli@^2 && tauri --version
+
+      - name: Build web frontend (web/dist)
+        working-directory: web
+        run: npm ci && npm run build
+
+      - name: Lint and unit test desktop crate
+        working-directory: apps/desktop
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build Windows MSI installer
+        working-directory: apps/desktop
+        env:
+          AURA_APP_VERSION: ${{ needs.meta.outputs.version }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          python - "$VERSION" <<'PYEOF'
+          import json, sys
+          from pathlib import Path
+
+          conf_path = Path("tauri.conf.json")
+          cfg = json.loads(conf_path.read_text(encoding="utf-8"))
+          cfg["version"] = sys.argv[1]
+          conf_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          PYEOF
+          tauri build --bundles msi
+
+      - name: Selftest staged release binary (headless)
+        working-directory: apps/desktop
+        run: |
+          BIN="target/release/aura-ai.exe"
+          "$BIN" --version
+          "$BIN" --selftest > selftest.out 2>&1
+          cat selftest.out
+          grep -q "^server: aura-server on " selftest.out
+
+      - name: Stage MSI, compute SHA-256 checksums, and generate Windows manifest
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          BASE_URL: ${{ needs.meta.outputs.base_url }}
+        run: |
+          mkdir -p dist
+          MSI_SRC="$(find apps/desktop/target/release/bundle/msi -maxdepth 1 -type f -name '*.msi' | head -n 1)"
+          if [[ -z "$MSI_SRC" || ! -f "$MSI_SRC" ]]; then
+            echo "ERROR: Built MSI installer not found under apps/desktop/target/release/bundle/msi" >&2
+            exit 1
+          fi
+          MSI_NAME="AURA-${VERSION}-x86_64.msi"
+          cp "$MSI_SRC" "dist/${MSI_NAME}"
+
+          python - "$VERSION" "$TAG" "$BASE_URL" "dist/${MSI_NAME}" "dist/SHA256SUMS-windows.txt" "dist/latest-windows.json" <<'PYEOF'
+          import hashlib, json, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          version, tag, base_url, msi_path_s, sums_path_s, manifest_path_s = sys.argv[1:7]
+          msi_path = Path(msi_path_s)
+          h = hashlib.sha256()
+          with msi_path.open("rb") as f:
+              while chunk := f.read(1024 * 1024):
+                  h.update(chunk)
+          digest = h.hexdigest()
+
+          Path(sums_path_s).write_text(f"{digest}  {msi_path.name}\n", encoding="utf-8")
+
+          base = base_url.rstrip("/")
+          msi_url = f"{base}/{msi_path.name}"
+          payload = {
+              "version": version,
+              "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "notes": f"AURA {tag} release",
+              "platforms": {
+                  "windows-x86_64": {
+                      "url": msi_url,
+                      "sha256": digest,
+                      "msi_url": msi_url,
+                      "msi_sha256": digest,
+                  }
+              },
+          }
+          Path(manifest_path_s).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+          PYEOF
+
+          (cd dist && sha256sum -c SHA256SUMS-windows.txt)
+          cat dist/latest-windows.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          if-no-files-found: error
+          path: |
+            dist/AURA-*.msi
+            dist/SHA256SUMS-windows.txt
+            dist/latest-windows.json
+
+  build-linux:
+    name: build-linux (x86_64)
+    needs: meta
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system libraries (WebKitGTK, AppImage, deb tooling)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev patchelf xdg-utils
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "apps/desktop -> apps/desktop/target"
+          shared-key: release-linux-x86_64
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Tauri CLI
+        run: npm install --global @tauri-apps/cli@^2 && tauri --version
+
+      - name: Build web frontend (web/dist)
+        working-directory: web
+        run: npm ci && npm run build
+
+      - name: Lint and unit test desktop crate
+        working-directory: apps/desktop
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+
+      - name: Build Linux AppImage and .deb packages
+        working-directory: apps/desktop
+        env:
+          AURA_APP_VERSION: ${{ needs.meta.outputs.version }}
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          python3 - "$VERSION" <<'PYEOF'
+          import json, sys
+          from pathlib import Path
+
+          conf_path = Path("tauri.conf.json")
+          cfg = json.loads(conf_path.read_text(encoding="utf-8"))
+          cfg["version"] = sys.argv[1]
+          conf_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          PYEOF
+          tauri build --bundles deb,appimage
+
+      - name: Selftest staged release binary (headless)
+        working-directory: apps/desktop
+        run: |
+          BIN="target/release/aura-ai"
+          "$BIN" --version
+          "$BIN" --selftest > selftest.out 2>&1
+          cat selftest.out
+          grep -q "^server: aura-server on " selftest.out
+
+      - name: Stage Linux AppImage & .deb, compute SHA-256 checksums, and generate Linux manifest
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          BASE_URL: ${{ needs.meta.outputs.base_url }}
+        run: |
+          mkdir -p dist
+          APPIMAGE_SRC="$(find apps/desktop/target/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' | head -n 1)"
+          DEB_SRC="$(find apps/desktop/target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' | head -n 1)"
+          if [[ -z "$APPIMAGE_SRC" || ! -f "$APPIMAGE_SRC" ]]; then
+            echo "ERROR: Built AppImage not found under apps/desktop/target/release/bundle/appimage" >&2
+            exit 1
+          fi
+          if [[ -z "$DEB_SRC" || ! -f "$DEB_SRC" ]]; then
+            echo "ERROR: Built .deb not found under apps/desktop/target/release/bundle/deb" >&2
+            exit 1
+          fi
+          APPIMAGE_NAME="AURA-${VERSION}-x86_64.AppImage"
+          DEB_NAME="AURA-${VERSION}-x86_64.deb"
+          cp "$APPIMAGE_SRC" "dist/${APPIMAGE_NAME}"
+          cp "$DEB_SRC" "dist/${DEB_NAME}"
+          chmod +x "dist/${APPIMAGE_NAME}"
+
+          python3 - "$VERSION" "$TAG" "$BASE_URL" "dist/${APPIMAGE_NAME}" "dist/${DEB_NAME}" "dist/SHA256SUMS-linux.txt" "dist/latest-linux.json" <<'PYEOF'
+          import hashlib, json, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          version, tag, base_url, appimage_s, deb_s, sums_s, manifest_s = sys.argv[1:8]
+          def sha256(p: Path) -> str:
+              h = hashlib.sha256()
+              with p.open("rb") as f:
+                  while chunk := f.read(1024 * 1024):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          appimage_p, deb_p = Path(appimage_s), Path(deb_s)
+          appimage_sha, deb_sha = sha256(appimage_p), sha256(deb_p)
+
+          Path(sums_s).write_text(
+              f"{appimage_sha}  {appimage_p.name}\n{deb_sha}  {deb_p.name}\n",
+              encoding="utf-8",
+          )
+
+          base = base_url.rstrip("/")
+          appimage_url = f"{base}/{appimage_p.name}"
+          deb_url = f"{base}/{deb_p.name}"
+          payload = {
+              "version": version,
+              "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "notes": f"AURA {tag} release",
+              "platforms": {
+                  "linux-x86_64": {
+                      "url": appimage_url,
+                      "sha256": appimage_sha,
+                      "appimage_url": appimage_url,
+                      "appimage_sha256": appimage_sha,
+                      "deb_url": deb_url,
+                      "deb_sha256": deb_sha,
+                  }
+              },
+          }
+          Path(manifest_s).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+          PYEOF
+
+          (cd dist && sha256sum -c SHA256SUMS-linux.txt)
+          cat dist/latest-linux.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          if-no-files-found: error
+          path: |
+            dist/AURA-*.AppImage
+            dist/AURA-*.deb
+            dist/SHA256SUMS-linux.txt
+            dist/latest-linux.json
+
+  publish:
+    name: publish GitHub Release (macOS + Windows + Linux)
+    needs: [meta, build-macos, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Assemble unified release assets, SHA256SUMS.txt, and latest.json
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          mkdir -p release-assets
+          cp artifacts/release-macos/AURA-*.dmg release-assets/
+          cp artifacts/release-macos/AURA-*.app.tar.gz release-assets/
+          cp artifacts/release-windows/AURA-*.msi release-assets/
+          cp artifacts/release-linux/AURA-*.AppImage release-assets/
+          cp artifacts/release-linux/AURA-*.deb release-assets/
+
+          cat \
+            artifacts/release-macos/SHA256SUMS-macos.txt \
+            artifacts/release-windows/SHA256SUMS-windows.txt \
+            artifacts/release-linux/SHA256SUMS-linux.txt \
+            > release-assets/SHA256SUMS.txt
+
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+
+          python3 - "$VERSION" "$TAG" \
+            artifacts/release-macos/latest-macos.json \
+            artifacts/release-windows/latest-windows.json \
+            artifacts/release-linux/latest-linux.json \
+            release-assets/latest.json <<'PYEOF'
+          import json, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          version, tag = sys.argv[1], sys.argv[2]
+          sources = [Path(p) for p in sys.argv[3:6]]
+          out_path = Path(sys.argv[6])
+
+          platforms = {}
+          for src in sources:
+              doc = json.loads(src.read_text(encoding="utf-8"))
+              platforms.update(doc.get("platforms", {}))
+
+          expected = {"darwin-aarch64", "windows-x86_64", "linux-x86_64"}
+          missing = expected - set(platforms.keys())
+          if missing:
+              raise SystemExit(f"Missing platforms in combined latest.json: {sorted(missing)}")
+
+          combined = {
+              "version": version,
+              "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "notes": f"AURA {tag} cross-platform release (macOS arm64, Windows x86_64, Linux x86_64)",
+              "platforms": dict(sorted(platforms.items())),
+          }
+          out_path.write_text(json.dumps(combined, indent=2) + "\n", encoding="utf-8")
+          print(out_path.read_text(encoding="utf-8"))
+          PYEOF
+
+          ls -lh release-assets
+
+      - name: Create or update GitHub Release and upload all 3 platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          IS_PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+        run: |
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            RELEASE_ARGS=(
+              "$TAG"
+              --repo "$GITHUB_REPOSITORY"
+              --title "AURA v${VERSION}"
+              --target "$GITHUB_SHA"
+              --generate-notes
+            )
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              RELEASE_ARGS+=(--prerelease)
+            fi
+            gh release create "${RELEASE_ARGS[@]}"
+          fi
+
+          gh release upload "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            release-assets/* \
+            --clobber
