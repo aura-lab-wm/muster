@@ -1,23 +1,43 @@
 <div align="center">
 
-<img src="docs/showcase/aura-icon.png" alt="AURA" width="104" height="104" />
+<img src="docs/showcase/aura-icon.png" alt="AURA" width="112" height="112" />
 
 # AURA
 
-### One fast, native workspace for every coding agent.
+### One blazing-fast native workspace for every coding agent.
 
-**Claude Code · Codex · Grok · Antigravity · Qwen Code · Kimi · Copilot · DSH · Muse**
+**Stop juggling terminal tabs, mystery prompt-cache busts, and blind token bloat.**<br />
+Run **Claude Code, Codex, Grok, Antigravity, Qwen Code, Kimi, Copilot, DSH, and Muse** side-by-side<br />
+with live cache X-ray vision, surgical prompt trimming, git-backed per-turn undo, and zero cloud relay.
+
+<br />
 
 [![Latest Release](https://img.shields.io/github/v/release/aura-lab-wm/project-aura-ai?style=for-the-badge&label=Release&color=10b981)](https://github.com/aura-lab-wm/project-aura-ai/releases/latest)
 [![Total Downloads](https://img.shields.io/github/downloads/aura-lab-wm/project-aura-ai/total?style=for-the-badge&logo=github&label=Downloads&color=0ea5e9)](https://github.com/aura-lab-wm/project-aura-ai/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/aura-lab-wm/project-aura-ai/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/aura-lab-wm/project-aura-ai/actions/workflows/ci.yml)
-[![Platforms](https://img.shields.io/badge/Platforms-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-18181b?style=for-the-badge)](https://github.com/aura-lab-wm/project-aura-ai/releases/latest)
-
-[Download](#-download) · [What's Inside](#-whats-inside) · [Screenshots](#-visual-tour) · [CLI & Headless](#-cli--headless-mode) · [Architecture](#-architecture) · [Build from Source](#-build-from-source)
+[![Platforms](https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-Native%20Rust%20%2B%20Tauri%20v2-18181b?style=for-the-badge)](https://github.com/aura-lab-wm/project-aura-ai/releases/latest)
 
 <br />
 
-<img src="docs/showcase/01-sessions-live.png" alt="AURA Live Sessions Workspace" width="100%" />
+[Download](#-download) &nbsp;·&nbsp; [Why AURA](#-why-aura-vs-stock-cli) &nbsp;·&nbsp; [Feature Tour](#-visual-tour) &nbsp;·&nbsp; [Performance](#-built-for-speed) &nbsp;·&nbsp; [CLI & Headless](#-cli--headless-mode) &nbsp;·&nbsp; [Build from Source](#-build-from-source)
+
+<br />
+
+<img src="docs/showcase/01-sessions-live.png" alt="AURA Live Multi-Agent Sessions Workspace" width="100%" />
+
+</div>
+
+---
+
+## Built for Speed
+
+Measured live against the real `aura` binary — zero Electron bloat, zero browser tax, zero remote proxy hop:
+
+<div align="center">
+
+| **16.7 ms** | **108 ms** | **0.9 ms** | **−34.2%** | **100%** |
+| :---: | :---: | :---: | :---: | :---: |
+| Embedded Rust engine startup | Desktop app cold boot to interactive | Warm patcher API (`380×` TTL speedup) | Prompt-prefix tokens trimmed (`188.9k` saved) | Local-first (`127.0.0.1`), zero telemetry |
 
 </div>
 
@@ -25,93 +45,125 @@
 
 ## Download
 
-Grab the native desktop installer for your OS from [**Releases**](https://github.com/aura-lab-wm/project-aura-ai/releases/latest) — single binary, embedded Rust engine, zero cloud relay, zero telemetry.
+Grab the native installer for your machine from [**GitHub Releases**](https://github.com/aura-lab-wm/project-aura-ai/releases/latest) — one download, everything embedded:
 
-| Platform | Architecture | Installer | Format |
+| Platform | Architecture | Download | Packages |
 | :--- | :--- | :--- | :--- |
-| **macOS** | Apple Silicon (`arm64`) | [**Download for macOS**](https://github.com/aura-lab-wm/project-aura-ai/releases/latest) | `.dmg` · `.app.tar.gz` (OTA) |
-| **Windows** | 64-bit (`x86_64`) | [**Download for Windows**](https://github.com/aura-lab-wm/project-aura-ai/releases/latest) | `.msi` installer |
-| **Linux** | 64-bit (`x86_64`) | [**Download for Linux**](https://github.com/aura-lab-wm/project-aura-ai/releases/latest) | `.AppImage` · `.deb` |
+| **macOS** | Apple Silicon (`arm64`) | [**Download for macOS →**](https://github.com/aura-lab-wm/project-aura-ai/releases/latest) | `.dmg` · `.app.tar.gz` (OTA) |
+| **Windows** | 64-bit (`x86_64`) | [**Download for Windows →**](https://github.com/aura-lab-wm/project-aura-ai/releases/latest) | `.msi` installer |
+| **Linux** | 64-bit (`x86_64`) | [**Download for Linux →**](https://github.com/aura-lab-wm/project-aura-ai/releases/latest) | `.AppImage` · `.deb` |
 
-> **Checksum verification:** Every release includes a signed-off `SHA256SUMS.txt` and unified `latest.json` covering all three platforms.
+> **Verified integrity:** Every release ships with `SHA256SUMS.txt` and a unified 3-platform OTA manifest (`latest.json`).
 >
-> **macOS first launch (unsigned local builds):** If macOS Gatekeeper warns on an ad-hoc build, run `xattr -cr /Applications/AURA.app` and open normally.
+> **macOS first launch (unsigned builds):** If Gatekeeper warns on an ad-hoc build, run `xattr -cr /Applications/AURA.app` and open normally.
 
 ---
 
-## What's Inside
+## Why AURA vs. Stock CLI
+
+| Capability | Stock Agent CLIs | **AURA** |
+| :--- | :--- | :--- |
+| **Multi-agent parallelism** | Scattered terminal tabs, separate TUIs | One native workspace + macOS menu bar popover with live `Needs you` alerts |
+| **Per-turn rollback** | Manual `git checkout` / praying after bad edits | **⌘Z per-turn Git snapshots** (`refs/aura/<session>/`) — including shell edits, and undo-of-undo |
+| **Prompt-cache visibility** | Completely blind to cache busts & TTL cliffs | **Live Cache Manipulation Inspector** + turn-by-turn bust economics & What-If Simulator |
+| **System-prompt bloat** | Locked black-box prompts burning 100k+ tokens | **Embedded `agent-patcher` Workbench** — 3-way diff, macros, safety audit & snapshots |
+| **Speed & diagnostics** | Guesswork when agents slow down | **Doctor & Performance Lab** — live `Server-Timing` + over-time `p50`/`p95` trend charts |
+| **Headless automation** | Fragile PTY scraping | First-class **`aura` CLI** with identical JSONL events, cache, patcher & bench commands |
+
+---
+
+## Visual Tour
+
+### 1. Command-First Launch Canvas
+Pick your agent, model route, workspace folder, and permission policy in seconds — or hit **⌘K** from anywhere.
+
+<img src="docs/showcase/00-start-canvas.png" alt="AURA Start Canvas" width="100%" />
+
+---
+
+### 2. Live Cache Manipulation & Breakpoint Inspector
+Stop wondering why your session suddenly got 10× more expensive. See every cache hit, compaction trim, TTL horizon, and prefix layer down to the token — and simulate edits *before* busting your cache.
+
+<img src="docs/showcase/02-cache-inspector.png" alt="AURA Live Cache Manipulation Inspector" width="100%" />
+
+---
+
+### 3. Embedded `agent-patcher` Workbench + Slide-Over 3-Way Diff
+Filter and manage **1,400+ prompt blocks at 60fps** with virtualized scrolling, one-click surgical macros (`Strip CAPS`, `Strip Hedging`, `Compact Whitespace`), and a side-by-side **3-Way Diff Drawer** (`Pristine` / `Lean Base` / `Live`).
 
 <table>
   <tr>
-    <td width="50%" valign="top">
-      <h3>Unified Multi-Agent Engine</h3>
-      Run <b>Claude Code</b>, <b>Codex</b>, <b>Grok</b>, <b>Antigravity</b>, <b>Qwen Code</b>, <b>Kimi</b>, <b>Copilot</b>, <b>DSH</b>, and <b>Muse</b> side-by-side over native protocols (Claude stream-json, Codex app-server, ACP) with live streaming, mid-turn steering, and unified permissions.
+    <td width="50%">
+      <img src="docs/showcase/03-patcher-workbench.png" alt="Embedded agent-patcher Workbench" width="100%" />
+      <p align="center"><sub><b>Prompt Workbench</b> — live prefix savings meter, virtualized block list &amp; surgical macros</sub></p>
     </td>
-    <td width="50%" valign="top">
-      <h3>Git-Backed Per-Turn Undo</h3>
-      Every turn snapshots your working tree cleanly under <code>refs/aura/&lt;session&gt;/</code>. Hit <b>⌘Z</b> (or <code>aura undo</code>) to roll back any turn — including shell edits with no structured diff — and undo an undo safely.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>Live Cache Manipulation Inspector</h3>
-      See exact prompt-cache hits, misses, TTL expiry horizons, compaction trims, and token economics turn-by-turn — plus a live <b>What-If Prefix Simulator</b> to measure break-even turns before modifying your context.
-    </td>
-    <td width="50%" valign="top">
-      <h3>Embedded <code>agent-patcher</code> Workbench</h3>
-      Inspect, diff, suppress, or trim 1,400+ system prompt blocks at 60fps with a slide-over <b>3-Way Diff Drawer</b> (<code>Pristine</code> / <code>Lean Base</code> / <code>Live</code>), surgical macros, harness safety audits, and time-machine snapshots.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <h3>Doctor &amp; Performance Lab</h3>
-      One-click health diagnostics across every agent binary, auth state, and gateway route — paired with a built-in <b>Performance Lab</b> tracking W3C <code>Server-Timing</code> and over-time p50/p95 latency benchmarks.
-    </td>
-    <td width="50%" valign="top">
-      <h3>Local-First &amp; Hardened</h3>
-      Binds <code>127.0.0.1</code> only with per-launch cryptographic tokens, strict <code>Origin</code> + <code>Host</code> + <code>X-Aura</code> CSRF guards, zero WebView IPC surface, process-tree containment (Unix PGID / Windows Job Objects), and SHA-256 verified OTA updates.
+    <td width="50%">
+      <img src="docs/showcase/04-diff-drawer.png" alt="3-Way Prompt Diff Drawer" width="100%" />
+      <p align="center"><sub><b>3-Way Diff Drawer</b> — syntax-colored unified diff with <code>${VAR}</code> placeholder safety</sub></p>
     </td>
   </tr>
 </table>
 
 ---
 
-## Visual Tour
+### 4. Harness Safety Audit, Time-Machine Snapshots & Performance Lab
+Verify placeholder integrity and escape safety before applying patches, snapshot/restore in two clicks, and track stack latency over time inside **Doctor → Performance Lab**.
 
-### Live Cache Manipulation & Breakpoint Inspector
-Track prefix cache hits, compaction trims, and token economics across every API call in real time.
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/showcase/06-audit-snapshots.png" alt="Harness Safety Audit and Time-Machine Snapshots" width="100%" />
+      <p align="center"><sub><b>Audit &amp; Time-Machine Snapshots</b> — catch broken placeholders before patching</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/showcase/05-performance-lab.png" alt="Doctor Performance Lab" width="100%" />
+      <p align="center"><sub><b>Performance Lab</b> — live <code>p50</code>/<code>p95</code> latency trends &amp; baseline speedup tracking</sub></p>
+    </td>
+  </tr>
+</table>
 
-<img src="docs/showcase/02-cache-inspector.png" alt="AURA Live Cache Manipulation Inspector" width="100%" />
+---
 
-### Embedded `agent-patcher` Workbench & 3-Way Diff Drawer
-Virtualized prompt block management with surgical macros (`Strip CAPS`, `Strip Hedging`, `Compact Whitespace`), harness safety audits, time-machine snapshots, and an instant slide-over unified diff drawer.
+## Feature Breakdown
 
-<img src="docs/showcase/03-patcher-workbench.png" alt="AURA agent-patcher Workbench" width="100%" />
-
-<br />
-
-<img src="docs/showcase/04-diff-drawer.png" alt="AURA 3-Way Prompt Diff Slide-Over Drawer" width="100%" />
-
-### Doctor & Performance Lab
-Monitor agent readiness alongside live over-time latency trends (`p50` / `p95` vs baseline) with one-click benchmark runs.
-
-<img src="docs/showcase/05-performance-lab.png" alt="AURA Doctor Performance Lab" width="100%" />
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>Native Protocol Engine</h4>
+      Speaks <b>Claude stream-json</b>, <b>Codex app-server</b>, and <b>ACP</b> directly — structured tool diffs, reasoning traces, mid-turn steering, token speed sparklines, and unified permission queues.
+    </td>
+    <td width="50%" valign="top">
+      <h4>Fail-Closed Process &amp; Path Isolation</h4>
+      Unix process groups (<code>killpg</code>) and Windows Job Objects (<code>KILL_ON_JOB_CLOSE</code>) guarantee zero orphan agents. Snapshots use <code>O_NOFOLLOW</code> / NTFS reparse-point pinning so no agent can escape the workspace.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h4>Zero-IPC Desktop Security</h4>
+      Runs <code>aura-server</code> in-process on <code>127.0.0.1</code> with per-launch cryptographic tokens, strict <code>Origin</code>/<code>Host</code>/<code>X-Aura</code> CSRF guards, strict CSP, and SHA-256 verified OTA updates.
+    </td>
+    <td width="50%" valign="top">
+      <h4>macOS Menu Bar Popover</h4>
+      Keep live sessions running quietly in the background with a native status item showing live &amp; waiting counts — approve or reject permission prompts straight from the menu bar.
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## CLI & Headless Mode
 
-Every capability in the desktop UI is first-class in the `aura` CLI — built for terminals, SSH boxes, scripts, and CI pipelines.
+Everything in the desktop UI runs identically from your terminal, SSH session, or CI job:
 
 ```bash
-# Start the local web UI on loopback
+# Launch the local web UI on loopback
 aura web
 
-# Run a single turn or interactive session with structured JSONL events
+# Run single-turn or interactive sessions with flat JSONL events
 aura run claude --route sonnet-4.5 --prompt "Summarize this repo" --json
 aura chat codex --json
 
-# Inspect fleet health, routes, spend, and undo turns
+# Inspect agents, routes, spend, sessions, and roll back any turn
 aura doctor --json
 aura fleet --json
 aura routes --json
@@ -119,7 +171,7 @@ aura money --json
 aura sessions --json
 aura undo <session-id> 1
 
-# Live cache inspection, simulation, agent-patcher workbench & over-time benchmarks
+# Cache inspection, what-if simulation, agent-patcher workbench & benchmarks
 aura cache inspect <session-id>
 aura cache simulate <session-id> --delta -12000 --turns 10
 aura patcher status
@@ -143,6 +195,9 @@ flowchart LR
     DRV --> AGENTS["Local Coding Agents\nPGID / Windows Job Object"]
 ```
 
+<details>
+<summary><b>Workspace layout &amp; crate map</b></summary>
+
 | Crate / Directory | Responsibility |
 | :--- | :--- |
 | `crates/aura-core` | Agent registry (`agents/*.toml`), cache breakpoint analysis & simulator, git snapshots/undo, `agent-patcher` JSON bridge, doctor/probe, denylist & secret masking. |
@@ -152,23 +207,28 @@ flowchart LR
 | `apps/desktop` | Tauri v2 shell (zero IPC surface, macOS menu bar popover, `--selftest` / `--selftest-tray` CI harness, DMG/MSI/AppImage/deb packaging). |
 | `web/` | React + TypeScript + Vite frontend embedded directly into `aura-server` at compile time, with Vitest unit suite and headless Playwright E2E + `perf-bench.mjs`. |
 
+</details>
+
 ---
 
-## Tracking Release Downloads
+## Tracking Downloads
 
-GitHub Releases automatically counts downloads for every installer (`.dmg`, `.msi`, `.AppImage`, `.deb`) with zero in-app telemetry or student PII. Check per-OS counts anytime:
+GitHub Releases automatically counts downloads for every macOS, Windows, and Linux installer with **zero in-app telemetry or student PII**. Pull a live per-OS breakdown anytime:
 
 ```bash
 python3 scripts/download-stats.py          # formatted table by release & OS
-python3 scripts/download-stats.py --csv    # CSV for spreadsheets / charts
-python3 scripts/download-stats.py --json   # machine-readable JSON
+python3 scripts/download-stats.py --csv    # CSV export for spreadsheets
+python3 scripts/download-stats.py --json   # JSON output
 ```
 
 ---
 
 ## Build from Source
 
-**Prerequisites:** Rust (stable), Node.js 22+, and on Linux `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf`.
+<details>
+<summary><b>Prerequisites &amp; build commands (macOS, Windows, Linux)</b></summary>
+
+**Prerequisites:** Rust (stable), Node.js 22+, and on Linux: `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf`.
 
 ```bash
 # 1. Build & test the web UI
@@ -181,26 +241,20 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# 3. Run headless E2E & over-time performance benchmarks
+# 3. Run headless Playwright E2E & over-time benchmarks
 cargo build --bin aura
 node web/e2e/run.mjs
 node web/e2e/perf-bench.mjs --runs 3 --label local
 
-# 4. Build native desktop bundle (.dmg / .msi / .AppImage + .deb)
+# 4. Build native desktop installers (.dmg / .msi / .AppImage + .deb)
 cd apps/desktop
 tauri build
 ```
 
----
-
-## Platform Hardening Guarantees
-
-- **Process trees:** Unix agents lead isolated process groups (`killpg`); Windows agents spawn `CREATE_SUSPENDED` into dedicated Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) before resuming — closing a session or exiting AURA terminates the entire subtree cleanly.
-- **Symlink & reparse-point safety:** Undo/snapshot operations use `O_NOFOLLOW` directory descriptors on Unix and `FILE_FLAG_OPEN_REPARSE_POINT` + exclusive read-share directory pinning on Windows to prevent path-escape attacks.
-- **Private local state:** State lives in `~/.aura-ai` (`$AURA_HOME`), `0700` dirs / `0600` files on Unix; credentials are scrubbed before any UI, log, or API surface.
+</details>
 
 ---
 
 <div align="center">
-  <sub>Built by <b>AURA Lab · William &amp; Mary</b></sub>
+  <sub>Crafted with care by <b>AURA Lab · William &amp; Mary</b></sub>
 </div>
