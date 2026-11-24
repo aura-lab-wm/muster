@@ -701,8 +701,97 @@ export interface PatcherPromptsDoc {
   error: string | null;
 }
 
+export type PatcherActionKind =
+  | "toggle"
+  | "suppress"
+  | "enable"
+  | "apply"
+  | "depatch"
+  | "macro"
+  | "snapshot"
+  | "restore";
+
+export type PatcherMacroKind = "strip-caps" | "strip-hedging" | "compact-whitespace";
+
 export interface PatcherActionReq {
   agent: string;
-  action: "toggle" | "suppress" | "enable" | "apply" | "depatch";
+  action: PatcherActionKind;
   target?: string;
+  macro?: PatcherMacroKind;
+}
+
+export type PatcherActionRequest = PatcherActionReq;
+
+export interface PatcherDiffDoc {
+  agent: string;
+  id: string;
+  title: string;
+  status: string;
+  stock: string;
+  base: string;
+  live: string;
+  unified_diff: string;
+  placeholders: string[];
+  missing_vars: string[];
+}
+
+export interface PatcherAuditIssue {
+  severity: string;
+  code: string;
+  block_id: string | null;
+  message: string;
+}
+
+export interface PatcherAuditDoc {
+  agent: string;
+  ok: boolean;
+  bytes_live: number;
+  byte_cap: number;
+  over_cap: boolean;
+  poison_count: number;
+  issues: PatcherAuditIssue[];
+}
+
+export interface PatcherSnapshotRow {
+  id: string;
+  created_at: string;
+  note: string;
+  bytes: number;
+}
+
+export interface PatcherSnapshotsDoc {
+  agent: string;
+  snapshots: PatcherSnapshotRow[];
+}
+
+export interface PerfBenchCase {
+  name: string;
+  p50_ms: number;
+  p95_ms: number;
+  min_ms: number;
+  ok: boolean;
+}
+
+export interface PerfBenchRun {
+  id: string;
+  ts_ms: number;
+  iso_time: string;
+  git_sha: string;
+  label: string;
+  source: string;
+  p50_ms: number;
+  p95_ms: number;
+  mean_ms: number;
+  cases: PerfBenchCase[];
+}
+
+export interface PerfBenchDoc {
+  history: PerfBenchRun[];
+  latest: PerfBenchRun | null;
+  baseline: PerfBenchRun | null;
+}
+
+export interface PerfBenchRunResponse {
+  ok: boolean;
+  run: PerfBenchRun;
 }

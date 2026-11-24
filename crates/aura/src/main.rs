@@ -184,13 +184,15 @@ enum Cmd {
         #[command(subcommand)]
         action: cache_cmd::CacheCmd,
     },
-    /// Inspect agent-patcher status and prompt-block savings across agents
+    /// Inspect agent-patcher status, prompt blocks, diffs, audits, and snapshots across agents
     Patcher {
         #[arg(long, global = true)]
         json: bool,
         #[command(subcommand)]
         action: cache_cmd::PatcherCmd,
     },
+    /// Run or inspect agent-patcher performance benchmarks (p50/p95/speedup)
+    Bench(cache_cmd::BenchArgs),
 }
 
 #[derive(Subcommand)]
@@ -529,6 +531,7 @@ fn run() -> Result<ExitCode> {
         Some(Cmd::Money { since, json }) => return money::money(&since, json),
         Some(Cmd::Cache { json, action }) => return cache_cmd::run_cache(&reg, action, json),
         Some(Cmd::Patcher { json, action }) => return cache_cmd::run_patcher(action, json),
+        Some(Cmd::Bench(args)) => return cache_cmd::run_bench(args),
         Some(Cmd::Web {
             port,
             cwd,

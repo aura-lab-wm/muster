@@ -316,7 +316,18 @@ fn router(st: Arc<AppState>) -> Router {
         .route("/api/v1/updates/apply", post(updates::apply))
         .route("/api/v1/patcher/overview", get(cache_api::patcher_overview))
         .route("/api/v1/patcher/prompts", get(cache_api::patcher_prompts))
+        .route("/api/v1/patcher/diff", get(cache_api::patcher_diff))
+        .route("/api/v1/patcher/audit", get(cache_api::patcher_audit))
+        .route(
+            "/api/v1/patcher/snapshots",
+            get(cache_api::patcher_snapshots),
+        )
         .route("/api/v1/patcher/action", post(cache_api::patcher_action))
+        .route("/api/v1/perf/benchmarks", get(cache_api::perf_benchmarks))
+        .route(
+            "/api/v1/perf/benchmarks/run",
+            post(cache_api::run_perf_benchmarks),
+        )
         .route("/api/v1/money", get(money::money))
         .route("/api/v1/sessions", get(sessions).post(create_session))
         .route("/api/v1/sessions/{id}", get(session_detail))

@@ -3,7 +3,7 @@
 import { KEEP_ENDED } from "../state/history";
 import { normalizeEvents } from "./normalize";
 import type {
-  AccountsDoc, AgentsDoc, Billing, Bootstrap, CacheInspectorDoc, CacheSimDoc, CacheSimRequest, ChangesDoc, ContextChangesReport, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PatcherActionReq, PatcherOverviewDoc, PatcherPromptsDoc, PermOption,
+  AccountsDoc, AgentsDoc, Billing, Bootstrap, CacheInspectorDoc, CacheSimDoc, CacheSimRequest, ChangesDoc, ContextChangesReport, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PatcherActionReq, PatcherAuditDoc, PatcherDiffDoc, PatcherOverviewDoc, PatcherPromptsDoc, PatcherSnapshotsDoc, PerfBenchDoc, PerfBenchRunResponse, PermOption,
   Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, SetupStateDoc, StatusLineView, UpdateStatusDoc, WsMessage,
 } from "./types";
 
@@ -258,7 +258,18 @@ export const api = {
   simulateCache: (id: string, body: CacheSimRequest) => req<CacheSimDoc>("POST", `/sessions/${enc(id)}/context/cache/simulate`, body),
   patcherOverview: () => req<PatcherOverviewDoc>("GET", "/patcher/overview"),
   patcherPrompts: (agent: string) => req<PatcherPromptsDoc>("GET", `/patcher/prompts?agent=${enc(agent)}`),
+  patcherDiff: (agent: string, target: string, base?: "pristine" | "lobotomized"): Promise<PatcherDiffDoc> =>
+    req<PatcherDiffDoc>("GET", `/patcher/diff?agent=${enc(agent)}&target=${enc(target)}${base ? `&base=${enc(base)}` : ""}`),
+  patcherAudit: (agent: string): Promise<PatcherAuditDoc> => req<PatcherAuditDoc>("GET", `/patcher/audit?agent=${enc(agent)}`),
+  patcherSnapshots: (agent: string): Promise<PatcherSnapshotsDoc> => req<PatcherSnapshotsDoc>("GET", `/patcher/snapshots?agent=${enc(agent)}`),
   patcherAction: (body: PatcherActionReq) => req<PatcherPromptsDoc>("POST", "/patcher/action", body),
+  perfBenchmarks: (limit?: number): Promise<PerfBenchDoc> =>
+    req<PerfBenchDoc>(
+      "GET",
+      limit === undefined || !Number.isFinite(limit) ? "/perf/benchmarks" : `/perf/benchmarks?limit=${Math.trunc(limit)}`,
+    ),
+  runPerfBenchmarks: (body?: { runs?: number; label?: string }): Promise<PerfBenchRunResponse> =>
+    req<PerfBenchRunResponse>("POST", "/perf/benchmarks/run", body ?? {}),
   /** Only the width goes to the server; the command is never sent. */
   statusline: (id: string, cols: number) => req<StatusLineView>("GET", `/sessions/${enc(id)}/statusline?cols=${Math.trunc(cols)}`),
   undo: (id: string, turn: number) => req<{ ok: boolean; redo_ref: string; restored?: number; removed?: number }>("POST", `/sessions/${enc(id)}/undo`, { turn }),
