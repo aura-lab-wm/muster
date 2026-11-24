@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api/client";
+import { recordTransitionTiming, startSlowFrameMonitor } from "./state/perfMonitor";
 import type { UpdateStatusDoc } from "./api/types";
 import { BrandIcon } from "./components/BrandIcon";
 import { Chrome } from "./components/Chrome";
@@ -244,6 +245,21 @@ function Shell() {
   ];
 
   const screen = loc.screen;
+  const prevScreenRef = useRef<string>(screen);
+  useEffect(() => startSlowFrameMonitor(), []);
+  useEffect(() => {
+    const from = prevScreenRef.current;
+    if (from === screen) return;
+    prevScreenRef.current = screen;
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const raf = typeof requestAnimationFrame === "function"
+      ? requestAnimationFrame(() => {
+          const dt = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
+          recordTransitionTiming(from, screen, dt);
+        })
+      : 0;
+    return () => { if (raf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf); };
+  }, [screen]);
   return (
     <div className={`app t-${theme}`}>
       <Chrome

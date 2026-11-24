@@ -795,3 +795,19 @@ export interface PerfBenchRunResponse {
   ok: boolean;
   run: PerfBenchRun;
 }
+
+export interface PerfLiveRoute {
+  route: string;
+  count: number;
+  p50_ms: number;
+  p95_ms: number;
+  max_ms: number;
+  last_ms: number;
+}
+
+export interface PerfLiveDoc {
+  routes: PerfLiveRoute[];
+  uptime_s: number;
+  cache_hits: number;
+  cache_misses: number;
+}
