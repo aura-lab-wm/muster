@@ -338,7 +338,9 @@ fn validate_sim_request(req: &CacheSimRequest) -> Result<(), Response> {
 /// raw shell errors, tracebacks, or credentials.
 fn map_patcher_error(msg: String) -> Response {
     let lower = msg.to_ascii_lowercase();
-    let safe_msg = if lower.contains("not found") {
+    let safe_msg = if lower.contains("agent-patcher not found")
+        || lower.contains("agent-patcher is not installed")
+    {
         "agent-patcher is not installed".to_string()
     } else if lower.contains("timed out") {
         "agent-patcher command timed out".to_string()

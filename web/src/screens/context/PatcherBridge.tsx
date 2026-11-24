@@ -180,16 +180,7 @@ function fetchPatcherSnapshots(agent: string): Promise<PatcherSnapshotsDoc> {
 function runExtendedPatcherAction(
   body: PatcherExtendedActionReq,
 ): Promise<PatcherPromptsDoc> {
-  if (
-    body.action === "toggle" ||
-    body.action === "suppress" ||
-    body.action === "enable" ||
-    body.action === "apply" ||
-    body.action === "depatch"
-  ) {
-    return api.patcherAction(body as PatcherActionReq);
-  }
-  return reqJson<PatcherPromptsDoc>("POST", "/patcher/action", body);
+  return api.patcherAction(body as PatcherActionReq);
 }
 
 const VIRTUAL_THRESHOLD = 80;
@@ -1377,10 +1368,26 @@ export function PatcherBridge({
 
   // Lazy-fetch audit & snapshots whenever the user switches to the Audit & Snapshots view
   useEffect(() => {
-    if (workbenchTab === "audit" && !auditDoc && !snapshotsDoc && !auditLoading) {
+    const needsAudit = !auditDoc && !auditError;
+    const needsSnapshots = !snapshotsDoc && !snapshotsError;
+    if (
+      workbenchTab === "audit" &&
+      !auditLoading &&
+      !snapshotsLoading &&
+      (needsAudit || needsSnapshots)
+    ) {
       void loadAuditAndSnapshots();
     }
-  }, [workbenchTab, auditDoc, snapshotsDoc, auditLoading, loadAuditAndSnapshots]);
+  }, [
+    workbenchTab,
+    auditDoc,
+    auditError,
+    snapshotsDoc,
+    snapshotsError,
+    auditLoading,
+    snapshotsLoading,
+    loadAuditAndSnapshots,
+  ]);
 
   // Coordinated Escape handler: Diff Drawer > Restore Confirm > Apply Confirm
   useEffect(() => {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { parseServerTimingDur, recordApiTiming } from "../state/perfMonitor";
 import { Button, ErrorLine } from "./ui";
 
 /** Per-case timing summary matching `agent-patcher bench --json`. */
@@ -689,6 +690,7 @@ export function PerfPanel() {
   const [error, setError] = useState<string | null>(null);
   const [selectedCase, setSelectedCase] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
 
   const loadBenchmarks = useCallback(async (silent = false) => {
     abortRef.current?.abort();
@@ -696,6 +698,7 @@ export function PerfPanel() {
     abortRef.current = ctrl;
     if (!silent) setLoading(true);
     setError(null);
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
       const res = await fetch("api/v1/perf/benchmarks?limit=30", {
         method: "GET",
@@ -703,6 +706,11 @@ export function PerfPanel() {
         credentials: "same-origin",
         signal: ctrl.signal,
       });
+      recordApiTiming(
+        "/perf/benchmarks",
+        (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0,
+        parseServerTimingDur(res.headers?.get?.("Server-Timing") ?? null),
+      );
       if (res.status === 404 || res.status === 501) {
         setData(null);
         setOfflineNote("The performance benchmark endpoint (/api/v1/perf/benchmarks) is not active on this server yet.");
@@ -732,8 +740,12 @@ export function PerfPanel() {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     loadBenchmarks();
-    return () => { abortRef.current?.abort(); };
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
   }, [loadBenchmarks]);
 
   const runBenchmark = useCallback(async () => {
@@ -788,11 +800,11 @@ export function PerfPanel() {
       } catch {
         /* 202 or empty body; reload below */
       }
-      await loadBenchmarks(true);
+      if (mountedRef.current) await loadBenchmarks(true);
     } catch (e) {
-      setError(`Could not run benchmark: ${(e as Error)?.message || "network error"}`);
+      if (mountedRef.current) setError(`Could not run benchmark: ${(e as Error)?.message || "network error"}`);
     } finally {
-      setRunning(false);
+      if (mountedRef.current) setRunning(false);
     }
   }, [running, loadBenchmarks]);
 

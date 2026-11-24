@@ -801,6 +801,7 @@ export interface PerfLiveRoute {
   count: number;
   p50_ms: number;
   p95_ms: number;
+  min_ms: number;
   max_ms: number;
   last_ms: number;
 }
