@@ -29,6 +29,40 @@ import { useStartFolder } from "./state/folder";
 
 const noop = () => undefined;
 
+type ViewTransitionHandle = {
+  ready?: Promise<void>;
+  finished?: Promise<void>;
+  updateCallbackDone?: Promise<void>;
+};
+
+function runThemeToggle() {
+  const reducedMotion =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (typeof document === "undefined" || reducedMotion || !("startViewTransition" in document)) {
+    toggleResolvedTheme();
+    return;
+  }
+  const startViewTransition = (
+    document as Document & { startViewTransition?: (cb: () => void) => ViewTransitionHandle }
+  ).startViewTransition;
+  if (typeof startViewTransition !== "function") {
+    toggleResolvedTheme();
+    return;
+  }
+  try {
+    const vt = startViewTransition.call(document, () => {
+      toggleResolvedTheme();
+    });
+    vt?.ready?.catch(() => undefined);
+    vt?.finished?.catch(() => undefined);
+    vt?.updateCallbackDone?.catch(() => undefined);
+  } catch {
+    toggleResolvedTheme();
+  }
+}
+
 function Shell() {
   const loc = useLoc();
   // subscribed: a theme change (rare, user-made) re-renders the shell so its class and the palette's label follow
@@ -190,7 +224,7 @@ function Shell() {
           <circle cx="9" cy="9" r="2.8" fill="currentColor" />
         </svg>
       ),
-      run: toggleResolvedTheme,
+      run: runThemeToggle,
     },
     ...(current && !isEnded(current)
       ? [{
@@ -213,16 +247,18 @@ function Shell() {
   return (
     <div className={`app t-${theme}`}>
       <Chrome
-        screen={screen} theme={theme} onTheme={toggleResolvedTheme} onPalette={openPalette}
+        screen={screen} theme={theme} onTheme={runThemeToggle} onPalette={openPalette}
         folder={cwd ? folder : undefined} branch={branch} status={conn ? undefined : "reconnecting…"} cash={cash}
         permission={permission}
         newSession={screen !== "start"}
         updateAvailable={updateAvailable}
         platform={boot?.platform}
       />
-      {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={openPalette} />}
-      {screen === "start" && <StartScreen />}
-      {(screen === "routes" || screen === "fleet" || screen === "money" || screen === "doctor" || screen === "setup") && <LazyScreen name={screen} />}
+      <div key={screen} className="aura-screen-enter">
+        {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={openPalette} />}
+        {screen === "start" && <StartScreen />}
+        {(screen === "routes" || screen === "fleet" || screen === "money" || screen === "doctor" || screen === "setup") && <LazyScreen name={screen} />}
+      </div>
       {palette && <Palette cmds={cmds} onClose={() => setPalette(false)} />}
       <ToastStack toast={toast} />
     </div>
