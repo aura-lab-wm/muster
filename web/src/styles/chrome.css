@@ -53,17 +53,19 @@
   color: inherit;
   text-decoration: none;
   flex: none;
-  transition: opacity var(--dur-1) var(--ease-out);
+  transition: opacity var(--dur-1) var(--ease-snappy), transform var(--dur-instant) var(--ease-snappy);
 }
-.chrome .brand:hover { opacity: .88; }
+.chrome .brand:hover { opacity: .9; }
+.chrome .brand:active { transform: scale(0.985); }
 .app .chrome .brand { color: var(--on-chrome); }
 .chrome .brand img {
   width: 22px;
   height: 22px;
   display: block;
-  transition: transform var(--dur-2) var(--ease-out);
+  transition: transform var(--dur-2) var(--ease-spring);
 }
-.chrome .brand:hover img { transform: scale(1.04); }
+.chrome .brand:hover img { transform: scale(1.06); }
+.chrome .brand:active img { transform: scale(0.97); }
 .chrome .brand .brand-word {
   font-weight: 700;
   font-size: 13.5px;
@@ -104,30 +106,52 @@
   color: var(--on-chrome-2);
   text-decoration: none;
   white-space: nowrap;
-  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+  transition: background-color var(--dur-1) var(--ease-snappy), color var(--dur-1) var(--ease-snappy), border-color var(--dur-1) var(--ease-snappy), box-shadow var(--dur-2) var(--ease-spring), transform var(--dur-instant) var(--ease-snappy);
+}
+.app .chrome .nav a::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 1.5px;
+  width: 14px;
+  height: 1.5px;
+  border-radius: 999px;
+  background: var(--chrome-accent);
+  opacity: 0;
+  transform: translateX(-50%) scaleX(0.35);
+  transition: transform var(--dur-2) var(--ease-spring), opacity var(--dur-1) var(--ease-snappy);
+  pointer-events: none;
 }
 .app .chrome .nav a:hover {
   color: var(--on-chrome);
-  background: color-mix(in srgb, var(--on-chrome) 5.5%, transparent);
+  background: color-mix(in srgb, var(--on-chrome) 6%, transparent);
+  border-color: color-mix(in srgb, var(--chrome-line) 65%, transparent);
+}
+.app .chrome .nav a:active {
+  transform: translateY(0.5px) scale(0.98);
 }
 .app .chrome .nav a.on {
   color: var(--on-chrome);
   font-weight: 600;
   background: var(--chrome-active);
-  border-color: color-mix(in srgb, var(--chrome-btn-line) 72%, transparent);
+  border-color: color-mix(in srgb, var(--chrome-btn-line) 76%, transparent);
   box-shadow: var(--shadow-xs);
 }
 .app .chrome .nav a.on::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  bottom: 1.5px;
-  transform: translateX(-50%);
-  width: 14px;
-  height: 1.5px;
-  border-radius: 999px;
-  background: var(--chrome-accent);
-  opacity: .85;
+  opacity: .9;
+  transform: translateX(-50%) scaleX(1);
+}
+
+/* Sculpted focus-visible ring glow inside top chrome & appearance popover */
+.app .chrome :focus-visible {
+  outline: 2px solid var(--chrome-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--chrome-accent) 18%, transparent);
+}
+.app .chrome .app-pop :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--focus) 18%, transparent);
 }
 
 /* Balanced centered command search pill */
@@ -149,16 +173,19 @@
   cursor: pointer;
   text-align: left;
   box-shadow: var(--chrome-field-shadow);
-  transition: border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+  transition: border-color var(--dur-1) var(--ease-snappy), color var(--dur-1) var(--ease-snappy), background-color var(--dur-1) var(--ease-snappy), box-shadow var(--dur-2) var(--ease-spring), transform var(--dur-instant) var(--ease-snappy);
 }
 .chrome .search:hover {
   color: var(--on-chrome);
   border-color: var(--chrome-btn-line);
   background: var(--chrome-active);
-  box-shadow: var(--shadow-xs);
+  box-shadow: var(--shadow-xs), 0 0 0 1px color-mix(in srgb, var(--on-chrome) 4%, transparent);
 }
-.chrome .search svg { color: var(--on-chrome-3); flex: none; transition: color var(--dur-1) var(--ease-out); }
-.chrome .search:hover svg { color: var(--on-chrome-2); }
+.chrome .search:active {
+  transform: scale(0.992);
+}
+.chrome .search svg { color: var(--on-chrome-3); flex: none; transition: color var(--dur-1) var(--ease-snappy), transform var(--dur-1) var(--ease-snappy); }
+.chrome .search:hover svg { color: var(--on-chrome-2); transform: scale(1.05); }
 .chrome .search span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .chrome .search kbd {
   margin-left: auto;
@@ -226,6 +253,11 @@
   background: color-mix(in srgb, var(--chrome-field) 82%, transparent);
   white-space: nowrap;
   flex: none;
+  transition: border-color var(--dur-1) var(--ease-snappy), background-color var(--dur-1) var(--ease-snappy);
+}
+.chrome-status:hover {
+  border-color: var(--chrome-btn-line);
+  background: var(--chrome-active);
 }
 .chrome .cash { font-size: 11.5px; color: var(--on-chrome-2); white-space: nowrap; }
 .chrome .cash .stale { font-style: normal; border: 1px solid var(--on-chrome-3); border-radius: 4px; padding: 0 4px; color: var(--on-chrome-3); margin-left: 3px; font-size: 10px; font-weight: 600; }
@@ -264,18 +296,45 @@
   cursor: pointer;
   flex: none;
   padding: 0;
-  transition: color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+  transition: color var(--dur-1) var(--ease-snappy), border-color var(--dur-1) var(--ease-snappy), background-color var(--dur-1) var(--ease-snappy), box-shadow var(--dur-2) var(--ease-spring), transform var(--dur-instant) var(--ease-snappy);
+}
+.chrome .theme svg {
+  display: block;
+  transform-origin: center;
+  transition: transform var(--dur-3) var(--ease-spring);
 }
 .chrome .theme:hover {
   color: var(--on-chrome);
   border-color: var(--chrome-btn-line);
   background: var(--chrome-active);
+  box-shadow: var(--shadow-xs);
+}
+.chrome .theme:hover svg {
+  transform: rotate(30deg) scale(1.06);
+}
+.chrome .theme:active {
+  transform: scale(0.95);
+}
+.chrome .theme:active svg {
+  transform: rotate(60deg) scale(0.96);
 }
 .chrome .theme[aria-expanded="true"] {
   color: var(--chrome-accent);
   border-color: color-mix(in srgb, var(--chrome-accent) 50%, var(--chrome-btn-line));
   background: var(--chrome-active);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--chrome-accent) 14%, transparent);
+}
+.chrome .theme[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+:is(.t-dark, [data-theme="dark"]) .chrome .theme svg {
+  transform: rotate(180deg);
+}
+:is(.t-dark, [data-theme="dark"]) .chrome .theme:hover svg {
+  transform: rotate(210deg) scale(1.06);
+}
+:is(.t-dark, [data-theme="dark"]) .chrome .theme[aria-expanded="true"] svg {
+  transform: rotate(270deg);
 }
 
 /* Appearance popover */
@@ -296,17 +355,18 @@
   flex-direction: column;
   gap: 13px;
   transform-origin: top right;
-  animation: rise-in var(--dur-2) var(--ease-out) both;
+  animation: aura-pop-in var(--dur-2) var(--ease-spring) backwards;
 }
-.app-pop.leaving { pointer-events: none; animation: drop-out var(--dur-1) var(--ease-out) both; }
+.app-pop.leaving { pointer-events: none; animation: drop-out var(--dur-1) var(--ease-snappy) both; }
 .ap-hd { display: flex; align-items: center; gap: 10px; font-size: 12.5px; font-weight: 600; letter-spacing: -.01em; color: var(--ink); }
 .ap-trace { flex: 1; height: 1px; background: var(--line); }
 .ap-grp { display: flex; flex-direction: column; gap: 6px; }
 .ap-lbl { font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
 .ap-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 2px; background: var(--sunken); border: 1px solid var(--line); border-radius: 7px; }
-.ap-seg button { height: 28px; padding: 0 8px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--ink-2); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out); }
+.ap-seg button { height: 28px; padding: 0 8px; border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--ink-2); font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; transition: background-color var(--dur-1) var(--ease-snappy), color var(--dur-1) var(--ease-snappy), border-color var(--dur-1) var(--ease-snappy), box-shadow var(--dur-1) var(--ease-snappy), transform var(--dur-instant) var(--ease-snappy); }
 .ap-seg button:focus-visible { outline-offset: -2px; }
 .ap-seg button:hover:not(.on) { color: var(--ink); background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.ap-seg button:active { transform: scale(0.98); }
 .ap-seg button.on { background: var(--panel); color: var(--ink); font-weight: 600; border-color: color-mix(in srgb, var(--line-2) 85%, transparent); box-shadow: var(--shadow-xs); }
 
 /* Visual theme card thumbnails inside Appearance popover */
@@ -328,9 +388,10 @@
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color var(--dur-1) var(--ease-out), background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
+  transition: border-color var(--dur-1) var(--ease-snappy), background-color var(--dur-1) var(--ease-snappy), color var(--dur-1) var(--ease-snappy), box-shadow var(--dur-2) var(--ease-spring), transform var(--dur-instant) var(--ease-snappy);
 }
 .ap-theme-card:hover:not(.on) { color: var(--ink); border-color: var(--line-2); background: var(--hover); }
+.ap-theme-card:active { transform: scale(0.98); }
 .ap-theme-card.on {
   color: var(--ink);
   font-weight: 600;
@@ -410,6 +471,7 @@
 .chrome-right > .btn.fill:hover:not(:disabled) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-accent) 24%, transparent), 0 2px 8px color-mix(in srgb, var(--accent-fill) 34%, transparent);
 }
 .chrome-right > .btn kbd {
   font-size: 10px;
@@ -435,11 +497,14 @@
   text-decoration: none;
   white-space: nowrap;
   flex: none;
-  transition: background var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+  transition: background-color var(--dur-1) var(--ease-snappy), border-color var(--dur-1) var(--ease-snappy), color var(--dur-1) var(--ease-snappy), transform var(--dur-instant) var(--ease-snappy);
 }
 .app .chrome .chrome-update:hover {
   background: color-mix(in srgb, var(--chrome-accent) 18%, var(--chrome-field));
   border-color: color-mix(in srgb, var(--chrome-accent) 62%, var(--chrome-btn-line));
+}
+.app .chrome .chrome-update:active {
+  transform: translateY(0.5px) scale(0.985);
 }
 .app .chrome .chrome-update .upd-dot {
   width: 5.5px;
