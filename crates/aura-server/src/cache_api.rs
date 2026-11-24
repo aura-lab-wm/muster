@@ -11,11 +11,12 @@
 
 use crate::api::blocking;
 use crate::live::lock;
+use crate::perf_api;
 use crate::util::{bad, err};
 use crate::AppState;
 use aura_core::cache_analysis::{self, CacheInspectorDoc, CacheSimRequest};
 use aura_core::ctxversion::{self, ContextVersion};
-use aura_core::patcher_bridge::{self, PatcherOverviewDoc, PatcherPromptsDoc};
+use aura_core::patcher_bridge::{self, PatcherPromptsDoc};
 use aura_core::sanitize;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -392,18 +393,36 @@ pub async fn simulate_cache(
 }
 
 /// `GET /api/v1/patcher/overview`
-pub async fn patcher_overview() -> Result<Json<PatcherOverviewDoc>, Response> {
+pub async fn patcher_overview() -> Result<Json<Value>, Response> {
+    if let Some(cached) = perf_api::get_patcher_cached(perf_api::PATCHER_OVERVIEW_CACHE_KEY) {
+        return Ok(Json(cached));
+    }
     let doc = blocking(patcher_bridge::read_overview).await?;
-    Ok(Json(doc))
+    let val = serde_json::to_value(&doc)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if doc.error.is_none() || !doc.installed {
+        perf_api::set_patcher_cached(perf_api::PATCHER_OVERVIEW_CACHE_KEY, val.clone());
+    }
+    Ok(Json(val))
 }
 
 /// `GET /api/v1/patcher/prompts?agent=<name>`
 pub async fn patcher_prompts(
     Query(q): Query<PatcherPromptsQuery>,
-) -> Result<Json<PatcherPromptsDoc>, Response> {
+) -> Result<Json<Value>, Response> {
     let agent = validate_agent(&q.agent)?;
+    let cache_key = perf_api::patcher_prompts_cache_key(&agent);
+    if let Some(cached) = perf_api::get_patcher_cached(&cache_key) {
+        return Ok(Json(cached));
+    }
     let res = blocking(move || patcher_bridge::read_prompts(&agent)).await?;
-    res.map(Json).map_err(map_patcher_error)
+    let doc = res.map_err(map_patcher_error)?;
+    let val = serde_json::to_value(&doc)
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if doc.error.is_none() {
+        perf_api::set_patcher_cached(cache_key, val.clone());
+    }
+    Ok(Json(val))
 }
 
 /// `POST /api/v1/patcher/action`
@@ -415,9 +434,15 @@ pub async fn patcher_action(
     let (action, target) = validate_action(&body.action, body.target.as_deref())?;
     let should_reload_inventory = matches!(action.as_str(), "apply" | "depatch");
 
+    // Invalidate before and after executing the action so no concurrent or subsequent GET serves
+    // stale overview/prompt payloads.
+    perf_api::invalidate_patcher_cache();
+
     let st2 = st.clone();
     let res = blocking(move || -> Result<PatcherPromptsDoc, String> {
-        patcher_bridge::run_action(&agent, &action, target.as_deref())?;
+        let action_res = patcher_bridge::run_action(&agent, &action, target.as_deref());
+        perf_api::invalidate_patcher_cache();
+        action_res?;
         if should_reload_inventory {
             let _ = st2.reload_inventory();
         }
@@ -832,5 +857,66 @@ mod tests {
         assert!(sim.one_turn_bust_cost_usd > 0.0);
 
         handle.stop().await;
+    }
+
+    #[tokio::test]
+    async fn patcher_getters_hit_warm_ttl_cache_without_spawning_python() {
+        let _guard = perf_api::PATCHER_CACHE_TEST_LOCK.lock().await;
+        perf_api::invalidate_patcher_cache();
+        let overview_payload = json!({
+            "installed": true,
+            "binary": "/usr/local/bin/agent-patcher",
+            "error": null,
+            "agents": []
+        });
+        let prompts_payload = json!({
+            "agent": "claude",
+            "summary": null,
+            "blocks": [],
+            "error": null
+        });
+
+        perf_api::set_patcher_cached(
+            perf_api::PATCHER_OVERVIEW_CACHE_KEY,
+            overview_payload.clone(),
+        );
+        perf_api::set_patcher_cached(
+            perf_api::patcher_prompts_cache_key("claude"),
+            prompts_payload.clone(),
+        );
+
+        let Json(before) = perf_api::live_perf_handler().await;
+        let hits_before = before["cache_hits"].as_u64().unwrap();
+
+        let t0 = std::time::Instant::now();
+        let Json(ov) = patcher_overview().await.unwrap();
+        let Json(pr) = patcher_prompts(Query(PatcherPromptsQuery {
+            agent: "claude".into(),
+        }))
+        .await
+        .unwrap();
+        let elapsed = t0.elapsed();
+
+        assert_eq!(ov, overview_payload);
+        assert_eq!(pr, prompts_payload);
+        assert!(
+            elapsed < std::time::Duration::from_millis(200),
+            "warm cache hits should be sub-millisecond, got {elapsed:?}"
+        );
+
+        let Json(after) = perf_api::live_perf_handler().await;
+        assert!(
+            after["cache_hits"].as_u64().unwrap() >= hits_before + 2,
+            "expected at least 2 cache hits (before={hits_before}, after={})",
+            after["cache_hits"]
+        );
+
+        perf_api::invalidate_patcher_cache();
+        assert!(perf_api::patcher_cache()
+            .get(perf_api::PATCHER_OVERVIEW_CACHE_KEY)
+            .is_none());
+        assert!(perf_api::patcher_cache()
+            .get(&perf_api::patcher_prompts_cache_key("claude"))
+            .is_none());
     }
 }
