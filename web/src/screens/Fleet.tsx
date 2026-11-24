@@ -440,7 +440,8 @@ export function FleetScreen() {
                         className={`btn sm fl-patch-btn${patcherState?.patched ? " patched" : ""}`}
                         onClick={() => setSelectedPatcherAgent(r.agent)}
                       >
-                        Prompt patches
+                        <BrandIcon kind="service" id="agent-patcher" name="Agent Patcher" size={14} />
+                        <span>Prompt patches</span>
                       </button>
                     )}
                     {hasDetail && (

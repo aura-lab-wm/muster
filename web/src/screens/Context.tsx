@@ -334,7 +334,10 @@ export function ContextScreen({ id }: { id: string }) {
                 ) : (
                   <section className="cx-card" aria-label="agent-patcher workbench">
                     <div className="cx-ct">
-                      <span className="lab">Prompt patcher</span>
+                      <span className="lab bi-row">
+                        <BrandIcon kind="service" id="agent-patcher" name="Agent Patcher" size={15} />
+                        Agent Patcher
+                      </span>
                       <span className="sum">{agentName}</span>
                     </div>
                     <p className="ci-sub" style={{ margin: "6px 0 0" }}>

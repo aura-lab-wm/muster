@@ -644,12 +644,16 @@ export function PatcherBridge({ agent, compact = false, onSimulateDelta }: Patch
             <div className="pb-empty-head">
               <div className="pb-empty-ident">
                 <span className="pb-ico">
-                  <BrandIcon kind="agent" id={agent} name={displayAgent(agent)} size={compact ? 18 : 22} />
+                  {missingBinary ? (
+                    <BrandIcon kind="service" id="agent-patcher" name="Agent Patcher" size={compact ? 18 : 22} />
+                  ) : (
+                    <BrandIcon kind="agent" id={agent} name={displayAgent(agent)} size={compact ? 18 : 22} />
+                  )}
                 </span>
                 <div>
                   <h3 className="pb-empty-title">
                     {missingBinary
-                      ? "agent-patcher not detected"
+                      ? "Agent Patcher not detected"
                       : `${displayAgent(agent)} prompt workbench unavailable`}
                   </h3>
                 </div>
@@ -693,6 +697,10 @@ export function PatcherBridge({ agent, compact = false, onSimulateDelta }: Patch
                 <div className="pb-title-row">
                   <h3 className="pb-agent-name">{displayAgent(agent)}</h3>
                   <span className="pb-agent-id">{agent}</span>
+                  <span className="pb-source-pill" title="Powered by agent-patcher">
+                    <BrandIcon kind="service" id="agent-patcher" name="Agent Patcher" size={14} />
+                    <span>Agent Patcher</span>
+                  </span>
                   {summary && (
                     <span className={`pb-pill ${badgeKind}`}>
                       <i className="pb-pill-dot" aria-hidden="true" />

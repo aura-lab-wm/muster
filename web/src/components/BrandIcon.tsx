@@ -1,12 +1,12 @@
 import { memo } from "react";
-import { agentBrand, brandUrl, isGateway, modelBrand, providerBrand, type Brand } from "../brand";
+import { agentBrand, brandUrl, isGateway, modelBrand, providerBrand, serviceBrand, type Brand } from "../brand";
 
-export type BrandKind = "agent" | "model" | "provider";
+export type BrandKind = "agent" | "model" | "provider" | "service";
 
 /** Decorative: the name is always written next to it. */
 export interface BrandIconProps {
   kind: BrandKind;
-  /** Agent id, model label or id, provider id or display label. */
+  /** Agent id, model label or id, provider id or display label, or local service id. */
   id: string | null | undefined;
   /** What the monogram shows when there is no logo; defaults to `id`. */
   name?: string | null;
@@ -15,7 +15,10 @@ export interface BrandIconProps {
 }
 
 function lookup(kind: BrandKind, id: string | null | undefined): Brand | null {
-  return kind === "agent" ? agentBrand(id) : kind === "model" ? modelBrand(id) : providerBrand(id);
+  if (kind === "agent") return agentBrand(id);
+  if (kind === "model") return modelBrand(id);
+  if (kind === "service") return serviceBrand(id);
+  return providerBrand(id);
 }
 
 /** Small server glyph for the rocco GPU gateway. */

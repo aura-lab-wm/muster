@@ -462,6 +462,11 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+.fl-patch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 .fl-patch-btn.patched {
   border-color: color-mix(in srgb, var(--add-mark) 38%, var(--line-2));
   color: var(--add-ink);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentBrand, brandUrl, isGateway, modelBrand, providerBrand } from "./brand";
+import { agentBrand, brandUrl, isGateway, modelBrand, providerBrand, serviceBrand } from "./brand";
 
 const key = (b: { key: string } | null) => b?.key ?? null;
 
@@ -88,9 +88,19 @@ describe("providerBrand", () => {
   });
 });
 
+describe("serviceBrand", () => {
+  it("maps local services and companion tools", () => {
+    expect(serviceBrand("agent-patcher")).toEqual({ key: "agent-patcher-color", mono: false });
+    expect(serviceBrand("agent_patcher")).toEqual({ key: "agent-patcher-color", mono: false });
+    expect(serviceBrand("hub")).toEqual({ key: "hub", mono: true });
+    expect(serviceBrand("meter_front_door")).toEqual({ key: "meter", mono: true });
+    expect(serviceBrand("nope")).toBeNull();
+  });
+});
+
 describe("brandUrl", () => {
   it("resolves every mapped key to a bundled svg", () => {
-    for (const k of ["claudecode-color", "codex-color", "grok", "antigravity-color", "qwen-color", "kimi-color", "githubcopilot", "metaai-color", "gemini-color", "claude-color", "openai", "gemma-color", "zhipu-color", "meta-color", "mistral-color", "internlm-color", "anthropic", "google-color", "xai", "moonshot", "alibaba-color", "github", "ollama", "near", "apple"]) {
+    for (const k of ["claudecode-color", "codex-color", "grok", "antigravity-color", "qwen-color", "kimi-color", "githubcopilot", "metaai-color", "gemini-color", "claude-color", "openai", "gemma-color", "zhipu-color", "meta-color", "mistral-color", "internlm-color", "anthropic", "google-color", "xai", "moonshot", "alibaba-color", "github", "ollama", "near", "apple", "agent-patcher-color", "hub", "meter"]) {
       expect(brandUrl(k), k).toBeTruthy();
     }
     expect(brandUrl("nope")).toBeNull();

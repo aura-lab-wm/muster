@@ -78,6 +78,21 @@ export function providerBrand(idOrLabel: string | null | undefined): Brand | nul
   return null;
 }
 
+const SERVICES: Record<string, string> = {
+  "agent-patcher": "agent-patcher-color",
+  agent_patcher: "agent-patcher-color",
+  patcher: "agent-patcher-color",
+  hub: "hub",
+  meter_front_door: "meter",
+  meter: "meter",
+};
+
+/** Local AURA services & companion tools (`agent-patcher`, `hub`, `meter_front_door`). */
+export function serviceBrand(id: string | null | undefined): Brand | null {
+  const k = id ? SERVICES[id.trim().toLowerCase()] : undefined;
+  return k ? mk(k) : null;
+}
+
 /** The rocco GPU gateway has no logo; it is drawn as a small server glyph. */
 export function isGateway(idOrLabel: string | null | undefined): boolean {
   return /\brocco\b/i.test(idOrLabel ?? "");

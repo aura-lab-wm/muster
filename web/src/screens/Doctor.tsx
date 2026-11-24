@@ -218,6 +218,21 @@ export function DoctorScreen() {
         ? "warn"
         : "ok";
 
+  const driftedAgents = d
+    ? d.agent_patcher.drift.filter((x): x is string => typeof x === "string" && /^[a-z0-9_-]+$/i.test(x))
+    : [];
+  const driftedNames = driftedAgents.map((id) => agentDisplay(id, agents.find((x) => x.name === id)?.display));
+  const driftedCount = d ? d.agent_patcher.drift.length : 0;
+  const patcherFix = !d
+    ? null
+    : d.agent_patcher.error
+      ? "Install `agent-patcher` on PATH, then run the check again."
+      : driftedAgents.length > 0
+        ? `Run \`${driftedAgents.map((id) => `agent-patcher patch ${id}`).join(" && ")}\` to re-apply patches, then run the check again.`
+        : driftedCount > 0
+          ? "Run `agent-patcher status` to inspect patch drift, then re-apply patches and run the check again."
+          : null;
+
   const agentRows = d ? d.agents.map((a) => ({ a, status: agentStatus(a) })) : [];
   const allStatuses: CheckStatus[] = [
     ...svcRows.map((x) => x.status),
@@ -273,7 +288,7 @@ export function DoctorScreen() {
                   </h2>
                   <p>
                     {overallTone === "ok"
-                      ? `All ${allStatuses.length} diagnostic checks passed across services, agent-patcher, and ${d.agents.length} coding agents.`
+                      ? `All ${allStatuses.length} diagnostic checks passed across services, Agent Patcher, and ${d.agents.length} coding agents.`
                       : `${passCount} passed · ${warnCount} ${warnCount === 1 ? "warning" : "warnings"} · ${failCount} ${failCount === 1 ? "issue" : "issues"} across ${allStatuses.length} checks.`}
                   </p>
                 </div>
@@ -304,30 +319,61 @@ export function DoctorScreen() {
               <div className="dr-col-side">
                 <section className="dr-sec" aria-label="Services">
                   <Head right={`${svcPass} of ${svcTotal} pass`} tone={svcTone}>Services &amp; infrastructure</Head>
-                  {svcRows.map(({ key, status, s }) => (
-                    <Check
-                      key={key}
-                      status={status}
-                      recheck={recheck}
-                      checking={checking}
-                      label={SERVICE[key] ?? key.replace(/_/g, " ")}
-                      detail={
-                        <>
-                          <span>{s.reachable ? (s.healthy === false ? "Reachable, but not healthy on " : "Answering on ") : "Not answering on "}</span>
-                          <span className="code dr-addr">{s.addr}</span>
-                          {s.http_status ? <span>{` · HTTP ${s.http_status}`}</span> : null}
-                          {s.error ? <span>{` · ${s.error}`}</span> : null}
-                        </>
-                      }
-                      fix={s.reachable ? null : key === "hub" ? "start the hub, then run the check again." : null}
-                    />
-                  ))}
+                  {svcRows.map(({ key, status, s }) => {
+                    const svcLabel = SERVICE[key] ?? key.replace(/_/g, " ");
+                    return (
+                      <Check
+                        key={key}
+                        status={status}
+                        recheck={recheck}
+                        checking={checking}
+                        label={
+                          <span className="bi-row">
+                            <BrandIcon kind="service" id={key} name={svcLabel} size={20} />
+                            {svcLabel}
+                          </span>
+                        }
+                        detail={
+                          <>
+                            <span>{s.reachable ? (s.healthy === false ? "Reachable, but not healthy on " : "Answering on ") : "Not answering on "}</span>
+                            <span className="code dr-addr">{s.addr}</span>
+                            {s.http_status ? <span>{` · HTTP ${s.http_status}`}</span> : null}
+                            {s.error ? <span>{` · ${s.error}`}</span> : null}
+                          </>
+                        }
+                        fix={s.reachable ? null : key === "hub" ? "start the hub, then run the check again." : null}
+                      />
+                    );
+                  })}
                   <Check
                     status={patcherStatus}
                     recheck={recheck}
                     checking={checking}
-                    label={<span className="code dr-svc-code">agent-patcher</span>}
-                    detail={d.agent_patcher.error ?? (d.agent_patcher.drift.length === 0 ? "Found · no drift" : `Drift detected in ${d.agent_patcher.drift.length} agents`)}
+                    label={
+                      <>
+                        <span className="bi-row">
+                          <BrandIcon kind="service" id="agent-patcher" name="Agent Patcher" size={20} />
+                          Agent Patcher
+                        </span>
+                        <span className="dr-id">agent-patcher</span>
+                      </>
+                    }
+                    headline={
+                      d.agent_patcher.error
+                        ? "Patcher unavailable"
+                        : driftedCount > 0
+                          ? "Patch drift detected"
+                          : undefined
+                    }
+                    detail={
+                      d.agent_patcher.error ??
+                      (driftedCount === 0
+                        ? "Found · no drift"
+                        : driftedNames.length > 0
+                          ? `Drift detected in ${driftedCount} ${driftedCount === 1 ? "agent" : "agents"}: ${driftedNames.join(", ")}`
+                          : `Drift detected in ${driftedCount} ${driftedCount === 1 ? "agent" : "agents"}`)
+                    }
+                    fix={patcherFix}
                   />
                 </section>
 
