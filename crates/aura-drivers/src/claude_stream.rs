@@ -1,5 +1,5 @@
 //! Claude Code's `-p --input-format stream-json --output-format stream-json
-//! --include-partial-messages --permission-prompts host`.
+//! --include-partial-messages --permission-prompts host --permission-prompt-tool stdio`.
 //!
 //! PROVEN by running claude 2.1.325 (2026-11-14): `system/init` arrives only after the first
 //! user frame; `stream_event`s carry the text deltas; `result` carries usage and
@@ -47,8 +47,12 @@
 //! (2026-11-16, two real Haiku 5.5 turns with two Bash calls each): three mid-turn answers per
 //! turn, 0.03-0.55 s after the call's usage, and the turn ran on.
 //!
-//! INFERRED (not run): the `can_use_tool` permission exchange, taken from the Agent SDK and the
-//! strings in the binary.
+//! The `can_use_tool` permission exchange: PROVEN 2026-11-28 with claude 2.1.332. Under
+//! `--permission-mode default`, `--permission-prompts host` alone has nobody to ask: Claude denies
+//! the prompt itself (`system`/`permission_denied`, "you haven't granted it yet") and never writes a
+//! `control_request`. With `--permission-prompt-tool stdio` (the Agent SDK's flag) it writes
+//! `control_request {subtype: can_use_tool, tool_name, input, permission_suggestions}` and waits for
+//! the `control_response` below.
 
 use crate::launch::{is_claude_family, model_matches};
 use crate::proto::{classify_error, Ctx, Proto, SwitchError};

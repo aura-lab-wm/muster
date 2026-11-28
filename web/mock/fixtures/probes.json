@@ -14,7 +14,9 @@
    "stream-json",
    "--include-partial-messages",
    "--permission-prompts",
-   "host"
+   "host",
+   "--permission-prompt-tool",
+   "stdio"
   ],
   "aura_version": "0.1.0",
   "exit": {

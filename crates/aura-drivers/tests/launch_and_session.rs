@@ -110,6 +110,10 @@ fn a_claude_plan_route_gets_model_and_default_permission_mode_but_never_the_bypa
         "{a:?}"
     );
     assert!(a.contains(&"--permission-prompts".to_string()));
+    // without it, `--permission-prompts host` has nobody to ask and Claude denies every prompt itself
+    assert!(a
+        .windows(2)
+        .any(|w| w[0] == "--permission-prompt-tool" && w[1] == "stdio"));
     assert!(!a.iter().any(|x| x.contains("dangerously")));
     assert_eq!(p.expected_model.as_deref(), Some("haiku-5.5"));
     // planning leaves the version to the session's start, which reads it next to the spawn

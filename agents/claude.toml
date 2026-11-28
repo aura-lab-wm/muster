@@ -4,7 +4,7 @@ driver = "claude-stream"
 version_args = ["--version"]
 # The v2 table's argv, plus --verbose. PROVEN 2026-11-14 (2.1.325): without it claude exits 1 with
 # "When using --print, --output-format=stream-json requires --verbose". Every other flag is in `claude --help`.
-headless_args = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--permission-prompts", "host"]
+headless_args = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"]
 gateway = true
 notes = [
   "~/.claude/bin/claude is a zsh wrapper that adds --dangerously-skip-permissions unless a permission stance is passed, then execs ~/.local/bin/claude. aura prefers ~/.local/bin/claude directly.",

@@ -11,7 +11,7 @@ cwd = os.environ.get("TTFT_CWD") or tempfile.mkdtemp(prefix="aura-ttft-bare-")
 H = os.path.expanduser
 ARGV = {
   "claude": [H("~/.local/bin/claude"), "-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
-             "--include-partial-messages", "--permission-prompts", "host", "--permission-mode", "default", "--model", "haiku"],
+             "--include-partial-messages", "--permission-prompts", "host", "--permission-prompt-tool", "stdio", "--permission-mode", "default", "--model", "haiku"],
   "codex": [H("~/.local/bin/codex"), "app-server"],
   "grok": [H("~/.grok/bin/grok"), "agent", "stdio"],
 }[agent]
