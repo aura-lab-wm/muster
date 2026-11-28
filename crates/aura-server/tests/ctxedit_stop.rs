@@ -77,6 +77,11 @@ fn set_mode(p: &std::path::Path, mode: u32) {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failure_before_the_recovery_record_still_kills_the_uncertain_agent() {
+    if skip_where_modes_do_not_bind(
+        "a_failure_before_the_recovery_record_still_kills_the_uncertain_agent",
+    ) {
+        return;
+    }
     let (s, cfg, id, _ws) = session("ctxtogglelate").await;
     let dir = s.home.path().join("sessions").join(&id);
     let base = format!("/api/v1/sessions/{id}/context");
@@ -117,6 +122,9 @@ async fn a_failure_before_the_recovery_record_still_kills_the_uncertain_agent() 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_commit_that_fails_during_the_confirming_turn_cancels_it() {
+    if skip_where_modes_do_not_bind("a_commit_that_fails_during_the_confirming_turn_cancels_it") {
+        return;
+    }
     let (s, _cfg, id, mut ws) = session("ctx").await;
     let base = format!("/api/v1/sessions/{id}/context");
     let (st, v) = post(&s, &format!("{base}/apply"), json!({"append_prompt": "x"})).await;
@@ -282,6 +290,9 @@ async fn a_steer_is_refused_while_stopped() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_history_that_cannot_be_read_is_never_replaced() {
+    if skip_where_modes_do_not_bind("a_history_that_cannot_be_read_is_never_replaced") {
+        return;
+    }
     let (s, _cfg, id, _ws) = session("ctx").await;
     let base = format!("/api/v1/sessions/{id}/context");
     let (st, _) = post(
@@ -300,8 +311,10 @@ async fn a_history_that_cannot_be_read_is_never_replaced() {
     let before = std::fs::read(&f).unwrap();
     set_mode(&f, 0o000);
     if std::fs::read(&f).is_ok() {
+        // a file mode this process ignores (checked above for folders): nothing to prove here
         set_mode(&f, 0o600);
-        return; // running as root: the file is readable anyway
+        s.stop().await;
+        return;
     }
     let (st, v) = post(
         &s,
