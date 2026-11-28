@@ -1,4 +1,6 @@
-//! Agent manifests: one TOML file per agent in `agents/`, embedded in the binary.
+//! Agent manifests: one TOML file per agent in `agents/`, embedded in the binary. What exists on
+//! one machine only (a wrapper, a second launcher) is added by the user's overlay, see
+//! [`crate::overlay`].
 
 use crate::denylist;
 use anyhow::{bail, Context, Result};
@@ -39,10 +41,15 @@ pub struct BinarySpec {
     pub candidates_linux: Vec<String>,
     #[serde(default)]
     pub candidates_windows: Vec<String>,
+    /// Locations from the user's overlay (`<aura home>/agents.local.toml`), tried after all of
+    /// the above and before `$PATH`. Never read from a manifest.
+    #[serde(skip)]
+    pub user_candidates: Vec<String>,
 }
 
 impl BinarySpec {
-    /// The explicit locations for the OS aura is running on: the shared list, then that OS's.
+    /// The explicit locations for the OS aura is running on: the shared list, then that OS's,
+    /// then the user's own.
     pub fn candidates_here(&self) -> Vec<&str> {
         let own: &[String] = if cfg!(target_os = "macos") {
             &self.candidates_macos
@@ -54,6 +61,7 @@ impl BinarySpec {
         self.candidates
             .iter()
             .chain(own.iter())
+            .chain(self.user_candidates.iter())
             .map(String::as_str)
             .collect()
     }

@@ -96,27 +96,37 @@ pub fn doctor(reg: &Registry, json: bool, refresh_first: bool) -> Result<ExitCod
             );
         }
     }
+    // the hub, the meter and agent-patcher are optional companions: each is reported only when
+    // its tool is installed
     let sv = &v["services"];
-    println!(
-        "hub {}: {}",
-        doctor::HUB_ADDR,
-        if sv["hub"]["reachable"] == true {
-            "reachable"
-        } else {
-            "NOT reachable"
-        }
-    );
-    println!(
-        "meter front door {}{}: {}",
-        doctor::METER_ADDR,
-        doctor::METER_HEALTH_PATH,
-        if sv["meter_front_door"]["healthy"] == true {
-            "healthy"
-        } else {
-            "NOT healthy"
-        }
-    );
-    println!("agent-patcher drift: {}", v["agent_patcher"]["drift"]);
+    if let Some(hub) = sv.get("hub") {
+        println!(
+            "hub {}: {}",
+            doctor::HUB_ADDR,
+            if hub["reachable"] == true {
+                "reachable"
+            } else {
+                "NOT reachable"
+            }
+        );
+    }
+    if let Some(meter) = sv.get("meter_front_door") {
+        println!(
+            "meter front door {}{}: {}",
+            doctor::METER_ADDR,
+            doctor::METER_HEALTH_PATH,
+            if meter["healthy"] == true {
+                "healthy"
+            } else {
+                "NOT healthy"
+            }
+        );
+    }
+    if v["agent_patcher"]["found"] == false {
+        println!("agent-patcher: not installed (optional)");
+    } else {
+        println!("agent-patcher drift: {}", v["agent_patcher"]["drift"]);
+    }
     println!(
         "{} of {} agents ready to start; headless command resolved for {}; banned ids in output: {}",
         v["summary"]["ready"],

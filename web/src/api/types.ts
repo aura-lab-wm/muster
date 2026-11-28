@@ -164,7 +164,8 @@ export interface DoctorAgent {
 }
 
 export interface DoctorDoc {
-  agent_patcher: { path: string | null; error: string | null; drift: unknown[] };
+  /** `found` is false when agent-patcher is not installed: an optional tool, so no check is shown. */
+  agent_patcher: { found?: boolean; path: string | null; error: string | null; drift: unknown[] };
   agents: DoctorAgent[];
   services: Record<string, { addr: string; reachable: boolean; healthy?: boolean; error?: string | null; http_status?: number; path?: string }>;
   summary: { agents_total: number; banned_ids: number; headless_resolved: number; start_refused: string[]; ready?: number; need_attention?: number };

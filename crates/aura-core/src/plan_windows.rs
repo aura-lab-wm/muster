@@ -517,14 +517,18 @@ pub fn codex_live_cached(ttl: Duration) -> Result<CodexLive, String> {
 
 // ---- dsh-hub ----
 
+/// The DSH hub's CLI: `dsh-hub` on `$PATH`, then `~/.local/bin/dsh-hub`. The hub is optional:
+/// without it there are no hub plan windows or hub accounts, and the doctor does not check it.
+pub fn locate_dsh_hub() -> Option<std::path::PathBuf> {
+    paths::which("dsh-hub").or_else(|| {
+        let p = paths::home().join(".local/bin/dsh-hub");
+        paths::is_executable(&p).then_some(p)
+    })
+}
+
 /// `dsh-hub status --json`, or why it could not be read.
 pub fn load_hub() -> Result<Value, String> {
-    let p = paths::which("dsh-hub")
-        .or_else(|| {
-            let p = paths::home().join(".local/bin/dsh-hub");
-            paths::is_executable(&p).then_some(p)
-        })
-        .ok_or_else(|| "dsh-hub not found".to_string())?;
+    let p = locate_dsh_hub().ok_or_else(|| "dsh-hub not found".to_string())?;
     let argv = vec![
         p.to_string_lossy().into_owned(),
         "status".into(),

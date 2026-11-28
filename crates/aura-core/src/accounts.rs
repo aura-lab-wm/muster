@@ -17,7 +17,7 @@
 //!   profile's config for its provider fields only.
 
 use crate::manifest::{Build, Manifest};
-use crate::{paths, proc, providers, sanitize};
+use crate::{proc, providers, sanitize};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -953,12 +953,7 @@ pub fn hub_identity(v: &Value) -> Option<Identity> {
 
 /// `dsh-hub accounts --json`, or why it could not be read.
 pub fn load_hub_accounts() -> Result<Value, String> {
-    let p = paths::which("dsh-hub")
-        .or_else(|| {
-            let p = paths::home().join(".local/bin/dsh-hub");
-            paths::is_executable(&p).then_some(p)
-        })
-        .ok_or_else(|| "dsh-hub not found".to_string())?;
+    let p = crate::plan_windows::locate_dsh_hub().ok_or_else(|| "dsh-hub not found".to_string())?;
     let argv = vec![
         p.to_string_lossy().into_owned(),
         "accounts".into(),

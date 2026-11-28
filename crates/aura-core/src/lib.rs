@@ -19,6 +19,7 @@ pub mod invcache;
 pub mod labels;
 pub mod manifest;
 pub mod mcpconfig;
+pub mod overlay;
 pub mod patcher;
 pub mod patcher_bridge;
 pub mod paths;

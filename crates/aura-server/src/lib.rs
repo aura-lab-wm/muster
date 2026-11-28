@@ -69,7 +69,8 @@ pub struct ServerConfig {
     pub cwd_default: PathBuf,
     /// aura's state directory (`launches.jsonl`, `turns.jsonl`).
     pub home: PathBuf,
-    /// The registry to use (`None` = the built-in one).
+    /// The registry to use (`None` = the built-in one plus the overlay in `home`, see
+    /// `aura_core::overlay`).
     pub registry: Option<Registry>,
     /// Test hook: a command to spawn instead of the agent's own, per agent name. Set per
     /// server, never through the process environment.
@@ -405,7 +406,8 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
     let token = util::token()?;
     let reg = match cfg.registry {
         Some(r) => r,
-        None => Registry::builtin()?,
+        // the built-in manifests plus the user's overlay in aura's home
+        None => Registry::load_from(&cfg.home)?,
     };
     let (tx, _) = broadcast::channel(4096);
     let (shutdown, mut shutdown_rx) = watch::channel(false);

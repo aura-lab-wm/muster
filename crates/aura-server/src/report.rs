@@ -158,9 +158,12 @@ fn with_catalogue(row: Value, route: Option<&routes::Route>) -> Value {
     out
 }
 
-/// The registry the CLI reads records with: the built-in manifests, as `aura web` uses them.
-fn cli_registry() -> Registry {
-    Registry::builtin().unwrap_or_else(|_| Registry::from_manifests(vec![]))
+/// The registry the CLI reads records with: the built-in manifests plus the overlay in
+/// `aura_home`, as `aura web` uses them.
+fn cli_registry(aura_home: &Path) -> Registry {
+    Registry::load_from(aura_home)
+        .or_else(|_| Registry::builtin())
+        .unwrap_or_else(|_| Registry::from_manifests(vec![]))
 }
 
 /// `GET /api/v1/sessions` for every recorded session, keyed by id (the CLI has no live sessions).
@@ -170,7 +173,7 @@ pub fn session_summaries(aura_home: &Path) -> BTreeMap<String, Value> {
         .map(|(id, r)| {
             (
                 id.clone(),
-                crate::recent::summary(&cli_registry(), aura_home, id, r),
+                crate::recent::summary(&cli_registry(aura_home), aura_home, id, r),
             )
         })
         .collect()
@@ -180,7 +183,7 @@ pub fn session_summaries(aura_home: &Path) -> BTreeMap<String, Value> {
 pub fn session_detail(aura_home: &Path, id: &str) -> Option<Value> {
     crate::recent::load(aura_home)
         .get(id)
-        .map(|r| api::recorded_detail(&cli_registry(), aura_home, id, r))
+        .map(|r| api::recorded_detail(&cli_registry(aura_home), aura_home, id, r))
 }
 
 /// `GET /api/v1/sessions/{id}/context` of a recorded session.

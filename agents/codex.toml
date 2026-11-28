@@ -5,10 +5,6 @@ version_args = ["--version"]
 # `codex app-server` speaks stdio by default (--listen stdio://). aura never passes --listen ws:// or unix://.
 headless_args = ["app-server"]
 gateway = true
-notes = [
-  "A third launch shape (the rocco provider) is a start-time flag, `-c model_provider=rocco -m <id>` (INFERRED from the v2 table, not run), not a separate executable, so it is not a build here.",
-  "~/.local/bin/codex is the cxstatusline wrapper (sh) that execs the patched Codex; /opt/homebrew/bin/codex is the stock node shim.",
-]
 
 [binary]
 name = "codex"
@@ -25,18 +21,13 @@ where = "OpenAI plan"
 billing = "plan"
 source = "v1 brainstorm table 2026-11-14; not read from Codex"
 
+# The one build every install has. Launchers that exist on one machine go in the user's overlay,
+# <aura home>/agents.local.toml: see docs/examples/agents.local.toml.
 [[builds]]
 name = "default"
-description = "Codex {version} with the status-line wrapper"
-via = "~/.local/bin/codex (cxstatusline wrapper) -> ~/.local/libexec/cxstatusline/current/{bin/,}codex"
-proof = "PROVEN 2026-11-14 (script read) for the wrapper; `codex --version` = codex-cli 0.167.2"
-
-[[builds]]
-name = "kira"
-description = "Codex 0.167.2 app-server rejects --profile"
-exec = ["~/.local/bin/codex-kira"]
-via = "~/.local/bin/codex-kira sources ~/.codex/kira.env when present, then runs codex --profile kira"
-proof = "PROVEN 2026-11-19 from the launcher and codex-cli 0.167.2: --profile kira app-server exits before initialization. The regular and experimental thread/start schemas have no configuration-profile selector."
+description = "Codex {version}, as installed"
+via = "the first of ~/.local/bin/codex and the platform's install location, else `codex` on PATH"
+proof = "PROVEN 2026-11-14: `codex --version` = codex-cli 0.167.2"
 
 # Read for server NAMES only. PROVEN 2026-11-16 on this Mac: the file exists and holds that table.
 [[mcp_config]]

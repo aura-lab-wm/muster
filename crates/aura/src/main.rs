@@ -332,7 +332,8 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     use clap::CommandFactory;
     let cli = Cli::parse();
-    let reg = Registry::builtin()?;
+    // the built-in manifests plus the user's overlay (<aura home>/agents.local.toml)
+    let reg = Registry::load()?;
     match cli.command {
         None => {
             Cli::command().print_help()?;

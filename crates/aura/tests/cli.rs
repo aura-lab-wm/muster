@@ -135,8 +135,88 @@ fn agents_json_has_nine_agents_and_parses_patch_state() {
         .as_str()
         .unwrap()
         .contains("differs"));
-    assert_eq!(claude["builds"].as_array().unwrap().len(), 5);
+    // the shipped registry has the stock build only; launchers of one machine come from the
+    // user's overlay (see agents_and_routes_read_the_user_overlay)
+    assert_eq!(claude["builds"].as_array().unwrap().len(), 1);
     assert_eq!(v["agents"][1]["patch"]["state"], "patched");
+}
+
+/// `<AURA_HOME>/agents.local.toml` adds a build, a binary location and a plan route to the
+/// built-in manifests, for every command that reads the registry.
+#[test]
+fn agents_and_routes_read_the_user_overlay() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("aura-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let launcher = script(d.path(), "my-claude-launcher", "exit 0");
+    std::fs::write(
+        home.join("agents.local.toml"),
+        format!(
+            r#"[agents.claude]
+candidates = ["{bin}"]
+
+[[agents.claude.builds]]
+name = "mine"
+description = "My launcher"
+exec = ["{bin}", "--fast"]
+probe = false
+
+[[agents.claude.plan_routes]]
+id = "my-alias"
+model = "My alias"
+where = "Anthropic plan"
+billing = "subscription"
+model_arg = "sonnet"
+"#,
+            bin = launcher.display()
+        ),
+    )
+    .unwrap();
+    let mut c = aura();
+    c.env("AURA_HOME", &home);
+    let v = run_json(c.args(["agents", "--json"]));
+    let claude = &v["agents"][0];
+    let builds: Vec<&str> = claude["builds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(builds, ["standard", "mine"]);
+    assert_eq!(claude["builds"][1]["present"], true);
+    let mut c = aura();
+    c.env("AURA_HOME", &home);
+    let r = run_json(c.args(["routes", "claude", "--json"]));
+    let ids: Vec<&str> = r["agents"][0]["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"my-alias"), "{ids:?}");
+}
+
+/// A mistake in the overlay stops the command with a message that names the file, instead of
+/// running a build that is not what its name says.
+#[test]
+fn a_broken_user_overlay_is_reported_with_its_path() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("agents.local.toml"),
+        "[[agents.claude.builds]]\nname = \"tor\"\nexe = [\"/bin/sh\"]\n",
+    )
+    .unwrap();
+    let o = aura()
+        .env("AURA_HOME", d.path())
+        .args(["agents", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("agents.local.toml") && err.contains("unknown key \"exe\""),
+        "{err}"
+    );
 }
 
 #[test]
@@ -144,7 +224,9 @@ fn doctor_json_is_banned_free_and_complete() {
     let v = run_json(aura().args(["doctor", "--json"]));
     assert_eq!(v["agents"].as_array().unwrap().len(), 9);
     assert_eq!(v["summary"]["banned_ids"], 0);
-    assert!(v["services"]["hub"]["addr"].is_string());
+    // the hub and the meter are listed only where their tools are installed
+    assert!(v["services"].is_object());
+    assert!(v["agent_patcher"]["found"].is_boolean());
     assert!(!aura_core::denylist::is_banned(&v.to_string()));
 }
 
@@ -209,7 +291,7 @@ fn accounts_json_reads_identity_fields_from_a_fake_home_and_never_a_secret() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|b| b["build"] == "max")
+        .find(|b| b["build"] == "standard")
         .unwrap();
     assert_eq!(max["kind"], "account");
     assert_eq!(max["account"]["email"], "z***@example.test");
@@ -219,7 +301,12 @@ fn accounts_json_reads_identity_fields_from_a_fake_home_and_never_a_secret() {
         .unwrap()
         .iter()
         .find(|a| a["agent"] == "claude")
-        .and_then(|a| a["builds"].as_array()?.iter().find(|b| b["build"] == "max"))
+        .and_then(|a| {
+            a["builds"]
+                .as_array()?
+                .iter()
+                .find(|b| b["build"] == "standard")
+        })
         .unwrap();
     assert_eq!(max_full["account"]["email"], "zed@example.test");
     assert_eq!(max_full["account"]["key"], max["account"]["key"]);

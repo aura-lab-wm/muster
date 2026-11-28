@@ -160,20 +160,14 @@ fn quota_prices_text() -> String {
     }
 }
 
-/// `$AURA_ROCCO_AGENTS`, `rocco-agents` on `$PATH`, then the two known checkouts.
+/// `$AURA_ROCCO_AGENTS`, the `[gateway] rocco_agents` of the user's overlay
+/// (`<aura home>/agents.local.toml`, see [`crate::overlay`]), then `rocco-agents` on `$PATH`.
+/// The gateway is optional: without it an agent has no gateway routes, and nothing else changes.
 pub fn locate_rocco_agents() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("AURA_ROCCO_AGENTS").filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
     }
-    paths::which("rocco-agents").or_else(|| {
-        [
-            "~/RoccoAI/mac/cli/rocco-agents",
-            "~/Projects/aura-lab-wm/project/rocco/code/mac/cli/rocco-agents",
-        ]
-        .iter()
-        .map(|p| paths::expand(p))
-        .find(|p| paths::is_executable(p))
-    })
+    crate::overlay::rocco_agents(&paths::aura_home()).or_else(|| paths::which("rocco-agents"))
 }
 
 pub fn parse_catalog(text: &str) -> Result<Vec<GatewayModel>> {
