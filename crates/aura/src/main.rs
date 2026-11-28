@@ -12,6 +12,7 @@ mod cache_cmd;
 mod ctxedit;
 mod live;
 mod money;
+mod projects;
 mod report;
 mod sessions;
 mod statusline;
@@ -146,6 +147,13 @@ enum Cmd {
         json: bool,
         #[command(subcommand)]
         action: Option<SessionsCmd>,
+    },
+    /// Manage saved project folders (`list`, `add`, `remove`)
+    Projects {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<projects::ProjectsCmd>,
     },
     /// Serve the web UI and API on 127.0.0.1 and print the one link that opens it
     Web {
@@ -528,6 +536,7 @@ fn run() -> Result<ExitCode> {
                 }),
         }) => return report::session_diff(&session, turn, &path, json),
         Some(Cmd::Sessions { json, action: None }) => return sessions::sessions(json),
+        Some(Cmd::Projects { json, action }) => return projects::run(action, json),
         Some(Cmd::Money { since, json }) => return money::money(&since, json),
         Some(Cmd::Cache { json, action }) => return cache_cmd::run_cache(&reg, action, json),
         Some(Cmd::Patcher { json, action }) => return cache_cmd::run_patcher(action, json),

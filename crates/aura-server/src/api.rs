@@ -34,10 +34,11 @@ pub(crate) async fn blocking<T: Send + 'static>(
 pub async fn bootstrap(State(st): St) -> ApiResult {
     let cwd = st.cwd_default.clone();
     let source = st.clone();
-    let (branch, folder) = blocking(move || {
+    let (branch, folder, projects) = blocking(move || {
         (
             crate::util::git_branch(&cwd),
             recent::default_folder(&source.records(), &aura_core::paths::home()),
+            aura_core::projects::list(&source.home).unwrap_or_default(),
         )
     })
     .await?;
@@ -50,6 +51,62 @@ pub async fn bootstrap(State(st): St) -> ApiResult {
         "default_folder": folder.to_string_lossy(),
         "branch": branch,
         "theme": "system",
+        "projects": projects,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct AddProjectBody {
+    path: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct RemoveProjectBody {
+    path: String,
+}
+
+pub async fn projects_list(State(st): St) -> ApiResult {
+    let home = st.home.clone();
+    let projects = blocking(move || aura_core::projects::list(&home))
+        .await?
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({ "projects": projects })))
+}
+
+pub async fn projects_add(State(st): St, Json(body): Json<AddProjectBody>) -> ApiResult {
+    let home = st.home.clone();
+    let (project, projects) = blocking(move || {
+        let project =
+            aura_core::projects::add(&home, &body.path, body.name.as_deref()).map_err(bad)?;
+        let projects = aura_core::projects::list(&home)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok::<_, Response>((project, projects))
+    })
+    .await??;
+    st.broadcast(&json!({ "type": "projects_changed" }));
+    Ok(Json(json!({
+        "project": project,
+        "projects": projects,
+    })))
+}
+
+pub async fn projects_remove(State(st): St, Json(body): Json<RemoveProjectBody>) -> ApiResult {
+    let home = st.home.clone();
+    let (removed, projects) = blocking(move || {
+        let removed = aura_core::projects::remove(&home, &body.path).map_err(bad)?;
+        let projects = aura_core::projects::list(&home)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok::<_, Response>((removed, projects))
+    })
+    .await??;
+    if removed {
+        st.broadcast(&json!({ "type": "projects_changed" }));
+    }
+    Ok(Json(json!({
+        "removed": removed,
+        "projects": projects,
     })))
 }
 

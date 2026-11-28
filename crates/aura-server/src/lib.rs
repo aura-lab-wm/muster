@@ -297,6 +297,9 @@ fn router(st: Arc<AppState>) -> Router {
     use api::*;
     Router::new()
         .route("/api/v1/bootstrap", get(bootstrap))
+        .route("/api/v1/boot", get(bootstrap))
+        .route("/api/v1/projects", get(projects_list).post(projects_add))
+        .route("/api/v1/projects/remove", post(projects_remove))
         .route("/api/v1/agents", get(agents))
         .route("/api/v1/routes", get(routes))
         .route("/api/v1/doctor", get(doctor))

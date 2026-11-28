@@ -25,6 +25,7 @@ pub mod paths;
 pub mod plan_windows;
 pub mod probe;
 pub mod proc;
+pub mod projects;
 pub mod providers;
 pub mod record;
 pub mod registry;
