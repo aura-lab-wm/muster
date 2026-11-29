@@ -6,7 +6,7 @@
 name = "aura-ai"
 version = "0.9.0"
 edition = "2021"
-license = "UNLICENSED"
+license = "MIT"
 publish = false
 description = "AURA: the desktop shell (one window onto the local aura-server)"
 build = "build.rs"

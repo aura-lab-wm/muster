@@ -272,5 +272,5 @@ tauri build
 ---
 
 <div align="center">
-  <sub>Crafted with care by <b>AURA Lab · William &amp; Mary</b></sub>
+  <sub>Crafted with care by <b>AURA Lab · William &amp; Mary</b> · <a href="LICENSE">MIT License</a></sub>
 </div>
