@@ -112,7 +112,13 @@ describe("undo when another session worked in the same tree", () => {
     const later = { ...codex, turns: [3, 4], undos: ["undo-1"], during: false };
     const unnamed = { session: "19c2ab34-0000-4000-8000-000000000000", agent: null, turns: [1], undos: [], during: false, unknown_end: true };
     expect(sharedNote([later, unnamed])).toBe(
-      "Other sessions changed files after this turn: codex (turns 03, 04, 1 undo), session 19c2ab34 (turn 01). Undo puts the whole work tree back, so it reverts their changes too.",
+      "Other sessions worked in this tree after this turn: codex (turns 03, 04, 1 undo), session 19c2ab34 (turn 01, not ended). Undo puts the whole work tree back, so it reverts their changes too.",
+    );
+  });
+  it("does not say a turn that has not ended changed files", () => {
+    const running = { session: "a1b2c3d4-0000-4000-8000-000000000000", agent: "agy", turns: [1], undos: [], during: true, unknown_end: true };
+    expect(sharedNote([running], (a) => (a === "agy" ? "Antigravity" : a))).toBe(
+      "Another session worked in this tree during this turn: Antigravity (turn 01, not ended). Undo puts the whole work tree back, so it reverts that session's changes too.",
     );
   });
   it("Cmd-Z never reverts another session's work without asking", async () => {
