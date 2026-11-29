@@ -300,6 +300,83 @@ async fn changes_diff_and_undo_restore_the_tree() {
     s.stop().await;
 }
 
+/// Two sessions in one repository: copilot edits the tree while grok's turn runs. The Changes
+/// document says so for grok's turn (who, which turn, what to confirm), and its undo is refused
+/// until that confirmation comes back; nothing is touched meanwhile.
+#[tokio::test]
+async fn an_undo_that_would_revert_another_session_s_turn_is_shown_and_needs_a_confirmation() {
+    let s = Srv::new(&[
+        ("grok", fake("agent_acp.py", "hang")),
+        ("copilot", fake("agent_acp.py", "edit")),
+    ])
+    .await;
+    let mut ws = s.ws().await;
+    ws.next().await;
+    let a = s.start_session("grok", "bypass").await;
+    let b = s.start_session("copilot", "bypass").await;
+    s.post_json(
+        &format!("/api/v1/sessions/{a}/prompt"),
+        json!({"text": "think"}),
+    )
+    .await;
+    ws.until(|m| is_event(m, &a, "chunk")).await;
+    s.post_json(
+        &format!("/api/v1/sessions/{b}/prompt"),
+        json!({"text": "edit"}),
+    )
+    .await;
+    ws.until(|m| is_event(m, &b, "turn_end")).await;
+    s.post_json(&format!("/api/v1/sessions/{a}/cancel"), json!({}))
+        .await;
+    ws.until(|m| is_event(m, &a, "turn_end")).await;
+    let file = s.repo().join("a.txt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "agent edit\n");
+
+    let mut ch = Value::Null;
+    for _ in 0..50 {
+        ch = s.get_json(&format!("/api/v1/sessions/{a}/changes")).await;
+        if ch["turns"].as_array().is_some_and(|t| !t.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let t = &ch["turns"][0];
+    let other = &t["shared"][0];
+    assert_eq!(other["session"], b);
+    assert_eq!(other["agent"], "copilot");
+    assert_eq!(other["turns"], json!([1]));
+    assert_eq!(other["during"], true);
+    assert!(other["text"].as_str().unwrap().contains("during this turn"));
+    assert_eq!(t["confirm"], json!([format!("{b}/1")]));
+
+    let refused = s
+        .post(&format!("/api/v1/sessions/{a}/undo"), json!({"turn": 1}))
+        .await;
+    assert_eq!(refused.status(), 409);
+    let why = refused.json::<Value>().await.unwrap();
+    assert!(
+        why["error"].as_str().unwrap().contains("copilot session"),
+        "{why}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "agent edit\n");
+    let r = s
+        .post_json(
+            &format!("/api/v1/sessions/{a}/undo"),
+            json!({"turn": 1, "confirm": t["confirm"]}),
+        )
+        .await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
+    // copilot's own turn: grok's turn ran beside it and grok undid after it, so it is shown too
+    let ch = s.get_json(&format!("/api/v1/sessions/{b}/changes")).await;
+    assert_eq!(ch["turns"][0]["shared"][0]["session"], a);
+    for id in [&a, &b] {
+        s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
+            .await;
+    }
+    s.stop().await;
+}
+
 #[tokio::test]
 async fn bad_requests_are_refused_with_a_message() {
     let s = Srv::new(&[("claude", fake("agent_claude.py", "turn"))]).await;

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuraEvent } from "../api/types";
-import { changesKey, latestChanged, lastUndoable, pickUndo, sameChanges, undoLast, undoToast, UNREADABLE_TOAST } from "./changes";
+import { changesKey, latestChanged, lastUndoable, pickUndo, sameChanges, sharedNote, sharedToast, undoLast, undoToast, UNREADABLE_TOAST } from "./changes";
 import { reduceAll } from "./events";
 
 const run = (evs: AuraEvent[]) => reduceAll("s", evs.map((event, i) => ({ seq: i + 1, event })));
@@ -97,6 +97,33 @@ describe("undo when the snapshot record cannot be read", () => {
     const msg = await undoLast({ logTurns: log, readChanges: async () => ({ turns: [snapT(1, ["a.txt"]), snapT(2, ["b.txt"])] }), undo });
     expect(undo).toHaveBeenCalledWith(2);
     expect(msg).toBe("Undid turn 02 (1 file). Redo ref r2");
+  });
+});
+
+describe("undo when another session worked in the same tree", () => {
+  const snapT = (n: number, paths: string[]) => ({ n, files: paths.map((path) => ({ path, added: 1, removed: 0 })) });
+  const codex = { session: "7f3a2b1c-9d4e-4f5a-8b6c-0d1e2f3a4b5c", agent: "codex", turns: [2], undos: [], during: true, unknown_end: false };
+  it("says before the press whose changes the undo would revert", () => {
+    expect(sharedNote(undefined)).toBeNull();
+    expect(sharedNote([])).toBeNull();
+    expect(sharedNote([codex], (a) => (a === "codex" ? "Codex" : a))).toBe(
+      "Another session changed files during this turn: Codex (turn 02). Undo puts the whole work tree back, so it reverts that session's changes too.",
+    );
+    const later = { ...codex, turns: [3, 4], undos: ["undo-1"], during: false };
+    const unnamed = { session: "19c2ab34-0000-4000-8000-000000000000", agent: null, turns: [1], undos: [], during: false, unknown_end: true };
+    expect(sharedNote([later, unnamed])).toBe(
+      "Other sessions changed files after this turn: codex (turns 03, 04, 1 undo), session 19c2ab34 (turn 01). Undo puts the whole work tree back, so it reverts their changes too.",
+    );
+  });
+  it("Cmd-Z never reverts another session's work without asking", async () => {
+    const undo = vi.fn(async () => ({ redo_ref: "r" }));
+    const msg = await undoLast({ logTurns: [], readChanges: async () => ({ turns: [{ ...snapT(1, ["a.txt"]), shared: [codex] }] }), undo });
+    expect(undo).not.toHaveBeenCalled();
+    expect(msg).toBe(sharedToast(1));
+    // a turn nobody else overlapped is undone as before
+    const alone = await undoLast({ logTurns: [], readChanges: async () => ({ turns: [{ ...snapT(1, ["a.txt"]), shared: [] }] }), undo });
+    expect(undo).toHaveBeenCalledWith(1);
+    expect(alone).toBe("Undid turn 01 (1 file). Redo ref r");
   });
 });
 

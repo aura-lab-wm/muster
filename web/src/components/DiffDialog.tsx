@@ -1,12 +1,14 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import { displayOf, pad2 } from "../format";
+import { sharedNote } from "../state/changes";
 import { parseUnified, type DiffView } from "../state/diff";
 import { initialFile } from "../state/paths";
 import { useAsync, useStoreActions, useStoreSel } from "../state/store";
 import { usePending } from "../state/pending";
 import { BrandIcon } from "./BrandIcon";
 import { DiffPaneSkeleton, DiffSkeleton, TurnListSkeleton } from "./Skeletons";
+import { UndoTurn } from "./UndoTurn";
 import { useEscape, useLeave, useReturnFocus } from "./overlay";
 
 /** Numbered diff lines: old number, new number, sign, text. Used in the transcript and in the Changes dialog. */
@@ -132,10 +134,13 @@ export const DiffDialog = memo(function DiffDialog({
   ]
     .filter(Boolean)
     .join(" · ");
-  const undo = () =>
+  // Undoing the chosen turn would also revert other sessions' work in this tree: said here, and asked again.
+  const selTurn = changes.data?.turns.find((t) => t.n === sel.turn);
+  const note = sharedNote(selTurn?.shared, (a) => displayOf(agents, a));
+  const undo = (confirm: string[]) =>
     pending.run("undo", async () => {
       try {
-        const r = await api.undo(session, sel.turn);
+        const r = await api.undo(session, sel.turn, confirm);
         say(`Undid turn ${pad2(sel.turn)}. Redo ref ${r.redo_ref}`);
         onClose();
       } catch (e) {
@@ -213,9 +218,7 @@ export const DiffDialog = memo(function DiffDialog({
                     </div>
                   )}
                   {on && t.files.length > 0 && (
-                    <button type="button" className="btn sm" disabled={undoing} aria-busy={undoing || undefined} onClick={() => void undo()}>
-                      {undoing ? "Undoing…" : `Undo turn ${pad2(t.n)}`}
-                    </button>
+                    <UndoTurn n={t.n} note={note} noteId="sx-changes-undo-note" confirm={selTurn?.confirm} busy={undoing} onUndo={(c) => void undo(c)} />
                   )}
                 </div>
               );
@@ -232,17 +235,22 @@ export const DiffDialog = memo(function DiffDialog({
           )}
         </div>
         <div className="df">
-          <span className="note">Undo restores the files to the snapshot taken before turn {pad2(sel.turn)}; redo stays available.</span>
+          {note ? (
+            <span className="note sx-undo-note" role="note" id="sx-changes-undo-note">{note}</span>
+          ) : (
+            <span className="note">Undo restores the files to the snapshot taken before turn {pad2(sel.turn)}; redo stays available.</span>
+          )}
           <span className="acts">
-            <button
-              type="button"
+            <UndoTurn
+              n={sel.turn}
+              note={note}
+              noteId="sx-changes-undo-note"
+              confirm={selTurn?.confirm}
+              busy={undoing}
+              disabled={!changes.data || known.length === 0}
               className="btn fill"
-              disabled={!changes.data || known.length === 0 || undoing}
-              aria-busy={undoing || undefined}
-              onClick={() => void undo()}
-            >
-              {undoing ? "Undoing…" : `Undo turn ${pad2(sel.turn)}`}
-            </button>
+              onUndo={(c) => void undo(c)}
+            />
             <button
               type="button"
               className="btn"

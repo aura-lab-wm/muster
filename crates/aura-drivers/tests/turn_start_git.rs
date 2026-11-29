@@ -198,7 +198,8 @@ async fn a_prompt_outside_a_work_tree_does_not_wait_for_git() {
 }
 
 /// A running agent and an undo in a second caller use the same worktree lease, even when
-/// the session does not record turn snapshots.
+/// the session does not record turn snapshots. Its turns are still in the work tree's turn log,
+/// so the other session's undo, which would revert them, names them and asks.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_turn_blocks_undo_until_its_end() {
     let _g = PATH_LOCK.lock().await;
@@ -251,7 +252,14 @@ async fn a_running_turn_blocks_undo_until_its_end() {
     })
     .await
     .unwrap();
-    snapshot::undo(repo.path(), "older", "1", false).unwrap();
+    let why = snapshot::undo(repo.path(), "older", "1", false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("grok session") && why.contains("turns 1, 2"),
+        "{why}"
+    );
+    snapshot::undo(repo.path(), "older", "1", true).unwrap();
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
     session.close().await.unwrap();
     drain.await.unwrap();

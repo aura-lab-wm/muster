@@ -19,7 +19,8 @@ import { ageOf, clock, durationMin, folderOf, isEnded, modelOf, pad2, pct, rowTi
 import { go, href } from "../route";
 import { contextTape, tapeKey, detectEffortTier, effortSpecOf, ganttOf, initSession, liveActivityOf, liveOf, permissionVerb, turnTokensPerSec, workingOf, type EffortTier, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { InFrameBootStage, InFrameLiveTurn, liveRate, liveTokens, WorkingLine } from "./LiveTurn";
-import { changesKey, pickUndo, sameChanges, undoToast, UNREADABLE_TOAST } from "../state/changes";
+import { changesKey, pickUndo, sameChanges, sharedNote, undoToast, UNREADABLE_TOAST } from "../state/changes";
+import { UndoTurn } from "../components/UndoTurn";
 import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
 import { inboxOf, pickShown, selectRequest, selectSessionInbox, useInboxSel, type Req } from "../state/inbox";
@@ -1990,10 +1991,14 @@ const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: Session
   const [open, setOpen] = useState<{ turn: number; path: string } | null>(null);
   const paths = Object.keys(files);
   const totalFiles = data?.session.files ?? 0;
-  const undo = async () => {
+  // Undoing it would also revert other sessions' work in this tree: said before the button is pressed, and asked again.
+  const agents = useStoreSel((c) => c.agents);
+  const snap = turn ? data?.turns.find((t) => t.n === turn.n) : undefined;
+  const note = sharedNote(snap?.shared, (a) => displayOf(agents, a));
+  const undo = async (confirm: string[]) => {
     if (!turn) return;
     await pendingUndo.run("undo", async () => {
-      try { const r = await api.undo(summary.id, turn.n); say(undoToast(latest!, r.redo_ref)); } catch (e) { say(errText(e)); }
+      try { const r = await api.undo(summary.id, turn.n, confirm); say(undoToast(latest!, r.redo_ref)); } catch (e) { say(errText(e)); }
     });
   };
   return (
@@ -2007,8 +2012,9 @@ const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: Session
               return <div className="sx-file" key={p}><span className="sx-file-nm" title={p}>{p.split(/[\\/]/).pop()}</span><span className="sx-file-diff"><span className="plus">+{f.added}</span>{f.removed ? <> <span className="minus">−{f.removed}</span></> : null}</span></div>;
             })}
           </div>
+          {note && <p className="sx-undo-note" role="note" id={`sx-undo-note-${summary.id}`}>{note}</p>}
           <div className="sx-acts2">
-            <button type="button" className="btn sm" disabled={pendingUndo.busy("undo")} aria-busy={pendingUndo.busy("undo") || undefined} onClick={() => void undo()}>{pendingUndo.busy("undo") ? "Undoing…" : `Undo turn ${pad2(turn.n)}`}</button>
+            <UndoTurn n={turn.n} note={note} noteId={`sx-undo-note-${summary.id}`} confirm={snap?.confirm} busy={pendingUndo.busy("undo")} onUndo={(c) => void undo(c)} />
             <button type="button" className="btn sm" onClick={() => setOpen({ turn: turn.n, path: paths[0] })}>Open diff</button>
           </div>
           <div className="sx-fine">Session · {totalFiles} file{totalFiles === 1 ? "" : "s"} <span className="plus">+{data?.session.added ?? 0}</span> <span className="minus">−{data?.session.removed ?? 0}</span></div>

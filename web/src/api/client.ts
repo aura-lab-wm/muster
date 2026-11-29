@@ -278,7 +278,9 @@ export const api = {
   perfLive: (): Promise<PerfLiveDoc> => req<PerfLiveDoc>("GET", "/perf/live"),
   /** Only the width goes to the server; the command is never sent. */
   statusline: (id: string, cols: number) => req<StatusLineView>("GET", `/sessions/${enc(id)}/statusline?cols=${Math.trunc(cols)}`),
-  undo: (id: string, turn: number) => req<{ ok: boolean; redo_ref: string; restored?: number; removed?: number }>("POST", `/sessions/${enc(id)}/undo`, { turn }),
+  /** `confirm`: the turn's `confirm` keys from `/changes`, when the user agreed to revert other sessions' work too. */
+  undo: (id: string, turn: number, confirm?: string[]) =>
+    req<{ ok: boolean; redo_ref: string; restored?: number; removed?: number }>("POST", `/sessions/${enc(id)}/undo`, confirm?.length ? { turn, confirm } : { turn }),
   setupState: () => req<SetupStateDoc>("GET", "/setup/state"),
   completeSetup: (body: { completed?: boolean; default_cwd?: string; default_agent?: string | null; permission?: "bypass" | "ask" }) =>
     req<SetupStateDoc>("POST", "/setup/complete", body),

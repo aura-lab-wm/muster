@@ -20,6 +20,7 @@ use aura_core::event::{Body, ErrorKind, Event, EventMasker};
 use aura_core::record::{self, Launch, TurnRecorder};
 use aura_core::snapshot;
 use aura_core::transcript::Transcript;
+use aura_core::turnlog;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -420,6 +421,8 @@ struct Runner {
     snapshots: bool,
     cwd: PathBuf,
     session: String,
+    /// The agent's name, for the work tree's turn log.
+    agent: String,
     stream: Stream,
     active: bool,
     queue: VecDeque<(String, bool)>,
@@ -427,9 +430,9 @@ struct Runner {
     git: GitCheck,
     snap_lock: SnapLock,
     /// Held from prompt admission until the final tree has been captured.
-    turn_lease: Arc<Mutex<Option<Arc<std::fs::File>>>>,
+    turn_lease: Arc<Mutex<Option<Arc<turnlog::Lease>>>>,
     /// An accepted next turn keeps the same lock through the prior turn's end snapshot.
-    queued_lease: Option<Arc<std::fs::File>>,
+    queued_lease: Option<Arc<turnlog::Lease>>,
     /// The current generation already has a lease held until its group ends.
     termination_guarded: bool,
     #[cfg(unix)]
@@ -475,7 +478,7 @@ impl Runner {
         self.stream.user_prompt(&self.session, text, steer).await;
     }
 
-    async fn lease(&mut self) -> Result<Option<Arc<std::fs::File>>> {
+    async fn lease(&mut self) -> Result<Option<Arc<turnlog::Lease>>> {
         let current = self
             .turn_lease
             .lock()
@@ -487,8 +490,10 @@ impl Runner {
         if !self.git.get().await {
             return Ok(None);
         }
-        let cwd = self.cwd.clone();
-        let lease = tokio::task::spawn_blocking(move || snapshot::turn_lease(&cwd)).await??;
+        let (cwd, session, agent) = (self.cwd.clone(), self.session.clone(), self.agent.clone());
+        let lease =
+            tokio::task::spawn_blocking(move || turnlog::Lease::acquire(&cwd, &session, &agent))
+                .await??;
         Ok(Some(Arc::new(lease)))
     }
 
@@ -526,12 +531,18 @@ impl Runner {
         timing::mark(&self.session, "turn.begin");
         let lease = self.lease().await?;
         let in_tree = lease.is_some();
-        *self.turn_lease.lock().unwrap_or_else(|e| e.into_inner()) = lease;
+        *self.turn_lease.lock().unwrap_or_else(|e| e.into_inner()) = lease.clone();
         let turn = self
             .rec
             .lock()
             .unwrap_or_else(|x| x.into_inner())
             .begin_turn();
+        // Into the work tree's turn log before anything of the turn happens there, snapshots or
+        // not: an undo of another session names this turn when it ran beside or after its snapshot.
+        if lease.is_some_and(|l| l.begin(turn).is_err()) {
+            self.stream.recording_issue(&self.session, "turnlog", Some(turn),
+                "Could not write the work tree’s turn log, so an undo cannot tell whether this turn ran beside another session’s. Check the .git folder’s permissions and free space.").await;
+        }
         // The work tree as the turn finds it, read before the agent has the prompt; the snapshot
         // lock is held from here until that tree is recorded.
         let mut captured = None;
@@ -911,7 +922,7 @@ impl Session {
         // Whether the folder is a git work tree is asked now, next to the agent's start, so the
         // first prompt does not wait for it; the snapshot lock orders the session's snapshots.
         let git = GitCheck::start(&spec.cwd);
-        let turn_lease = Arc::new(Mutex::new(None));
+        let turn_lease: Arc<Mutex<Option<Arc<turnlog::Lease>>>> = Arc::new(Mutex::new(None));
         let snap_lock: SnapLock = Arc::new(tokio::sync::Mutex::new(()));
 
         let fwd = {
@@ -1049,6 +1060,15 @@ impl Session {
                     }
                     let rows = rec.lock().unwrap_or_else(|x| x.into_inner()).feed(&e);
                     write_rows(rows).await;
+                    // The turn's end goes into the work tree's turn log before its end snapshot.
+                    if e.is_turn_end() {
+                        let held = turn_lease.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        let turn = rec.lock().unwrap_or_else(|x| x.into_inner()).ended();
+                        if held.is_some_and(|l| l.end(turn).is_err()) {
+                            stream.recording_issue(&session, "turnlog", Some(turn),
+                                "Could not write the work tree’s turn log, so an undo cannot tell whether this turn ran beside another session’s. Check the .git folder’s permissions and free space.").await;
+                        }
+                    }
                     // The turn-end snapshot comes first, so a viewer that reads the changes when
                     // it sees the turn end finds them.
                     if e.is_turn_end() && snaps {
@@ -1238,6 +1258,7 @@ impl Session {
             snapshots: o.snapshots,
             cwd: spec.cwd.clone(),
             session: spec.session.clone(),
+            agent: p.manifest.name.clone(),
             stream: stream.clone(),
             active: false,
             queue: VecDeque::new(),

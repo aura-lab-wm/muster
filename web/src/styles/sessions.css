@@ -1777,6 +1777,9 @@
 .sx-mrow .v { font-family: var(--code); font-size: 11px; text-align: right; color: var(--ink-2); white-space: nowrap; }
 .sx-mrow .v b { color: var(--ink); font-weight: 600; }
 .sx-fine { font-size: 11px; color: var(--ink-3); margin-top: 6px; line-height: 1.4; font-variant-numeric: tabular-nums; }
+/* Undo would also revert other sessions' work in the same tree: said beside the button before it is pressed. */
+.sx-undo-note { font-size: 11px; line-height: 1.4; color: var(--attn); margin: 6px 0 0; }
+.sx-undo-ask { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 .sx-files { display: flex; flex-direction: column; }
 .sx-file {

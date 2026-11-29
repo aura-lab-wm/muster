@@ -235,8 +235,35 @@ export interface SessionDetail extends Omit<SessionSummary, "turns"> {
   pending_permissions?: { id: string; tool: string; title: string; options: PermOption[] }[];
 }
 
+/** Another session's work in the same work tree that undoing a turn would revert too: undo puts the whole tree back,
+ *  and that session ran a turn (or an undo) while this turn ran or after it (the work tree's turn log). */
+export interface SharedWork {
+  session: string;
+  agent: string | null;
+  /** Its turns that ran during or after the turn. */
+  turns: number[];
+  /** Its undos after the turn (each one's `undo-<k>`). */
+  undos: string[];
+  /** One of those turns ran while this turn ran (not only after it). */
+  during: boolean;
+  /** One of those turns has no recorded end. */
+  unknown_end: boolean;
+  /** The same, in words (`codex session 7f3a2b1c (turn 2, during this turn)`). */
+  text?: string;
+}
+
+export interface ChangesTurn {
+  n: number;
+  snapshot: string;
+  files: { path: string; added: number; removed: number }[];
+  /** Present when undoing this turn would also revert other sessions' work (see `SharedWork`). */
+  shared?: SharedWork[];
+  /** What an undo that goes ahead anyway sends back: the server refuses one that would revert anything else. */
+  confirm?: string[];
+}
+
 export interface ChangesDoc {
-  turns: { n: number; snapshot: string; files: { path: string; added: number; removed: number }[] }[];
+  turns: ChangesTurn[];
   session: { files: number; added: number; removed: number };
 }
 
