@@ -325,6 +325,9 @@ fn print_json(v: &Value) {
 }
 
 fn main() -> ExitCode {
+    // Before anything opens files: room for the snapshots' batched cold hashing (macOS starts
+    // processes at 256 descriptors).
+    aura_core::proc::raise_open_file_limit();
     match run() {
         Ok(code) => code,
         Err(e) => {
