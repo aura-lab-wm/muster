@@ -645,7 +645,7 @@ export interface CacheLayerBreakpoint {
 export interface PriceInfo {
   model: string | null;
   priced_as: string | null;
-  provider: "anthropic" | "openai" | null;
+  provider: "anthropic" | "openai" | "google" | "xai" | null;
   input_per_mtok: number | null;
   cache_read_per_mtok: number | null;
   write_short_per_mtok: number | null;

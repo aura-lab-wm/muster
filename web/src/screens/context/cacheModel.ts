@@ -71,12 +71,15 @@ const perM = (v: number): string => `$${+v.toFixed(4)}`;
 /** The prices the server used, in words, or why there are none. */
 export function pricesText(p: PriceInfo): string {
   if (!p.priced_as || p.input_per_mtok == null) return p.note ?? "not priced";
-  const ttl = (s: number | null) => (s == null ? "" : ttlText(s).replace(" TTL", ""));
+  const ttl = (s: number | null) => (s == null ? "" : ` (${ttlText(s).replace(" TTL", "")})`);
   const parts = [
     `input ${perM(p.input_per_mtok)}`,
     p.cache_read_per_mtok != null ? `read ${perM(p.cache_read_per_mtok)}` : null,
-    p.write_short_per_mtok != null ? `write ${perM(p.write_short_per_mtok)} (${ttl(p.short_ttl_seconds)})` : null,
-    p.write_long_per_mtok != null ? `${perM(p.write_long_per_mtok)} (${ttl(p.long_ttl_seconds)})` : null,
+    p.write_short_per_mtok != null ? `write ${perM(p.write_short_per_mtok)}${ttl(p.short_ttl_seconds)}` : null,
+    // a provider with no write lifetimes (Google, xAI) has one write price, the input rate
+    p.write_long_per_mtok != null && p.write_long_per_mtok !== p.write_short_per_mtok
+      ? `${perM(p.write_long_per_mtok)}${ttl(p.long_ttl_seconds)}`
+      : null,
   ].filter(Boolean);
   return `${p.priced_as} · ${parts.join(" · ")} per MTok`;
 }

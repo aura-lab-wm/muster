@@ -313,7 +313,12 @@ fn simulate(a: SimArgs, json_out: bool) -> Result<ExitCode> {
         bail!("--turns must be at least 1");
     }
     let Some(row) = cache_prices::lookup(&a.model) else {
-        let known: Vec<&str> = cache_prices::TABLE.iter().map(|r| r.model).collect();
+        let mut known: Vec<&str> = Vec::new();
+        for r in cache_prices::TABLE {
+            if !known.contains(&r.model) {
+                known.push(r.model);
+            }
+        }
         bail!(
             "{} is not in aura's price table (it prices {}); the simulator never prices with another model's rates",
             sanitize::clean_trunc(&a.model, 64),
@@ -1438,11 +1443,11 @@ mod tests {
         s.write_premium_usd = None;
         s.net_benefit_usd = None;
         s.ttl_seconds = None;
-        s.pricing = aura_core::cache_prices::PriceInfo::of(Some("gemini-4-neon-high"));
+        s.pricing = aura_core::cache_prices::PriceInfo::of(Some("glm-5.2"));
         let doc = CacheInspectorDoc {
             session_id: "s".into(),
             agent: "agy".into(),
-            model: Some("gemini-4-neon-high".into()),
+            model: Some("glm-5.2".into()),
             summary: s,
             breakpoints: vec![],
             events: vec![],
