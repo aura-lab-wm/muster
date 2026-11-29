@@ -429,26 +429,26 @@ pub fn shared_since(recs: &[Rec], refs: &[SnapRef], session: &str, label: &str) 
     out
 }
 
-/// What the snapshot `label` is, in words.
-fn snapshot_words(label: &str) -> String {
-    if let Some(n) = label.strip_suffix("-end") {
-        format!("the snapshot taken when turn {n} ended")
-    } else if label.starts_with("undo-") {
-        format!("the snapshot {label}")
-    } else {
-        format!("the snapshot taken before turn {label}")
-    }
-}
-
-/// Why an undo to `label` is refused: who else worked in the tree since.
+/// Why an undo to `label` is refused: who else changed the tree since.
 pub fn refusal(shared: &[Shared], label: &str) -> String {
     let who: Vec<String> = shared.iter().map(Shared::describe).collect();
+    let (when, back) = if let Some(n) = label.strip_suffix("-end") {
+        (
+            format!("after turn {n} ended"),
+            format!("to the end of turn {n}"),
+        )
+    } else if label.starts_with("undo-") {
+        (format!("after {label} was saved"), format!("to {label}"))
+    } else {
+        (
+            format!("during or after turn {label}"),
+            format!("to before turn {label}"),
+        )
+    };
     format!(
-        "other sessions worked in this work tree while or after {} was taken, and undo puts the \
-         whole tree back, so it would also revert their changes: {}. Undo anyway with --force, or \
-         confirm it in the Changes panel (the current tree is saved first, so this undo can be \
-         undone too)",
-        snapshot_words(label),
+        "other sessions changed this work tree {when}, and undo puts the whole tree back {back}, \
+         so it would also revert their changes: {}. Undo anyway with --force, or confirm it in \
+         the Changes panel (the current tree is saved first, so this undo can be undone too)",
         who.join("; ")
     )
 }
@@ -541,6 +541,26 @@ mod tests {
         fs::read_to_string(d.join(p)).unwrap()
     }
 
+    /// `snapshot::undo_confirmed`, once the leases just dropped are let go: a child another test
+    /// forks (and has not exec'd yet) can hold a copy of the lock for a moment.
+    fn undo(
+        p: &Path,
+        s: &str,
+        label: &str,
+        force: bool,
+        confirmed: &[String],
+    ) -> Result<snapshot::UndoReport> {
+        for _ in 0..300 {
+            match snapshot::undo_confirmed(p, s, label, force, confirmed) {
+                Err(e) if e.to_string().contains("a turn or undo is running") => {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                r => return r,
+            }
+        }
+        snapshot::undo_confirmed(p, s, label, force, confirmed)
+    }
+
     /// A session's turn as a session runs it: the lease, `begin`, the start snapshot, the
     /// agent's edits, `end`, the end snapshot.
     struct Turn<'a> {
@@ -574,14 +594,14 @@ mod tests {
         let t = Turn::begin(p, "s1", "claude", 2);
         fs::write(p.join("b.txt"), "claude\n").unwrap();
         t.end();
-        let r = snapshot::undo(p, "s1", "2", false).unwrap();
+        let r = undo(p, "s1", "2", false, &[]).unwrap();
         assert_eq!(
             (read_file(p, "a.txt"), read_file(p, "b.txt")),
             ("claude\n".into(), "b0\n".into())
         );
         assert_eq!(r.pre_undo_label, "undo-1");
         // the undo itself is logged, and redoing it is not a question either
-        snapshot::undo(p, "s1", "undo-1", false).unwrap();
+        undo(p, "s1", "undo-1", false, &[]).unwrap();
         assert_eq!(read_file(p, "b.txt"), "claude\n");
         let ops: Vec<Op> = read(p).unwrap().iter().map(|r| r.op).collect();
         assert_eq!(
@@ -613,7 +633,7 @@ mod tests {
         claude.end();
         codex.end();
 
-        let e = snapshot::undo(p, "claude-1", "1", false)
+        let e = undo(p, "claude-1", "1", false, &[])
             .unwrap_err()
             .to_string();
         assert!(
@@ -628,14 +648,12 @@ mod tests {
         let keys = shared[0].1[0].keys();
         assert_eq!(keys, ["codex-1/1"]);
         // a confirmation that misses a turn is refused too
-        assert!(
-            snapshot::undo_confirmed(p, "claude-1", "1", false, &["codex-1/2".into()]).is_err()
-        );
-        snapshot::undo_confirmed(p, "claude-1", "1", false, &keys).unwrap();
+        assert!(undo(p, "claude-1", "1", false, &["codex-1/2".into()]).is_err());
+        undo(p, "claude-1", "1", false, &keys).unwrap();
         assert_eq!(read_file(p, "a.txt"), "a0\n");
         assert_eq!(read_file(p, "b.txt"), "b0\n");
         // the undo of the undo stays: both edits come back
-        snapshot::undo(p, "claude-1", "undo-1", false).unwrap();
+        undo(p, "claude-1", "undo-1", false, &[]).unwrap();
         assert_eq!(read_file(p, "a.txt"), "claude\n");
         assert_eq!(read_file(p, "b.txt"), "codex\n");
     }
@@ -654,7 +672,7 @@ mod tests {
         codex.end();
 
         for label in ["1", "1-end"] {
-            let e = snapshot::undo(p, "claude-1", label, false)
+            let e = undo(p, "claude-1", label, false, &[])
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -664,12 +682,12 @@ mod tests {
         }
         assert_eq!(read_file(p, "b.txt"), "codex\n");
         // --force undoes anyway, and saves the tree it replaced first
-        let r = snapshot::undo(p, "claude-1", "1", true).unwrap();
+        let r = undo(p, "claude-1", "1", true, &[]).unwrap();
         assert_eq!(
             (read_file(p, "a.txt"), read_file(p, "b.txt")),
             ("a0\n".into(), "b0\n".into())
         );
-        snapshot::undo(p, "claude-1", &r.pre_undo_label, true).unwrap();
+        undo(p, "claude-1", &r.pre_undo_label, true, &[]).unwrap();
         assert_eq!(read_file(p, "b.txt"), "codex\n");
     }
 
@@ -685,15 +703,13 @@ mod tests {
         let claude = Turn::begin(p, "claude-1", "claude", 1);
         fs::write(p.join("a.txt"), "claude\n").unwrap();
         claude.end();
-        snapshot::undo(p, "claude-1", "1", false).unwrap();
+        undo(p, "claude-1", "1", false, &[]).unwrap();
         assert_eq!(
             (read_file(p, "a.txt"), read_file(p, "b.txt")),
             ("a0\n".into(), "codex\n".into())
         );
         // ... but Codex undoing its own turn now would revert Claude's undo: it is named
-        let e = snapshot::undo(p, "codex-1", "1", false)
-            .unwrap_err()
-            .to_string();
+        let e = undo(p, "codex-1", "1", false, &[]).unwrap_err().to_string();
         assert!(
             e.contains("claude session claude-1 (turn 1 and 1 undo, after it)"),
             "{e}"
@@ -710,7 +726,7 @@ mod tests {
         fs::write(p.join("a.txt"), "claude\n").unwrap();
         claude.end();
         Turn::begin(p, "codex-1", "codex", 1).end();
-        snapshot::undo(p, "claude-1", "1", false).unwrap();
+        undo(p, "claude-1", "1", false, &[]).unwrap();
         assert_eq!(read_file(p, "a.txt"), "a0\n");
     }
 
@@ -736,16 +752,16 @@ mod tests {
         let claude = Turn::begin(p, "claude-1", "claude", 1);
         fs::write(p.join("a.txt"), "claude\n").unwrap();
         claude.end();
-        let e = snapshot::undo(p, "claude-1", "1", false)
+        let e = undo(p, "claude-1", "1", false, &[])
             .unwrap_err()
             .to_string();
         assert!(e.contains("a turn's end was not recorded"), "{e}");
-        snapshot::undo(p, "claude-1", "1", true).unwrap();
+        undo(p, "claude-1", "1", true, &[]).unwrap();
         // the undo above is a fence: a later turn is not asked about codex's lost one
         let claude = Turn::begin(p, "claude-1", "claude", 2);
         fs::write(p.join("a.txt"), "claude again\n").unwrap();
         claude.end();
-        snapshot::undo(p, "claude-1", "2", false).unwrap();
+        undo(p, "claude-1", "2", false, &[]).unwrap();
         assert_eq!(read_file(p, "a.txt"), "a0\n");
     }
 
@@ -842,6 +858,6 @@ mod tests {
         let e = snapshot::undo(p, "s1", "1", true).unwrap_err().to_string();
         assert!(e.contains("a turn or undo is running"), "{e}");
         drop(lease);
-        snapshot::undo(p, "s1", "1", true).unwrap();
+        undo(p, "s1", "1", true, &[]).unwrap();
     }
 }

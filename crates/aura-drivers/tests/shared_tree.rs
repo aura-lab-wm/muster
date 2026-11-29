@@ -87,6 +87,25 @@ async fn until(rx: &mut mpsc::Receiver<Event>, what: impl Fn(&Body) -> bool) {
     .expect("timed out");
 }
 
+/// `snapshot::undo_confirmed`, once the turns' leases are let go (a child a test process forks,
+/// before its exec, can hold a copy of the worktree lock for a moment).
+fn undo(
+    p: &Path,
+    s: &str,
+    label: &str,
+    confirm: &[String],
+) -> anyhow::Result<snapshot::UndoReport> {
+    for _ in 0..300 {
+        match snapshot::undo_confirmed(p, s, label, false, confirm) {
+            Err(e) if e.to_string().contains("a turn or undo is running") => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            r => return r,
+        }
+    }
+    snapshot::undo_confirmed(p, s, label, false, confirm)
+}
+
 async fn close(s: Session, mut rx: mpsc::Receiver<Event>) {
     let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
     s.close().await.unwrap();
@@ -110,7 +129,7 @@ async fn overlapping_turns_an_undo_names_the_other_session_and_waits_for_a_confi
     a.send(Command::Cancel).await.unwrap();
     until(&mut arx, |b| matches!(b, Body::TurnEnd { .. })).await;
 
-    let why = snapshot::undo(p, &aid, "1", false).unwrap_err().to_string();
+    let why = undo(p, &aid, "1", &[]).unwrap_err().to_string();
     assert!(
         why.contains(&format!(
             "grok session {} (turn 1, during this turn)",
@@ -125,18 +144,18 @@ async fn overlapping_turns_an_undo_names_the_other_session_and_waits_for_a_confi
     );
     assert_eq!(read(p, "new.txt").as_deref(), Some("created\n"));
     // b's own undo would revert the end of a's turn too: it asks as well
-    let why = snapshot::undo(p, &bid, "1", false).unwrap_err().to_string();
+    let why = undo(p, &bid, "1", &[]).unwrap_err().to_string();
     assert!(why.contains(&format!("session {}", &aid[..8])), "{why}");
 
     // what the Changes panel offers to confirm; with it, both turns are undone
     let shared = turnlog::shared_for(p, &aid, &["1".into()]).unwrap();
     let keys = shared[0].1[0].keys();
     assert_eq!(keys, [format!("{bid}/1")]);
-    let r = snapshot::undo_confirmed(p, &aid, "1", false, &keys).unwrap();
+    let r = undo(p, &aid, "1", &keys).unwrap();
     assert_eq!(read(p, "a.txt").as_deref(), Some("one\n"));
     assert_eq!(read(p, "new.txt"), None);
     // and the undo can be undone
-    snapshot::undo(p, &aid, &r.pre_undo_label, false).unwrap();
+    undo(p, &aid, &r.pre_undo_label, &[]).unwrap();
     assert_eq!(read(p, "new.txt").as_deref(), Some("created\n"));
     close(a, arx).await;
     close(b, brx).await;
@@ -157,12 +176,12 @@ async fn sequential_turns_name_only_the_later_session() {
     until(&mut brx, |b| matches!(b, Body::TurnEnd { .. })).await;
     assert_eq!(read(p, "a.txt").as_deref(), Some("turn 1 final\n"));
 
-    let why = snapshot::undo(p, &aid, "1", false).unwrap_err().to_string();
+    let why = undo(p, &aid, "1", &[]).unwrap_err().to_string();
     assert!(
         why.contains(&format!("grok session {} (turn 1, after it)", &bid[..8])),
         "{why}"
     );
-    snapshot::undo(p, &bid, "1", false).unwrap();
+    undo(p, &bid, "1", &[]).unwrap();
     assert_eq!(
         read(p, "a.txt").as_deref(),
         Some("agent edit\n"),
@@ -185,7 +204,7 @@ async fn a_single_session_undoes_without_a_confirmation() {
     assert!(turnlog::shared_for(p, &aid, &["1".into()]).unwrap()[0]
         .1
         .is_empty());
-    snapshot::undo(p, &aid, "1", false).unwrap();
+    undo(p, &aid, "1", &[]).unwrap();
     assert_eq!(read(p, "a.txt").as_deref(), Some("one\n"));
     assert_eq!(read(p, "new.txt"), None);
     close(a, arx).await;
