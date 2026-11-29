@@ -220,8 +220,10 @@ pub struct CacheSimDoc {
 /// The prices an analysis uses: the session model's row of the price table, if it has one.
 #[derive(Debug, Clone)]
 pub struct Pricing {
+    /// The row in force today: for a caller with no call time (the simulator, the prices shown).
     pub row: Option<&'static ModelRow>,
     pub info: PriceInfo,
+    model: Option<String>,
 }
 
 impl Pricing {
@@ -229,6 +231,17 @@ impl Pricing {
         Pricing {
             row: model.and_then(cache_prices::lookup),
             info: PriceInfo::of(model),
+            model: model.map(str::to_string),
+        }
+    }
+
+    /// The row in force when a call was made, from its own epoch timestamp (a model whose price
+    /// changed on a known date has a row per period); a call with no epoch time is priced by
+    /// [`Pricing::row`], today's.
+    pub fn row_at(&self, ts_ms: Option<u64>) -> Option<&'static ModelRow> {
+        match (self.model.as_deref(), cache_prices::epoch_ms(ts_ms)) {
+            (Some(m), Some(t)) => cache_prices::lookup_at(m, t),
+            _ => self.row,
         }
     }
 }
@@ -637,14 +650,15 @@ struct CallCosts {
 }
 
 fn call_costs(row: &ModelRow, ev: &CacheTimelineEvent) -> CallCosts {
-    // the call's context picks the rates of a model priced by prompt length (Haiku 5.5)
+    // the call's context picks the rates of a model priced by prompt length (Haiku 5.5, Grok, OpenAI)
     let r = row.rates_for(ev.total_tokens);
     let mut estimated = row.provider.always_estimated();
     let split = ev.cache_write.map(|w| match ev.cache_write_1h {
         Some(h) if row.provider.reports_ttl() => (w - h.min(w), h.min(w)),
         _ => {
-            // the lifetime is not reported: priced at the provider's short (default) one
-            if w > 0 {
+            // the lifetime is not reported: priced at the provider's short (default) one (a
+            // provider with no write lifetimes charges the input rate whichever it was)
+            if w > 0 && row.provider.lifetimes_stated() {
                 estimated = true;
             }
             (w, 0)
@@ -960,7 +974,7 @@ pub fn analyze_context_view(
             write_cost_usd: None,
             cost_estimated: false,
         };
-        if let Some(row) = pricing.row {
+        if let Some(row) = pricing.row_at(ts_ms) {
             let c = call_costs(row, &ev);
             ev.write_cost_usd = c.write.map(|p| round6(usd(p)));
             ev.cost_estimated = c.estimated && ev.write_cost_usd.is_some();
@@ -1016,9 +1030,13 @@ fn summarize(
         match pricing.row.filter(|_| !counted.is_empty()) {
             None => (None, None, None, None),
             Some(row) => {
+                // each call by the prices in force on its own day
                 let costs: Vec<(bool, CallCosts)> = counted
                     .iter()
-                    .map(|e| (is_disruption(&e.kind), call_costs(row, e)))
+                    .map(|e| {
+                        let r = pricing.row_at(e.ts_ms).unwrap_or(row);
+                        (is_disruption(&e.kind), call_costs(r, e))
+                    })
                     .collect();
                 costs_estimated = costs.iter().any(|(_, c)| c.estimated);
                 let savings: Option<i128> = costs.iter().map(|(_, c)| c.savings).sum();
@@ -1044,7 +1062,7 @@ fn summarize(
     ];
     if costs_estimated {
         definitions.push(
-            "estimate: a write whose lifetime is not reported is priced at the provider's short-lifetime rate (Anthropic 5 minutes, OpenAI 30 minutes); OpenAI's rates are its short-context ones".to_string(),
+            "estimate: a write whose lifetime is not reported is priced at the provider's short-lifetime rate (Anthropic 5 minutes, OpenAI 30 minutes); for OpenAI the long-context threshold of the Standard table is not stated, and Codex's context count includes its output".to_string(),
         );
     }
     if let Some(note) = &pricing.info.note {
@@ -1278,21 +1296,37 @@ pub fn simulate_manipulation(
     let per_m = |micro: u64| micro as f64 / 1e6;
     let (prices_url, caching_url) = row.provider.sources();
     let mut assumptions = vec![
-        format!(
-            "Prices: {} at ${}/MTok input, ${}/MTok cache reads and ${}/MTok for {} cache writes ({prices_url} and {caching_url}, read {}).",
-            row.model,
-            per_m(after.input),
-            per_m(after.cache_read),
-            per_m(write_rate),
-            ttl_words(write_ttl),
-            cache_prices::PRICES_ACCESSED
-        ),
+        if row.provider.lifetimes_stated() {
+            format!(
+                "Prices: {} at ${}/MTok input, ${}/MTok cache reads and ${}/MTok for {} cache writes ({prices_url} and {caching_url}, read {}).",
+                row.model,
+                per_m(after.input),
+                per_m(after.cache_read),
+                per_m(write_rate),
+                ttl_words(write_ttl),
+                cache_prices::PRICES_ACCESSED
+            )
+        } else {
+            format!(
+                "Prices: {} at ${}/MTok input and ${}/MTok cache reads; the provider states no cache-write price, so a write costs the input rate and no lifetime applies ({prices_url} and {caching_url}, read {}).",
+                row.model,
+                per_m(after.input),
+                per_m(after.cache_read),
+                cache_prices::PRICES_ACCESSED
+            )
+        },
         "One API call per turn reads the whole prefix and the conversation; a turn of several calls reads them several times, and so breaks even in fewer turns.".to_string(),
         "The cache stays warm between turns (no expiry with or without the change), and each turn's new tokens are the same either way, so they are left out.".to_string(),
         format!(
             "The request is taken in Anthropic's documented order, tools, then system, then messages: a change writes its own part and every later part again, the {conversation} conversation tokens included, and the earlier parts stay cached only if the agent puts a cache breakpoint at the end of each."
         ),
     ];
+    if row.from != cache_prices::SINCE_EVER {
+        assumptions.push(format!(
+            "The rates are the ones in force from {} (UTC): the projection is priced as of today, the simulator having no call time.",
+            row.from
+        ));
+    }
     match (req.layer.as_deref(), named) {
         (Some(id), None) => assumptions.push(format!(
             "{} is not in the context's breakdown: the change is taken to be at the start of the request, so all of it is written again.",
@@ -1306,7 +1340,7 @@ pub fn simulate_manipulation(
         )),
         _ => {}
     }
-    if long_ttl.is_none() {
+    if long_ttl.is_none() && row.provider.lifetimes_stated() {
         assumptions.push(format!(
             "The lifetime of the session's cache writes is not reported: the rewrite is priced at the {} rate (an estimate).",
             ttl_words(short)
@@ -1314,7 +1348,7 @@ pub fn simulate_manipulation(
     }
     if row.provider.always_estimated() {
         assumptions.push(
-            "OpenAI's short-context rates: a long-context request costs more (an estimate)."
+            "OpenAI: the long-context threshold of the Standard table is not stated, so a prompt near it may be priced by the wrong row (an estimate)."
                 .to_string(),
         );
     }
@@ -1370,7 +1404,8 @@ pub fn simulate_manipulation(
         net_savings_over_horizon_usd: round6(usd(-cumulative)),
         turns,
         assumptions,
-        estimated: long_ttl.is_none() || row.provider.always_estimated(),
+        estimated: (long_ttl.is_none() && row.provider.lifetimes_stated())
+            || row.provider.always_estimated(),
     }
 }
 
@@ -2120,10 +2155,10 @@ mod tests {
         let doc = analyze_context_view(
             "s",
             "agy",
-            Some("gemini-4-neon-high"),
+            Some("glm-5.2"),
             &view,
             &[],
-            &Pricing::of(Some("gemini-4-neon-high")),
+            &Pricing::of(Some("glm-5.2")),
         );
         let s = &doc.summary;
         assert_eq!(s.total_cache_read, Some(570_204));
@@ -2409,5 +2444,74 @@ mod tests {
         assert_eq!((p.tokens(), p.conversation), (24_500, 0));
         assert!(p.basis.contains("last call's cache read"));
         assert_eq!(SimPrefix::of_view(&json!({})).tokens(), 0);
+    }
+
+    /// Gemini 4 Carbon's price doubles on 2026-12-01 (Google's page): two otherwise equal calls,
+    /// one on each side, are each priced by the rates of their own day; a call with no epoch time
+    /// is priced by today's row.
+    #[test]
+    fn a_calls_prices_are_those_of_its_own_day() {
+        let day =
+            |ms: u64| json!({"turn": 1, "total": 1_000_000, "cache_read": 1_000_000, "t": ms});
+        let (nov_30, dec_1) = (1_796_040_000_000u64, 1_796_083_200_000u64);
+        let one = |ms: u64| {
+            let view = json!({"points": [day(ms)]});
+            let p = Pricing::of(Some("gemini-4-carbon-medium"));
+            analyze_context_view("s", "agy", Some("gemini-4-carbon-medium"), &view, &[], &p)
+                .summary
+                .read_savings_usd
+        };
+        // 1M tokens read: input less cache read, $2 - $0.10 before, $4 - $0.20 after
+        assert_eq!(one(nov_30), Some(1.9));
+        assert_eq!(one(dec_1), Some(3.8));
+        // both in one session: the sum of the two
+        let view = json!({"points": [day(nov_30), day(dec_1)]});
+        let p = Pricing::of(Some("gemini-4-carbon-medium"));
+        let doc = analyze_context_view("s", "agy", Some("gemini-4-carbon-medium"), &view, &[], &p);
+        assert_eq!(doc.summary.read_savings_usd, Some(5.7));
+        // a relative time (a small `t`) is not a date: today's row
+        let today = cache_prices::lookup("gemini-4-carbon").unwrap();
+        let rel = json!({"points": [day(5_000)]});
+        let doc = analyze_context_view("s", "agy", Some("gemini-4-carbon"), &rel, &[], &p);
+        let want = (today.rates.input - today.rates.cache_read) as f64 / 1e6;
+        assert_eq!(doc.summary.read_savings_usd, Some(want));
+    }
+
+    /// Google and xAI charge no write premium: an agent that reports writes (grok) shows a premium
+    /// of 0 and no estimate; the simulator says so instead of naming a lifetime.
+    #[test]
+    fn a_provider_without_a_write_price_has_no_premium_and_no_lifetime() {
+        let view = json!({"points": [
+            {"turn": 1, "total": 50_000, "cache_read": 0, "cache_write": 50_000, "uncached": 0}
+        ]});
+        let p = priced("grok-4.7");
+        let doc = analyze_context_view("s", "grok", Some("grok-4.7"), &view, &[], &p);
+        assert_eq!(doc.summary.write_premium_usd, Some(0.0));
+        assert!(!doc.summary.costs_estimated);
+        let row = p.row.unwrap();
+        let sim = simulate_manipulation(
+            &SimPrefix {
+                layers: vec![("prefix".to_string(), 20_000)],
+                conversation: 0,
+                deferred: 0,
+                basis: "test".to_string(),
+            },
+            row,
+            None,
+            &CacheSimRequest {
+                delta_prefix_tokens: -5_000,
+                turns_ahead: Some(3),
+                label: None,
+                layer: None,
+            },
+        );
+        assert!(!sim.estimated);
+        // the rewrite of 15,000 tokens is written at the input rate, $2/MTok
+        assert_eq!(sim.write_price_per_m, 2.0);
+        assert!(
+            sim.assumptions[0].contains("no cache-write price"),
+            "{:?}",
+            sim.assumptions
+        );
     }
 }
