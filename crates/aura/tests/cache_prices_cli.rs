@@ -140,7 +140,7 @@ fn simulate_prices_one_model_of_each_vendor_and_refuses_an_unknown_one() {
         assert_eq!(v["priced_as"], model);
         assert_eq!(
             v["input_price_per_m"].as_f64().unwrap().to_string(),
-            format!("{input}"),
+            input.to_string(),
             "{model}"
         );
     }
