@@ -44,8 +44,12 @@ describe("the cache inspector shows what was reported, and nothing it was not", 
       long_ttl_seconds: 3600, sources: [], accessed: "2026-11-29", note: null,
     };
     expect(pricesText(p)).toBe("claude-sonnet-5 · input $2 · read $0.2 · write $2.5 (5m) · $4 (1h) per MTok");
-    const none: PriceInfo = { ...p, priced_as: null, input_per_mtok: null, note: "gemini-4-neon-high is not in aura's price table" };
-    expect(pricesText(none)).toBe("gemini-4-neon-high is not in aura's price table");
+    // Google and xAI: one write price (the input rate) and no lifetimes
+    const g: PriceInfo = { ...p, priced_as: "gemini-4-neon", provider: "google", input_per_mtok: 3, cache_read_per_mtok: 0.15,
+      write_short_per_mtok: 3, write_long_per_mtok: 3, short_ttl_seconds: null, long_ttl_seconds: null };
+    expect(pricesText(g)).toBe("gemini-4-neon · input $3 · read $0.15 · write $3 per MTok");
+    const none: PriceInfo = { ...p, priced_as: null, input_per_mtok: null, note: "glm-5.2 is not in aura's price table" };
+    expect(pricesText(none)).toBe("glm-5.2 is not in aura's price table");
   });
 
   it("has a badge for every kind the server sends", () => {
