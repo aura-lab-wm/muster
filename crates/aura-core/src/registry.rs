@@ -249,7 +249,7 @@ mod tests {
         let r = Registry::builtin().unwrap();
         let args = |n: &str| r.get(n).unwrap().headless_args.join(" ");
         // v2's table lacks --verbose; claude 2.1.325 refuses stream-json output under -p without it.
-        assert_eq!(args("claude"), "-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages --permission-prompts host");
+        assert_eq!(args("claude"), "-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages --permission-prompts host --permission-prompt-tool stdio");
         assert_eq!(args("codex"), "app-server");
         assert_eq!(args("grok"), "agent stdio");
         assert_eq!(args("agy"), "acp");
