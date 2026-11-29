@@ -166,7 +166,7 @@ export function ContextScreen({ id }: { id: string }) {
   const logTurns = useStoreSel((c) => c.logs[id]?.turns.length ?? null);
 
   useEffect(() => {
-    document.title = "Context · AURA";
+    document.title = "Context · Partita";
     // when the page is idle, so the first paint of the overview never waits behind them; hover or focus on the tabs asks sooner
     if (typeof window.requestIdleCallback === "function") {
       const h = window.requestIdleCallback(preloadInspectorChunks, { timeout: 2000 });
@@ -301,7 +301,7 @@ export function ContextScreen({ id }: { id: string }) {
               </span>
               <span
                 className="ci-prov-tag"
-                title={core ? (allMeasured ? `All measured by ${agentName}` : `${measuredPct}% measured by ${agentName} · ≈ AURA estimate`) : "Solid = measured · Hatched = AURA estimate"}
+                title={core ? (allMeasured ? `All measured by ${agentName}` : `${measuredPct}% measured by ${agentName} · ≈ Partita estimate`) : "Solid = measured · Hatched = Partita estimate"}
               >
                 <i className={core ? (allMeasured ? "sw-solid" : "sw-hatch") : "sw-solid"} aria-hidden="true" />
                 {core ? (allMeasured ? `Measured` : `${measuredPct}% measured`) : "Standby"}

@@ -164,15 +164,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_summary_names_outside_aura_and_marks_estimates() {
+    fn the_summary_names_outside_partita_and_marks_estimates() {
         let d = json!({"since": "today",
             "charged": {"total_usd": 1.75, "rows": {
-                "agent": [{"label": "Outside aura", "usd": 1.5, "note": "agent-patcher meter ledger"}, {"label": "claude", "usd": 0.25}],
+                "agent": [{"label": "Outside Partita", "usd": 1.5, "note": "agent-patcher meter ledger"}, {"label": "claude", "usd": 0.25}],
                 "provider": [{"label": "NEAR AI", "usd": 1.75}], "billing": [{"label": "Metered", "usd": 1.75}]}},
             "est": {"api_value_usd": 0.03}, "plan_windows": [], "plan_windows_missing": [],
             "balances": [], "balances_note": "No provider balance is available", "history": {"days": []}, "source_details": []});
         let s = summary(&d);
-        assert!(s.contains("Outside aura") && s.contains("agent-patcher meter ledger"));
+        assert!(s.contains("Outside Partita") && s.contains("agent-patcher meter ledger"));
         assert!(s.contains("~$0.030") || s.contains("~$0.03"));
         assert!(s.contains("No provider balance is available"));
         assert!(!s.contains("ncomplete"), "{s}");
@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn an_incomplete_total_and_its_days_are_marked() {
-        let note = "Incomplete: the meter's ledger was read only from 2026-11-14T12:00 (local). Spend outside aura before then is not known, so this total may be low.";
+        let note = "Incomplete: the meter's ledger was read only from 2026-11-14T12:00 (local). Spend outside Partita before then is not known, so this total may be low.";
         let d = json!({"since": "7d",
             "charged": {"total_usd": 10.5, "incomplete": true, "incomplete_note": note, "rows": {}},
             "est": {"api_value_usd": 0.0}, "plan_windows": [], "balances": [],

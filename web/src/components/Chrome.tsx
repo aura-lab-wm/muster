@@ -254,9 +254,9 @@ export const Chrome = memo(function Chrome(p: {
   return (
     <header className="chrome">
       <div className="chrome-left">
-        <a className="brand" href={href("sessions")} aria-label="AURA, sessions">
+        <a className="brand" href={href("sessions")} aria-label="Partita, sessions">
           <img src={markUrl} alt="" />
-          <span className="brand-word">AURA</span>
+          <span className="brand-word">Partita</span>
         </a>
         <span className="chrome-trace" aria-hidden="true" />
         <nav className="nav" aria-label="Screens">

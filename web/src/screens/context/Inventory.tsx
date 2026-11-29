@@ -374,7 +374,7 @@ const RowDetail = memo(function RowDetail({ id, group, who, view, row, origin, a
   const path = file?.item.path || memory?.file.path || row.path;
   const toolCount = mcp?.tools_known ? mcp.tools.length : mcp?.server.tools || row.value;
   const value = group.key === "mcp" ? toolCount : file?.item.tokens ?? row.value;
-  const source = group.key === "mcp" && origin === "aura" ? "AURA" : sourceLabel(origin, who, !!view?.live);
+  const source = group.key === "mcp" && origin === "aura" ? "Partita" : sourceLabel(origin, who, !!view?.live);
   return (
     <div className="ci-bezel-body cinv-detailbody">
       <div className="ci-bezel-head">

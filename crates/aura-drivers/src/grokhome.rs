@@ -67,7 +67,7 @@ pub const REFUSED: [&str; 16] = [
 /// (aura passes no MCP servers to Grok either), and no hook runs but an enforced one, so a plugin
 /// the name lists miss still cannot start a server or run a hook. (`grok inspect` still lists
 /// such files; these pins skip them at start and at dispatch.)
-pub const MANAGED: &str = "# Written by aura for the lean Grok build; rewritten at every launch.\nallow_managed_mcp_servers_only = true\nallow_managed_hooks_only = true\n";
+pub const MANAGED: &str = "# Written by Partita for the lean Grok build; rewritten at every launch.\nallow_managed_mcp_servers_only = true\nallow_managed_hooks_only = true\n";
 
 /// Is this the lean build of Grok?
 pub fn is_lean(agent: &str, build: &str) -> bool {
@@ -103,10 +103,10 @@ fn private_dir(d: &Path, what: &str) -> Result<(), String> {
 /// never a symlink; created on first use.
 pub fn aura_grok_home() -> Result<PathBuf, String> {
     let h = paths::aura_home();
-    private_dir(&h, "aura's home")?;
-    let h = std::fs::canonicalize(&h).map_err(|_| "cannot resolve aura's home".to_string())?;
+    private_dir(&h, "Partita's home")?;
+    let h = std::fs::canonicalize(&h).map_err(|_| "cannot resolve Partita's home".to_string())?;
     let d = h.join(HOME_DIR);
-    private_dir(&d, "aura's Grok home")?;
+    private_dir(&d, "Partita's Grok home")?;
     Ok(d)
 }
 
@@ -139,7 +139,7 @@ pub fn check_home(home: &Path) -> Result<(), String> {
         let p = home.join(name);
         if std::fs::symlink_metadata(&p).is_ok() {
             return Err(format!(
-                "aura's Grok home holds {name} ({}), which aura never puts there; remove it, or start the default build",
+                "Partita's Grok home holds {name} ({}), which Partita never puts there; remove it, or start the default build",
                 p.display()
             ));
         }
@@ -413,7 +413,7 @@ pub fn config_text(
     cfg.insert("plugins".into(), list(plugins));
     cfg.insert("skills".into(), list(skills));
     format!(
-        "# Written by aura for the lean Grok build; rewritten at every launch.\n{}",
+        "# Written by Partita for the lean Grok build; rewritten at every launch.\n{}",
         toml::to_string(&cfg).unwrap_or_default()
     )
 }
@@ -444,7 +444,7 @@ fn put(home: &Path, name: &str, text: &str) -> Result<(), String> {
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    done.map_err(|e| format!("cannot write {name} in aura's Grok home ({e})"))
+    done.map_err(|e| format!("cannot write {name} in Partita's Grok home ({e})"))
 }
 
 /// The user's agent id (`agent_id` in the user's Grok home) when it is a plain id, so the lean
@@ -474,7 +474,7 @@ pub fn prepare() -> Result<Lean, String> {
     let auth = user_auth_path();
     if inside(&user, &home) || inside(&auth, &home) {
         return Err(format!(
-            "the user's Grok home or login file ({}) points into aura's Grok home; the lean build uses the login of your own Grok, never one of its own",
+            "the user's Grok home or login file ({}) points into Partita's Grok home; the lean build uses the login of your own Grok, never one of its own",
             auth.display()
         ));
     }

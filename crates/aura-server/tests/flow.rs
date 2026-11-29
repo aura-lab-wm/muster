@@ -591,12 +591,12 @@ async fn read_endpoints_have_the_contracts_fields() {
     assert!(m["sources"][0]
         .as_str()
         .unwrap()
-        .starts_with("aura turns.jsonl"));
+        .starts_with("Partita turns.jsonl"));
     assert!(m["source_details"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|x| x["name"] == "aura turns.jsonl"));
+        .any(|x| x["name"] == "Partita turns.jsonl"));
     assert_eq!(s.get("/api/v1/money?since=7d").await.status(), 200);
     assert_eq!(s.get("/api/v1/money?since=forever").await.status(), 400);
     s.stop().await;

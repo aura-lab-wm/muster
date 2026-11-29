@@ -19,7 +19,7 @@ impl Web {
     fn start(envs: &[(&str, &Path)], removes: &[&str], cwd: &Path) -> Web {
         let mut c = {
             // never read the real Codex account during tests
-            let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+            let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
             c.env("AURA_CODEX_RATE_LIMITS", "off");
             c
         };
@@ -195,7 +195,7 @@ mod agents {
         fn aura(&self, args: &[&str]) -> std::process::Output {
             let mut c = {
                 // never read the real Codex account during tests
-                let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+                let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
                 c.env("AURA_CODEX_RATE_LIMITS", "off");
                 c
             };
@@ -396,7 +396,7 @@ fn git(dir: &Path, args: &[&str]) {
 fn aura(home: &Path, args: &[&str]) -> std::process::Output {
     {
         // never read the real Codex account during tests
-        let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
         c.env("AURA_CODEX_RATE_LIMITS", "off");
         c
     }
@@ -418,7 +418,7 @@ fn sessions_info_changes_and_diff_are_the_endpoint_documents() {
     let argv = serde_json::json!([py, fixture("agent_acp.py"), "edit"]).to_string();
     let o = {
         // never read the real Codex account during tests
-        let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
         c.env("AURA_CODEX_RATE_LIMITS", "off");
         c
     }
@@ -518,7 +518,7 @@ fn sessions_context_is_the_endpoint_document_for_every_agent() {
         ("codex", "agent_codex.py", "tools"),
     ] {
         let argv = serde_json::json!([py, fixture(script), mode]).to_string();
-        let o = Command::new(env!("CARGO_BIN_EXE_aura"))
+        let o = Command::new(env!("CARGO_BIN_EXE_partita"))
             .env("AURA_HOME", home.path())
             .env("AURA_CODEX_RATE_LIMITS", "off")
             .args(["run", agent, "--json", "--prompt", "go", "--cwd"])
@@ -541,7 +541,7 @@ fn sessions_context_is_the_endpoint_document_for_every_agent() {
     let user = tempfile::tempdir().unwrap();
     let u = user.path();
     let aura = |h: &Path, args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_aura"))
+        Command::new(env!("CARGO_BIN_EXE_partita"))
             .env("AURA_CODEX_RATE_LIMITS", "off")
             .env("AURA_HOME", h)
             .env("HOME", u)
@@ -589,7 +589,7 @@ fn sessions_context_is_the_endpoint_document_for_every_agent() {
     // nobody reports
     let x = text(&aura(h, &["sessions", "context", &ids[1].1[..8]]));
     for want in [
-        "built by aura",
+        "built by Partita",
         "System, tools, rest",
         "tool calls: 5",
         "mcp__fake_docs__read_page",
@@ -629,7 +629,7 @@ fn chat_set_model_runs_the_endpoints_switch_checks() {
     ];
     let mut child = {
         // never read the real Codex account during tests
-        let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
         c.env("AURA_CODEX_RATE_LIMITS", "off");
         c
     }

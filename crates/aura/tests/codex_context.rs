@@ -20,7 +20,7 @@ fn run_json_streams_codex_s_own_context_reports() {
     let home = tempfile::tempdir().unwrap();
     let py = if cfg!(windows) { "python" } else { "python3" };
     let argv = serde_json::json!([py, fixture("agent_codex.py"), "ctx"]).to_string();
-    let o = Command::new(env!("CARGO_BIN_EXE_aura"))
+    let o = Command::new(env!("CARGO_BIN_EXE_partita"))
         .env("AURA_HOME", home.path())
         .env("AURA_CODEX_RATE_LIMITS", "off")
         .args(["run", "codex", "--json", "--prompt", "go", "--cwd"])
@@ -73,7 +73,7 @@ fn chat_context_usage_asks_codex_again() {
     let log = home.path().join("codex.log");
     let py = if cfg!(windows) { "python" } else { "python3" };
     let argv = serde_json::json!([py, fixture("agent_codex.py"), "ctx", log]).to_string();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_aura"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_partita"))
         .env("AURA_HOME", home.path())
         .env("AURA_CODEX_RATE_LIMITS", "off")
         .args(["chat", "codex", "--json", "--cwd"])

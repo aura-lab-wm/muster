@@ -1,20 +1,20 @@
-# AURA user overlay: builds, routes and binary locations that exist on one machine only.
+# Partita user overlay: builds, routes and binary locations that exist on one machine only.
 #
-# The manifests AURA ships (agents/*.toml) list what every install of an agent has. AURA adds
+# The manifests Partita ships (agents/*.toml) list what every install of an agent has. Partita adds
 # this file to them when it starts, if it is present at
 #
-#     <AURA home>/agents.local.toml      (AURA home: $AURA_HOME, else ~/.aura-ai)
+#     <Partita home>/agents.local.toml   (Partita home: $AURA_HOME, else ~/.aura-ai)
 #
-# and never writes it. A key AURA does not know, an agent it does not have, or a build or route
+# and never writes it. A key Partita does not know, an agent it does not have, or a build or route
 # that repeats a built-in one is an error naming this file (a misspelt `exec` would otherwise
 # start the stock binary under that build's name).
 #
 # This copy is the maintainer's own machine: its launchers are personal scripts, not part of
-# AURA. To use it there, once:
+# Partita. To use it there, once:
 #
 #     cp docs/examples/agents.local.toml ~/.aura-ai/agents.local.toml
 #
-# then restart the desktop app or `aura web`. Anyone else can start from it and keep only what
+# then restart the desktop app or `partita web`. Anyone else can start from it and keep only what
 # exists on their machine.
 
 # The rocco-agents launcher (the gateway catalogue and gateway launches), for a checkout that is
@@ -24,7 +24,7 @@ rocco_agents = "~/RoccoAI/mac/cli/rocco-agents"
 
 [agents.claude]
 # ~/.claude/bin/claude is a zsh wrapper that adds --dangerously-skip-permissions unless a
-# permission stance is passed, then execs ~/.local/bin/claude. AURA prefers ~/.local/bin/claude
+# permission stance is passed, then execs ~/.local/bin/claude. Partita prefers ~/.local/bin/claude
 # (the built-in candidate) and uses the wrapper only when that is missing.
 candidates = ["~/.claude/bin/claude"]
 

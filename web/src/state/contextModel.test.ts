@@ -342,7 +342,7 @@ describe("figures and notes", () => {
   });
   it("says where a section's numbers came from (contract C2), and nothing without origins", () => {
     expect(sourceNote("agent", "Codex")).toBe("from Codex");
-    expect(sourceNote("aura", "Codex")).toBe("aura estimate");
+    expect(sourceNote("aura", "Codex")).toBe("Partita estimate");
     expect(sourceNote("none", "Codex")).toBe("not reported by Codex");
     expect(sourceNote(undefined, "Codex")).toBeNull();
   });

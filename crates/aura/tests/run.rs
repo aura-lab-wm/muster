@@ -30,7 +30,7 @@ fn argv(script: &str, mode: &str) -> String {
 }
 
 fn aura(home: &Path) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
     c.env("AURA_HOME", home);
     // never read the real Codex account from a test (no app-server is started)
     c.env("AURA_CODEX_RATE_LIMITS", "off");
@@ -98,7 +98,7 @@ fn run_json_streams_a_whole_turn_for_every_driver() {
         // a summary with the event counts goes to stderr, never stdout
         let err = String::from_utf8_lossy(&o.stderr);
         assert!(
-            err.contains("aura: summary") && err.contains("\"turn_end\":1"),
+            err.contains("partita: summary") && err.contains("\"turn_end\":1"),
             "{err}"
         );
         // one turn row, no conversation text
@@ -397,7 +397,7 @@ fn edit_then_undo_then_redo_through_the_cli() {
     assert!(read(repo.path().join("new.txt")).is_none());
     // redo
     let redo = u["redo_with"].as_str().unwrap().to_string();
-    assert_eq!(redo, format!("aura undo {sid} undo-1"));
+    assert_eq!(redo, format!("partita undo {sid} undo-1"));
     let o = aura(home.path())
         .args(["undo", &sid, "undo-1"])
         .output()

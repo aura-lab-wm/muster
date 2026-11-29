@@ -136,7 +136,7 @@ pub fn doctor(reg: &Registry, json: bool, refresh_first: bool) -> Result<ExitCod
     );
     let sheets = v["probes"].as_array().cloned().unwrap_or_default();
     if sheets.is_empty() {
-        println!("probe sheets: none saved (aura probe --all saves them)");
+        println!("probe sheets: none saved (partita probe --all saves them)");
     } else {
         println!("probe sheets (handshake only, no prompt):");
         for p in &sheets {
@@ -162,7 +162,7 @@ pub fn routes(
     if let Some(a) = agent {
         if reg.get(a).is_none() {
             bail!(
-                "unknown agent {} (see aura agents)",
+                "unknown agent {} (see partita agents)",
                 sanitize::clean_trunc(a, 40)
             );
         }
@@ -324,7 +324,7 @@ pub fn session_context(
         bail!("session {id} has no launch row in {}", home.display());
     };
     if refresh {
-        eprintln!("note: --refresh needs a live session; sessions run inside `aura web` or the desktop app, so use the Refresh button of the Context window. Printing the last recorded breakdown.");
+        eprintln!("note: --refresh needs a live session; sessions run inside `partita web` or the desktop app, so use the Refresh button of the Context window. Printing the last recorded breakdown.");
     }
     if json {
         print_json(&d);
@@ -554,7 +554,7 @@ pub fn context_text(id: &str, d: &Value) -> String {
         if d["origin"] == "agent" {
             "the agent's own breakdown"
         } else {
-            "built by aura"
+            "built by Partita"
         }
     );
     if l.is_null() {
@@ -635,7 +635,7 @@ pub fn context_text(id: &str, d: &Value) -> String {
             let est = if c["est"] == true {
                 let t = c["call_tokens"].as_u64().unwrap_or(0)
                     + c["result_tokens"].as_u64().unwrap_or(0);
-                format!("  ~{} tokens (aura estimate)", tok(t))
+                format!("  ~{} tokens (Partita estimate)", tok(t))
             } else {
                 String::new()
             };
@@ -758,17 +758,17 @@ pub fn session_info(query: &str, json: bool) -> Result<ExitCode> {
         );
     }
     if d["recorded"] == false {
-        println!("no transcript was recorded (it ran before aura kept transcripts)");
+        println!("no transcript was recorded (it ran before Partita kept transcripts)");
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// " · compacts at N (the agent's report)" / "(aura: the agent's documented rule)"; empty when no
+/// " · compacts at N (the agent's report)" / "(Partita: the agent's documented rule)"; empty when no
 /// compaction point is known (never a guess).
 fn compact_words(c: &Value) -> String {
     match (c["compact_at"].as_u64(), c["compact_origin"].as_str()) {
         (Some(n), Some("agent")) => format!(" · compacts at {n} (the agent's report)"),
-        (Some(n), _) => format!(" · compacts at {n} (aura: the agent's documented rule)"),
+        (Some(n), _) => format!(" · compacts at {n} (Partita: the agent's documented rule)"),
         _ => String::new(),
     }
 }
@@ -846,7 +846,7 @@ mod tests {
         );
         assert_eq!(
             c(serde_json::json!(244_800), serde_json::json!("aura")),
-            " · compacts at 244800 (aura: the agent's documented rule)"
+            " · compacts at 244800 (Partita: the agent's documented rule)"
         );
         assert_eq!(
             c(serde_json::Value::Null, serde_json::Value::Null),

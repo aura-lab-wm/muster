@@ -697,18 +697,19 @@ pub fn disable_patches(base: &str, route: &str) -> String {
 /// be a real directory (no symlink) owned by the current user, tightened to 0700.
 fn private_aura_home() -> Result<PathBuf, String> {
     let h = paths::aura_home();
-    crate::fsx::create_private_dir_all(&h).map_err(|_| "cannot create aura's home")?;
+    crate::fsx::create_private_dir_all(&h).map_err(|_| "cannot create Partita's home")?;
     crate::fsx::require_private_owned_dir(&h).map_err(|e| {
-        format!("aura's home is not a private directory of yours ({e}); refusing to use it")
+        format!("Partita's home is not a private directory of yours ({e}); refusing to use it")
     })?;
-    std::fs::canonicalize(&h).map_err(|_| "cannot resolve aura's home".to_string())
+    std::fs::canonicalize(&h).map_err(|_| "cannot resolve Partita's home".to_string())
 }
 
 fn private_subdir(name: &str) -> Result<PathBuf, String> {
     let d = private_aura_home()?.join(name);
-    crate::fsx::create_private_dir_all(&d).map_err(|_| format!("cannot create aura's {name}"))?;
+    crate::fsx::create_private_dir_all(&d)
+        .map_err(|_| format!("cannot create Partita's {name}"))?;
     crate::fsx::require_private_owned_dir(&d).map_err(|e| {
-        format!("aura's {name} is not a private directory of yours ({e}); refusing to use it")
+        format!("Partita's {name} is not a private directory of yours ({e}); refusing to use it")
     })?;
     Ok(d)
 }

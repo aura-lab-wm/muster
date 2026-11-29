@@ -487,7 +487,7 @@ pub(crate) fn prompt_refusal(st: &AppState, lv: &Live) -> Option<String> {
     }
     match gate_now(st, lv) {
         GateNow::Stopped(w) => Some(format!(
-            "the context is uncertain ({w}); reconcile it first (the Reconcile button, or `aura sessions context reconcile`)"
+            "the context is uncertain ({w}); reconcile it first (the Reconcile button, or `partita sessions context reconcile`)"
         )),
         _ => None,
     }
@@ -1662,7 +1662,7 @@ fn item_doc(
                 Err(e) => (None, Some(e)),
             };
             json!({"kind": "memory", "file": f, "content": content,
-                   "content_note": why.map(|w| format!("not shown: {w} (aura reads only Markdown files under your home or the session's folder, up to 256 KB, never credential files)")),
+                   "content_note": why.map(|w| format!("not shown: {w} (Partita reads only Markdown files under your home or the session's folder, up to 256 KB, never credential files)")),
                    "change": caps["memory"]})
         }
         "skills" | "agents" | "commands" => {
@@ -1694,7 +1694,7 @@ fn item_doc(
             let (text, from) = rec.map_or((None, None), |(t, f)| (Some(t), Some(f)));
             json!({"kind": "system_prompt", "tokens": tokens, "text": text, "from": from,
                    "missing": text.is_none().then(|| format!(
-                       "aura cannot read {}'s system prompt yet{}", display(st, agent),
+                       "Partita cannot read {}'s system prompt yet{}", display(st, agent),
                        if agent == CLAUDE { " (Claude records it after the first request)" } else { "" })),
                    "change": caps["prompt"]})
         }

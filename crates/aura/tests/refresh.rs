@@ -30,7 +30,7 @@ fn refresh(mode: &str) -> (String, String, Vec<String>) {
     .unwrap();
     std::fs::set_permissions(&muse, std::fs::Permissions::from_mode(0o755)).unwrap();
     let home = d.path().join("aura-home");
-    let o = Command::new(env!("CARGO_BIN_EXE_aura"))
+    let o = Command::new(env!("CARGO_BIN_EXE_partita"))
         .env("HOME", d.path())
         .env("AURA_HOME", &home)
         .env("AURA_ROCCO_AGENTS", d.path().join("no-such-tool"))

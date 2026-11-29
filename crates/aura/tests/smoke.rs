@@ -4,7 +4,7 @@
 use std::process::Command;
 
 fn aura(home: &std::path::Path) -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
     c.env("AURA_HOME", home);
     // never read the real Codex account from a test (no app-server is started)
     c.env("AURA_CODEX_RATE_LIMITS", "off");
@@ -133,4 +133,52 @@ fn projects_cli_lists_adds_renames_removes_and_validates_on_every_os() {
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(2));
+}
+
+/// `aura` is `partita` under its earlier name: the same version, help, documents, errors and exit
+/// codes, and every one of them names `partita`.
+#[test]
+fn the_aura_alias_runs_exactly_as_partita() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |bin: &str, args: &[&str]| {
+        Command::new(bin)
+            .env("AURA_HOME", home.path())
+            .env("AURA_CODEX_RATE_LIMITS", "off")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let (partita, aura) = (env!("CARGO_BIN_EXE_partita"), env!("CARGO_BIN_EXE_aura"));
+    let cases: [&[&str]; 5] = [
+        &["--version"],
+        &["--help"],
+        &["sessions", "--json"],
+        &["money", "--since", "forever"],
+        &["sessions", "show", "0000"],
+    ];
+    for args in cases {
+        let (p, a) = (run(partita, args), run(aura, args));
+        assert_eq!(p.status.code(), a.status.code(), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&p.stdout),
+            String::from_utf8_lossy(&a.stdout),
+            "{args:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&p.stderr),
+            String::from_utf8_lossy(&a.stderr),
+            "{args:?}"
+        );
+    }
+    let version = String::from_utf8_lossy(&run(aura, &["--version"]).stdout).into_owned();
+    assert!(version.starts_with("partita "), "{version}");
+    let help = String::from_utf8_lossy(&run(aura, &["--help"]).stdout).into_owned();
+    assert!(help.contains("Usage: partita"), "{help}");
+    let e = run(aura, &["sessions", "show", "0000"]);
+    let err = String::from_utf8_lossy(&e.stderr).into_owned();
+    assert_eq!(e.status.code(), Some(2), "{err}");
+    assert!(
+        err.starts_with("partita: ") && err.contains("`partita sessions`"),
+        "{err}"
+    );
 }

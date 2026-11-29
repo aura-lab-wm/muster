@@ -381,7 +381,7 @@ export function StartScreen() {
             autoFocus
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Ask AURA to build, debug, refactor, or explore a codebase…"
+            placeholder="Ask Partita to build, debug, refactor, or explore a codebase…"
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -833,7 +833,7 @@ export function StartScreen() {
                 <div className="kv"><span>Routes</span><b>{doc ? all.length : "–"}</b></div>
                 <div className="kv"><span>Account</span><b data-testid="start-account">{launch ? <Who label={launch.label} email={launch.account?.email} /> : "–"}</b></div>
                 {launch?.fix && <div className="fine acct-warn" role="note">{launch.fix}</div>}
-                <div className="fine">Prompt patches, hooks and egress apply; AURA draws its own stats footer.</div>
+                <div className="fine">Prompt patches, hooks and egress apply; Partita draws its own stats footer.</div>
               </div>
             </>
           )}

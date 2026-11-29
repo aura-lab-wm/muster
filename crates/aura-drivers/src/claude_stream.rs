@@ -944,7 +944,7 @@ impl ClaudeStream {
                 json!({"behavior": "allow", "updatedInput": p.input, "updatedPermissions": p.suggestions})
             }
             PermKind::RejectOnce | PermKind::RejectAlways => {
-                json!({"behavior": "deny", "message": "denied from aura"})
+                json!({"behavior": "deny", "message": "denied from Partita"})
             }
         };
         cx.write(

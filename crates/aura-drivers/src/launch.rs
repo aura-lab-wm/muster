@@ -314,7 +314,7 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     }
     if m.route_required && o.route.is_none() {
         bail!(
-            "{} starts only on a model you pick; choose a route (aura routes {})",
+            "{} starts only on a model you pick; choose a route (partita routes {})",
             m.display,
             m.name
         );

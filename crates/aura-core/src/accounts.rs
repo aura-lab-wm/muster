@@ -1587,7 +1587,7 @@ fn update_start_state(home: &Path, change: impl FnOnce(&mut BTreeMap<String, Val
         Ok(())
     };
     if let Err(err) = write() {
-        eprintln!("aura: could not update account start history: {err}");
+        eprintln!("partita: could not update account start history: {err}");
     }
 }
 

@@ -140,7 +140,7 @@ export function FleetScreen() {
   return (
     <Page>
       <PageHead
-        label="Fleet · AURA agents installed on this workstation"
+        label="Fleet · Partita agents installed on this workstation"
         title="The"
         accent="fleet"
         stats={[
@@ -224,7 +224,7 @@ export function FleetScreen() {
         {data && filteredRows.length === 0 && (
           <div className="fl-empty">
             <b>No agents match this filter</b>
-            <span>Switch back to All to inspect every AURA agent card.</span>
+            <span>Switch back to All to inspect every Partita agent card.</span>
             <button type="button" className="btn sm fill" onClick={() => setFilter("all")}>Show all agents</button>
           </div>
         )}

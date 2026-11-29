@@ -28,7 +28,7 @@ fn run(
     live: Option<&str>,
     json: bool,
 ) -> std::process::Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
     c.env("AURA_HOME", home)
         .env("AURA_CODEX_RATE_LIMITS", "off");
     match live {
@@ -62,7 +62,7 @@ fn every_run_ends_with_a_turn_summary_at_the_agent_s_own_count() {
     let err = String::from_utf8_lossy(&o.stderr);
     let line = err
         .lines()
-        .find(|l| l.starts_with("aura: turn 1 done"))
+        .find(|l| l.starts_with("partita: turn 1 done"))
         .unwrap_or_else(|| panic!("no turn summary in {err}"));
     assert!(
         line.contains("↓ 49 tokens") && line.contains("12 thinking"),
@@ -93,7 +93,7 @@ fn on_a_terminal_the_line_counts_while_the_model_writes_then_clears() {
     // each redraw erases the line first; collect what each one showed
     let draws: Vec<&str> = err
         .split("\r\x1b[2K")
-        .filter(|d| d.contains(" tokens") && !d.starts_with("aura:"))
+        .filter(|d| d.contains(" tokens") && !d.starts_with("partita:"))
         .collect();
     let estimates: Vec<&str> = draws
         .iter()
@@ -112,7 +112,7 @@ fn on_a_terminal_the_line_counts_while_the_model_writes_then_clears() {
     let summary = err
         .lines()
         .flat_map(|l| l.split("\r\x1b[2K"))
-        .find(|l| l.starts_with("aura: turn 1 done"))
+        .find(|l| l.starts_with("partita: turn 1 done"))
         .unwrap_or_else(|| panic!("no summary in {err:?}"));
     assert!(summary.contains("↓ 241 tokens"), "{summary}");
     // the reply text reaches stdout whole and in order (rows wrapped where the terminal would)
@@ -144,11 +144,11 @@ fn off_a_terminal_progress_is_plain_lines_without_escapes() {
     assert!(!err.contains('\x1b'), "no escape codes on a pipe: {err:?}");
     assert!(
         err.lines()
-            .any(|l| l.starts_with("aura: live ") && l.contains(" tokens")),
+            .any(|l| l.starts_with("partita: live ") && l.contains(" tokens")),
         "{err}"
     );
     assert!(
-        err.lines().any(|l| l.starts_with("aura: turn 1 done")),
+        err.lines().any(|l| l.starts_with("partita: turn 1 done")),
         "{err}"
     );
 }

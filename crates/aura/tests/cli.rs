@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Command;
 
 fn aura() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
     c.env(
         "AURA_HOME",
         std::env::temp_dir().join(format!("aura-cli-{}", std::process::id())),

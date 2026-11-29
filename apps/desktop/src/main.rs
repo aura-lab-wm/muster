@@ -46,9 +46,14 @@ fn context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+/// The product name the shell shows: its window titles, the menu bar item, notifications and
+/// `--version`. tauri.conf.json keeps `productName` "AURA": the bundle's file name (`AURA.app`),
+/// the installers and the release assets the updater matches are derived from it.
+pub(crate) const APP_NAME: &str = "Partita";
+
 pub(crate) fn version_banner() -> String {
     format!(
-        "AURA v{} (commit {})",
+        "{APP_NAME} v{} (commit {})",
         env!("CARGO_PKG_VERSION"),
         option_env!("AURA_BUILD_GIT_SHA").unwrap_or("unknown")
     )
@@ -159,7 +164,7 @@ fn main() {
             let main_shown = Arc::new(AtomicBool::new(false));
             let main_shown_on_load = main_shown.clone();
             let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
-                .title("AURA")
+                .title(APP_NAME)
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(900.0, 600.0)
                 .visible(false)
@@ -220,7 +225,7 @@ fn main() {
             Ok(())
         })
         .build(context())
-        .expect("cannot build the AURA shell");
+        .expect("cannot build the Partita shell");
 
     app.run(move |app, event| match event {
         RunEvent::Exit => {

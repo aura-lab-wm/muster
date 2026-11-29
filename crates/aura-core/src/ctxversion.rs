@@ -173,7 +173,7 @@ pub fn load_checked(home: &Path, id: &str) -> Result<Vec<ContextVersion>, String
         out.push(v);
     }
     if out.len() > MAX_VERSIONS {
-        return Err("the versions file holds more versions than aura keeps".into());
+        return Err("the versions file holds more versions than Partita keeps".into());
     }
     Ok(out)
 }
@@ -386,7 +386,7 @@ pub fn claude_flags(home: &Path, id: &str, c: &Changes) -> Result<Vec<String>, S
         a.push("--disable-slash-commands".into());
     }
     if let Some(p) = &c.system_prompt {
-        let path = prompt_path(home, id, p).ok_or("not a prompt file aura wrote")?;
+        let path = prompt_path(home, id, p).ok_or("not a prompt file Partita wrote")?;
         if !path.is_file() {
             return Err(format!("the prompt file {} is gone", p.file));
         }
@@ -430,7 +430,7 @@ pub fn claude_config_path(
 /// file leaves this function (it also holds the login).
 pub fn read_folder_key(config: &Path, folder: &str) -> Result<FolderKey, String> {
     if std::fs::metadata(config).is_ok_and(|m| !m.is_file() || m.len() > MAX_CONFIG) {
-        return Err("Claude's config is not a file aura reads (too large or not a file)".into());
+        return Err("Claude's config is not a file Partita reads (too large or not a file)".into());
     }
     let text = match std::fs::read_to_string(config) {
         Ok(t) => t,

@@ -78,7 +78,6 @@ fn on_press(app: &AppHandle, api: &Loopback, shown: &Shown, id: i32, action: &st
 
 fn show(app: &AppHandle, shown: &Shown, next_id: &mut i32, r: &Request, home: Option<&str>) {
     let (title, body) = message(r, home);
-    let title = title.replace("aura-ai", "AURA");
     *next_id = next_id.wrapping_add(1).max(1);
     let id = *next_id;
     {

@@ -73,7 +73,7 @@ pub fn open(app: &AppHandle, port: u16, id: &str) {
     let shown = Arc::new(AtomicBool::new(false));
     let shown_on_load = shown.clone();
     if WebviewWindowBuilder::new(app, &spec.label, WebviewUrl::External(url))
-        .title(spec.title.replace("aura-ai", "AURA"))
+        .title(spec.title)
         .inner_size(spec.size.0, spec.size.1)
         .min_inner_size(spec.min_size.0, spec.min_size.1)
         .visible(false)
