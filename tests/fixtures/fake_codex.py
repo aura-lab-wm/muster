@@ -16,7 +16,11 @@ for line in sys.stdin:
     if m == "initialize":
         print(json.dumps({"id": msg["id"], "result": {"userAgent": "fake-codex/0.0.1"}}), flush=True)
     elif m == "model/list":
-        print(json.dumps({"id": msg["id"], "result": {"data": [{"id": "gpt-fake"}, {"id": "gpt-fake-mini"}], "nextCursor": None}}), flush=True)
+        # the shape of codex-cli 0.167.2's answer (id, model, displayName, isDefault); names are fake
+        print(json.dumps({"id": msg["id"], "result": {"data": [
+            {"id": "gpt-fake", "model": "gpt-fake", "displayName": "GPT Fake", "isDefault": False},
+            {"id": "gpt-fake-mini", "model": "gpt-fake-mini", "displayName": "GPT Fake Mini", "isDefault": True}],
+            "nextCursor": None}}), flush=True)
     elif m == "account/rateLimits/read":
         if len(sys.argv) > 1 and sys.argv[1] == "rl-error":
             print(json.dumps({"id": msg["id"], "error": {"code": -32600, "message": "not signed in with ChatGPT"}}), flush=True)

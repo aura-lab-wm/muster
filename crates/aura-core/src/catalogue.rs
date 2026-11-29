@@ -1,7 +1,9 @@
-//! The models an ACP agent says it offers. `session/new` returns them (`models.availableModels`
-//! and `currentModelId`, or a config option with category `model`); aura reads them without ever
-//! sending a prompt, keeps them in the agent's probe sheet (`models_offered`) and builds routes
-//! from them. The denylist is applied on the way in and again when routes are built.
+//! The models an agent says it offers. An ACP agent's `session/new` returns them
+//! (`models.availableModels` and `currentModelId`, or a config option with category `model`);
+//! Codex's app-server answers `model/list` with them. aura reads them without ever sending a
+//! prompt, keeps them in the agent's probe sheet (`models_offered`) and builds routes from them,
+//! so a route list never goes stale with the agent's own catalogue. The denylist is applied on the
+//! way in and again when routes are built.
 
 use crate::{denylist, routes, sanitize};
 use serde_json::{json, Value};
@@ -197,7 +199,54 @@ pub fn parse_session_new(result: &Value) -> Vec<Offered> {
             }
         }
     }
-    let mut out = out.finish();
+    order_current_first(out.finish())
+}
+
+/// The models in one page of Codex's `model/list` result (`data`, or `models`): each entry's `id`
+/// (else `model`), its `displayName` and whether it `isDefault`; banned models dropped, deduped
+/// by id, the default first and the rest in Codex's order.
+pub fn parse_model_list(result: &Value) -> Vec<Offered> {
+    let mut out = Collect::default();
+    collect_model_list(&mut out, result);
+    order_current_first(out.finish())
+}
+
+/// Every page of a `model/list` answer, in order, as [`parse_model_list`] reads one.
+pub fn parse_model_list_pages(pages: &[Value]) -> Vec<Offered> {
+    let mut out = Collect::default();
+    for p in pages {
+        collect_model_list(&mut out, p);
+    }
+    order_current_first(out.finish())
+}
+
+fn collect_model_list(out: &mut Collect, result: &Value) {
+    let models = result
+        .get("data")
+        .or_else(|| result.get("models"))
+        .and_then(Value::as_array);
+    for m in models.into_iter().flatten() {
+        let Some(id) = m
+            .get("id")
+            .or_else(|| m.get("model"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let name = m
+            .get("displayName")
+            .or_else(|| m.get("display_name"))
+            .and_then(Value::as_str);
+        let current = m
+            .get("isDefault")
+            .or_else(|| m.get("is_default"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        out.push(id, name, current, None);
+    }
+}
+
+fn order_current_first(mut out: Vec<Offered>) -> Vec<Offered> {
     if let Some(i) = out.iter().position(|x| x.current) {
         let c = out.remove(i);
         out.insert(0, c);
@@ -387,6 +436,38 @@ mod tests {
         );
         assert!(m[0].current && !m[1].current);
         assert_eq!(m[1].name, "A");
+    }
+
+    #[test]
+    fn reads_codex_s_model_list_default_first_and_drops_banned_models() {
+        let b = denylist::BANNED_FAMILY;
+        let r = json!({"data": [
+            {"id": "gpt-6.2-sol", "model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": false},
+            {"id": "gpt-6.2-astra", "model": "gpt-6.2-astra", "displayName": "GPT-6.2-Astra", "isDefault": true},
+            {"model": "gpt-6-luna"},
+            {"id": format!("{b}-chat"), "displayName": "x"},
+            {"id": "ok-2", "displayName": b},
+            {"id": "has space"},
+            {"displayName": "no id"}], "nextCursor": null});
+        let m = parse_model_list(&r);
+        assert_eq!(
+            m.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
+            ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-luna"]
+        );
+        assert!(m[0].current && !m[1].current);
+        assert_eq!(
+            (m[0].name.as_str(), m[2].name.as_str()),
+            ("GPT-6.2-Astra", "gpt-6-luna")
+        );
+        assert!(m.iter().all(|x| x.endpoint.is_none()));
+        // two pages read as one list, deduped
+        let p2 = json!({"data": [{"id": "gpt-6.2-sol"}, {"id": "gpt-5.6-terra"}]});
+        let all = parse_model_list_pages(&[r, p2]);
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[3].id, "gpt-5.6-terra");
+        // and the sheet holds them as an ACP agent's catalogue
+        let back = from_sheet(&json!({"models_offered": to_json(&all)})).unwrap();
+        assert_eq!(back, all);
     }
 
     #[test]

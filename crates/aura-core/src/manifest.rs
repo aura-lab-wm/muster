@@ -136,7 +136,7 @@ pub struct Manifest {
     #[serde(default)]
     pub route_required: bool,
     /// Where this agent's own plan runs ("Google plan"): the `where` of every route made from the
-    /// models the agent offers over ACP.
+    /// models the agent offers (over ACP, or Codex's `model/list`).
     #[serde(default)]
     pub plan_where: Option<String>,
     /// Environment aura sets on every launch of this agent (aura's sessions only; the user's own

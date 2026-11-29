@@ -204,18 +204,45 @@ fn a_model_the_agent_advertises_that_is_a_gateway_route_launches_as_the_gateway_
     }
 }
 
+/// Codex's models are the ones its app-server listed (its probe sheet's catalogue): a listed
+/// model is asked for in the protocol (`thread/start`), never selected the ACP way.
 #[test]
 fn codex_selects_its_model_in_the_protocol() {
     let d = tempfile::tempdir().unwrap();
     let (reg, _) = registry_with(d.path(), "codex");
-    let p = plan(
-        &reg,
-        &opts("codex", Some("gpt-6-astra"), d.path()),
-        Gateway::default,
-    )
-    .unwrap();
+    let listed = |ids: &[&str]| {
+        ids.iter()
+            .map(|i| aura_core::catalogue::Offered {
+                id: (*i).into(),
+                name: (*i).into(),
+                current: false,
+                endpoint: None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut o = opts("codex", Some("gpt-6-astra"), d.path());
+    o.catalogue = Some(listed(&["gpt-6.2-astra", "gpt-6-astra"]));
+    let p = plan(&reg, &o, Gateway::default).unwrap();
     assert_eq!(p.spec.model.as_deref(), Some("gpt-6-astra"));
+    assert_eq!(p.expected_model.as_deref(), Some("gpt-6-astra"));
+    assert_eq!(p.billing, "plan");
+    assert_eq!(p.spec.select_model, None);
+    assert!(!p.spec.verify_default);
     assert_eq!(p.spec.argv[1..], ["app-server".to_string()]);
+    // the Default route asks for no model: Codex starts on the one its own config names
+    let mut o = opts("codex", Some(aura_core::routes::DEFAULT_ROUTE), d.path());
+    o.catalogue = Some(listed(&["gpt-6.2-astra"]));
+    let p = plan(&reg, &o, Gateway::default).unwrap();
+    assert_eq!(
+        (p.spec.model.as_deref(), p.billing.as_str()),
+        (None, "plan")
+    );
+    assert!(!p.spec.verify_default);
+    // a model Codex did not list is no route of it
+    let mut o = opts("codex", Some("gpt-6-astra"), d.path());
+    o.catalogue = Some(listed(&["gpt-6.2-astra"]));
+    let e = plan(&reg, &o, Gateway::default).unwrap_err().to_string();
+    assert!(e.contains("not a plan route"), "{e}");
 }
 
 #[test]
@@ -977,8 +1004,8 @@ fn grok_launches_without_claude_code_mcp_servers_skills_or_hooks() {
     // other agents get nothing of it
     let claude_route = reg.get("claude").unwrap().plan_routes[0].id.clone();
     assert!(env(&planned("claude", &claude_route)).is_empty());
-    let codex_route = reg.get("codex").unwrap().plan_routes[0].id.clone();
-    assert!(env(&planned("codex", &codex_route)).is_empty());
+    // Codex's routes come from its model list; its Default route always exists
+    assert!(env(&planned("codex", aura_core::routes::DEFAULT_ROUTE)).is_empty());
 }
 
 #[test]

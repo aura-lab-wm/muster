@@ -1134,7 +1134,7 @@ mod tests {
     #[test]
     fn an_expired_full_reading_is_not_a_limit_and_is_labelled_stale() {
         let reg = crate::registry::Registry::builtin().unwrap();
-        let codex = crate::routes::routes_for(reg.get("codex").unwrap(), &[]);
+        let codex = crate::routes::routes_with_catalogue(reg.get("codex").unwrap(), &[], None);
         let r = codex.routes.iter().find(|r| r.kind == "plan").unwrap();
         // a saved 100% reading whose reset passed 1000 s ago, read back from a rollout file
         let t = tempfile::tempdir().unwrap();
@@ -1424,7 +1424,7 @@ mod tests {
             Some(1),
             "codex rollout file",
         )];
-        let codex = crate::routes::routes_for(reg.get("codex").unwrap(), &[]);
+        let codex = crate::routes::routes_with_catalogue(reg.get("codex").unwrap(), &[], None);
         let r = codex.routes.iter().find(|r| r.kind == "plan").unwrap();
         let (text, limit) = route_plan_use(r, &ws, NOW - 100, None).unwrap();
         assert_eq!(text, "week 5%");
@@ -1528,7 +1528,7 @@ mod tests {
             "t",
         )];
         tag_account(&mut ws, a.identity.as_ref());
-        let rs = crate::routes::routes_for(m, &[]);
+        let rs = crate::routes::routes_with_catalogue(m, &[], None);
         let r = rs.routes.iter().find(|r| r.kind == "plan").unwrap();
         let (text, limit) = route_plan_use(r, &ws, NOW - 100, Some(&a.sel())).unwrap();
         assert_eq!(text, "week 100%");
@@ -1637,7 +1637,7 @@ mod tests {
 
     fn codex_plan_route() -> Route {
         let reg = crate::registry::Registry::builtin().unwrap();
-        crate::routes::routes_for(reg.get("codex").unwrap(), &[])
+        crate::routes::routes_with_catalogue(reg.get("codex").unwrap(), &[], None)
             .routes
             .into_iter()
             .find(|r| r.kind == "plan")

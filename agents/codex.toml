@@ -5,6 +5,11 @@ version_args = ["--version"]
 # `codex app-server` speaks stdio by default (--listen stdio://). aura never passes --listen ws:// or unix://.
 headless_args = ["app-server"]
 gateway = true
+# No plan routes are listed here: Codex's come from its own `model/list` (read by `aura probe codex`,
+# `aura routes --refresh` or the Doctor's re-check, no thread and no prompt), so they follow the
+# installed Codex. Until then the one route is "Default model", which starts Codex on the model its
+# own config names.
+plan_where = "OpenAI plan"
 
 [binary]
 name = "codex"
@@ -13,13 +18,6 @@ candidates_macos = ["/opt/homebrew/bin/codex"]
 # INFERRED (not run on these OSes): the usual user-level install locations.
 candidates_linux = ["~/.local/bin/codex", "/usr/local/bin/codex", "/home/linuxbrew/.linuxbrew/bin/codex"]
 candidates_windows = ["~/AppData/Roaming/npm/codex.cmd", "~/AppData/Local/Programs/codex/codex.exe"]
-
-[[plan_routes]]
-id = "gpt-6-astra"
-model = "gpt-6-astra (effort high)"
-where = "OpenAI plan"
-billing = "plan"
-source = "v1 brainstorm table 2026-11-14; not read from Codex"
 
 # The one build every install has. Launchers that exist on one machine go in the user's overlay,
 # <aura home>/agents.local.toml: see docs/examples/agents.local.toml.

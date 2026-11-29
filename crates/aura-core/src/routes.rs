@@ -394,10 +394,18 @@ pub fn routes_for(m: &Manifest, gw: &[GatewayModel]) -> AgentRoutes {
 /// known yet.
 pub const DEFAULT_ROUTE: &str = "default";
 
-/// Does this agent's route list grow from the models it offers over ACP? DSH never does: it is
-/// pinned to the gateway and starts only on a route the user picked.
+/// Does this agent's route list grow from the models it reports itself? An ACP agent's come from
+/// `session/new`, Codex's from its app-server's `model/list`; both are read with no prompt and
+/// kept on the agent's probe sheet (`models_offered`), so the list follows the agent's own
+/// catalogue instead of a list written into its manifest. DSH never does: it is pinned to the
+/// gateway and starts only on a route the user picked. Claude Code has no model-list call.
 pub fn lists_offered_models(m: &Manifest) -> bool {
-    m.driver == crate::manifest::Driver::Acp && !m.route_required
+    use crate::manifest::Driver;
+    match m.driver {
+        Driver::Acp => !m.route_required,
+        Driver::CodexAppServer => true,
+        Driver::ClaudeStream => false,
+    }
 }
 
 /// Is a model an agent advertises really a gateway route? An agent that is wired to the rocco
@@ -1134,12 +1142,65 @@ claude-x in $-1 out $2 /1M\n";
             assert_eq!(r.routes[0].where_, "Google plan");
         }
         // the other agents' kinds are untouched: Claude and DSH get no default or offered route
-        for n in ["claude", "codex", "dsh"] {
+        for n in ["claude", "dsh"] {
             let m = reg.get(n).unwrap();
             let plain = routes_for(m, &[]);
             let with = routes_with_catalogue(m, &[], Some(&off(&["zzz"])));
             assert_eq!(plain.routes.len(), with.routes.len(), "{n}");
         }
+    }
+
+    /// Codex's routes are the models its app-server listed (`model/list`, kept on its probe sheet),
+    /// not a list in its manifest: a new Codex default is listed the day Codex lists it. With no
+    /// list known yet, the one route is Codex's own default.
+    #[test]
+    fn codex_lists_the_models_its_app_server_offers() {
+        let reg = Registry::builtin().unwrap();
+        let codex = reg.get("codex").unwrap();
+        assert!(
+            codex.plan_routes.is_empty(),
+            "no model list is written into the manifest"
+        );
+        for known in [None, Some(&[][..])] {
+            let r = routes_with_catalogue(codex, &[], known);
+            assert_eq!(r.routes.len(), 1);
+            assert_eq!(r.routes[0].id, DEFAULT_ROUTE);
+            assert_eq!(r.routes[0].model, "Default model (what Codex picks)");
+            assert_eq!(r.routes[0].where_, "OpenAI plan");
+        }
+        let listed = crate::catalogue::parse_model_list(&json!({"data": [
+            {"id": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": false},
+            {"id": "gpt-6.2-astra", "displayName": "GPT-6.2-Astra", "isDefault": true},
+            {"id": "gpt-6-astra", "displayName": "GPT-6-Astra", "isDefault": false}]}));
+        let gw = [gm("claude-nearai-q", "NEAR", "custom/q")];
+        let r = routes_with_catalogue(codex, &gw, Some(&listed));
+        let rows: Vec<_> = r
+            .routes
+            .iter()
+            .map(|x| (x.id.as_str(), x.kind, x.billing.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("gpt-6.2-astra", "plan", "plan"),
+                ("gpt-6.2-sol", "plan", "plan"),
+                ("gpt-6-astra", "plan", "plan"),
+                ("claude-nearai-q", "gateway", "unpriced"),
+            ]
+        );
+        assert_eq!(r.routes[0].where_, "OpenAI plan");
+        assert_eq!(r.routes[0].label, "Codex · gpt-6.2-astra · OpenAI plan");
+        // the saved sheet reads back to the same routes
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("probe")).unwrap();
+        std::fs::write(
+            d.path().join("probe/codex.json"),
+            json!({"models_offered": crate::catalogue::to_json(&listed)}).to_string(),
+        )
+        .unwrap();
+        let live = routes_live(codex, &[], d.path());
+        assert_eq!(live.routes.len(), 3);
+        assert_eq!(live.routes[0].id, "gpt-6.2-astra");
     }
 
     /// The sheet a refresh saved for Grok on 2026-11-16: its xAI models name no endpoint; the
