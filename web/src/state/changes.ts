@@ -105,8 +105,10 @@ export function sharedNote(shared: SharedWork[] | undefined, name: (agent: strin
   });
   const one = shared.length === 1;
   const when = shared.some((s) => s.during) ? "during this turn" : "after this turn";
-  // a turn that ended is counted only when it changed the tree; one that did not end is counted unseen
-  const did = shared.some((s) => s.unknown_end) ? "worked in this tree" : "changed files";
+  // A turn counts when the tree differs between its start and end snapshots, or when it has not ended. A turn
+  // that ran beside this one shares its snapshots' tree, so what it changed cannot be told from what this turn
+  // changed: only a turn that ran after this one, and ended, is known to have changed files itself.
+  const did = shared.some((s) => s.unknown_end || s.during) ? "worked in this tree" : "changed files";
   return `${one ? "Another session" : "Other sessions"} ${did} ${when}: ${who.join(", ")}. Undo puts the whole work tree back, so it reverts ${one ? "that session's" : "their"} changes too.`;
 }
 
