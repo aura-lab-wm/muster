@@ -324,9 +324,16 @@ export interface ContextPoint {
   call?: number;
   t: number;
   total: number;
+  /** Of `total`, what the call read from the cache, wrote to it (and of that the 1-hour part), and its uncached input,
+   *  as the agent reported them for the call; null: not reported (absent on points from before the fields). */
   cache_read: number | null;
+  cache_write?: number | null;
+  cache_write_1h?: number | null;
+  uncached?: number | null;
   /** The total fell without a compaction (e.g. old tool results cleared). */
   trimmed: boolean;
+  /** A compaction came between this point and the one before it. */
+  compacted?: boolean;
   /** The turn's last point (its boundary). */
   end?: boolean;
 }
@@ -523,15 +530,24 @@ export type AuraEvent = Base &
     | { type: "plan"; entries: PlanEntry[] }
     | {
         type: "usage";
+        /** The UNCACHED input (neither read from nor written to the cache), for every agent; null: not reported. */
         input: number | null;
         output: number | null;
         thought: number | null;
         cache_read: number | null;
         cache_write: number | null;
+        /** Of cache_write, the part written with the 1-hour TTL (the rest: 5 minutes); null: the split is not reported. */
+        cache_write_1h?: number | null;
         context_used: number | null;
+        /** That one API call's own uncached input; null: no per-call figure. */
+        context_input?: number | null;
         /** Of context_used, what that one API call read from the cache; null: no per-call figure (cache_read may then
          *  be a turn's or a thread's sum). Absent on rows recorded before the field existed. */
         context_cache_read?: number | null;
+        /** Of context_used, what that one API call wrote to the cache, and of that the 1-hour part; null: no per-call
+         *  figure. Absent on rows recorded before the fields existed. */
+        context_cache_write?: number | null;
+        context_cache_write_1h?: number | null;
         context_size: number | null;
         cost_usd: number | null;
         source: "stream" | "estimate";
@@ -579,8 +595,12 @@ export type CacheEventKind =
   | "ttl_expired"
   | "mcp_toggle"
   | "prompt_patch"
-  | "compaction_trim";
+  | "compaction_trim"
+  /** The agent reported no cache read for the call. */
+  | "unreported";
 
+/** GET /api/v1/sessions/{id}/context/cache: the server's one analysis (aura_core::cache_analysis). Every count the agent
+ *  did not report is null, never 0; a cost that needs an unknown is null; `cost_estimated` marks an assumed lifetime. */
 export interface CacheTimelineEvent {
   seq: number;
   turn: number;
@@ -589,14 +609,19 @@ export interface CacheTimelineEvent {
   label: string;
   detail: string;
   total_tokens: number;
-  cache_read: number;
-  cache_write: number;
-  uncached_input: number;
-  hit_ratio: number;
-  delta_cached: number;
+  cache_read: number | null;
+  cache_write: number | null;
+  cache_write_1h: number | null;
+  uncached_input: number | null;
+  hit_ratio: number | null;
+  delta_cached: number | null;
+  /** The lifetime of the cache entries after the call (from the reported 5-minute / 1-hour split); null: not reported. */
+  ttl_seconds: number | null;
   version: number | null;
   shifted_layers: string[];
-  bust_cost_usd: number | null;
+  /** The call's cache writes at the full write price; null: its writes or the model's prices are unknown. */
+  write_cost_usd: number | null;
+  cost_estimated: boolean;
 }
 
 export interface CacheLayerBreakpoint {
@@ -605,22 +630,56 @@ export interface CacheLayerBreakpoint {
   tokens: number;
   share_pct: number;
   mutable: boolean;
-  status: "cached" | "invalidated" | "volatile" | "uncached" | "unmeasured";
+  /** Only where the latest call's totals decide it: `partial` = part of the prefix was read, which layers is unknown. */
+  status: "cached" | "uncached" | "partial" | "changed" | "volatile" | "deferred" | "unmeasured";
   source: "measured" | "estimated";
+  /** Part of the cacheable prefix (deferred tools and the conversation are not). */
+  in_prefix: boolean;
+}
+
+/** The prices an analysis used (aura_core::cache_prices, the one table), in $ per million tokens. */
+export interface PriceInfo {
+  model: string | null;
+  priced_as: string | null;
+  provider: "anthropic" | "openai" | null;
+  input_per_mtok: number | null;
+  cache_read_per_mtok: number | null;
+  write_short_per_mtok: number | null;
+  write_long_per_mtok: number | null;
+  short_ttl_seconds: number | null;
+  long_ttl_seconds: number | null;
+  sources: string[];
+  accessed: string | null;
+  note: string | null;
 }
 
 export interface CacheSummary {
   total_calls: number;
-  avg_hit_ratio: number;
-  latest_hit_ratio: number;
-  total_cache_read: number;
-  total_cache_write: number;
+  calls_with_reads: number;
+  calls_with_writes: number;
+  /** Token-weighted: cached tokens read over all context tokens of the calls that reported a read. */
+  hit_ratio: number | null;
+  latest_hit_ratio: number | null;
+  total_cache_read: number | null;
+  total_cache_write: number | null;
+  total_cache_write_1h: number | null;
   bust_count: number;
   ttl_expiry_count: number;
   edit_horizon_count: number;
-  estimated_saved_usd: number;
-  estimated_bust_cost_usd: number;
-  ttl_seconds: number;
+  /** reads x (input price - read price) */
+  read_savings_usd: number | null;
+  /** writes x (write price - input price) */
+  write_premium_usd: number | null;
+  /** read savings - write premium */
+  net_benefit_usd: number | null;
+  /** the full write price of the writes right after a disruption */
+  rewrite_cost_usd: number | null;
+  costs_estimated: boolean;
+  ttl_seconds: number | null;
+  prefix_tokens: number;
+  deferred_tokens: number;
+  pricing: PriceInfo;
+  definitions: string[];
 }
 
 export interface CacheInspectorDoc {
@@ -636,6 +695,8 @@ export interface CacheSimRequest {
   delta_prefix_tokens: number;
   turns_ahead?: number;
   label?: string;
+  /** The layer the change is in; absent: the start of the request (all of it written again). */
+  layer?: string;
 }
 
 export interface CacheSimTurn {
@@ -647,17 +708,29 @@ export interface CacheSimTurn {
   cache_write: number;
 }
 
+/** POST /api/v1/sessions/{id}/context/cache/simulate (422 when the model is not in the price table). */
 export interface CacheSimDoc {
   label: string;
-  input_price_per_m?: number;
+  layer: string | null;
+  group: string;
   current_prefix_tokens: number;
   new_prefix_tokens: number;
   delta_prefix_tokens: number;
+  conversation_tokens: number;
+  kept_cached_tokens: number;
+  rewritten_tokens: number;
+  priced_as: string;
+  input_price_per_m: number;
+  read_price_per_m: number;
+  write_price_per_m: number;
+  write_ttl_seconds: number;
   one_turn_bust_cost_usd: number;
   per_turn_steady_savings_usd: number;
   break_even_turns: number | null;
   net_savings_over_horizon_usd: number;
   turns: CacheSimTurn[];
+  assumptions: string[];
+  estimated: boolean;
 }
 
 export interface PatcherAgentSummary {

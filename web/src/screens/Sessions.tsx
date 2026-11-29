@@ -1742,18 +1742,21 @@ const Readout = memo(function Readout({ summary, log: given, hist }: { summary: 
 /** The cache, on the shared clock: `text(left ms | null)` re-renders its reader only when it changes, and the clock
  *  ticks for it only while the cache is hot. Only a model call that reported cache use renews the cache, and only for a
  *  provider whose cache lifetime is known. */
-function useCacheText(agent: string, startMs: number, cacheT: number | null, ended: boolean, text: (left: number | null) => string): string {
-  const leftAt = (now: number) => (ended ? null : cacheLeftMs(agent, startMs, cacheT, now));
+function useCacheText(ttlMs: number | null, startMs: number, cacheT: number | null, ended: boolean, text: (left: number | null) => string): string {
+  const leftAt = (now: number) => (ended ? null : cacheLeftMs(ttlMs, startMs, cacheT, now));
   return useClockText((now) => text(leftAt(now)), 1000, (leftAt(Date.now()) ?? 0) > 0);
 }
 
-function CacheMark({ agent, startMs, cacheT, ended }: { agent: string; startMs: number; cacheT: number | null; ended: boolean }) {
-  const hot = useCacheText(agent, startMs, cacheT, ended, (left) => (left != null && left > 0 ? "hot" : "")) === "hot";
+function CacheMark({ ttlMs, startMs, cacheT, ended }: { ttlMs: number | null; startMs: number; cacheT: number | null; ended: boolean }) {
+  const hot = useCacheText(ttlMs, startMs, cacheT, ended, (left) => (left != null && left > 0 ? "hot" : "")) === "hot";
   return <span className={`lbl${hot ? " hot" : ""}`}>{ended ? "Ended" : hot ? "Hot" : ""}</span>;
 }
 
-function CacheLeft({ agent, startMs, cacheT, ended }: { agent: string; startMs: number; cacheT: number | null; ended: boolean }) {
-  return <b className="g">{useCacheText(agent, startMs, cacheT, ended, (left) => (left == null ? "–" : left > 0 ? `hot · ~${mmss(left / 1000)}` : "expired"))}</b>;
+/** The countdown of the reported lifetime; "TTL not reported" when a call used the cache but none reported the lifetime
+ *  of its writes (no provider's lifetime is assumed). */
+function CacheLeft({ ttlMs, startMs, cacheT, ended }: { ttlMs: number | null; startMs: number; cacheT: number | null; ended: boolean }) {
+  const unknown = ttlMs == null && cacheT != null && !ended;
+  return <b className="g">{useCacheText(ttlMs, startMs, cacheT, ended, (left) => (left == null ? (unknown ? "TTL not reported" : "–") : left > 0 ? `hot · ~${mmss(left / 1000)}` : "expired"))}</b>;
 }
 
 function SessionRing({ pct: raw, compactAt }: { pct: number; compactAt: number | null }) {
@@ -1809,7 +1812,7 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
   const compactAt = sessionCompactShare(summary.context, log.compactAt);
   return (
     <div className="sx-sec">
-      <div className="sx-sh"><span className="sh-t">Context</span><CacheMark agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
+      <div className="sx-sh"><span className="sh-t">Context</span><CacheMark ttlMs={log.cacheTtlMs} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
       <div className="sx-ctxg">
         <div className="sx-cring-box">
           <SessionRing pct={size ? p : 0} compactAt={compactAt} />
@@ -1818,13 +1821,13 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
         <div className="sx-ctx-kvs">
           <div className="sx-kv"><span>Used</span><b>{size ? `${tokens(used)} / ${tokens(size)}` : tokens(used)}</b></div>
           <div className="sx-kv"><span>From cache</span><b className="g">{cache != null ? tokens(cache) : "–"}</b></div>
-          <div className="sx-kv"><span>Cache expires</span><CacheLeft agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
+          <div className="sx-kv"><span>Cache expires</span><CacheLeft ttlMs={log.cacheTtlMs} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
           <div className="sx-kv"><span>Compacts at</span><b>{compactAt != null ? `${Math.round(compactAt * 100)}%` : "–"}</b></div>
         </div>
       </div>
     </div>
   );
-}, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT && a.log.compactAt === b.log.compactAt);
+}, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT && a.log.cacheTtlMs === b.log.cacheTtlMs && a.log.compactAt === b.log.compactAt);
 
 const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const det = useSession(summary.id).data;
