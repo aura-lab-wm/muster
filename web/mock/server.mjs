@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Mock of the aura-server API (docs/plans/2026-11-14-step-3-web-desktop.md): REST under /api/v1,
-// WS at /ws, `X-Aura: 1` on writes, exact-Origin check. Dev and screenshots only.
+// Mock of the muster-server API (docs/plans/2026-11-14-step-3-web-desktop.md): REST under /api/v1,
+// WS at /ws, `X-Muster: 1` on writes, exact-Origin check. Dev and screenshots only.
 //
 // Data sources:
-//   - agents / routes / doctor / probe sheets: real `aura ... --json` output captured into ./fixtures
+//   - agents / routes / doctor / probe sheets: real `muster ... --json` output captured into ./fixtures
 //     (home dir rewritten to /Users/me). Routes are reshaped into the contract shape.
-//   - session events: the engine's golden event files crates/aura-drivers/tests/golden/*.jsonl,
+//   - session events: the engine's golden event files crates/muster-drivers/tests/golden/*.jsonl,
 //     replayed verbatim. Only `t` (golden files are all 0) and, for the demo sessions, the usage
 //     token counts and context_used are rewritten so the context tape and counters have something
 //     to show. The demo claude session plays claude_turn twice and codex_turn once so every
@@ -23,7 +23,7 @@ const PORT = Number(process.env.MOCK_PORT ?? 3180);
 const DIST = path.resolve(here, "../dist");
 const fx = (n) => JSON.parse(fs.readFileSync(path.join(here, "fixtures", n), "utf8"));
 const golden = (n) =>
-  fs.readFileSync(path.join(root, "crates/aura-drivers/tests/golden", n), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  fs.readFileSync(path.join(root, "crates/muster-drivers/tests/golden", n), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
 const agentsDoc = fx("agents.json");
 const routesDoc = fx("routes.json");
@@ -31,7 +31,7 @@ const doctorDoc = fx("doctor.json");
 const probes = fx("probes.json");
 const G = { claude: golden("claude_turn.jsonl"), codex: golden("codex_turn.jsonl"), acp: golden("acp_turn.jsonl") };
 
-// ---- routes: raw `aura routes --json` -> contract shape ---------------------------------------
+// ---- routes: raw `muster routes --json` -> contract shape ---------------------------------------
 function contractRoute(r, agent) {
   let billing = "unpriced";
   if (r.billing === "subscription") billing = "plan";
@@ -108,7 +108,7 @@ class Session {
     Object.assign(this, { permission: "bypass", status: null, label: "", cost: null, ...o });
     this.log = []; // [{seq, event}]
     this.startedAt = o.startedAt ?? Date.now();
-    this.cwd = o.cwd ?? "/Users/me/Projects/aura-ai";
+    this.cwd = o.cwd ?? "/Users/me/Projects/muster";
     this.timers = [];
     this.queue = [];
     this.waiting = null;
@@ -228,7 +228,7 @@ function seedDemo() {
   const ctxs = [[18000, 52000, 80000], [96000, 125000, 151000], [214000]];
   let clock = 0;
   s1.emit({ type: "session_started", t: 0, agent: "claude", build: "standard", route: "claude-opus-5-5[1m]", model_reported: "claude-fake-1", agent_session_id: "11111111-2222-3333-4444-555555555555", capabilities: {} });
-  const prompts = ["Read the registry", "Wire the registry into main", "Add a --json flag to aura agents and cover it with a test."];
+  const prompts = ["Read the registry", "Wire the registry into main", "Add a --json flag to muster agents and cover it with a test."];
   for (let i = 0; i < 3; i++) {
     s1.emit({ type: "user_prompt", t: clock + 400, text: prompts[i] });
     const { events, endT } = turnEvents(i === 2 ? G.codex : G.claude, { clock: clock + 600, ctx: { used: ctxs[i], size: 1000000 }, scale: i === 2 ? { input: 4.2, output: 75, thought: 42, cache: 353 } : scale, slow: i === 2 ? 8 : 1 });
@@ -245,11 +245,11 @@ function seedDemo() {
   // 2. codex: waiting on a permission.
   const s2 = new Session({ id: "s2", agent: "codex", build: "default", route: "gpt-6-astra", label: "Codex · gpt-6-astra · ChatGPT plan", billing: "plan", startedAt: R(18), cost: { charged_usd: 0, est_usd: 1.2 } });
   s2.emit({ type: "session_started", t: 0, agent: "codex", build: "default", route: "gpt-6-astra", model_reported: "gpt-fake", agent_session_id: "thread-1", capabilities: {} });
-  s2.emit({ type: "user_prompt", t: 300, text: "Run the aura tests and fix whatever fails." });
+  s2.emit({ type: "user_prompt", t: 300, text: "Run the muster tests and fix whatever fails." });
   const c2 = turnEvents(G.codex, { clock: 500, ctx: { used: [193800], size: 258400 }, scale: { input: 40, output: 40, thought: 40, cache: 40 } });
   c2.events.forEach((e) => s2.emit(e));
   s2.emit({ type: "user_prompt", t: c2.endT + 20_000, text: "Now run the full suite." });
-  s2.emit({ type: "permission_request", t: c2.endT + 21_000, id: "perm-1", tool: "run", title: "cargo test -p aura", options: ["allow_once", "allow_always", "reject_once"] });
+  s2.emit({ type: "permission_request", t: c2.endT + 21_000, id: "perm-1", tool: "run", title: "cargo test -p muster", options: ["allow_once", "allow_always", "reject_once"] });
   sessions.set("s2", s2);
 
   // 3. grok: done.
@@ -364,10 +364,10 @@ const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".
 async function api(req, res, url) {
   const p = url.pathname.replace(/^\/api\/v1/, "");
   const m = req.method;
-  if (m !== "GET" && req.headers["x-aura"] !== "1") return json(res, 403, { error: "missing X-Aura header" });
+  if (m !== "GET" && req.headers["x-muster"] !== "1") return json(res, 403, { error: "missing X-Muster header" });
   const parts = p.split("/").filter(Boolean);
   if (m === "GET") {
-    if (p === "/bootstrap") return json(res, 200, { version: "0.1.0-mock", platform: "macos", port: PORT, home: "/Users/me", cwd_default: "/Users/me/Projects/aura-ai", theme: "system", branch: "main" });
+    if (p === "/bootstrap") return json(res, 200, { version: "0.1.0-mock", platform: "macos", port: PORT, home: "/Users/me", cwd_default: "/Users/me/Projects/muster", theme: "system", branch: "main" });
     if (p === "/agents") return json(res, 200, agentsDoc.agents);
     if (p === "/routes") return json(res, 200, routesFor(url.searchParams.get("agent") ?? "claude"));
     if (p === "/doctor") return json(res, 200, { ...doctorDoc, probes: probes.map((sheet) => ({ agent: sheet.agent, sheet })) });
@@ -435,7 +435,7 @@ async function api(req, res, url) {
     case "close": s.emit({ type: "exited", t: s.t + 10, code: 0, signal: null }); s.status = "done"; return json(res, 200, { ok: true });
     case "undo":
       if (s.turnOpen) return json(res, 409, { error: "a turn is running: stop it first" });
-      return json(res, 200, { ok: true, redo_ref: "refs/aura/redo/" + Date.now().toString(36), restored: 2, removed: 0 });
+      return json(res, 200, { ok: true, redo_ref: "refs/muster/redo/" + Date.now().toString(36), restored: 2, removed: 0 });
     default: return json(res, 404, { error: "not found" });
   }
 }
@@ -470,4 +470,4 @@ server.on("upgrade", (req, socket, head) => {
 });
 
 seedDemo();
-server.listen(PORT, "127.0.0.1", () => console.log(`aura mock on http://127.0.0.1:${PORT}`));
+server.listen(PORT, "127.0.0.1", () => console.log(`muster mock on http://127.0.0.1:${PORT}`));

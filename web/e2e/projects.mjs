@@ -1,25 +1,25 @@
-// Headless E2E verification of the new AURA Projects ("+ Add project") feature against the real `aura web` server.
+// Headless E2E verification of the new Muster Projects ("+ Add project") feature against the real `muster web` server.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { launch, startAura, stopAura, api, until } from "./lib.mjs";
+import { launch, startMuster, stopMuster, api, until } from "./lib.mjs";
 
-const projA = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "aura-proj-a-")));
-const userHome = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "aura-proj-user-")));
-const home = path.join(userHome, ".aura-ai");
+const projA = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "muster-proj-a-")));
+const userHome = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "muster-proj-user-")));
+const home = path.join(userHome, ".muster");
 fs.mkdirSync(home, { recursive: true });
 const labDir = path.join(userHome, "CSCI680-deck14-class/visible-cache-student");
 fs.mkdirSync(labDir, { recursive: true });
 
-const aura = await startAura({
+const muster = await startMuster({
   cwd: projA,
   stub: ["claude", "codex"],
-  env: { AURA_HOME: home, HOME: userHome, USERPROFILE: userHome },
+  env: { MUSTER_HOME: home, HOME: userHome, USERPROFILE: userHome },
 });
 const { browser, page, errors } = await launch();
 try {
-  await page.goto(aura.url, { waitUntil: "networkidle" });
+  await page.goto(muster.url, { waitUntil: "networkidle" });
   const newBtn = page.getByRole("button", { name: /New session/ });
   if (await newBtn.count()) await newBtn.first().click();
 
@@ -42,14 +42,14 @@ try {
   await page.getByRole("button", { name: "Working folder" }).click();
   const group = page.getByRole("group", { name: "Projects" });
   await group.getByText("CSCI 680 Cache Lab").waitFor();
-  await page.screenshot({ path: "/tmp/aura_add_project_proof.png", fullPage: false });
+  await page.screenshot({ path: "/tmp/muster_add_project_proof.png", fullPage: false });
 
   // 4. Remove the project and verify empty list
   await page.getByRole("button", { name: "Remove project CSCI 680 Cache Lab" }).click();
   await until(async () => (await api(page, "/projects")).projects.length === 0, "project removed");
   assert.equal(errors.length, 0, `browser errors: ${errors.join("; ")}`);
-  console.log("PROJECTS E2E PASS -> /tmp/aura_add_project_proof.png");
+  console.log("PROJECTS E2E PASS -> /tmp/muster_add_project_proof.png");
 } finally {
   await browser.close();
-  await stopAura(aura);
+  await stopMuster(muster);
 }

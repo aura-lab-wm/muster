@@ -236,15 +236,15 @@ body{margin:0}
 </helmet>
 <div class="root {{themeClass}}">
 <header class="chrome">
-<div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab mark"><b>aura·ai</b></div>
+<div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab mark"><b>muster</b></div>
 <nav class="nav" aria-label="Screens"><a href="#" class="on">Sessions</a><a href="#">Routes</a><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
 <div class="csp"></div>
 <button class="kbd" type="button" aria-label="Command palette"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>⌘K</button>
-<div class="path">~/Projects/aura-lab-wm/project/aura-ai <i>·</i> main</div>
+<div class="path">~/Projects/aura-lab-wm/project/muster <i>·</i> main</div>
 <button class="newbtn" type="button">New session <span>⌘T</span></button>
 </header>
 <section class="band" aria-label="Budget">
-<div class="cell"><div class="cl">Charged today</div><div class="cv"><span class="n">$1.91</span><span class="s">outside aura · NEAR AI meter</span></div></div>
+<div class="cell"><div class="cl">Charged today</div><div class="cv"><span class="n">$1.91</span><span class="s">outside muster · NEAR AI meter</span></div></div>
 <div class="cell"><div class="cl">Week · all models</div><div class="cv"><span class="segs"><i class="f"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="n">6%</span><span class="s m">Thu 23:00</span></div></div>
 <div class="cell"><div class="cl">Week · Fable</div><div class="cv"><span class="segs"><i class="f"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="n">11%</span></div></div>
 <div class="cell"><div class="cl">5 hours</div><div class="cv"><span class="s">not reported</span></div></div>
@@ -276,12 +276,12 @@ body{margin:0}
 <div class="trace" role="table" aria-label="Steps of turn 03">
 <div class="trow h" role="row"><span>#</span><span>STEP</span><span>TARGET</span><span class="r">TIME</span><span class="r">RESULT</span></div>
 <div class="trow" role="row"><span class="n">01</span><span>THOUGHT</span><span class="th2">Keep every op relative to the pinned parent fd</span><span class="t"><u><s style="left:0;width:20%"></s></u><em>1.2 s</em></span><span class="r">—</span></div>
-<div class="trow" role="row"><span class="n">02</span><span>READ</span><span>crates/aura-core/src/fsops_unix.rs</span><span class="t"><u><s style="left:20%;width:3%"></s></u><em>0.1 s</em></span><span class="r">212 ln</span></div>
-<div class="trow ed" role="row"><span class="n">03</span><span>EDIT</span><span>crates/aura-core/src/fsops_unix.rs</span><span class="t"><u><s style="left:23%;width:7%"></s></u><em>0.4 s</em></span><span class="r ok">+38 −9</span></div>
-<div class="trow" role="row"><span class="n">04</span><span>RUN</span><span>cargo test -p aura-core fsops</span><span class="t"><u><s style="left:30%;width:70%"></s></u><em>4.4 s</em></span><span class="r ok">exit 0 · 14 passed</span></div>
+<div class="trow" role="row"><span class="n">02</span><span>READ</span><span>crates/muster-core/src/fsops_unix.rs</span><span class="t"><u><s style="left:20%;width:3%"></s></u><em>0.1 s</em></span><span class="r">212 ln</span></div>
+<div class="trow ed" role="row"><span class="n">03</span><span>EDIT</span><span>crates/muster-core/src/fsops_unix.rs</span><span class="t"><u><s style="left:23%;width:7%"></s></u><em>0.4 s</em></span><span class="r ok">+38 −9</span></div>
+<div class="trow" role="row"><span class="n">04</span><span>RUN</span><span>cargo test -p muster-core fsops</span><span class="t"><u><s style="left:30%;width:70%"></s></u><em>4.4 s</em></span><span class="r ok">exit 0 · 14 passed</span></div>
 </div>
 <div class="diff">
-<div class="dh"><b>crates/aura-core/src/fsops_unix.rs</b><span class="hk">@@ -158,12 +158,20 @@ fn restore_leaf</span><span class="sp"></span><span class="pl">+38</span><span class="mi">−9</span></div>
+<div class="dh"><b>crates/muster-core/src/fsops_unix.rs</b><span class="hk">@@ -158,12 +158,20 @@ fn restore_leaf</span><span class="sp"></span><span class="pl">+38</span><span class="mi">−9</span></div>
 <div class="dl d"><span class="g">161</span><span class="g"></span><span class="sg">−</span><span>    if let Err(e) = parent.unlink(leaf, false) {</span></div>
 <div class="dl d"><span class="g">162</span><span class="g"></span><span class="sg">−</span><span>        match e.raw_os_error() {</span></div>
 <div class="dl a"><span class="g"></span><span class="g">161</span><span class="sg">+</span><span>    let tmp = parent.create_temp(leaf)?;  <span class="c">// O_EXCL | O_NOFOLLOW, random name</span></span></div>

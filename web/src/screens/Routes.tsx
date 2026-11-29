@@ -280,7 +280,7 @@ export function RoutesScreen() {
         <div className="rtx-title">
           <div className="rtx-ey">
             <span className="rtx-dot" aria-hidden="true" />
-            <span>Partita Studio Routing Console</span>
+            <span>Muster Studio Routing Console</span>
             <span className="rtx-sep" aria-hidden="true">·</span>
             <span>Agent → Model → Host</span>
           </div>
@@ -642,7 +642,7 @@ export function RoutesScreen() {
                     </tbody>
                   </table>
                 )}
-                <div className="rtx-fine">Switching across providers starts a new process and resumes the session; Partita carries the turns over.</div>
+                <div className="rtx-fine">Switching across providers starts a new process and resumes the session; Muster carries the turns over.</div>
               </>
             )}
           </aside>

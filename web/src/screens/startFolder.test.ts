@@ -7,7 +7,7 @@ const after = (cwd: string) => startFolder(readPreselect(`#/start?agent=grok&rou
 
 describe("Start again keeps the folder of the session on every platform", () => {
   it.each([
-    ["/Users/me/Projects/aura-ai"],
+    ["/Users/me/Projects/muster"],
     ["C:\\Users\\me\\repo"],
     ["c:/Users/me/repo"],
     ["\\\\server\\share\\repo"],
@@ -26,9 +26,9 @@ describe("Start again keeps the folder of the session on every platform", () => 
 
 describe("defaultFolder", () => {
   it("is the folder the server found (the last session's, else home), never the server's own working folder", () => {
-    expect(defaultFolder({ default_folder: "/Users/a/proj", home: "/Users/a/.aura-ai", cwd_default: "/dev/worktree" })).toBe("/Users/a/proj");
-    expect(defaultFolder({ default_folder: "/Users/a", home: "/Users/a/.aura-ai", cwd_default: "/dev/worktree" })).toBe("/Users/a");
-    expect(defaultFolder({ home: "/Users/a/.aura-ai", cwd_default: "/dev/worktree" })).toBe("/Users/a");
+    expect(defaultFolder({ default_folder: "/Users/a/proj", home: "/Users/a/.muster", cwd_default: "/dev/worktree" })).toBe("/Users/a/proj");
+    expect(defaultFolder({ default_folder: "/Users/a", home: "/Users/a/.muster", cwd_default: "/dev/worktree" })).toBe("/Users/a");
+    expect(defaultFolder({ home: "/Users/a/.muster", cwd_default: "/dev/worktree" })).toBe("/Users/a");
   });
 });
 

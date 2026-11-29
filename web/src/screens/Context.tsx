@@ -2,7 +2,7 @@
 // every live session across the top; the headline (used of the window, where this agent compacts, turns left at this
 // pace); the core column (bedrock, what loaded at start, one layer per turn, up to the high-water line); over time per
 // API call; the ledgers (what loaded at start, turns and tools, MCP cost vs use); ONE line of what nobody reports.
-// ONE layout for every agent and every state. Solid = measured by the agent, hatched = aura's estimate. Colours come
+// ONE layout for every agent and every state. Solid = measured by the agent, hatched = muster's estimate. Colours come
 // from the tokens only (styles/context.css). Data comes only through useContextView (contract C3).
 import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api/client";
@@ -166,7 +166,7 @@ export function ContextScreen({ id }: { id: string }) {
   const logTurns = useStoreSel((c) => c.logs[id]?.turns.length ?? null);
 
   useEffect(() => {
-    document.title = "Context · Partita";
+    document.title = "Context · Muster";
     // when the page is idle, so the first paint of the overview never waits behind them; hover or focus on the tabs asks sooner
     if (typeof window.requestIdleCallback === "function") {
       const h = window.requestIdleCallback(preloadInspectorChunks, { timeout: 2000 });
@@ -285,7 +285,7 @@ export function ContextScreen({ id }: { id: string }) {
               </span>
               <span
                 className="ci-prov-tag"
-                title={core ? (allMeasured ? `All measured by ${agentName}` : `${measuredPct}% measured by ${agentName} · ≈ Partita estimate`) : "Solid = measured · Hatched = Partita estimate"}
+                title={core ? (allMeasured ? `All measured by ${agentName}` : `${measuredPct}% measured by ${agentName} · ≈ Muster estimate`) : "Solid = measured · Hatched = Muster estimate"}
               >
                 <i className={core ? (allMeasured ? "sw-solid" : "sw-hatch") : "sw-solid"} aria-hidden="true" />
                 {core ? (allMeasured ? `Measured` : `${measuredPct}% measured`) : "Standby"}

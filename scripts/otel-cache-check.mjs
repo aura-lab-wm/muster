@@ -1,7 +1,7 @@
-// Compare `partita cache inspect --json` with Claude Code's own OpenTelemetry api_request events
-// for the same session. Headless: `partita web` is driven over its HTTP API, no browser.
+// Compare `muster cache inspect --json` with Claude Code's own OpenTelemetry api_request events
+// for the same session. Headless: `muster web` is driven over its HTTP API, no browser.
 //
-//   PARTITA_BIN=<partita> OTEL_PORT=<free port> node scripts/otel-cache-check.mjs [--out <dir>] [--route <id>]
+//   MUSTER_BIN=<muster> OTEL_PORT=<free port> node scripts/otel-cache-check.mjs [--out <dir>] [--route <id>]
 //
 // Writes under <out> (default: a fresh dir in $TMPDIR): otel-raw.jsonl (raw OTLP bodies, contains
 // identity attributes, do not commit), inspect.json, events.json, report.md (redacted table).
@@ -13,9 +13,9 @@ import http from "node:http";
 import { startReceiver } from "./otel-receiver.mjs";
 
 const arg = (n, d) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : d; };
-const bin = process.env.PARTITA_BIN;
+const bin = process.env.MUSTER_BIN;
 const port = Number(process.env.OTEL_PORT);
-if (!bin || !port) throw new Error("set PARTITA_BIN and OTEL_PORT");
+if (!bin || !port) throw new Error("set MUSTER_BIN and OTEL_PORT");
 const route = arg("--route", "claude-sonnet-5");
 const tmp = fs.realpathSync(process.env.TMPDIR || os.tmpdir());
 const out = arg("--out", fs.mkdtempSync(path.join(tmp, "otel-check-out-")));
@@ -31,7 +31,7 @@ git("add", "."); git("commit", "-qm", "init");
 
 const receiver = await startReceiver(port, raw);
 const env = {
-  ...process.env, AURA_HOME: home, AURA_CODEX_RATE_LIMITS: "off",
+  ...process.env, MUSTER_HOME: home, MUSTER_CODEX_RATE_LIMITS: "off",
   CLAUDE_CODE_ENABLE_TELEMETRY: "1", OTEL_LOGS_EXPORTER: "otlp",
   OTEL_EXPORTER_OTLP_PROTOCOL: "http/json",
   OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `http://127.0.0.1:${port}/v1/logs`,
@@ -43,13 +43,13 @@ const server = spawn(bin, ["web", "--port", "0", "--cwd", work], { env, stdio: [
 const url = await new Promise((resolve, reject) => {
   let buf = "";
   server.stdout.on("data", (d) => { buf += d; const m = buf.match(/^(http:\/\/127\.0\.0\.1:\d+)\/\?t=([0-9a-f]{64})\n/); if (m) resolve({ base: m[1], token: m[2] }); });
-  server.on("exit", (c) => reject(new Error(`partita exited ${c}`)));
+  server.on("exit", (c) => reject(new Error(`muster exited ${c}`)));
   setTimeout(() => reject(new Error("no link in 20 s")), 20000);
 });
 const call = (method, p, body, cookie) => new Promise((resolve, reject) => {
   const u = new URL(url.base + p);
   const data = body ? JSON.stringify(body) : undefined;
-  const r = http.request(u, { method, headers: { Origin: url.base, "X-Aura": "1", ...(cookie ? { Cookie: cookie } : {}), ...(data ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } : {}) } }, (res) => {
+  const r = http.request(u, { method, headers: { Origin: url.base, "X-Muster": "1", ...(cookie ? { Cookie: cookie } : {}), ...(data ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } : {}) } }, (res) => {
     let s = ""; res.on("data", (c) => (s += c)); res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: s }));
   });
   r.on("error", reject); if (data) r.write(data); r.end();

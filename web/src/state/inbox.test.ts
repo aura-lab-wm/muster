@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { AuraEvent } from "../api/types";
+import type { MusterEvent } from "../api/types";
 import { initSession, reduceEvent, type SessionState } from "./events";
 import { inboxOf, pickShown, stepRequest } from "./inbox";
 
 const ask = (s: SessionState, id: string, t: number): SessionState =>
-  reduceEvent(s, { type: "permission_request", t, id, tool: "run", title: `cmd ${id}`, options: ["allow_once"] } as AuraEvent);
+  reduceEvent(s, { type: "permission_request", t, id, tool: "run", title: `cmd ${id}`, options: ["allow_once"] } as MusterEvent);
 
 describe("needs-you inbox", () => {
   const logs = { a: ask(initSession("a"), "p1", 100), b: ask(ask(initSession("b"), "p1", 200), "p2", 300), gone: ask(initSession("gone"), "p9", 50) };

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>aura · session</title>
+<title>muster · session</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Martian+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -183,14 +183,14 @@ body.light .btn.primary{color:#fff}
 </svg>
 <div class="app">
   <header class="top">
-    <span class="brand">aura<i>·</i></span>
+    <span class="brand">muster<i>·</i></span>
     <button class="tab on"><span class="st live"></span><b>claude</b> Opus 5.5</button>
     <button class="tab"><span class="st ask"></span><b>codex</b> gpt-6-astra</button>
     <button class="tab"><span class="st done"></span><b>grok</b> grok-4.7</button>
     <button class="tab add" aria-label="New session">+</button>
     <span class="spacer"></span>
     <nav class="nav"><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
-    <span class="where">~/Projects/aura-ai · main</span>
+    <span class="where">~/Projects/muster · main</span>
   </header>
 
   <div class="route">
@@ -223,12 +223,12 @@ body.light .btn.primary{color:#fff}
         <button class="turnsum">▸ <b>Turn 2</b> · “Wire the registry into main” · 18 s · in 3.1k · out 420 · cache 99% · ~$0.11 est.</button>
         <div class="turnsep">TURN 3 · 12:41</div>
         <div class="msg"><div class="who"><b>you</b></div>
-          <div class="you prose">Add a <code class="i">--json</code> flag to <code class="i">aura agents</code> and cover it with a test.</div></div>
+          <div class="you prose">Add a <code class="i">--json</code> flag to <code class="i">muster agents</code> and cover it with a test.</div></div>
         <div class="msg"><div class="who"><b>claude</b> Opus 5.5</div>
-          <div class="prose">I'll add the flag in <code class="i">crates/aura/src/main.rs</code>, then a test for the JSON shape.</div>
+          <div class="prose">I'll add the flag in <code class="i">crates/muster/src/main.rs</code>, then a test for the JSON shape.</div>
           <div class="tool"><div class="toolhead"><span class="tw">›</span><span class="k">Thought</span><span class="p thought" style="font-family:var(--ui)">Plan the change: flag on the subcommand, serialize the registry rows.</span><span class="r">1.2 s · 212 tok</span></div></div>
-          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Read</span><span class="p">crates/aura/src/main.rs</span><span class="r">212 lines</span></div></div>
-          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Edit</span><span class="p">crates/aura/src/main.rs</span><span class="r"><span class="ok">+5</span> <span style="color:var(--del-fg)">−1</span></span></div>
+          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Read</span><span class="p">crates/muster/src/main.rs</span><span class="r">212 lines</span></div></div>
+          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Edit</span><span class="p">crates/muster/src/main.rs</span><span class="r"><span class="ok">+5</span> <span style="color:var(--del-fg)">−1</span></span></div>
             <div class="diff">
               <div><span class="n">38</span><span class="s"></span><span class="c">#[derive(Subcommand)]</span></div>
               <div><span class="n">39</span><span class="s"></span><span class="c"><span class="kw">enum</span> Cmd {</span></div>
@@ -239,9 +239,9 @@ body.light .btn.primary{color:#fff}
               <div class="add"><span class="n">43</span><span class="s">+</span><span class="c">    },</span></div>
               <div><span class="n">44</span><span class="s"></span><span class="c">    Routes,</span></div>
             </div></div>
-          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Edit</span><span class="p">crates/aura/tests/agents_json.rs</span><span class="r">new · <span class="ok">+21</span></span></div></div>
-          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Run</span><span class="p">cargo test -p aura agents_json</span><span class="r">3.2 s · exit 0</span></div></div>
-          <div class="prose" style="margin-top:12px">The flag is in. <code class="i">aura agents --json</code> prints one object per agent with <code class="i">name</code>, <code class="i">version</code>, <code class="i">driver</code> and <code class="i">installed</code>. Next, the where column you asked for<span class="cursor"></span></div>
+          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Edit</span><span class="p">crates/muster/tests/agents_json.rs</span><span class="r">new · <span class="ok">+21</span></span></div></div>
+          <div class="tool"><div class="toolhead"><span class="ok">✓</span><span class="k">Run</span><span class="p">cargo test -p muster agents_json</span><span class="r">3.2 s · exit 0</span></div></div>
+          <div class="prose" style="margin-top:12px">The flag is in. <code class="i">muster agents --json</code> prints one object per agent with <code class="i">name</code>, <code class="i">version</code>, <code class="i">driver</code> and <code class="i">installed</code>. Next, the where column you asked for<span class="cursor"></span></div>
         </div>
       </div>
     </section>
@@ -275,7 +275,7 @@ body.light .btn.primary{color:#fff}
     <div class="acts"><button class="btn">Steer now <kbd>⌘⏎</kbd></button><button class="btn">Stop <kbd>esc</kbd></button><button class="btn primary">Queue <kbd style="color:inherit;opacity:.7">⏎</kbd></button></div>
   </div></div>
   <div class="scrim"><div class="picker" role="dialog" aria-label="Start a session">
-    <div class="ph"><h2>Start a session</h2><span>in ~/Projects/aura-ai · pick an agent, a build and a route</span></div>
+    <div class="ph"><h2>Start a session</h2><span>in ~/Projects/muster · pick an agent, a build and a route</span></div>
     <div class="cols">
       <div class="pc"><h4>Agent</h4>
         <button class="opt on"><b>Claude Code</b><span class="ver">2.1.325</span></button>

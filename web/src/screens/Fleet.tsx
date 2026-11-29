@@ -32,7 +32,7 @@ function formatSavedPct(value: number | null): string | null {
   return `${+Math.abs(value).toFixed(1)}%`;
 }
 
-/** Signature AURA dashed-ring status indicator: calm neutral ring when ready, accent ring when running a live session, attn when blocked. */
+/** Signature Muster dashed-ring status indicator: calm neutral ring when ready, accent ring when running a live session, attn when blocked. */
 function StatusRing({ ok, active }: { ok: boolean; active: boolean }) {
   const ring = !ok ? "var(--attn)" : active ? "var(--accent)" : "var(--line-2)";
   const core = ok ? "var(--accent)" : "var(--attn)";
@@ -162,7 +162,7 @@ export function FleetScreen() {
   return (
     <Page>
       <PageHead
-        label="Fleet · Partita agents installed on this workstation"
+        label="Fleet · Muster agents installed on this workstation"
         title="The"
         accent="fleet"
         stats={[
@@ -246,7 +246,7 @@ export function FleetScreen() {
         {data && filteredRows.length === 0 && (
           <div className="fl-empty">
             <b>No agents match this filter</b>
-            <span>Switch back to All to inspect every Partita agent card.</span>
+            <span>Switch back to All to inspect every Muster agent card.</span>
             <button type="button" className="btn sm fill" onClick={() => setFilter("all")}>Show all agents</button>
           </div>
         )}

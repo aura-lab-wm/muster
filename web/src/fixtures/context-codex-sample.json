@@ -6,7 +6,7 @@
  "reason": null,
  "latest": {
   "turn": 24,
-  "source": "aura: usage events + tool calls + ~/.codex/config.toml",
+  "source": "muster: usage events + tool calls + ~/.codex/config.toml",
   "model": "gpt-6-astra",
   "total": 61200,
   "max": 258400,
@@ -251,7 +251,7 @@
    "trimmed": false
   }
  ],
- "origin": "aura",
+ "origin": "muster",
  "not_reported": [
   "system_prompt",
   "system_tools",

@@ -1,4 +1,4 @@
-╭─ AURA · launch ── ~/Projects/agent-patcher · main ──────────────────────────────────────────╮
+╭─ Muster · launch ── ~/Projects/agent-patcher · main ──────────────────────────────────────────╮
 │ AGENT              BUILD                  ROUTE                           BILLING           │
 │ ▸ claude 2.1.325   ▸ standard · patched   ▸ Opus 5.5 [1M]              ●  subscription      │
 │   grok   1.0.77      max · direct           Sonnet 5.5                   ●  subscription    │

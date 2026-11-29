@@ -7,10 +7,10 @@ plan_where = "xAI plan"
 gateway = true
 
 # Grok imports Claude Code's MCP servers (~/.claude.json), skills (~/.claude/skills) and hooks
-# (~/.claude/settings.json) by default. PROVEN 2026-11-16 (`aura run grok --route grok-4.7`,
+# (~/.claude/settings.json) by default. PROVEN 2026-11-16 (`muster run grok --route grok-4.7`,
 # "say ok"): with them, 42 MCP servers start (21 fail), the prompt carries ~100k tokens and the
 # Claude Stop hooks hold the turn ~12 s after the reply (turn 21.5 s); without them 18 servers,
-# ~83k tokens, turn 6.9 s. Claude's CLAUDE.md files and rules stay on. Only aura's launches.
+# ~83k tokens, turn 6.9 s. Claude's CLAUDE.md files and rules stay on. Only muster's launches.
 [launch_env]
 GROK_CLAUDE_MCPS_ENABLED = "false"
 GROK_CLAUDE_SKILLS_ENABLED = "false"
@@ -39,9 +39,9 @@ proof = "PROVEN 2026-11-14: symlink read; `grok --version` = grok 1.0.77"
 [[builds]]
 name = "lean"
 description = "No plugins, user skills or MCP servers"
-# `aura probe` starts a build without aura's Grok home, so it would probe the default setup.
+# `muster probe` starts a build without muster's Grok home, so it would probe the default setup.
 probe = false
-via = "~/.grok/bin/grok -> ~/.grok/downloads/grok-<v>-macos-aarch64, with GROK_HOME=<aura home>/grok-home and the login passed by path (GROK_AUTH_PATH=~/.grok/auth.json, never copied); plan routes only"
+via = "~/.grok/bin/grok -> ~/.grok/downloads/grok-<v>-macos-aarch64, with GROK_HOME=<muster home>/grok-home and the login passed by path (GROK_AUTH_PATH=~/.grok/auth.json, never copied); plan routes only"
 proof = "PROVEN 2026-11-16 (Grok 1.0.77, fake logins in scratch homes): GROK_AUTH_PATH is the file Grok reads and saves, its refresh lock auth.json.lock is created beside that file and not in GROK_HOME, and a save renames a new file over the old one. [plugins]/[skills] disabled by name and allow_managed_mcp_servers_only drop the plugin skills and MCP servers (grok inspect)."
 
 # Read for server NAMES only. PROVEN 2026-11-16 on this Mac: the file exists and holds that table.
@@ -49,8 +49,8 @@ proof = "PROVEN 2026-11-16 (Grok 1.0.77, fake logins in scratch homes): GROK_AUT
 path = "~/.grok/config.toml"
 format = "codex-toml"
 
-# What Grok loads into its context window by itself, for aura's fill-in (aura_core::ctxderive).
-# aura starts Grok with Claude's skills and MCP servers off (launch_env above), so those are not
+# What Grok loads into its context window by itself, for muster's fill-in (muster_core::ctxderive).
+# muster starts Grok with Claude's skills and MCP servers off (launch_env above), so those are not
 # listed; Claude's instruction files and rules stay on.
 [context]
 memory_user = [
@@ -68,6 +68,6 @@ skills = [".grok/skills", ".agents/skills", ".cursor/skills", "~/.grok/skills", 
 agents = [".grok/agents", "~/.grok/agents"]
 commands = [".grok/commands", ".agents/commands", "~/.grok/commands", "~/.agents/commands"]
 compaction_ratio = 0.85
-# the lean build runs in aura's own Grok home with no user skills and no MCP servers
+# the lean build runs in muster's own Grok home with no user skills and no MCP servers
 skip_builds = ["lean"]
-proof = "PROVEN 2026-11-16 from Grok 1.0.77's shipped docs (in the binary and ~/.grok/docs): 12-project-rules.md (file names Agents.md, Claude.md, CLAUDE.md, CLAUDE.local.md, AGENT.md, AGENTS.md in $GROK_HOME and ~/.claude, rules/*.md, every folder from the repo root to the cwd, the cwd alone with no repo or a repo at the home folder, .claude/CLAUDE*.md per folder); 08-skills.md (skill and command roots, Cursor skills scanned by default); 16-subagents.md (agents/); 'Grok also auto-compacts once the context window hits 85%'. INFERRED: project rules and skills load only in a trusted folder; aura does not know whether Grok trusts it over ACP."
+proof = "PROVEN 2026-11-16 from Grok 1.0.77's shipped docs (in the binary and ~/.grok/docs): 12-project-rules.md (file names Agents.md, Claude.md, CLAUDE.md, CLAUDE.local.md, AGENT.md, AGENTS.md in $GROK_HOME and ~/.claude, rules/*.md, every folder from the repo root to the cwd, the cwd alone with no repo or a repo at the home folder, .claude/CLAUDE*.md per folder); 08-skills.md (skill and command roots, Cursor skills scanned by default); 16-subagents.md (agents/); 'Grok also auto-compacts once the context window hits 85%'. INFERRED: project rules and skills load only in a trusted folder; muster does not know whether Grok trusts it over ACP."

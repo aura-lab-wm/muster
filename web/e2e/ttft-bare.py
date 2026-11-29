@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Bare time-to-first-token of one REAL agent (a real turn on its plan route), driven with the same
-frames aura writes, without aura: the baseline for web/e2e/ttft.mjs.
+frames muster writes, without muster: the baseline for web/e2e/ttft.mjs.
 Usage: python3 web/e2e/ttft-bare.py <claude|codex|grok> <seconds between the spawn and the prompt> [init]
 The prompt is "say ok"; the folder is TTFT_CWD or a fresh temp folder. Prints timings, frame kinds and
 ids only (never the agent's text, account or config)."""
 import json, os, select, subprocess, sys, tempfile, time
 agent, wait = sys.argv[1], float(sys.argv[2])
 init = "init" in sys.argv[3:]
-cwd = os.environ.get("TTFT_CWD") or tempfile.mkdtemp(prefix="aura-ttft-bare-")
+cwd = os.environ.get("TTFT_CWD") or tempfile.mkdtemp(prefix="muster-ttft-bare-")
 H = os.path.expanduser
 ARGV = {
   "claude": [H("~/.local/bin/claude"), "-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json",
@@ -77,7 +77,7 @@ if agent == "claude":
     until(first_delta, 120); td = ms()
     until(done, 120); te = ms()
 elif agent == "codex":
-    i = req("initialize", {"clientInfo": {"name": "aura", "title": "aura", "version": "0.1.0"}, "capabilities": {}})
+    i = req("initialize", {"clientInfo": {"name": "muster", "title": "muster", "version": "0.1.0"}, "capabilities": {}})
     until(resp(i), 60); send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
     i = req("thread/start", {"cwd": cwd, "approvalPolicy": "on-request", "model": "gpt-6-astra"})
     r = until(resp(i), 60); tid = r["result"]["thread"]["id"]; print(ms(), "ready")

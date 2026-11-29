@@ -259,9 +259,9 @@ const baseBoot = (projects: SavedProject[] = []): Bootstrap => ({
   version: "0.2.0",
   platform: "macos",
   port: 3108,
-  home: "/Users/me/.aura-ai",
+  home: "/Users/me/.muster",
   cwd_default: "/Users/me/Projects/other-recent",
-  default_folder: "/Users/me/Projects/aura-ai",
+  default_folder: "/Users/me/Projects/muster",
   theme: "system",
   projects,
 });
@@ -340,17 +340,17 @@ describe("StartScreen saved projects & Add project UI", () => {
 
   it("renders saved projects above Recent folders and displays the active project badge when cwd matches", async () => {
     const saved: SavedProject[] = [
-      { path: "/Users/me/Projects/aura-ai", name: "AURA Studio", added_at: 1700000000 },
+      { path: "/Users/me/Projects/muster", name: "Muster Studio", added_at: 1700000000 },
       { path: "/Users/me/Projects/topbar", name: "Topbar", added_at: 1700000010 },
     ];
     const { folder } = await mountStart(saved);
-    expect(folder()).toBe("/Users/me/Projects/aura-ai");
+    expect(folder()).toBe("/Users/me/Projects/muster");
 
     // Active project badge appears right inside the Working folder pill alongside the tilde path
     const badge = container.find((n) => n.getAttribute("data-testid") === "active-project-badge");
-    expect(badge?.textContent).toBe("AURA Studio");
+    expect(badge?.textContent).toBe("Muster Studio");
     const folderBtn = container.find((n) => n.tagName === "BUTTON" && n.getAttribute("aria-label") === "Working folder");
-    expect(folderBtn?.textContent).toContain("~/Projects/aura-ai");
+    expect(folderBtn?.textContent).toContain("~/Projects/muster");
 
     // Open the Working folder dropdown
     await click(folderBtn);
@@ -358,8 +358,8 @@ describe("StartScreen saved projects & Add project UI", () => {
     expect(pop).toBeDefined();
 
     const projectsGroup = pop!.find((n) => n.getAttribute("role") === "group" && n.getAttribute("aria-label") === "Projects");
-    expect(projectsGroup?.textContent).toContain("AURA Studio");
-    expect(projectsGroup?.textContent).toContain("~/Projects/aura-ai");
+    expect(projectsGroup?.textContent).toContain("Muster Studio");
+    expect(projectsGroup?.textContent).toContain("~/Projects/muster");
     expect(projectsGroup?.textContent).toContain("Topbar");
     expect(projectsGroup?.textContent).toContain("~/Projects/topbar");
 
@@ -371,7 +371,7 @@ describe("StartScreen saved projects & Add project UI", () => {
 
   it("clicking a saved project updates cwd and updates the active project badge", async () => {
     const saved: SavedProject[] = [
-      { path: "/Users/me/Projects/aura-ai", name: "AURA Studio", added_at: 1700000000 },
+      { path: "/Users/me/Projects/muster", name: "Muster Studio", added_at: 1700000000 },
       { path: "/Users/me/Projects/topbar", name: "Topbar", added_at: 1700000010 },
     ];
     const { folder } = await mountStart(saved);
@@ -389,7 +389,7 @@ describe("StartScreen saved projects & Add project UI", () => {
 
   it("adds a new project via + Add project and shows inline 400 errors cleanly", async () => {
     const initial: SavedProject[] = [
-      { path: "/Users/me/Projects/aura-ai", name: "AURA Studio", added_at: 1700000000 },
+      { path: "/Users/me/Projects/muster", name: "Muster Studio", added_at: 1700000000 },
     ];
     const { store, toasts, folder } = await mountStart(initial);
 
@@ -402,7 +402,7 @@ describe("StartScreen saved projects & Add project UI", () => {
     const nameInput = container.find((n) => n.getAttribute("id") === "project-name");
     expect(pathInput).toBeDefined();
     expect(nameInput).toBeDefined();
-    expect(propsOf(pathInput!).value).toBe("~/Projects/aura-ai");
+    expect(propsOf(pathInput!).value).toBe("~/Projects/muster");
 
     // 1) Backend returns 400 (folder does not exist) -> inline alert is displayed
     mockApi.addProject.mockRejectedValueOnce(new ApiError(400, "Folder does not exist: /Users/me/missing"));
@@ -431,7 +431,7 @@ describe("StartScreen saved projects & Add project UI", () => {
   });
 
   it("removes a saved project via the Remove project button", async () => {
-    const p1: SavedProject = { path: "/Users/me/Projects/aura-ai", name: "AURA Studio", added_at: 1700000000 };
+    const p1: SavedProject = { path: "/Users/me/Projects/muster", name: "Muster Studio", added_at: 1700000000 };
     const p2: SavedProject = { path: "/Users/me/Projects/topbar", name: "Topbar", added_at: 1700000010 };
     const { store, toasts } = await mountStart([p1, p2]);
 
@@ -447,13 +447,13 @@ describe("StartScreen saved projects & Add project UI", () => {
     expect(toasts).toContain("Removed project Topbar");
 
     const projectsGroup = container.find((n) => n.getAttribute("role") === "group" && n.getAttribute("aria-label") === "Projects");
-    expect(projectsGroup?.textContent).toContain("AURA Studio");
+    expect(projectsGroup?.textContent).toContain("Muster Studio");
     expect(projectsGroup?.textContent).not.toContain("Topbar");
   });
 
   it("matchProject normalizes trailing slashes across saved paths and cwd", () => {
-    const list: SavedProject[] = [{ path: "/Users/me/Projects/aura-ai", name: "AURA", added_at: 1 }];
-    expect(matchProject(list, "/Users/me/Projects/aura-ai/")?.name).toBe("AURA");
+    const list: SavedProject[] = [{ path: "/Users/me/Projects/muster", name: "Muster", added_at: 1 }];
+    expect(matchProject(list, "/Users/me/Projects/muster/")?.name).toBe("Muster");
     expect(matchProject(list, "/Users/me/Projects/other")).toBeNull();
   });
 });

@@ -2,7 +2,7 @@
 //!
 //! The shell reads which request a session is waiting on, and answers it from a notification
 //! button, through the same `/api/v1` routes the popover uses (so the server's own checks apply:
-//! pinned `Host`, pinned `Origin` and `X-Aura` on a write, the per-launch cookie). It never
+//! pinned `Host`, pinned `Origin` and `X-Muster` on a write, the per-launch cookie). It never
 //! connects anywhere but `127.0.0.1:<port>` and never writes the token to a log or an error.
 //! Building a request and reading a response are pure and tested; only `Loopback::call` does I/O.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -17,9 +17,9 @@ const IO_TIMEOUT: Duration = Duration::from_secs(3);
 /// More than this in a response is not one of ours.
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 
-/// The cookie the server sets for a launch: `aura_session_<port>` (`aura_server::cookie_name`).
+/// The cookie the server sets for a launch: `muster_session_<port>` (`muster_server::cookie_name`).
 fn cookie_name(port: u16) -> String {
-    format!("aura_session_{port}")
+    format!("muster_session_{port}")
 }
 
 /// Where the server is and the per-launch token that lets this process in. `Debug` hides the token.
@@ -67,7 +67,7 @@ pub fn build_request(
     if method == "POST" {
         let body = body.unwrap_or("{}");
         r.push_str(&format!(
-            "Origin: http://127.0.0.1:{port}\r\nX-Aura: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            "Origin: http://127.0.0.1:{port}\r\nX-Muster: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         ));
     } else {
@@ -179,13 +179,13 @@ mod tests {
         let r = build_request("GET", "/api/v1/sessions", 4321, "tok123", None).unwrap();
         assert!(r.starts_with("GET /api/v1/sessions HTTP/1.1\r\n"));
         assert!(r.contains("\r\nHost: 127.0.0.1:4321\r\n"));
-        assert!(r.contains("\r\nCookie: aura_session_4321=tok123\r\n"));
+        assert!(r.contains("\r\nCookie: muster_session_4321=tok123\r\n"));
         assert!(!r.contains("Origin"));
         assert!(r.ends_with("\r\n\r\n"));
     }
 
     #[test]
-    fn a_write_carries_the_pinned_origin_the_aura_header_and_its_length() {
+    fn a_write_carries_the_pinned_origin_the_muster_header_and_its_length() {
         let r = build_request(
             "POST",
             "/api/v1/sessions/abc/permission",
@@ -195,7 +195,7 @@ mod tests {
         )
         .unwrap();
         assert!(r.contains("\r\nOrigin: http://127.0.0.1:4321\r\n"));
-        assert!(r.contains("\r\nX-Aura: 1\r\n"));
+        assert!(r.contains("\r\nX-Muster: 1\r\n"));
         assert!(r.contains("\r\nContent-Length: 7\r\n"));
         assert!(r.ends_with("\r\n\r\n{\"a\":1}"));
     }
@@ -239,7 +239,7 @@ mod tests {
     #[cfg(feature = "with-server")]
     #[test]
     fn the_cookie_is_the_one_the_server_sets() {
-        assert_eq!(cookie_name(4321), aura_server::cookie_name(4321));
+        assert_eq!(cookie_name(4321), muster_server::cookie_name(4321));
     }
 
     #[test]

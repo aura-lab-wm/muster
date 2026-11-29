@@ -1,27 +1,27 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AuraEvent } from "../api/types";
+import type { MusterEvent } from "../api/types";
 import { changesKey, latestChanged, lastUndoable, pickUndo, sameChanges, sharedNote, sharedToast, undoLast, undoToast, UNREADABLE_TOAST } from "./changes";
 import { reduceAll } from "./events";
 
-const run = (evs: AuraEvent[]) => reduceAll("s", evs.map((event, i) => ({ seq: i + 1, event })));
+const run = (evs: MusterEvent[]) => reduceAll("s", evs.map((event, i) => ({ seq: i + 1, event })));
 
 describe("changes refresh key", () => {
   it("moves at turn_end even when no structured file diff was emitted (a shell edit)", () => {
-    const open = run([{ type: "user_prompt", t: 1, text: "edit" } as AuraEvent, { type: "chunk", t: 2, role: "agent", text: "ok" } as AuraEvent]);
-    const done = run([{ type: "user_prompt", t: 1, text: "edit" } as AuraEvent, { type: "chunk", t: 2, role: "agent", text: "ok" } as AuraEvent, { type: "turn_end", t: 3, stop_reason: "end_turn", duration_ms: 2 } as AuraEvent]);
+    const open = run([{ type: "user_prompt", t: 1, text: "edit" } as MusterEvent, { type: "chunk", t: 2, role: "agent", text: "ok" } as MusterEvent]);
+    const done = run([{ type: "user_prompt", t: 1, text: "edit" } as MusterEvent, { type: "chunk", t: 2, role: "agent", text: "ok" } as MusterEvent, { type: "turn_end", t: 3, stop_reason: "end_turn", duration_ms: 2 } as MusterEvent]);
     expect(Object.keys(done.turns[0].files)).toHaveLength(0);
     expect(changesKey(open)).not.toBe(changesKey(done));
   });
 });
 
 describe("changes section comparator", () => {
-  const base: AuraEvent[] = [
-    { type: "user_prompt", t: 1, text: "edit" } as AuraEvent,
-    { type: "tool_call", t: 2, id: "a", kind: "edit", title: "e", status: "running", locations: ["f.ts"] } as AuraEvent,
-    { type: "tool_update", t: 3, id: "a", status: "ok", output_delta: null, diff: { path: "f.ts", old: "a\n", new: "b\n" } } as AuraEvent,
+  const base: MusterEvent[] = [
+    { type: "user_prompt", t: 1, text: "edit" } as MusterEvent,
+    { type: "tool_call", t: 2, id: "a", kind: "edit", title: "e", status: "running", locations: ["f.ts"] } as MusterEvent,
+    { type: "tool_update", t: 3, id: "a", status: "ok", output_delta: null, diff: { path: "f.ts", old: "a\n", new: "b\n" } } as MusterEvent,
   ];
-  const reEdit = { type: "tool_call", t: 4, id: "b", kind: "edit", title: "e", status: "running", locations: ["f.ts"] } as AuraEvent;
-  const reEditDiff = { type: "tool_update", t: 5, id: "b", status: "ok", output_delta: null, diff: { path: "f.ts", old: "a\n", new: "b\nc\nd\n" } } as AuraEvent;
+  const reEdit = { type: "tool_call", t: 4, id: "b", kind: "edit", title: "e", status: "running", locations: ["f.ts"] } as MusterEvent;
+  const reEditDiff = { type: "tool_update", t: 5, id: "b", status: "ok", output_delta: null, diff: { path: "f.ts", old: "a\n", new: "b\nc\nd\n" } } as MusterEvent;
 
   it("draws again when an already changed file is edited again in the same turn", () => {
     const once = run(base);
@@ -35,8 +35,8 @@ describe("changes section comparator", () => {
 
   it("stays still for a streamed text chunk, and moves at turn end", () => {
     const before = run(base);
-    const chunk = run([...base, { type: "chunk", t: 6, role: "agent", text: "done" } as AuraEvent]);
-    const ended = run([...base, { type: "turn_end", t: 7, stop_reason: "end_turn", duration_ms: 6 } as AuraEvent]);
+    const chunk = run([...base, { type: "chunk", t: 6, role: "agent", text: "done" } as MusterEvent]);
+    const ended = run([...base, { type: "turn_end", t: 7, stop_reason: "end_turn", duration_ms: 6 } as MusterEvent]);
     expect(chunk.turns[0]).not.toBe(before.turns[0]);
     expect(sameChanges(before, chunk)).toBe(true);
     expect(sameChanges(before, ended)).toBe(false);

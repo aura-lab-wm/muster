@@ -1,28 +1,28 @@
 #!/usr/bin/env node
-// Headless Playwright over-time benchmark runner for AURA itself.
+// Headless Playwright over-time benchmark runner for Muster itself.
 //
 // Measures end-to-end startup, screen transitions, Cache & Patcher tab load, and cold vs warm API
-// latency against the REAL `aura web --port 0` binary in headless Chromium (never opens a window).
-// Appends a timestamped JSONL record to `~/.aura-ai/benchmarks/ui_perf.jsonl` (0o700 dir) and prints
+// latency against the REAL `muster web --port 0` binary in headless Chromium (never opens a window).
+// Appends a timestamped JSONL record to `~/.muster/benchmarks/ui_perf.jsonl` (0o700 dir) and prints
 // a crisp comparison table against the previous and baseline runs with speedup/regression flags.
 //
 // Usage:
 //   node web/e2e/perf-bench.mjs [--runs 3] [--label <name>] [--baseline <label>] [--json] [--no-save]
-//                               [--out <jsonl-path>] [--home <aura-home-copy>]
+//                               [--out <jsonl-path>] [--home <muster-home-copy>]
 //
 // Env:
-//   AURA_BIN=<path/to/aura>         Override binary (default: <repo>/target/debug/aura)
-//   AURA_BENCH_FILE=<jsonl-path>    Override default ~/.aura-ai/benchmarks/ui_perf.jsonl
+//   MUSTER_BIN=<path/to/muster>         Override binary (default: <repo>/target/debug/muster)
+//   MUSTER_BENCH_FILE=<jsonl-path>    Override default ~/.muster/benchmarks/ui_perf.jsonl
 //   NO_COLOR=1                      Disable ANSI colors in table output
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { startAura, stopAura, launch, api, root, PY, here, git, until } from "./lib.mjs";
+import { startMuster, stopMuster, launch, api, root, PY, here, git, until } from "./lib.mjs";
 
-const DEFAULT_BENCH_PATH = process.env.AURA_BENCH_FILE
-  || path.join(os.homedir(), ".aura-ai", "benchmarks", "ui_perf.jsonl");
+const DEFAULT_BENCH_PATH = process.env.MUSTER_BENCH_FILE
+  || path.join(os.homedir(), ".muster", "benchmarks", "ui_perf.jsonl");
 
 const METRIC_SPECS = [
   { key: "server_start_ms", label: "Server start (spawn->link)", unit: "ms" },
@@ -47,9 +47,9 @@ function usage() {
     "  --label <name>      Optional label recorded with this run (e.g. baseline, after-cache)",
     "  --baseline <label>  Compare against a specific labeled run in history",
     "  --json              Emit machine-readable JSON to stdout (progress logs go to stderr)",
-    "  --no-save           Do not append to ~/.aura-ai/benchmarks/ui_perf.jsonl (CI mode)",
+    "  --no-save           Do not append to ~/.muster/benchmarks/ui_perf.jsonl (CI mode)",
     "  --out <path>        Override JSONL history file path",
-    "  --home <path>       Copy an existing AURA_HOME snapshot into each run's isolated temp home",
+    "  --home <path>       Copy an existing MUSTER_HOME snapshot into each run's isolated temp home",
     "  -h, --help          Show this help message",
   ].join("\n");
 }
@@ -317,7 +317,7 @@ function compareMetric(cur, ref) {
 // ---- Isolated test environment & browser measurement primitives ---------------------------------
 
 function prepareRunHome(sourceHome) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aura-bench-home-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muster-bench-home-"));
   if (sourceHome && fs.existsSync(sourceHome)) {
     for (const entry of ["sessions", "launches.jsonl", "turns.jsonl", "probe", "account-state.json"]) {
       const src = path.join(sourceHome, entry);
@@ -330,22 +330,22 @@ function prepareRunHome(sourceHome) {
 }
 
 function prepareScratchRepo() {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-bench-repo-"));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "muster-bench-repo-"));
   git(repo, "init", "-q", "-b", "main");
-  fs.writeFileSync(path.join(repo, "README.md"), "# aura perf bench\n", "utf8");
+  fs.writeFileSync(path.join(repo, "README.md"), "# muster perf bench\n", "utf8");
   git(repo, "add", "-A");
   git(repo, "commit", "-q", "-m", "init");
   return repo;
 }
 
-async function stopAuraAndWait(child) {
+async function stopMusterAndWait(child) {
   if (!child) return;
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise((resolve) => {
     const timer = setTimeout(resolve, 4000);
     child.once("exit", () => { clearTimeout(timer); resolve(); });
   });
-  stopAura(child);
+  stopMuster(child);
   await exited;
 }
 
@@ -361,7 +361,7 @@ async function measureApiGet(page, apiPath) {
       status: r.status,
       bytes: body.length,
       serverTiming: r.headers.get("server-timing"),
-      cacheStatus: r.headers.get("x-aura-cache") || r.headers.get("x-cache") || null,
+      cacheStatus: r.headers.get("x-muster-cache") || r.headers.get("x-cache") || null,
     };
   }, apiPath);
 
@@ -434,7 +434,7 @@ async function seedContextSession(page, repo) {
   const created = await page.evaluate(async ({ cwd, route }) => {
     const r = await fetch("/api/v1/sessions", {
       method: "POST",
-      headers: { "X-Aura": "1", "Content-Type": "application/json" },
+      headers: { "X-Muster": "1", "Content-Type": "application/json" },
       body: JSON.stringify({
         agent: "grok",
         build: "default",
@@ -456,7 +456,7 @@ async function seedContextSession(page, repo) {
   await page.evaluate(async (id) => {
     const r = await fetch(`/api/v1/sessions/${id}/prompt`, {
       method: "POST",
-      headers: { "X-Aura": "1", "Content-Type": "application/json" },
+      headers: { "X-Muster": "1", "Content-Type": "application/json" },
       body: JSON.stringify({ text: "SHORT 1: perf benchmark context seed" }),
     });
     if (!r.ok) {
@@ -533,30 +533,30 @@ async function measureCachePatcherTab(page, baseUrl, sid) {
 async function executeRun(runIndex, totalRuns, { repo, sourceHome, log }) {
   const runHome = prepareRunHome(sourceHome);
   const perfAgent = path.join(here, "perf-agent.py");
-  let aura = null;
+  let muster = null;
   let browser = null;
   let seededSid = null;
 
   try {
-    log(`run ${runIndex}/${totalRuns}: starting aura web...`);
+    log(`run ${runIndex}/${totalRuns}: starting muster web...`);
     const tServer = performance.now();
-    aura = await startAura({
+    muster = await startMuster({
       cwd: repo,
       stub: ["grok"],
-      env: { AURA_HOME: runHome },
+      env: { MUSTER_HOME: runHome },
       args: ["--test-argv", `grok=${JSON.stringify([PY, perfAgent, "perf"])}`],
     });
     const serverStartMs = round1(performance.now() - tServer);
-    const baseUrl = aura.url.replace(/\/\?t=.*/, "/");
+    const baseUrl = muster.url.replace(/\/\?t=.*/, "/");
 
     const launched = await launch();
     browser = launched.browser;
     const { page, errors } = launched;
 
-    // 1. app_boot_ms: page.goto(aura.url) -> interactive topbar visible & painted
+    // 1. app_boot_ms: page.goto(muster.url) -> interactive topbar visible & painted
     log(`run ${runIndex}/${totalRuns}: measuring app_boot_ms...`);
     const tBoot = performance.now();
-    await page.goto(aura.url, { waitUntil: "domcontentloaded" });
+    await page.goto(muster.url, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('header.chrome nav.nav a[href="#/fleet"]', { state: "visible", timeout: 30000 });
     await page.waitForSelector('header.chrome button.search', { state: "visible", timeout: 30000 });
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -612,7 +612,7 @@ async function executeRun(runIndex, totalRuns, { repo, sourceHome, log }) {
       if (seededSid) {
         await page.evaluate((id) => fetch(`/api/v1/sessions/${id}/close`, {
           method: "POST",
-          headers: { "X-Aura": "1" },
+          headers: { "X-Muster": "1" },
         }).catch(() => undefined), seededSid).catch(() => undefined);
       }
     }
@@ -640,7 +640,7 @@ async function executeRun(runIndex, totalRuns, { repo, sourceHome, log }) {
     };
   } finally {
     if (browser) await browser.close().catch(() => undefined);
-    if (aura) await stopAuraAndWait(aura.child);
+    if (muster) await stopMusterAndWait(muster.child);
     fs.rmSync(runHome, { recursive: true, force: true });
   }
 }
@@ -696,8 +696,8 @@ function printReport({ record, prev, baseline, baselineNote, comparisons, saved,
     ? `  git=${record.git.commit}${record.git.dirty ? "*" : ""} (${record.git.branch || "detached"})`
     : "";
   console.log("");
-  console.log(`${ansi.bold("Partita Headless UI & API Performance Benchmark")}  runs=${record.runs_count}${labelPart}${gitPart}`);
-  console.log(ansi.dim(`timestamp=${record.timestamp}  bin=${record.env.aura_bin}  ${record.env.platform}/${record.env.arch}`));
+  console.log(`${ansi.bold("Muster Headless UI & API Performance Benchmark")}  runs=${record.runs_count}${labelPart}${gitPart}`);
+  console.log(ansi.dim(`timestamp=${record.timestamp}  bin=${record.env.muster_bin}  ${record.env.platform}/${record.env.arch}`));
   if (prev) {
     console.log(ansi.dim(`previous: ${prev.timestamp}${prev.label ? ` [${prev.label}]` : ""}${prev.git?.commit ? ` @${prev.git.commit}` : ""}`));
   }
@@ -830,8 +830,8 @@ async function main() {
   };
 
   const allErrors = [...new Set(runResults.flatMap((r) => r.page_errors || []))];
-  const auraBin = process.env.AURA_BIN
-    || path.join(root, process.platform === "win32" ? "target/debug/aura.exe" : "target/debug/aura");
+  const musterBin = process.env.MUSTER_BIN
+    || path.join(root, process.platform === "win32" ? "target/debug/muster.exe" : "target/debug/muster");
 
   const record = {
     schema: 1,
@@ -843,7 +843,7 @@ async function main() {
       arch: process.arch,
       node: process.version,
       cpus: os.cpus().length,
-      aura_bin: auraBin,
+      muster_bin: musterBin,
     },
     runs_count: opts.runs,
     metrics,

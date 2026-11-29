@@ -164,10 +164,10 @@ body{margin:0}
 </helmet>
 <div class="root {{themeClass}} {{fontClass}}">
 <header class="chrome">
- <div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab"><span>aura<span class="dot">·</span>ai</span></div>
+ <div class="brand"><img src="/_blob/52d72ca4020c818aa77c289d0ab28a1f" alt="AURA Lab"><span>muster</span></div>
  <nav class="nav" aria-label="Screens"><a class="on" href="#">Sessions</a><a href="#">Routes</a><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
  <div class="search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><span>Search sessions, switch route, run a command</span><kbd>⌘K</kbd></div>
- <div class="crumb"><b>~/Projects/aura-lab-wm/project/aura-ai</b> · main</div>
+ <div class="crumb"><b>~/Projects/aura-lab-wm/project/muster</b> · main</div>
  <div class="cash"><b>$1.91</b> today · week <b>6%</b></div>
  <button class="btn fill" type="button">New session <kbd>⌘T</kbd></button>
 </header>
@@ -237,11 +237,11 @@ body{margin:0}
     <div class="tw"><div class="tt" role="table" aria-label="Turn 03 trace">
      <div class="row h" role="row"><span>#</span><span>Step</span><span>Target</span><span>Time · 6.1 s</span><span style="text-align:right">Result</span></div>
      <div class="row" role="row"><span class="a">01</span><span class="lbl" style="color:var(--ink-2)">Thought</span><span class="tg it">Keep every op relative to the pinned parent fd</span><span class="tc"><span class="trk"><i style="left:0;width:19.7%"></i></span><span>1.2 s</span></span><span class="r">—</span></div>
-     <div class="row" role="row"><span class="a">02</span><span class="lbl" style="color:var(--ink-2)">Read</span><span class="tg">crates/aura-core/src/fsops_unix.rs</span><span class="tc"><span class="trk"><i style="left:19.7%;width:1.6%"></i></span><span>0.1 s</span></span><span class="r">212 ln</span></div>
-     <div class="row" role="row"><span class="a">03</span><span class="lbl" style="color:var(--ink-2)">Edit</span><span class="tg">crates/aura-core/src/fsops_unix.rs</span><span class="tc"><span class="trk"><i style="left:21.3%;width:6.6%"></i></span><span>0.4 s</span></span><span class="r"><span class="p">+38</span> <span class="m">−9</span></span></div>
-     <div class="row" role="row"><span class="a">04</span><span class="lbl" style="color:var(--ink-2)">Run</span><span class="tg">cargo test -p aura-core fsops</span><span class="tc"><span class="trk"><i class="lv" style="left:27.9%;width:72.1%"></i></span><span>4.4 s</span></span><span class="r">exit 0 · 14 passed</span></div>
+     <div class="row" role="row"><span class="a">02</span><span class="lbl" style="color:var(--ink-2)">Read</span><span class="tg">crates/muster-core/src/fsops_unix.rs</span><span class="tc"><span class="trk"><i style="left:19.7%;width:1.6%"></i></span><span>0.1 s</span></span><span class="r">212 ln</span></div>
+     <div class="row" role="row"><span class="a">03</span><span class="lbl" style="color:var(--ink-2)">Edit</span><span class="tg">crates/muster-core/src/fsops_unix.rs</span><span class="tc"><span class="trk"><i style="left:21.3%;width:6.6%"></i></span><span>0.4 s</span></span><span class="r"><span class="p">+38</span> <span class="m">−9</span></span></div>
+     <div class="row" role="row"><span class="a">04</span><span class="lbl" style="color:var(--ink-2)">Run</span><span class="tg">cargo test -p muster-core fsops</span><span class="tc"><span class="trk"><i class="lv" style="left:27.9%;width:72.1%"></i></span><span>4.4 s</span></span><span class="r">exit 0 · 14 passed</span></div>
     </div></div>
-    <div class="diff"><div class="dh"><span>crates/aura-core/src/fsops_unix.rs</span><span class="hk">@@ -158,12 +158,20 @@ fn restore_leaf</span><span class="cn"><span class="p">+38</span> <span class="m">−9</span></span></div>
+    <div class="diff"><div class="dh"><span>crates/muster-core/src/fsops_unix.rs</span><span class="hk">@@ -158,12 +158,20 @@ fn restore_leaf</span><span class="cn"><span class="p">+38</span> <span class="m">−9</span></span></div>
      <div class="dl d"><span class="g">158</span><span class="g"></span><span class="s">−</span><span>    if let Err(e) = parent.unlink(leaf, false) {</span></div>
      <div class="dl d"><span class="g">159</span><span class="g"></span><span class="s">−</span><span>        match e.raw_os_error() {</span></div>
      <div class="dl a"><span class="g"></span><span class="g">158</span><span class="s">+</span><span>    let tmp = parent.create_temp(leaf)?;   // O_EXCL | O_NOFOLLOW, random name</span></div>

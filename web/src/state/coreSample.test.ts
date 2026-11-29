@@ -92,8 +92,8 @@ describe("the core sample's layers", () => {
   it("no series (an agent that reports no context per call): the turns are one layer, as the messages' source says", () => {
     const l = view.latest!;
     const v: ContextView = {
-      ...view, origin: "aura", series: [], turn_tools: [{ turn: 1, calls: 0, mcp_calls: 0 }, { turn: 2, calls: 13, mcp_calls: 0 }],
-      origins: { total: "aura", window: "none", compaction: "none", categories: "aura", memory: "aura", mcp: "aura", skills: "aura", agents: "aura", commands: "aura", tools: "aura", messages: "aura" },
+      ...view, origin: "muster", series: [], turn_tools: [{ turn: 1, calls: 0, mcp_calls: 0 }, { turn: 2, calls: 13, mcp_calls: 0 }],
+      origins: { total: "muster", window: "none", compaction: "none", categories: "muster", memory: "muster", mcp: "muster", skills: "muster", agents: "muster", commands: "muster", tools: "muster", messages: "muster" },
       latest: { ...l, turn: 2, total: 23_315, max: 0, autocompact_threshold: null, categories: [
         { id: "memory_files", name: "Memory files", tokens: 8771, kind: "used" }, { id: "skills", name: "Skills", tokens: 6630, kind: "used" },
         { id: "custom_agents", name: "Custom agents", tokens: 50, kind: "used" }, { id: "messages", name: "Messages", tokens: 7864, kind: "used" },
@@ -107,18 +107,18 @@ describe("the core sample's layers", () => {
     expect(sumOf(c)).toBeCloseTo(23_315, 6);
   });
 
-  it("an agent with no split (Codex): one unsplit start layer from aura; its turn, derived from it, is an estimate", () => {
+  it("an agent with no split (Codex): one unsplit start layer from muster; its turn, derived from it, is an estimate", () => {
     const l = codex.latest!;
     const v: ContextView = {
       ...codex, series: [pt(1, 24_993, { end: true, cache_read: 13_312 })],
-      origins: { total: "agent", window: "agent", compaction: "aura", categories: "aura", memory: "aura", mcp: "aura", skills: "aura", agents: "none", commands: "aura", tools: "aura", messages: "aura" },
+      origins: { total: "agent", window: "agent", compaction: "muster", categories: "muster", memory: "muster", mcp: "muster", skills: "muster", agents: "none", commands: "muster", tools: "muster", messages: "muster" },
       latest: { ...l, total: 24_993, max: 258_400, autocompact_threshold: 244_800, categories: [
         { id: "messages", name: "Messages", tokens: 35, kind: "used" }, { id: "unattributed", name: "Unattributed", tokens: 24_958, kind: "used" },
         { id: "free_space", name: "Free", tokens: 219_807, kind: "free" },
       ] },
     };
     const c = core(v);
-    // the messages are aura's (origins.messages) and derived from an estimated start: the turn is an estimate too
+    // the messages are muster's (origins.messages) and derived from an estimated start: the turn is an estimate too
     expect(c.layers.map((l) => [l.kind, l.prov])).toEqual([["start", "estimate"], ["turn", "estimate"]]);
     expect(c.layers[0].label).toBe("Loaded at start, not split");
     expect(sumOf(c)).toBeCloseTo(24_993, 6);
@@ -138,18 +138,18 @@ describe("the core sample's layers", () => {
 });
 
 describe("solid vs hatched follows the origins exactly", () => {
-  it("agent = measured; aura and none = estimate; a row's own ≈ is an estimate whatever its section says", () => {
-    expect(provOf("agent", "aura")).toBe("measured");
-    expect(provOf("aura", "agent")).toBe("estimate");
+  it("agent = measured; muster and none = estimate; a row's own ≈ is an estimate whatever its section says", () => {
+    expect(provOf("agent", "muster")).toBe("measured");
+    expect(provOf("muster", "agent")).toBe("estimate");
     expect(provOf("none", "agent")).toBe("estimate");
     expect(provOf("agent", "agent", true)).toBe("estimate");
   });
   it("without origins (an older server) the view's own origin decides", () => {
     expect(provOf(undefined, "agent")).toBe("measured");
-    expect(provOf(undefined, "aura")).toBe("estimate");
+    expect(provOf(undefined, "muster")).toBe("estimate");
   });
   it("each row reads its own section: memory, skills, agents, commands, MCP, the rest from categories", () => {
-    const o = { categories: "agent", memory: "aura", skills: "agent", agents: "aura", commands: "agent", mcp: "aura" } as const;
+    const o = { categories: "agent", memory: "muster", skills: "agent", agents: "muster", commands: "agent", mcp: "muster" } as const;
     const got = Object.fromEntries(["system_prompt", "system_tools", "memory_files", "skills", "custom_agents", "slash_commands", "mcp_tools", "mcp_instructions", "unattributed", "anything_else"]
       .map((id) => [id, rowProv({ id }, o, "agent")]));
     expect(got).toEqual({
@@ -160,7 +160,7 @@ describe("solid vs hatched follows the origins exactly", () => {
   });
   it("turn layers follow the total's origin", () => {
     const v = claude([pt(1, 12_000, { end: true }), pt(2, 15_000, { end: true })], 15_000);
-    expect(core({ ...v, origins: { ...v.origins, total: "aura" } }).layers.filter((l) => l.kind === "turn").every((l) => l.prov === "estimate")).toBe(true);
+    expect(core({ ...v, origins: { ...v.origins, total: "muster" } }).layers.filter((l) => l.kind === "turn").every((l) => l.prov === "estimate")).toBe(true);
     expect(core(v).layers.filter((l) => l.kind === "turn").every((l) => l.prov === "measured")).toBe(true);
   });
 });
@@ -285,7 +285,7 @@ describe("the collapsed bar's figures", () => {
 
 describe("one compaction point everywhere", () => {
   it("the folded bar and the side panel read the session summary's compact_at (Codex reports none in its events)", () => {
-    expect(sessionCompactShare({ used: 24_993, size: 258_400, compact_at: 244_800, compact_origin: "aura" }, null)).toBeCloseTo(244_800 / 258_400, 6);
+    expect(sessionCompactShare({ used: 24_993, size: 258_400, compact_at: 244_800, compact_origin: "muster" }, null)).toBeCloseTo(244_800 / 258_400, 6);
     expect(sessionCompactShare({ used: 76_938, size: 1_000_000, compact_at: 967_000, compact_origin: "agent" }, 0.8)).toBeCloseTo(0.967, 6);
   });
   it("an older server (no field) falls back to the agent's own report in the events; nothing known: null", () => {
@@ -302,7 +302,7 @@ describe("review #4: the forecast measures context growth, not rescaled attribut
   const v = (): ContextView => {
     const l = view.latest!;
     return {
-      ...view, origins: { total: "agent", window: "agent", compaction: "agent", categories: "aura", messages: "aura" },
+      ...view, origins: { total: "agent", window: "agent", compaction: "agent", categories: "muster", messages: "muster" },
       series: [pt(1, 40_000, { end: true }), pt(2, 50_000, { end: true }), pt(3, 60_000, { end: true })],
       latest: { ...l, total: 60_000, max: 100_000, autocompact_threshold: 90_000, categories: [
         { id: "unattributed", name: "Unattributed", tokens: 58_000, kind: "used" }, { id: "messages", name: "Messages", tokens: 2_000, kind: "used" }] },

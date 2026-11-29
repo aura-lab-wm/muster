@@ -18,9 +18,9 @@ export interface StorageLike {
   setItem(key: string, value: string): void;
 }
 
-export const THEME_KEY = "aura-theme";
-export const DENSITY_KEY = "aura-density";
-export const TEXT_KEY = "aura-text";
+export const THEME_KEY = "muster-theme";
+export const DENSITY_KEY = "muster-density";
+export const TEXT_KEY = "muster-text";
 
 // System is the default: follows macOS Light/Dark automatically unless the user picks Light or Dark explicitly.
 export const DEFAULT_APPEARANCE: Readonly<Appearance> = {

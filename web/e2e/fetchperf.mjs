@@ -1,8 +1,8 @@
 // Headless network instrument for the web UI: what each screen asks the server for, in what order, and how long a click
-// waits before the screen's content is painted. Runs the REAL `aura web --port 0` on a home you give it (use a COPY of
-// a real ~/.aura-ai for real-data numbers), drives the cached headless Chromium, never opens a window.
+// waits before the screen's content is painted. Runs the REAL `muster web --port 0` on a home you give it (use a COPY of
+// a real ~/.muster for real-data numbers), drives the cached headless Chromium, never opens a window.
 //
-//   FETCH_HOME=<copy of ~/.aura-ai>  AURA_BIN=<aura binary, default target/debug/aura>  FETCH_OUT=<json path>
+//   FETCH_HOME=<copy of ~/.muster>  MUSTER_BIN=<muster binary, default target/debug/muster>  FETCH_OUT=<json path>
 //   FETCH_IDLE_S=<seconds idle on Start, visible and then hidden; default 65>  node web/e2e/fetchperf.mjs
 //
 // Measures, all on one page:
@@ -19,20 +19,20 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { chromium } from "playwright-core";
-import { chromePath, startAura, stopAura, root, git } from "./lib.mjs";
+import { chromePath, startMuster, stopMuster, root, git } from "./lib.mjs";
 
 const HOME = process.env.FETCH_HOME;
-if (!HOME) throw new Error("FETCH_HOME (a copy of ~/.aura-ai) is required");
+if (!HOME) throw new Error("FETCH_HOME (a copy of ~/.muster) is required");
 const IDLE_S = Number(process.env.FETCH_IDLE_S ?? 65);
-const OUT = process.env.FETCH_OUT || path.join(os.tmpdir(), "aura-fetchperf.json");
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "aura-fetch-cwd-"));
+const OUT = process.env.FETCH_OUT || path.join(os.tmpdir(), "muster-fetchperf.json");
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "muster-fetch-cwd-"));
 
 const log = (m) => console.error(`[fetch ${new Date().toISOString().slice(11, 19)}] ${m}`);
-const aura = await startAura({ cwd: work, env: { AURA_HOME: HOME } });
-log(`aura web pid ${aura.pid}`);
-const base = aura.url.replace(/\/\?t=.*/, "/");
+const muster = await startMuster({ cwd: work, env: { MUSTER_HOME: HOME } });
+log(`muster web pid ${muster.pid}`);
+const base = muster.url.replace(/\/\?t=.*/, "/");
 const browser = await chromium.launch({ headless: true, executablePath: chromePath() });
-const result = { when: new Date().toISOString(), commit: git(root, "rev-parse", "--short", "HEAD").trim(), bin: process.env.AURA_BIN ?? "target/debug/aura" };
+const result = { when: new Date().toISOString(), commit: git(root, "rev-parse", "--short", "HEAD").trim(), bin: process.env.MUSTER_BIN ?? "target/debug/muster" };
 
 // ---- the network log ------------------------------------------------------------------------------------------------------
 const reqs = []; // { url, method, start, end, status, hash, ws }
@@ -113,7 +113,7 @@ try {
 
   // ---- load ---------------------------------------------------------------------------------------------------------------
   const l0 = Date.now();
-  await page.goto(aura.url, { waitUntil: "commit" });
+  await page.goto(muster.url, { waitUntil: "commit" });
   const loadMs = await page.evaluate(() => new Promise((res) => {
     const t = () => (document.querySelector(".sx-msg") ? requestAnimationFrame(() => res(+performance.now().toFixed(1))) : requestAnimationFrame(t));
     t();
@@ -213,7 +213,7 @@ try {
     const ectx = await browser.newContext({ viewport: { width: 1512, height: 945 }, deviceScaleFactor: 1 });
     const ep = await ectx.newPage();
     track(ep);
-    await ep.goto(aura.url, { waitUntil: "commit" });
+    await ep.goto(muster.url, { waitUntil: "commit" });
     await ep.waitForSelector(".sx-msg");
     const early = {};
     const run = async (label, s, hover) => {
@@ -280,8 +280,8 @@ try {
   result.errors = errors;
 } finally {
   await browser.close();
-  const exited = new Promise((r) => aura.child.once("exit", r));
-  stopAura(aura.child);
+  const exited = new Promise((r) => muster.child.once("exit", r));
+  stopMuster(muster.child);
   await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]);
   fs.rmSync(work, { recursive: true, force: true });
 }

@@ -41,7 +41,7 @@ import { usePending } from "../state/pending";
 import { closeSession } from "../state/closing";
 
 const EARLIER_CAP = 30;
-const RAIL_KEY = "aura-sessions-rail";
+const RAIL_KEY = "muster-sessions-rail";
 
 function readRailPref(): boolean {
   try {
@@ -238,7 +238,7 @@ const NoSession = memo(function NoSession({ gone }: { gone: boolean }) {
     <main className="sx-empty">
       <div className="sx-empty-card">
         <div className="h">No sessions yet</div>
-        <p>Start a session with an agent, a build and a route to open the Partita studio.</p>
+        <p>Start a session with an agent, a build and a route to open the Muster studio.</p>
         <div className="sx-empty-acts">
           <button type="button" className="btn fill lg" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
         </div>
@@ -653,7 +653,7 @@ const SessionHeader = memo(function SessionHeader({
           className="sx-ib sx-ctxbtn"
           aria-label="Open the context window"
           title="Open the context window in its own window"
-          onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(summary.id)}
+          onClick={() => openContext(shellKind(window as unknown as { __musterShell?: unknown }))(summary.id)}
         >
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
             <rect x="2.5" y="2.5" width="11" height="3" rx="1" />
@@ -748,7 +748,7 @@ function cachedTapeKey(log: SessionState | undefined): string {
 }
 
 /** Memoised on what it draws (the context, the cache and the turns): a streamed chunk changes none of them. The bar is
- *  the core sample sideways (solid = measured by the agent, hatched = AURA's estimate, the orange mark = where THIS
+ *  the core sample sideways (solid = measured by the agent, hatched = Muster's estimate, the orange mark = where THIS
  *  agent compacts), the compact indicator above the transcript. A click (or Enter/Space) opens the same core sample in
  *  full in the right panel's Context tab and gives that tab the focus; the transcript never moves and is never covered. */
 const Tape = memo(function Tape({ summary, log }: { summary: SessionRow; log: SessionState | undefined }) {
@@ -1178,7 +1178,7 @@ const AgentItem = memo(function AgentItem({ it, turn, lastT, session, cursor, ov
       );
     }
     case "version":
-      return <div role="status" className="sx-ver" data-version={it.n}><span className="hz" aria-hidden="true" /><b>Context v{it.n}</b><span>{it.from ? `v${it.from} brought back · ` : ""}{it.summary} · {it.via === "resume" ? "restarted on the same conversation" : it.via === "live+resume" ? "live, then restarted on the same conversation" : "live"}</span><button type="button" className="lnk" onClick={() => openContext(shellKind(window as unknown as { __auraShell?: unknown }))(session)}>Open context</button><span className="hz" aria-hidden="true" /></div>;
+      return <div role="status" className="sx-ver" data-version={it.n}><span className="hz" aria-hidden="true" /><b>Context v{it.n}</b><span>{it.from ? `v${it.from} brought back · ` : ""}{it.summary} · {it.via === "resume" ? "restarted on the same conversation" : it.via === "live+resume" ? "live, then restarted on the same conversation" : "live"}</span><button type="button" className="lnk" onClick={() => openContext(shellKind(window as unknown as { __musterShell?: unknown }))(session)}>Open context</button><span className="hz" aria-hidden="true" /></div>;
     case "note":
       return <div role={it.level === "error" ? "alert" : "status"} className={`sx-note ${it.level === "error" ? "e" : "n"}`}><b>{it.level === "error" ? "Error: " : "Notice: "}</b>{humanExit(it.text)}</div>;
     default:
@@ -1433,7 +1433,7 @@ const Composer = memo(
     const [effortOpen, setEffortOpen] = useState(false);
     const [effortOverride, setEffortOverride] = useState<EffortTier | null>(() => {
       try {
-        const v = localStorage.getItem(`aura-effort:${summary.id}`);
+        const v = localStorage.getItem(`muster-effort:${summary.id}`);
         return v === "low" || v === "medium" || v === "high" || v === "xhigh" ? v : null;
       } catch {
         return null;
@@ -1455,7 +1455,7 @@ const Composer = memo(
 
     useEffect(() => {
       try {
-        const v = localStorage.getItem(`aura-effort:${summary.id}`);
+        const v = localStorage.getItem(`muster-effort:${summary.id}`);
         setEffortOverride(v === "low" || v === "medium" || v === "high" || v === "xhigh" ? v : null);
       } catch {
         setEffortOverride(null);
@@ -1505,8 +1505,8 @@ const Composer = memo(
 
     const selectEffort = (tier: EffortTier) => {
       setEffortOverride(tier);
-      try { localStorage.setItem(`aura-effort:${summary.id}`, tier); } catch { /* ignore */ }
-      try { window.dispatchEvent(new CustomEvent("aura:effort", { detail: { sessionId: summary.id, tier } })); } catch { /* ignore */ }
+      try { localStorage.setItem(`muster-effort:${summary.id}`, tier); } catch { /* ignore */ }
+      try { window.dispatchEvent(new CustomEvent("muster:effort", { detail: { sessionId: summary.id, tier } })); } catch { /* ignore */ }
       const baseFamily = model.replace(/\s*\(effort[^)]*\)/i, "").replace(/-(low|medium|high|xhigh)\b/i, "").trim().toLowerCase();
       const sibling = routes.find((r) => {
         if (r.health === "down" || r.disabled) return false;
@@ -1549,8 +1549,8 @@ const Composer = memo(
 
     useEffect(() => {
       const on = () => void stop();
-      window.addEventListener("aura:stop", on);
-      return () => window.removeEventListener("aura:stop", on);
+      window.addEventListener("muster:stop", on);
+      return () => window.removeEventListener("muster:stop", on);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [summary.id]);
 
@@ -1857,7 +1857,7 @@ const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; l
   const spark = useMemo(() => sparkPoints(turn, 68, 16), [turn?.n, sampleLen, lastSample?.t, lastSample?.out]);
   const [effortTier, setEffortTier] = useState<EffortTier>(() => {
     try {
-      const v = localStorage.getItem(`aura-effort:${summary.id}`);
+      const v = localStorage.getItem(`muster-effort:${summary.id}`);
       if (v === "low" || v === "medium" || v === "high" || v === "xhigh") return v;
     } catch { /* ignore */ }
     return detectEffortTier(summary.route, summary.label, log.reasoningEffort);
@@ -1870,7 +1870,7 @@ const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; l
         return;
       }
       try {
-        const v = localStorage.getItem(`aura-effort:${summary.id}`);
+        const v = localStorage.getItem(`muster-effort:${summary.id}`);
         if (v === "low" || v === "medium" || v === "high" || v === "xhigh") {
           setEffortTier(v);
           return;
@@ -1879,8 +1879,8 @@ const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; l
       setEffortTier(detectEffortTier(summary.route, summary.label, log.reasoningEffort));
     };
     sync();
-    window.addEventListener("aura:effort", sync);
-    return () => window.removeEventListener("aura:effort", sync);
+    window.addEventListener("muster:effort", sync);
+    return () => window.removeEventListener("muster:effort", sync);
   }, [summary.id, summary.route, summary.label, log.reasoningEffort]);
   const effortSpec = useMemo(() => effortSpecOf(summary.agent, effortTier), [summary.agent, effortTier]);
   const thinkShare = outTok > 0 ? Math.min(100, Math.round((thinkTok / outTok) * 100)) : 0;
@@ -2071,7 +2071,7 @@ const EventsSec = memo(function EventsSec({ log, summary, recorded }: { log: Ses
       </summary>
       {!recorded && <div className="sx-fine">No events were recorded for this session.</div>}
       {open && <div className="sx-ev-grid">{Object.entries(log.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11 }}>{k}</span><b>{COUNT.format(n)}</b></div>)}</div>}
-      {recorded && isEnded(summary) && <div className="code sx-fine" style={{ overflowWrap: "anywhere" }}>partita sessions show {summary.id.slice(0, 8)}</div>}
+      {recorded && isEnded(summary) && <div className="code sx-fine" style={{ overflowWrap: "anywhere" }}>muster sessions show {summary.id.slice(0, 8)}</div>}
     </details>
   );
 });

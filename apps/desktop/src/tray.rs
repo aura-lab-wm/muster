@@ -226,7 +226,7 @@ pub fn open_popover(app: &AppHandle) {
     let placed = status_item_rect(app)
         .is_some_and(|icon| place_and_show(app, &pop, icon, hotkey_anchor(icon)));
     if !placed {
-        eprintln!("aura-ai: the status item has no position yet; opening the main window instead");
+        eprintln!("muster-app: the status item has no position yet; opening the main window instead");
         perform_async(app, Action::Open);
     }
 }
@@ -255,15 +255,15 @@ pub fn register_hotkey(app: &AppHandle) {
             }
         });
     match result {
-        Ok(()) => eprintln!("aura-ai: {HOTKEY_LABEL} opens the popover from any app"),
-        Err(e) => eprintln!("aura-ai: could not register {HOTKEY_LABEL}: {e}"),
+        Ok(()) => eprintln!("muster-app: {HOTKEY_LABEL} opens the popover from any app"),
+        Err(e) => eprintln!("muster-app: could not register {HOTKEY_LABEL}: {e}"),
     }
 }
 
 /// Give the hotkey back on exit. A failure is only logged.
 pub fn unregister_hotkey(app: &AppHandle) {
     if let Err(e) = app.global_shortcut().unregister(hotkey_shortcut()) {
-        eprintln!("aura-ai: could not unregister {HOTKEY_LABEL}: {e}");
+        eprintln!("muster-app: could not unregister {HOTKEY_LABEL}: {e}");
     }
 }
 
@@ -369,7 +369,7 @@ fn build_popover(app: &tauri::App, port: u16, url: Url, blur: Blur) -> tauri::Re
         .devtools(cfg!(debug_assertions))
         // a fixed flag for the page: it is inside the desktop shell, so its actions are the
         // shell paths. Not an IPC channel; there is none.
-        .initialization_script("window.__auraShell = 'desktop';")
+        .initialization_script("window.__musterShell = 'desktop';")
         .on_navigation(move |u| match popover_nav(u, port) {
             Nav::Allow => true,
             Nav::Refuse => false,
@@ -433,7 +433,7 @@ pub fn install(
 }
 
 /// Closing the main window hides it, so live sessions keep running; the Dock icon, "Open
-/// Partita" and the popover bring it back, and Quit really quits.
+/// Muster" and the popover bring it back, and Quit really quits.
 pub fn hide_on_close(main: &tauri::WebviewWindow) {
     let w = main.clone();
     main.on_window_event(move |ev| {
@@ -448,7 +448,7 @@ pub fn reopen(app: &AppHandle) {
     show_main(app);
 }
 
-/// `aura-ai --selftest-tray`: no window at all; create the status item and cycle its three
+/// `muster-app --selftest-tray`: no window at all; create the status item and cycle its three
 /// states. Prints `tray ok: idle live needs` and exits 0 (1 on any error or after 30 s).
 pub fn selftest() -> i32 {
     let built = tauri::Builder::default()

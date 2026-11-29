@@ -43,9 +43,9 @@ pub(crate) fn schedule_show_fallback(
 /// marks the desktop shell and applies the saved/system theme synchronously so neither main nor
 /// Context windows flash between themes.
 pub(crate) const INIT_SCRIPT: &str = r#"(function(){
-  window.__auraShell = 'desktop';
+  window.__musterShell = 'desktop';
   try {
-    var t = localStorage.getItem('aura-theme') || 'system';
+    var t = localStorage.getItem('muster-theme') || 'system';
     var d = t === 'dark' || (t === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
     var r = document.documentElement;
     r.setAttribute('data-theme', d ? 'dark' : 'light');

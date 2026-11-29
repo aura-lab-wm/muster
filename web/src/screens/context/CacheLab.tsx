@@ -1,7 +1,7 @@
 // Live Cache Manipulation & Breakpoint Inspector (CacheLab).
-// Shows the server's one analysis (/api/v1/sessions/{id}/context/cache: aura_core::cache_analysis, priced from
-// aura_core::cache_prices) and its simulator (/context/cache/simulate). It classifies, prices and simulates nothing
-// itself, so it and `aura cache inspect` cannot disagree; a count the agent did not report reads "not reported", a cost
+// Shows the server's one analysis (/api/v1/sessions/{id}/context/cache: muster_core::cache_analysis, priced from
+// muster_core::cache_prices) and its simulator (/context/cache/simulate). It classifies, prices and simulates nothing
+// itself, so it and `muster cache inspect` cannot disagree; a count the agent did not report reads "not reported", a cost
 // that needs one "not known", and an estimate is marked.
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type JSX } from "react";
 import { api } from "../../api/client";
@@ -1050,9 +1050,9 @@ export function CacheLab({
                     <span>
                       <b>{selectedLayer.label}</b> · {selectedLayer.tokens.toLocaleString()} tok (
                       {selectedLayer.share_pct.toFixed(1)}%) ·{" "}
-                      {selectedLayer.source === "measured" ? "Measured by agent" : "Estimated by Partita"} ·{" "}
+                      {selectedLayer.source === "measured" ? "Measured by agent" : "Estimated by Muster"} ·{" "}
                       {selectedLayer.mutable
-                        ? "Manipulable by Partita / agent-patcher (editing shifts downstream prefix cache)."
+                        ? "Manipulable by Muster / agent-patcher (editing shifts downstream prefix cache)."
                         : "Fixed or per-turn layer."}
                     </span>
                   </span>

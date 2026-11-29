@@ -82,14 +82,14 @@ try {
   for (const [w, h] of sizes) {
     for (const theme of ["light", "dark"]) {
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, colorScheme: theme });
-      await ctx.addInitScript((t) => localStorage.setItem("aura-theme", t), theme);
+      await ctx.addInitScript((t) => localStorage.setItem("muster-theme", t), theme);
       const page = await ctx.newPage();
       const errors = [];
       page.on("pageerror", (e) => errors.push(String(e)));
       page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
       for (const [name, hash, panelTab] of screens) {
         await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "domcontentloaded" });
-        await page.evaluate((t) => { localStorage.setItem("aura-right-tab", t); }, panelTab);
+        await page.evaluate((t) => { localStorage.setItem("muster-right-tab", t); }, panelTab);
         await page.goto(`http://127.0.0.1:${PORT}${hash}`, { waitUntil: "networkidle" });
         // a hash route is a same-document navigation (no response); the reload is a real load of the page
         const resp = await page.reload({ waitUntil: "networkidle" });

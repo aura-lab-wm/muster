@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { initSession, reduceAll, reduceEvent } from "./events";
 import { shareState } from "./share";
-import type { AuraEvent } from "../api/types";
+import type { MusterEvent } from "../api/types";
 
-const ev = (e: Partial<AuraEvent> & { type: string }, t: number): AuraEvent => ({ t, ...e }) as unknown as AuraEvent;
+const ev = (e: Partial<MusterEvent> & { type: string }, t: number): MusterEvent => ({ t, ...e }) as unknown as MusterEvent;
 
 function played(n: number) {
-  const evs: { seq: number; event: AuraEvent }[] = [];
+  const evs: { seq: number; event: MusterEvent }[] = [];
   let seq = 0;
   let t = 0;
   for (let turn = 1; turn <= n; turn++) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate AURA OTA update manifest (latest.json) with SHA-256 checksums."""
+"""Generate Muster OTA update manifest (latest.json) with SHA-256 checksums."""
 from __future__ import annotations
 
 import argparse
@@ -37,7 +37,7 @@ def normalize_version(version: str) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate AURA macOS OTA latest.json manifest.")
+    parser = argparse.ArgumentParser(description="Generate Muster macOS OTA latest.json manifest.")
     parser.add_argument("--version", required=True, help="Release version (e.g. 0.9.0)")
     parser.add_argument("--arch", required=True, choices=["arm64", "x86_64", "aarch64"], help="Target CPU arch")
     parser.add_argument("--tarball", required=True, type=Path, help="Path to .app.tar.gz update archive")

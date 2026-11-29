@@ -83,8 +83,8 @@ function Shell() {
     };
     api.updateStatus().then(sync).catch(() => undefined);
     const onStatus = (e: Event) => sync((e as CustomEvent<UpdateStatusDoc>).detail);
-    window.addEventListener("aura:update-status", onStatus);
-    return () => { live = false; window.removeEventListener("aura:update-status", onStatus); };
+    window.addEventListener("muster:update-status", onStatus);
+    return () => { live = false; window.removeEventListener("muster:update-status", onStatus); };
   }, []);
   // `logs` changes with every streamed chunk: the shell reads it only through the inbox selector and, when undo runs, on demand
   const { sessions, boot, toast, say, conn, agents, money } = useStore();
@@ -136,7 +136,7 @@ function Shell() {
   }, [shownReq, pending, say]);
   // Cmd-[ and Cmd-] (previous / next running session) are bound in the desktop shell only: in a browser they are Back and
   // Forward. The palette keeps the two commands everywhere.
-  const desktop = shellKind(window as unknown as { __auraShell?: unknown }) === "desktop";
+  const desktop = shellKind(window as unknown as { __musterShell?: unknown }) === "desktop";
   const stepSession = useCallback((dir: 1 | -1) => {
     const next = adjacentLive(sessions.filter((s) => !isEnded(s)), current && !isEnded(current) ? current.id : null, dir);
     if (next) go("sessions", next.id);
@@ -167,11 +167,11 @@ function Shell() {
       }
       if (mod && e.key.toLowerCase() === "z" && !typing) { e.preventDefault(); void undo(); return; }
       if (e.key === "Escape") {
-        if (loc.screen === "start") window.dispatchEvent(new Event("aura:cancel"));
-        else if (loc.screen === "sessions" && current && (current.status === "streaming" || current.status === "waiting")) window.dispatchEvent(new Event("aura:stop"));
+        if (loc.screen === "start") window.dispatchEvent(new Event("muster:cancel"));
+        else if (loc.screen === "sessions" && current && (current.status === "streaming" || current.status === "waiting")) window.dispatchEvent(new Event("muster:stop"));
         return;
       }
-      if (e.key === "Enter" && loc.screen === "start" && !typing && t?.tagName !== "BUTTON" && t?.tagName !== "A") window.dispatchEvent(new Event("aura:start"));
+      if (e.key === "Enter" && loc.screen === "start" && !typing && t?.tagName !== "BUTTON" && t?.tagName !== "A") window.dispatchEvent(new Event("muster:start"));
     };
     window.addEventListener("keydown", k);
     return () => window.removeEventListener("keydown", k);
@@ -270,7 +270,7 @@ function Shell() {
         updateAvailable={updateAvailable}
         platform={boot?.platform}
       />
-      <div key={screen} className="aura-screen-enter">
+      <div key={screen} className="muster-screen-enter">
         {screen === "sessions" && <SessionsScreen id={loc.id} onPalette={openPalette} />}
         {screen === "start" && <StartScreen />}
         {(screen === "routes" || screen === "fleet" || screen === "money" || screen === "doctor" || screen === "setup") && <LazyScreen name={screen} />}

@@ -2,7 +2,7 @@
 // (screens/context/Strata.tsx), stacked for a tall panel. The headline and how much of it is measured; 1. Over time:
 // context per API call, one numbered band per turn, the cache line, compaction and trim marks (it takes the height
 // left); 2. What fills it: bedrock, what loaded at start, then the turn layers, each with its tokens, solid when
-// measured, hatched when aura's estimate; 3. the tool and MCP counts, the MCP servers never called; and ONE "not
+// measured, hatched when muster's estimate; 3. the tool and MCP counts, the MCP servers never called; and ONE "not
 // visible" line. It reads the view only while the tab is open (useContextView); the bar above the transcript reads nothing.
 import { memo, useEffect, useMemo } from "react";
 import { tk } from "../../state/contextModel";
@@ -33,7 +33,7 @@ const LayerLog = memo(function LayerLog({ layers, cols, open, skills }: {
         const target = layerRefOf(l.id, l.label, l.tokens);
         return (
           <button type="button" className="cp-lr act" key={l.id} data-open={target.kind}
-            aria-haspopup="dialog" title={`Inspect ${l.label} · ${l.prov === "estimate" ? "Partita estimate" : "measured"}`}
+            aria-haspopup="dialog" title={`Inspect ${l.label} · ${l.prov === "estimate" ? "Muster estimate" : "measured"}`}
             onClick={() => open(target)}>
             <i className={`cs-sw f-${family(l.kind)}${alt ? " alt" : ""}${l.prov === "estimate" ? " est" : ""}`} aria-hidden="true" />
             <span className="nm">{l.fall ? `${l.label}, ${l.fall.kind === "trim" ? "trimmed" : "compacted"}` : l.label}{l.id === "skills" && skills != null && ` (${skills})`}</span>

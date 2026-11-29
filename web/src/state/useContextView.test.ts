@@ -58,10 +58,10 @@ describe("sharing what a push leaves unchanged", () => {
     expect(r.origins).toBe(v.origins);
     expect(r.rev).toBe(4);
     const changed = push(5, 2, []);
-    changed.view = { ...changed.view, latest: { total: 111 } as ContextView["latest"], origins: { total: "aura" } };
+    changed.view = { ...changed.view, latest: { total: 111 } as ContextView["latest"], origins: { total: "muster" } };
     const c = applyPush(r, changed) as ContextView;
     expect(c.latest?.total).toBe(111);
-    expect(c.origins).toEqual({ total: "aura" });
+    expect(c.origins).toEqual({ total: "muster" });
   });
   it("replaces the points from `from` on even when the array is held for the no-point case", () => {
     const v = doc(3, [pt(1, 10), pt(2, 20)]);

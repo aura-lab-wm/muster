@@ -1,16 +1,16 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { AuraEvent } from "../api/types";
+import type { MusterEvent } from "../api/types";
 import { contextTape, ganttOf, initSession, needsYou, permissionVerb, reduceAll, reduceEvent, tapeKey } from "./events";
 import { diffTexts, parseUnified } from "./diff";
 
-const golden = (name: string): AuraEvent[] =>
-  readFileSync(resolve(__dirname, "../../../crates/aura-drivers/tests/golden", name), "utf8")
-    .split("\n").filter(Boolean).map((l) => JSON.parse(l) as AuraEvent);
+const golden = (name: string): MusterEvent[] =>
+  readFileSync(resolve(__dirname, "../../../crates/muster-drivers/tests/golden", name), "utf8")
+    .split("\n").filter(Boolean).map((l) => JSON.parse(l) as MusterEvent);
 
 const rows = (s: ReturnType<typeof reduceAll>) => s.items.flatMap((i) => (i.k === "trace" ? i.rows : []));
-const at = (evs: AuraEvent[]): AuraEvent[] => evs.map((e, i) => ({ ...e, t: i * 100 }) as AuraEvent);
+const at = (evs: MusterEvent[]): MusterEvent[] => evs.map((e, i) => ({ ...e, t: i * 100 }) as MusterEvent);
 
 describe("golden claude turn", () => {
   const evs = at(golden("claude_turn.jsonl"));
@@ -77,9 +77,9 @@ describe("golden acp turn", () => {
 });
 
 describe("turns and the context tape", () => {
-  const usage = (t: number, used: number): AuraEvent => ({ session: "s", t, type: "usage", input: 1, output: 1, thought: null, cache_read: null, cache_write: null, context_used: used, context_size: 1000, cost_usd: null, source: "stream" });
-  const end = (t: number): AuraEvent => ({ session: "s", t, type: "turn_end", stop_reason: "end_turn", duration_ms: 1 });
-  const prompt = (t: number, text: string): AuraEvent => ({ session: "s", t, type: "user_prompt", text });
+  const usage = (t: number, used: number): MusterEvent => ({ session: "s", t, type: "usage", input: 1, output: 1, thought: null, cache_read: null, cache_write: null, context_used: used, context_size: 1000, cost_usd: null, source: "stream" });
+  const end = (t: number): MusterEvent => ({ session: "s", t, type: "turn_end", stop_reason: "end_turn", duration_ms: 1 });
+  const prompt = (t: number, text: string): MusterEvent => ({ session: "s", t, type: "user_prompt", text });
   const s = reduceAll("s", [prompt(0, "a"), usage(1, 20), usage(2, 80), end(3), prompt(4, "b"), usage(5, 150), end(6), prompt(7, "c"), usage(8, 190)].map((event) => ({ event })));
 
   it("segments are the base plus the growth of each turn, the open turn is live", () => {
@@ -92,7 +92,7 @@ describe("turns and the context tape", () => {
   });
 
   it("a prompt during a turn is a steer inside the same turn, not a new turn", () => {
-    const x = reduceAll("s", [prompt(0, "a"), { session: "s", t: 1, type: "user_prompt", text: "b", steer: true } as AuraEvent].map((event) => ({ event })));
+    const x = reduceAll("s", [prompt(0, "a"), { session: "s", t: 1, type: "user_prompt", text: "b", steer: true } as MusterEvent].map((event) => ({ event })));
     expect(x.turns).toHaveLength(1);
     expect(x.items.filter((i) => i.k === "user")).toHaveLength(2);
   });
@@ -110,7 +110,7 @@ describe("turns and the context tape", () => {
       { session: "s", t: 100, type: "tool_call", id: "a", kind: "read", title: "r", status: "running", locations: ["f"] },
       { session: "s", t: 300, type: "tool_update", id: "a", status: "ok", output_delta: null, diff: null },
       end(1000),
-    ].map((event) => ({ event }) as { event: AuraEvent }));
+    ].map((event) => ({ event }) as { event: MusterEvent }));
     const trace = x.items.find((i) => i.k === "trace");
     if (!trace || trace.k !== "trace") throw new Error();
     const g = ganttOf(trace.rows[0], x.turns[0], x.lastT);
@@ -120,10 +120,10 @@ describe("turns and the context tape", () => {
 });
 
 describe("pending permissions (the needs-you inbox)", () => {
-  const req: AuraEvent = { session: "s", t: 5, type: "permission_request", id: "p1", tool: "run", title: "cargo test -p aura", options: ["allow_once", "allow_always", "reject_once"] };
+  const req: MusterEvent = { session: "s", t: 5, type: "permission_request", id: "p1", tool: "run", title: "cargo test -p muster", options: ["allow_once", "allow_always", "reject_once"] };
   it("a request is pending until decided", () => {
     const a = reduceAll("s", [{ event: req }]);
-    expect(needsYou({ s: a })).toEqual([{ session: "s", perm: { id: "p1", tool: "run", title: "cargo test -p aura", options: ["allow_once", "allow_always", "reject_once"], t: 5 } }]);
+    expect(needsYou({ s: a })).toEqual([{ session: "s", perm: { id: "p1", tool: "run", title: "cargo test -p muster", options: ["allow_once", "allow_always", "reject_once"], t: 5 } }]);
     const b = reduceEvent(a, { session: "s", t: 6, type: "permission_decided", id: "p1", option: "allow_once", by: "user" });
     expect(needsYou({ s: b })).toEqual([]);
     expect(b.decided).toEqual([{ id: "p1", option: "allow_once", by: "user" }]);
@@ -152,10 +152,10 @@ describe("diff", () => {
 
 describe("usage semantics", () => {
   const base = { session: "s", t: 0 } as const;
-  const usage = (t: number, o: Partial<Extract<AuraEvent, { type: "usage" }>>): AuraEvent =>
-    ({ ...base, t, type: "usage", input: null, output: null, thought: null, cache_read: null, cache_write: null, context_used: null, context_size: null, cost_usd: null, source: "stream", ...o }) as AuraEvent;
-  const user = (t: number): AuraEvent => ({ ...base, t, type: "user_prompt", text: "go" }) as AuraEvent;
-  const end = (t: number): AuraEvent => ({ ...base, t, type: "turn_end", stop_reason: "end_turn", duration_ms: 5 }) as AuraEvent;
+  const usage = (t: number, o: Partial<Extract<MusterEvent, { type: "usage" }>>): MusterEvent =>
+    ({ ...base, t, type: "usage", input: null, output: null, thought: null, cache_read: null, cache_write: null, context_used: null, context_size: null, cost_usd: null, source: "stream", ...o }) as MusterEvent;
+  const user = (t: number): MusterEvent => ({ ...base, t, type: "user_prompt", text: "go" }) as MusterEvent;
+  const end = (t: number): MusterEvent => ({ ...base, t, type: "turn_end", stop_reason: "end_turn", duration_ms: 5 }) as MusterEvent;
 
   it("replaces populated fields (cumulative snapshots) and never adds them", () => {
     const s = reduceAll("s", [user(0), usage(1, { input: 3, output: 5, cache_read: 100 }), usage(2, { output: 10 }), usage(3, { input: 4, output: 10 })].map((event, i) => ({ seq: i + 1, event })));
@@ -191,7 +191,7 @@ describe("usage semantics", () => {
   });
 
   it("the compaction point is the agent's own report, not a fixed 80%", () => {
-    const snap = (at: number | null, max: number): AuraEvent => ({ ...base, t: 9, type: "context_usage", snapshot: { autocompact_threshold: at, max } } as never);
+    const snap = (at: number | null, max: number): MusterEvent => ({ ...base, t: 9, type: "context_usage", snapshot: { autocompact_threshold: at, max } } as never);
     expect(reduceAll("s", [{ seq: 1, event: user(0) }]).compactAt).toBeNull();
     expect(reduceAll("s", [{ seq: 1, event: snap(967_000, 1_000_000) }]).compactAt).toBeCloseTo(0.967);
     expect(reduceAll("s", [{ seq: 1, event: snap(null, 1_000_000) }]).compactAt).toBeNull();
@@ -233,11 +233,11 @@ describe("usage semantics", () => {
 
 describe("the session's context bar (Astra review #8, #9)", () => {
   const base = { session: "s", t: 0 } as const;
-  const user = (t: number): AuraEvent => ({ ...base, t, type: "user_prompt", text: "go" }) as AuraEvent;
-  const usage = (t: number, used: number, cache: number | null = null): AuraEvent => ({ ...base, t, type: "usage", input: 1, output: 1, thought: null, cache_read: cache, cache_write: null, context_used: used, context_size: 1_000_000, context_cache_read: cache, cost_usd: null, source: "stream" }) as AuraEvent;
-  const chunk = (t: number): AuraEvent => ({ ...base, t, type: "chunk", role: "agent", text: "more words " }) as AuraEvent;
-  const compaction = (t: number, before: number, after: number): AuraEvent => ({ ...base, t, type: "compaction", before, after }) as AuraEvent;
-  const end = (t: number): AuraEvent => ({ ...base, t, type: "turn_end", stop_reason: "end_turn", duration_ms: 5 }) as AuraEvent;
+  const user = (t: number): MusterEvent => ({ ...base, t, type: "user_prompt", text: "go" }) as MusterEvent;
+  const usage = (t: number, used: number, cache: number | null = null): MusterEvent => ({ ...base, t, type: "usage", input: 1, output: 1, thought: null, cache_read: cache, cache_write: null, context_used: used, context_size: 1_000_000, context_cache_read: cache, cost_usd: null, source: "stream" }) as MusterEvent;
+  const chunk = (t: number): MusterEvent => ({ ...base, t, type: "chunk", role: "agent", text: "more words " }) as MusterEvent;
+  const compaction = (t: number, before: number, after: number): MusterEvent => ({ ...base, t, type: "compaction", before, after }) as MusterEvent;
+  const end = (t: number): MusterEvent => ({ ...base, t, type: "turn_end", stop_reason: "end_turn", duration_ms: 5 }) as MusterEvent;
 
   it("#8: after a compaction the tape adds up to the new total and the cache is gone", () => {
     const s = reduceAll("s", [{ event: user(0) }, { event: usage(1, 80_000, 70_000) }, { event: compaction(2, 80_000, 10_000) }]);
@@ -265,14 +265,14 @@ describe("the session's context bar (Astra review #8, #9)", () => {
 describe("folded bar and panel agree on the cache (seen on a real Claude-via-rocco session)", () => {
   it("a repeat of the last call's context (Claude's result row, a turn sum in cache_read) keeps that call's own cache read", () => {
     const base = { session: "s", t: 0 } as const;
-    const u = (t: number, used: number, cache: number): AuraEvent => ({ ...base, t, type: "usage", input: 1, output: 1, thought: null, cache_read: cache, cache_write: null, context_used: used, context_size: 1_000_000, cost_usd: null, source: "stream" }) as AuraEvent;
-    const s = reduceAll("s", [{ event: { ...base, t: 0, type: "user_prompt", text: "go" } as AuraEvent }, { event: u(1, 48_764, 48_617) }, { event: u(2, 48_805, 48_763) }, { event: u(3, 48_805, 192_921) }]);
+    const u = (t: number, used: number, cache: number): MusterEvent => ({ ...base, t, type: "usage", input: 1, output: 1, thought: null, cache_read: cache, cache_write: null, context_used: used, context_size: 1_000_000, cost_usd: null, source: "stream" }) as MusterEvent;
+    const s = reduceAll("s", [{ event: { ...base, t: 0, type: "user_prompt", text: "go" } as MusterEvent }, { event: u(1, 48_764, 48_617) }, { event: u(2, 48_805, 48_763) }, { event: u(3, 48_805, 192_921) }]);
     expect(s.cacheRead).toBe(48_763);
   });
 });
 
 describe("context version rows", () => {
-  const ev = (o: Record<string, unknown>) => ({ session: "s", ...o }) as AuraEvent;
+  const ev = (o: Record<string, unknown>) => ({ session: "s", ...o }) as MusterEvent;
   const init = (t: number) => ev({ t, type: "session_started", agent: "claude", build: "standard", route: null, model_reported: "m", agent_session_id: "a", capabilities: null });
   const ver = (t: number, n: number, via: string) => ev({ t, type: "context_version", n, reason: "apply", summary: `v${n}`, applied_via: via, total_before: null, total_after: null });
   const turn = (t: number, text: string) => [ev({ t, type: "user_prompt", text }), ev({ t: t + 2, type: "chunk", role: "agent", text: `answer ${text}` }), ev({ t: t + 3, type: "message_end", role: "agent" }), ev({ t: t + 4, type: "turn_end", duration_ms: 4, stop_reason: "end_turn" })];

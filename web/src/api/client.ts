@@ -1,5 +1,5 @@
 // The one module that talks to the server: REST under /api/v1, WebSocket at /ws.
-// Same-origin cookies carry the session; every write carries `X-Aura: 1`.
+// Same-origin cookies carry the session; every write carries `X-Muster: 1`.
 import { KEEP_ENDED } from "../state/history";
 import { parseServerTimingDur, recordApiTiming } from "../state/perfMonitor";
 import { normalizeEvents } from "./normalize";
@@ -77,7 +77,7 @@ function req<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T
 
 async function send<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (method !== "GET") headers["X-Aura"] = "1";
+  if (method !== "GET") headers["X-Muster"] = "1";
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const res = await fetch(`${BASE}${path}`, {
@@ -149,7 +149,7 @@ export function resetEventsPrefetch(): void {
   read = [];
 }
 
-// ---- route normalisation: the contract shape, or the raw `aura routes --json` shape -------------
+// ---- route normalisation: the contract shape, or the raw `muster routes --json` shape -------------
 
 interface RawRoute {
   id: string;

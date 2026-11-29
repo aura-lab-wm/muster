@@ -79,7 +79,7 @@ describe("context view model", () => {
     expect(pctText(13.4)).toBe("13%");
   });
 
-  it("an aura-built view (Codex) has the same model shape: one In context row, no compaction, tools, configured MCP", () => {
+  it("an muster-built view (Codex) has the same model shape: one In context row, no compaction, tools, configured MCP", () => {
     const c = contextModel(codex)!;
     expect(c.stack.map((r) => [r.id, r.tokens])).toEqual([["in_context", 61200]]);
     expect(c.compaction).toBe(false);
@@ -208,7 +208,7 @@ describe("hostile numbers from the server", () => {
 });
 
 describe("tool tokens", () => {
-  it("are aura's estimates, marked, for an agent that reports none per tool", () => {
+  it("are muster's estimates, marked, for an agent that reports none per tool", () => {
     const l = codex.latest!;
     const v: ContextView = { ...codex, latest: { ...l, messages: { ...l.messages, tools_by_type: [] }, tool_calls: [
       { name: "shell", calls: 2, call_tokens: 30, result_tokens: 470, est: true },
@@ -220,10 +220,10 @@ describe("tool tokens", () => {
     expect(m.toolsTokens).toBe(600);
     expect(m.tools.map((t) => [t.label, t.calls, t.tokens, t.est])).toEqual([["shell", 2, 500, true], ["MCP · fake_docs", 1, 100, true]]);
   });
-  it("keeps per-call estimates when Aura also filled the message breakdown", () => {
+  it("keeps per-call estimates when Muster also filled the message breakdown", () => {
     const l = codex.latest!;
     const v: ContextView = {
-      ...codex, origins: { tools: "aura" }, latest: {
+      ...codex, origins: { tools: "muster" }, latest: {
         ...l, messages: { ...l.messages, tools_by_type: [{ name: "shell", tokens: 80 }] },
         tool_calls: [{ name: "shell", calls: 1, call_tokens: 5, result_tokens: 101, est: true }],
       },
@@ -342,7 +342,7 @@ describe("figures and notes", () => {
   });
   it("says where a section's numbers came from (contract C2), and nothing without origins", () => {
     expect(sourceNote("agent", "Codex")).toBe("from Codex");
-    expect(sourceNote("aura", "Codex")).toBe("Partita estimate");
+    expect(sourceNote("muster", "Codex")).toBe("Muster estimate");
     expect(sourceNote("none", "Codex")).toBe("not reported by Codex");
     expect(sourceNote(undefined, "Codex")).toBeNull();
   });

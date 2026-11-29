@@ -1,5 +1,5 @@
-/* aura-ai · Console — the ONE source of truth for colour and type on every Console artboard.
-   Rules: neutrals carry structure; AURA green = live / healthy / selected / positive; orange = needs you
+/* muster · Console — the ONE source of truth for colour and type on every Console artboard.
+   Rules: neutrals carry structure; Muster green = live / healthy / selected / positive; orange = needs you
    and the compaction limit, nothing else; billing chips are one muted family; data series are neutral
    ink bars with green for the live item; code is always Menlo. */
 
@@ -29,7 +29,7 @@
   --accent-fill: #0b7a4b;     /* filled buttons */
   --on-accent: #ffffff;
   --accent-bg: #10241b;       /* selected/positive tint */
-  --cache: #7fcdb4;           /* cache series (AURA arc mint) */
+  --cache: #7fcdb4;           /* cache series (Muster arc mint) */
   --attn: #f08a4b;            /* needs you, compaction limit */
   --attn-fill: #b8460f; --on-attn: #ffffff;
   --attn-bg: #26170e;

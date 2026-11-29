@@ -13,7 +13,7 @@ describe("the Context button", () => {
   it("opens a named popup window in a browser", () => {
     const assign = vi.fn(); const open = vi.fn();
     contextOpener("browser", { assign, open })(ID);
-    expect(open).toHaveBeenCalledWith(`/#/context/${ID}`, `aura-context-${ID}`, "popup,width=1280,height=860");
+    expect(open).toHaveBeenCalledWith(`/#/context/${ID}`, `muster-context-${ID}`, "popup,width=1280,height=860");
     expect(assign).not.toHaveBeenCalled();
   });
   it("never sends a non-UUID id to the shell: it falls back to the browser window", () => {

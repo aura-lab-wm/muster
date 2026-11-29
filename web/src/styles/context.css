@@ -1,7 +1,7 @@
 /* The context window as a core sample: the Context window (screens/Context.tsx) and the session's expandable context
    bar (screens/Sessions.tsx Tape + screens/context/CorePanel.tsx) draw the same pieces (screens/context/Strata.tsx).
-   Tokens only from styles/tokens.css. Solid = measured by the agent, hatched = AURA's estimate; mint/teal = how full
-   and the cache; --attn (orange) = compaction & pending attention; AURA green (--accent) = live & active in force.
+   Tokens only from styles/tokens.css. Solid = measured by the agent, hatched = Muster's estimate; mint/teal = how full
+   and the cache; --attn (orange) = compaction & pending attention; Muster green (--accent) = live & active in force.
    No grey fills: tracks are hairlines, hatches sit on tinted grounds. */
 
 /* ---- shared strata: the core's fills, swatches, the tape ---------------------------------------------------- */

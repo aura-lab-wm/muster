@@ -6,12 +6,12 @@ headless_args = ["--profile", "acp"]
 gateway = true
 # The rocco group is reached through DSH's own provider, so it is not listed twice.
 gateway_skip_groups = ["rocco"]
-# DSH's shipped default model is not trusted. aura starts DSH only on a route the user picks: a
+# DSH's shipped default model is not trusted. muster starts DSH only on a route the user picks: a
 # per-session patch overlay makes that route the default, the ACP driver confirms the model before
 # any prompt (a failed or mismatched switch fails the start), and banned routes are never listed.
 route_required = true
 notes = [
-  "`dsh --profile acp` creates ~/.dsh/profiles/acp (a stub user layer) on first use; aura passes the route through `--patch`, so that profile is never edited.",
+  "`dsh --profile acp` creates ~/.dsh/profiles/acp (a stub user layer) on first use; muster passes the route through `--patch`, so that profile is never edited.",
 ]
 
 [binary]
@@ -28,12 +28,12 @@ description = "DSH {version}, as installed"
 via = "/opt/homebrew/bin/dsh -> the dsh package bin.js"
 proof = "PROVEN 2026-11-14: `dsh --profile acp --help` = Serve automation clients over Agent Client Protocol stdio"
 
-# What DSH loads into its context window by itself, for aura's fill-in (aura_core::ctxderive). aura
-# runs DSH with DSH_HOME = <aura home>/dsh-home and DSH_AGENTS_HOME = <that>/agents (dshpin::pinned_env).
+# What DSH loads into its context window by itself, for muster's fill-in (muster_core::ctxderive). muster
+# runs DSH with DSH_HOME = <muster home>/dsh-home and DSH_AGENTS_HOME = <that>/agents (dshpin::pinned_env).
 [context]
-memory_user = ["{aura}/dsh-home/AGENTS.md", "{aura}/dsh-home/agents/AGENTS.md"]
+memory_user = ["{muster}/dsh-home/AGENTS.md", "{muster}/dsh-home/agents/AGENTS.md"]
 memory_project = ["AGENTS.md", "CLAUDE.md", "AGENTS.local.md", "CLAUDE.local.md"]
 walk = "root-to-cwd"
 memory_project_max_bytes = 65536
-skills = [".dsh/skills", ".agents/skills", "{aura}/dsh-home/skills", "{aura}/dsh-home/agents/skills"]
-proof = "PROVEN 2026-11-16 from the installed dsh package's READMEs: dsh-agent-instructions ($DSH_HOME/AGENTS.md, then <agentsHome>/AGENTS.md; AGENTS.md, CLAUDE.md, AGENTS.local.md, CLAUDE.local.md from the .git root down to the cwd; maxBytes 65,536 per chain in dsh-base) and dsh-skill-filesystem (<projectRoot>/.dsh/skills, <projectRoot>/.agents/skills, <dshHome>/skills, <agentsHome>/skills). MCP servers and compaction thresholds live in profile patch rows, which aura does not read, so none."
+skills = [".dsh/skills", ".agents/skills", "{muster}/dsh-home/skills", "{muster}/dsh-home/agents/skills"]
+proof = "PROVEN 2026-11-16 from the installed dsh package's READMEs: dsh-agent-instructions ($DSH_HOME/AGENTS.md, then <agentsHome>/AGENTS.md; AGENTS.md, CLAUDE.md, AGENTS.local.md, CLAUDE.local.md from the .git root down to the cwd; maxBytes 65,536 per chain in dsh-base) and dsh-skill-filesystem (<projectRoot>/.dsh/skills, <projectRoot>/.agents/skills, <dshHome>/skills, <agentsHome>/skills). MCP servers and compaction thresholds live in profile patch rows, which muster does not read, so none."

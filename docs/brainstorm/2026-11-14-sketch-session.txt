@@ -1,8 +1,8 @@
-╭─ aura ── 1 claude · Opus 5.5 ● ── 2 codex · astra ◐ ── 3 grok · 4.7 ✓ ── + ─────────── ~/Projects/aura-ai · main ─╮
+╭─ muster ── 1 claude · Opus 5.5 ● ── 2 codex · astra ◐ ── 3 grok · 4.7 ✓ ── + ─────────── ~/Projects/muster · main ─╮
 │ Claude Code 2.1.325 · standard · Opus 5.5 [1M] · subscription                    │ CONTEXT                        │
 │                                                                                  │ ▓▓░░░░░░░░ 21%  214k / 1M      │
 │ ▌ you                                                                            │ cache HOT · 212k read          │
-│   Add a --json flag to `aura agents` and cover it with a test.                   │                                │
+│   Add a --json flag to `muster agents` and cover it with a test.                   │                                │
 │                                                                                  │ THIS TURN                      │
 │ ● claude                                                                         │ in 4 · out 1.5k · 38 tok/s     │
 │   I'll add the flag in cli.rs, then a snapshot test.                             │ first token 0.9 s              │

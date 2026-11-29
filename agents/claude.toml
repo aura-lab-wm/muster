@@ -50,7 +50,7 @@ where = "Anthropic plan"
 billing = "subscription"
 source = "Claude Code --model alias"
 
-# A friendly id for the same alias: `aura run claude --route haiku-5.5` passes `--model haiku`.
+# A friendly id for the same alias: `muster run claude --route haiku-5.5` passes `--model haiku`.
 # PROVEN 2026-11-14: `--model haiku` reports claude-haiku-5-5 in system/init.
 [[plan_routes]]
 id = "haiku-5.5"
@@ -61,7 +61,7 @@ model_arg = "haiku"
 source = "Claude Code --model alias haiku; live: init.model = claude-haiku-5-5"
 
 # The one build every install has. Launchers that exist on one machine (a wrapper script, a
-# second settings file) go in the user's overlay, <aura home>/agents.local.toml: see
+# second settings file) go in the user's overlay, <muster home>/agents.local.toml: see
 # docs/examples/agents.local.toml.
 [[builds]]
 name = "standard"

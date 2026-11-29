@@ -1,7 +1,7 @@
 // Event -> state reducers. Pure functions: no clock, no I/O. The transcript, the timed trace table,
 // per-turn usage (the context tape), pending permissions (the needs-you inbox), the plan and the
 // changes all derive from the normalized event stream.
-import type { AuraEvent, PermOption, PlanEntry, ToolKind, ToolStatus } from "../api/types";
+import type { MusterEvent, PermOption, PlanEntry, ToolKind, ToolStatus } from "../api/types";
 import { buildDiffView, type DiffView } from "./diff";
 import { cloneLive, familyOf, newLive, perCallDriver, report, reportIsPerCall, streamText, streamTool, view, type Family, type Kind, type LiveCount, type LiveView } from "./tokest";
 
@@ -30,7 +30,7 @@ export type Item =
   | { k: "trace"; turn: number; rows: TraceRow[] }
   | { k: "diff"; turn: number; rowId: string; diff: DiffView }
   | { k: "note"; turn: number; level: string; text: string; t?: number; seq?: number }
-  /** aura changed the agent's context: version `n` is in force from here (a horizon in the transcript). */
+  /** muster changed the agent's context: version `n` is in force from here (a horizon in the transcript). */
   | { k: "version"; turn: number; n: number; summary: string; via: string; from: number | null; t?: number; seq?: number };
 
 export interface TurnUsage {
@@ -307,12 +307,12 @@ function cloneState(prev: SessionState): SessionState {
 }
 
 /** Reduce one event into a new state; `prev` is left untouched. */
-export function reduceEvent(prev: SessionState, ev: AuraEvent, seq?: number): SessionState {
+export function reduceEvent(prev: SessionState, ev: MusterEvent, seq?: number): SessionState {
   return applyEvent(cloneState(prev), ev, seq, new Set<object>());
 }
 
 /** Mutating core with copy-on-write on items/turns, used directly when replaying a batch or whole log. */
-export function applyEvent(s: SessionState, ev: AuraEvent, seq?: number, cloned: Set<object> = new Set<object>()): SessionState {
+export function applyEvent(s: SessionState, ev: MusterEvent, seq?: number, cloned: Set<object> = new Set<object>()): SessionState {
   if (seq !== undefined) s.lastSeq = Math.max(s.lastSeq, seq);
   // The marker a full transcript file ends with: it has no clock and is not an agent event.
   if ((ev.type as string) === "log_truncated") {
@@ -600,14 +600,14 @@ export function applyEvent(s: SessionState, ev: AuraEvent, seq?: number, cloned:
 }
 
 /** Apply a batch of events to `from`, cloning each touched tail item/turn at most once across the entire batch. */
-export function applyBatch(from: SessionState, events: { seq?: number; event: AuraEvent }[]): SessionState {
+export function applyBatch(from: SessionState, events: { seq?: number; event: MusterEvent }[]): SessionState {
   const cloned = new Set<object>();
   let s = cloneState(from);
   for (const e of events) s = applyEvent(s, e.event, e.seq, cloned);
   return s;
 }
 
-export function reduceAll(id: string, events: { seq?: number; event: AuraEvent }[], from: SessionState = initSession(id)): SessionState {
+export function reduceAll(id: string, events: { seq?: number; event: MusterEvent }[], from: SessionState = initSession(id)): SessionState {
   return applyBatch(from, events);
 }
 

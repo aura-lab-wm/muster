@@ -21,7 +21,7 @@ const long = (): ContextView => {
 /** An agent that reports no window and no series (Grok, old transcript). */
 const blind = (): ContextView => {
   const l = view.latest!;
-  return { ...view, origin: "aura", origins: { total: "aura", categories: "aura", window: "none", compaction: "none", messages: "aura" }, series: [],
+  return { ...view, origin: "muster", origins: { total: "muster", categories: "muster", window: "none", compaction: "none", messages: "muster" }, series: [],
     latest: { ...l, total: 23_315, max: 0, autocompact_threshold: null, categories: [
       { id: "memory_files", name: "Memory files", tokens: 8771, kind: "used" }, { id: "skills", name: "Skills", tokens: 6630, kind: "used" },
       { id: "custom_agents", name: "Custom agents", tokens: 50, kind: "used" }, { id: "messages", name: "Messages", tokens: 7864, kind: "used" }] } };

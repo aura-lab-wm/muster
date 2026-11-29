@@ -1,4 +1,4 @@
-// Rendering smoothness, headless: the REAL `aura web` with a fake ACP agent (e2e/perf-agent.py), a seeded
+// Rendering smoothness, headless: the REAL `muster web` with a fake ACP agent (e2e/perf-agent.py), a seeded
 // session of PERF_TURNS (default 300) short turns, then these measurements in headless Chromium (playwright-core), each
 // in a fresh context (cold cache) with the CPU throttled (PERF_CPU, default 6x) so the numbers have room to move.
 //   load       first contentful paint, the Sessions screen interactive (composer + transcript), JS bytes, layout shift
@@ -17,16 +17,16 @@
 //   type       PERF_KEYS keystrokes into the composer, one every 70 ms (held 30 ms): keydown to the next painted frame, and
 //              the main-thread work each key costs
 //   typestream the same while a CHUNKS-chunk reply streams in (the reader types the next message as the model writes)
-// PERF_ONLY=a,b runs only those sections. PERF_HOME=<a COPY of an aura home> measures real history instead of the
+// PERF_ONLY=a,b runs only those sections. PERF_HOME=<a COPY of an muster home> measures real history instead of the
 // seeded session: the longest session there (or PERF_SESSION) is the one opened, and a small live fake session
 // (PERF_LIVE_TURNS turns) is started beside it for the typing sections; stream and typestream are skipped.
-// Usage: cargo build -p aura && (cd web && npm ci && npm run build) && cargo build -p aura &&
-//        PERF_OUT=/abs/out.json node web/e2e/perf.mjs      (AURA_BIN=<binary> picks another build)
+// Usage: cargo build -p muster && (cd web && npm ci && npm run build) && cargo build -p muster &&
+//        PERF_OUT=/abs/out.json node web/e2e/perf.mjs      (MUSTER_BIN=<binary> picks another build)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright-core";
-import { startAura, stopAura, chromePath, git, root, here, PY } from "./lib.mjs";
+import { startMuster, stopMuster, chromePath, git, root, here, PY } from "./lib.mjs";
 
 const OUT = process.env.PERF_OUT;
 const CPU = Number(process.env.PERF_CPU || 6);
@@ -41,16 +41,16 @@ const KEYS = Number(process.env.PERF_KEYS || 60);
 const LIVE_TURNS = Number(process.env.PERF_LIVE_TURNS || 30);
 const RUNS = Number(process.env.PERF_RUNS || 1);
 
-const repo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-perf-repo-"));
-const home = REAL || fs.mkdtempSync(path.join(os.tmpdir(), "aura-perf-home-"));
+const repo = fs.mkdtempSync(path.join(os.tmpdir(), "muster-perf-repo-"));
+const home = REAL || fs.mkdtempSync(path.join(os.tmpdir(), "muster-perf-home-"));
 git(repo, "init", "-q", "-b", "main");
 fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
 git(repo, "add", "-A");
 git(repo, "commit", "-q", "-m", "init");
 
 const agent = path.join(here, "perf-agent.py");
-const aura = await startAura({
-  cwd: repo, stub: ["grok"], env: { AURA_HOME: home },
+const muster = await startMuster({
+  cwd: repo, stub: ["grok"], env: { MUSTER_HOME: home },
   args: ["--test-argv", `grok=${JSON.stringify([PY, agent, "perf"])}`],
 });
 
@@ -137,7 +137,7 @@ async function fresh(browser, url, { throttle = true, profile = false } = {}) {
   return { ctx, page, cdp, errors };
 }
 
-const post = (page, p, body) => page.evaluate(([p, body]) => fetch(`/api/v1${p}`, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) }).then((r) => r.json()), [p, body]);
+const post = (page, p, body) => page.evaluate(([p, body]) => fetch(`/api/v1${p}`, { method: "POST", headers: { "X-Muster": "1", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) }).then((r) => r.json()), [p, body]);
 const get = (page, p) => page.evaluate((p) => fetch(`/api/v1${p}`).then((r) => r.json()), p);
 async function idle(page, sid, turns) {
   for (let i = 0; i < 20000; i++) {
@@ -154,7 +154,7 @@ const result = { cpuThrottle: CPU, turns: TURNS, chunks: CHUNKS, runs: RUNS, whe
 try {
   // ---- seed (not measured, no throttle): one session, TURNS short turns, then a second small one -------------------------------
   // With PERF_HOME (real history) the longest stored session is the one measured, and a small live fake session is added.
-  const seed = await fresh(browser, aura.url, { throttle: false });
+  const seed = await fresh(browser, muster.url, { throttle: false });
   await seed.page.waitForLoadState("networkidle");
   const mk = async () => (await post(seed.page, "/sessions", { agent: "grok", build: "default", route: "grok-4.7", cwd: repo, permission: "bypass" })).id;
   const fill = async (id, turns) => {
@@ -187,8 +187,8 @@ try {
   }
   await seed.ctx.close();
   let liveTurns = REAL ? LIVE_TURNS : TURNS; // turns the live session has run so far
-  const sessionUrl = `${aura.url}#/sessions/${sid}`;
-  const liveUrl = `${aura.url}#/sessions/${liveSid}`;
+  const sessionUrl = `${muster.url}#/sessions/${sid}`;
+  const liveUrl = `${muster.url}#/sessions/${liveSid}`;
   // Fleet's content is painted when a DATA row exists. ".rk-row" alone also matches the always-present header and the loading skeleton.
   const FLEET_DATA = '.rk-row[role="row"]:not(.rk-hdr) .rk-nm';
   const COMPOSER = '[aria-label="Message to the agent"]';
@@ -469,7 +469,7 @@ try {
     const SECTIONS = [["trajectory", "Trajectory"], ["history", "Context history"], ["inventory", "Latest inventory"]];
     const { ctx, page, errors } = await fresh(browser, null);
     const t0 = Date.now();
-    await page.goto(`${aura.url}#/context/${sid}`, { waitUntil: "commit" });
+    await page.goto(`${muster.url}#/context/${sid}`, { waitUntil: "commit" });
     await page.waitForSelector(".ci-tabs");
     await page.evaluate(() => window.__perf.raf2());
     const openMs = Date.now() - t0;
@@ -545,7 +545,7 @@ try {
   }
 } finally {
   await browser.close();
-  stopAura(aura.child);
+  stopMuster(muster.child);
 }
 
 /** PERF_PROFILE=1 (build with --sourcemap, SOURCEMAP_DIR=web/dist): self time per source function during the stream. */

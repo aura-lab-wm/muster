@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch per-OS and per-release download counts for AURA from GitHub Releases.
+"""Fetch per-OS and per-release download counts for Muster from GitHub Releases.
 
 Zero external dependencies (Python 3 stdlib only). Uses `GITHUB_TOKEN` or `GH_TOKEN`
 if set (otherwise queries the public GitHub REST API directly).
@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-DEFAULT_REPO = "aura-lab-wm/project-aura-ai"
+DEFAULT_REPO = "aura-lab-wm/muster"
 
 
 def resolve_token() -> str | None:
@@ -64,7 +64,7 @@ def fetch_releases(repo: str) -> list[dict]:
     url = f"https://api.github.com/repos/{repo}/releases?per_page=100"
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "aura-download-stats/1.0",
+        "User-Agent": "muster-download-stats/1.0",
     }
     token = resolve_token()
     if token:
@@ -132,7 +132,7 @@ def summarize(releases: list[dict]) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Report AURA GitHub Release download counts.")
+    parser = argparse.ArgumentParser(description="Report Muster GitHub Release download counts.")
     parser.add_argument("--repo", default=DEFAULT_REPO, help=f"GitHub repo (default: {DEFAULT_REPO})")
     parser.add_argument("--json", action="store_true", help="Emit JSON summary")
     parser.add_argument("--csv", action="store_true", help="Emit CSV rows (one per release)")
@@ -161,7 +161,7 @@ def main() -> int:
             ])
         return 0
 
-    print(f"AURA Release Downloads · {args.repo} · {summary['checked_at']}")
+    print(f"Muster Release Downloads · {args.repo} · {summary['checked_at']}")
     print()
     if not summary["releases"]:
         print("No GitHub Releases published yet.")

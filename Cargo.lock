@@ -74,79 +74,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
-name = "aura"
-version = "0.9.0"
-dependencies = [
- "anyhow",
- "aura-core",
- "aura-drivers",
- "aura-server",
- "clap",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "aura-core"
-version = "0.9.0"
-dependencies = [
- "anyhow",
- "libc",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2",
- "tempfile",
- "toml",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "aura-drivers"
-version = "0.9.0"
-dependencies = [
- "anyhow",
- "aura-core",
- "libc",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "toml",
-]
-
-[[package]]
-name = "aura-server"
-version = "0.9.0"
-dependencies = [
- "anyhow",
- "aura-core",
- "aura-drivers",
- "axum",
- "chrono",
- "futures-util",
- "getrandom 0.2.17",
- "libc",
- "mime_guess",
- "reqwest",
- "rust-embed",
- "same-file",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2",
- "tempfile",
- "tokio",
- "tokio-tungstenite 0.26.2",
- "toml",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -872,6 +799,79 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "muster"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "muster-core",
+ "muster-drivers",
+ "muster-server",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "muster-core"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "tempfile",
+ "toml",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "muster-drivers"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "muster-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "muster-server"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "futures-util",
+ "getrandom 0.2.17",
+ "libc",
+ "mime_guess",
+ "muster-core",
+ "muster-drivers",
+ "reqwest",
+ "rust-embed",
+ "same-file",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "toml",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

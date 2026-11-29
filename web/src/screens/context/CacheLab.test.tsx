@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { CacheTimelineEvent } from "../../api/types";
 import { CallComposition, layerHeading, rootCauseNote, simulatorMessage } from "./CacheLab";
 
-// The server's event for the first call of web/e2e/tokens-agent.py (crates/aura-server/tests/call_cache.rs checks the
+// The server's event for the first call of web/e2e/tokens-agent.py (crates/muster-server/tests/call_cache.rs checks the
 // server gives exactly this): Claude reported 9,000 read, 200 written, 5 uncached.
 const fixtureCall: CacheTimelineEvent = {
   seq: 0, turn: 1, ts_ms: 1_000, kind: "cache_hit", label: "Cache Hit", detail: "9000 cached / 9205 total (97.8% hit)",

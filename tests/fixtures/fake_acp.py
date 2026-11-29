@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""A fake ACP agent for aura's probe tests. Mode is argv[1]:
+"""A fake ACP agent for muster's probe tests. Mode is argv[1]:
   ok        answers initialize, exits when stdin closes
   garbage   prints non-JSON lines before the first frame, then behaves like ok
   hang      reads stdin and never answers
-  fsreq     calls fs/read_text_file on aura right after initialize, records aura's reply
+  fsreq     calls fs/read_text_file on muster right after initialize, records muster's reply
   banned    answers with an agentInfo whose name is argv[3]
   stubborn  answers, then ignores stdin close and sleeps (must be killed)
   authreq   answers initialize with an error
-Pass the log path as argv[2] (per child, never via the environment) to record what aura sent (one JSON line per message) and the reply to fsreq.
+Pass the log path as argv[2] (per child, never via the environment) to record what muster sent (one JSON line per message) and the reply to fsreq.
 """
 import json, os, sys, time
-# Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
+# Windows would translate "\n" to "\r\n" on stdout; muster's line protocol is "\n".
 sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "ok"

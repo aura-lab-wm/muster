@@ -2,14 +2,14 @@
 """A fake ACP agent that plays full turns. argv[1] = mode, argv[2] = log path (per child, never env).
 
   turn      thought + message chunks, a tool call with output and a diff, a plan, usage_update,
-            an unknown vendor notification, an fs request aura must refuse, then the prompt result
-  perm      like turn, but asks session/request_permission first and reports what aura chose
+            an unknown vendor notification, an fs request muster must refuse, then the prompt result
+  perm      like turn, but asks session/request_permission first and reports what muster chose
   nousage   like turn but sends no usage_update and puts token counts in the prompt result _meta
   crash     one chunk, then dies mid-turn (exit 7)
   hang      one chunk, then waits; session/cancel ends the turn with stopReason cancelled
   autherr   session/new answers an auth error
-  authreq   session/new answers "Authentication required" (a sign-in failure aura records)
-  envecho   reports AURA_TEST_LAUNCH_ENV (or "unset") as its agentInfo version and as the one model it offers
+  authreq   session/new answers "Authentication required" (a sign-in failure muster records)
+  envecho   reports MUSTER_TEST_LAUNCH_ENV (or "unset") as its agentInfo version and as the one model it offers
   secreterr session/new answers an error that echoes fake credentials
   initerr   initialize answers an error that echoes fake credentials (header, camelCase field, array value)
   nomodel   session/new reports no model
@@ -61,7 +61,7 @@
   metaban   like turn, but the prompt starts with an available_models_update (no current id) naming fake-model-1 with a display name carrying argv[3]
   metaban2  like turn, but the prompt starts with a current_model_update naming fake-model-2 (allowed), then an
             available_models_update (no current id) naming fake-model-2 with a display name carrying argv[3]
-  setlate   (plain agent) session/set_model answers ok, but 3 s late (the agent applies it; aura has stopped waiting)
+  setlate   (plain agent) session/set_model answers ok, but 3 s late (the agent applies it; muster has stopped waiting)
   setother  (plain agent) session/set_model answers ok but its reply names fake-model-9 as the current model
   endpointban  the current model fake-model-1 carries an innocent name, but its _meta.baseUrl names argv[3] (the
             denylisted family): the agent sends it to that family's endpoint (fake-model-2 has no endpoint)
@@ -79,16 +79,16 @@ Every cfg mode also offers fake-model-3 (a second allowed model, for SetModel te
   bannedcur   the current model has an innocent id but a display name carrying argv[3] (the denylisted family)
   allbanned   every advertised model (the current one included) carries argv[3] in id and name
   deadhs    dies (exit 3) when session/new arrives, after writing to stderr
-  stubborn  like turn, but ignores stdin closing (sleeps), so aura must kill it
+  stubborn  like turn, but ignores stdin closing (sleeps), so muster must kill it
   pfstub    like stubborn, but session/prompt answers an error (the session ends in error) and the pid is written to <argv[2]>.pid
 In the plain modes (not cfg*, plaincfg*, withbanned, bannedcur, allbanned) a non-empty argv[3] is a comma-separated
 list of extra models the agent offers, as a real agent's catalogue does (the browser E2E passes "grok-4.7", the
 plan route it starts, with an empty argv[2]: no log). Without it the agent offers only fake-model-1/2, so a route
 outside them fails closed before ready.
-Every prompt is answered, so several turns work. Whatever aura writes is appended to the log.
+Every prompt is answered, so several turns work. Whatever muster writes is appended to the log.
 """
 import json, os, sys, time
-# Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
+# Windows would translate "\n" to "\r\n" on stdout; muster's line protocol is "\n".
 sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "turn"
@@ -150,7 +150,7 @@ while True:
         continue
     if m == "initialize":
         out({"jsonrpc": "2.0", "id": msg["id"], "result": {
-            "protocolVersion": 1, "agentInfo": {"name": "fake-acp", "version": os.environ.get("AURA_TEST_LAUNCH_ENV", "unset") if mode == "envecho" else "0.0.1"},
+            "protocolVersion": 1, "agentInfo": {"name": "fake-acp", "version": os.environ.get("MUSTER_TEST_LAUNCH_ENV", "unset") if mode == "envecho" else "0.0.1"},
             "agentCapabilities": dict({"loadSession": True, "promptCapabilities": {"image": False}},
                                       **({"_meta": {"refreshToken": "FAKE-RT-1"}} if mode == "initmeta" else {}))}})
     elif m == "session/new":
@@ -162,7 +162,7 @@ while True:
             out({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "auth required: refresh_token=00000000-1111-2222-3333-444444444444 then Cookie: session=fakecookievalue1; theme=x"}})
             continue
         if mode == "envecho":
-            seen = "env-" + os.environ.get("AURA_TEST_LAUNCH_ENV", "unset")
+            seen = "env-" + os.environ.get("MUSTER_TEST_LAUNCH_ENV", "unset")
             out({"jsonrpc": "2.0", "id": msg["id"], "result": {"sessionId": SID, "models": {"currentModelId": seen, "availableModels": [{"modelId": seen}]}}})
             continue
         if mode == "autherr":

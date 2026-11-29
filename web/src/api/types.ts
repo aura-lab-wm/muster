@@ -1,5 +1,5 @@
 // Types for the API contract in docs/plans/2026-11-14-step-3-web-desktop.md and the engine's
-// normalized event model (crates/aura-core/src/event.rs).
+// normalized event model (crates/muster-core/src/event.rs).
 
 export type Billing = "plan" | "metered" | "unpriced" | "free" | "gpu" | "local";
 export type Health = "ok" | "cold" | "down";
@@ -41,7 +41,7 @@ export interface BuildInfo {
   via?: string;
 }
 
-/** One entry of `aura agents --json` (`agents` array). */
+/** One entry of `muster agents --json` (`agents` array). */
 export interface AgentInfo {
   name: string;
   display?: string;
@@ -151,9 +151,9 @@ export interface UpdateStatusDoc {
   error: string | null;
   /** Where the checked download is, while one is staged. */
   staged_path?: string | null;
-  /** A restart runs the update: true only once it replaced the AppImage AURA runs from. */
+  /** A restart runs the update: true only once it replaced the AppImage Muster runs from. */
   restart_applies?: boolean;
-  /** Whether "download" can run here at all (false: a Linux AURA not started from an AppImage). */
+  /** Whether "download" can run here at all (false: a Linux Muster not started from an AppImage). */
   can_apply?: boolean;
   /** What happens with the update here, or what to do by hand (with the release page). */
   install_hint?: string | null;
@@ -232,9 +232,9 @@ export interface SessionSummary {
   status: SessionStatus;
   needs_you: boolean;
   /** `compact_at`: where the session compacts (tokens), the same value the context view uses; `compact_origin`: who
-   *  says so ("agent" = its own report, "aura" = its documented rule on the window). Absent from older servers; null when
+   *  says so ("agent" = its own report, "muster" = its documented rule on the window). Absent from older servers; null when
    *  nobody knows. */
-  context: { used: number; size: number; compact_at?: number | null; compact_origin?: "agent" | "aura" | null } | null;
+  context: { used: number; size: number; compact_at?: number | null; compact_origin?: "agent" | "muster" | null } | null;
   cost: { charged_usd: number; est_usd: number } | null;
   started_at: string;
   turns: number;
@@ -338,7 +338,7 @@ export interface PlanEntry {
   status: "pending" | "running" | "done";
 }
 
-/** Mirrors aura_core::event::ContextSnapshot (crates/aura-core/src/event.rs). */
+/** Mirrors muster_core::event::ContextSnapshot (crates/muster-core/src/event.rs). */
 export interface ContextSnapshot {
   turn: number;
   source: string;
@@ -368,8 +368,8 @@ export interface ContextSnapshot {
     tools_by_type: { name: string; tokens: number }[];
     attachments_by_type: { name: string; tokens: number }[];
   };
-  /** Calls per tool, counted by aura for every agent. `server`: the MCP server of an MCP tool. Where the agent reports no
-   *  per-tool tokens, aura's estimates (chars / 4 of what the calls sent and got back), always with `est: true`. */
+  /** Calls per tool, counted by muster for every agent. `server`: the MCP server of an MCP tool. Where the agent reports no
+   *  per-tool tokens, muster's estimates (chars / 4 of what the calls sent and got back), always with `est: true`. */
   tool_calls: { name: string; calls: number; server?: string; call_tokens?: number; result_tokens?: number; est?: boolean }[];
 }
 
@@ -433,15 +433,15 @@ export interface ContextView {
   /** Always true now: every agent gets a snapshot. Kept for older servers. */
   supported: boolean;
   /** Where `latest` comes from: "agent" (the agent's own breakdown, e.g. Claude's get_context_usage)
-   *  or "aura" (aura built it from the session's own events and the agent's config). */
-  origin: "agent" | "aura";
+   *  or "muster" (muster built it from the session's own events and the agent's config). */
+  origin: "agent" | "muster";
   /** Sections the agent does not report (e.g. ["system_prompt","memory_files","skills"]): the UI shows
    *  the same section with "not reported by <agent>", never a different layout. */
   not_reported: string[];
-  /** Where each section's numbers come from (contract C2): "agent" (the agent reported it), "aura" (aura derived it
+  /** Where each section's numbers come from (contract C2): "agent" (the agent reported it), "muster" (muster derived it
    *  from the agent's own conventions or estimated it from the session's events) or "none" (nobody knows). Sections:
    *  total, window, compaction, categories, memory, mcp, skills, agents, commands, tools, messages. Absent from older servers. */
-  origins?: Record<string, "agent" | "aura" | "none">;
+  origins?: Record<string, "agent" | "muster" | "none">;
   reason: string | null;
   latest: ContextSnapshot | null;
   series: ContextPoint[];
@@ -543,7 +543,7 @@ export interface ContextPreview {
 export type ContextItemDoc =
   | { kind: "mcp"; name: string; server: { name: string; status: string; tools: number; tokens: number }; tools: { server: string; name: string; tokens: number; loaded: boolean }[]; tools_known: boolean; instructions_tokens: number; calls: number; change: EditCap }
   | { kind: "skill" | "agent" | "command"; item: { name: string; source: string; path?: string | null; tokens?: number | null; loaded?: boolean | null; tokens_estimated?: boolean | null }; description: string | null; change: EditCap }
-  | { kind: "skills" | "agents" | "commands"; items: { name: string; source: string; tokens?: number | null; path?: string | null; loaded?: boolean | null; tokens_estimated?: boolean | null }[]; listed: boolean; list_origin?: "agent" | "aura" | "none"; count_origin?: "agent" | "aura" | "none"; count: { count: number; tokens: number } | null; change: EditCap }
+  | { kind: "skills" | "agents" | "commands"; items: { name: string; source: string; tokens?: number | null; path?: string | null; loaded?: boolean | null; tokens_estimated?: boolean | null }[]; listed: boolean; list_origin?: "agent" | "muster" | "none"; count_origin?: "agent" | "muster" | "none"; count: { count: number; tokens: number } | null; change: EditCap }
   | { kind: "memory"; file: { path: string; kind: string; tokens: number }; content: string | null; content_note: string | null; change: EditCap }
   | { kind: "system_prompt"; tokens: number | null; text: string | null; from: string | null; missing: string | null; change: EditCap };
 
@@ -577,7 +577,7 @@ interface Base {
   t: number;
 }
 
-export type AuraEvent = Base &
+export type MusterEvent = Base &
   (
     | { type: "session_started"; agent: string; build: string; route: string | null; model_reported: string | null; agent_session_id: string | null; capabilities: unknown }
     | { type: "chunk"; role: "agent" | "thought"; text: string }
@@ -623,7 +623,7 @@ export type AuraEvent = Base &
     | { type: "recording_issue"; store: string; turn: number | null; message: string }
     | { type: "log_gap"; from?: number; to?: number; dropped: number }
     | { type: "notice"; level: string; message: string }
-    /** aura changed what the agent's context holds: version `n` is in force from here (no prompt text). */
+    /** muster changed what the agent's context holds: version `n` is in force from here (no prompt text). */
     | { type: "context_version"; n: number; reason: string; restored_from?: number | null; summary: string; applied_via: string; total_before: number | null; total_after: number | null }
     | { type: "raw"; payload: unknown }
     /** Not in the engine's event table: the prompt text the user sent. The plan's WS contract does not
@@ -635,11 +635,11 @@ export type AuraEvent = Base &
 
 export interface SeqEvent {
   seq: number;
-  event: AuraEvent;
+  event: MusterEvent;
 }
 
 export type WsMessage =
-  | { type: "event"; session: string; seq: number; event: AuraEvent }
+  | { type: "event"; session: string; seq: number; event: MusterEvent }
   /** A live session's context view changed (see ContextPush). */
   | ContextPush
   | { type: "sessions"; sessions: SessionSummary[] }
@@ -660,7 +660,7 @@ export type CacheEventKind =
   /** The agent reported no cache read for the call. */
   | "unreported";
 
-/** GET /api/v1/sessions/{id}/context/cache: the server's one analysis (aura_core::cache_analysis). Every count the agent
+/** GET /api/v1/sessions/{id}/context/cache: the server's one analysis (muster_core::cache_analysis). Every count the agent
  *  did not report is null, never 0; a cost that needs an unknown is null; `cost_estimated` marks an assumed lifetime. */
 export interface CacheTimelineEvent {
   seq: number;
@@ -702,7 +702,7 @@ export interface CacheLayerBreakpoint {
   in_prefix: boolean;
 }
 
-/** The prices an analysis used (aura_core::cache_prices, the one table), in $ per million tokens. */
+/** The prices an analysis used (muster_core::cache_prices, the one table), in $ per million tokens. */
 export interface PriceInfo {
   model: string | null;
   priced_as: string | null;

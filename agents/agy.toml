@@ -33,7 +33,7 @@ format = "json-mcpServers"
 path = "~/.gemini/config/mcp_config.json"
 format = "json-mcpServers"
 
-# What Antigravity loads into its context window by itself, for aura's fill-in (aura_core::ctxderive).
+# What Antigravity loads into its context window by itself, for muster's fill-in (muster_core::ctxderive).
 [context]
 memory_user = ["~/.gemini/GEMINI.md", "~/.gemini/AGENTS.md", "~/.gemini/config/GEMINI.md", "~/.gemini/config/AGENTS.md", "~/.gemini/config/rules/*.md"]
 memory_project = ["GEMINI.md", "AGENTS.md", "root:.agents/rules/*.md", "root:.agent/rules/*.md"]

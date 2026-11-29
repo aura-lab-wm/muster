@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 export interface Stat { v: string; l: string; attn?: boolean; muted?: boolean }
 
-/** The AURA Studio page header: eyebrow, title with the key word in the accent, and the stat block on the right.
+/** The Muster Studio page header: eyebrow, title with the key word in the accent, and the stat block on the right.
  *  `lead` puts a custom block (the Money readout) before the title; `aside` replaces the stat block. */
 export function PageHead({ label, title, accent, stats, lead, aside, under, className }: { label?: string; title: string; accent: string; stats?: Stat[]; lead?: ReactNode; aside?: ReactNode; under?: ReactNode; className?: string }) {
   return (

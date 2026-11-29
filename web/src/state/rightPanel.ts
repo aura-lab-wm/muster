@@ -8,7 +8,7 @@ import type { PanelView } from "../screens/context/CorePanel";
 export type RightTab = "session" | "context";
 export const TABS: readonly RightTab[] = ["session", "context"];
 
-const KEY = "aura-right-tab";
+const KEY = "muster-right-tab";
 type Store = Pick<Storage, "getItem" | "setItem">;
 const store = (): Store | null => { try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; } };
 

@@ -1,7 +1,7 @@
 // Context edits with versions, in the Context window: the CHANGES bar (what is pending, Preview, Apply; the versions as
 // horizons v1 v2 v3) and the layer drawer that any core-sample layer or ledger row opens (the system prompt, an MCP
 // server's tools with their tokens, skills, custom agents, commands, memory files, the versions). The same bar and
-// drawers for every agent: what an agent cannot change yet says so in place. Data: crates/aura-server/src/ctxedit.rs.
+// drawers for every agent: what an agent cannot change yet says so in place. Data: crates/muster-server/src/ctxedit.rs.
 import { Suspense, lazy, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "../../api/client";
 import { useEscape } from "../../components/overlay";

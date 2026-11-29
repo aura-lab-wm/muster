@@ -1,6 +1,6 @@
 //! The local server the window talks to, and the only place that knows which one it is.
 //!
-//! * feature `with-server`: `aura_server::start` runs in this process on 127.0.0.1, port 0.
+//! * feature `with-server`: `muster_server::start` runs in this process on 127.0.0.1, port 0.
 //! * default: a tiny loopback listener serves the static placeholder page, so the window (and
 //!   `--selftest`) behave the same in both builds: one `http://127.0.0.1:<port>/` origin.
 
@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 pub struct Running {
     pub addr: SocketAddr,
     pub token: String,
-    /// True when this is the real aura-server, false for the placeholder page.
+    /// True when this is the real muster-server, false for the placeholder page.
     pub real: bool,
     inner: imp::Inner,
 }
@@ -62,7 +62,7 @@ mod imp {
 
     pub struct Inner {
         rt: tokio::runtime::Runtime,
-        handle: aura_server::ServerHandle,
+        handle: muster_server::ServerHandle,
     }
 
     pub fn start() -> Result<Running, String> {
@@ -77,11 +77,11 @@ mod imp {
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let mut cfg = aura_server::ServerConfig::new(home);
+        let mut cfg = muster_server::ServerConfig::new(home);
         cfg.port = 0; // a free port, never the browser front door's 3108
         let (addr, token, handle) = rt
-            .block_on(aura_server::start(cfg))
-            .map_err(|e| format!("cannot start aura-server: {e:#}"))?;
+            .block_on(muster_server::start(cfg))
+            .map_err(|e| format!("cannot start muster-server: {e:#}"))?;
         Ok(Running {
             addr,
             token,

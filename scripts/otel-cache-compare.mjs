@@ -1,4 +1,4 @@
-// Compare a capture made by scripts/otel-cache-check.mjs: Partita's per-call numbers against
+// Compare a capture made by scripts/otel-cache-check.mjs: Muster's per-call numbers against
 // Claude Code's api_request events. Usage: node scripts/otel-cache-compare.mjs <out dir>
 // Writes <out>/report.md (no identity attributes: user.*, organization.id, session ids are dropped).
 import fs from "node:fs";
@@ -26,7 +26,7 @@ otel.sort((x, y) => x["event.sequence"] - y["event.sequence"]);
 const mainScope = (a) => (a.query_source === "sdk" || a.query_source === "repl_main_thread") && a.agent_id === undefined && a.parent_agent_id === undefined;
 const main = otel.filter(mainScope), other = otel.filter((a) => !mainScope(a));
 
-// Partita side: the per-call usage rows (context_input present) are the inspector's input; the
+// Muster side: the per-call usage rows (context_input present) are the inspector's input; the
 // row without it is Claude's per-turn result total.
 const evs = rd("events.json").events;
 const calls = evs.filter((e) => e.type === "usage" && e.context_input !== null && e.context_input !== undefined).sort((a, b) => a.seq - b.seq);
@@ -51,7 +51,7 @@ const fields = [
 ];
 const mism = Object.fromEntries(fields.map(([k]) => [k, 0]));
 const M = 1e6;
-let md = `# Partita cache inspector vs Claude Code OpenTelemetry\n\n`;
+let md = `# Muster cache inspector vs Claude Code OpenTelemetry\n\n`;
 md += `Claude Code ${ccVersion}; session model ${insp.model}; ${main.length} main-thread api_request events, ${ie.length} inspector calls, ${other.length} events outside the main thread.\n\n`;
 md += `## Per call (inspector / OTel; = when equal)\n\n| # | request_id | uncached in | output | cache read | cache write | 1h write | 5m write | OTel cost USD | rebuilt cost USD | implied output USD/Mtok |\n|---|---|---|---|---|---|---|---|---|---|---|\n`;
 const implied = [];
@@ -80,7 +80,7 @@ md += `- Rates Claude Code uses are not published in the event. Rebuilding each 
 const sumO = main.reduce((s, a) => s + a.cost_usd, 0);
 md += `- Sum of OTel cost_usd over the main thread: ${sumO.toFixed(6)} USD.\n`;
 const promptIds = [...new Set(main.map((a) => a["prompt.id"]))];
-md += `\n| turn | OTel sum cost_usd (by prompt.id) | Claude result total_cost_usd in the stream | Partita inspector write_cost_usd | OTel 1h+5m write cost at inspector rates |\n|---|---|---|---|---|\n`;
+md += `\n| turn | OTel sum cost_usd (by prompt.id) | Claude result total_cost_usd in the stream | Muster inspector write_cost_usd | OTel 1h+5m write cost at inspector rates |\n|---|---|---|---|---|\n`;
 promptIds.forEach((pid, t) => {
   const os = main.filter((a) => a["prompt.id"] === pid);
   const sum = os.reduce((s, a) => s + a.cost_usd, 0);

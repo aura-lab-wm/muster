@@ -27,7 +27,7 @@ function useInventoryItem(id: string, kind: string | null, name: string, revisio
 }
 
 function sourceLabel(origin: Origin, who: string, live: boolean) {
-  if (origin === "aura") return live ? "Local discovery" : "Current local discovery";
+  if (origin === "muster") return live ? "Local discovery" : "Current local discovery";
   if (origin === "agent") return who;
   return unknown;
 }
@@ -131,7 +131,7 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
   const visibleIdx = row ? visible.indexOf(row) : -1;
   const globalIdx = visibleIdx >= 0 ? start + visibleIdx : -1;
   const ambiguous = !!row && (lookups.get(row.lookup) ?? 0) > 1;
-  const estimate = !mcp && origin === "aura";
+  const estimate = !mcp && origin === "muster";
   const estimatedListings = (needsList && estimate) || estimatedListing;
   const metric = mcp ? "Tools" : estimatedListings ? "Listing tokens" : estimate ? "Est. tokens" : "Tokens";
   const detailId = useId();
@@ -146,7 +146,7 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
   else if (needsList && !doc) note = "Reading inventory…";
   else if (rows.length && !matches.length) note = loadedFilter ? "No loaded skills match this filter." : "No entries match your search.";
   else if (!rows.length) {
-    if (doc?.listed) note = origin === "aura" ? "No entries found in the configured folders." : `${who} returned an empty list.`;
+    if (doc?.listed) note = origin === "muster" ? "No entries found in the configured folders." : `${who} returned an empty list.`;
     else if (!view.latest) note = view.live ? "Waiting for the first context snapshot." : "No context snapshot recorded.";
     else if (needsList && count != null) note = `The snapshot records ${fmt(count)} ${group.label.toLowerCase()}. Individual names are unavailable.`;
     else if (count === 0) note = `No ${mcp ? "MCP servers" : "memory files"} in this inventory.`;
@@ -208,16 +208,16 @@ function InventoryGroup({ id, view, who, group, onGroup, compact, focusGroup }: 
         )}
         {compact && summary && (
           <div className="cinv-summary">
-            <strong>{countOrigin === "aura" ? "Found locally" : countOrigin === "agent" ? `Reported by ${who}` : "Snapshot count"}</strong>
+            <strong>{countOrigin === "muster" ? "Found locally" : countOrigin === "agent" ? `Reported by ${who}` : "Snapshot count"}</strong>
             <span>
               {fmt(summary.count)} {summary.count === 1 ? group.singular.toLowerCase() : group.label.toLowerCase()} ·{" "}
-              {summary.count > 0 && !summary.tokens ? "Size unavailable" : `${fmt(summary.tokens)} ${countOrigin === "aura" ? "estimated tokens" : "tokens"}`}
+              {summary.count > 0 && !summary.tokens ? "Size unavailable" : `${fmt(summary.tokens)} ${countOrigin === "muster" ? "estimated tokens" : "tokens"}`}
             </span>
           </div>
         )}
         {needsList && doc?.listed && (
           <p className="cinv-origin">
-            {origin === "aura"
+            {origin === "muster"
               ? `Names from ${who}’s ${view?.live ? "" : "current "}configured folders · Estimated token sizes`
               : `Names reported by ${who}`}
           </p>
@@ -374,7 +374,7 @@ const RowDetail = memo(function RowDetail({ id, group, who, view, row, origin, a
   const path = file?.item.path || memory?.file.path || row.path;
   const toolCount = mcp?.tools_known ? mcp.tools.length : mcp?.server.tools || row.value;
   const value = group.key === "mcp" ? toolCount : file?.item.tokens ?? row.value;
-  const source = group.key === "mcp" && origin === "aura" ? "Partita" : sourceLabel(origin, who, !!view?.live);
+  const source = group.key === "mcp" && origin === "muster" ? "Muster" : sourceLabel(origin, who, !!view?.live);
   return (
     <div className="ci-bezel-body cinv-detailbody">
       <div className="ci-bezel-head">

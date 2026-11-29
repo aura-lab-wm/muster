@@ -2,7 +2,7 @@
 // Context builds up like sediment. Bedrock: what the agent loads itself (system prompt, system tools). Deposits: what
 // is loaded when the session starts (MCP tools and instructions, memory files, custom agents, skills, commands). Then
 // every turn lays down its own layer (messages, tool calls, tool results), up to the high-water line where the agent
-// compacts. A layer is "measured" (the agent reported it: drawn solid) or an "estimate" (aura derived it: drawn
+// compacts. A layer is "measured" (the agent reported it: drawn solid) or an "estimate" (muster derived it: drawn
 // hatched, like a geologist's inferred contact). Pure functions over ContextModel + ContextView; no React.
 import type { ContextView } from "../api/types";
 import type { SessionRow } from "./store";
@@ -57,9 +57,9 @@ const PACE_TURNS = 5;
 const CACHE_SLACK = 0.02;
 
 /** Measured or estimate, from the section's origin (contract C2); without origins, the view's own origin decides. */
-export function provOf(origin: Origin | string | undefined, viewOrigin: "agent" | "aura" | string | undefined, est = false): Prov {
+export function provOf(origin: Origin | string | undefined, viewOrigin: "agent" | "muster" | string | undefined, est = false): Prov {
   if (est) return "estimate";
-  const o = origin ?? (viewOrigin === "agent" ? "agent" : "aura");
+  const o = origin ?? (viewOrigin === "agent" ? "agent" : "muster");
   return o === "agent" ? "measured" : "estimate";
 }
 
@@ -124,7 +124,7 @@ export function paceOf(series: ContextView["series"], running: number | null | u
 }
 
 /**
- * The core sample of a view. The layers add up to the total exactly: bedrock and deposits are the agent's (or aura's)
+ * The core sample of a view. The layers add up to the total exactly: bedrock and deposits are the agent's (or muster's)
  * categories, the turn layers share what is left (the messages) in proportion to how much each turn grew the total in
  * the series. A fall between turns (a trim, a compaction) folds every older turn into one "older" layer: what is left
  * of them, the boundary marked. With no series the turns are one layer.
@@ -309,7 +309,7 @@ const NONE: Record<string, string> = {
   mcp: "MCP servers", skills: "skills", agents: "custom agents", commands: "commands", tools: "tool tokens", messages: "message split",
 };
 
-/** What nobody (neither the agent nor aura) can tell for this session, each once, in a stable order. */
+/** What nobody (neither the agent nor muster) can tell for this session, each once, in a stable order. */
 export function notVisible(view: ContextView, model: ContextModel | null): string[] {
   const out: string[] = [];
   const add = (s: string) => { if (!out.includes(s)) out.push(s); };

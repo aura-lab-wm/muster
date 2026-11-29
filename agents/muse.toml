@@ -18,7 +18,7 @@ description = "Muse {version}, as installed"
 via = "~/.local/bin/muse (launcher) -> ~/.local/bin/muse-bin-<v>"
 proof = "PROVEN 2026-11-14: `muse acp --help` = serve the Agent Client Protocol (ACP v1) to an editor over stdio"
 
-# What Muse loads into its context window by itself, for aura's fill-in (aura_core::ctxderive).
+# What Muse loads into its context window by itself, for muster's fill-in (muster_core::ctxderive).
 [context]
 memory_project = ["AGENTS.md"]
 walk = "cwd"

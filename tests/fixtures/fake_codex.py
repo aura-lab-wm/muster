@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """A fake `codex app-server`: initialize, then initialized, then model/list or
-account/rateLimits/read. Records what aura sent. argv[1] `rl-error` answers the rate-limit read
+account/rateLimits/read. Records what muster sent. argv[1] `rl-error` answers the rate-limit read
 with an error; argv[2] is the log path."""
 import json, os, sys
-# Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
+# Windows would translate "\n" to "\r\n" on stdout; muster's line protocol is "\n".
 sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 
 log = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None

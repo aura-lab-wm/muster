@@ -16,31 +16,31 @@ afterEach(() => {
 });
 
 describe("parseServerTimingDur", () => {
-  it("extracts aura;dur values cleanly from simple and multi-metric headers", () => {
-    expect(parseServerTimingDur("aura;dur=12.4")).toBe(12.4);
-    expect(parseServerTimingDur("aura;dur=0")).toBe(0);
-    expect(parseServerTimingDur("aura;dur=42")).toBe(42);
-    expect(parseServerTimingDur('db;dur=3.1, aura;dur=18.75;desc="total", cache;desc="hit"')).toBe(18.75);
+  it("extracts muster;dur values cleanly from simple and multi-metric headers", () => {
+    expect(parseServerTimingDur("muster;dur=12.4")).toBe(12.4);
+    expect(parseServerTimingDur("muster;dur=0")).toBe(0);
+    expect(parseServerTimingDur("muster;dur=42")).toBe(42);
+    expect(parseServerTimingDur('db;dur=3.1, muster;dur=18.75;desc="total", cache;desc="hit"')).toBe(18.75);
   });
 
   it("handles parameter ordering, whitespace, casing, and quoted values/descriptions", () => {
-    expect(parseServerTimingDur('aura;desc="api, handler;v1";dur=9.25')).toBe(9.25);
-    expect(parseServerTimingDur("AURA; DUR = 7.5 ")).toBe(7.5);
-    expect(parseServerTimingDur('aura;dur="6.25"')).toBe(6.25);
+    expect(parseServerTimingDur('muster;desc="api, handler;v1";dur=9.25')).toBe(9.25);
+    expect(parseServerTimingDur("Muster; DUR = 7.5 ")).toBe(7.5);
+    expect(parseServerTimingDur('muster;dur="6.25"')).toBe(6.25);
   });
 
   it("returns null for null, empty, unrelated, partial-name, or malformed headers", () => {
     expect(parseServerTimingDur(null)).toBeNull();
     expect(parseServerTimingDur("")).toBeNull();
     expect(parseServerTimingDur("db;dur=4.5, cache;dur=0.2")).toBeNull();
-    expect(parseServerTimingDur("myaura;dur=10")).toBeNull();
-    expect(parseServerTimingDur("aura_db;dur=10")).toBeNull();
-    expect(parseServerTimingDur('aura;desc="no duration"')).toBeNull();
-    expect(parseServerTimingDur("aura;dur=")).toBeNull();
-    expect(parseServerTimingDur("aura;dur=abc")).toBeNull();
-    expect(parseServerTimingDur("aura;dur=-2.5")).toBeNull();
-    expect(parseServerTimingDur("aura;dur=NaN")).toBeNull();
-    expect(parseServerTimingDur("aura;dur=Infinity")).toBeNull();
+    expect(parseServerTimingDur("mymuster;dur=10")).toBeNull();
+    expect(parseServerTimingDur("muster_db;dur=10")).toBeNull();
+    expect(parseServerTimingDur('muster;desc="no duration"')).toBeNull();
+    expect(parseServerTimingDur("muster;dur=")).toBeNull();
+    expect(parseServerTimingDur("muster;dur=abc")).toBeNull();
+    expect(parseServerTimingDur("muster;dur=-2.5")).toBeNull();
+    expect(parseServerTimingDur("muster;dur=NaN")).toBeNull();
+    expect(parseServerTimingDur("muster;dur=Infinity")).toBeNull();
   });
 });
 

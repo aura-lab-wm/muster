@@ -31,7 +31,7 @@ format = "json-mcpServers"
 path = "cwd:.qwen/settings.json"
 format = "json-mcpServers"
 
-# What Qwen Code loads into its context window by itself, for aura's fill-in (aura_core::ctxderive).
+# What Qwen Code loads into its context window by itself, for muster's fill-in (muster_core::ctxderive).
 [context]
 memory_user = ["~/.qwen/QWEN.md", "~/.qwen/AGENTS.md"]
 memory_project = ["QWEN.md", "AGENTS.md"]

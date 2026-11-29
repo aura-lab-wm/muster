@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Session: Stack</title>
 <script src="./support.js"></script>
-<link rel="stylesheet" href="./aura-tokens.css">
+<link rel="stylesheet" href="./muster-tokens.css">
 </head>
 <body>
 <x-dc>
@@ -78,7 +78,7 @@ button,input,textarea{font:inherit}
 </helmet>
 <div class="app {{themeClass}}" style="width:1440px;height:900px;box-sizing:border-box;overflow:hidden;background:var(--bg);color:var(--ink);font-family:var(--ui);font-size:var(--ui-size)">
 <div class="top">
- <div class="brand"><img src="/_blob/8ce9a37c9d89f7b87d0530a73dadd15d" alt="AURA" style="width:26px;height:22px">aura·ai</div>
+ <div class="brand"><img src="/_blob/8ce9a37c9d89f7b87d0530a73dadd15d" alt="Muster" style="width:26px;height:22px">muster</div>
  <nav class="nav"><a class="on" href="#">Sessions</a><a href="#">Routes</a><a href="#">Fleet</a><a href="#">Money</a><a href="#">Doctor</a></nav>
  <div class="search"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>Search sessions</div>
  <span class="money">$4.00 today</span>
@@ -86,22 +86,22 @@ button,input,textarea{font:inherit}
  <button class="new" type="button">New session</button>
 </div>
 <div class="main">
- <div class="card sh"><b>Claude Code 2.1.325</b><span class="chip">standard build</span><span class="chip">Opus 5.5 · 1M</span><span class="chip">Anthropic</span><span class="chip plan">PLAN</span><span class="code dim" style="margin-left:6px">~/Projects/aura-lab-wm/project/aura-ai</span><span class="code dim">· main</span><span class="sp"></span><span class="live"><span class="dot"></span>turn 24 · updated 3 s ago</span></div>
+ <div class="card sh"><b>Claude Code 2.1.325</b><span class="chip">standard build</span><span class="chip">Opus 5.5 · 1M</span><span class="chip">Anthropic</span><span class="chip plan">PLAN</span><span class="code dim" style="margin-left:6px">~/Projects/aura-lab-wm/project/muster</span><span class="code dim">· main</span><span class="sp"></span><span class="live"><span class="dot"></span>turn 24 · updated 3 s ago</span></div>
  <div class="tx">
   <div class="turn">Turn 23</div>
   <div class="msg u"><div class="who">You</div><div class="bd">Check the driver registry for the new Claude Code build and fix any stale entries.</div></div>
   <div class="msg"><div class="who">Claude</div><div>The registry still lists the previous build in two places. I will read the registry module, then update both entries and re-run the crate's tests.<br>Once the tests are green I will summarise what changed.</div></div>
-  <div class="msg"><div class="who">Tool</div><div class="tool"><div class="th"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2h6l3 3v9h-9z"/></svg><b style="font-weight:600;font-size:13px">Read</b><span class="code">crates/aura-drivers/src/registry.rs</span><span class="sp"></span><span class="code dim">collapsed</span></div></div></div>
-  <div class="msg"><div class="who">Tool</div><div class="tool"><div class="th"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13l1-3 7-7 2 2-7 7z"/></svg><b style="font-weight:600;font-size:13px">Edit</b><span class="code">crates/aura-drivers/src/registry.rs</span><span class="sp"></span><span class="code dim">2 replacements</span></div></div></div>
+  <div class="msg"><div class="who">Tool</div><div class="tool"><div class="th"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2h6l3 3v9h-9z"/></svg><b style="font-weight:600;font-size:13px">Read</b><span class="code">crates/muster-drivers/src/registry.rs</span><span class="sp"></span><span class="code dim">collapsed</span></div></div></div>
+  <div class="msg"><div class="who">Tool</div><div class="tool"><div class="th"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13l1-3 7-7 2 2-7 7z"/></svg><b style="font-weight:600;font-size:13px">Edit</b><span class="code">crates/muster-drivers/src/registry.rs</span><span class="sp"></span><span class="code dim">2 replacements</span></div></div></div>
   <div class="turn">Turn 24</div>
-  <div class="msg u"><div class="who">You</div><div class="bd">Run the aura-drivers tests and tell me if anything fails.</div></div>
+  <div class="msg u"><div class="who">You</div><div class="bd">Run the muster-drivers tests and tell me if anything fails.</div></div>
   <div class="msg"><div class="who">Claude</div><div>I will run the driver crate's test suite.</div></div>
   <div class="msg"><div class="who">Tool</div><div class="tool">
-   <div class="th"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4l4 4-4 4M8 12.5h5.5"/></svg><b style="font-weight:600;font-size:13px">Bash</b><span class="code">cargo test -p aura-drivers</span><span class="sp"></span><span class="ok">164 passed</span><span class="code dim">exit 0</span></div>
+   <div class="th"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4l4 4-4 4M8 12.5h5.5"/></svg><b style="font-weight:600;font-size:13px">Bash</b><span class="code">cargo test -p muster-drivers</span><span class="sp"></span><span class="ok">164 passed</span><span class="code dim">exit 0</span></div>
    <div class="tb">running 164 tests
 <b>test result: ok. 164 passed; 0 failed; 0 ignored</b></div>
   </div></div>
-  <div class="msg"><div class="who">Claude</div><div>All 164 aura-drivers tests pass; nothing failed.</div></div>
+  <div class="msg"><div class="who">Claude</div><div>All 164 muster-drivers tests pass; nothing failed.</div></div>
  </div>
  <div class="card ctx">
   <div class="ctxm">
@@ -116,7 +116,7 @@ button,input,textarea{font:inherit}
   <div class="cr"><button class="ibt" type="button" aria-label="Attach"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 7.5l-5 5a3 3 0 0 1-4.2-4.2l5-5a2 2 0 0 1 2.8 2.8l-5 5a1 1 0 0 1-1.4-1.4l4.5-4.5"/></svg></button><span class="chip">Opus 5.5 · 1M</span><span class="chip plan">PLAN</span><span class="sp"></span><button class="send" type="button">Send</button></div>
  </div>
  <div class="slw">
-  <div class="sl"><div class="sl-row"><span style="color:#bc3fbc;font-weight:700">📁 aura-ai</span> <span style="opacity:.6">·</span> <span style="color:#11a8cd">⎇ main</span> <span style="opacity:.6">·</span> <span style="color:#767676">🤖 Opus 5.5</span> <span style="opacity:.6">·</span> <span style="opacity:.6">😴 rocco offline</span> <span style="opacity:.6">·</span> <span style="color:#767676">🛠 234·5</span></div>
+  <div class="sl"><div class="sl-row"><span style="color:#bc3fbc;font-weight:700">📁 muster</span> <span style="opacity:.6">·</span> <span style="color:#11a8cd">⎇ main</span> <span style="opacity:.6">·</span> <span style="color:#767676">🤖 Opus 5.5</span> <span style="opacity:.6">·</span> <span style="opacity:.6">😴 rocco offline</span> <span style="opacity:.6">·</span> <span style="color:#767676">🛠 234·5</span></div>
 <div class="sl-row">                       <span style="opacity:.6">ctx</span> <span style="color:#28c846">▉</span><span style="color:#828eaa">━━━━━━━━━</span> <span style="color:#47c83d">13%</span> <span style="opacity:.6">134k/1M</span> <span style="opacity:.6">cache 134k</span> <span style="font-weight:700">│</span> <span style="opacity:.6">user 1.2k</span> <span style="opacity:.6">· out 800</span>  ·  <span style="opacity:.6">~$0.29 this (vs $1.40) · $0.00 sess</span></div></div>
   <div class="cap">Your Claude status line<br><span class="code">toolkit.py statusline</span> · every 1 s</div>
  </div>

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { AuraEvent, SeqEvent } from "../api/types";
+import type { MusterEvent, SeqEvent } from "../api/types";
 import { catchUpPages } from "./catchup";
 
-const ev = (seq: number): SeqEvent => ({ seq, event: { session: "s", t: seq, type: "chunk", role: "agent", text: "x" } as AuraEvent });
+const ev = (seq: number): SeqEvent => ({ seq, event: { session: "s", t: seq, type: "chunk", role: "agent", text: "x" } as MusterEvent });
 
 /** The server: pages of at most `limit` events after `since`. */
 const server = (total: number, limit = 5000) => async (since: number) => {

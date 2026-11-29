@@ -1,7 +1,7 @@
-// Read-only tour: the REAL `aura web` on this machine's real data, every screen, light and dark.
+// Read-only tour: the REAL `muster web` on this machine's real data, every screen, light and dark.
 // Starts no session. Screenshots go to $TOUR_OUT, with findings.json beside them (console errors, layout shift on
 // load, clipped text, horizontal overflow, where the search box sat) for each shot. Then the empty state (a fresh
-// AURA_HOME) and the error states (the API answering 500), each screen.
+// MUSTER_HOME) and the error states (the API answering 500), each screen.
 // It fails (exit 1) on a console error, a screen that shifts by more than 0.01 while it loads, a page wider than the
 // window, a search box that is not in the same place on every screen of one window size, or an agent, model or
 // provider name cut short where it is the row's name (the session's route line, the route rack, the lists).
@@ -10,20 +10,20 @@
 //   TOUR_CWD=<folder>       the start folder
 //   TOUR_VIEWPORTS=1440x900,1024x768   the window sizes (default 1440x900)
 //   TOUR_DPR=1|2            device pixel ratio (default 2)
-//   AURA_HOME=<dir>         a COPY of ~/.aura-ai, so the tour reads real data and never writes the real folder
+//   MUSTER_HOME=<dir>         a COPY of ~/.muster, so the tour reads real data and never writes the real folder
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "playwright-core";
-import { chromePath, startAura, stopAura, shots } from "./lib.mjs";
+import { chromePath, startMuster, stopMuster, shots } from "./lib.mjs";
 
 const out = process.env.TOUR_OUT || path.join(shots, "tour");
 fs.mkdirSync(out, { recursive: true });
 const viewports = (process.env.TOUR_VIEWPORTS || "1440x900").split(",").map((v) => { const [w, h] = v.split("x").map(Number); return { width: w, height: h }; });
 const dpr = Number(process.env.TOUR_DPR || 2);
 const cwd = process.env.TOUR_CWD || process.cwd();
-const aura = await startAura({ cwd });
-const empty = await startAura({ cwd, env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-tour-empty-")) } });
+const muster = await startMuster({ cwd });
+const empty = await startMuster({ cwd, env: { MUSTER_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "muster-tour-empty-")) } });
 const browser = await chromium.launch({ headless: true, executablePath: chromePath() });
 const findings = [];
 const SCREENS = ["sessions", "start", "routes", "fleet", "money", "doctor"];
@@ -63,7 +63,7 @@ const measure = (page) => page.evaluate(() => {
 async function context(vp, theme) {
   const ctx = await browser.newContext({ viewport: vp, deviceScaleFactor: dpr });
   await ctx.addInitScript((t) => {
-    try { localStorage.setItem("aura-theme", t); } catch { /* blocked */ }
+    try { localStorage.setItem("muster-theme", t); } catch { /* blocked */ }
     window.__cls = 0;
     window.__shifts = [];
     try {
@@ -113,7 +113,7 @@ try {
     for (const theme of ["light", "dark"]) {
       const tag = `${vp.width}-${theme}`;
       const ctx = await context(vp, theme);
-      const { page, shoot, visit } = await tourPage(ctx, aura, tag);
+      const { page, shoot, visit } = await tourPage(ctx, muster, tag);
 
       // Sessions: the default pick, then each session on record
       await visit("#/sessions");
@@ -205,7 +205,7 @@ try {
       // The error states: every API read answers 500 (the boot read too, after the first load)
       {
         const xctx = await context(vp, theme);
-        const x = await tourPage(xctx, aura, `${tag}-error`);
+        const x = await tourPage(xctx, muster, `${tag}-error`);
         await x.page.route(/\/api\/v1\/(?!boot)/, (r) => r.request().method() === "GET" ? r.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "the tour failed this read on purpose" }) }) : r.fallback());
         for (const s of SCREENS) { await x.visit(`#/${s}`); await x.shoot(s); }
         // errors are expected here; the console lines they cause are not counted
@@ -217,10 +217,10 @@ try {
   // the menu bar popover at its real size (380 x 520), light and dark
   for (const theme of ["light", "dark"]) {
     const ctx = await browser.newContext({ viewport: { width: 380, height: 520 }, deviceScaleFactor: dpr });
-    await ctx.addInitScript((t) => { try { localStorage.setItem("aura-theme", t); } catch { /* blocked */ } }, theme);
+    await ctx.addInitScript((t) => { try { localStorage.setItem("muster-theme", t); } catch { /* blocked */ } }, theme);
     const pop = await ctx.newPage();
-    await pop.goto(aura.url.replace(/\/\?t=/, "/menubar?t="), { waitUntil: "networkidle" });
-    await pop.goto(`${new URL(aura.url).origin}/menubar`, { waitUntil: "networkidle" });
+    await pop.goto(muster.url.replace(/\/\?t=/, "/menubar?t="), { waitUntil: "networkidle" });
+    await pop.goto(`${new URL(muster.url).origin}/menubar`, { waitUntil: "networkidle" });
     await pop.waitForTimeout(700);
     await pop.screenshot({ path: path.join(out, `menubar-${theme}.png`) });
     await ctx.close();
@@ -242,4 +242,4 @@ try {
   console.log("search box moved:", JSON.stringify(moved));
   console.log("names cut short:", JSON.stringify(cut));
   if (errs.length || shifts.length || wide.length || moved.length || cut.length) { console.log("TOUR FAIL"); process.exitCode = 1; } else console.log("TOUR PASS");
-} finally { await browser.close(); stopAura(aura.child); stopAura(empty.child); }
+} finally { await browser.close(); stopMuster(muster.child); stopMuster(empty.child); }

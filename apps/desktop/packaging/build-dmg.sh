@@ -9,8 +9,8 @@ DO_BUILD=0
 VERSION=""
 ARCH="$(uname -m)"
 OUT_DIR="$REPO_ROOT/dist"
-BASE_URL="${AURA_OTA_BASE_URL:-}"
-NOTES="${AURA_RELEASE_NOTES:-}"
+BASE_URL="${MUSTER_OTA_BASE_URL:-}"
+NOTES="${MUSTER_RELEASE_NOTES:-}"
 
 usage() {
   cat <<'EOF'
@@ -87,12 +87,12 @@ if [[ -z "$BASE_URL" ]]; then
   if [[ "$REMOTE_URL" =~ github\.com[:/]([^/]+)/([^/.]+)(\.git)?$ ]]; then
     BASE_URL="https://github.com/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/releases/download/v${VERSION}"
   else
-    BASE_URL="https://github.com/aura-lab-wm/project-aura-ai/releases/download/v${VERSION}"
+    BASE_URL="https://github.com/aura-lab-wm/muster/releases/download/v${VERSION}"
   fi
 fi
 
 if [[ -z "$NOTES" ]]; then
-  NOTES="Partita v${VERSION} macOS (${ARCH}) release"
+  NOTES="Muster v${VERSION} macOS (${ARCH}) release"
 fi
 
 if [[ "$DO_BUILD" -eq 1 ]]; then
@@ -103,7 +103,7 @@ if [[ "$DO_BUILD" -eq 1 ]]; then
     (cd "$REPO_ROOT/web" && npm run build)
   fi
 
-  echo "==> Building aura-ai release binary ($ARCH)..."
+  echo "==> Building muster-app release binary ($ARCH)..."
   TARGET_TRIPLE="${CARGO_BUILD_TARGET:-}"
   if [[ -z "$TARGET_TRIPLE" ]]; then
     if [[ "$ARCH" == "arm64" ]]; then
@@ -118,16 +118,16 @@ fi
 
 BIN_PATH=""
 if [[ -n "${CARGO_BUILD_TARGET:-}" ]]; then
-  if [[ -x "$DESKTOP_DIR/target/${CARGO_BUILD_TARGET}/release/aura-ai" ]]; then
-    BIN_PATH="$DESKTOP_DIR/target/${CARGO_BUILD_TARGET}/release/aura-ai"
+  if [[ -x "$DESKTOP_DIR/target/${CARGO_BUILD_TARGET}/release/muster-app" ]]; then
+    BIN_PATH="$DESKTOP_DIR/target/${CARGO_BUILD_TARGET}/release/muster-app"
   else
-    echo "Cross-targeted release binary not found at $DESKTOP_DIR/target/${CARGO_BUILD_TARGET}/release/aura-ai" >&2
+    echo "Cross-targeted release binary not found at $DESKTOP_DIR/target/${CARGO_BUILD_TARGET}/release/muster-app" >&2
     exit 1
   fi
-elif [[ -x "$DESKTOP_DIR/target/release/aura-ai" ]]; then
-  BIN_PATH="$DESKTOP_DIR/target/release/aura-ai"
+elif [[ -x "$DESKTOP_DIR/target/release/muster-app" ]]; then
+  BIN_PATH="$DESKTOP_DIR/target/release/muster-app"
 else
-  echo "Release binary not found at $DESKTOP_DIR/target/release/aura-ai (pass --build to compile it)." >&2
+  echo "Release binary not found at $DESKTOP_DIR/target/release/muster-app (pass --build to compile it)." >&2
   exit 1
 fi
 
@@ -145,7 +145,7 @@ if [[ ! -f "$ICON_SRC" ]]; then
   exit 1
 fi
 
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aura-dmg.XXXXXX")"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/muster-dmg.XXXXXX")"
 MOUNT_POINT=""
 DEV_NAME=""
 
@@ -167,8 +167,8 @@ CONTENTS_DIR="$APP_DIR/Contents"
 
 echo "==> Staging $APP_NAME ($VERSION, $ARCH)..."
 mkdir -p "$CONTENTS_DIR/MacOS" "$CONTENTS_DIR/Resources"
-cp "$BIN_PATH" "$CONTENTS_DIR/MacOS/aura-ai"
-chmod 755 "$CONTENTS_DIR/MacOS/aura-ai"
+cp "$BIN_PATH" "$CONTENTS_DIR/MacOS/muster-app"
+chmod 755 "$CONTENTS_DIR/MacOS/muster-app"
 cp "$ICON_SRC" "$CONTENTS_DIR/Resources/aura-lab-official.icns"
 printf 'APPL????' > "$CONTENTS_DIR/PkgInfo"
 
@@ -187,7 +187,7 @@ if src_path.is_file():
 data.update({
     "CFBundleDevelopmentRegion": "en",
     "CFBundleDisplayName": product_name,
-    "CFBundleExecutable": "aura-ai",
+    "CFBundleExecutable": "muster-app",
     "CFBundleIconFile": "aura-lab-official.icns",
     "CFBundleIdentifier": identifier,
     "CFBundleInfoDictionaryVersion": "6.0",
@@ -285,7 +285,7 @@ PYEOF
 fi
 
 MANAGER_NAME="$(launchctl managername 2>/dev/null || true)"
-if [[ "${CI:-}" != "true" && "${AURA_SKIP_FINDER:-0}" != "1" && "$MANAGER_NAME" == "Aqua" ]] && pgrep -xq Finder; then
+if [[ "${CI:-}" != "true" && "${MUSTER_SKIP_FINDER:-0}" != "1" && "$MANAGER_NAME" == "Aqua" ]] && pgrep -xq Finder; then
   echo "==> Applying Finder window geometry and icon positions..."
   osascript <<EOF || echo "Warning: Finder AppleScript layout skipped (non-fatal)"
 tell application "Finder"

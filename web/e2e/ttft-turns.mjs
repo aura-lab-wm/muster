@@ -1,5 +1,5 @@
-// The work-tree snapshot of EVERY prompt of a session, headless: the REAL `aura web --port 0`
-// (AURA_TIMING=1), the fake agents of ttft.mjs, and in a page the calls the app makes: per session,
+// The work-tree snapshot of EVERY prompt of a session, headless: the REAL `muster web --port 0`
+// (MUSTER_TIMING=1), the fake agents of ttft.mjs, and in a page the calls the app makes: per session,
 // TURNS_PROMPTS prompts, each sent once the turn before it has ended. ttft.mjs times one prompt per
 // session; this times the ones after it too, and the sessions after a server's first.
 // A server's first snapshot of a folder reads every file (cold); later ones read again only what
@@ -15,11 +15,11 @@
 //   TURNS_SESSIONS  sessions per server, one after another (default 2)
 //   TURNS_PROMPTS   prompts per session (default 4)
 //   TURNS_OUT       write the JSON here too
-// Usage: cargo build -p aura && node web/e2e/ttft-turns.mjs     (AURA_BIN=<binary> picks another build)
+// Usage: cargo build -p muster && node web/e2e/ttft-turns.mjs     (MUSTER_BIN=<binary> picks another build)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { launch, startAura, stopAura, git, root, PY } from "./lib.mjs";
+import { launch, startMuster, stopMuster, git, root, PY } from "./lib.mjs";
 
 const AGENT = process.env.TURNS_AGENT || "claude";
 const ROUTE = { claude: "haiku-5.5", codex: "gpt-6-astra", grok: "grok-4.7" }[AGENT];
@@ -35,7 +35,7 @@ const FAKE = {
 
 let cwd = process.env.TURNS_CWD;
 if (!cwd) {
-  cwd = fs.mkdtempSync(path.join(os.tmpdir(), "aura-turns-repo-"));
+  cwd = fs.mkdtempSync(path.join(os.tmpdir(), "muster-turns-repo-"));
   git(cwd, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(cwd, "a.txt"), "one\n");
   git(cwd, "add", "-A");
@@ -44,27 +44,27 @@ if (!cwd) {
 
 const out = [];
 for (let server = 0; server < SERVERS; server++) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "aura-turns-home-"));
-  const aura = await startAura({
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "muster-turns-home-"));
+  const muster = await startMuster({
     cwd, stub: [AGENT], args: ["--test-argv", `${AGENT}=${JSON.stringify(FAKE[AGENT])}`],
-    env: { AURA_HOME: home, AURA_TIMING: "1" },
+    env: { MUSTER_HOME: home, MUSTER_TIMING: "1" },
   });
   const marks = [];
   let buf = "";
-  aura.child.stderr.on("data", (d) => {
+  muster.child.stderr.on("data", (d) => {
     buf += d;
     let i;
     while ((i = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, i);
       buf = buf.slice(i + 1);
-      const m = line.match(/^aura-timing (\d+(?:\.\d+)?) (\S+) (.+)$/);
+      const m = line.match(/^muster-timing (\d+(?:\.\d+)?) (\S+) (.+)$/);
       if (m) marks.push({ t: Number(m[1]), session: m[2], phase: m[3] });
     }
   });
   const { browser, page } = await launch();
   const runs = [];
   try {
-    await page.goto(aura.url, { waitUntil: "networkidle" });
+    await page.goto(muster.url, { waitUntil: "networkidle" });
     for (let s = 0; s < SESSIONS; s++) {
       runs.push(await page.evaluate(async ({ agent, route, cwd, prompts }) => {
         const now = () => performance.timeOrigin + performance.now();
@@ -78,7 +78,7 @@ for (let server = 0; server < SERVERS; server++) {
           if (d.type === "event" && d.session === sid && ["turn_end", "error", "exited"].includes(d.event.type)) ends.push({ t, type: d.event.type });
         };
         const post = async (p, b) => {
-          const r = await fetch(`/api/v1${p}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Aura": "1" }, body: JSON.stringify(b) });
+          const r = await fetch(`/api/v1${p}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Muster": "1" }, body: JSON.stringify(b) });
           const j = await r.json();
           if (!r.ok) throw new Error(`${p}: ${r.status} ${JSON.stringify(j)}`);
           return j;
@@ -100,7 +100,7 @@ for (let server = 0; server < SERVERS; server++) {
     }
   } finally {
     await browser.close();
-    stopAura(aura.child);
+    stopMuster(muster.child);
   }
   await new Promise((ok) => setTimeout(ok, 300));
   const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10);

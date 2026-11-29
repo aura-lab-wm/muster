@@ -1,4 +1,4 @@
-"""aura screens, part 1: the Session screen, its ten states, the 80x24 size and the splits.
+"""muster screens, part 1: the Session screen, its ten states, the 80x24 size and the splits.
 Every function takes a tier ("plain" | "color") and returns a Screen.
 All figures are illustrative: they show the layout and the labelling, not a real session."""
 from __future__ import annotations
@@ -178,7 +178,7 @@ def rail(s: Screen, *, ctx=(0.21, "214k", "1M", "compacts at 80%"), ctx_stamp="s
 
 def turn3_edit(s: Screen, y: int, x0=3, x1=81) -> int:
     """The opened edit card of turn 3: a unified diff with line numbers and signs."""
-    y = tool(s, x0, x1, y, True, "edit", "crates/aura/src/main.rs", "+5 −1", "ok")
+    y = tool(s, x0, x1, y, True, "edit", "crates/muster/src/main.rs", "+5 −1", "ok")
     a, b = x0 + 2, x1
     y = diffline(s, a, b, y, 38, "", "#[derive(Subcommand)]")
     y = diffline(s, a, b, y, 39, "", "enum Cmd {")
@@ -197,16 +197,16 @@ def turn3_head(s: Screen, y: int = 4) -> int:
     y = receipt(s, 3, y, [("turn 2", "muted"), ("18 s", "muted"), ("in 3.1k", "muted"), ("out 420", "muted"),
                           ("cache 99%", "muted"), ("~$0.11 est.", "muted i"), ("snap 4f2a91c", "muted")])
     y += 1
-    y = user_msg(s, 0, TW - 1, y, ["Add a --json flag to `aura agents` and cover it with a test."], "turn 3 · 12:41")
+    y = user_msg(s, 0, TW - 1, y, ["Add a --json flag to `muster agents` and cover it with a test."], "turn 3 · 12:41")
     y += 1
     y = agent_head(s, 0, y, "claude")
-    prose(s, 3, y, "I'll add the flag in `crates/aura/src/main.rs`, then a test for the JSON shape.")
+    prose(s, 3, y, "I'll add the flag in `crates/muster/src/main.rs`, then a test for the JSON shape.")
     y += 2
     y = tool(s, 3, 81, y, False, "thought", "plan the change", "1.2 s · 212 tok", "", target_st="muted i")
-    y = tool(s, 3, 81, y, False, "read", "crates/aura/src/main.rs", "212 lines", "ok")
+    y = tool(s, 3, 81, y, False, "read", "crates/muster/src/main.rs", "212 lines", "ok")
     y = tool(s, 3, 81, y, False, "search", "\"Agents\" in crates/", "3 matches", "ok")
     y = turn3_edit(s, y)
-    y = tool(s, 3, 81, y, False, "edit", "crates/aura/tests/agents_json.rs", "new · +21", "ok")
+    y = tool(s, 3, 81, y, False, "edit", "crates/muster/tests/agents_json.rs", "new · +21", "ok")
     return y
 
 
@@ -259,9 +259,9 @@ def session(tier: str, state: str = "streaming") -> Screen:
     if state == "streaming":
         chrome(s, CLAUDE)
         y = turn3_head(s)
-        y = tool(s, 3, 81, y, False, "run", "cargo test -p aura agents_json", "3.2 s · exit 0", "ok")
+        y = tool(s, 3, 81, y, False, "run", "cargo test -p muster agents_json", "3.2 s · exit 0", "ok")
         y += 1
-        prose(s, 3, y, "The flag is in and the test passes. `aura agents --json` prints one object")
+        prose(s, 3, y, "The flag is in and the test passes. `muster agents --json` prints one object")
         prose(s, 3, y + 1, "per agent with `name`, `version`, `driver` and `installed`. Next, the where")
         x = prose(s, 3, y + 2, "column you asked for")
         s.put(x, y + 2, "▍", S("text"))
@@ -274,8 +274,8 @@ def session(tier: str, state: str = "streaming") -> Screen:
     elif state == "tool":
         chrome(s, CLAUDE)
         y = turn3_head(s)
-        y = tool(s, 3, 81, y, True, "run", "cargo test -p aura agents_json", "3.2 s", "run")
-        for ln in ["   Compiling aura v0.1.0 (crates/aura)", "    Finished `test` profile in 2.41s",
+        y = tool(s, 3, 81, y, True, "run", "cargo test -p muster agents_json", "3.2 s", "run")
+        for ln in ["   Compiling muster v0.1.0 (crates/muster)", "    Finished `test` profile in 2.41s",
                    "     Running tests/agents_json.rs", "running 2 tests"]:
             s.put(5, y, ln, S("muted"))
             y += 1
@@ -291,9 +291,9 @@ def session(tier: str, state: str = "streaming") -> Screen:
     elif state == "idle":
         chrome(s, CLAUDE, tabs=[(1, "claude", "idle", ""), (2, "codex", "need", ""), (3, "grok", "done", "")])
         y = turn3_head(s)
-        y = tool(s, 3, 81, y, False, "run", "cargo test -p aura agents_json", "3.2 s · exit 0", "ok")
+        y = tool(s, 3, 81, y, False, "run", "cargo test -p muster agents_json", "3.2 s · exit 0", "ok")
         y += 1
-        prose(s, 3, y, "The flag is in and the test passes. `aura agents --json` prints one object")
+        prose(s, 3, y, "The flag is in and the test passes. `muster agents --json` prints one object")
         prose(s, 3, y + 1, "per agent with `name`, `version`, `driver` and `installed`.")
         y += 3
         receipt(s, 3, y, [("turn 3", "text b"), ("58 s", "muted"), ("in 4.2k", "muted"), ("out 1.9k", "muted"),
@@ -307,7 +307,7 @@ def session(tier: str, state: str = "streaming") -> Screen:
     elif state == "loading":
         head = ("Claude Code 2.1.325", "standard", "Qwen3.8-27B", "rocco")
         chrome(s, head, kind="gpu", clock=("turn 1", "0 m"))
-        y = short_turn(s, ["Summarise what crates/aura-core/src/sanitize.rs strips, in five lines."])
+        y = short_turn(s, ["Summarise what crates/muster-core/src/sanitize.rs strips, in five lines."])
         y = agent_head(s, 0, y, "claude", "no reply yet")
         y += 1
         state_card(s, y, [(SPIN, "text b"), (" loading the model on rocco", "text b")], "muted", [
@@ -363,12 +363,12 @@ def session(tier: str, state: str = "streaming") -> Screen:
         head = ("Grok 1.0.77", "default", "grok-4.7", "xAI")
         tabs = [(1, "claude", "idle", ""), (2, "codex", "need", ""), (3, "grok", "need", "")]
         chrome(s, head, tabs=tabs, active=2, clock=("turn 1", "0 m"))
-        y = short_turn(s, ["Review crates/aura-core/src/rpc.rs for frames it would mis-classify."])
+        y = short_turn(s, ["Review crates/muster-core/src/rpc.rs for frames it would mis-classify."])
         y = agent_head(s, 0, y, "grok", "no reply yet")
         y += 1
         state_card(s, y, [("!", "warn b"), (" grok needs you to sign in", "text b")], "warn", [
             "grok answered `authentication required` (ACP -32000) to session/new.",
-            "aura never handles a login. Run this in another terminal:",
+            "muster never handles a login. Run this in another terminal:",
             "",
             [("    grok login", "text b")],
             "",
@@ -393,7 +393,7 @@ def session(tier: str, state: str = "streaming") -> Screen:
              (". Nothing was sent to the provider.", "text")],
             [("Daily cap ", "muted"), ("$5.00", "text b"), DOT, ("charged today ", "muted"), ("$5.02", "bad b"), DOT,
              ("resets 00:00 UTC, in 6 h 12 m", "muted")],
-            "Caps belong to the meter. aura shows them and does not change them.",
+            "Caps belong to the meter. muster shows them and does not change them.",
         ], hints(("^X r", "switch route"), ("^X m", "open Money"), ("enter", "try again")))
         rail(s, ctx=(0.19, "38k", "200k", "no compaction sent"), cache="none", turn="na", money="capped",
              windows="balance", changes=("0 files", "+0", "−0", "3 files", "+41", "−7"), plan=False)
@@ -406,7 +406,7 @@ def session(tier: str, state: str = "streaming") -> Screen:
         head = ("Qwen Code 0.27.1", "default", "Qwen3.8-27B Q4", "this Mac")
         tabs = [(1, "claude", "idle", ""), (2, "codex", "need", ""), (3, "qwen", "fail", "")]
         chrome(s, head, kind="mac", tabs=tabs, active=2, clock=("turn 1", "0 m"))
-        y = short_turn(s, ["List the public functions of crates/aura-core/src/proc.rs."])
+        y = short_turn(s, ["List the public functions of crates/muster-core/src/proc.rs."])
         y = agent_head(s, 0, y, "qwen", "no reply")
         y += 1
         state_card(s, y, [("✗", "bad b"), (" route offline", "text b"), DOT, ("Ollama on this Mac", "text")], "bad", [
@@ -454,7 +454,7 @@ def session80(tier: str) -> Screen:
     # top bar
     if s.color:
         s.fill(0, 0, w - 1, 0, "raised")
-    x = s.put(1, 0, "aura", S("b"))
+    x = s.put(1, 0, "muster", S("b"))
     x += 2
     for n, name, g, gst, on in ((1, "claude", SPIN, "text b", True), (2, "codex", "!", "warn b", False),
                                 (3, "grok", "✓", "ok b", False)):
@@ -465,7 +465,7 @@ def session80(tier: str) -> Screen:
         x = s.put(x, 0, g, S(gst + bgs))
         x = s.put(x, 0, trail, S(base + bgs))
     s.put(x, 0, " + ", S("muted"))
-    s.rput(w - 2, 0, "aura-ai · main", S("muted"))
+    s.rput(w - 2, 0, "muster · main", S("muted"))
     # identity
     x = segs(s, 1, 1, [("Claude Code 2.1.325", "text b"), DOT, ("standard", "muted"), DOT, ("Opus 5.5 [1M]", "text"), DOT,
                        ("Anthropic", "muted")])
@@ -473,16 +473,16 @@ def session80(tier: str) -> Screen:
     rsegs(s, w - 2, 1, stance_bits("bypass"))
     pane_rule(s, 2, 0, w - 1, "plan")
     # transcript rows 3..16
-    y = user_msg(s, 0, w - 1, 3, ["Add a --json flag to `aura agents` and cover it with a test."], "turn 3 · 12:41")
+    y = user_msg(s, 0, w - 1, 3, ["Add a --json flag to `muster agents` and cover it with a test."], "turn 3 · 12:41")
     y = agent_head(s, 0, y + 1, "claude")
-    y = tool(s, 3, 77, y, False, "read", "crates/aura/src/main.rs", "212 lines", "ok")
-    y = tool(s, 3, 77, y, True, "edit", "crates/aura/src/main.rs", "+5 −1", "ok")
+    y = tool(s, 3, 77, y, False, "read", "crates/muster/src/main.rs", "212 lines", "ok")
+    y = tool(s, 3, 77, y, True, "edit", "crates/muster/src/main.rs", "+5 −1", "ok")
     y = diffline(s, 5, 77, y, 40, "-", "    Agents,")
     y = diffline(s, 5, 77, y, 40, "+", [("    ", "text"), ("/// List agents. --json prints one object each.", CM)])
     y = diffline(s, 5, 77, y, 41, "+", "    Agents { #[arg(long)] json: bool },")
-    y = tool(s, 3, 77, y, False, "run", "cargo test -p aura agents_json", "3.2 s · exit 0", "ok")
+    y = tool(s, 3, 77, y, False, "run", "cargo test -p muster agents_json", "3.2 s · exit 0", "ok")
     y += 1
-    prose(s, 3, y, "The flag is in and the test passes. `aura agents --json` prints one")
+    prose(s, 3, y, "The flag is in and the test passes. `muster agents --json` prints one")
     x = prose(s, 3, y + 1, "object per agent")
     s.put(x, y + 1, "▍", S("text"))
     # stats strip rows 17..18 (the rail, folded into two lines)
@@ -551,7 +551,7 @@ def split3(tier: str) -> Screen:
         s.put(a, y + i, "▌", S("text"))
     s.put(a + 2, y, "you", S("text b"))
     s.rput(b, y, "to all 3 · 12:44", S("muted"))
-    for i, ln in enumerate(["Which escape sequences does", "aura-core's sanitize.rs let", "through? One paragraph."]):
+    for i, ln in enumerate(["Which escape sequences does", "muster-core's sanitize.rs let", "through? One paragraph."]):
         s.put(a + 2, y + 1 + i, ln, S("text"))
     y += 5
     s.put(a, y, "◆", S("muted"))
@@ -580,7 +580,7 @@ def split3(tier: str) -> Screen:
         s.put(a, y + i, "▌", S("text"))
     s.put(a + 2, y, "you", S("text b"))
     s.rput(b, y, "to all 3 · 12:44", S("muted"))
-    for i, ln in enumerate(["Which escape sequences does", "aura-core's sanitize.rs let", "through? One paragraph."]):
+    for i, ln in enumerate(["Which escape sequences does", "muster-core's sanitize.rs let", "through? One paragraph."]):
         s.put(a + 2, y + 1 + i, ln, S("text"))
     y += 5
     s.put(a, y, "◆", S("muted"))
@@ -606,7 +606,7 @@ def split3(tier: str) -> Screen:
         s.put(a, y + i, "▌", S("text"))
     s.put(a + 2, y, "you", S("text b"))
     s.rput(b, y, "to all 3 · 12:44", S("muted"))
-    for i, ln in enumerate(["Which escape sequences does", "aura-core's sanitize.rs let", "through? One paragraph."]):
+    for i, ln in enumerate(["Which escape sequences does", "muster-core's sanitize.rs let", "through? One paragraph."]):
         s.put(a + 2, y + 1 + i, ln, S("text"))
     y += 5
     s.put(a, y, "◆", S("muted"))
@@ -652,20 +652,20 @@ def split2(tier: str) -> Screen:
         s.put(a, y + i, "▌", S("text"))
     s.put(a + 2, y, "you", S("text b"))
     s.rput(b, y, "turn 3 · 12:41", S("muted"))
-    prose(s, a + 2, y + 1, "Add a --json flag to `aura agents`, with a test.")
+    prose(s, a + 2, y + 1, "Add a --json flag to `muster agents`, with a test.")
     y += 3
     s.put(a, y, "◆", S("muted"))
     s.put(a + 2, y, "claude", S("text b"))
     y += 1
-    y = tool(s, a + 2, b, y, False, "read", "crates/aura/src/main.rs", "212 lines", "ok", verbw=7)
-    y = tool(s, a + 2, b, y, True, "edit", "crates/aura/src/main.rs", "+5 −1", "ok", verbw=7)
+    y = tool(s, a + 2, b, y, False, "read", "crates/muster/src/main.rs", "212 lines", "ok", verbw=7)
+    y = tool(s, a + 2, b, y, True, "edit", "crates/muster/src/main.rs", "+5 −1", "ok", verbw=7)
     y = diffline(s, a + 2, b, y, 40, "-", "    Agents,")
     y = diffline(s, a + 2, b, y, 40, "+", [("    ", "text"), ("/// List agents. --json: one object each.", CM)])
     y = diffline(s, a + 2, b, y, 41, "+", "    Agents { #[arg(long)] json: bool },")
     y = tool(s, a + 2, b, y, False, "edit", "…/tests/agents_json.rs", "new · +21", "ok", verbw=7)
-    y = tool(s, a + 2, b, y, False, "run", "cargo test -p aura agents_json", "3.2 s", "ok", verbw=7)
+    y = tool(s, a + 2, b, y, False, "run", "cargo test -p muster agents_json", "3.2 s", "ok", verbw=7)
     y += 1
-    prose(s, a + 2, y, "The flag is in and the test passes. `aura agents")
+    prose(s, a + 2, y, "The flag is in and the test passes. `muster agents")
     prose(s, a + 2, y + 1, "--json` prints one object per agent. Next, the where")
     x = prose(s, a + 2, y + 2, "column you asked for")
     s.put(x, y + 2, "▍", S("text"))
@@ -691,10 +691,10 @@ def split2(tier: str) -> Screen:
     s.put(a + 2, y, "codex", S("text b"))
     y += 1
     y = tool(s, a + 2, b, y, False, "run", "git diff --stat", "0.1 s", "ok", verbw=7)
-    y = tool(s, a + 2, b, y, False, "read", "crates/aura/src/main.rs", "217 lines", "ok", verbw=7)
+    y = tool(s, a + 2, b, y, False, "read", "crates/muster/src/main.rs", "217 lines", "ok", verbw=7)
     y += 1
     for ln in ["`main.rs`: the flag parses, and `json` is passed down.", "One thing to check: `Agents { json }` is matched",
-               "before `Routes`, so `aura agents --json routes` is an", "error, which is right. I'd run the tests in a clean",
+               "before `Routes`, so `muster agents --json routes` is an", "error, which is right. I'd run the tests in a clean",
                "tree to be sure."]:
         prose(s, a + 2, y, ln)
         y += 1

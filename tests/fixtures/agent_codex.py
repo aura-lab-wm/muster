@@ -12,9 +12,9 @@
   reroutesame  like reroute, but toModel is the thread's own model
   tools     like turn, plus an MCP tool call (started and completed), a web search and a dynamic tool call
             that arrive only complete, and an item type nobody maps (as codex 0.167.2's schema names them)
-  ctx       like turn, but it also answers what aura asks about the context with no model call, in the
+  ctx       like turn, but it also answers what muster asks about the context with no model call, in the
             shapes codex-cli 0.167.2 answered on a real login (2026-11-16; every value here is fake):
-            `config/read` (an auto-compact limit, and a fake secret in an MCP env aura must never copy),
+            `config/read` (an auto-compact limit, and a fake secret in an MCP env muster must never copy),
             `skills/list`, `mcpServerStatus/list` in two pages, `thread/start` with `instructionSources`,
             `mcpServer/startupStatus/updated` notices, a bigger `last` usage, and `skills/changed` after
             the first turn (the next `skills/list` answers one more enabled skill)
@@ -32,7 +32,7 @@
 Several turns work; the token totals are cumulative across them, as Codex's are.
 """
 import json, os, sys
-# Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
+# Windows would translate "\n" to "\r\n" on stdout; muster's line protocol is "\n".
 sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "turn"
@@ -197,7 +197,7 @@ while True:
         if mode == "tools":
             note("item/started", {"threadId": TID, "turnId": turn_id, "item": {"type": "mcpToolCall", "id": "k1-%d" % turns, "server": "fake docs", "tool": "read_page", "status": "inProgress", "arguments": {}}})
             note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "mcpToolCall", "id": "k1-%d" % turns, "server": "fake docs", "tool": "read_page", "status": "completed", "arguments": {}}})
-            note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "webSearch", "id": "k2-%d" % turns, "query": "aura", "action": None}})
+            note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "webSearch", "id": "k2-%d" % turns, "query": "muster", "action": None}})
             note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "dynamicToolCall", "id": "k3-%d" % turns, "tool": "lookup", "namespace": "ns", "status": "failed", "arguments": {}}})
             note("item/completed", {"threadId": TID, "turnId": turn_id, "item": {"type": "sleep", "id": "k4-%d" % turns, "durationMs": 1}})
         note("turn/plan/updated", {"threadId": TID, "turnId": turn_id, "plan": [{"step": "edit", "status": "completed"}, {"step": "test", "status": "inProgress"}, {"step": "ship", "status": "pending"}]})

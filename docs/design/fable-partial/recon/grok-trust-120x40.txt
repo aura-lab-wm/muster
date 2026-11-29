@@ -14,7 +14,7 @@
 
 
                                       Do you trust the contents of this directory?
-   /private/tmp/claude-502/-Users-amastro/33e54ee9-3f2a-4553-ad83-0531abf2b138/scratchpad/aura-design/recon/empty-repo
+   /private/tmp/claude-502/-Users-amastro/33e54ee9-3f2a-4553-ad83-0531abf2b138/scratchpad/muster-design/recon/empty-repo
 
                                 Grok Build may run or modify contents in this directory,
                                                  posing security risks.
