@@ -392,7 +392,7 @@ impl Termination {
         let _ = confirmed; // The actor's owned Job Object terminates the group on drop.
     }
 
-    pub(crate) fn hold_until_confirmed(self, lease: std::sync::Arc<std::fs::File>) {
+    pub(crate) fn hold_until_confirmed(self, lease: std::sync::Arc<aura_core::turnlog::Lease>) {
         tokio::spawn(async move {
             self.wait().await;
             drop(lease);

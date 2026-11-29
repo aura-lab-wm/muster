@@ -161,7 +161,7 @@ fn toplevel(cwd: &Path) -> Result<PathBuf> {
     git_directory(cwd, "--show-toplevel")
 }
 
-fn git_dir(cwd: &Path) -> Result<PathBuf> {
+pub(crate) fn git_dir(cwd: &Path) -> Result<PathBuf> {
     git_directory(cwd, "--absolute-git-dir")
 }
 
@@ -241,10 +241,15 @@ fn check_unconfirmed_groups(dir: &Path) -> Result<()> {
 }
 
 /// All sessions in one Git worktree share this lock across processes. Turns may overlap each
-/// other. An undo requires exclusive ownership, including while its recovery ref is created.
+/// other; [`crate::turnlog`] records which did, so an undo can name them. An undo requires
+/// exclusive ownership, including while its recovery ref is created.
 fn worktree_lock(cwd: &Path, exclusive: bool) -> Result<std::fs::File> {
-    let dir = git_dir(cwd)?;
-    let chain = fsops::open_chain(&dir, &[], false)?.context("missing Git directory")?;
+    lock_in(&git_dir(cwd)?, exclusive)
+}
+
+/// [`worktree_lock`] of the worktree whose Git directory is `dir`.
+pub(crate) fn lock_in(dir: &Path, exclusive: bool) -> Result<std::fs::File> {
+    let chain = fsops::open_chain(dir, &[], false)?.context("missing Git directory")?;
     let file = chain.open_file("aura-worktree.lock", fsops::Open::Append)?;
     let lock = if exclusive {
         file.try_lock()
@@ -255,7 +260,7 @@ fn worktree_lock(cwd: &Path, exclusive: bool) -> Result<std::fs::File> {
         Ok(()) => {
             #[cfg(unix)]
             if exclusive {
-                check_unconfirmed_groups(&dir)?;
+                check_unconfirmed_groups(dir)?;
             }
             Ok(file)
         }
@@ -1119,6 +1124,17 @@ pub fn list(cwd: &Path, session: Option<&str>) -> Result<Vec<SnapRef>> {
     Ok(v)
 }
 
+/// Delete snapshot ref `r`, only while it still points where `r` says (and with `--no-deref`, so a
+/// symbolic ref planted in its place is not followed). Its objects stay until Git's own garbage
+/// collection removes them.
+pub fn delete(cwd: &Path, r: &SnapRef) -> Result<()> {
+    let name = ref_name(&r.session, &r.label)?;
+    if name != r.ref_name {
+        bail!("{:?} is not a snapshot ref", r.ref_name);
+    }
+    git(cwd, &["update-ref", "--no-deref", "-d", &name, &r.commit]).map(|_| ())
+}
+
 fn tree_id(t: &str) -> Result<&str> {
     if (t.len() == 40 || t.len() == 64) && t.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(t)
@@ -1312,10 +1328,25 @@ pub struct UndoReport {
 }
 
 /// Restore the work tree to snapshot `<session>/<target>` (a turn number, `<n>-end` or
-/// `undo-<k>`). Refuses when the work tree matches none of the session's snapshots (it holds
-/// changes aura never saw) unless `force`. The current state is snapshotted first.
+/// `undo-<k>`). Refuses unless `force` when the work tree matches none of the session's snapshots
+/// (it holds changes aura never saw), and when a turn of another session ran in this work tree
+/// while or after that snapshot was taken (see [`crate::turnlog`]): undo puts the whole tree back,
+/// so it would revert that session's changes too. The current state is snapshotted first.
 pub fn undo(cwd: &Path, session: &str, target: &str, force: bool) -> Result<UndoReport> {
-    undo_with(cwd, session, target, force, &mut || {})
+    undo_confirmed(cwd, session, target, force, &[])
+}
+
+/// [`undo`], with the other sessions' work the user confirmed reverting (the keys
+/// [`crate::turnlog::Shared::keys`] gives): it goes ahead when every such turn and undo is among
+/// them, and a tree one of those sessions left counts as one the undo has seen.
+pub fn undo_confirmed(
+    cwd: &Path,
+    session: &str,
+    target: &str,
+    force: bool,
+    confirmed: &[String],
+) -> Result<UndoReport> {
+    undo_inner(cwd, session, target, force, confirmed, &mut || {})
 }
 
 /// `undo`, with a callback that runs after the plan is made and before any file is touched
@@ -1326,6 +1357,17 @@ pub fn undo_with(
     session: &str,
     target: &str,
     force: bool,
+    between: &mut dyn FnMut(),
+) -> Result<UndoReport> {
+    undo_inner(cwd, session, target, force, &[], between)
+}
+
+fn undo_inner(
+    cwd: &Path,
+    session: &str,
+    target: &str,
+    force: bool,
+    confirmed: &[String],
     between: &mut dyn FnMut(),
 ) -> Result<UndoReport> {
     let _lease = worktree_lock(cwd, true)?;
@@ -1343,7 +1385,11 @@ pub fn undo_with(
         ],
     )
     .map_err(|_| anyhow!("no snapshot {target:?} for session {session}"))?;
-    let known = list(cwd, Some(session))?;
+    let own = list(cwd, Some(session))?;
+    // Other sessions' work this undo would revert: refused unless forced or confirmed, and then
+    // a tree those sessions left counts as seen too.
+    let mut known = crate::turnlog::guard(cwd, session, target, force, confirmed)?;
+    known.extend(own.iter().cloned());
     let (top, git_dir) = locate(cwd)?;
     let root = Dir::worktree_root(&top)?;
     // Every file is read again: what undo checks for unseen edits and saves for redo is what is
@@ -1406,7 +1452,7 @@ pub fn undo_with(
     // Delete old leaves before creating replacements, including file-to-directory changes.
     changes.sort_by_key(|(_, _, _, contents)| contents.is_some());
 
-    let last = known
+    let last = own
         .iter()
         .filter_map(|r| r.label.strip_prefix("undo-")?.parse::<u64>().ok())
         .max()
@@ -1421,6 +1467,9 @@ pub fn undo_with(
     )?;
     // Empty old value means create only. Reuse the tree actually checked above for recovery.
     git(cwd, &["update-ref", "--no-deref", &name, &commit, ""])?;
+    // In the work tree's turn log from here, even if it stops below: no turn runs beside it, and
+    // a later undo to `pre_label` is placed by it.
+    let _ = crate::turnlog::undone(cwd, session, target, &pre_label);
     between();
     let (mut restored, mut removed) = (0, 0);
     for (path, mode, sha, contents) in &changes {

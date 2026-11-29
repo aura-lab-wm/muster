@@ -141,8 +141,20 @@ export interface UpdateStatusDoc {
   notes: string | null;
   download_url: string | null;
   sha256: string | null;
-  status: "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready_to_restart" | "error";
+  /** `downloaded`: checked and staged, not installed (nothing installs a staged macOS bundle or Windows installer);
+   *  `ready_to_restart`: installed in place (the Linux AppImage), so a restart runs it. */
+  status: "idle" | "checking" | "up_to_date" | "available" | "downloading" | "downloaded" | "ready_to_restart" | "error";
   error: string | null;
+  /** Where the checked download is, while one is staged. */
+  staged_path?: string | null;
+  /** A restart runs the update: true only once it replaced the AppImage AURA runs from. */
+  restart_applies?: boolean;
+  /** Whether "download" can run here at all (false: a Linux AURA not started from an AppImage). */
+  can_apply?: boolean;
+  /** What happens with the update here, or what to do by hand (with the release page). */
+  install_hint?: string | null;
+  /** The release page. */
+  release_url?: string;
 }
 
 export interface RoutesDoc {
@@ -220,6 +232,9 @@ export interface SessionSummary {
   cost: { charged_usd: number; est_usd: number } | null;
   started_at: string;
   turns: number;
+  /** Whether a message sent while a turn runs reaches that turn (Codex's `turn/steer`). Without it (Claude Code, the
+   *  ACP agents, a session this server did not start) such a message is queued for the next turn. */
+  native_steer?: boolean;
   /** The account the session launched with, captured when it started. Absent for a session whose
    *  start was not seen by this server (a recent one): its plan use is then not shown. */
   account?: LaunchAccount | null;
@@ -246,8 +261,35 @@ export interface SessionDetail extends Omit<SessionSummary, "turns"> {
   pending_permissions?: { id: string; tool: string; title: string; options: PermOption[] }[];
 }
 
+/** Another session's work in the same work tree that undoing a turn would revert too: undo puts the whole tree back,
+ *  and that session ran a turn (or an undo) while this turn ran or after it (the work tree's turn log). */
+export interface SharedWork {
+  session: string;
+  agent: string | null;
+  /** Its turns that ran during or after the turn. */
+  turns: number[];
+  /** Its undos after the turn (each one's `undo-<k>`). */
+  undos: string[];
+  /** One of those turns ran while this turn ran (not only after it). */
+  during: boolean;
+  /** One of those turns has no recorded end. */
+  unknown_end: boolean;
+  /** The same, in words (`codex session 7f3a2b1c (turn 2, during this turn)`). */
+  text?: string;
+}
+
+export interface ChangesTurn {
+  n: number;
+  snapshot: string;
+  files: { path: string; added: number; removed: number }[];
+  /** Present when undoing this turn would also revert other sessions' work (see `SharedWork`). */
+  shared?: SharedWork[];
+  /** What an undo that goes ahead anyway sends back: the server refuses one that would revert anything else. */
+  confirm?: string[];
+}
+
 export interface ChangesDoc {
-  turns: { n: number; snapshot: string; files: { path: string; added: number; removed: number }[] }[];
+  turns: ChangesTurn[];
   session: { files: number; added: number; removed: number };
 }
 
@@ -564,8 +606,9 @@ export type AuraEvent = Base &
     | { type: "raw"; payload: unknown }
     /** Not in the engine's event table: the prompt text the user sent. The plan's WS contract does not
      *  list it; the UI assumes the server emits it in the session's event log when a prompt starts a
-     *  turn (so replays show it) and when a steer is accepted (`steer: true`). */
-    | { type: "user_prompt"; text: string; steer?: boolean }
+     *  turn (so replays show it) and when a steer is accepted (`steer: true`). `queued`: it waited for the running turn
+     *  to end (a prompt sent meanwhile, or a steer to an agent that cannot be steered mid-turn) and opens the next turn. */
+    | { type: "user_prompt"; text: string; steer?: boolean; queued?: boolean }
   );
 
 export interface SeqEvent {

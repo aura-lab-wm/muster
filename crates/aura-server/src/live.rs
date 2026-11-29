@@ -470,6 +470,8 @@ pub fn summary(m: &Meta, s: &LState) -> Value {
         )),
         "cost": cost_json(s.cost(s.cur.billing)),
         "started_at": m.started_at,
+        // a message sent while a turn runs reaches it (Codex) or waits for the next turn
+        "native_steer": m.native_steer,
         "turns": s.turns.len() + usize::from(s.active),
         "ended_at": s.ended_at, "cwd": m.cwd, "title": s.first_title,
         "recording_issues": s.recording_issues,

@@ -408,6 +408,7 @@ function updateBadgeInfo(u: UpdateStatusDoc | null, checking: boolean, applying:
   if (checking || u?.status === "checking") return { text: "Checking…", tone: "off" };
   if (!u) return { text: "Unknown", tone: "off" };
   if (u.status === "ready_to_restart") return { text: "Ready to restart", tone: "ok" };
+  if (u.status === "downloaded") return { text: "Downloaded, not installed", tone: "warn" };
   if (u.status === "error") return { text: "Error", tone: "err" };
   if (u.update_available || u.status === "available") {
     const v = u.latest_version ? `v${stripVersionPrefix(u.latest_version)}` : "";
@@ -650,21 +651,10 @@ export function SetupScreen() {
       const doc = await api.applyUpdate();
       if (mounted.current) {
         publishUpdate(doc);
-        if (doc.status === "ready_to_restart") {
-          const stagedPath = (doc as UpdateStatusDoc & { staged_path?: string | null }).staged_path?.trim();
-          const isWin = boot?.platform
-            ? /^win/i.test(boot.platform)
-            : typeof navigator !== "undefined" && /\bwin/i.test(navigator.platform || navigator.userAgent || "");
-          const isMac = boot?.platform
-            ? /^(mac|darwin)/i.test(boot.platform)
-            : typeof navigator !== "undefined" && /\bmac/i.test(navigator.platform || navigator.userAgent || "");
-          const fallbackPath = isWin
-            ? "~/.aura-ai/updates/staged/AURA-setup.msi"
-            : isMac
-              ? "~/.aura-ai/updates/staged/AURA.app"
-              : "~/.aura-ai/updates/staged";
-          say(`Update staged at ${stagedPath || fallbackPath}`);
-        }
+        // Only an update that replaced what AURA runs from (the Linux AppImage) is applied by a restart; a staged
+        // macOS bundle or Windows installer is only downloaded, and the hint says what to do with it.
+        if (doc.status === "ready_to_restart") say(doc.install_hint ?? "Installed: restart AURA to run the update");
+        else if (doc.status === "downloaded") say(doc.install_hint ?? `Downloaded and checked, not installed: ${doc.staged_path ?? "~/.aura-ai/updates/staged"}`);
       }
     } catch (err) {
       if (mounted.current) {
@@ -1088,7 +1078,7 @@ export function SetupScreen() {
                   </h3>
                   <span className={`su-status-pill ${updateStatus.status === "ready_to_restart" ? "ok" : "warn"}`}>
                     <span className="su-status-dot" aria-hidden="true" />
-                    {updateStatus.status === "ready_to_restart" ? "Ready to restart" : "Update available"}
+                    {updateStatus.status === "ready_to_restart" ? "Ready to restart" : updateStatus.status === "downloaded" ? "Downloaded, not installed" : "Update available"}
                   </span>
                 </div>
 
@@ -1104,8 +1094,13 @@ export function SetupScreen() {
                   <span className="su-release-meta" title={updateStatus.sha256 ?? undefined}>
                     {updateStatus.sha256 ? `SHA-256 ${updateStatus.sha256.slice(0, 16)}…` : updateStatus.download_url ?? ""}
                   </span>
-                  {updateStatus.status === "ready_to_restart" ? (
-                    <span className="su-saved-hint">Installed and verified — restart AURA to finish updating.</span>
+                  {updateStatus.status === "ready_to_restart" || updateStatus.status === "downloaded" ? (
+                    <span className="su-saved-hint">
+                      {updateStatus.install_hint ??
+                        (updateStatus.status === "ready_to_restart" ? "Installed and verified — restart AURA to finish updating." : "Downloaded and verified, not installed.")}
+                    </span>
+                  ) : updateStatus.can_apply === false ? (
+                    <span className="su-saved-hint">{updateStatus.install_hint ?? "This AURA cannot update itself; install the update from the release page."}</span>
                   ) : (
                     <Button
                       variant="fill"
@@ -1114,10 +1109,13 @@ export function SetupScreen() {
                       aria-busy={applyingUpdate || updateStatus.status === "downloading" || undefined}
                     >
                       {(applyingUpdate || updateStatus.status === "downloading") && <span className="su-spin" aria-hidden="true" />}
-                      <span>{applyingUpdate || updateStatus.status === "downloading" ? "Installing OTA…" : "Download & Install OTA"}</span>
+                      <span>{applyingUpdate || updateStatus.status === "downloading" ? "Downloading…" : "Download update"}</span>
                     </Button>
                   )}
                 </div>
+                {updateStatus.status === "available" && updateStatus.can_apply !== false && updateStatus.install_hint && (
+                  <p className="su-prov-note">{updateStatus.install_hint}</p>
+                )}
               </div>
             )}
 

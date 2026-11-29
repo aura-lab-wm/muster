@@ -25,7 +25,7 @@ export interface TraceRow {
 }
 
 export type Item =
-  | { k: "user"; turn: number; text: string; steer: boolean; t?: number; seq?: number }
+  | { k: "user"; turn: number; text: string; steer: boolean; queued?: boolean; t?: number; seq?: number }
   | { k: "agent"; turn: number; text: string; done: boolean; startT?: number; lastT?: number; seq?: number }
   | { k: "trace"; turn: number; rows: TraceRow[] }
   | { k: "diff"; turn: number; rowId: string; diff: DiffView }
@@ -335,7 +335,7 @@ export function applyEvent(s: SessionState, ev: AuraEvent, seq?: number, cloned:
         t0.startT = ev.t;
         t0.prompt = ev.text;
       }
-      s.items.push({ k: "user", turn: s.open as number, text: ev.text, steer: !!ev.steer, t: ev.t, seq });
+      s.items.push({ k: "user", turn: s.open as number, text: ev.text, steer: !!ev.steer, ...(ev.queued ? { queued: true } : {}), t: ev.t, seq });
       break;
     }
 

@@ -18,6 +18,13 @@ pub enum Driver {
 }
 
 impl Driver {
+    /// Whether a message sent while a turn runs reaches that turn: only Codex's app-server has a
+    /// steer (`turn/steer`). Claude Code holds a second user frame until its turn ends and ACP has
+    /// no steer, so for those aura queues the message for the next turn.
+    pub fn native_steer(self) -> bool {
+        matches!(self, Driver::CodexAppServer)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Driver::ClaudeStream => "claude-stream",

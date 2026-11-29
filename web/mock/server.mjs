@@ -147,6 +147,8 @@ class Session {
       billing: this.billing,
       status: this.waiting ? "waiting" : this.turnOpen && !this.exited ? "streaming" : status,
       needs_you: !!this.waiting,
+      // as the server: only Codex takes a message into its running turn
+      native_steer: this.agent === "codex",
       context: usage ? { used: usage.context_used, size: usage.context_size } : null,
       cost: this.cost,
       started_at: new Date(this.startedAt).toISOString(),

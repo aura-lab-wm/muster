@@ -20,6 +20,7 @@ use aura_core::event::{Body, ErrorKind, Event, EventMasker};
 use aura_core::record::{self, Launch, TurnRecorder};
 use aura_core::snapshot;
 use aura_core::transcript::Transcript;
+use aura_core::turnlog;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -175,8 +176,9 @@ impl Stream {
         self.0.lock().await.opened.elapsed().as_millis() as u64
     }
 
-    /// The "You" line of a prompt, in order with the agent's events.
-    pub async fn user_prompt(&self, session: &str, text: &str, steer: bool) {
+    /// The "You" line of a prompt, in order with the agent's events. `queued`: it waited for the
+    /// running turn to end.
+    pub async fn user_prompt(&self, session: &str, text: &str, steer: bool, queued: bool) {
         let t = self.0.lock().await.opened.elapsed().as_millis() as u64;
         let e = Event::new(
             session,
@@ -184,6 +186,7 @@ impl Stream {
             Body::UserPrompt {
                 text: text.to_string(),
                 steer,
+                queued,
             },
         );
         self.emit(e).await;
@@ -381,6 +384,8 @@ pub struct Session {
     /// The model value a confirmed switch sent (Claude's `--model` on a restart).
     model_arg: Option<String>,
     agent_state: Arc<tokio::sync::watch::Sender<AgentState>>,
+    /// The session's live lock (see `transcript::hold_live`), let go when the session is.
+    _live: Option<std::fs::File>,
 }
 
 /// What a confirmed model switch makes the session's record: the route it now runs, how that is
@@ -420,6 +425,8 @@ struct Runner {
     snapshots: bool,
     cwd: PathBuf,
     session: String,
+    /// The agent's name, for the work tree's turn log.
+    agent: String,
     stream: Stream,
     active: bool,
     queue: VecDeque<(String, bool)>,
@@ -427,9 +434,9 @@ struct Runner {
     git: GitCheck,
     snap_lock: SnapLock,
     /// Held from prompt admission until the final tree has been captured.
-    turn_lease: Arc<Mutex<Option<Arc<std::fs::File>>>>,
+    turn_lease: Arc<Mutex<Option<Arc<turnlog::Lease>>>>,
     /// An accepted next turn keeps the same lock through the prior turn's end snapshot.
-    queued_lease: Option<Arc<std::fs::File>>,
+    queued_lease: Option<Arc<turnlog::Lease>>,
     /// The current generation already has a lease held until its group ends.
     termination_guarded: bool,
     #[cfg(unix)]
@@ -471,11 +478,13 @@ impl Runner {
     }
 
     /// The "You" line (in the one ordered stream, so live viewers and the transcript agree).
-    async fn note_prompt(&self, text: &str, steer: bool) {
-        self.stream.user_prompt(&self.session, text, steer).await;
+    async fn note_prompt(&self, text: &str, steer: bool, queued: bool) {
+        self.stream
+            .user_prompt(&self.session, text, steer, queued)
+            .await;
     }
 
-    async fn lease(&mut self) -> Result<Option<Arc<std::fs::File>>> {
+    async fn lease(&mut self) -> Result<Option<Arc<turnlog::Lease>>> {
         let current = self
             .turn_lease
             .lock()
@@ -487,8 +496,10 @@ impl Runner {
         if !self.git.get().await {
             return Ok(None);
         }
-        let cwd = self.cwd.clone();
-        let lease = tokio::task::spawn_blocking(move || snapshot::turn_lease(&cwd)).await??;
+        let (cwd, session, agent) = (self.cwd.clone(), self.session.clone(), self.agent.clone());
+        let lease =
+            tokio::task::spawn_blocking(move || turnlog::Lease::acquire(&cwd, &session, &agent))
+                .await??;
         Ok(Some(Arc::new(lease)))
     }
 
@@ -522,16 +533,23 @@ impl Runner {
         }
     }
 
-    async fn start_turn(&mut self, text: &str, steer: bool) -> Result<u32> {
+    /// Start a turn with `text`; `queued`: it waited for the turn before it to end.
+    async fn start_turn(&mut self, text: &str, steer: bool, queued: bool) -> Result<u32> {
         timing::mark(&self.session, "turn.begin");
         let lease = self.lease().await?;
         let in_tree = lease.is_some();
-        *self.turn_lease.lock().unwrap_or_else(|e| e.into_inner()) = lease;
+        *self.turn_lease.lock().unwrap_or_else(|e| e.into_inner()) = lease.clone();
         let turn = self
             .rec
             .lock()
             .unwrap_or_else(|x| x.into_inner())
             .begin_turn();
+        // Into the work tree's turn log before anything of the turn happens there, snapshots or
+        // not: an undo of another session names this turn when it ran beside or after its snapshot.
+        if lease.is_some_and(|l| l.begin(turn).is_err()) {
+            self.stream.recording_issue(&self.session, "turnlog", Some(turn),
+                "Could not write the work tree’s turn log, so an undo cannot tell whether this turn ran beside another session’s. Check the .git folder’s permissions and free space.").await;
+        }
         // The work tree as the turn finds it, read before the agent has the prompt; the snapshot
         // lock is held from here until that tree is recorded.
         let mut captured = None;
@@ -547,7 +565,7 @@ impl Runner {
         }
         crate::hooks::delay(crate::hooks::Hook::TurnPrep).await;
         self.active = true;
-        self.note_prompt(text, steer).await;
+        self.note_prompt(text, steer, queued).await;
         let sent = self
             .driver
             .send(Command::Prompt {
@@ -604,7 +622,7 @@ impl Runner {
 
     async fn next_queued(&mut self) {
         if let Some((t, steer)) = self.queue.pop_front() {
-            if let Err(e) = self.start_turn(&t, steer).await {
+            if let Err(e) = self.start_turn(&t, steer, true).await {
                 self.notice("error", format!("could not start the queued prompt: {e:#}"))
                     .await;
             }
@@ -774,13 +792,14 @@ impl Runner {
                 cmd = cmd_rx.recv() => match cmd {
                     Some(SCmd::Prompt(t, reply)) => {
                         let r = if self.active { self.enqueue(t, false).await }
-                                else { self.start_turn(&t, false).await.map(Some) };
+                                else { self.start_turn(&t, false, false).await.map(Some) };
                         let _ = reply.send(r);
                     }
                     Some(SCmd::Steer(t, reply)) => {
-                        let r = if !self.active { self.start_turn(&t, true).await.map(Some) }
+                        // an agent that cannot be steered mid-turn gets it as the next turn
+                        let r = if !self.active { self.start_turn(&t, true, false).await.map(Some) }
                                 else if self.native_steer {
-                                    self.note_prompt(&t, true).await;
+                                    self.note_prompt(&t, true, false).await;
                                     self.driver.send(Command::Steer { text: t }).await.map(|_| None)
                                 } else { self.enqueue(t, true).await };
                         let _ = reply.send(r);
@@ -895,6 +914,8 @@ impl Session {
         let expected = Arc::new(Mutex::new(p.expected_model.clone().filter(|_| !acp)));
         // Every session's events are kept (see `aura_core::transcript`), whoever started it.
         let transcript = Transcript::open(&o.home, &spec.session);
+        // Held while the session runs: `aura snapshots prune` never deletes a held session's refs.
+        let live = aura_core::transcript::hold_live(&o.home, &spec.session).ok();
         let stream = Stream::new(out_tx, transcript.clone());
         if transcript.is_none() {
             stream
@@ -911,7 +932,7 @@ impl Session {
         // Whether the folder is a git work tree is asked now, next to the agent's start, so the
         // first prompt does not wait for it; the snapshot lock orders the session's snapshots.
         let git = GitCheck::start(&spec.cwd);
-        let turn_lease = Arc::new(Mutex::new(None));
+        let turn_lease: Arc<Mutex<Option<Arc<turnlog::Lease>>>> = Arc::new(Mutex::new(None));
         let snap_lock: SnapLock = Arc::new(tokio::sync::Mutex::new(()));
 
         let fwd = {
@@ -1049,6 +1070,15 @@ impl Session {
                     }
                     let rows = rec.lock().unwrap_or_else(|x| x.into_inner()).feed(&e);
                     write_rows(rows).await;
+                    // The turn's end goes into the work tree's turn log before its end snapshot.
+                    if e.is_turn_end() {
+                        let held = turn_lease.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        let turn = rec.lock().unwrap_or_else(|x| x.into_inner()).ended();
+                        if held.is_some_and(|l| l.end(turn).is_err()) {
+                            stream.recording_issue(&session, "turnlog", Some(turn),
+                                "Could not write the work tree’s turn log, so an undo cannot tell whether this turn ran beside another session’s. Check the .git folder’s permissions and free space.").await;
+                        }
+                    }
                     // The turn-end snapshot comes first, so a viewer that reads the changes when
                     // it sees the turn end finds them.
                     if e.is_turn_end() && snaps {
@@ -1233,11 +1263,12 @@ impl Session {
             old_relays: Vec::new(),
             next_gen: 0,
             agent_state: agent_state.clone(),
-            native_steer: p.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
+            native_steer: p.manifest.driver.native_steer(),
             rec: rec.clone(),
             snapshots: o.snapshots,
             cwd: spec.cwd.clone(),
             session: spec.session.clone(),
+            agent: p.manifest.name.clone(),
             stream: stream.clone(),
             active: false,
             queue: VecDeque::new(),
@@ -1268,6 +1299,7 @@ impl Session {
             base: spec,
             model_arg: None,
             agent_state,
+            _live: live,
         })
     }
 
@@ -1622,7 +1654,7 @@ mod tests {
         let tr = Transcript::open(home.path(), ID).unwrap();
         let (tx, mut rx) = mpsc::channel(64);
         let st = Stream::new(tx, Some(tr.clone()));
-        st.user_prompt(ID, "first", false).await;
+        st.user_prompt(ID, "first", false, false).await;
         st.emit(chunk("the file has pass")).await;
         st.notice(ID, "warn", "snapshot failed: no space".into())
             .await;
@@ -1637,7 +1669,7 @@ mod tests {
             },
         ))
         .await;
-        st.user_prompt(ID, "queued", false).await;
+        st.user_prompt(ID, "queued", false, true).await;
         st.flush().await;
         drop(st);
         let mut live = Vec::new();

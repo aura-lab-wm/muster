@@ -17,6 +17,7 @@ import markUrl from "../assets/aura-mark-on-chrome.svg";
 import { go, href, type Screen } from "../route";
 import { preloadScreen } from "../screens/lazy";
 import type { UpdateStatusDoc } from "../api/types";
+import { updateChip } from "../state/updates";
 import type { Theme } from "../theme";
 
 const NAV: { id: Screen; label: string }[] = [
@@ -309,20 +310,7 @@ export const Chrome = memo(function Chrome(p: {
           </div>
         )}
         {p.updateAvailable && (() => {
-          const raw = p.updateAvailable.version.trim();
-          const ver = raw ? (raw.startsWith("v") ? raw : `v${raw}`) : "";
-          const ready = p.updateAvailable.status === "ready_to_restart";
-          const downloading = p.updateAvailable.status === "downloading";
-          const label = ready
-            ? (ver ? `Restart ${ver}` : "Restart to update")
-            : downloading
-              ? (ver ? `Downloading ${ver}` : "Downloading update")
-              : (ver ? `Update ${ver}` : "Update available");
-          const title = ready
-            ? `Update ${ver || "ready"} is ready to restart`
-            : downloading
-              ? `Downloading update ${ver}`.trim()
-              : `Update ${ver} available — open Setup & updates`.trim();
+          const { ready, label, title } = updateChip(p.updateAvailable.status, p.updateAvailable.version);
           return (
             <a
               className={`chrome-update${ready ? " is-ready" : ""}`}

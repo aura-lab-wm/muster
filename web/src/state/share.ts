@@ -13,7 +13,7 @@ export function sameItem(a: Item, b: Item): boolean {
   if (a === b) return true;
   if (a.k !== b.k || a.turn !== b.turn) return false;
   switch (a.k) {
-    case "user": return b.k === "user" && a.text === b.text && a.steer === b.steer && a.t === b.t && a.seq === b.seq;
+    case "user": return b.k === "user" && a.text === b.text && a.steer === b.steer && a.queued === b.queued && a.t === b.t && a.seq === b.seq;
     case "agent": return b.k === "agent" && a.text === b.text && a.done === b.done && a.startT === b.startT && a.lastT === b.lastT && a.seq === b.seq;
     case "trace": return b.k === "trace" && a.rows.length === b.rows.length && a.rows.every((r, i) => sameRow(r, b.rows[i]));
     case "diff": return b.k === "diff" && a.rowId === b.rowId && a.diff === b.diff;

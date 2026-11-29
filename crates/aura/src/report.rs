@@ -805,6 +805,9 @@ pub fn session_changes(query: &str, json: bool) -> Result<ExitCode> {
                 s(&f["path"])
             );
         }
+        for x in t["shared"].as_array().into_iter().flatten() {
+            println!("  undoing it also reverts {}", s(&x["text"]));
+        }
     }
     let ss = &d["session"];
     println!(

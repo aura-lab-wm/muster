@@ -1,3 +1,4 @@
+import type { SharedWork } from "../api/types";
 import type { SessionState } from "./events";
 
 /** What the Changes section refetches on: it moves when a turn completes or a file diff arrives, not only at mount. */
@@ -49,7 +50,7 @@ export interface Undoable { n: number; files: Record<string, FileStat>; from: "l
  */
 export function lastUndoable(
   logTurns: { n: number; files: Record<string, FileStat> }[] | undefined,
-  snapTurns: { n: number; files: { path: string; added: number; removed: number }[] }[] | undefined,
+  snapTurns: { n: number; files: { path: string; added: number; removed: number }[]; shared?: SharedWork[] }[] | undefined,
 ): Undoable | null {
   const logTurn = [...(logTurns ?? [])].reverse().find((t) => Object.keys(t.files).length) ?? null;
   const snapTurn = [...(snapTurns ?? [])].reverse().find((t) => t.files.length) ?? null;
@@ -86,7 +87,33 @@ export function pickUndo(
   return { kind: "ok", undoable: u };
 }
 
-/** Undo the last turn with file changes and return the toast. A failed read undoes nothing. */
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * What undoing a turn would also revert, in one sentence shown beside its Undo button before it is pressed (null:
+ * nothing). Undo puts the whole work tree back, so another session's turns that ran during this turn, or after it, are
+ * reverted too. `name` gives an agent's display name.
+ */
+export function sharedNote(shared: SharedWork[] | undefined, name: (agent: string) => string = (a) => a): string | null {
+  if (!shared?.length) return null;
+  const who = shared.map((s) => {
+    const parts: string[] = [];
+    if (s.turns.length) parts.push(`turn${s.turns.length === 1 ? "" : "s"} ${s.turns.map(pad).join(", ")}`);
+    if (s.undos.length) parts.push(`${s.undos.length} undo${s.undos.length === 1 ? "" : "s"}`);
+    return `${s.agent ? name(s.agent) : `session ${s.session.slice(0, 8)}`} (${parts.join(", ")})`;
+  });
+  const one = shared.length === 1;
+  const when = shared.some((s) => s.during) ? "during this turn" : "after this turn";
+  return `${one ? "Another session" : "Other sessions"} changed files ${when}: ${who.join(", ")}. Undo puts the whole work tree back, so it reverts ${one ? "that session's" : "their"} changes too.`;
+}
+
+/** The toast when the last turn's undo would revert another session's work: nothing is undone without asking. */
+export function sharedToast(n: number): string {
+  return `Turn ${pad(n)} was not undone: it would also revert another session's changes. Open Changes to confirm`;
+}
+
+/** Undo the last turn with file changes and return the toast. A failed read undoes nothing, and neither does a turn
+ *  whose undo would revert another session's work (the Changes panel asks first). */
 export async function undoLast(o: {
   logTurns: Parameters<typeof lastUndoable>[0];
   readChanges: () => Promise<{ turns: NonNullable<Parameters<typeof lastUndoable>[1]> }>;
@@ -96,6 +123,7 @@ export async function undoLast(o: {
   const pick = pickUndo(o.logTurns, doc ? doc.turns : null);
   if (pick.kind === "unreadable") return UNREADABLE_TOAST;
   if (pick.kind === "none") return "No turn with file changes to undo";
+  if (doc?.turns.find((t) => t.n === pick.undoable.n)?.shared?.length) return sharedToast(pick.undoable.n);
   const r = await o.undo(pick.undoable.n);
   return undoToast(pick.undoable, r.redo_ref);
 }
