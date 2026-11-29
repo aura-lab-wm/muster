@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AccountsDoc } from "../api/types";
-import { accountsFor, accountText, launchOf, maskEmail } from "./accounts";
+import { accountsFor, accountText, launchOf, maskEmail, uncheckedWord } from "./accounts";
 import { planPct, stateWord } from "../screens/Start";
 
 const L = (agent: string, build: string, label: string, key: string | null, provider = "Anthropic") => ({
@@ -41,5 +41,11 @@ describe("accounts", () => {
     expect(stateWord({ state: "not_signed_in" })).toBe("Not signed in");
     expect(stateWord({ state: "no_licence" })).toBe("No licence");
     expect(stateWord({ state: "signed_in" })).toBeNull();
+    expect(stateWord({ state: "unknown" })).toBeNull();
+  });
+  it("a sign-in the server cannot read has neutral words, and only that state has them", () => {
+    expect(uncheckedWord({ state: "unknown" })).toBe("Sign-in not checked");
+    for (const state of ["signed_in", "not_signed_in", "no_licence", undefined]) expect(uncheckedWord({ state })).toBeNull();
+    expect(uncheckedWord(null)).toBeNull();
   });
 });

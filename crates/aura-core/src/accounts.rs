@@ -338,6 +338,9 @@ pub enum Login {
     SignedIn,
     /// The agent is set up with an API key, not an account.
     ApiKey,
+    /// The agent keeps its sign-in where aura does not read: none of its sign-in files is there.
+    /// It may or may not be signed in; a real start tells (see [`note_start`]).
+    Unknown,
     /// No login found.
     None,
 }
@@ -807,6 +810,10 @@ fn codex_cred(exec: &[String], home: &Path, env: &Env) -> CodexCred {
     }
 }
 
+/// Antigravity's own sign-in token file, and the Google account file it shares (from the home).
+const AGY_TOKEN: &str = ".gemini/jetski-standalone-oauth-token";
+const GOOGLE_ACCOUNTS: &str = ".gemini/google_accounts.json";
+
 #[derive(Deserialize)]
 struct GoogleAccounts {
     active: Option<String>,
@@ -815,7 +822,7 @@ struct GoogleAccounts {
 /// The active Google account of `~/.gemini/google_accounts.json`: the Google sign-in Antigravity
 /// shares (the email only).
 fn google_account(home: &Path) -> Option<Identity> {
-    read_json::<GoogleAccounts>(&home.join(".gemini/google_accounts.json"))
+    read_json::<GoogleAccounts>(&home.join(GOOGLE_ACCOUNTS))
         .and_then(|g| g.active)
         .and_then(|e| Identity::new(Some(e), None, None, None, None))
 }
@@ -826,17 +833,27 @@ struct JetskiToken {
 }
 
 /// Antigravity: the email of its own sign-in token file, else the shared Google account of
-/// `~/.gemini/google_accounts.json`.
+/// `~/.gemini/google_accounts.json`. A file that is there but names no account is no login (a
+/// `google_accounts.json` without `active` says nobody is signed in). When neither file is there,
+/// Antigravity keeps its sign-in elsewhere: CLI 1.5 writes neither (PROVEN 2026-11-28 on this Mac
+/// with 1.5.19 signed in, from the file names in `~/.gemini` only; that it uses the keychain
+/// instead is INFERRED, and aura never opens it), so whether it is signed in is [`Login::Unknown`].
 pub fn agy_login(home: &Path) -> Login {
-    if let Some(i) = read_json::<JetskiToken>(&home.join(".gemini/jetski-standalone-oauth-token"))
+    let token = home.join(AGY_TOKEN);
+    if let Some(i) = read_json::<JetskiToken>(&token)
         .and_then(|t| t.id_token_email)
         .and_then(|e| Identity::new(Some(e), None, None, None, None))
     {
         return Login::Account(i);
     }
-    match google_account(home) {
-        Some(i) => Login::Account(i),
-        None => Login::None,
+    if let Some(i) = google_account(home) {
+        return Login::Account(i);
+    }
+    // whether a file is there, never what it holds
+    if token.exists() || home.join(GOOGLE_ACCOUNTS).exists() {
+        Login::None
+    } else {
+        Login::Unknown
     }
 }
 
@@ -1030,7 +1047,8 @@ pub struct Launch {
     pub build: String,
     /// Canonical provider id (`anthropic`).
     pub provider: String,
-    /// `account`, `signed_in`, `api_key` or `none`.
+    /// `account`, `signed_in`, `api_key`, `unknown` (the sign-in is kept where aura does not
+    /// read) or `none`.
     pub kind: &'static str,
     pub identity: Option<Identity>,
     /// A key-based launch names its kind: `API key`, `OpenRouter key`.
@@ -1061,6 +1079,9 @@ impl Launch {
                 "login refused (identity not stored)".into()
             }
             ("signed_in", _) => "signed in (identity not stored)".into(),
+            // a sign-in aura cannot read is neither signed in nor not, until a start is refused
+            ("unknown", _) if self.state == "not_signed_in" => "login refused".into(),
+            ("unknown", _) => "sign-in not checked".into(),
             _ => "no login found".into(),
         }
     }
@@ -1151,6 +1172,12 @@ fn resolve_identity(
         fix: None,
         confirmed_failure: false,
     };
+    // the plain reason of a sign-in kept where aura does not read (see `Login::Unknown`)
+    let unknown_note = format!(
+        "{} keeps its sign-in outside the files Partita reads; a session shows whether it is \
+         signed in",
+        m.display
+    );
     let from_login = |l: Login, source: &str, signed_note: &str, none_note: &str| match l {
         Login::Account(i) => mk("account", Some(i), source, ""),
         Login::SignedIn => mk("signed_in", None, source, signed_note),
@@ -1164,6 +1191,7 @@ fn resolve_identity(
             x.key_label = Some("API key".into());
             x
         }
+        Login::Unknown => mk("unknown", None, source, &unknown_note),
         Login::None => mk("none", None, source, none_note),
     };
     match m.name.as_str() {
@@ -1281,7 +1309,12 @@ fn resolve_identity(
                 "the hub reports no signed-in account",
             ),
         },
-        _ => mk("none", None, "no identity source known for this agent", ""),
+        _ => mk(
+            "unknown",
+            None,
+            "no identity source known for this agent",
+            "no local identity source is known",
+        ),
     }
 }
 
@@ -1298,9 +1331,8 @@ pub fn resolve(
     let (state, reason) = match l.kind {
         "account" | "signed_in" => ("signed_in", String::new()),
         "api_key" => ("signed_in", "runs on an API key".to_string()),
-        _ if l.source.starts_with("no identity source") => {
-            ("unknown", "no local identity source is known".to_string())
-        }
+        // no fix line: nothing failed, and a real start's refusal still overrides it
+        "unknown" => ("unknown", l.note.clone()),
         _ => ("not_signed_in", l.note.clone()),
     };
     l.state = state;
@@ -1416,10 +1448,7 @@ fn login_files(agent: &str, home: &Path, env: &Env) -> Vec<PathBuf> {
             .clone()
             .unwrap_or_else(|| rel(".codex"))
             .join("auth.json")],
-        "agy" => vec![
-            rel(".gemini/jetski-standalone-oauth-token"),
-            rel(".gemini/google_accounts.json"),
-        ],
+        "agy" => vec![rel(AGY_TOKEN), rel(GOOGLE_ACCOUNTS)],
         "copilot" => vec![env
             .gh_config_dir
             .clone()
@@ -2236,6 +2265,126 @@ mod tests {
         );
         let raw = std::fs::read_to_string(a.path().join("account-state.json")).unwrap();
         assert!(!raw.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ"));
+    }
+
+    /// Antigravity's launch for the fake home `h`, with the start record of `a` applied.
+    fn agy_state(h: &Path, a: &Path) -> Launch {
+        resolve_state(&manifest("agy", &[]), None, h, a, &Env::default(), None)
+    }
+
+    const AGY_FIX: &str = "X is not signed in: run `agy, then sign in with Google`";
+
+    #[test]
+    fn agy_with_neither_sign_in_file_is_unknown_not_signed_out() {
+        let (a, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // what Antigravity 1.5 keeps in ~/.gemini instead: none of it is a sign-in file
+        put(h.path(), ".gemini/antigravity-cli/settings.json", "{}");
+        put(h.path(), ".gemini/projects.json", "{}");
+        assert_eq!(agy_login(h.path()), Login::Unknown);
+        let l = agy_state(h.path(), a.path());
+        assert_eq!((l.kind, l.state), ("unknown", "unknown"));
+        assert_eq!(l.fix, None, "nothing failed: no fix line");
+        assert!(!l.confirmed_failure);
+        assert_eq!(l.identity, None);
+        assert_eq!(l.label(), "sign-in not checked");
+        assert!(
+            l.state_reason.contains("outside the files")
+                && l.state_reason.contains("a session shows"),
+            "{}",
+            l.state_reason
+        );
+        let j = l.to_json();
+        assert_eq!(
+            (j["state"].as_str(), j["kind"].as_str()),
+            (Some("unknown"), Some("unknown"))
+        );
+        assert!(j["fix"].is_null() && j["account"].is_null());
+    }
+
+    #[test]
+    fn agy_token_file_email_is_the_account() {
+        let (a, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        put(
+            h.path(),
+            AGY_TOKEN,
+            &format!(
+                r#"{{"token":{{"access_token":"{FAKE_SECRET}"}},"id_token_email":"j@example.test"}}"#
+            ),
+        );
+        let l = agy_state(h.path(), a.path());
+        assert_eq!((l.kind, l.state), ("account", "signed_in"));
+        assert_eq!(l.fix, None);
+        let i = l.identity.clone().unwrap();
+        assert_eq!(i.email.as_deref(), Some("j@example.test"));
+        assert!(!l.to_json().to_string().contains(FAKE_SECRET));
+    }
+
+    #[test]
+    fn agy_shared_google_account_is_the_account() {
+        let (a, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        put(
+            h.path(),
+            GOOGLE_ACCOUNTS,
+            r#"{"active":"g@example.test","old":[]}"#,
+        );
+        let l = agy_state(h.path(), a.path());
+        assert_eq!((l.kind, l.state), ("account", "signed_in"));
+        assert_eq!(l.fix, None);
+        assert_eq!(l.identity.unwrap().email.as_deref(), Some("g@example.test"));
+    }
+
+    #[test]
+    fn agy_google_accounts_without_active_is_not_signed_in() {
+        let (a, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // the file Antigravity shares says nobody is signed in
+        put(
+            h.path(),
+            GOOGLE_ACCOUNTS,
+            r#"{"active":null,"old":["g@example.test"]}"#,
+        );
+        assert_eq!(agy_login(h.path()), Login::None);
+        let l = agy_state(h.path(), a.path());
+        assert_eq!((l.kind, l.state), ("none", "not_signed_in"));
+        assert_eq!(l.fix.as_deref(), Some(AGY_FIX));
+        assert_eq!(l.label(), "no login found");
+    }
+
+    #[test]
+    fn a_refused_start_makes_an_unknown_agy_sign_in_not_signed_in() {
+        let (a, h) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let g = manifest("agy", &[]);
+        // recorded the way a session start records it, under the scope it ran with
+        let sc = current_scope(&g, None, h.path(), &Env::default());
+        note_start(
+            a.path(),
+            "agy",
+            &sc,
+            Err("session/new failed: Authentication required"),
+        );
+        let l = agy_state(h.path(), a.path());
+        assert_eq!(l.state, "not_signed_in");
+        assert!(l.confirmed_failure);
+        assert!(
+            l.state_reason.contains("Authentication required"),
+            "{}",
+            l.state_reason
+        );
+        assert_eq!(l.fix.as_deref(), Some(AGY_FIX));
+        assert_eq!(l.label(), "login refused");
+        // a good start of the same scope clears it: the sign-in is unknown again, not signed in
+        note_start(a.path(), "agy", &sc, Ok(()));
+        let l = agy_state(h.path(), a.path());
+        assert_eq!((l.state, l.confirmed_failure), ("unknown", false));
+    }
+
+    #[test]
+    fn an_agent_with_no_identity_source_is_unknown_too() {
+        let h = tempfile::tempdir().unwrap();
+        let l = resolve(&manifest("zzz", &[]), None, h.path(), &Env::default(), None);
+        assert_eq!((l.kind, l.state), ("unknown", "unknown"));
+        assert_eq!(l.state_reason, "no local identity source is known");
+        assert_eq!(l.fix, None);
+        assert_eq!(l.label(), "sign-in not checked");
     }
 
     #[test]

@@ -87,10 +87,13 @@ export interface Route {
 /** An identity read from local files: public profile fields only, never a credential. `key` matches a plan window to it. */
 export interface AccountId { key: string; label: string; email: string | null; name: string | null; org: string | null; plan: string | null }
 
-/** The account one launch of an agent build would use. `kind` is account, signed_in, api_key or none. */
+/**
+ * The account one launch of an agent build would use. `kind` is account, signed_in, api_key, none, or unknown: the
+ * agent keeps its sign-in outside the files the server reads, so it is neither signed in nor not until a start says.
+ */
 export interface LaunchAccount {
   agent: string; build: string; provider: string; provider_label: string;
-  kind: "account" | "signed_in" | "api_key" | "none";
+  kind: "account" | "signed_in" | "api_key" | "none" | "unknown";
   label: string; account: AccountId | null; source: string; note: string;
   /** From the local identity files, then the last real start error. */
   state?: "signed_in" | "not_signed_in" | "no_licence" | "unknown";
@@ -114,7 +117,8 @@ export interface ProviderConnection {
   brand: string;
   agents: string[];
   connected: boolean;
-  method: "oauth" | "api_key" | "env" | "none";
+  /** `unknown`: the CLI keeps its sign-in outside the files the server reads (see `note`). */
+  method: "oauth" | "api_key" | "env" | "none" | "unknown";
   identity: string | null;
   env_var: string;
   cli_command: string | null;
@@ -183,6 +187,8 @@ export interface DoctorAgent {
   drift: unknown;
   path: string | null;
   patch: { state: string; detail?: string | null } | null;
+  /** The account a launch of its first build would use, with its sign-in state. */
+  account?: LaunchAccount | null;
 }
 
 export interface DoctorDoc {

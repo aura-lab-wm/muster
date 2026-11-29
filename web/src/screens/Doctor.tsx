@@ -9,6 +9,7 @@ import { Button, ErrorLine, Rich } from "../components/ui";
 import { agentDisplay, driverLabel } from "../format";
 import { useDoctor } from "../api/queries";
 import { useStore } from "../state/store";
+import { uncheckedWord } from "../state/accounts";
 
 type CheckStatus = "ok" | "warn" | "fail";
 
@@ -477,10 +478,12 @@ export function DoctorScreen() {
                     : a.patch?.state
                       ? `${a.patch.state}${rawDetail && rawDetail.length <= 32 && !/\d/.test(rawDetail) ? ` · ${rawDetail}` : ""}`
                       : null;
+                  // a sign-in the server cannot read fails nothing: the row passes and says so
+                  const signIn = uncheckedWord(a.account)?.toLowerCase();
                   const detail = status === "ok"
-                    ? [driverLabel(a.driver), note].filter(Boolean).join(" · ")
+                    ? [driverLabel(a.driver), note, signIn].filter(Boolean).join(" · ")
                     : status === "warn"
-                      ? [driverLabel(a.driver), note, "drift detected"].filter(Boolean).join(" · ")
+                      ? [driverLabel(a.driver), note, "drift detected", signIn].filter(Boolean).join(" · ")
                       : undefined;
                   const name = agentDisplay(a.name, a.display);
                   const meta = [name.toLowerCase() !== a.name.toLowerCase() ? a.name : null, a.version].filter(Boolean).join(" · ");

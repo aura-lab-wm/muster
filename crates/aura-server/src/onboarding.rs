@@ -30,6 +30,10 @@ const MAX_STATE_BYTES: u64 = 256 * 1024;
 const MAX_API_KEY_CHARS: usize = 512;
 const MAX_CWD_CHARS: usize = 4096;
 
+/// The note of a provider whose CLI keeps its sign-in outside the files Partita reads.
+const UNREAD_SIGN_IN: &str =
+    "Its CLI keeps the sign-in outside the files Partita reads; a session shows whether it is signed in.";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProviderConnection {
     pub id: String,
@@ -379,12 +383,16 @@ fn build_setup_state_with(
                         Some("Configured in CLI".to_string()),
                         Some("Configured via CLI auth config".to_string()),
                     ),
-                    Login::None => {
+                    login @ (Login::None | Login::Unknown) => {
                         let env_val = env_var_fn(spec.env_var)
                             .map(|v| v.trim().to_string())
                             .filter(|v| !v.is_empty());
                         if let Some(val) = env_val {
                             (true, "env", Some(mask_api_key(&val)), None)
+                        } else if login == Login::Unknown {
+                            // the CLI keeps its sign-in where Partita does not read: neither
+                            // connected nor not, so it is never shown as either
+                            (false, "unknown", None, Some(UNREAD_SIGN_IN.to_string()))
                         } else {
                             (false, "none", None, None)
                         }
@@ -747,6 +755,55 @@ mod tests {
         assert!(!serde_json::to_string(&doc)
             .unwrap()
             .contains("alice@example.com"));
+    }
+
+    #[test]
+    fn a_cli_sign_in_kept_outside_its_files_is_not_checked_rather_than_not_connected() {
+        let aura = tempfile::tempdir().unwrap();
+        let user = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let google = |env_key: Option<&str>| {
+            let doc = build_setup_state_with(
+                aura.path(),
+                user.path(),
+                &Env::default(),
+                cwd.path(),
+                |var| {
+                    env_key
+                        .filter(|_| var == "GEMINI_API_KEY")
+                        .map(str::to_string)
+                },
+            );
+            doc.providers
+                .into_iter()
+                .find(|p| p.id == "google")
+                .unwrap()
+        };
+        // neither of Antigravity's sign-in files: not known, so never shown as connected or not
+        let g = google(None);
+        assert!(!g.connected);
+        assert_eq!(g.method, "unknown");
+        assert!(
+            g.note
+                .as_deref()
+                .is_some_and(|n| n.contains("outside the files")),
+            "{:?}",
+            g.note
+        );
+        // a key in the environment is a credential it can see
+        let g = google(Some("fake-gemini-env-key-0000"));
+        assert!(g.connected);
+        assert_eq!(g.method, "env");
+        // the shared Google account file with nobody active says nobody is signed in
+        std::fs::create_dir_all(user.path().join(".gemini")).unwrap();
+        std::fs::write(
+            user.path().join(".gemini/google_accounts.json"),
+            r#"{"active":null}"#,
+        )
+        .unwrap();
+        let g = google(None);
+        assert!(!g.connected);
+        assert_eq!((g.method.as_str(), g.note), ("none", None));
     }
 
     #[test]
