@@ -10,15 +10,15 @@
       "id": "886e05a90b6342a9abcd28377d179120"
     }
   ],
+  // Sends only to addresses verified in the account's Email Routing; the one used is the TO_EMAIL secret
+  // (`wrangler secret put TO_EMAIL`), kept out of the source.
   "send_email": [
     {
-      "name": "NOTIFY_EMAIL",
-      "destination_address": "antoniomastropaolo1@gmail.com"
+      "name": "NOTIFY_EMAIL"
     }
   ],
   "vars": {
     "FROM_EMAIL": "aura-downloads@auralab.sh",
-    "TO_EMAIL": "antoniomastropaolo1@gmail.com",
     "REPO_SLUG": "aura-lab-wm/muster"
   }
 }

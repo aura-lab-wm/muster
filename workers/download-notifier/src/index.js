@@ -78,7 +78,9 @@ function buildMimeMessage({ from, to, subject, textBody }) {
 
 async function sendNotificationEmail(env, subject, textBody) {
   const from = env.FROM_EMAIL || "aura-downloads@auralab.sh";
-  const to = env.TO_EMAIL || "antoniomastropaolo1@gmail.com";
+  // The address is a Worker secret (`wrangler secret put TO_EMAIL`), not part of the source.
+  const to = env.TO_EMAIL;
+  if (!to) throw new Error("TO_EMAIL is not set: run `wrangler secret put TO_EMAIL`");
   const raw = buildMimeMessage({ from, to, subject, textBody });
   const msg = new EmailMessage(from, to, raw);
   await env.NOTIFY_EMAIL.send(msg);
