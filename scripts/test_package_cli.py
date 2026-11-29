@@ -22,7 +22,8 @@ spec.loader.exec_module(pc)
 TARGET = "aarch64-apple-darwin"
 
 
-def fake_bins(folder: Path, target: str, body: str = 'echo "partita 9.9.9"') -> None:
+def fake_bins(folder: Path, target: str, version: str = "1.0.0", body: str | None = None) -> None:
+    body = body or f'echo "partita {version}"'
     for name in pc.BINARIES:
         p = folder / pc.exe(name, target)
         p.write_text(f"#!/bin/sh\n{body}\n")
@@ -49,7 +50,7 @@ class PackageCliTest(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "stand-in binaries are shell scripts")
     def test_tar_gz_contents_checksum_and_smoke(self):
-        fake_bins(self.bins, TARGET)
+        fake_bins(self.bins, TARGET, "1.2.3")
         r = self.run_cli("--target", TARGET, "--version", "v1.2.3")
         self.assertEqual(r.returncode, 0, r.stderr)
         archive = self.out / f"partita-1.2.3-{TARGET}.tar.gz"
@@ -63,7 +64,7 @@ class PackageCliTest(unittest.TestCase):
         self.assertEqual(modes[f"{folder}/partita"], 0o755)
         sums = (self.out / f"SHA256SUMS-cli-{TARGET}.txt").read_text()
         self.assertEqual(sums, f"{pc.sha256_file(archive)}  {archive.name}\n")
-        self.assertIn("partita: partita 9.9.9", r.stdout)
+        self.assertIn("partita: partita 1.2.3", r.stdout)
 
     @unittest.skipIf(os.name == "nt", "stand-in binaries are shell scripts")
     def test_archive_is_reproducible(self):
@@ -79,6 +80,13 @@ class PackageCliTest(unittest.TestCase):
         r = self.run_cli("--target", TARGET, "--version", "1.0.0")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("smoke test", r.stderr)
+
+    @unittest.skipIf(os.name == "nt", "stand-in binaries are shell scripts")
+    def test_smoke_test_rejects_another_version(self):
+        fake_bins(self.bins, TARGET, "0.1.0")
+        r = self.run_cli("--target", TARGET, "--version", "1.0.0")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("partita 0.1.0", r.stderr)
 
     @unittest.skipIf(os.name == "nt", "stand-in binaries are shell scripts")
     def test_smoke_test_rejects_wrong_program_name(self):

@@ -9,12 +9,13 @@ Steps:
      archive holds one folder with `partita`, `aura` (its earlier name), LICENSE and a short README.
   3. Write `SHA256SUMS-cli-<target>.txt` next to it, in the format of the release's other
      SHA256SUMS files: `<hex digest>  <file name>`.
-  4. Unpack the archive into a scratch folder and run `partita --version` and `aura --version`
-     from the unpacked copy.
+  4. Unpack the archive into a scratch folder, run `partita --version` and `aura --version`
+     from the unpacked copy, and check that both print the release version.
 
 The version comes from apps/desktop/tauri.conf.json, the same file the release workflow's `meta`
 job reads, unless --version is given (the workflow passes the version `meta` worked out).
-The binaries report the version of the `aura` crate, which is not the release version.
+The build sets AURA_APP_VERSION to that version, so the binaries print it (see VERSION in
+crates/aura/src/lib.rs).
 """
 from __future__ import annotations
 
@@ -86,10 +87,11 @@ def sums_line(path: Path) -> str:
     return f"{sha256_file(path)}  {path.name}\n"
 
 
-def build(target: str) -> None:
+def build(target: str, version: str) -> None:
     subprocess.run(
         ["cargo", "build", "--release", "-p", "aura", "--target", target],
         cwd=ROOT,
+        env={**os.environ, "AURA_APP_VERSION": version},
         check=True,
     )
 
@@ -137,8 +139,9 @@ def unpack(archive: Path, into: Path) -> None:
             tar.extractall(into)
 
 
-def smoke_test(archive: Path, folder: str, target: str) -> list[str]:
-    """Unpack the archive somewhere else and run both programs. Returns their version lines."""
+def smoke_test(archive: Path, folder: str, target: str, version: str) -> list[str]:
+    """Unpack the archive somewhere else and run both programs; both must print the release
+    version. Returns their version lines."""
     lines = []
     with tempfile.TemporaryDirectory(prefix="partita-cli-smoke-") as tmp:
         unpack(archive, Path(tmp))
@@ -150,8 +153,8 @@ def smoke_test(archive: Path, folder: str, target: str) -> list[str]:
                 [str(path), "--version"], capture_output=True, text=True, timeout=60
             )
             line = out.stdout.strip()
-            # The CLI prints its own name for either binary, so both lines start with "partita ".
-            if out.returncode != 0 or not line.startswith("partita "):
+            # The CLI prints its own name for either binary: "partita <version>".
+            if out.returncode != 0 or line != f"partita {version}":
                 raise SystemExit(
                     f"smoke test: `{path.name} --version` exited {out.returncode}: "
                     f"{line!r} {out.stderr.strip()!r}"
@@ -189,7 +192,7 @@ def package(
 
     sums = out_dir / f"SHA256SUMS-cli-{target}.txt"
     sums.write_text(sums_line(archive), encoding="utf-8", newline="\n")
-    versions = smoke_test(archive, folder, target)
+    versions = smoke_test(archive, folder, target, version)
     return archive, sums, versions
 
 
@@ -204,7 +207,7 @@ def main(argv: list[str] | None = None) -> int:
 
     version = clean_version(args.version or read_version(ROOT / "apps/desktop/tauri.conf.json"))
     if not args.no_build:
-        build(args.target)
+        build(args.target, version)
     bin_dir = Path(args.bin_dir) if args.bin_dir else default_bin_dir(args.target)
     archive, sums, versions = package(args.target, version, Path(args.out_dir), bin_dir)
 

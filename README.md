@@ -101,7 +101,7 @@ The binaries are not code-signed or notarized. On macOS, a file downloaded with 
 xattr -d com.apple.quarantine ~/.local/bin/partita ~/.local/bin/aura
 ```
 
-Files fetched with `curl` or `gh release download` are not marked. On Windows, SmartScreen may warn about an unsigned download; the checksum above is how you tell the file is the one the release published. `partita --version` prints the version of the CLI crate, which is not the same number as the release (the release number is in the archive name).
+Files fetched with `curl` or `gh release download` are not marked. On Windows, SmartScreen may warn about an unsigned download; the checksum above is how you tell the file is the one the release published. `partita --version` prints the release's version, the number in the archive name.
 
 ---
 
