@@ -64,7 +64,7 @@ Grab the native installer for your machine from [**GitHub Releases**](https://gi
 | Capability | Stock Agent CLIs | **AURA** |
 | :--- | :--- | :--- |
 | **Multi-agent parallelism** | Scattered terminal tabs, separate TUIs | One native workspace + macOS menu bar popover with live `Needs you` alerts |
-| **Per-turn rollback** | Manual `git checkout` / praying after bad edits | **⌘Z per-turn Git snapshots** (`refs/aura/<session>/`) — including shell edits, and undo-of-undo |
+| **Per-turn rollback** | Manual `git checkout` / praying after bad edits | **⌘Z per-turn Git snapshots** (`refs/aura/<session>/`) — including shell edits, and undo-of-undo; an undo that would also revert another session's edits in the same tree names them and asks first; `aura snapshots prune` deletes the refs of closed sessions |
 | **Prompt-cache visibility** | Completely blind to cache busts & TTL cliffs | **Live Cache Manipulation Inspector** + turn-by-turn bust economics & What-If Simulator |
 | **System-prompt bloat** | Locked black-box prompts burning 100k+ tokens | **Embedded `agent-patcher` Workbench** — 3-way diff, macros, safety audit & snapshots |
 | **Speed & diagnostics** | Guesswork when agents slow down | **Doctor & Performance Lab** — live `Server-Timing` + over-time `p50`/`p95` trend charts |
@@ -130,7 +130,7 @@ Verify placeholder integrity and escape safety before applying patches, snapshot
   <tr>
     <td width="50%" valign="top">
       <h4>Native Protocol Engine</h4>
-      Speaks <b>Claude stream-json</b>, <b>Codex app-server</b>, and <b>ACP</b> directly — structured tool diffs, reasoning traces, mid-turn steering, token speed sparklines, and unified permission queues.
+      Speaks <b>Claude stream-json</b>, <b>Codex app-server</b>, and <b>ACP</b> directly — structured tool diffs, reasoning traces, mid-turn steering (Codex; for the other agents a message sent during a turn is queued for the next one), token speed sparklines, and unified permission queues.
     </td>
     <td width="50%" valign="top">
       <h4>Fail-Closed Process &amp; Path Isolation</h4>
@@ -170,6 +170,7 @@ aura routes --json
 aura money --json
 aura sessions --json
 aura undo <session-id> 1
+aura snapshots prune --older-than 30 --dry-run
 
 # Cache inspection, what-if simulation, agent-patcher workbench & benchmarks
 aura cache inspect <session-id>
