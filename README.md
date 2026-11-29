@@ -63,6 +63,48 @@ Grab the native installer for your machine from [**GitHub Releases**](https://gi
 
 ---
 
+## Get the Command Line from a Release
+
+Each release also carries the `partita` command (and `aura`, its earlier name) as a plain archive, for people who want the terminal program without the desktop app:
+
+| Platform | Archive |
+| :--- | :--- |
+| macOS, Apple Silicon | `partita-<version>-aarch64-apple-darwin.tar.gz` |
+| Windows, 64-bit | `partita-<version>-x86_64-pc-windows-msvc.zip` |
+| Linux, 64-bit | `partita-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+
+Each archive holds one folder with `partita`, `aura`, `LICENSE` and a short `README.txt`. The desktop app's updater does not touch these files; to update the command line, download the next archive.
+
+**Check the download.** The line for each archive is in the release's `SHA256SUMS.txt`. Put the archive and that file in one folder and run, for the file you downloaded:
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing     # macOS
+sha256sum -c SHA256SUMS.txt --ignore-missing         # Linux
+```
+
+On Windows (PowerShell), compare `(Get-FileHash .\partita-<version>-x86_64-pc-windows-msvc.zip).Hash` with the line in `SHA256SUMS.txt` (case does not matter).
+
+**Install it.** Unpack the archive and put the folder on your `PATH`, or copy `partita` and `aura` into a folder that is already there:
+
+```bash
+tar -xzf partita-<version>-aarch64-apple-darwin.tar.gz
+mkdir -p ~/.local/bin
+cp partita-<version>-aarch64-apple-darwin/{partita,aura} ~/.local/bin/
+partita --version
+```
+
+On Windows, extract the `.zip`, then add the folder to your user `PATH` (Settings, System, About, Advanced system settings, Environment Variables), or copy the two `.exe` files into a folder that is on it.
+
+The binaries are not code-signed or notarized. On macOS, a file downloaded with a browser is marked as quarantined, and Gatekeeper may refuse to run an unsigned program from it. The fix is to remove the mark from the two files, once:
+
+```bash
+xattr -d com.apple.quarantine ~/.local/bin/partita ~/.local/bin/aura
+```
+
+Files fetched with `curl` or `gh release download` are not marked. On Windows, SmartScreen may warn about an unsigned download; the checksum above is how you tell the file is the one the release published. `partita --version` prints the release's version, the number in the archive name.
+
+---
+
 ## Why Partita vs. Stock CLI
 
 | Capability | Stock Agent CLIs | **Partita** |

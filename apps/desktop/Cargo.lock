@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "aura-core"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "aura-drivers"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "aura-core",
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "aura-server"
-version = "0.1.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "aura-core",

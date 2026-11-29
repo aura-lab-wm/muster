@@ -22,12 +22,19 @@ use serde_json::{json, Value};
 use std::process::ExitCode;
 use std::time::Duration;
 
+/// The version `--version` prints: `AURA_APP_VERSION` when the build sets it (a release build
+/// passes the release's version, as it does for the desktop app), else the crate version.
+pub const VERSION: &str = match option_env!("AURA_APP_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Parser)]
 #[command(
     name = "partita",
     // the usage line says `partita` however it was started (`aura` is the same program)
     bin_name = "partita",
-    version,
+    version = VERSION,
     about = "One terminal app for every coding agent"
 )]
 struct Cli {
