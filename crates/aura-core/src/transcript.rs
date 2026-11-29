@@ -379,6 +379,47 @@ pub fn exists(home: &Path, id: &str) -> bool {
     open_for_read(home, id).is_some()
 }
 
+/// The lock a running session's process holds, in the session's folder.
+pub const LIVE_LOCK: &str = "live.lock";
+
+/// Hold session `id`'s live lock for as long as the returned file is open, so other processes
+/// (`aura snapshots prune`) can tell a session that runs from one whose process is gone.
+pub fn hold_live(home: &Path, id: &str) -> std::io::Result<std::fs::File> {
+    if !is_session_id(id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a session id",
+        ));
+    }
+    crate::fsx::create_private_dir_all(home)?;
+    let chain = fsops::open_chain(home, &["sessions", id], true)
+        .map_err(|e| std::io::Error::other(format!("{e:#}")))?
+        .ok_or(std::io::ErrorKind::NotFound)?;
+    let f = chain.open_file(LIVE_LOCK, Open::Append)?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err(std::io::Error::other(
+            "the session is held by another process",
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Whether session `id`'s process still holds its live lock (see [`hold_live`]). `None`: it has
+/// none to ask (an older AURA ran it, or its folder is gone).
+pub fn live_state(home: &Path, id: &str) -> Option<bool> {
+    if !is_session_id(id) {
+        return None;
+    }
+    let chain = fsops::open_chain(home, &["sessions", id], false).ok()??;
+    let f = chain.open_file(LIVE_LOCK, Open::Read).ok()?;
+    match f.try_lock() {
+        Ok(()) => Some(false),
+        Err(std::fs::TryLockError::WouldBlock) => Some(true),
+        Err(std::fs::TryLockError::Error(_)) => None,
+    }
+}
+
 /// Up to `limit` rows with `seq > since`, in order. `None` = no transcript was recorded.
 /// Unreadable lines (a torn last line) are skipped; rows without a `seq` are numbered by position.
 pub fn read(home: &Path, id: &str, since: u64, limit: usize) -> Option<Page> {
@@ -717,6 +758,28 @@ mod tests {
         t.finish();
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
         assert!(read(home2.path(), ID, 0, 10).is_none());
+    }
+
+    #[test]
+    fn a_session_s_live_lock_says_whether_its_process_still_holds_it() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(live_state(home.path(), ID), None, "no lock yet");
+        let held = hold_live(home.path(), ID).unwrap();
+        assert_eq!(live_state(home.path(), ID), Some(true));
+        assert!(hold_live(home.path(), ID).is_err(), "one holder at a time");
+        drop(held);
+        // a child another test forks (and has not exec'd yet) can hold a copy for a moment
+        let free = (0..300).any(|_| {
+            live_state(home.path(), ID) == Some(false)
+                || (
+                    std::thread::sleep(std::time::Duration::from_millis(10)),
+                    false,
+                )
+                    .1
+        });
+        assert!(free, "the lock is let go with its file");
+        assert!(hold_live(home.path(), "../x").is_err());
+        assert_eq!(live_state(home.path(), "../x"), None);
     }
 
     #[test]

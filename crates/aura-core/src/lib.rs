@@ -26,6 +26,7 @@ pub mod plan_windows;
 pub mod probe;
 pub mod proc;
 pub mod providers;
+pub mod prune;
 pub mod record;
 pub mod registry;
 mod rollout_walk;

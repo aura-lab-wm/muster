@@ -14,6 +14,7 @@ mod live;
 mod money;
 mod report;
 mod sessions;
+mod snapshots;
 mod statusline;
 mod web;
 
@@ -140,6 +141,13 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// The work tree snapshots aura keeps in a repository (`refs/aura/<session>/...`)
+    Snapshots {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: SnapshotsCmd,
+    },
     /// List recorded sessions (title, status, cost, turns, snapshot refs); `show`, `info`, `changes`, `diff` look into one
     Sessions {
         #[arg(long, global = true)]
@@ -193,6 +201,27 @@ enum Cmd {
     },
     /// Run or inspect agent-patcher performance benchmarks (p50/p95/speedup)
     Bench(cache_cmd::BenchArgs),
+}
+
+#[derive(Subcommand)]
+enum SnapshotsCmd {
+    /// Delete the snapshot refs of sessions that are over and ended at least --older-than days
+    /// ago. A session whose process still holds it, or one this AURA has no record of, is never
+    /// touched. Git removes the snapshots' objects at its next garbage collection.
+    Prune {
+        /// Only sessions that ended at least this many days ago
+        #[arg(long, value_name = "DAYS", default_value_t = 30)]
+        older_than: u64,
+        /// Only this session (its id, or a prefix of one)
+        #[arg(long)]
+        session: Option<String>,
+        /// Say what would be deleted, and delete nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// A folder in the repository (default: the current folder)
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -528,6 +557,16 @@ fn run() -> Result<ExitCode> {
                 }),
         }) => return report::session_diff(&session, turn, &path, json),
         Some(Cmd::Sessions { json, action: None }) => return sessions::sessions(json),
+        Some(Cmd::Snapshots {
+            json,
+            action:
+                SnapshotsCmd::Prune {
+                    older_than,
+                    session,
+                    dry_run,
+                    cwd,
+                },
+        }) => return snapshots::prune(older_than, session, dry_run, cwd, json),
         Some(Cmd::Money { since, json }) => return money::money(&since, json),
         Some(Cmd::Cache { json, action }) => return cache_cmd::run_cache(&reg, action, json),
         Some(Cmd::Patcher { json, action }) => return cache_cmd::run_patcher(action, json),

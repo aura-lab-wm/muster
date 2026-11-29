@@ -384,6 +384,8 @@ pub struct Session {
     /// The model value a confirmed switch sent (Claude's `--model` on a restart).
     model_arg: Option<String>,
     agent_state: Arc<tokio::sync::watch::Sender<AgentState>>,
+    /// The session's live lock (see `transcript::hold_live`), let go when the session is.
+    _live: Option<std::fs::File>,
 }
 
 /// What a confirmed model switch makes the session's record: the route it now runs, how that is
@@ -912,6 +914,8 @@ impl Session {
         let expected = Arc::new(Mutex::new(p.expected_model.clone().filter(|_| !acp)));
         // Every session's events are kept (see `aura_core::transcript`), whoever started it.
         let transcript = Transcript::open(&o.home, &spec.session);
+        // Held while the session runs: `aura snapshots prune` never deletes a held session's refs.
+        let live = aura_core::transcript::hold_live(&o.home, &spec.session).ok();
         let stream = Stream::new(out_tx, transcript.clone());
         if transcript.is_none() {
             stream
@@ -1295,6 +1299,7 @@ impl Session {
             base: spec,
             model_arg: None,
             agent_state,
+            _live: live,
         })
     }
 

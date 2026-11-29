@@ -624,6 +624,17 @@ pub fn list(cwd: &Path, session: Option<&str>) -> Result<Vec<SnapRef>> {
     Ok(v)
 }
 
+/// Delete snapshot ref `r`, only while it still points where `r` says (and with `--no-deref`, so a
+/// symbolic ref planted in its place is not followed). Its objects stay until Git's own garbage
+/// collection removes them.
+pub fn delete(cwd: &Path, r: &SnapRef) -> Result<()> {
+    let name = ref_name(&r.session, &r.label)?;
+    if name != r.ref_name {
+        bail!("{:?} is not a snapshot ref", r.ref_name);
+    }
+    git(cwd, &["update-ref", "--no-deref", "-d", &name, &r.commit]).map(|_| ())
+}
+
 fn tree_id(t: &str) -> Result<&str> {
     if (t.len() == 40 || t.len() == 64) && t.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(t)
