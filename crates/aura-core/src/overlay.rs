@@ -331,13 +331,14 @@ model_arg = "sonnet"
     #[test]
     fn the_gateway_launcher_is_taken_only_when_it_can_run() {
         let d = tempfile::tempdir().unwrap();
-        let bin = d.path().join("rocco-agents");
         #[cfg(unix)]
-        {
+        let bin = {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::write(&bin, "#!/bin/sh\n").unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+            let b = d.path().join("rocco-agents");
+            std::fs::write(&b, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o755)).unwrap();
+            b
+        };
         #[cfg(windows)]
         let bin = {
             let b = d.path().join("rocco-agents.cmd");

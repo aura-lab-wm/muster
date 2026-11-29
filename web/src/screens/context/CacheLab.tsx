@@ -722,6 +722,9 @@ export function CacheLab({
   }, [externalSimDelta]);
 
   const simNoPrefix = prefixTokens <= 0;
+  // the server refuses (422) a model the price table does not hold, so the page does not ask
+  const simNotPriced = summary.pricing.priced_as == null;
+  const simSkip = simNoPrefix || simNotPriced;
   const [serverSim, setServerSim] = useState<{ key: string; doc: CacheSimDoc } | null>(null);
   const [simError, setSimError] = useState<string | null>(null);
   const simReqSeqRef = useRef(0);
@@ -734,7 +737,7 @@ export function CacheLab({
 
   // The simulator is the server's (it prices from the one table and states what it assumes), debounced.
   useEffect(() => {
-    if (simNoPrefix) return;
+    if (simSkip) return;
     const seq = ++simReqSeqRef.current;
     const timer = window.setTimeout(() => {
       api
@@ -758,16 +761,12 @@ export function CacheLab({
       window.clearTimeout(timer);
       simReqSeqRef.current += 1;
     };
-  }, [sessionId, simDelta, turnsAhead, simLabel, simLayer, simNoPrefix, simKey]);
+  }, [sessionId, simDelta, turnsAhead, simLabel, simLayer, simSkip, simKey]);
 
   // the last answer stays shown (marked as updating) while the next one is computed
-  const simDoc: CacheSimDoc | null = simNoPrefix ? null : (serverSim?.doc ?? null);
+  const simDoc: CacheSimDoc | null = simSkip ? null : (serverSim?.doc ?? null);
   const simStale = serverSim != null && serverSim.key !== simKey;
-  const simMessage = simNoPrefix
-    ? "No prefix measured yet: the simulator needs the context's breakdown or a reported cache read."
-    : simError
-      ? `Simulator unavailable: ${simError}`
-      : "Computing on the server…";
+  const simMessage = simulatorMessage({ noPrefix: simNoPrefix, notPriced: simNotPriced, note: summary.pricing.note, error: simError });
 
   const handleSelectPreset = useCallback((preset: SimPreset) => {
     setSimDelta(preset.delta);
@@ -1565,4 +1564,12 @@ export function CacheLab({
       </section>
     </div>
   );
+}
+
+/** The line the simulator panel shows when it has no answer to draw. */
+export function simulatorMessage(o: { noPrefix: boolean; notPriced: boolean; note?: string | null; error: string | null }): string {
+  if (o.noPrefix) return "No prefix measured yet: the simulator needs the context's breakdown or a reported cache read.";
+  if (o.notPriced) return `Not priced: the simulator needs the model's cache prices${o.note ? ` (${o.note})` : ""}.`;
+  if (o.error) return `Simulator unavailable: ${o.error}`;
+  return "Computing on the server…";
 }

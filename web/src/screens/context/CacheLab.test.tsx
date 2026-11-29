@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { CacheTimelineEvent } from "../../api/types";
-import { CallComposition, layerHeading, rootCauseNote } from "./CacheLab";
+import { CallComposition, layerHeading, rootCauseNote, simulatorMessage } from "./CacheLab";
 
 // The server's event for the first call of web/e2e/tokens-agent.py (crates/aura-server/tests/call_cache.rs checks the
 // server gives exactly this): Claude reported 9,000 read, 200 written, 5 uncached.
@@ -61,5 +61,15 @@ describe("an edit horizon says what the measured counts show, never a bust it di
   });
   it("a call that is no edit keeps its heading", () => {
     expect(layerHeading(fixtureCall)).toBe("Shifted prefix layers");
+  });
+});
+
+describe("the simulator panel does not ask for a model the price table does not hold", () => {
+  it("says not priced, with the table's note, before any error or wait", () => {
+    expect(simulatorMessage({ noPrefix: false, notPriced: true, note: "no price row for glm-5.2", error: null })).toBe(
+      "Not priced: the simulator needs the model's cache prices (no price row for glm-5.2).",
+    );
+    expect(simulatorMessage({ noPrefix: false, notPriced: false, note: null, error: "boom" })).toBe("Simulator unavailable: boom");
+    expect(simulatorMessage({ noPrefix: true, notPriced: true, note: null, error: null })).toMatch(/^No prefix measured yet/);
   });
 });
