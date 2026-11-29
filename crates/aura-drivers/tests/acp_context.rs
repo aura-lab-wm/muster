@@ -189,13 +189,14 @@ async fn grok_reports_window_commands_mcp_live_usage_and_tool_names() {
         ]
     );
     // each model call is live usage (the turn's sums so far, the context it ran with); the prompt
-    // result's sums are the same, with the last call's prompt as the context the turn ended with
+    // result's sums are the same, with the last call's prompt as the context the turn ended with.
+    // `input` is the uncached input: 1000 + 50 (the prompt result's 2550 holds the 1500 cached)
     assert_eq!(
         usages(&evs),
         [
-            (Some(1200), Some(10), Some(1200), Some(256000)),
-            (Some(2550), Some(17), Some(1350), Some(256000)),
-            (Some(2550), Some(17), Some(1350), Some(256000)),
+            (Some(1000), Some(10), Some(1200), Some(256000)),
+            (Some(1050), Some(17), Some(1350), Some(256000)),
+            (Some(1050), Some(17), Some(1350), Some(256000)),
         ]
     );
     // after the turn end: the agent's own total of the last call

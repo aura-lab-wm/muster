@@ -92,3 +92,81 @@ async fn a_codex_point_keeps_its_own_calls_cache_read() {
     assert_eq!(sums, [13312, 38144], "the turn's own figure is unchanged");
     s.stop().await;
 }
+
+/// (total, cache_read, cache_write, uncached) of the first turn's points, once `want` are in.
+async fn cache_points(s: &Srv, id: &str, want: usize) -> Vec<(Value, Value, Value, Value)> {
+    let path = format!("/api/v1/sessions/{id}/context");
+    for _ in 0..100 {
+        let v: Value = s.get_json(&path).await;
+        let pts: Vec<(Value, Value, Value, Value)> = v["series"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["turn"] == 1)
+            .map(|p| {
+                (
+                    p["total"].clone(),
+                    p["cache_read"].clone(),
+                    p["cache_write"].clone(),
+                    p["uncached"].clone(),
+                )
+            })
+            .collect();
+        if pts.len() >= want {
+            return pts;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the turn's {want} points never came");
+}
+
+/// Claude reports each call's writes beside its reads: the turn of `web/e2e/tokens-agent.py` makes
+/// a call that read 9,000 tokens from the cache, wrote 200 and sent 5 uncached, then one of
+/// 9,200 / 0 / 3. The context's series carries the three for each call, and the cache inspector
+/// shows them as reported: no write imputed from a hit, no 205 "uncached".
+#[tokio::test]
+async fn a_claude_point_carries_its_own_writes_into_the_inspector() {
+    let py = if cfg!(windows) { "python" } else { "python3" };
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/e2e/tokens-agent.py");
+    let argv = vec![
+        py.to_string(),
+        script.to_string_lossy().into_owned(),
+        "claude-haiku-5-5".to_string(),
+    ];
+    let (s, id) = one_turn("claude", argv).await;
+    let pts = cache_points(&s, &id, 2).await;
+    assert_eq!(
+        pts,
+        [
+            (json!(9_205), json!(9_000), json!(200), json!(5)),
+            (json!(9_203), json!(9_200), json!(0), json!(3))
+        ]
+    );
+    let doc: Value = s
+        .get_json(&format!("/api/v1/sessions/{id}/context/cache"))
+        .await;
+    let ev = |i: usize, k: &str| doc["events"][i][k].clone();
+    assert_eq!(
+        (
+            ev(0, "cache_read"),
+            ev(0, "cache_write"),
+            ev(0, "uncached_input")
+        ),
+        (json!(9_000), json!(200), json!(5)),
+        "{doc}"
+    );
+    assert_eq!(
+        (
+            ev(1, "cache_read"),
+            ev(1, "cache_write"),
+            ev(1, "uncached_input")
+        ),
+        (json!(9_200), json!(0), json!(3)),
+        "{doc}"
+    );
+    // the fixture sends no 5-minute/1-hour split: the lifetime is not reported
+    assert_eq!(ev(0, "cache_write_1h"), Value::Null);
+    assert_eq!(doc["summary"]["total_cache_write"], 200);
+    s.stop().await;
+}

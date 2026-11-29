@@ -177,8 +177,8 @@ partita undo <session-id> 1
 partita snapshots prune --older-than 30 --dry-run
 
 # Cache inspection and what-if simulation; the patcher and bench commands need agent-patcher
-partita cache inspect <session-id>
-partita cache simulate --prefix 120000 --delta -12000 --turns 10
+partita cache inspect <session-id> --json
+partita cache simulate --prefix 30000 --delta -12000 --turns 10 --model claude-sonnet-5
 partita patcher status
 partita patcher diff claude <block-id>
 partita patcher audit claude

@@ -20,7 +20,8 @@ use crate::live::lock;
 use crate::perf_api;
 use crate::util::{bad, err};
 use crate::AppState;
-use aura_core::cache_analysis::{self, CacheInspectorDoc, CacheSimRequest};
+use aura_core::cache_analysis::{self, CacheInspectorDoc, CacheSimRequest, Pricing, SimPrefix};
+use aura_core::cache_prices::ModelRow;
 use aura_core::ctxversion::{self, ContextVersion};
 use aura_core::patcher_bridge::{
     self, PatcherAuditDoc, PatcherDiffDoc, PatcherPromptsDoc, PatcherSnapshotsDoc, PerfBenchDoc,
@@ -42,12 +43,12 @@ type St = State<Arc<AppState>>;
 const MAX_SIM_DELTA_TOKENS: u64 = 2_000_000;
 /// Maximum label length accepted by the simulator.
 const MAX_SIM_LABEL_LEN: usize = 256;
+/// Maximum length of the layer id the simulator is asked to change.
+const MAX_SIM_LAYER_LEN: usize = 64;
 /// Maximum target block or snapshot id length accepted by patcher routes.
 const MAX_TARGET_LEN: usize = 128;
 /// Maximum length accepted for benchmark run labels (`[A-Za-z0-9._-]{1,40}`).
 const MAX_BENCH_LABEL_LEN: usize = 40;
-/// Default input token price ($ / 1M input tokens) when a model has no known rate.
-const DEFAULT_INPUT_PRICE_PER_M: f64 = 3.0;
 /// Default and clamped bounds for `GET /api/v1/perf/benchmarks?limit=...`.
 const DEFAULT_BENCH_LIMIT: i64 = 30;
 const MIN_BENCH_LIMIT: i64 = 1;
@@ -60,16 +61,6 @@ const MAX_BENCH_RUNS: i64 = 5;
 /// Actions accepted by `POST /api/v1/patcher/action`.
 const TARGETED_BLOCK_ACTIONS: &[&str] = &["toggle", "suppress", "enable"];
 const AGENT_WIDE_ACTIONS: &[&str] = &["apply", "depatch", "snapshot"];
-
-/// Context categories that represent dynamic turn conversation or unallocated window space
-/// rather than the reusable cached prefix.
-const NON_PREFIX_CATEGORY_IDS: &[&str] = &[
-    "messages",
-    "free_space",
-    "autocompact_buffer",
-    "reserved",
-    "output",
-];
 
 #[derive(Debug, Deserialize)]
 pub struct PatcherPromptsQuery {
@@ -331,7 +322,56 @@ fn validate_sim_request(req: &CacheSimRequest) -> Result<(), Response> {
             "label must be at most {MAX_SIM_LABEL_LEN} bytes"
         )));
     }
+    if let Some(layer) = req.layer.as_deref() {
+        if layer.is_empty()
+            || layer.len() > MAX_SIM_LAYER_LEN
+            || !layer
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err(bad(format!(
+                "malformed layer id: {:?}",
+                sanitize::clean_trunc(layer, 64)
+            )));
+        }
+    }
     Ok(())
+}
+
+/// The simulator prices from the one table (`aura_core::cache_prices`): a model it does not hold
+/// is refused, never priced with another provider's rates.
+fn sim_row(pricing: &Pricing) -> Result<&'static ModelRow, Response> {
+    pricing.row.ok_or_else(|| {
+        err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "the simulator needs the model's cache prices: {}",
+                pricing
+                    .info
+                    .note
+                    .as_deref()
+                    .unwrap_or("the model is not priced")
+            ),
+        )
+    })
+}
+
+/// Whether the session's cache writes buy the provider's long lifetime (`Some(true)`), its short
+/// one, or are of a lifetime not reported (`None`), from the analysis's latest lifetime.
+fn long_ttl(row: &ModelRow, ttl_seconds: Option<u64>) -> Option<bool> {
+    ttl_seconds.map(|t| t == row.provider.ttls().1)
+}
+
+/// The model a session ran: its context's, else the live session's report.
+fn session_model(st: &Arc<AppState>, id: &str, view: &Value) -> Option<String> {
+    view.pointer("/latest/model")
+        .and_then(Value::as_str)
+        .or_else(|| view.get("model").and_then(Value::as_str))
+        .map(str::to_string)
+        .or_else(|| {
+            st.live(id)
+                .and_then(|lv| lock(&lv.state).model_reported.clone())
+        })
 }
 
 /// Map post-validation `patcher_bridge` failures cleanly to `502 Bad Gateway` without leaking
@@ -417,158 +457,35 @@ fn merge_versions(disk_versions: &[ContextVersion], view: &Value) -> Vec<Value> 
         .collect()
 }
 
-/// Heuristic fallback USD / 1M input token price by model name, defaulting to `$3.0/1M`.
-fn infer_input_price_per_m(model: Option<&str>) -> f64 {
-    let m = model.unwrap_or("").to_ascii_lowercase();
-    if m.contains("opus") {
-        15.0
-    } else if m.contains("haiku") {
-        0.80
-    } else if m.contains("sonnet") {
-        3.0
-    } else if m.contains("gpt-5") || m.contains("o3") || m.contains("o1") || m.contains("codex") {
-        2.50
-    } else if m.contains("gpt-4o-mini") || m.contains("flash") {
-        0.15
-    } else if m.contains("gemini") {
-        1.25
-    } else {
-        DEFAULT_INPUT_PRICE_PER_M
-    }
-}
-
-/// Resolve the session's input token price ($ / 1M input tokens) from gateway meter/catalogue
-/// pricing when available, falling back to model-family defaults (`$3.0/1M` if unpriced).
-async fn resolve_input_price(st: &Arc<AppState>, id: &str, model: Option<&str>) -> f64 {
-    let live_route = st.live(id).and_then(|lv| lock(&lv.state).cur.route.clone());
-
-    if st.external_tools && (live_route.is_some() || model.is_some()) {
-        let st2 = st.clone();
-        let route = live_route.clone();
-        let model_owned = model.map(str::to_string);
-        if let Ok(Some(rate)) = blocking(move || {
-            let gw = st2.gateway();
-            for key in [route.as_deref(), model_owned.as_deref()]
-                .into_iter()
-                .flatten()
-            {
-                if let Some(mp) = gw.meter_prices.get(key) {
-                    if mp.in_per_m.is_finite() && mp.in_per_m > 0.0 {
-                        return Some(mp.in_per_m);
-                    }
-                }
-                if let Some(gm) = gw
-                    .models
-                    .iter()
-                    .find(|m| (m.id == key || m.upstream == key) && m.billing != "unpriced")
-                {
-                    if let Some(per_tok) = gm.cost_per_token.input {
-                        let per_m = per_tok * 1_000_000.0;
-                        if per_m.is_finite() && per_m > 0.0 {
-                            return Some(per_m);
-                        }
-                    }
-                }
-            }
-            None
-        })
-        .await
-        {
-            return rate;
-        }
-    }
-
-    infer_input_price_per_m(model)
-}
-
-/// Determine the current cached prefix size in tokens from a session's `ContextView`:
-/// 1. Sum of non-turn/static prefix categories (`latest.categories` excluding messages/free/buffer).
-/// 2. Fallback to `latest.total`.
-/// 3. Fallback to the latest observed `cache_read` (or point `total`) in `series`/`points`.
-fn current_prefix_tokens(view: &Value) -> u64 {
-    if let Some(cats) = view.pointer("/latest/categories").and_then(Value::as_array) {
-        let static_sum: u64 = cats
-            .iter()
-            .filter(|c| {
-                let kind = c.get("kind").and_then(Value::as_str).unwrap_or("");
-                let id = c.get("id").and_then(Value::as_str).unwrap_or("");
-                !matches!(kind, "free" | "buffer")
-                    && !id.is_empty()
-                    && !NON_PREFIX_CATEGORY_IDS.contains(&id)
-            })
-            .filter_map(|c| c.get("tokens").and_then(Value::as_u64))
-            .sum();
-        if static_sum > 0 {
-            return static_sum;
-        }
-    }
-
-    if let Some(total) = view.pointer("/latest/total").and_then(Value::as_u64) {
-        if total > 0 {
-            return total;
-        }
-    }
-
-    let points = view
-        .get("series")
-        .and_then(Value::as_array)
-        .filter(|a| !a.is_empty())
-        .or_else(|| view.get("points").and_then(Value::as_array));
-
-    if let Some(pts) = points {
-        if let Some(cr) = pts
-            .iter()
-            .rev()
-            .filter_map(|p| p.get("cache_read").and_then(Value::as_u64))
-            .find(|&n| n > 0)
-        {
-            return cr;
-        }
-        if let Some(tot) = pts
-            .iter()
-            .rev()
-            .filter_map(|p| p.get("total").and_then(Value::as_u64))
-            .find(|&n| n > 0)
-        {
-            return tot;
-        }
-    }
-
-    0
-}
-
 /// `GET /api/v1/sessions/{id}/context/cache`
 pub async fn session_cache(
     State(st): St,
     Path(id): Path<String>,
 ) -> Result<Json<CacheInspectorDoc>, Response> {
     let view = load_session_context(&st, &id).await?;
+    Ok(Json(analyze(&st, &id, &view).await?))
+}
+
+/// The analysis of a session's context view, priced from the table by the session's model.
+async fn analyze(
+    st: &Arc<AppState>,
+    id: &str,
+    view: &Value,
+) -> Result<CacheInspectorDoc, Response> {
     let agent = view["agent"].as_str().unwrap_or("").to_string();
-    let model = view
-        .pointer("/latest/model")
-        .and_then(Value::as_str)
-        .or_else(|| view.get("model").and_then(Value::as_str))
-        .map(str::to_string)
-        .or_else(|| {
-            st.live(&id)
-                .and_then(|lv| lock(&lv.state).model_reported.clone())
-        });
-
+    let model = session_model(st, id, view);
     let home = st.home.clone();
-    let id_for_versions = id.clone();
+    let id_for_versions = id.to_string();
     let disk_versions = blocking(move || ctxversion::load(&home, &id_for_versions)).await?;
-    let versions = merge_versions(&disk_versions, &view);
-
-    let price = resolve_input_price(&st, &id, model.as_deref()).await;
-    let doc = cache_analysis::analyze_context_view(
-        &id,
+    let versions = merge_versions(&disk_versions, view);
+    Ok(cache_analysis::analyze_context_view(
+        id,
         &agent,
         model.as_deref(),
-        &view,
+        view,
         &versions,
-        price,
-    );
-    Ok(Json(doc))
+        &Pricing::of(model.as_deref()),
+    ))
 }
 
 /// `POST /api/v1/sessions/{id}/context/cache/simulate`
@@ -579,30 +496,18 @@ pub async fn simulate_cache(
 ) -> Result<Json<Value>, Response> {
     validate_sim_request(&req)?;
     let view = load_session_context(&st, &id).await?;
-    let model = view
-        .pointer("/latest/model")
-        .and_then(Value::as_str)
-        .or_else(|| view.get("model").and_then(Value::as_str))
-        .map(str::to_string)
-        .or_else(|| {
-            st.live(&id)
-                .and_then(|lv| lock(&lv.state).model_reported.clone())
-        });
-
-    let prefix = current_prefix_tokens(&view);
-    let price = resolve_input_price(&st, &id, model.as_deref()).await;
-    let effective_price = if price.is_finite() && price > 0.0 {
-        price
-    } else {
-        DEFAULT_INPUT_PRICE_PER_M
-    };
-    let doc = cache_analysis::simulate_manipulation(prefix, effective_price, &req);
-    let mut val = serde_json::to_value(&doc)
+    let pricing = Pricing::of(session_model(&st, &id, &view).as_deref());
+    let row = sim_row(&pricing)?;
+    // the lifetime the session's writes buy, as the analysis reads it from the reported split
+    let ttl = analyze(&st, &id, &view).await?.summary.ttl_seconds;
+    let doc = cache_analysis::simulate_manipulation(
+        &SimPrefix::of_view(&view),
+        row,
+        long_ttl(row, ttl),
+        &req,
+    );
+    let val = serde_json::to_value(&doc)
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    if let Some(obj) = val.as_object_mut() {
-        obj.entry("input_price_per_m")
-            .or_insert_with(|| json!(effective_price));
-    }
     Ok(Json(val))
 }
 
@@ -1104,6 +1009,7 @@ mod tests {
             delta_prefix_tokens: -2_000_000,
             turns_ahead: Some(10),
             label: Some("trim mcp".into()),
+            layer: None,
         };
         assert!(validate_sim_request(&ok).is_ok());
 
@@ -1112,6 +1018,7 @@ mod tests {
                 delta_prefix_tokens: bad_delta,
                 turns_ahead: Some(5),
                 label: None,
+                layer: None,
             };
             assert_eq!(
                 validate_sim_request(&r).unwrap_err().status(),
@@ -1123,6 +1030,7 @@ mod tests {
             delta_prefix_tokens: -100,
             turns_ahead: Some(0),
             label: None,
+            layer: None,
         };
         assert_eq!(
             validate_sim_request(&zero_turns).unwrap_err().status(),
@@ -1131,44 +1039,35 @@ mod tests {
     }
 
     #[test]
-    fn computes_current_prefix_tokens_with_fallbacks() {
-        // 1. Static prefix categories preferred over messages & free_space
-        let with_cats = json!({
-            "latest": {
-                "total": 90_000,
-                "categories": [
-                    {"id": "system_prompt", "tokens": 12_000, "kind": "used"},
-                    {"id": "mcp_tools", "tokens": 8_000, "kind": "used"},
-                    {"id": "messages", "tokens": 70_000, "kind": "used"},
-                    {"id": "free_space", "tokens": 110_000, "kind": "free"}
-                ]
-            },
-            "series": [{"total": 90_000, "cache_read": 50_000}]
-        });
-        assert_eq!(current_prefix_tokens(&with_cats), 20_000);
-
-        // 2. Falls back to latest.total when no static categories
-        let with_total = json!({
-            "latest": {
-                "total": 42_000,
-                "categories": [{"id": "messages", "tokens": 42_000, "kind": "used"}]
-            },
-            "series": [{"total": 42_000, "cache_read": 35_000}]
-        });
-        assert_eq!(current_prefix_tokens(&with_total), 42_000);
-
-        // 3. Falls back to latest series cache_read when latest.total is absent/zero
-        let with_cache_read = json!({
-            "latest": {},
-            "series": [
-                {"total": 30_000, "cache_read": 18_000},
-                {"total": 35_000, "cache_read": 24_500}
-            ]
-        });
-        assert_eq!(current_prefix_tokens(&with_cache_read), 24_500);
-
-        // 4. Empty view returns 0 without panicking
-        assert_eq!(current_prefix_tokens(&json!({})), 0);
+    fn the_simulator_refuses_an_unpriced_model_and_reads_the_write_lifetime() {
+        let unpriced = Pricing::of(Some("glm-5.2"));
+        let resp = sim_row(&unpriced).unwrap_err();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let row = sim_row(&Pricing::of(Some("claude-sonnet-5"))).unwrap();
+        assert_eq!(row.model, "claude-sonnet-5");
+        assert_eq!(long_ttl(row, Some(3_600)), Some(true));
+        assert_eq!(long_ttl(row, Some(300)), Some(false));
+        assert_eq!(long_ttl(row, None), None);
+        for bad_layer in ["", "MCP", "mcp tools", "../x", &"x".repeat(65)] {
+            let r = CacheSimRequest {
+                delta_prefix_tokens: -100,
+                turns_ahead: Some(5),
+                label: None,
+                layer: Some(bad_layer.to_string()),
+            };
+            assert_eq!(
+                validate_sim_request(&r).unwrap_err().status(),
+                StatusCode::BAD_REQUEST,
+                "{bad_layer:?}"
+            );
+        }
+        let ok = CacheSimRequest {
+            delta_prefix_tokens: -100,
+            turns_ahead: Some(5),
+            label: None,
+            layer: Some("mcp_tools".into()),
+        };
+        assert!(validate_sim_request(&ok).is_ok());
     }
 
     #[test]
@@ -1203,13 +1102,6 @@ mod tests {
         assert_eq!(merged[0]["at_point"], 7);
         assert!(merged[0].pointer("/changes/system_prompt/file").is_none());
         assert_eq!(merged[0]["changes"]["system_prompt"]["chars"], 42);
-    }
-
-    #[test]
-    fn defaults_unpriced_model_to_three_dollars() {
-        assert!((infer_input_price_per_m(None) - 3.0).abs() < 1e-9);
-        assert!((infer_input_price_per_m(Some("custom-unpriced-model")) - 3.0).abs() < 1e-9);
-        assert!((infer_input_price_per_m(Some("claude-opus-4-6")) - 15.0).abs() < 1e-9);
     }
 
     #[tokio::test]
@@ -1283,6 +1175,7 @@ mod tests {
                 delta_prefix_tokens: -1_000,
                 turns_ahead: Some(5),
                 label: None,
+                layer: None,
             }),
         )
         .await
@@ -1297,6 +1190,7 @@ mod tests {
                 delta_prefix_tokens: 2_000_001,
                 turns_ahead: Some(5),
                 label: None,
+                layer: None,
             }),
         )
         .await
@@ -1424,6 +1318,15 @@ mod tests {
         assert_eq!(doc.model.as_deref(), Some("claude-sonnet-4-5"));
         assert_eq!(doc.summary.total_calls, 1);
         assert!(!doc.breakpoints.is_empty());
+        // priced from the one table by the session's model; the call reported no per-call writes
+        assert_eq!(
+            doc.summary.pricing.priced_as.as_deref(),
+            Some("claude-sonnet-4-5")
+        );
+        assert_eq!(
+            (doc.events[0].cache_read, doc.events[0].cache_write),
+            (Some(18_000), None)
+        );
 
         // 4. Valid recorded session POST /context/cache/simulate -> 200 (with input_price_per_m)
         let Json(sim_val) = simulate_cache(
@@ -1433,6 +1336,7 @@ mod tests {
                 delta_prefix_tokens: -4_000,
                 turns_ahead: Some(10),
                 label: Some("Drop MCP".into()),
+                layer: None,
             }),
         )
         .await
@@ -1447,6 +1351,30 @@ mod tests {
         assert_eq!(sim.delta_prefix_tokens, -4_000);
         assert_eq!(sim.turns.len(), 10);
         assert!(sim.one_turn_bust_cost_usd > 0.0);
+        assert_eq!(sim.priced_as, "claude-sonnet-4-5");
+        assert!(!sim.assumptions.is_empty());
+        // a system-prompt change keeps the 8,000 MCP-tool tokens before it cached and writes the
+        // rest of the prefix and the 25,000-token conversation again
+        let Json(sim_val) = simulate_cache(
+            State(st.clone()),
+            Path(SID.into()),
+            Json(CacheSimRequest {
+                delta_prefix_tokens: -2_000,
+                turns_ahead: Some(5),
+                label: None,
+                layer: Some("system_prompt".into()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                sim_val["group"].clone(),
+                sim_val["kept_cached_tokens"].clone(),
+                sim_val["rewritten_tokens"].clone()
+            ),
+            (json!("system"), json!(8_000), json!(35_000))
+        );
 
         handle.stop().await;
     }

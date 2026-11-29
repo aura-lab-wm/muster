@@ -91,12 +91,54 @@ struct Point {
     call: u32,
     t: u64,
     total: u64,
+    /// Of `total`, what the call read from the cache and wrote to it, the one-hour part of the
+    /// writes, and its uncached input, as the agent reports them for the call (`None`: not
+    /// reported; whatever of `total` is none of these is the output, for an agent whose context
+    /// counts it).
     cache_read: Option<u64>,
+    cache_write: Option<u64>,
+    cache_write_1h: Option<u64>,
+    uncached: Option<u64>,
     trimmed: bool,
     /// A compaction came between this point and the one before it.
     compacted: bool,
     /// The turn's last point (set when the turn ends).
     end: bool,
+}
+
+/// One API call's own cache figures and uncached input, from its usage event (`None`: not reported
+/// for the call).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CallCache {
+    read: Option<u64>,
+    write: Option<u64>,
+    write_1h: Option<u64>,
+    uncached: Option<u64>,
+}
+
+impl CallCache {
+    /// The call's own figures of a usage row whose call has `used` tokens of context: the
+    /// `context_cache_*` fields; a row recorded before `context_cache_read` existed has only the
+    /// `cache_read` beside it, and one older than `context_cache_write` no per-call writes. A
+    /// figure larger than the context it is part of is no call's own.
+    fn of(e: &Value, used: u64) -> CallCache {
+        let read = match e.get("context_cache_read") {
+            Some(own) => own.as_u64(),
+            None => e["cache_read"].as_u64(),
+        }
+        .filter(|c| *c <= used);
+        let write = e["context_cache_write"].as_u64().filter(|w| *w <= used);
+        let write_1h = e["context_cache_write_1h"]
+            .as_u64()
+            .filter(|h| write.is_some_and(|w| *h <= w));
+        let uncached = e["context_input"].as_u64().filter(|i| *i <= used);
+        CallCache {
+            read,
+            write,
+            write_1h,
+            uncached,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -240,15 +282,7 @@ impl ContextAgg {
         self.dirty_from = Some(self.dirty_from.map_or(n, |d| d.min(n)));
     }
 
-    fn add_point(
-        &mut self,
-        turn: u32,
-        call: u32,
-        t: u64,
-        total: u64,
-        cache_read: Option<u64>,
-        end: bool,
-    ) {
+    fn add_point(&mut self, turn: u32, call: u32, t: u64, total: u64, cache: CallCache, end: bool) {
         let trimmed = !self.compacted && self.series.back().is_some_and(|p| total < p.total);
         self.next_n += 1;
         self.series.push_back(Point {
@@ -257,7 +291,10 @@ impl ContextAgg {
             call,
             t,
             total,
-            cache_read,
+            cache_read: cache.read,
+            cache_write: cache.write,
+            cache_write_1h: cache.write_1h,
+            uncached: cache.uncached,
             trimmed,
             compacted: self.compacted,
             end,
@@ -270,14 +307,20 @@ impl ContextAgg {
     }
 
     /// The last point takes a corrected total; `trimmed` is recomputed against the point before.
-    fn update_last(&mut self, total: u64, cache_read: Option<u64>) {
+    fn update_last(&mut self, total: u64, cache: CallCache) {
         let n = self.series.len();
         let prev = n.checked_sub(2).map(|i| self.series[i].total);
         let Some(p) = self.series.back_mut() else {
             return;
         };
         p.total = total;
-        p.cache_read = cache_read.or(p.cache_read).filter(|c| *c <= total);
+        p.cache_read = cache.read.or(p.cache_read).filter(|c| *c <= total);
+        p.cache_write = cache.write.or(p.cache_write).filter(|w| *w <= total);
+        p.cache_write_1h = cache
+            .write_1h
+            .or(p.cache_write_1h)
+            .filter(|h| p.cache_write.is_some_and(|w| *h <= w));
+        p.uncached = cache.uncached.or(p.uncached).filter(|i| *i <= total);
         p.trimmed = !p.compacted && prev.is_some_and(|q| total < q);
         let n = p.n;
         self.mark(n);
@@ -382,23 +425,23 @@ impl ContextAgg {
             return changed;
         };
         changed |= self.used.replace(u) != Some(u);
-        // the call's own cache read: `context_cache_read` (`null`: the agent gives none), never
-        // `cache_read`, which may be the turn's or the thread's sum (Grok, Codex); a row recorded
-        // before the field has only that one. Either way a cache read larger than the context it is
-        // part of is no call's own.
-        let cache = match e.get("context_cache_read") {
-            Some(own) => own.as_u64(),
-            None => e["cache_read"].as_u64(),
-        }
-        .filter(|c| *c <= u);
+        // the call's own cache figures: `context_cache_read` and `context_cache_write` (`null`: the
+        // agent gives none), never `cache_read` or `cache_write`, which may be the turn's or the
+        // thread's sums (Grok, Codex, Claude's `result`)
+        let cache = CallCache::of(e, u);
         if self.open {
             let turn = self.turns + 1;
             // the same call reported again: Claude's `result` repeats its last call's context with no
             // per-call figure, an ACP prompt's result repeats it with the same one. A call of the
-            // same size with another cache read of its own is a call of its own.
+            // same size with another cache figure of its own is a call of its own.
             let own = e.get("context_cache_read").and_then(Value::as_u64);
+            let own_w = e.get("context_cache_write").and_then(Value::as_u64);
             if self.series.back().is_some_and(|p| {
-                p.turn == turn && !p.end && p.total == u && (own.is_none() || own == p.cache_read)
+                p.turn == turn
+                    && !p.end
+                    && p.total == u
+                    && (own.is_none() || own == p.cache_read)
+                    && (own_w.is_none() || own_w == p.cache_write)
             }) {
                 return changed;
             }
@@ -515,7 +558,10 @@ impl ContextAgg {
             .map(|p| {
                 json!({
                     "n": p.n, "turn": p.turn, "call": p.call, "t": p.t, "total": p.total,
-                    "cache_read": p.cache_read, "trimmed": p.trimmed, "end": p.end,
+                    "cache_read": p.cache_read, "cache_write": p.cache_write,
+                    "cache_write_1h": p.cache_write_1h, "uncached": p.uncached,
+                    "trimmed": p.trimmed,
+                    "compacted": p.compacted, "end": p.end,
                 })
             })
             .collect()
@@ -1501,8 +1547,12 @@ mod tests {
                     thought: None,
                     cache_read: None,
                     cache_write: None,
+                    cache_write_1h: None,
                     context_used: Some(1000 * turn),
+                    context_input: None,
                     context_cache_read: None,
+                    context_cache_write: None,
+                    context_cache_write_1h: None,
                     context_size: Some(100_000),
                     cost_usd: None,
                     source: UsageSource::Stream,

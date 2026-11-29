@@ -284,12 +284,16 @@ impl LState {
                 thought,
                 cache_read,
                 cache_write,
+                cache_write_1h,
                 context_used,
                 context_size,
                 cost_usd,
                 source,
-                // one call's figure: the turn's usage keeps the turn's (the series reads the row)
+                // one call's figures: the turn's usage keeps the turn's (the series reads the row)
+                context_input: _,
                 context_cache_read: _,
+                context_cache_write: _,
+                context_cache_write_1h: _,
             } => {
                 if context_used.is_some() || context_size.is_some() {
                     let (u0, s0) = self.context.unwrap_or((None, None));
@@ -303,6 +307,7 @@ impl LState {
                     ("thought", thought),
                     ("cache_read", cache_read),
                     ("cache_write", cache_write),
+                    ("cache_write_1h", cache_write_1h),
                     ("context_used", context_used),
                     ("context_size", context_size),
                 ] {

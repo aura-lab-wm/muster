@@ -5,6 +5,7 @@
 
 pub mod accounts;
 pub mod cache_analysis;
+pub mod cache_prices;
 pub mod catalogue;
 pub mod clock;
 pub mod compaction;

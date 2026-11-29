@@ -49,13 +49,39 @@ struct PendingPerm {
     kinds: Vec<PermKind>,
 }
 
+/// One token breakdown of `thread/tokenUsage/updated`: `total` (the thread's running sum) or `last`
+/// (the latest model call's). A field Codex does not send is `None`, never 0: it is not reported.
+/// Codex's `inputTokens` is the WHOLE input: OpenAI counts `cachedInputTokens` (read from the
+/// cache) and `cacheWriteInputTokens` (written to it) inside it.
 #[derive(Clone, Copy, Default)]
 struct Totals {
-    input: u64,
-    output: u64,
-    reasoning: u64,
-    cached: u64,
-    cache_write: u64,
+    input: Option<u64>,
+    output: Option<u64>,
+    reasoning: Option<u64>,
+    cached: Option<u64>,
+    cache_write: Option<u64>,
+}
+
+impl Totals {
+    /// The uncached input (aura's `input`): `inputTokens` less the cache reads and the cache
+    /// writes, saturating. `None` when the input or the reads are not reported: the cache part of
+    /// the whole input is then unknown. Writes not reported count as none written.
+    fn uncached(&self) -> Option<u64> {
+        let rest = self.input?.saturating_sub(self.cached?);
+        Some(rest.saturating_sub(self.cache_write.unwrap_or(0)))
+    }
+
+    /// This running sum less the one at the turn's start, field by field (saturating).
+    fn since(&self, base: &Totals) -> Totals {
+        let d = |t: Option<u64>, b: Option<u64>| t.map(|t| t.saturating_sub(b.unwrap_or(0)));
+        Totals {
+            input: d(self.input, base.input),
+            output: d(self.output, base.output),
+            reasoning: d(self.reasoning, base.reasoning),
+            cached: d(self.cached, base.cached),
+            cache_write: d(self.cache_write, base.cache_write),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,8 +148,8 @@ fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v.get(k).and_then(Value::as_str)
 }
 
-fn n(v: &Value, k: &str) -> u64 {
-    v.get(k).and_then(Value::as_u64).unwrap_or(0)
+fn n(v: &Value, k: &str) -> Option<u64> {
+    v.get(k).and_then(Value::as_u64)
 }
 
 fn totals(v: &Value) -> Totals {
@@ -771,19 +797,26 @@ impl CodexAppServer {
                 let total = tu.get("total").map(totals).unwrap_or_default();
                 let last = tu.get("last").map(totals).unwrap_or_default();
                 self.last = total;
-                let b = self.base;
+                // the turn's figures: the thread's running sum less the turn's start
+                let turn = total.since(&self.base);
                 cx.emit(Body::Usage {
-                    input: Some(total.input.saturating_sub(b.input)),
-                    output: Some(total.output.saturating_sub(b.output)),
-                    thought: Some(total.reasoning.saturating_sub(b.reasoning)),
-                    cache_read: Some(total.cached.saturating_sub(b.cached)),
-                    cache_write: Some(total.cache_write.saturating_sub(b.cache_write)),
-                    context_used: Some(last.input + last.output),
-                    // `cache_read` above is the turn's (the thread's cumulative figure less the
-                    // turn's start); the call's own is in `last`, as its context is
-                    context_cache_read: tu
-                        .pointer("/last/cachedInputTokens")
-                        .and_then(Value::as_u64),
+                    input: turn.uncached(),
+                    output: turn.output,
+                    thought: turn.reasoning,
+                    cache_read: turn.cached,
+                    cache_write: turn.cache_write,
+                    // Codex reports no TTL of its writes
+                    cache_write_1h: None,
+                    // the call's whole input (cache included) and output: the context it ran with
+                    context_used: last
+                        .input
+                        .map(|i| i.saturating_add(last.output.unwrap_or(0))),
+                    // `cache_read` above is the turn's; the call's own figures are in `last`, as
+                    // its context is
+                    context_input: last.uncached(),
+                    context_cache_read: last.cached,
+                    context_cache_write: last.cache_write,
+                    context_cache_write_1h: None,
                     context_size: tu.get("modelContextWindow").and_then(Value::as_u64),
                     cost_usd: None,
                     source: UsageSource::Stream,
