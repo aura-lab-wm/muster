@@ -17,7 +17,9 @@
 //! hashed them (the stat cache, `snapshot_cache.rs`: same device, inode, type and mode, size,
 //! modification and status-change times, and never an entry that was racy when it was hashed).
 //! The stat data is read through the same directory descriptors, without following a link, and a
-//! file that is read is opened through them with `O_NOFOLLOW`. Undo always reads every file.
+//! file that is read is opened through them with `O_NOFOLLOW`. Undo always reads every file. The
+//! files a cold snapshot must read are hashed in batches sized from the descriptor limit, which
+//! aura raises at start (`proc::raise_open_file_limit`), on up to four git processes at once.
 
 use crate::sanitize;
 use anyhow::{anyhow, bail, Context, Result};
@@ -529,7 +531,10 @@ impl Gather {
 /// How cold snapshots hash: files per git process, and git processes at once. The descriptors
 /// held open at once ((workers + 1) x batch with workers, else one batch) stay within an eighth
 /// of the process's descriptor limit, so other snapshots and the server keep room; with workers,
-/// the files are spread evenly over them (the last batch is not left to hash alone).
+/// the files are spread evenly over them (the last batch is not left to hash alone). `aura`'s
+/// `main` and `aura_server::start` raise the soft limit toward 10240 first
+/// ([`crate::proc::raise_open_file_limit`]): at macOS's default of 256 this would be one git
+/// process at a time with 32 files.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HashPlan {

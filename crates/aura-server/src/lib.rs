@@ -392,6 +392,8 @@ fn router(st: Arc<AppState>) -> Router {
 /// `http://127.0.0.1:<port>/?t=<token>`) and a handle to stop the server.
 pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandle)> {
     perf_api::init_uptime();
+    // For a process that embeds the server (the desktop app) and did not raise it in its `main`.
+    aura_core::proc::raise_open_file_limit();
     let listener = match TcpListener::bind(("127.0.0.1", cfg.port)).await {
         Ok(l) => l,
         Err(e) if cfg.fallback_to_free_port && e.kind() == std::io::ErrorKind::AddrInUse => {

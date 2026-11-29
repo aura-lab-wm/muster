@@ -21,6 +21,47 @@ use std::time::{Duration, Instant};
 /// At most this many bytes of a stream are kept.
 pub const MAX_CAPTURE: usize = 1 << 20;
 
+/// Raise this process's soft limit on open files toward its hard limit, at most 10240, as cargo
+/// and the Go runtime do (Unix; nothing elsewhere). Called first thing by `aura`'s `main` and by
+/// `aura_server::start` (which the desktop app runs in-process); a second call changes nothing.
+///
+/// A cold snapshot hashes files in git processes sized from this limit (`snapshot.rs`,
+/// `HashPlan`), and macOS starts processes at 256, where that is 32 files at a time. 10240 is
+/// macOS's `OPEN_MAX`: `setrlimit` there refuses more than it (or `kern.maxfilesperproc`), and an
+/// unlimited hard limit counts as it. The limit is never lowered; a refusal leaves it as it was.
+/// Children (agents, git) inherit the raised soft limit. Nothing in this process calls
+/// `select(2)`, whose fixed-size `fd_set` descriptor numbers past 1024 would overflow.
+pub fn raise_open_file_limit() {
+    #[cfg(unix)]
+    {
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit fills the struct it is given.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+            return;
+        }
+        if let Some(soft) = open_file_target(lim.rlim_cur, lim.rlim_max) {
+            let raised = libc::rlimit {
+                rlim_cur: soft,
+                rlim_max: lim.rlim_max,
+            };
+            // SAFETY: setrlimit reads the struct it is given; a refusal changes nothing.
+            let _ = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) };
+        }
+    }
+}
+
+/// The soft limit [`raise_open_file_limit`] asks for: the hard limit, at most 10240 (the largest
+/// value, `RLIM_INFINITY`, gives 10240), or `None` when that is not above the soft limit now.
+#[cfg(unix)]
+fn open_file_target(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t> {
+    const MOST: libc::rlim_t = 10240;
+    let target = hard.min(MOST);
+    (target > soft).then_some(target)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Output {
     pub code: Option<i32>,
@@ -524,6 +565,60 @@ pub fn wait_grace(child: &mut Child, grace: Duration) -> Option<std::process::Ex
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_open_file_limit_is_raised_toward_the_hard_limit_and_never_lowered() {
+        let unlimited = libc::RLIM_INFINITY;
+        assert_eq!(
+            open_file_target(256, unlimited),
+            Some(10240),
+            "macOS's default"
+        );
+        assert_eq!(open_file_target(256, 10240), Some(10240));
+        assert_eq!(
+            open_file_target(1024, 524_288),
+            Some(10240),
+            "systemd's default"
+        );
+        assert_eq!(open_file_target(1024, 4096), Some(4096), "a low hard limit");
+        assert_eq!(
+            open_file_target(256, 256),
+            None,
+            "nothing above the soft limit"
+        );
+        assert_eq!(open_file_target(10240, unlimited), None, "already there");
+        assert_eq!(
+            open_file_target(20_000, 20_000),
+            None,
+            "above the cap: never lowered"
+        );
+        assert_eq!(open_file_target(unlimited, unlimited), None);
+        // the call itself: never lower, never above the hard limit
+        let read = || {
+            let mut l = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: getrlimit fills the struct it is given.
+            assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) }, 0);
+            (l.rlim_cur, l.rlim_max)
+        };
+        let (before, hard) = read();
+        raise_open_file_limit();
+        let (after, hard_after) = read();
+        assert!(
+            after >= before && after <= hard && hard_after == hard,
+            "{before} -> {after}"
+        );
+        // Linux always lets a process raise its soft limit up to the hard one (macOS may refuse
+        // past kern.maxfilesperproc, and the limit then stays as it was)
+        #[cfg(target_os = "linux")]
+        assert!(
+            after >= before.max(hard.min(10240)),
+            "{before} -> {after} (hard {hard})"
+        );
+    }
 
     #[cfg(unix)]
     fn sh(s: &str) -> Vec<String> {
