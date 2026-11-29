@@ -1979,7 +1979,7 @@ const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: Session
   const key = changesKey(log);
   const done = log.turns.filter((t) => t.endT != null).length;
   const [tick, setTick] = useState(0);
-  const { data, error } = useAsync(() => api.changes(summary.id), [summary.id, key, tick]);
+  const { data, error, reload } = useAsync(() => api.changes(summary.id), [summary.id, key, tick]);
   const behind = log.open === null && done > 0 && (data?.turns.length ?? 0) < done;
   useEffect(() => {
     if (!changesRetryDue(behind, tick, summary.ended_at)) return;
@@ -2005,6 +2005,8 @@ const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: Session
     if (!turn) return;
     await pendingUndo.run("undo", async () => {
       try { const r = await api.undo(summary.id, turn.n, confirm); say(undoToast(latest!, r.redo_ref)); } catch (e) { say(errText(e)); }
+      // read again: the tree changed, or another session's turn came in meanwhile (a refusal names it)
+      reload();
     });
   };
   return (

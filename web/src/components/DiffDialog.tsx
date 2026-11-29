@@ -145,6 +145,8 @@ export const DiffDialog = memo(function DiffDialog({
         onClose();
       } catch (e) {
         say((e as Error).message);
+        // another session's turn may have come in since the dialog read the changes: read them again
+        changes.reload();
       }
     });
   const undoing = pending.busy("undo");

@@ -133,7 +133,9 @@ enum Cmd {
         session: String,
         /// A turn number, `<n>-end`, or `undo-<k>` (to redo an undo)
         target: String,
-        /// Undo even though the work tree holds changes no snapshot contains
+        /// Undo even though the work tree holds changes no snapshot contains, or other sessions'
+        /// turns ran while or after the snapshot was taken (undo puts the whole tree back, so it
+        /// reverts their changes too); the current tree is saved first either way
         #[arg(long)]
         force: bool,
         #[arg(long)]
