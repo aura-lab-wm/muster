@@ -218,14 +218,22 @@ struct Server {
 }
 
 /// The sums of a turn's model calls so far (grok reports each call; the prompt result has the same
-/// sums at the end).
+/// sums at the end). `input` is the uncached input (grok's `input_tokens` has no cache in it). A
+/// field no call of the turn reported stays `None`.
 #[derive(Debug, Default, Clone, Copy)]
 struct Sums {
-    input: u64,
-    output: u64,
-    thought: u64,
-    cache_read: u64,
-    cache_write: u64,
+    input: Option<u64>,
+    output: Option<u64>,
+    thought: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+}
+
+/// `sum + v` when the call reported `v` (agent-sent numbers saturate: an absurd one never panics).
+fn add(sum: &mut Option<u64>, v: Option<u64>) {
+    if let Some(v) = v {
+        *sum = Some(sum.unwrap_or(0).saturating_add(v));
+    }
 }
 
 /// What the agent has said so far.
@@ -409,9 +417,11 @@ impl AcpContext {
 
     /// grok's `response_completed` usage of one model call: the turn's sums so far, and the
     /// context the call ran with, as one usage event (each field replaces the turn's earlier one;
-    /// the prompt result carries the same sums at the end). The call's own cache read goes beside
-    /// its context (`context_cache_read`): `cache_read` is the turn's sum, as the turn's other
-    /// figures are, and is no part of the one call's context.
+    /// the prompt result carries the same sums at the end). Its `input_tokens` is the uncached
+    /// input (the cache reads and writes are apart), so the sums' `input` is too; the call's
+    /// context is the three together. The call's own cache figures go beside its context
+    /// (`context_cache_read`, `context_cache_write`): `cache_read` and `cache_write` are the
+    /// turn's sums, as the turn's other figures are, and no part of the one call's context.
     pub(crate) fn call_completed(&mut self, u: &Value, model: Option<&str>) -> Option<Body> {
         let input = n(u, "input_tokens");
         let output = n(u, "output_tokens");
@@ -419,31 +429,37 @@ impl AcpContext {
             return None;
         }
         let (cr, cw) = (
-            n(u, "cache_read_input_tokens").unwrap_or(0),
-            n(u, "cache_creation_input_tokens").unwrap_or(0),
+            n(u, "cache_read_input_tokens"),
+            n(u, "cache_creation_input_tokens"),
         );
         // agent-sent numbers: every sum saturates (an absurd figure never panics the session)
-        let prompt = input.unwrap_or(0).saturating_add(cr).saturating_add(cw);
+        let prompt = input
+            .unwrap_or(0)
+            .saturating_add(cr.unwrap_or(0))
+            .saturating_add(cw.unwrap_or(0));
         let s = &mut self.sums;
-        s.input = s.input.saturating_add(prompt);
-        s.output = s.output.saturating_add(output.unwrap_or(0));
-        s.thought = s
-            .thought
-            .saturating_add(n(u, "reasoning_tokens").unwrap_or(0));
-        s.cache_read = s.cache_read.saturating_add(cr);
-        s.cache_write = s.cache_write.saturating_add(cw);
+        add(&mut s.input, input);
+        add(&mut s.output, output);
+        add(&mut s.thought, n(u, "reasoning_tokens"));
+        add(&mut s.cache_read, cr);
+        add(&mut s.cache_write, cw);
         let s = *s;
         self.last_prompt = Some(prompt);
         self.last_total = Some(prompt.saturating_add(output.unwrap_or(0)));
         self.sources.insert("response_completed");
         Some(Body::Usage {
-            input: Some(s.input),
-            output: Some(s.output),
-            thought: Some(s.thought),
-            cache_read: Some(s.cache_read),
-            cache_write: Some(s.cache_write),
+            input: s.input,
+            output: s.output,
+            thought: s.thought,
+            cache_read: s.cache_read,
+            cache_write: s.cache_write,
+            // grok reports no TTL of its writes
+            cache_write_1h: None,
             context_used: Some(prompt),
-            context_cache_read: n(u, "cache_read_input_tokens"),
+            context_input: input,
+            context_cache_read: cr,
+            context_cache_write: cw,
+            context_cache_write_1h: None,
             context_size: self.window(model),
             cost_usd: None,
             source: UsageSource::Stream,
@@ -815,6 +831,7 @@ mod tests {
                 Some(Body::Usage {
                     cache_read: Some(2176),
                     context_used: Some(28516),
+                    context_input: Some(26340),
                     context_cache_read: Some(2176),
                     ..
                 })
@@ -834,10 +851,11 @@ mod tests {
                 context_size,
                 ..
             }) => {
-                // = `_meta.usage` of the prompt result: 57506 / 183 / 94 / 4352
+                // `_meta.usage` of the prompt result is 57506 / 183 / 94 / 4352: its inputTokens
+                // holds the cache, aura's `input` is the uncached rest (26340 + 26814 = 57506 - 4352)
                 assert_eq!(
                     (input, output, thought, cache_read),
-                    (Some(57506), Some(183), Some(94), Some(4352))
+                    (Some(53154), Some(183), Some(94), Some(4352))
                 );
                 // = the flat `_meta.inputTokens` of the prompt result
                 assert_eq!((context_used, context_size), (Some(28990), Some(256000)));

@@ -25,6 +25,10 @@
   ctxcalls  like ctx, but the turn makes two model calls, each reported as Codex does (`total` is
             the thread's cumulative usage, `last` the call's own), with the numbers a real codex turn
             sent on 2026-11-15: the turn's cache read (38144) is more than the second call's context
+  live      like turn, with the numbers of a live gpt-6.2-astra turn (2026-11-28, python-slugify):
+            inputTokens 205218 of which cachedInputTokens 168960, and NO cacheWriteInputTokens field
+  writes    like turn, with OpenAI's documented example: inputTokens 12000 of which 4000 read from the
+            cache (cachedInputTokens) and 7000 written to it (cacheWriteInputTokens)
 Several turns work; the token totals are cumulative across them, as Codex's are.
 """
 import json, os, sys
@@ -203,6 +207,10 @@ while True:
             last = {"inputTokens": 30000, "cachedInputTokens": 24000, "cacheWriteInputTokens": 0, "outputTokens": 500, "reasoningOutputTokens": 120, "totalTokens": 30500}
         if mode == "compact":
             last = {"inputTokens": 9000, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 100, "reasoningOutputTokens": 20, "totalTokens": 9100}
+        if mode == "live":
+            last = {"inputTokens": 205218, "cachedInputTokens": 168960, "outputTokens": 1830, "reasoningOutputTokens": 704, "totalTokens": 207048}
+        if mode == "writes":
+            last = {"inputTokens": 12000, "cachedInputTokens": 4000, "cacheWriteInputTokens": 7000, "outputTokens": 50, "reasoningOutputTokens": 0, "totalTokens": 12050}
         if mode == "ctxcalls":
             first = {"inputTokens": 24869, "cachedInputTokens": 13312, "cacheWriteInputTokens": 0, "outputTokens": 90, "reasoningOutputTokens": 0, "totalTokens": 24959}
             for k in total:
@@ -210,8 +218,9 @@ while True:
             note("thread/tokenUsage/updated", {"threadId": TID, "turnId": turn_id, "tokenUsage": {"total": dict(total), "last": first, "modelContextWindow": 258400}})
             last = {"inputTokens": 25015, "cachedInputTokens": 24832, "cacheWriteInputTokens": 0, "outputTokens": 22, "reasoningOutputTokens": 0, "totalTokens": 25037}
         for k in total:
-            total[k] += last[k]
-        note("thread/tokenUsage/updated", {"threadId": TID, "turnId": turn_id, "tokenUsage": {"total": dict(total), "last": last, "modelContextWindow": 258400}})
+            total[k] += last.get(k, 0)
+        # a field the call does not send is absent from the thread's total too (as a live codex sends it)
+        note("thread/tokenUsage/updated", {"threadId": TID, "turnId": turn_id, "tokenUsage": {"total": {k: v for k, v in total.items() if k in last}, "last": last, "modelContextWindow": 258400}})
         note("account/rateLimits/updated", {"rateLimits": {"limitId": "codex", "primary": {"usedPercent": 98, "windowDurationMins": 10080, "resetsAt": 1794993405}, "secondary": None}})
         note("thread/status/changed", {"threadId": TID, "status": {"type": "idle"}})
         if mode == "failed":

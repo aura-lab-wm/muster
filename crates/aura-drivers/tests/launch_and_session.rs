@@ -365,7 +365,7 @@ async fn a_session_records_launch_rows_a_turn_row_and_snapshots() {
     assert_eq!(end["exit"]["code"], 0);
     assert!(end["pid"].as_u64().unwrap() > 1 && end["end"].is_string());
 
-    // turns: one aura.turn.v1 row with the model and the tokens
+    // turns: one aura.turn.v2 row with the model and the tokens
     let tp = record::turns_path(home.path());
     #[cfg(unix)]
     assert_eq!(aura_core::fsx::mode_bits(&tp), Some(0o600));
@@ -378,7 +378,7 @@ async fn a_session_records_launch_rows_a_turn_row_and_snapshots() {
             t["turn"].clone(),
             t["model_reported"].clone()
         ),
-        ("aura.turn.v1".into(), 1.into(), "fake-model-1".into())
+        (record::TURN_SCHEMA.into(), 1.into(), "fake-model-1".into())
     );
     assert_eq!(
         (

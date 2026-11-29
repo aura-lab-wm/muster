@@ -148,18 +148,45 @@ fn u(v: &Value, key: &str) -> Option<u64> {
     v.get(key).and_then(Value::as_u64)
 }
 
-/// Token numbers from a `session/prompt` result. The standard place is `result.usage`; grok
-/// puts them in `result._meta` (flat, and again under `_meta.usage`).
-pub fn usage_from_prompt_result(result: &Value) -> Option<Body> {
+/// What each ACP agent's token numbers mean. ACP leaves it open (its usage RFD defines
+/// `inputTokens` only "according to the final accounting semantics"), and aura's `input` is the
+/// UNCACHED input for every agent (see `Body::Usage`), so the mapping is per agent:
+/// * grok 1.0.88 (PROVEN, wire traces 2026-11-16): no `usage` in the prompt result; `_meta` holds
+///   the last model call flat and `_meta.usage` the turn's sums, and in both `inputTokens` is the
+///   WHOLE prompt, the cache included (28509 = 26333 + 2176 read from the cache), so aura subtracts
+///   `cachedReadTokens` and `cacheCreationTokens`. Its per-call `response_completed` usage
+///   (`acp_context`) has `input_tokens` without the cache.
+/// * agy 1.5.9 (a live turn, 2026-11-28, gemini-4-neon-high): `usage.inputTokens` is WITHOUT the
+///   cache (48,925 beside 270,204 read from it); its `cachedWriteTokens` is 0 on every turn, as
+///   Gemini reports no cache writes, so that 0 is "not reported" (`None`).
+/// * muse 1.4.20, copilot 0.0.400 (PROVEN) and DSH (inferred): no token numbers in the prompt
+///   result; kimi and qwen (inferred): only `usage_update` (a context size, no split).
+/// * Any other agent, and grok's standard `usage` (which grok has not been seen to send): the
+///   numbers as it sends them (its `inputTokens` taken as uncached; not checked against any agent).
+///
+/// `meta`: the figures are grok's `_meta` ones (flat or under `_meta.usage`).
+fn input_holds_the_cache(agent: &str, meta: bool) -> bool {
+    meta && agent == "grok"
+}
+
+/// See [`input_holds_the_cache`]: an agent whose cache-write figure is a placeholder (agy's 0).
+fn writes_not_reported(agent: &str) -> bool {
+    agent == "agy"
+}
+
+/// Token numbers from a `session/prompt` result of `agent` (see [`input_holds_the_cache`]). The
+/// standard place is `result.usage`; grok puts them in `result._meta` (flat, and again under
+/// `_meta.usage`).
+pub fn usage_from_prompt_result(result: &Value, agent: &str) -> Option<Body> {
     let candidates = [
-        result.get("usage"),
-        result.pointer("/_meta/usage"),
-        result.get("_meta"),
+        (result.get("usage"), false),
+        (result.pointer("/_meta/usage"), true),
+        (result.get("_meta"), true),
     ];
-    for c in candidates.into_iter().flatten() {
-        if !c.is_object() {
+    for (c, meta) in candidates {
+        let Some(c) = c.filter(|c| c.is_object()) else {
             continue;
-        }
+        };
         let first = |keys: &[&str]| keys.iter().find_map(|k| u(c, k));
         let (input, output) = (
             first(&["inputTokens", "input_tokens"]),
@@ -168,14 +195,30 @@ pub fn usage_from_prompt_result(result: &Value) -> Option<Body> {
         if input.is_none() && output.is_none() {
             continue;
         }
+        let cache_read = first(&["cachedReadTokens", "cache_read_input_tokens"]);
+        let cache_write = first(&["cachedWriteTokens", "cacheCreationTokens"])
+            .filter(|_| !writes_not_reported(agent));
+        let input = if input_holds_the_cache(agent, meta) {
+            // the whole prompt less its cache part; unknown when the cache part is
+            input.and_then(|i| {
+                let rest = i.saturating_sub(cache_read?);
+                Some(rest.saturating_sub(cache_write.unwrap_or(0)))
+            })
+        } else {
+            input
+        };
         return Some(Body::Usage {
             input,
             output,
             thought: first(&["thoughtTokens", "reasoningTokens", "thought_tokens"]),
-            cache_read: first(&["cachedReadTokens", "cache_read_input_tokens"]),
-            cache_write: first(&["cachedWriteTokens", "cacheCreationTokens"]),
+            cache_read,
+            cache_write,
+            cache_write_1h: None,
             context_used: None,
+            context_input: None,
             context_cache_read: None,
+            context_cache_write: None,
+            context_cache_write_1h: None,
             context_size: None,
             cost_usd: None,
             source: UsageSource::Stream,
@@ -881,7 +924,7 @@ impl Acp {
                     return;
                 }
                 let r = result.cloned().unwrap_or(Value::Null);
-                let mut usage = usage_from_prompt_result(&r);
+                let mut usage = usage_from_prompt_result(&r, &self.agent);
                 // grok: the last model call's prompt is the context the turn ended with (and its
                 // own cache read is that call's, not the turn's sum the usage carries)
                 if let Some((used, cache)) = self.ctx.prompt_result(&r) {
@@ -1134,8 +1177,12 @@ impl Acp {
                     thought: None,
                     cache_read: None,
                     cache_write: None,
+                    cache_write_1h: None,
                     context_used: u(&up, "used"),
+                    context_input: None,
                     context_cache_read: None,
+                    context_cache_write: None,
+                    context_cache_write_1h: None,
                     context_size: u(&up, "size"),
                     cost_usd: cost.map(|c| (c - base).max(0.0)),
                     source: UsageSource::Stream,
@@ -1863,5 +1910,66 @@ mod compaction_tests {
         let row = serde_json::to_value(&cx.events[0]).unwrap();
         assert_eq!(row["evidence"]["retained_summary"], true);
         assert!(!row.to_string().contains("secret"));
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    fn counts(b: Option<Body>) -> (Option<u64>, Option<u64>, Option<u64>) {
+        match b {
+            Some(Body::Usage {
+                input,
+                cache_read,
+                cache_write,
+                ..
+            }) => (input, cache_read, cache_write),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// agy's live turn (2026-11-28, gemini-4-neon-high): its input is already without the cache
+    /// (48,925 beside 270,204 read from it), and its `cachedWriteTokens: 0` is a placeholder
+    /// (Gemini reports no cache writes): not reported, not 0.
+    #[test]
+    fn agy_input_is_uncached_and_its_zero_writes_are_not_reported() {
+        let r = json!({"stopReason": "end_turn", "usage": {"inputTokens": 48925,
+            "outputTokens": 812, "totalTokens": 319941, "cachedReadTokens": 270204,
+            "cachedWriteTokens": 0}});
+        assert_eq!(
+            counts(usage_from_prompt_result(&r, "agy")),
+            (Some(48925), Some(270204), None)
+        );
+    }
+
+    /// grok's prompt result counts the cache inside `inputTokens` (the PROVEN turn: 57,506 over
+    /// two calls, 4,352 of them read from the cache): aura's `input` is the uncached rest, and it
+    /// is unknown when the cache part is.
+    #[test]
+    fn grok_input_less_its_cache_is_the_uncached_input() {
+        let r = json!({"stopReason": "end_turn", "_meta": {"inputTokens": 28990,
+            "outputTokens": 73, "usage": {"inputTokens": 57506, "outputTokens": 183,
+            "cachedReadTokens": 4352, "cacheCreationTokens": 0}}});
+        assert_eq!(
+            counts(usage_from_prompt_result(&r, "grok")),
+            (Some(53154), Some(4352), Some(0))
+        );
+        let no_cache = json!({"_meta": {"usage": {"inputTokens": 57506, "outputTokens": 183}}});
+        assert_eq!(
+            counts(usage_from_prompt_result(&no_cache, "grok")),
+            (None, None, None)
+        );
+    }
+
+    /// Any other agent: its numbers as it sends them (a 0 it sends is its own 0).
+    #[test]
+    fn another_agents_numbers_are_kept_as_sent() {
+        let r = json!({"usage": {"inputTokens": 100, "outputTokens": 7, "cachedReadTokens": 40,
+            "cachedWriteTokens": 0}});
+        assert_eq!(
+            counts(usage_from_prompt_result(&r, "fake")),
+            (Some(100), Some(40), Some(0))
+        );
     }
 }

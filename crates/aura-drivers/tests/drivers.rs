@@ -1052,8 +1052,103 @@ async fn codex_usage_is_per_turn_not_the_thread_total() {
             _ => None,
         })
         .collect();
-    assert_eq!(inputs, [1000, 1000]);
+    // each turn's own 1,000 input tokens, of which 600 were read from the cache: 400 uncached
+    assert_eq!(inputs, [400, 400]);
     r.driver.close().await.unwrap();
+}
+
+/// (input, cache_read, cache_write, context_used, context_cache_read, context_cache_write) of
+/// each usage event.
+type CacheRow = (
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+);
+
+fn cache_rows(evs: &[Event]) -> Vec<CacheRow> {
+    evs.iter()
+        .filter_map(|e| match &e.body {
+            Body::Usage {
+                input,
+                cache_read,
+                cache_write,
+                context_used,
+                context_cache_read,
+                context_cache_write,
+                ..
+            } => Some((
+                *input,
+                *cache_read,
+                *cache_write,
+                *context_used,
+                *context_cache_read,
+                *context_cache_write,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Codex's `inputTokens` holds the cache (OpenAI counts `cachedInputTokens` and
+/// `cacheWriteInputTokens` inside it): the usage event's `input` is the uncached rest. A live turn
+/// of gpt-6.2-astra (2026-11-28, python-slugify): 205,218 input with 168,960 read from the cache
+/// is 36,258 uncached, and the call's context is still its whole input and output. It sent no
+/// `cacheWriteInputTokens`: the writes are unknown (`None`, not 0), in the event and in the turn
+/// ledger's row.
+#[tokio::test]
+async fn codex_input_is_the_uncached_rest_and_an_absent_count_stays_unknown() {
+    let (_r, evs, _) = one_turn(Kind::Codex, "live", Policy::Bypass).await;
+    assert_eq!(
+        cache_rows(&evs),
+        [(
+            Some(36_258),
+            Some(168_960),
+            None,
+            Some(205_218 + 1_830),
+            Some(168_960),
+            None
+        )]
+    );
+    let mut rec = aura_core::record::TurnRecorder::default();
+    rec.begin_turn();
+    let mut rows = Vec::new();
+    for e in &evs {
+        rows.extend(rec.feed(e));
+    }
+    rows.extend(rec.flush());
+    let [row] = &rows[..] else {
+        panic!("one turn row: {rows:?}")
+    };
+    assert_eq!(
+        (
+            row["input"].clone(),
+            row["cache_read"].clone(),
+            row["cache_write"].clone()
+        ),
+        (json!(36_258), json!(168_960), Value::Null)
+    );
+    assert_eq!(row["stop_reason"], "completed");
+}
+
+/// OpenAI's documented example: 12,000 input of which 4,000 were read from the cache and 7,000
+/// written to it leaves 1,000 uncached; the writes are the call's own too.
+#[tokio::test]
+async fn codex_cache_writes_come_out_of_the_input_too() {
+    let (_r, evs, _) = one_turn(Kind::Codex, "writes", Policy::Bypass).await;
+    assert_eq!(
+        cache_rows(&evs),
+        [(
+            Some(1_000),
+            Some(4_000),
+            Some(7_000),
+            Some(12_050),
+            Some(4_000),
+            Some(7_000)
+        )]
+    );
 }
 
 /// Codex's tool-like items (`mcpToolCall`, `webSearch`, `dynamicToolCall`, read from the schema

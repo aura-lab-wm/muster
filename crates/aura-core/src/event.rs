@@ -326,13 +326,37 @@ pub enum Body {
     Plan {
         entries: Vec<PlanEntry>,
     },
+    /// Token usage as the agent reports it. A count the agent does not report is `None`, never a 0
+    /// standing in for it. `input`, `output`, `thought`, `cache_read`, `cache_write` and
+    /// `cache_write_1h` share one scope, which the driver says: one API call (Claude's
+    /// `message_delta`), a turn (Claude's `result`, an ACP prompt result, Codex's turn delta) or a
+    /// turn's running sum (grok); the `context_*` fields are always one API call's own.
+    ///
+    /// `input` is the UNCACHED input: the input tokens that were neither read from nor written to
+    /// the prompt cache (Anthropic's `input_tokens`). A driver whose agent counts the cache inside
+    /// its input (Codex's `inputTokens`, grok's prompt-result `inputTokens`) subtracts the cache
+    /// reads and writes, so `input + cache_read + cache_write` is the whole input for every agent.
+    /// Rows written before `context_cache_write` existed (no such key) may still hold the cache in
+    /// a Codex or grok `input`.
     Usage {
+        /// Uncached input tokens (see above).
         input: Option<u64>,
         output: Option<u64>,
         thought: Option<u64>,
+        /// Input tokens read from the prompt cache.
         cache_read: Option<u64>,
+        /// Input tokens written to the prompt cache.
         cache_write: Option<u64>,
+        /// Of `cache_write`, the tokens written with the one-hour TTL (Anthropic's
+        /// `cache_creation.ephemeral_1h_input_tokens`); the rest of `cache_write` has the
+        /// five-minute TTL. `None`: the agent does not report the split.
+        #[serde(default)]
+        cache_write_1h: Option<u64>,
         context_used: Option<u64>,
+        /// Of `context_used`, that one API call's own uncached input (as `input` is defined), as
+        /// the agent reports it for the call. `None`: no per-call figure.
+        #[serde(default)]
+        context_input: Option<u64>,
         /// Of `context_used`, what that one API call read from the cache, as the agent reports it
         /// for the call. `cache_read` beside it may be a turn's or a thread's cumulative figure
         /// (Grok's driver sums a turn's calls, Codex counts the thread, Claude's `result` sums the
@@ -340,6 +364,15 @@ pub enum Body {
         /// Always written (`null` included), so a reader tells it from a row older than the field.
         #[serde(default)]
         context_cache_read: Option<u64>,
+        /// Of `context_used`, what that one API call wrote to the cache, as the agent reports it
+        /// for the call (`cache_write` may be a turn's or a thread's figure). `None`: no per-call
+        /// figure. Always written (`null` included), like `context_cache_read`.
+        #[serde(default)]
+        context_cache_write: Option<u64>,
+        /// Of `context_cache_write`, the tokens written with the one-hour TTL (the rest has the
+        /// five-minute TTL). `None`: the agent does not report the split for the call.
+        #[serde(default)]
+        context_cache_write_1h: Option<u64>,
         context_size: Option<u64>,
         cost_usd: Option<f64>,
         source: UsageSource,
@@ -838,8 +871,12 @@ mod tests {
                 thought: None,
                 cache_read: Some(3),
                 cache_write: None,
+                cache_write_1h: None,
                 context_used: Some(4),
+                context_input: None,
                 context_cache_read: Some(3),
+                context_cache_write: None,
+                context_cache_write_1h: None,
                 context_size: Some(5),
                 cost_usd: Some(0.5),
                 source: UsageSource::Stream,
