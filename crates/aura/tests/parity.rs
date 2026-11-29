@@ -266,6 +266,17 @@ mod agents {
         assert_eq!(c["account"]["confirmed_failure"], true);
         assert_eq!(c["ready"], false);
         assert_eq!(c["headline"], "Not signed in");
+        // neither of Antigravity's sign-in files is in this home: its sign-in is not known, which
+        // fails nothing (no fix line, no "Not signed in"; ready whenever it can start)
+        let g = agent(&v["agents"], "agy");
+        assert_eq!(g["account"]["state"], "unknown");
+        assert!(g["account"]["fix"].is_null(), "{g}");
+        assert_ne!(g["headline"], "Not signed in");
+        assert_eq!(
+            g["ready"],
+            g["binary_found"] == true && g["start_allowed"] == true,
+            "{g}"
+        );
 
         let api = f.web().get("/api/v1/doctor");
         for k in ["agents", "probes", "summary", "agent_patcher"] {
@@ -274,6 +285,7 @@ mod agents {
 
         let plain = text(&f.aura(&["doctor"]));
         assert!(plain.contains("claude: Not signed in"), "{plain}");
+        assert!(!plain.contains("agy: Not signed in"), "{plain}");
         assert!(
             plain.contains("probe sheets") && plain.contains("agy"),
             "{plain}"
@@ -346,6 +358,10 @@ mod agents {
         assert_eq!(c["sessions_7d"], 1);
         assert_eq!(c["last_route"], "haiku-5.5");
         assert_eq!(c["account"]["state"], "not_signed_in");
+        // Antigravity's sign-in is not in this home's files: not known, never "not signed in"
+        let g = &agent(&v, "agy")["account"];
+        assert_eq!(g["state"], "unknown");
+        assert_eq!(g["label"], "sign-in not checked");
         assert_eq!(v, f.web().get("/api/v1/fleet"));
 
         let plain = text(&f.aura(&["fleet"]));
@@ -355,6 +371,14 @@ mod agents {
             .unwrap_or_else(|| panic!("{plain}"));
         assert!(row.contains("Ready") && row.contains("Haiku"), "{row}");
         assert!(row.contains("Zed (not signed in)"), "{row}");
+        let row = plain
+            .lines()
+            .find(|l| l.starts_with("agy "))
+            .unwrap_or_else(|| panic!("{plain}"));
+        assert!(
+            row.contains("sign-in not checked") && !row.contains("not signed in"),
+            "{row}"
+        );
     }
 }
 

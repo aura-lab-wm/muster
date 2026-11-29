@@ -109,7 +109,8 @@ pub(crate) fn doctor_doc(
 ) -> Value {
     let mut v = doctor::doctor_json(reg, inv);
     v["probes"] = probes(aura_home, reg);
-    // each agent's sign-in state: a fix line when it is not signed in or has no licence
+    // each agent's sign-in state: a fix line when it is not signed in or has no licence. A sign-in
+    // the local files cannot show (`unknown`) fails nothing: the agent stays ready to start.
     let hub_who = tools
         .hub
         .as_ref()
@@ -128,7 +129,7 @@ pub(crate) fn doctor_doc(
             hub_who.as_ref(),
         );
         a["account"] = l.to_json();
-        if a["ready"] == true && l.fix.is_some() {
+        if a["ready"] == true && matches!(l.state, "not_signed_in" | "no_licence") {
             a["headline"] = json!(if l.state == "no_licence" {
                 "No licence"
             } else {
