@@ -172,8 +172,8 @@ aura sessions --json
 aura undo <session-id> 1
 
 # Cache inspection, what-if simulation, agent-patcher workbench & benchmarks
-aura cache inspect <session-id>
-aura cache simulate <session-id> --delta -12000 --turns 10
+aura cache inspect <session-id> --json
+aura cache simulate --prefix 30000 --delta -12000 --turns 10 --model claude-sonnet-5
 aura patcher status
 aura patcher diff claude <block-id>
 aura patcher audit claude

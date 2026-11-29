@@ -3,7 +3,10 @@
 //! `aura_core::patcher_bridge`).
 
 use anyhow::{anyhow, bail, Result};
-use aura_core::cache_analysis::{self, CacheInspectorDoc, CacheSimDoc, CacheSimRequest};
+use aura_core::cache_analysis::{
+    self, CacheInspectorDoc, CacheSimDoc, CacheSimRequest, Pricing, SimPrefix,
+};
+use aura_core::cache_prices;
 use aura_core::ctxversion::{self, ContextVersion};
 use aura_core::patcher_bridge::{
     self, PatcherAgentSummary, PatcherAuditDoc, PatcherDiffDoc, PatcherOverviewDoc,
@@ -25,11 +28,13 @@ pub enum CacheCmd {
     Inspect {
         /// A session id, or a prefix of one that matches a single session
         session: String,
-        /// Override input price in USD per 1M tokens (default: inferred from session model)
+        /// Price the session as this model (default: the model it reported); prices come from
+        /// aura's one table (Anthropic and OpenAI models), never from a guess
         #[arg(long)]
-        price: Option<f64>,
+        model: Option<String>,
     },
     /// Simulate the bust cost, steady-state savings, and break-even turn of a prefix token delta
+    /// made at the start of the request (all of it written again)
     Simulate {
         /// Current cached prefix size in tokens
         #[arg(long)]
@@ -37,12 +42,18 @@ pub enum CacheCmd {
         /// Signed token delta to apply to the prefix (e.g. -8000 or 4000)
         #[arg(long, allow_hyphen_values = true)]
         delta: i64,
-        /// Number of future turns to project
+        /// Number of future turns to project (at most 50)
         #[arg(long, default_value_t = 10)]
         turns: u32,
-        /// Input price in USD per 1M tokens
-        #[arg(long, default_value_t = 3.0)]
-        price: f64,
+        /// The model whose prices to use (e.g. claude-sonnet-5, gpt-6.2-astra)
+        #[arg(long)]
+        model: String,
+        /// Tokens of conversation after the prefix (written again with it)
+        #[arg(long, default_value_t = 0)]
+        conversation: u64,
+        /// Price the rewrite at the long cache lifetime (Anthropic 1 hour) instead of the short
+        #[arg(long)]
+        long_ttl: bool,
         /// Optional description for the simulated edit
         #[arg(long)]
         label: Option<String>,
@@ -121,14 +132,27 @@ fn print_json<T: Serialize>(v: &T) -> Result<()> {
 
 pub fn run_cache(reg: &Registry, action: CacheCmd, json_out: bool) -> Result<ExitCode> {
     match action {
-        CacheCmd::Inspect { session, price } => inspect(reg, &session, price, json_out),
+        CacheCmd::Inspect { session, model } => inspect(reg, &session, model, json_out),
         CacheCmd::Simulate {
             prefix,
             delta,
             turns,
-            price,
+            model,
+            conversation,
+            long_ttl,
             label,
-        } => simulate(prefix, delta, turns, price, label, json_out),
+        } => simulate(
+            SimArgs {
+                prefix,
+                delta,
+                turns,
+                model,
+                conversation,
+                long_ttl,
+                label,
+            },
+            json_out,
+        ),
     }
 }
 
@@ -191,32 +215,15 @@ pub fn run_bench(args: BenchArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Infer a reasonable USD / 1M input token price from the session's reported model when `--price`
-/// is not supplied.
-fn infer_input_price_per_m(model: Option<&str>) -> f64 {
-    let m = model.unwrap_or("").to_ascii_lowercase();
-    if m.contains("opus") {
-        15.0
-    } else if m.contains("haiku") {
-        0.80
-    } else if m.contains("sonnet") {
-        3.0
-    } else if m.contains("gpt-5") || m.contains("o3") || m.contains("o1") || m.contains("codex") {
-        2.50
-    } else if m.contains("gpt-4o-mini") || m.contains("flash") {
-        0.15
-    } else if m.contains("gemini") {
-        1.25
-    } else {
-        3.0
-    }
-}
-
-fn validate_price(price: f64) -> Result<f64> {
-    if !price.is_finite() || price <= 0.0 {
-        bail!("--price must be a finite positive USD/1M number");
-    }
-    Ok(price)
+/// `aura cache simulate`'s arguments.
+struct SimArgs {
+    prefix: u64,
+    delta: i64,
+    turns: u32,
+    model: String,
+    conversation: u64,
+    long_ttl: bool,
+    label: Option<String>,
 }
 
 /// Convert stored `ContextVersion` records into sanitized JSON enriched with `at_point`/`turn`
@@ -269,7 +276,7 @@ fn merge_versions(disk_versions: &[ContextVersion], view: &Value) -> Vec<Value> 
 fn inspect(
     reg: &Registry,
     query: &str,
-    price_override: Option<f64>,
+    model_override: Option<String>,
     json_out: bool,
 ) -> Result<ExitCode> {
     let home = aura_core::paths::aura_home();
@@ -278,16 +285,21 @@ fn inspect(
         bail!("session {id} has no launch row in {}", home.display());
     };
     let agent = view["agent"].as_str().unwrap_or("unknown");
-    let model = view["latest"]["model"]
-        .as_str()
-        .or_else(|| view["model"].as_str());
-    let price = match price_override {
-        Some(p) => validate_price(p)?,
-        None => infer_input_price_per_m(model),
-    };
+    let model = model_override.as_deref().or_else(|| {
+        view["latest"]["model"]
+            .as_str()
+            .or_else(|| view["model"].as_str())
+    });
     let disk_versions = ctxversion::load(&home, &id);
     let versions = merge_versions(&disk_versions, &view);
-    let doc = cache_analysis::analyze_context_view(&id, agent, model, &view, &versions, price);
+    let doc = cache_analysis::analyze_context_view(
+        &id,
+        agent,
+        model,
+        &view,
+        &versions,
+        &Pricing::of(model),
+    );
     if json_out {
         print_json(&doc)?;
     } else {
@@ -296,28 +308,38 @@ fn inspect(
     Ok(ExitCode::SUCCESS)
 }
 
-fn simulate(
-    prefix: u64,
-    delta: i64,
-    turns: u32,
-    price: f64,
-    label: Option<String>,
-    json_out: bool,
-) -> Result<ExitCode> {
-    let price = validate_price(price)?;
-    if turns == 0 {
+fn simulate(a: SimArgs, json_out: bool) -> Result<ExitCode> {
+    if a.turns == 0 {
         bail!("--turns must be at least 1");
     }
-    let req = CacheSimRequest {
-        delta_prefix_tokens: delta,
-        turns_ahead: Some(turns),
-        label,
+    let Some(row) = cache_prices::lookup(&a.model) else {
+        let known: Vec<&str> = cache_prices::TABLE.iter().map(|r| r.model).collect();
+        bail!(
+            "{} is not in aura's price table (it prices {}); the simulator never prices with another model's rates",
+            sanitize::clean_trunc(&a.model, 64),
+            known.join(", ")
+        );
     };
-    let doc = cache_analysis::simulate_manipulation(prefix, price, &req);
+    let prefix = SimPrefix {
+        layers: vec![("prefix".to_string(), a.prefix)],
+        conversation: a.conversation,
+        deferred: 0,
+        basis: format!(
+            "{} tokens given with --prefix, {} with --conversation",
+            a.prefix, a.conversation
+        ),
+    };
+    let req = CacheSimRequest {
+        delta_prefix_tokens: a.delta,
+        turns_ahead: Some(a.turns),
+        label: a.label,
+        layer: None,
+    };
+    let doc = cache_analysis::simulate_manipulation(&prefix, row, Some(a.long_ttl), &req);
     if json_out {
         print_json(&doc)?;
     } else {
-        print!("{}", format_simulate(&doc, price));
+        print!("{}", format_simulate(&doc));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -544,6 +566,24 @@ fn fmt_speedup(baseline_ms: f64, current_ms: f64) -> String {
     format!("{:.2}x", baseline_ms / current_ms)
 }
 
+/// A count, or "not reported" (an agent's unreported count is never shown as 0).
+fn opt_tokens(n: Option<u64>) -> String {
+    n.map(fmt_tokens).unwrap_or_else(|| "not reported".into())
+}
+
+/// A table cell of a count: "-" when not reported.
+fn opt_cell(n: Option<u64>) -> String {
+    n.map(fmt_tokens).unwrap_or_else(|| "-".into())
+}
+
+/// A cost, "~" marking an estimate, or "not known" when a count or a price it needs is unknown.
+fn opt_usd(v: Option<f64>, estimated: bool) -> String {
+    match v {
+        Some(v) => format!("{}{}", if estimated { "~" } else { "" }, fmt_usd(v)),
+        None => "not known".into(),
+    }
+}
+
 pub fn format_inspect(doc: &CacheInspectorDoc) -> String {
     let mut o = String::new();
     let s = &doc.summary;
@@ -557,37 +597,73 @@ pub fn format_inspect(doc: &CacheInspectorDoc) -> String {
             .map(|m| clean_cell(m, 48))
             .unwrap_or_else(|| "model not named".into())
     );
+    let ratio = |r: Option<f64>| {
+        r.map(fmt_ratio_pct)
+            .unwrap_or_else(|| "not reported".into())
+    };
     let _ = writeln!(
         o,
-        "hit ratio: {} avg ({} latest) · {} API call{}",
-        fmt_ratio_pct(s.avg_hit_ratio),
-        fmt_ratio_pct(s.latest_hit_ratio),
+        "hit ratio: {} token-weighted ({} latest) · {} API call{}, {} with a reported cache read",
+        ratio(s.hit_ratio),
+        ratio(s.latest_hit_ratio),
         s.total_calls,
-        if s.total_calls == 1 { "" } else { "s" }
+        if s.total_calls == 1 { "" } else { "s" },
+        s.calls_with_reads
     );
     let _ = writeln!(
         o,
-        "tokens:    {} cached read · {} cache write",
-        fmt_tokens(s.total_cache_read),
-        fmt_tokens(s.total_cache_write)
+        "tokens:    {} cached read · {} cache write{}",
+        opt_tokens(s.total_cache_read),
+        opt_tokens(s.total_cache_write),
+        s.total_cache_write_1h
+            .map(|h| format!(" ({} of it with the 1-hour TTL)", fmt_tokens(h)))
+            .unwrap_or_default()
     );
     let _ = writeln!(
         o,
-        "events:    {} bust{} · {} TTL expir{} (TTL {}s) · {} edit horizon{}",
+        "events:    {} bust{} · {} TTL expir{} (TTL {}) · {} edit horizon{}",
         s.bust_count,
         if s.bust_count == 1 { "" } else { "s" },
         s.ttl_expiry_count,
         if s.ttl_expiry_count == 1 { "y" } else { "ies" },
-        s.ttl_seconds,
+        s.ttl_seconds
+            .map(|t| format!("{t}s"))
+            .unwrap_or_else(|| "not reported".into()),
         s.edit_horizon_count,
         if s.edit_horizon_count == 1 { "" } else { "s" }
     );
+    let est = s.costs_estimated;
     let _ = writeln!(
         o,
-        "cost est:  ~{} saved · ~{} bust cost",
-        fmt_usd(s.estimated_saved_usd),
-        fmt_usd(s.estimated_bust_cost_usd)
+        "cost:      {} read savings · {} write premium · {} net cache benefit · {} rewrite cost{}",
+        opt_usd(s.read_savings_usd, est),
+        opt_usd(s.write_premium_usd, est),
+        opt_usd(s.net_benefit_usd, est),
+        opt_usd(s.rewrite_cost_usd, est),
+        if est { " (~ estimate)" } else { "" }
     );
+    let p = &s.pricing;
+    let _ = writeln!(
+        o,
+        "prices:    {}",
+        match &p.priced_as {
+            Some(m) => format!(
+                "{} (read {}: {})",
+                clean_cell(m, 48),
+                p.accessed.as_deref().unwrap_or("-"),
+                p.sources.join(", ")
+            ),
+            None => clean_cell(p.note.as_deref().unwrap_or("not priced"), 120),
+        }
+    );
+    if s.deferred_tokens > 0 {
+        let _ = writeln!(
+            o,
+            "prefix:    {} (and {} of deferred tools, no part of it)",
+            fmt_tokens(s.prefix_tokens),
+            fmt_tokens(s.deferred_tokens)
+        );
+    }
 
     if !doc.breakpoints.is_empty() {
         let _ = writeln!(o, "\nBreakpoints");
@@ -616,11 +692,14 @@ pub fn format_inspect(doc: &CacheInspectorDoc) -> String {
     } else {
         let _ = writeln!(
             o,
-            "  {:>4} {:>4} {:<14} {:>8} {:>8} {:>8} {:>6} {:>9} {:>8} LABEL",
-            "SEQ", "TURN", "KIND", "TOTAL", "READ", "WRITE", "HIT%", "DELTA", "BUST$"
+            "  {:>4} {:>4} {:<15} {:>8} {:>8} {:>8} {:>8} {:>6} {:>9} {:>9} LABEL",
+            "SEQ", "TURN", "KIND", "TOTAL", "READ", "WRITE", "UNCACHED", "HIT%", "DELTA", "WRITE$"
         );
         for ev in &doc.events {
-            let bust = ev.bust_cost_usd.map(fmt_usd).unwrap_or_else(|| "-".into());
+            let wcost = ev
+                .write_cost_usd
+                .map(|c| format!("{}{}", if ev.cost_estimated { "~" } else { "" }, fmt_usd(c)))
+                .unwrap_or_else(|| "-".into());
             let mut note = clean_cell(&ev.label, 40);
             if !ev.detail.is_empty() {
                 let d = clean_cell(&ev.detail, 48);
@@ -643,16 +722,21 @@ pub fn format_inspect(doc: &CacheInspectorDoc) -> String {
             }
             let _ = writeln!(
                 o,
-                "  {:>4} {:>4} {:<14} {:>8} {:>8} {:>8} {:>6} {:>9} {:>8} {}",
+                "  {:>4} {:>4} {:<15} {:>8} {:>8} {:>8} {:>8} {:>6} {:>9} {:>9} {}",
                 ev.seq,
                 ev.turn,
-                clean_cell(&ev.kind, 14),
+                clean_cell(&ev.kind, 15),
                 fmt_tokens(ev.total_tokens),
-                fmt_tokens(ev.cache_read),
-                fmt_tokens(ev.cache_write),
-                fmt_ratio_pct(ev.hit_ratio),
-                fmt_signed_tokens(ev.delta_cached),
-                bust,
+                opt_cell(ev.cache_read),
+                opt_cell(ev.cache_write),
+                opt_cell(ev.uncached_input),
+                ev.hit_ratio
+                    .map(fmt_ratio_pct)
+                    .unwrap_or_else(|| "-".into()),
+                ev.delta_cached
+                    .map(fmt_signed_tokens)
+                    .unwrap_or_else(|| "-".into()),
+                wcost,
                 note
             );
         }
@@ -660,19 +744,32 @@ pub fn format_inspect(doc: &CacheInspectorDoc) -> String {
     o
 }
 
-pub fn format_simulate(doc: &CacheSimDoc, price_per_m: f64) -> String {
+pub fn format_simulate(doc: &CacheSimDoc) -> String {
     let mut o = String::new();
     let _ = writeln!(
         o,
-        "cache simulate · {} · prefix {} -> {} ({}) @ ${price_per_m:.2}/1M input",
+        "cache simulate · {} · prefix {} -> {} ({}) · change at the {} · priced as {}",
         clean_cell(&doc.label, 48),
         fmt_tokens(doc.current_prefix_tokens),
         fmt_tokens(doc.new_prefix_tokens),
         fmt_signed_tokens(doc.delta_prefix_tokens),
+        match &doc.layer {
+            Some(l) => format!("{} ({})", clean_cell(&doc.group, 12), clean_cell(l, 32)),
+            None => clean_cell(&doc.group, 12),
+        },
+        clean_cell(&doc.priced_as, 48)
     );
     let _ = writeln!(
         o,
-        "1-turn bust cost:           {}",
+        "turn 1 reads {} from the cache and writes {} again ({} of conversation included)",
+        fmt_tokens(doc.kept_cached_tokens),
+        fmt_tokens(doc.rewritten_tokens),
+        fmt_tokens(doc.conversation_tokens)
+    );
+    let est = if doc.estimated { " (estimate)" } else { "" };
+    let _ = writeln!(
+        o,
+        "1-turn bust cost:           {}{est}",
         fmt_usd(doc.one_turn_bust_cost_usd)
     );
     let _ = writeln!(
@@ -712,6 +809,12 @@ pub fn format_simulate(doc: &CacheSimDoc, price_per_m: f64) -> String {
                 fmt_tokens(t.cache_read),
                 fmt_tokens(t.cache_write),
             );
+        }
+    }
+    if !doc.assumptions.is_empty() {
+        let _ = writeln!(o, "\nAssumptions");
+        for a in &doc.assumptions {
+            let _ = writeln!(o, "  - {}", sanitize::clean(a));
         }
     }
     o
@@ -1171,8 +1274,19 @@ mod tests {
     #[test]
     fn parses_cache_simulate_with_negative_delta_and_json() {
         let cli = TestCli::try_parse_from([
-            "aura", "cache", "simulate", "--prefix", "50000", "--delta", "-8000", "--turns", "12",
-            "--price", "15.0", "--json",
+            "aura",
+            "cache",
+            "simulate",
+            "--prefix",
+            "50000",
+            "--delta",
+            "-8000",
+            "--turns",
+            "12",
+            "--model",
+            "claude-sonnet-5",
+            "--long-ttl",
+            "--json",
         ])
         .unwrap();
         assert!(cli.json);
@@ -1183,18 +1297,216 @@ mod tests {
                         prefix,
                         delta,
                         turns,
-                        price,
+                        model,
+                        conversation,
+                        long_ttl,
                         label,
                     },
             } => {
-                assert_eq!(prefix, 50_000);
-                assert_eq!(delta, -8_000);
-                assert_eq!(turns, 12);
-                assert!((price - 15.0).abs() < 1e-9);
+                assert_eq!((prefix, delta, turns), (50_000, -8_000, 12));
+                assert_eq!(
+                    (model.as_str(), conversation, long_ttl),
+                    ("claude-sonnet-5", 0, true)
+                );
                 assert!(label.is_none());
             }
             _ => panic!("expected CacheCmd::Simulate"),
         }
+        // the old guessed price is gone: a model names the prices
+        assert!(TestCli::try_parse_from([
+            "aura", "cache", "simulate", "--prefix", "1", "--delta", "-1", "--price", "15.0",
+        ])
+        .is_err());
+    }
+
+    /// The simulator prices from the one table and refuses a model it does not hold.
+    #[test]
+    fn simulate_refuses_a_model_the_price_table_does_not_hold() {
+        let a = |model: &str| SimArgs {
+            prefix: 50_000,
+            delta: -8_000,
+            turns: 5,
+            model: model.into(),
+            conversation: 0,
+            long_ttl: false,
+            label: None,
+        };
+        let err = simulate(a("glm-5.2"), true).unwrap_err().to_string();
+        assert!(err.contains("not in aura's price table"), "{err}");
+        assert!(err.contains("claude-sonnet-5"), "{err}");
+        assert!(simulate(a("claude-sonnet-5"), true).is_ok());
+    }
+
+    fn summary() -> CacheSummary {
+        CacheSummary {
+            total_calls: 4,
+            calls_with_reads: 3,
+            calls_with_writes: 3,
+            hit_ratio: Some(0.78),
+            latest_hit_ratio: Some(0.91),
+            total_cache_read: Some(120_000),
+            total_cache_write: Some(28_000),
+            total_cache_write_1h: Some(28_000),
+            bust_count: 1,
+            ttl_expiry_count: 1,
+            edit_horizon_count: 1,
+            read_savings_usd: Some(0.32),
+            write_premium_usd: Some(0.06),
+            net_benefit_usd: Some(0.26),
+            rewrite_cost_usd: Some(0.08),
+            costs_estimated: false,
+            ttl_seconds: Some(3_600),
+            prefix_tokens: 20_000,
+            deferred_tokens: 6_900,
+            pricing: aura_core::cache_prices::PriceInfo::of(Some("claude-sonnet-5")),
+            definitions: vec![],
+        }
+    }
+
+    #[test]
+    fn formats_inspect_summary_breakpoints_and_timeline() {
+        let doc = CacheInspectorDoc {
+            session_id: "sess-123".into(),
+            agent: "claude".into(),
+            model: Some("claude-sonnet-5".into()),
+            summary: summary(),
+            breakpoints: vec![CacheLayerBreakpoint {
+                id: "system_prompt".into(),
+                label: "System prompt".into(),
+                tokens: 14_000,
+                share_pct: 42.5,
+                mutable: true,
+                status: "cached".into(),
+                source: "measured".into(),
+                in_prefix: true,
+            }],
+            events: vec![CacheTimelineEvent {
+                seq: 2,
+                turn: 2,
+                ts_ms: Some(1_700_000_000_000),
+                kind: "prefix_bust".into(),
+                label: "Prefix Bust".into(),
+                detail: "MCP server toggled".into(),
+                total_tokens: 32_000,
+                cache_read: Some(0),
+                cache_write: Some(31_500),
+                cache_write_1h: Some(31_500),
+                uncached_input: Some(500),
+                hit_ratio: Some(0.0),
+                delta_cached: Some(-24_000),
+                ttl_seconds: Some(3_600),
+                version: Some(2),
+                shifted_layers: vec!["mcp".into()],
+                write_cost_usd: Some(0.126),
+                cost_estimated: false,
+            }],
+        };
+        let out = format_inspect(&doc);
+        assert!(out.contains("78.0% token-weighted (91.0% latest)"), "{out}");
+        assert!(
+            out.contains(
+                "120.0k cached read · 28.0k cache write (28.0k of it with the 1-hour TTL)"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("1 bust · 1 TTL expiry (TTL 3600s)"), "{out}");
+        assert!(
+            out.contains("$0.32 read savings · $0.06 write premium · $0.26 net cache benefit"),
+            "{out}"
+        );
+        assert!(
+            out.contains("prices:    claude-sonnet-5 (read 2026-11-29"),
+            "{out}"
+        );
+        assert!(
+            out.contains("6.9k of deferred tools, no part of it"),
+            "{out}"
+        );
+        assert!(out.contains("System prompt"), "{out}");
+        assert!(out.contains("Prefix Bust"), "{out}");
+        assert!(out.contains("[v2]"), "{out}");
+        assert!(out.contains("(shifted: mcp)"), "{out}");
+    }
+
+    /// What the agent did not report reads "not reported", and a cost that needs it "not known".
+    #[test]
+    fn formats_unreported_counts_and_unknown_costs_as_such() {
+        let mut s = summary();
+        s.total_cache_write = None;
+        s.total_cache_write_1h = None;
+        s.write_premium_usd = None;
+        s.net_benefit_usd = None;
+        s.ttl_seconds = None;
+        s.pricing = aura_core::cache_prices::PriceInfo::of(Some("gemini-4-neon-high"));
+        let doc = CacheInspectorDoc {
+            session_id: "s".into(),
+            agent: "agy".into(),
+            model: Some("gemini-4-neon-high".into()),
+            summary: s,
+            breakpoints: vec![],
+            events: vec![],
+        };
+        let out = format_inspect(&doc);
+        assert!(
+            out.contains("120.0k cached read · not reported cache write"),
+            "{out}"
+        );
+        assert!(
+            out.contains("not known write premium · not known net cache benefit"),
+            "{out}"
+        );
+        assert!(out.contains("(TTL not reported)"), "{out}");
+        assert!(out.contains("not in aura's price table"), "{out}");
+    }
+
+    #[test]
+    fn formats_simulate_output_with_break_even_and_turns() {
+        let doc = CacheSimDoc {
+            label: "Drop 2 MCPs".into(),
+            layer: Some("mcp_tools".into()),
+            group: "tools".into(),
+            current_prefix_tokens: 50_000,
+            new_prefix_tokens: 42_000,
+            delta_prefix_tokens: -8_000,
+            conversation_tokens: 10_000,
+            kept_cached_tokens: 0,
+            rewritten_tokens: 52_000,
+            priced_as: "claude-sonnet-5".into(),
+            input_price_per_m: 2.0,
+            read_price_per_m: 0.2,
+            write_price_per_m: 2.5,
+            write_ttl_seconds: 300,
+            one_turn_bust_cost_usd: 0.118,
+            per_turn_steady_savings_usd: 0.0016,
+            break_even_turns: Some(75),
+            net_savings_over_horizon_usd: -0.1036,
+            turns: vec![CacheSimTurn {
+                turn: 1,
+                baseline_cost_usd: 0.012,
+                modified_cost_usd: 0.13,
+                cumulative_delta_usd: 0.118,
+                cache_read: 0,
+                cache_write: 52_000,
+            }],
+            assumptions: vec!["One API call per turn reads the whole prefix.".into()],
+            estimated: false,
+        };
+        let out = format_simulate(&doc);
+        assert!(
+            out.contains("50.0k -> 42.0k (-8.0k) · change at the tools (mcp_tools)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("turn 1 reads 0 from the cache and writes 52.0k again"),
+            "{out}"
+        );
+        assert!(out.contains("1-turn bust cost:"), "{out}");
+        assert!(out.contains("break-even turn:            turn 75"), "{out}");
+        assert!(out.contains("Turn projection"), "{out}");
+        assert!(
+            out.contains("Assumptions\n  - One API call per turn"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -1213,92 +1525,6 @@ mod tests {
             }
             _ => panic!("expected PatcherCmd::Prompts"),
         }
-    }
-
-    #[test]
-    fn formats_inspect_summary_breakpoints_and_timeline() {
-        let doc = CacheInspectorDoc {
-            session_id: "sess-123".into(),
-            agent: "claude".into(),
-            model: Some("claude-sonnet-4-5".into()),
-            summary: CacheSummary {
-                total_calls: 4,
-                avg_hit_ratio: 0.78,
-                latest_hit_ratio: 0.91,
-                total_cache_read: 120_000,
-                total_cache_write: 28_000,
-                bust_count: 1,
-                ttl_expiry_count: 1,
-                edit_horizon_count: 1,
-                estimated_saved_usd: 0.32,
-                estimated_bust_cost_usd: 0.08,
-                ttl_seconds: 300,
-            },
-            breakpoints: vec![CacheLayerBreakpoint {
-                id: "system".into(),
-                label: "System prompt".into(),
-                tokens: 14_000,
-                share_pct: 42.5,
-                mutable: true,
-                status: "stable".into(),
-                source: "agent".into(),
-            }],
-            events: vec![CacheTimelineEvent {
-                seq: 2,
-                turn: 2,
-                ts_ms: Some(1_700_000_000_000),
-                kind: "bust".into(),
-                label: "Prefix invalidated".into(),
-                detail: "MCP server toggled".into(),
-                total_tokens: 32_000,
-                cache_read: 0,
-                cache_write: 32_000,
-                uncached_input: 500,
-                hit_ratio: 0.0,
-                delta_cached: -24_000,
-                version: Some(2),
-                shifted_layers: vec!["mcp".into()],
-                bust_cost_usd: Some(0.12),
-            }],
-        };
-        let out = format_inspect(&doc);
-        assert!(out.contains("78.0% avg (91.0% latest)"), "{out}");
-        assert!(
-            out.contains("120.0k cached read · 28.0k cache write"),
-            "{out}"
-        );
-        assert!(out.contains("1 bust · 1 TTL expiry (TTL 300s)"), "{out}");
-        assert!(out.contains("System prompt"), "{out}");
-        assert!(out.contains("Prefix invalidated"), "{out}");
-        assert!(out.contains("[v2]"), "{out}");
-        assert!(out.contains("(shifted: mcp)"), "{out}");
-    }
-
-    #[test]
-    fn formats_simulate_output_with_break_even_and_turns() {
-        let doc = CacheSimDoc {
-            label: "Drop 2 MCPs".into(),
-            current_prefix_tokens: 50_000,
-            new_prefix_tokens: 42_000,
-            delta_prefix_tokens: -8_000,
-            one_turn_bust_cost_usd: 0.1575,
-            per_turn_steady_savings_usd: 0.0024,
-            break_even_turns: Some(66),
-            net_savings_over_horizon_usd: -0.1335,
-            turns: vec![CacheSimTurn {
-                turn: 1,
-                baseline_cost_usd: 0.015,
-                modified_cost_usd: 0.1725,
-                cumulative_delta_usd: -0.1575,
-                cache_read: 0,
-                cache_write: 42_000,
-            }],
-        };
-        let out = format_simulate(&doc, 3.0);
-        assert!(out.contains("50.0k -> 42.0k (-8.0k)"), "{out}");
-        assert!(out.contains("1-turn bust cost:"), "{out}");
-        assert!(out.contains("break-even turn:            turn 66"), "{out}");
-        assert!(out.contains("Turn projection"), "{out}");
     }
 
     #[test]
@@ -1364,18 +1590,6 @@ mod tests {
         assert!(out.contains("10/6/2"), "{out}");
         assert!(out.contains("14.2k / 22.0k"), "{out}");
         assert!(out.contains("35.5%"), "{out}");
-    }
-
-    #[test]
-    fn validates_price_strictly_positive_and_finite() {
-        assert!(validate_price(0.0).is_err());
-        assert!(validate_price(-0.0).is_err());
-        assert!(validate_price(-3.0).is_err());
-        assert!(validate_price(f64::NAN).is_err());
-        assert!(validate_price(f64::INFINITY).is_err());
-        assert!(validate_price(f64::NEG_INFINITY).is_err());
-        assert!((validate_price(3.0).unwrap() - 3.0).abs() < 1e-9);
-        assert!((validate_price(0.15).unwrap() - 0.15).abs() < 1e-9);
     }
 
     #[test]
