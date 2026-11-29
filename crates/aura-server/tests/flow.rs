@@ -300,6 +300,37 @@ async fn changes_diff_and_undo_restore_the_tree() {
     s.stop().await;
 }
 
+/// Only Codex takes a message into its running turn: the session list says which sessions do, so
+/// the composer offers "Steer now" only there.
+#[tokio::test]
+async fn the_summary_says_which_sessions_can_be_steered_mid_turn() {
+    let s = Srv::new(&[
+        ("codex", fake("agent_codex.py", "turn")),
+        ("grok", fake("agent_acp.py", "turn")),
+        ("claude", fake("agent_claude.py", "turn")),
+    ])
+    .await;
+    let mut ids = Vec::new();
+    for agent in ["codex", "grok", "claude"] {
+        ids.push((agent, s.start_session(agent, "bypass").await));
+    }
+    let list = s.get_json("/api/v1/sessions").await;
+    for (agent, id) in &ids {
+        let row = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == id.as_str())
+            .unwrap();
+        assert_eq!(row["native_steer"], *agent == "codex", "{agent}");
+    }
+    for (_, id) in &ids {
+        s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
+            .await;
+    }
+    s.stop().await;
+}
+
 /// Two sessions in one repository: copilot edits the tree while grok's turn runs. The Changes
 /// document says so for grok's turn (who, which turn, what to confirm), and its undo is refused
 /// until that confirmation comes back; nothing is touched meanwhile.
@@ -628,10 +659,13 @@ async fn queued_prompts_and_steers_emit_user_prompt_when_their_turn_starts() {
         .post_json(&format!("/api/v1/sessions/{id}/prompt"), p("second"))
         .await;
     assert_eq!(r["turn"], Value::Null);
-    s.post_json(&format!("/api/v1/sessions/{id}/steer"), p("third"))
+    let r = s
+        .post_json(&format!("/api/v1/sessions/{id}/steer"), p("third"))
         .await;
+    assert_eq!(r["queued"], true, "the steer waits for the turn to end");
     let me = s.get_json(&format!("/api/v1/sessions/{id}")).await;
     assert_eq!(me["queued"], 2);
+    assert_eq!(me["native_steer"], false);
 
     let mut ends = 0;
     let seen = ws
@@ -648,9 +682,10 @@ async fn queued_prompts_and_steers_emit_user_prompt_when_their_turn_starts() {
         .filter(|m| is_event(m, &id, "user_prompt") || is_event(m, &id, "turn_end"))
         .map(|m| match m["event"]["type"].as_str().unwrap() {
             "user_prompt" => format!(
-                "{}:{}",
+                "{}:{}:{}",
                 m["event"]["text"].as_str().unwrap(),
-                m["event"]["steer"]
+                m["event"]["steer"],
+                m["event"]["queued"] == true
             ),
             t => t.to_string(),
         })
@@ -658,11 +693,11 @@ async fn queued_prompts_and_steers_emit_user_prompt_when_their_turn_starts() {
     assert_eq!(
         order,
         [
-            "first:false",
+            "first:false:false",
             "turn_end",
-            "second:false",
+            "second:false:true",
             "turn_end",
-            "third:true",
+            "third:true:true",
             "turn_end"
         ]
     );

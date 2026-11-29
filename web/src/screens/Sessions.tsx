@@ -21,6 +21,7 @@ import { contextTape, tapeKey, detectEffortTier, effortSpecOf, ganttOf, initSess
 import { InFrameBootStage, InFrameLiveTurn, liveRate, liveTokens, WorkingLine } from "./LiveTurn";
 import { changesKey, pickUndo, sameChanges, sharedNote, undoToast, UNREADABLE_TOAST } from "../state/changes";
 import { UndoTurn } from "../components/UndoTurn";
+import { composerMode, userLabel } from "../state/steer";
 import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
 import { inboxOf, pickShown, selectRequest, selectSessionInbox, useInboxSel, type Req } from "../state/inbox";
@@ -822,8 +823,8 @@ function AgentLabel({ agentName, agentId }: { agentName: string; agentId: string
 
 const UserMsg = memo(function UserMsg({ item, agentName, agentId }: { item: UserItem; agentName: string; agentId: string }) {
   return (
-    <div className={`sx-msg user${item.steer ? " steer" : ""}`}>
-      <span className="lbl w"><span>{item.steer ? "Steer" : "You"}</span><span className="sx-ghost" aria-hidden="true"><AgentLabel agentName={agentName} agentId={agentId} /></span></span>
+    <div className={`sx-msg user${item.steer && !item.queued ? " steer" : ""}`}>
+      <span className="lbl w"><span>{userLabel(item)}</span><span className="sx-ghost" aria-hidden="true"><AgentLabel agentName={agentName} agentId={agentId} /></span></span>
       <div className="usr"><p><Rich text={item.text} /></p></div>
     </div>
   );
@@ -1442,6 +1443,8 @@ const Composer = memo(
     useEscape(menu, () => setMenu(false));
     useEscape(effortOpen, () => setEffortOpen(false));
     const streaming = summary.status === "streaming" || summary.status === "waiting";
+    // "Steer now" only where the agent takes a message into its running turn; elsewhere it is queued
+    const mode = composerMode(streaming, summary.native_steer);
     const ta = useRef<HTMLTextAreaElement>(null);
     const prompts = log?.counts.user_prompt ?? 0;
     const seen = useRef(prompts);
@@ -1528,10 +1531,13 @@ const Composer = memo(
     const send = (steer: boolean) => {
       const t = text.trim();
       if (!t) return Promise.resolve();
-      return pending.run(steer && streaming ? "steer" : "send", async () => {
+      const steerNow = steer && mode.steer;
+      return pending.run(steerNow ? "steer" : "send", async () => {
         try {
-          if (steer && streaming) await api.steer(summary.id, t);
-          else {
+          if (steerNow) {
+            const r = await api.steer(summary.id, t);
+            if (r.queued) setQueued((q) => q + 1);
+          } else {
             const r = await api.prompt(summary.id, t);
             if (r.turn === null) setQueued((q) => q + 1);
           }
@@ -1642,13 +1648,13 @@ const Composer = memo(
           </div>
         )}
         <div className="in">
-          <textarea ref={ta} data-composer value={text} rows={1} aria-label="Message to the agent" placeholder={streaming ? "Queue the next message, or steer now" : "Message the agent"}
+          <textarea ref={ta} data-composer value={text} rows={1} aria-label="Message to the agent" placeholder={mode.placeholder}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(e.metaKey || e.ctrlKey); }
             }} />
           <div className="btns">
-            {streaming && <button type="button" className="btn sx-steer-btn" onClick={() => void send(true)} disabled={!text.trim() || pending.busy("steer") || pending.busy("send")} aria-busy={pending.busy("steer") || undefined}>{pending.busy("steer") ? "Steering…" : "Steer now"}</button>}
+            {mode.steer && <button type="button" className="btn sx-steer-btn" onClick={() => void send(true)} disabled={!text.trim() || pending.busy("steer") || pending.busy("send")} aria-busy={pending.busy("steer") || undefined}>{pending.busy("steer") ? "Steering…" : "Steer now"}</button>}
             {streaming && <button type="button" className="btn sx-stop-btn" onClick={() => void stop()} disabled={pending.busy("stop")} aria-busy={pending.busy("stop") || undefined}>{pending.busy("stop") ? "Stopping…" : "Stop"} <kbd>esc</kbd></button>}
             <button type="button" className="btn fill" onClick={() => void send(false)} disabled={!text.trim() || pending.busy("send") || pending.busy("steer")} aria-busy={pending.busy("send") || undefined}>{pending.busy("send") ? (streaming ? "Queueing…" : "Sending…") : streaming ? "Queue" : "Send"} <kbd>⏎</kbd></button>
           </div>

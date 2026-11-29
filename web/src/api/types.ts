@@ -209,6 +209,9 @@ export interface SessionSummary {
   cost: { charged_usd: number; est_usd: number } | null;
   started_at: string;
   turns: number;
+  /** Whether a message sent while a turn runs reaches that turn (Codex's `turn/steer`). Without it (Claude Code, the
+   *  ACP agents, a session this server did not start) such a message is queued for the next turn. */
+  native_steer?: boolean;
   /** The account the session launched with, captured when it started. Absent for a session whose
    *  start was not seen by this server (a recent one): its plan use is then not shown. */
   account?: LaunchAccount | null;
@@ -580,8 +583,9 @@ export type AuraEvent = Base &
     | { type: "raw"; payload: unknown }
     /** Not in the engine's event table: the prompt text the user sent. The plan's WS contract does not
      *  list it; the UI assumes the server emits it in the session's event log when a prompt starts a
-     *  turn (so replays show it) and when a steer is accepted (`steer: true`). */
-    | { type: "user_prompt"; text: string; steer?: boolean }
+     *  turn (so replays show it) and when a steer is accepted (`steer: true`). `queued`: it waited for the running turn
+     *  to end (a prompt sent meanwhile, or a steer to an agent that cannot be steered mid-turn) and opens the next turn. */
+    | { type: "user_prompt"; text: string; steer?: boolean; queued?: boolean }
   );
 
 export interface SeqEvent {

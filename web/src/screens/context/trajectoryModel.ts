@@ -80,7 +80,7 @@ export function trajectoryEvents(log: SessionState, turn: Turn, live: boolean, c
     const key = `item-${item.seq ?? index}`;
     const base = { key, seq: item.seq, timing: "point" } as const;
     if (item.k === "user") {
-      rows.push({ ...base, group: "Conversation", title: item.steer ? "Steering message" : "Prompt received", label: "User message",
+      rows.push({ ...base, group: "Conversation", title: item.steer ? (item.queued ? "Queued message" : "Steering message") : "Prompt received", label: "User message",
         start: item.t, detail: { kind: "text", text: item.text } });
     } else if (item.k === "agent") {
       rows.push({ ...base, group: "Conversation", title: "Assistant response", label: "Assistant message",

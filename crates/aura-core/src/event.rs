@@ -419,10 +419,14 @@ pub enum Body {
     /// The prompt a user sent, as the transcript shows it. Emitted by aura-server (never by a
     /// driver) when a prompt starts a turn (a queued prompt: when its turn really starts) and
     /// when a steer is accepted (`steer: true`). The text is sanitised and secret-masked.
+    /// `queued`: it waited for the running turn to end (a prompt sent meanwhile, or a steer to an
+    /// agent that cannot be steered mid-turn) and opens the next turn.
     UserPrompt {
         text: String,
         #[serde(default)]
         steer: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        queued: bool,
     },
     /// An agent payload aura has no mapping for. Emitted only under `--raw`; counted otherwise.
     Raw {
@@ -885,6 +889,7 @@ mod tests {
             Body::UserPrompt {
                 text: "do it".into(),
                 steer: true,
+                queued: true,
             },
             Body::Raw {
                 payload: json!({"a": [1]}),
@@ -1035,9 +1040,10 @@ mod tests {
                 text: "use sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 \u{1b}[31mnow\nline2"
                     .into(),
                 steer: false,
+                queued: false,
             },
         );
-        let Body::UserPrompt { text, steer } = &e.body else {
+        let Body::UserPrompt { text, steer, .. } = &e.body else {
             panic!()
         };
         assert!(
@@ -1047,6 +1053,20 @@ mod tests {
         assert!(text.contains("line2") && !steer);
         let v: Value = serde_json::from_str(&e.to_line()).unwrap();
         assert_eq!(v["type"], "user_prompt");
+        // a prompt that did not wait says nothing about it; one written before the field reads back
+        assert!(v.get("queued").is_none(), "{v}");
+        let old: Event = serde_json::from_str(
+            r#"{"session":"s","t":1,"type":"user_prompt","text":"x","steer":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            old.body,
+            Body::UserPrompt {
+                queued: false,
+                steer: true,
+                ..
+            }
+        ));
     }
 
     fn chunk(text: &str) -> Event {

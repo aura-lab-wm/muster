@@ -176,8 +176,9 @@ impl Stream {
         self.0.lock().await.opened.elapsed().as_millis() as u64
     }
 
-    /// The "You" line of a prompt, in order with the agent's events.
-    pub async fn user_prompt(&self, session: &str, text: &str, steer: bool) {
+    /// The "You" line of a prompt, in order with the agent's events. `queued`: it waited for the
+    /// running turn to end.
+    pub async fn user_prompt(&self, session: &str, text: &str, steer: bool, queued: bool) {
         let t = self.0.lock().await.opened.elapsed().as_millis() as u64;
         let e = Event::new(
             session,
@@ -185,6 +186,7 @@ impl Stream {
             Body::UserPrompt {
                 text: text.to_string(),
                 steer,
+                queued,
             },
         );
         self.emit(e).await;
@@ -474,8 +476,10 @@ impl Runner {
     }
 
     /// The "You" line (in the one ordered stream, so live viewers and the transcript agree).
-    async fn note_prompt(&self, text: &str, steer: bool) {
-        self.stream.user_prompt(&self.session, text, steer).await;
+    async fn note_prompt(&self, text: &str, steer: bool, queued: bool) {
+        self.stream
+            .user_prompt(&self.session, text, steer, queued)
+            .await;
     }
 
     async fn lease(&mut self) -> Result<Option<Arc<turnlog::Lease>>> {
@@ -527,7 +531,8 @@ impl Runner {
         }
     }
 
-    async fn start_turn(&mut self, text: &str, steer: bool) -> Result<u32> {
+    /// Start a turn with `text`; `queued`: it waited for the turn before it to end.
+    async fn start_turn(&mut self, text: &str, steer: bool, queued: bool) -> Result<u32> {
         timing::mark(&self.session, "turn.begin");
         let lease = self.lease().await?;
         let in_tree = lease.is_some();
@@ -558,7 +563,7 @@ impl Runner {
         }
         crate::hooks::delay(crate::hooks::Hook::TurnPrep).await;
         self.active = true;
-        self.note_prompt(text, steer).await;
+        self.note_prompt(text, steer, queued).await;
         let sent = self
             .driver
             .send(Command::Prompt {
@@ -615,7 +620,7 @@ impl Runner {
 
     async fn next_queued(&mut self) {
         if let Some((t, steer)) = self.queue.pop_front() {
-            if let Err(e) = self.start_turn(&t, steer).await {
+            if let Err(e) = self.start_turn(&t, steer, true).await {
                 self.notice("error", format!("could not start the queued prompt: {e:#}"))
                     .await;
             }
@@ -785,13 +790,14 @@ impl Runner {
                 cmd = cmd_rx.recv() => match cmd {
                     Some(SCmd::Prompt(t, reply)) => {
                         let r = if self.active { self.enqueue(t, false).await }
-                                else { self.start_turn(&t, false).await.map(Some) };
+                                else { self.start_turn(&t, false, false).await.map(Some) };
                         let _ = reply.send(r);
                     }
                     Some(SCmd::Steer(t, reply)) => {
-                        let r = if !self.active { self.start_turn(&t, true).await.map(Some) }
+                        // an agent that cannot be steered mid-turn gets it as the next turn
+                        let r = if !self.active { self.start_turn(&t, true, false).await.map(Some) }
                                 else if self.native_steer {
-                                    self.note_prompt(&t, true).await;
+                                    self.note_prompt(&t, true, false).await;
                                     self.driver.send(Command::Steer { text: t }).await.map(|_| None)
                                 } else { self.enqueue(t, true).await };
                         let _ = reply.send(r);
@@ -1253,7 +1259,7 @@ impl Session {
             old_relays: Vec::new(),
             next_gen: 0,
             agent_state: agent_state.clone(),
-            native_steer: p.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
+            native_steer: p.manifest.driver.native_steer(),
             rec: rec.clone(),
             snapshots: o.snapshots,
             cwd: spec.cwd.clone(),
@@ -1643,7 +1649,7 @@ mod tests {
         let tr = Transcript::open(home.path(), ID).unwrap();
         let (tx, mut rx) = mpsc::channel(64);
         let st = Stream::new(tx, Some(tr.clone()));
-        st.user_prompt(ID, "first", false).await;
+        st.user_prompt(ID, "first", false, false).await;
         st.emit(chunk("the file has pass")).await;
         st.notice(ID, "warn", "snapshot failed: no space".into())
             .await;
@@ -1658,7 +1664,7 @@ mod tests {
             },
         ))
         .await;
-        st.user_prompt(ID, "queued", false).await;
+        st.user_prompt(ID, "queued", false, true).await;
         st.flush().await;
         drop(st);
         let mut live = Vec::new();

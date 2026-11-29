@@ -730,6 +730,7 @@ mod tests {
             Body::UserPrompt {
                 text: "fix the build".into(),
                 steer: false,
+                queued: false,
             },
         ));
         t.finish();
@@ -746,6 +747,7 @@ mod tests {
             Body::UserPrompt {
                 text: text.into(),
                 steer: false,
+                queued: false,
             },
         )
     }

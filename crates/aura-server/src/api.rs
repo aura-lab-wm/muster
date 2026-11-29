@@ -1006,7 +1006,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         cwd: planned.spec.cwd.to_string_lossy().into_owned(),
         permission,
         started_at: now_rfc3339(),
-        native_steer: planned.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
+        native_steer: planned.manifest.driver.native_steer(),
         opened: std::time::Instant::now(),
         launch: Some(launch),
         auth: planned.auth,
@@ -1360,7 +1360,8 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
         Ok(()) => {
             drop(g);
             st.publish_sessions();
-            Ok(Json(json!({"ok": true})))
+            // `queued`: the agent cannot be steered mid-turn, so it waits for the next turn
+            Ok(Json(json!({"ok": true, "queued": noted == Some(false)})))
         }
         Err(e) => {
             if let Some(started) = noted {

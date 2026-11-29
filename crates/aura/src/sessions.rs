@@ -799,10 +799,10 @@ fn render_transcript(
                     open = true;
                     let _ = writeln!(o, "\n== turn {turn:02} ==");
                 }
-                let who = if e["steer"] == json!(true) {
-                    "you (steer)"
-                } else {
-                    "you"
+                let who = match (e["steer"] == json!(true), e["queued"] == json!(true)) {
+                    (true, true) => "you (steer, queued for this turn)",
+                    (true, false) => "you (steer)",
+                    _ => "you",
                 };
                 let _ = writeln!(o, "{who}: {}", e["text"].as_str().unwrap_or(""));
             }
@@ -942,6 +942,17 @@ mod tests {
         assert!(t.contains("== turn 02 =="), "{t}");
         assert!(
             t.contains("-- turn 02 ended") && t.contains("in 999"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn a_steer_that_waited_for_the_turn_end_says_it_was_queued() {
+        let mut later = prompt("later", true);
+        later["queued"] = json!(true);
+        let t = show(&[prompt("one", false), chunk("a"), end(), later, end()]);
+        assert!(
+            t.contains("you (steer, queued for this turn): later"),
             "{t}"
         );
     }

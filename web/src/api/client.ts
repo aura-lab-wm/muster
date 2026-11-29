@@ -239,7 +239,8 @@ export const api = {
   },
   createSession: (b: NewSession) => req<{ id: string }>("POST", "/sessions", b),
   prompt: (id: string, text: string) => req<{ turn: number | null }>("POST", `/sessions/${enc(id)}/prompt`, { text }),
-  steer: (id: string, text: string) => req<{ ok: boolean }>("POST", `/sessions/${enc(id)}/steer`, { text }),
+  /** `queued`: the agent cannot be steered mid-turn, so the message waits for the next turn. */
+  steer: (id: string, text: string) => req<{ ok: boolean; queued?: boolean }>("POST", `/sessions/${enc(id)}/steer`, { text }),
   cancel: (id: string) => req<{ ok: boolean }>("POST", `/sessions/${enc(id)}/cancel`),
   permission: (id: string, request_id: string, option: PermOption) =>
     req<{ ok: boolean }>("POST", `/sessions/${enc(id)}/permission`, { request_id, option }),
