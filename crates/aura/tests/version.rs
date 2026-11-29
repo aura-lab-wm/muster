@@ -18,7 +18,11 @@ fn package_version(cargo_toml: &str) -> Option<String> {
         }
         if in_package {
             if let Some(rest) = line.strip_prefix("version") {
-                let v = rest.trim_start().strip_prefix('=')?.trim().trim_matches('"');
+                let v = rest
+                    .trim_start()
+                    .strip_prefix('=')?
+                    .trim()
+                    .trim_matches('"');
                 return Some(v.to_string());
             }
         }
@@ -36,8 +40,14 @@ fn crate_version_is_the_desktop_version() {
     let desktop_crate = package_version(&cargo).expect("apps/desktop/Cargo.toml has a version");
 
     let ours = env!("CARGO_PKG_VERSION");
-    assert_eq!(ours, tauri, "workspace version vs apps/desktop/tauri.conf.json");
-    assert_eq!(ours, desktop_crate, "workspace version vs apps/desktop/Cargo.toml");
+    assert_eq!(
+        ours, tauri,
+        "workspace version vs apps/desktop/tauri.conf.json"
+    );
+    assert_eq!(
+        ours, desktop_crate,
+        "workspace version vs apps/desktop/Cargo.toml"
+    );
 }
 
 #[test]
