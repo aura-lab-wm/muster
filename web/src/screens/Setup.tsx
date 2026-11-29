@@ -280,7 +280,7 @@ function ProviderCard({
         </div>
         <span className={`su-status-pill ${provider.connected ? "ok" : "off"}`}>
           <span className="su-status-dot" aria-hidden="true" />
-          {provider.connected ? "Connected" : "Not connected"}
+          {provider.connected ? "Connected" : provider.method === "unknown" ? "Not checked" : "Not connected"}
         </span>
       </div>
 

@@ -30,6 +30,14 @@ export function accountText(l: Pick<LaunchAccount, "provider_label" | "label">):
   return `${l.provider_label} · ${l.label}`;
 }
 
+/**
+ * The neutral words for a sign-in the server cannot read (state `unknown`: Antigravity keeps its sign-in outside the
+ * files it reads). It is no failure and no sign-in either; a start says which. Null for every other state.
+ */
+export function uncheckedWord(l: { state?: string } | null | undefined): string | null {
+  return l?.state === "unknown" ? "Sign-in not checked" : null;
+}
+
 /** The id a plan window is matched with: the account's key, none for an API key or an unknown login. */
 export function launchKey(l: LaunchAccount | null | undefined): string | null {
   return l?.account?.key ?? null;

@@ -8,8 +8,9 @@ import { ageOf, agentDisplay, counted, driverLabel, isEnded, liveCount, titleCas
 import { useFleet } from "../api/queries";
 import { useStore } from "../state/store";
 import { Who } from "../components/Who";
+import { uncheckedWord } from "../state/accounts";
 import { stateWord } from "./Start";
-import type { FleetRow, PatcherAgentSummary, PatcherOverviewDoc } from "../api/types";
+import type { FleetRow, LaunchAccount, PatcherAgentSummary, PatcherOverviewDoc } from "../api/types";
 
 type FleetFilter = "all" | "ok" | "attn" | "live";
 
@@ -49,10 +50,29 @@ function isAgentInstalled(r: FleetRow, installedMap: Map<string, boolean>): bool
   return r.version != null || r.builds.length > 0 || r.health === "ok";
 }
 
+/**
+ * The account pill of a Fleet card and its tone. A sign-in the server cannot read (state `unknown`) is neutral: it is
+ * never "Auth needed" and never "Signed in".
+ */
+export function authPill(a: LaunchAccount | null | undefined): { text: string; tone: "ok" | "bad" | "" } {
+  if (!a) return { text: "None", tone: "" };
+  if (stateWord(a)) return { text: "Auth needed", tone: "bad" };
+  if (uncheckedWord(a)) return { text: "Not checked", tone: "" };
+  if (a.kind === "none") return { text: "None", tone: "" };
+  return { text: a.kind === "api_key" ? "API key" : "Signed in", tone: "ok" };
+}
+
+/** The line under the Authenticated count. A sign-in the server cannot read is counted apart, never as one to fix. */
+export function authSub(needsAuth: number, unchecked: number): string {
+  const parts = [
+    needsAuth > 0 ? `${needsAuth} need sign-in` : null,
+    unchecked > 0 ? `${unchecked} ${unchecked === 1 ? "sign-in" : "sign-ins"} not checked` : null,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : "All active accounts linked";
+}
+
 function isAgentAuthed(r: FleetRow): boolean {
-  const a = r.account;
-  if (!a || a.kind === "none") return false;
-  return a.state !== "not_signed_in" && a.state !== "no_licence";
+  return authPill(r.account).tone === "ok";
 }
 
 export function FleetScreen() {
@@ -114,18 +134,20 @@ export function FleetScreen() {
     let installed = 0;
     let authed = 0;
     let needsAuth = 0;
+    let unchecked = 0;
     let sessions7d = 0;
     let active7dAgents = 0;
     let liveAgents = 0;
     for (const r of rows) {
       if (isAgentInstalled(r, installedMap)) installed++;
       if (isAgentAuthed(r)) authed++;
+      else if (uncheckedWord(r.account)) unchecked++;
       else if (r.account) needsAuth++;
       sessions7d += r.sessions_7d;
       if (r.sessions_7d > 0) active7dAgents++;
       if ((liveByAgent.get(r.agent) ?? 0) > 0) liveAgents++;
     }
-    return { installed, authed, needsAuth, sessions7d, active7dAgents, liveAgents };
+    return { installed, authed, needsAuth, unchecked, sessions7d, active7dAgents, liveAgents };
   }, [rows, installedMap, liveByAgent]);
 
   const filteredRows = useMemo(() => {
@@ -169,7 +191,7 @@ export function FleetScreen() {
               <span className="fl-sum-of">{data ? `of ${rows.length}` : ""}</span>
             </div>
             <span className="fl-sum-sub">
-              {!data ? "Reading credentials…" : summary.needsAuth > 0 ? `${summary.needsAuth} need sign-in` : "All active accounts linked"}
+              {!data ? "Reading credentials…" : authSub(summary.needsAuth, summary.unchecked)}
             </span>
           </div>
           <div className={`fl-sum-card${data && blocked > 0 ? " attn" : " ok"}`}>
@@ -253,6 +275,9 @@ export function FleetScreen() {
               const acctBad = r.account ? stateWord(r.account) : null;
               const namedAcct = !!r.account?.account;
               const authed = isAgentAuthed(r);
+              const pill = authPill(r.account);
+              // a sign-in the server cannot read: its reason, for a hover
+              const uncheckedWhy = uncheckedWord(r.account) ? r.account?.state_reason || undefined : undefined;
               const barPct = r.sessions_7d > 0 ? Math.max(8, (r.sessions_7d / maxSess) * 100) : 0;
               const patcherSummary = patcherByAgent.get(r.agent.toLowerCase()) ?? null;
               const patcherState = patcherSummary ? patcherStateInfo(patcherSummary.state) : null;
@@ -314,7 +339,7 @@ export function FleetScreen() {
                           </>
                         ) : (
                           <>
-                            <span className={namedAcct ? "acct-named" : "acct-anon"}>
+                            <span className={namedAcct ? "acct-named" : "acct-anon"} title={uncheckedWhy}>
                               {namedAcct ? <Who label={r.account.label} email={r.account.account!.email} /> : r.account.label}
                             </span>
                             {acctBad ? (
@@ -328,8 +353,8 @@ export function FleetScreen() {
                         <span className="acct-sub">No account linked</span>
                       )}
                     </div>
-                    <span className={`fl-auth-pill${acctBad ? " bad" : authed ? " ok" : ""}`}>
-                      {acctBad ? "Auth needed" : r.account?.kind === "api_key" ? "API key" : authed ? "Signed in" : "None"}
+                    <span className={`fl-auth-pill${pill.tone ? ` ${pill.tone}` : ""}`} title={uncheckedWhy}>
+                      {pill.text}
                     </span>
                   </div>
 
