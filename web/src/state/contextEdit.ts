@@ -1,6 +1,6 @@
 // Context edits with versions, the page's side (pure, tested): the pending change set, what it says in one line, which
 // layer a core-sample row opens, and where each version sits on the over-time chart. The server does the work
-// (crates/aura-server/src/ctxedit.rs); nothing here guesses a number.
+// (crates/muster-server/src/ctxedit.rs); nothing here guesses a number.
 import type { ContextPending, ContextPoint, ContextVersionMark } from "../api/types";
 
 export const emptyPending = (): ContextPending => ({ mcp_off: [], mcp_on: [] });
@@ -52,7 +52,7 @@ export type LayerRef =
   | { kind: "turn"; label: string; tokens: number }
   | { kind: "versions"; n?: number };
 
-/** The drawer a core layer opens, from the layer's id (the agent's category ids, aura's turn ids). */
+/** The drawer a core layer opens, from the layer's id (the agent's category ids, muster's turn ids). */
 export function layerRefOf(id: string, label: string, tokens: number): LayerRef {
   if (id === "system_prompt") return { kind: "system_prompt" };
   if (id === "mcp_tools" || id === "mcp_instructions" || id === "mcp_tools_deferred") return { kind: "mcp_all" };

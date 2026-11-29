@@ -65,27 +65,27 @@ body { overflow: hidden; background: var(--bg); }
 .app .chrome .app-pop :focus-visible { outline-color: var(--focus); }
 
 /* Precision GPU-composited motion primitives & View Transition crossfade */
-@keyframes aura-view-in {
+@keyframes muster-view-in {
   from { opacity: 0; transform: translateY(5px); }
   to { opacity: 1; transform: translateY(0); }
 }
-@keyframes aura-drawer-in {
+@keyframes muster-drawer-in {
   from { opacity: 0; transform: translateX(16px); }
   to { opacity: 1; transform: translateX(0); }
 }
-@keyframes aura-modal-in {
+@keyframes muster-modal-in {
   from { opacity: 0; transform: translateY(8px) scale(0.985); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
-@keyframes aura-pop-in {
+@keyframes muster-pop-in {
   from { opacity: 0; transform: translateY(4px) scale(0.975); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
-@keyframes aura-vt-out {
+@keyframes muster-vt-out {
   from { opacity: 1; }
   to { opacity: 0; }
 }
-@keyframes aura-vt-in {
+@keyframes muster-vt-in {
   from { opacity: 0; }
   to { opacity: 1; }
 }
@@ -94,17 +94,17 @@ body { overflow: hidden; background: var(--bg); }
   animation-duration: 180ms;
   animation-timing-function: var(--ease-snappy);
 }
-::view-transition-old(root) { animation-name: aura-vt-out; }
-::view-transition-new(root) { animation-name: aura-vt-in; }
+::view-transition-old(root) { animation-name: muster-vt-out; }
+::view-transition-new(root) { animation-name: muster-vt-in; }
 
-.aura-screen-enter {
+.muster-screen-enter {
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-  animation: aura-view-in var(--dur-2) var(--ease-spring) backwards;
+  animation: muster-view-in var(--dur-2) var(--ease-spring) backwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -112,7 +112,7 @@ body { overflow: hidden; background: var(--bg); }
   .app *,
   .app *::before,
   .app *::after,
-  .aura-screen-enter,
+  .muster-screen-enter,
   .picker-sheet,
   .picker-sheet::backdrop,
   ::view-transition-old(root),
@@ -254,10 +254,10 @@ code.c { font-size: var(--code-size); padding: 1px 6px; background: var(--sunken
   transition: transform var(--dur-2) var(--ease-spring), opacity var(--dur-2) var(--ease-snappy), border-color var(--dur-1) var(--ease-snappy), background-color var(--dur-1) var(--ease-snappy);
 }
 .sheet {
-  animation: aura-drawer-in var(--dur-2) var(--ease-spring) backwards;
+  animation: muster-drawer-in var(--dur-2) var(--ease-spring) backwards;
 }
 :where([role="dialog"]:not(.dlg):not(.picker-sheet):not(.leaving)) {
-  animation: aura-pop-in var(--dur-2) var(--ease-spring) backwards;
+  animation: muster-pop-in var(--dur-2) var(--ease-spring) backwards;
 }
 .app .dlg.pal { border: 1px solid var(--line-2); border-radius: var(--radius-lg); background: var(--raised); box-shadow: var(--shadow-lg), 0 0 0 1px color-mix(in srgb, var(--ink) 5%, transparent); transform-origin: top center; }
 .app .pal .pin { border-bottom-color: var(--line); }
@@ -274,7 +274,7 @@ code.c { font-size: var(--code-size); padding: 1px 6px; background: var(--sunken
 
 /* Floating toast stack (sharp in both Light and Dark themes) */
 .toasts { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 60; display: flex; flex-direction: column-reverse; align-items: center; gap: 8px; pointer-events: none; max-width: calc(100vw - 32px); }
-.toast { display: inline-flex; align-items: center; gap: 9px; padding: 9px 15px; background: var(--chrome); color: var(--on-chrome); border: 1px solid var(--chrome-btn-line); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); font-size: 13.5px; font-weight: 600; animation: aura-pop-in var(--dur-2) var(--ease-spring) backwards; transition: transform var(--dur-2) var(--ease-spring), opacity var(--dur-2) var(--ease-snappy), border-color var(--dur-1) var(--ease-snappy), background-color var(--dur-1) var(--ease-snappy); pointer-events: auto; }
+.toast { display: inline-flex; align-items: center; gap: 9px; padding: 9px 15px; background: var(--chrome); color: var(--on-chrome); border: 1px solid var(--chrome-btn-line); border-radius: var(--radius-md); box-shadow: var(--shadow-lg); font-size: 13.5px; font-weight: 600; animation: muster-pop-in var(--dur-2) var(--ease-spring) backwards; transition: transform var(--dur-2) var(--ease-spring), opacity var(--dur-2) var(--ease-snappy), border-color var(--dur-1) var(--ease-snappy), background-color var(--dur-1) var(--ease-snappy); pointer-events: auto; }
 .toast-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--chrome-accent); box-shadow: 0 0 8px color-mix(in srgb, var(--chrome-accent) 50%, transparent); flex: none; }
 :is(.t-dark, [data-theme="dark"]) .toast { background: var(--panel-3); color: var(--ink); border-color: var(--line-2); box-shadow: var(--shadow-lg), inset 0 1px 0 color-mix(in srgb, var(--ink) 6%, transparent); }
 :is(.t-dark, [data-theme="dark"]) .toast-dot { background: var(--accent); box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 50%, transparent); }
@@ -286,9 +286,9 @@ code.c { font-size: var(--code-size); padding: 1px 6px; background: var(--sunken
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes fade-out { to { opacity: 0; } }
 @keyframes drop-out { to { opacity: 0; transform: translateY(var(--rise)); } }
-.app > .sx, .app > .st, .app > .rtx, .app > .page-main { animation: aura-view-in var(--dur-2) var(--ease-spring) backwards; }
+.app > .sx, .app > .st, .app > .rtx, .app > .page-main { animation: muster-view-in var(--dur-2) var(--ease-spring) backwards; }
 .scrim { animation: fade-in var(--dur-2) var(--ease-snappy) backwards; }
-.scrim > .dlg { animation: aura-modal-in var(--dur-2) var(--ease-spring) backwards; }
+.scrim > .dlg { animation: muster-modal-in var(--dur-2) var(--ease-spring) backwards; }
 .scrim.leaving { animation: fade-out var(--dur-1) var(--ease-snappy) both; }
 .scrim.leaving > .dlg { pointer-events: none; animation: drop-out var(--dur-1) var(--ease-snappy) both; }
 
@@ -313,7 +313,7 @@ code.c { font-size: var(--code-size); padding: 1px 6px; background: var(--sunken
 .st .kv b .who-a { white-space: normal; }
 
 .picker-sheet { width: min(700px, calc(100vw - 32px)); max-height: min(80dvh, 820px); padding: 0; border: 1px solid var(--line-2); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); background: var(--panel); color: var(--ink); overflow: hidden; transition: transform var(--dur-2) var(--ease-spring), opacity var(--dur-2) var(--ease-snappy), border-color var(--dur-1) var(--ease-snappy), background-color var(--dur-1) var(--ease-snappy); }
-.picker-sheet[open] { animation: aura-modal-in var(--dur-2) var(--ease-spring) backwards; }
+.picker-sheet[open] { animation: muster-modal-in var(--dur-2) var(--ease-spring) backwards; }
 .picker-sheet::backdrop { background: var(--scrim); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); }
 .picker-sheet[open]::backdrop { animation: fade-in var(--dur-2) var(--ease-snappy) backwards; }
 .picker-inner { display: flex; flex-direction: column; max-height: inherit; }

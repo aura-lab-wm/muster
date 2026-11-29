@@ -1,4 +1,4 @@
-"""aura mockup components. Each one draws the same layout in both tiers and only swaps the glyphs a
+"""muster mockup components. Each one draws the same layout in both tiers and only swaps the glyphs a
 tier really uses (see mock.py)."""
 from __future__ import annotations
 
@@ -94,12 +94,12 @@ STATE_GLYPH = {"work": (SPIN, "text b"), "need": ("!", "warn b"), "done": ("✓"
 
 
 def topbar(s: Screen, tabs, active, views=("fleet", "money", "doctor"), view_active=None,
-           where="~/Projects/aura-ai · main", plus=True):
+           where="~/Projects/muster · main", plus=True):
     """Row 0. tabs: [(n, name, state, pay)], active: index of the focused tab or None."""
     w = s.w
     if s.color:
         s.fill(0, 0, w - 1, 0, "raised")
-    x = s.put(1, 0, "aura", S("b"))
+    x = s.put(1, 0, "muster", S("b"))
     x += 2
     for i, (n, name, state, pay) in enumerate(tabs):
         g, gst = STATE_GLYPH[state]

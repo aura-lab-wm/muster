@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "./client";
 import { catchUpPages } from "../state/catchup";
 import { clearRoutesCache, loadRoutes, ROUTES_REFRESH_MS, useRouteDocsSettled } from "../state/routes";
-import type { AuraEvent, SeqEvent } from "./types";
+import type { MusterEvent, SeqEvent } from "./types";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -22,7 +22,7 @@ describe("red on the old tree, green after", () => {
     expect(calls.length).toBe(1);
   });
   it("B2 an ended session's 9-event transcript is read with ONE request", async () => {
-    const ev = (seq: number): SeqEvent => ({ seq, event: { type: "notice", t: seq, level: "info", message: "x" } as unknown as AuraEvent });
+    const ev = (seq: number): SeqEvent => ({ seq, event: { type: "notice", t: seq, level: "info", message: "x" } as unknown as MusterEvent });
     let seq = 0; const asked: number[] = [];
     await catchUpPages(async (since) => { asked.push(since); const events = since < 9 ? Array.from({ length: 9 - since }, (_, i) => ev(since + i + 1)) : []; return { events, next: events.length ? 9 : since, live: false }; }, () => seq, (evs) => { seq = evs[evs.length - 1].seq; });
     expect(asked).toEqual([0]);

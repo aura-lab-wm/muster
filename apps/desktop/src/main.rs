@@ -1,4 +1,4 @@
-//! aura-ai: the desktop shell. One window onto the local aura-server.
+//! muster-app: the desktop shell. One window onto the local muster-server.
 //!
 //! Hardening, all of it deliberate:
 //! * exactly one window, created here, loading `http://127.0.0.1:<port>/?t=<token>` (a free port,
@@ -13,14 +13,14 @@
 //!   hardening and no IPC;
 //! * the page's CSP comes from the server (`connect-src` is that exact origin); devtools are
 //!   compiled out of release builds;
-//! * `aura-ai --selftest` never creates a window (see `selftest.rs`).
+//! * `muster-app --selftest` never creates a window (see `selftest.rs`).
 //!
 //! On macOS the app also has a menu bar item with a popover (`tray.rs`, decisions in
 //! `tray_logic.rs`): a second window on the same origin that reaches the shell only through
 //! exact same-origin paths its `on_navigation` intercepts. Still no commands or IPC. Option+Space
 //! opens the popover from any app, and a session that newly needs you raises a notification
 //! (`notify.rs`) whose buttons answer through the server's own API.
-//! `aura-ai --selftest-tray` (macOS) creates only the status item and cycles its three states.
+//! `muster-app --selftest-tray` (macOS) creates only the status item and cycles its three states.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -47,20 +47,20 @@ fn context() -> tauri::Context<tauri::Wry> {
 }
 
 /// The product name the shell shows: its window titles, the menu bar item, notifications and
-/// `--version`. tauri.conf.json keeps `productName` "AURA": the bundle's file name (`AURA.app`),
+/// `--version`. tauri.conf.json keeps `productName` "Muster": the bundle's file name (`Muster.app`),
 /// the installers and the release assets the updater matches are derived from it.
-pub(crate) const APP_NAME: &str = "Partita";
+pub(crate) const APP_NAME: &str = "Muster";
 
 pub(crate) fn version_banner() -> String {
     format!(
         "{APP_NAME} v{} (commit {})",
         env!("CARGO_PKG_VERSION"),
-        option_env!("AURA_BUILD_GIT_SHA").unwrap_or("unknown")
+        option_env!("MUSTER_BUILD_GIT_SHA").unwrap_or("unknown")
     )
 }
 
-fn aura_log_dir() -> Option<std::path::PathBuf> {
-    if let Some(p) = std::env::var_os("AURA_HOME").filter(|v| !v.is_empty()) {
+fn muster_log_dir() -> Option<std::path::PathBuf> {
+    if let Some(p) = muster_core::env::var_os("MUSTER_HOME").filter(|v| !v.is_empty()) {
         return Some(std::path::PathBuf::from(p));
     }
     #[cfg(windows)]
@@ -77,12 +77,18 @@ fn aura_log_dir() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
-    home.map(|h| std::path::PathBuf::from(h).join(".aura-ai"))
+    home.map(|h| {
+        let h = std::path::PathBuf::from(h);
+        // The log goes into the state folder: move a folder of the earlier name first, so this
+        // write does not create `.muster` and block the move.
+        muster_core::paths::migrate_legacy_home(&h);
+        h.join(".muster")
+    })
 }
 
 pub(crate) fn log_startup(line: &str) {
     console::println(line);
-    if let Some(dir) = aura_log_dir() {
+    if let Some(dir) = muster_log_dir() {
         let _ = std::fs::create_dir_all(&dir);
         #[cfg(unix)]
         {
@@ -96,7 +102,7 @@ pub(crate) fn log_startup(line: &str) {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        if let Ok(mut f) = opts.open(dir.join("aura-ai.log")) {
+        if let Ok(mut f) = opts.open(dir.join("muster-app.log")) {
             use std::io::Write;
             let ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -121,7 +127,7 @@ fn main() {
         std::process::exit(tray::selftest());
         #[cfg(not(target_os = "macos"))]
         {
-            eprintln!("aura-ai: --selftest-tray is macOS only");
+            eprintln!("muster-app: --selftest-tray is macOS only");
             std::process::exit(2);
         }
     }
@@ -129,8 +135,8 @@ fn main() {
     let running = match server::start() {
         Ok(r) => r,
         Err(e) => {
-            log_startup(&format!("aura-ai startup error: {e}"));
-            eprintln!("aura-ai: {e}");
+            log_startup(&format!("muster-app startup error: {e}"));
+            eprintln!("muster-app: {e}");
             std::process::exit(1);
         }
     };
@@ -225,7 +231,7 @@ fn main() {
             Ok(())
         })
         .build(context())
-        .expect("cannot build the Partita shell");
+        .expect("cannot build the Muster shell");
 
     app.run(move |app, event| match event {
         RunEvent::Exit => {

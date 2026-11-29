@@ -1,40 +1,40 @@
-// Live token counts while the model writes, measured headless: the REAL `aura web --port 0`, a session started from
+// Live token counts while the model writes, measured headless: the REAL `muster web --port 0`, a session started from
 // the UI, one prompt, and the DOM sampled every 100 ms in the page (the stats rail's Out and Speed cells, the
 // composer's working line). Prints the samples' summary and writes them as JSON.
 //
 //   node web/e2e/tokens.mjs                     the slow fake Claude (web/e2e/tokens-agent.py), asserts the count
-//   AURA_BIN=/path/to/old/aura CHECK=0 node ...  the same instrument on another build (no assertions)
-//   REAL=1 AGENT=Claude ROUTE="Haiku 5\.5" PROMPT="..." AURA_HOME=<copy> node ...   a real agent on a plan route
+//   MUSTER_BIN=/path/to/old/muster CHECK=0 node ...  the same instrument on another build (no assertions)
+//   REAL=1 AGENT=Claude ROUTE="Haiku 5\.5" PROMPT="..." MUSTER_HOME=<copy> node ...   a real agent on a plan route
 //
 // Env: OUT (folder for samples + screenshots), THEME (light|dark), CHECK (default 1 for the fake agent).
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { chooseLaunch, showSessionDetails, launch, startAura, stopAura, closeSession, api, until, here, PY } from "./lib.mjs";
+import { chooseLaunch, showSessionDetails, launch, startMuster, stopMuster, closeSession, api, until, here, PY } from "./lib.mjs";
 
 const real = process.env.REAL === "1";
 const check = (process.env.CHECK ?? (real ? "0" : "1")) === "1";
-const out = process.env.OUT || fs.mkdtempSync(path.join(os.tmpdir(), "aura-tokens-"));
+const out = process.env.OUT || fs.mkdtempSync(path.join(os.tmpdir(), "muster-tokens-"));
 const theme = process.env.THEME || "light";
 const label = process.env.LABEL || (real ? "real" : "fake");
 fs.mkdirSync(out, { recursive: true });
-const work = fs.mkdtempSync(path.join(process.env.WORK_DIR || os.tmpdir(), "aura-tokens-work-"));
+const work = fs.mkdtempSync(path.join(process.env.WORK_DIR || os.tmpdir(), "muster-tokens-work-"));
 
 const agent = process.env.AGENT || "Claude";
 const route = new RegExp(process.env.ROUTE || "Haiku 5\\.5");
 const prompt = process.env.PROMPT || "count from 1 to 60";
-const home = process.env.AURA_HOME || fs.mkdtempSync(path.join(os.tmpdir(), "aura-tokens-home-"));
+const home = process.env.MUSTER_HOME || fs.mkdtempSync(path.join(os.tmpdir(), "muster-tokens-home-"));
 const startArgs = real
-  ? { cwd: work, env: { AURA_HOME: home } }
-  : { cwd: work, stub: ["claude"], env: { AURA_HOME: home }, args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(here, "tokens-agent.py"), "claude-haiku-5-5", process.env.FAKE_MODE || ""])}`] };
+  ? { cwd: work, env: { MUSTER_HOME: home } }
+  : { cwd: work, stub: ["claude"], env: { MUSTER_HOME: home }, args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(here, "tokens-agent.py"), "claude-haiku-5-5", process.env.FAKE_MODE || ""])}`] };
 
-const aura = await startAura(startArgs);
+const muster = await startMuster(startArgs);
 const { browser, page, errors } = await launch({ width: 1512, height: 945 });
 let sid = null;
 try {
-  await page.goto(aura.url, { waitUntil: "networkidle" });
-  await page.evaluate((t) => localStorage.setItem("aura-theme", t), theme);
+  await page.goto(muster.url, { waitUntil: "networkidle" });
+  await page.evaluate((t) => localStorage.setItem("muster-theme", t), theme);
   await page.reload({ waitUntil: "networkidle" });
   await page.getByRole("button", { name: /New session/ }).first().click();
 
@@ -89,7 +89,7 @@ try {
   // the distinct readings of Out while the turn ran, in order
   const seq = (k) => samples.map((s) => s[k]).filter((v, i, a) => v != null && v !== a[i - 1]);
   const summary = {
-    label, theme, sid, binary: process.env.AURA_BIN || "target/debug/aura", samples: samples.length,
+    label, theme, sid, binary: process.env.MUSTER_BIN || "target/debug/muster", samples: samples.length,
     out_readings: seq("out"), rate_readings: seq("rate"), think_readings: seq("think"),
     line_states: seq("state"), last_line: samples[samples.length - 1]?.line ?? null,
     agent_usage_reports: usages, first_output_event_t: firstChunk?.t ?? null, tool_input_events: toolInputs,
@@ -115,6 +115,6 @@ try {
 } finally {
   if (sid) await closeSession(page, sid).catch(() => undefined);
   await browser.close();
-  stopAura(aura.child);
+  stopMuster(muster.child);
   console.log("out:", out, "| work:", work, "| home:", home);
 }

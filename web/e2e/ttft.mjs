@@ -1,4 +1,4 @@
-// Time from Send to the first token, headless: the REAL `aura web --port 0` (AURA_TIMING=1, so the
+// Time from Send to the first token, headless: the REAL `muster web --port 0` (MUSTER_TIMING=1, so the
 // server writes its phase marks on stderr), a page on its printed link, and in that page the same
 // calls the app makes: POST /sessions, a pause while "he types", POST /sessions/{id}/prompt, then the
 // first `chunk` event on the WebSocket. Per run it reports the client times and the server's phases.
@@ -10,12 +10,12 @@
 //   TTFT_PROMPT  default "say ok"
 //   TTFT_CWD     the sessions' folder (default: a fresh git repo in the temp dir)
 //   TTFT_OUT     write the JSON here too
-//   AURA_HOME    passed through (a real run: a COPY of ~/.aura-ai)
-// Usage: cargo build -p aura && node web/e2e/ttft.mjs        (AURA_BIN=<binary> picks another build)
+//   MUSTER_HOME    passed through (a real run: a COPY of ~/.muster)
+// Usage: cargo build -p muster && node web/e2e/ttft.mjs        (MUSTER_BIN=<binary> picks another build)
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { launch, startAura, stopAura, git, root, PY } from "./lib.mjs";
+import { launch, startMuster, stopMuster, git, root, PY } from "./lib.mjs";
 
 const AGENT = process.env.TTFT_AGENT || "claude";
 const REAL = process.env.TTFT_REAL === "1";
@@ -32,27 +32,27 @@ const FAKE = {
 
 let cwd = process.env.TTFT_CWD;
 if (!cwd) {
-  cwd = fs.mkdtempSync(path.join(os.tmpdir(), "aura-ttft-repo-"));
+  cwd = fs.mkdtempSync(path.join(os.tmpdir(), "muster-ttft-repo-"));
   git(cwd, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(cwd, "a.txt"), "one\n");
   git(cwd, "add", "-A");
   git(cwd, "commit", "-q", "-m", "init");
 }
-const home = process.env.AURA_HOME || fs.mkdtempSync(path.join(os.tmpdir(), "aura-ttft-home-"));
+const home = process.env.MUSTER_HOME || fs.mkdtempSync(path.join(os.tmpdir(), "muster-ttft-home-"));
 const args = REAL ? [] : ["--test-argv", `${AGENT}=${JSON.stringify(FAKE[AGENT])}`];
-const aura = await startAura({
+const muster = await startMuster({
   cwd, stub: REAL ? [] : [AGENT], args,
-  env: { AURA_HOME: home, AURA_TIMING: "1" },
+  env: { MUSTER_HOME: home, MUSTER_TIMING: "1" },
 });
 const marks = [];
 let buf = "";
-aura.child.stderr.on("data", (d) => {
+muster.child.stderr.on("data", (d) => {
   buf += d;
   let i;
   while ((i = buf.indexOf("\n")) >= 0) {
     const line = buf.slice(0, i);
     buf = buf.slice(i + 1);
-    const m = line.match(/^aura-timing (\d+(?:\.\d+)?) (\S+) (.+)$/);
+    const m = line.match(/^muster-timing (\d+(?:\.\d+)?) (\S+) (.+)$/);
     if (m) marks.push({ t: Number(m[1]), session: m[2], phase: m[3] });
   }
 });
@@ -60,7 +60,7 @@ aura.child.stderr.on("data", (d) => {
 const { browser, page } = await launch();
 const runs = [];
 try {
-  await page.goto(aura.url, { waitUntil: "networkidle" });
+  await page.goto(muster.url, { waitUntil: "networkidle" });
   for (let n = 0; n < RUNS; n++) {
     const r = await page.evaluate(async ({ agent, route, delay, prompt, cwd }) => {
       const now = () => performance.timeOrigin + performance.now();
@@ -74,7 +74,7 @@ try {
         if (d.type === "event" && (!sid || d.session === sid)) seen.push({ t, session: d.session, type: d.event.type, role: d.event.role });
       };
       const post = async (p, b) => {
-        const r = await fetch(`/api/v1${p}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Aura": "1" }, body: JSON.stringify(b) });
+        const r = await fetch(`/api/v1${p}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Muster": "1" }, body: JSON.stringify(b) });
         const j = await r.json();
         if (!r.ok) throw new Error(`${p}: ${r.status} ${JSON.stringify(j)}`);
         return j;
@@ -107,7 +107,7 @@ try {
   }
 } finally {
   await browser.close();
-  stopAura(aura.child);
+  stopMuster(muster.child);
 }
 await new Promise((ok) => setTimeout(ok, 300));
 

@@ -8,9 +8,9 @@ prompt that claude code generates like tokens etc. during its use", which he con
 Claude status line under the composer**.
 
 The types are frozen in this seam commit:
-- `aura_core::event::{ContextSnapshot, ContextCategory, ContextFile, ContextCount, ContextMcp,
+- `muster_core::event::{ContextSnapshot, ContextCategory, ContextFile, ContextCount, ContextMcp,
   McpServerState, ContextMessages, NamedTokens, ToolCallCount}` and `Body::ContextUsage { snapshot }`
-  (`crates/aura-core/src/event.rs`, sanitised in `Event::sanitized`);
+  (`crates/muster-core/src/event.rs`, sanitised in `Event::sanitized`);
 - `web/src/api/types.ts`: `ContextSnapshot`, `ContextPoint`, `ContextView`, `StatusLineView`, and
   the `context_usage` event.
 
@@ -51,9 +51,9 @@ on a Claude plan route.
 
 ## Backend (crates, CLI, desktop shell)
 
-1. **Claude driver** (`crates/aura-drivers/src/claude_stream.rs`, plus `Command` in `lib.rs`):
+1. **Claude driver** (`crates/muster-drivers/src/claude_stream.rs`, plus `Command` in `lib.rs`):
    - **New command.** `Command::ContextUsage` asks for a snapshot: send `get_context_usage
-     {detail:"full"}` and `mcp_status`, each with its own request id (`aura-ctx-N`, `aura-mcp-N`)
+     {detail:"full"}` and `mcp_status`, each with its own request id (`muster-ctx-N`, `muster-mcp-N`)
      so they never collide with a pending model switch.
    - **The event.** When the context answer arrives (wait at most 3 s for the MCP answer, then go
      on without it), emit `Body::ContextUsage { snapshot }`.
@@ -74,7 +74,7 @@ on a Claude plan route.
      (`parent_tool_use_id` null).
    - **Failures.** An error answer, or an older build that does not know the request: emit
      nothing, log a Notice once, and never end the session for it.
-2. **Server** (`crates/aura-server`): the same auth and CSRF rules as every other session route.
+2. **Server** (`crates/muster-server`): the same auth and CSRF rules as every other session route.
    - **`GET /api/v1/sessions/{id}/context`** returns a `ContextView`:
      - `latest` is the last `context_usage` event in the session log, live or ended;
      - `series` has one point per API call (2026-11-16: each `usage` event with `context_used`;
@@ -87,7 +87,7 @@ on a Claude plan route.
        tool_calls, mcp_calls}` of the turn in progress, else null), `turn_tools` (`[{turn, calls,
        mcp_calls}]` per finished turn), `rev` (+1 per change), `changed_at` (unix ms, live only);
      - `latest.tool_calls[]`: `{name, calls, server?}` for every agent; where the snapshot has no
-       per-tool tokens, aura adds `call_tokens`, `result_tokens` (chars/4 of the title + diff and of
+       per-tool tokens, muster adds `call_tokens`, `result_tokens` (chars/4 of the title + diff and of
        the output) and `est: true`; every `latest.mcp.servers[]` entry carries `calls`;
      - MCP attribution: `mcp__<server>__<tool>`, and for an ACP tool named only by its kind, the
        title forms `mcp__s__t`, `MCPTool(s__t)` and `t (s MCP Server)` (INFERRED forms);
@@ -100,7 +100,7 @@ on a Claude plan route.
      unchanged since the previous push), `points` the points numbered `from` and up. A page holding
      points up to `from - 1` drops its points from `from` on and appends these; a larger `from`, a
      reconnect or a `resync` reads the document again (`web/src/state/useContextView.ts`).
-   - **CLI.** `aura sessions context <id> --watch [--json]` follows the session's transcript
+   - **CLI.** `muster sessions context <id> --watch [--json]` follows the session's transcript
      (`transcript::read_from`, by offset): the breakdown, then one line (or document) per change,
      until the session ends.
    - **`GET /api/v1/sessions/{id}/statusline?cols=N`** returns a `StatusLineView`:
@@ -129,13 +129,13 @@ on a Claude plan route.
      - **Security.** Do an adversarial pass and prove it: a hostile Origin or DNS-rebinding Host
        is refused like the other routes, request input cannot reach the command, and a hanging
        command is killed.
-3. **CLI** (`crates/aura`):
-   - `aura sessions context <id> [--json] [--refresh]` prints the stack: categories with tokens
+3. **CLI** (`crates/muster`):
+   - `muster sessions context <id> [--json] [--refresh]` prints the stack: categories with tokens
      and % of the window, deferred, MCP counts, top servers, and tool calls;
-   - `aura sessions statusline <id> [--cols N]` prints the ANSI rows.
+   - `muster sessions statusline <id> [--cols N]` prints the ANSI rows.
 4. **Desktop shell** (`apps/desktop`):
    - `/desktop/context?session=<uuid>` opens or focuses a second window, label `context-<uuid>`,
-     1280×860 (min 980×640), at `<origin>/#/context/<uuid>`, titled "Context · aura-ai".
+     1280×860 (min 980×640), at `<origin>/#/context/<uuid>`, titled "Context · muster".
    - It gets the same navigation guard and hardening as the main window, and no new IPC.
    - The path is accepted in that exact shape, from the main window and the popover only, like
      `/desktop/open`.
@@ -175,7 +175,7 @@ on a Claude plan route.
    - **Entry button:** a "Context ↗" button (stack glyph) at the right end of the context tape.
      - In the desktop app it navigates to `/desktop/context?session=<id>`, the same mechanism the
        popover uses.
-     - In a browser: `window.open("/#/context/<id>", "aura-context-<id>", "popup,width=1280,height=860")`.
+     - In a browser: `window.open("/#/context/<id>", "muster-context-<id>", "popup,width=1280,height=860")`.
    - **Status line strip:** under the composer, Claude sessions only.
      - Poll `GET /statusline?cols=` every `refresh_ms` while the view is visible: pause when hidden,
        stop when the session ends, and keep one request in flight at most.
@@ -205,10 +205,10 @@ Seam changes (lead, this commit):
 - `Body::ToolCall` gains `tool: Option<String>`, the agent's own tool name (serde default, so old
   logs still read). The drivers fill it: Claude with the `tool_use` name (`Bash`,
   `mcp__<server>__<tool>`); Codex with `shell` / `apply_patch`; ACP with the tool call's `kind`.
-- `ContextView` gains `origin: "agent" | "aura"` and `not_reported: string[]`.
+- `ContextView` gains `origin: "agent" | "muster"` and `not_reported: string[]`.
   The `not_reported` ids are: system_prompt, system_tools, custom_agents, memory_files, skills,
   slash_commands, messages_split, deferred, autocompact, mcp_tools.
-- Fixture `web/src/fixtures/context-codex-sample.json`: a Codex view that aura built.
+- Fixture `web/src/fixtures/context-codex-sample.json`: a Codex view that muster built.
 
 Backend (the ctx-back worker):
 - **Tool calls**, for every agent, are counted by the SERVER from the session's `tool_call` events,
@@ -218,7 +218,7 @@ Backend (the ctx-back worker):
   `tool: "mcp__<server>__<tool>"`, and map `webSearch` and other tool-like item types too (read
   the installed Codex's protocol schema: `codex app-server generate-json-schema --out <dir>`).
   Today they are unmapped.
-- **Snapshot for agents other than Claude:** `origin:"aura"`, built from:
+- **Snapshot for agents other than Claude:** `origin:"muster"`, built from:
   - the latest `usage` event: `total` = `context_used`, `max` = `context_size` (Codex reports
     `modelContextWindow`);
   - categories: `in_context` (`total`) and `free_space`;
@@ -231,12 +231,12 @@ Backend (the ctx-back worker):
   return values (they hold tokens). Check every installed agent's real config location read-only
   and fill the manifests you can prove; report the ones you cannot.
 - **`not_reported`** lists what the agent did not report. Claude: `[]`, unless a request failed.
-- **CLI:** `aura sessions context` works for every agent.
+- **CLI:** `muster sessions context` works for every agent.
 
 Frontend (the ctx-front worker):
 - Exactly ONE layout for every agent. Every section is always present; missing data shows "not
   reported by <Agent>" in that section's own body, at the same size, with no layout shift.
-  - The memory-map column shows the agent's categories: for an aura-built view that is
+  - The memory-map column shows the agent's categories: for an muster-built view that is
     "In context" plus free space.
   - The compaction line shows only when `autocompact_threshold` is set. Otherwise it reads
     "compaction: not reported" in the same place.

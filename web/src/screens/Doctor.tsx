@@ -273,7 +273,7 @@ export function DoctorScreen() {
         label={
           tab === "health"
             ? "System Diagnostics · services, binaries and headless handshakes"
-            : "Performance Lab · Partita and agent-patcher latency over time"
+            : "Performance Lab · Muster and agent-patcher latency over time"
         }
         title={tab === "health" ? "Is everything" : "How fast is"}
         accent={tab === "health" ? "healthy" : "the stack"}

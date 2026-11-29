@@ -101,7 +101,7 @@ const enc = encodeURIComponent;
 
 /**
  * Clean typed JSON fetch helper matching `web/src/api/client.ts` (same-origin
- * cookies + `X-Aura: 1` CSRF guard on POST) so PatcherBridge compiles cleanly
+ * cookies + `X-Muster: 1` CSRF guard on POST) so PatcherBridge compiles cleanly
  * standalone and integrates seamlessly with WF1 endpoints.
  */
 async function reqJson<T>(
@@ -111,7 +111,7 @@ async function reqJson<T>(
 ): Promise<T> {
   if (method !== "GET") forgetInflight();
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (method !== "GET") headers["X-Aura"] = "1";
+  if (method !== "GET") headers["X-Muster"] = "1";
   if (body !== undefined) headers["Content-Type"] = "application/json";
   try {
     const res = await fetch(`${API_BASE}${path}`, {

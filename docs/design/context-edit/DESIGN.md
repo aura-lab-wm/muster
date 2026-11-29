@@ -6,7 +6,7 @@ The operator, verbatim:
 - MCP writes: "Yes, scoped + versioned"
 - Standing: "not even attempt any fake shit....you either do good solid real work or nothing". Every proof uses real agents, real MCP servers and real sessions (plan routes, minimal prompts). Unit tests may use fixtures; live acceptance never does.
 
-Defaults he did not override: changes apply to the session only (no profiles yet), and aura never writes his config files except the one scoped key below.
+Defaults he did not override: changes apply to the session only (no profiles yet), and muster never writes his config files except the one scoped key below.
 
 ## Proven facts (2026-11-17, Claude Code 2.1.326, his real HOME, no model call unless stated)
 - **`mcp_toggle`** (`{"subtype":"mcp_toggle","serverName":<mcp_status name>,"enabled":bool}`) switches a server live in the running process.
@@ -20,9 +20,9 @@ Defaults he did not override: changes apply to the session only (no profiles yet
 
 ## Model
 - **ContextVersion** `{n, at_turn, created_at, reason, changes: {mcp_off: [names], skills_off: [names], commands_off, agents_only, system_prompt: {append|replace: text}, memory_off: [paths]}, applied_via: "live"|"resume", claude_folder_key?: {path, disabledMcpServers}}`.
-- Stored append-only in `~/.aura-ai/sessions/<id>/context-versions.jsonl` (0600). v1 = how the session started.
+- Stored append-only in `~/.muster/sessions/<id>/context-versions.jsonl` (0600). v1 = how the session started.
 - **Apply** (between turns, never mid-turn) creates v(n+1) = the current version plus pending changes.
-  - Claude: MCP through `mcp_toggle` (live, no restart). Everything else through a graceful stop, then a restart with `--resume <agent session id>` and the version's flags. The same aura session continues.
+  - Claude: MCP through `mcp_toggle` (live, no restart). Everything else through a graceful stop, then a restart with `--resume <agent session id>` and the version's flags. The same muster session continues.
   - A `context_version` event goes into the transcript, and shows as a marker on the timeline and the over-time chart.
 - **Bring back vN** = a new version whose changes equal vN's. For Claude it writes the folder's `disabledMcpServers` back to vN's value through `mcp_toggle` for each differing server.
 - **Preview before applying:** MCP changes show their real breakdown delta with no turn (Claude live, then revert if not applied; or a breakdown taken after apply). System-prompt and skill changes say "shows after the next turn". A cache warning shows when tools or the prompt change ("the next turn re-reads ~N tokens without cache").
@@ -32,7 +32,7 @@ Defaults he did not override: changes apply to the session only (no profiles yet
 |---|---|---|---|---|---|
 | Claude | live `mcp_toggle` (proven) | `--disable-slash-commands`, settings overlay (probe per skill) | `--append-system-prompt` / `--system-prompt` (proven mechanics) | `--setting-sources` (probe) | `--resume` (proven) |
 | Codex | `-c` overrides at app-server start (probe) | (probe) | `developerInstructions` (probe) | (probe) | `thread/resume` (probe) |
-| Grok | aura-owned GROK_HOME managed config (exists) | by name (exists) | (probe) | (probe) | `session/load` (loadSession true) |
+| Grok | muster-owned GROK_HOME managed config (exists) | by name (exists) | (probe) | (probe) | `session/load` (loadSession true) |
 | agy, Kimi, Muse, Qwen | ACP `session/new.mcpServers` + config (probe) | (probe) | (probe) | (probe) | `session/load` |
 | Copilot, DSH | not changeable / read-only until proven | | | | |
 
@@ -42,7 +42,7 @@ Defaults he did not override: changes apply to the session only (no profiles yet
 3. **Versions list:** v1…vN, each with when, the turn, what changed and its context total; any one can be brought back.
 4. **Markers:** each version on the over-time chart and in the transcript.
 
-CLI: `aura sessions context versions <id>`, `aura sessions context apply <id> --mcp-off X --append-prompt …`, `aura sessions context restore <id> <n>`.
+CLI: `muster sessions context versions <id>`, `muster sessions context apply <id> --mcp-off X --append-prompt …`, `muster sessions context restore <id> <n>`.
 
 ## Acceptance (real only)
 - A real Claude session in a scratch folder on a plan route: switch off a real MCP server (v2), add a prompt line (v3), bring back v1.

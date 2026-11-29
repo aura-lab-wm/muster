@@ -2,7 +2,7 @@
   "note": "Shared by apps/desktop/src/tray_logic.rs (is_start_folder) and web/src/state/menubar.test.ts (isStartFolder): both must give the same answer on every case. A case is head + unit repeated times; bytes are UTF-8 bytes.",
   "cases": [
     { "head": "/", "ok": true },
-    { "head": "/Users/me/Projects/aura-ai", "ok": true },
+    { "head": "/Users/me/Projects/muster", "ok": true },
     { "head": "/a/.b/c..d/..e/f..", "ok": true },
     { "head": "/a/./b", "ok": true },
     { "head": "/a//b/", "ok": true },

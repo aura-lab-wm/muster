@@ -2,11 +2,11 @@ name = "codex"
 display = "Codex"
 driver = "codex-app-server"
 version_args = ["--version"]
-# `codex app-server` speaks stdio by default (--listen stdio://). aura never passes --listen ws:// or unix://.
+# `codex app-server` speaks stdio by default (--listen stdio://). muster never passes --listen ws:// or unix://.
 headless_args = ["app-server"]
 gateway = true
-# No plan routes are listed here: Codex's come from its own `model/list` (read by `aura probe codex`,
-# `aura routes --refresh` or the Doctor's re-check, no thread and no prompt), so they follow the
+# No plan routes are listed here: Codex's come from its own `model/list` (read by `muster probe codex`,
+# `muster routes --refresh` or the Doctor's re-check, no thread and no prompt), so they follow the
 # installed Codex. Until then the one route is "Default model", which starts Codex on the model its
 # own config names.
 plan_where = "OpenAI plan"
@@ -20,7 +20,7 @@ candidates_linux = ["~/.local/bin/codex", "/usr/local/bin/codex", "/home/linuxbr
 candidates_windows = ["~/AppData/Roaming/npm/codex.cmd", "~/AppData/Local/Programs/codex/codex.exe"]
 
 # The one build every install has. Launchers that exist on one machine go in the user's overlay,
-# <aura home>/agents.local.toml: see docs/examples/agents.local.toml.
+# <muster home>/agents.local.toml: see docs/examples/agents.local.toml.
 [[builds]]
 name = "default"
 description = "Codex {version}, as installed"
@@ -32,7 +32,7 @@ proof = "PROVEN 2026-11-14: `codex --version` = codex-cli 0.167.2"
 path = "~/.codex/config.toml"
 format = "codex-toml"
 
-# What Codex loads into its context window by itself, for aura's fill-in (aura_core::ctxderive):
+# What Codex loads into its context window by itself, for muster's fill-in (muster_core::ctxderive):
 # file sizes and skill frontmatter only, never a file's text.
 [context]
 memory_user = ["~/.codex/AGENTS.override.md|.codex/AGENTS.md"]

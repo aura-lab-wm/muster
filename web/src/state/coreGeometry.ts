@@ -200,7 +200,7 @@ export interface StepGeom { texts: TextItem[]; plot: { l: number; r: number; t: 
 /**
  * For an agent that reports no context per API call: the context over turns, one step per turn layer of the core (a
  * merged band stays one step), the first step what was in context before the first prompt. Each step shows what came
- * before it (a tint) and its own layer on top (solid when measured, hatched when aura's estimate).
+ * before it (a tint) and its own layer on top (solid when measured, hatched when muster's estimate).
  */
 export function stepGeometry(c: Core, W0: number, H: number): StepGeom {
   const W = Math.max(W0, 240);

@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "AURA",
-  "mainBinaryName": "aura-ai",
+  "productName": "Muster",
+  "mainBinaryName": "muster-app",
   "version": "0.9.0",
-  "identifier": "edu.wm.aura-lab.aura-ai",
+  "identifier": "edu.wm.aura-lab.muster",
   "build": {
     "frontendDist": "./ui",
     "beforeBuildCommand": { "script": "npm ci && npm run build", "cwd": "../../web", "wait": true }
@@ -20,7 +20,7 @@
     "active": true,
     "targets": ["app", "dmg", "msi", "appimage", "deb"],
     "publisher": "AURA Lab",
-    "homepage": "https://github.com/aura-lab-wm/project-aura-ai",
+    "homepage": "https://github.com/aura-lab-wm/muster",
     "copyright": "Copyright (c) AURA Lab",
     "license": "MIT",
     "category": "DeveloperTool",

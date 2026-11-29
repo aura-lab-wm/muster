@@ -51,7 +51,7 @@ Several user frames play several turns. Like the real claude (PROVEN 2.1.325, 20
 starts with a system/init that names the model the turn runs; after a set_model it names the new one.
 """
 import json, os, signal, sys, time
-# Windows would translate "\n" to "\r\n" on stdout; aura's line protocol is "\n".
+# Windows would translate "\n" to "\r\n" on stdout; muster's line protocol is "\n".
 sys.stdout.reconfigure(newline="\n", encoding="utf-8")
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "turn"
@@ -418,7 +418,7 @@ def live_turn():
 
 
 cancelled = []
-for _sig in ("SIGINT", "SIGBREAK"):  # Windows delivers aura's interrupt as Ctrl-Break
+for _sig in ("SIGINT", "SIGBREAK"):  # Windows delivers muster's interrupt as Ctrl-Break
     if hasattr(signal, _sig):
         signal.signal(getattr(signal, _sig), lambda *a: cancelled.append(1))
 while True:

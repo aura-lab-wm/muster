@@ -306,7 +306,7 @@ export function createApp(): { store: AppStore; start: () => () => void } {
 
   const start = () => {
     // The socket only reports sessions this server starts, changes or ends. Sessions added or
-    // removed outside it (an `aura run` in a terminal, an archived history) are picked up by
+    // removed outside it (an `muster run` in a terminal, an archived history) are picked up by
     // re-reading the list now and then and when the window comes back into view.
     // not while the window is hidden; a tick missed then runs when it shows (as does onShow)
     const stopPoll = visibleInterval(() => void resync(), SESSIONS_REFRESH_MS);

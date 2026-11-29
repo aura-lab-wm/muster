@@ -27,7 +27,7 @@ describe("latest context inventory", () => {
     expect(rows[308]).toMatchObject({ loaded: false, value: null });
     expect(rows[309]).toMatchObject({ loaded: true, value: 6, estimatedListing: true });
     expect(rows[310]).toMatchObject({ loaded: undefined, value: null });
-    expect(filteredRows(inventoryRows(view, skills, { ...inventory, list_origin: "aura" }), "", true)).toEqual([]);
+    expect(filteredRows(inventoryRows(view, skills, { ...inventory, list_origin: "muster" }), "", true)).toEqual([]);
   });
 
   it("uses complete memory paths for identically named files", () => {
@@ -81,7 +81,7 @@ describe("latest context inventory", () => {
 describe("redrawing the inventory only for what it reads", () => {
   const other: Record<(typeof INVENTORY_VIEW_FIELDS)[number], unknown> = {
     latest: { ...view.latest! }, inventory_rev: 99, live: !view.live, supported: !view.supported,
-    origins: { skills: "aura" }, origin: view.origin === "agent" ? "aura" : "agent", reason: "changed", not_reported: ["skills"],
+    origins: { skills: "muster" }, origin: view.origin === "agent" ? "muster" : "agent", reason: "changed", not_reported: ["skills"],
   };
   it("redraws when any field it reads changes, including the newest version number", () => {
     for (const k of INVENTORY_VIEW_FIELDS) expect(sameInventoryView(view, { ...view, [k]: other[k] } as ContextView), k).toBe(false);

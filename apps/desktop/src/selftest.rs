@@ -1,4 +1,4 @@
-//! `aura-ai --selftest`: start the server, GET it over real HTTP, print what came back, exit.
+//! `muster-app --selftest`: start the server, GET it over real HTTP, print what came back, exit.
 //! No window, no webview, no Tauri runtime: this is how the bundle is verified headless.
 
 use crate::server;
@@ -124,7 +124,7 @@ fn check() -> Result<Vec<String>, String> {
         format!(
             "server: {} on {addr} (token: {} chars, never printed)",
             if srv.real {
-                "aura-server"
+                "muster-server"
             } else {
                 "placeholder"
             },

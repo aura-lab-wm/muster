@@ -524,7 +524,7 @@ export function SetupScreen() {
   const totalProviders = providers.length;
   const pctConnected = totalProviders > 0 ? Math.round((connectedCount / totalProviders) * 100) : 0;
 
-  const auraVersion = stripVersionPrefix(updateStatus?.current_version ?? boot?.version ?? "0.9.0");
+  const musterVersion = stripVersionPrefix(updateStatus?.current_version ?? boot?.version ?? "0.9.0");
   const updateBadge = updateBadgeInfo(updateStatus, checkingUpdates, applyingUpdate);
 
   const handleStartBuilding = async () => {
@@ -615,7 +615,7 @@ export function SetupScreen() {
 
   const publishUpdate = (doc: UpdateStatusDoc) => {
     setUpdateStatus(doc);
-    window.dispatchEvent(new CustomEvent("aura:update-status", { detail: doc }));
+    window.dispatchEvent(new CustomEvent("muster:update-status", { detail: doc }));
   };
 
   const handleCheckUpdates = async () => {
@@ -651,10 +651,10 @@ export function SetupScreen() {
       const doc = await api.applyUpdate();
       if (mounted.current) {
         publishUpdate(doc);
-        // Only an update that replaced what AURA runs from (the Linux AppImage) is applied by a restart; a staged
+        // Only an update that replaced what Muster runs from (the Linux AppImage) is applied by a restart; a staged
         // macOS bundle or Windows installer is only downloaded, and the hint says what to do with it.
-        if (doc.status === "ready_to_restart") say(doc.install_hint ?? "Installed: restart Partita to run the update");
-        else if (doc.status === "downloaded") say(doc.install_hint ?? `Downloaded and checked, not installed: ${doc.staged_path ?? "~/.aura-ai/updates/staged"}`);
+        if (doc.status === "ready_to_restart") say(doc.install_hint ?? "Installed: restart Muster to run the update");
+        else if (doc.status === "downloaded") say(doc.install_hint ?? `Downloaded and checked, not installed: ${doc.staged_path ?? "~/.muster/updates/staged"}`);
       }
     } catch (err) {
       if (mounted.current) {
@@ -698,7 +698,7 @@ export function SetupScreen() {
       return { text: lbl };
     }
     if (updateStatus?.update_available) return { text: "Update", accent: true };
-    return { text: `v${auraVersion}` };
+    return { text: `v${musterVersion}` };
   };
 
   const checkedAgo = ageOf(updateStatus?.checked_at);
@@ -713,7 +713,7 @@ export function SetupScreen() {
           <div className="su-sec-head">
             <div>
               <h2>Connect Your Accounts</h2>
-              <p>Sign in with your coding agent CLIs or attach API keys locally. Partita detects existing sessions automatically.</p>
+              <p>Sign in with your coding agent CLIs or attach API keys locally. Muster detects existing sessions automatically.</p>
             </div>
             <div className="su-sec-actions">
               <Button size="sm" onClick={() => void loadSetup(true)} disabled={recheckingSetup || setupLoading} aria-busy={recheckingSetup || undefined}>
@@ -847,7 +847,7 @@ export function SetupScreen() {
           <div className="su-sec-head">
             <div>
               <h2>Workspace &amp; Theme</h2>
-              <p>Default launch folder, permission guardrail, and Partita Studio look and feel.</p>
+              <p>Default launch folder, permission guardrail, and Muster Studio look and feel.</p>
             </div>
           </div>
 
@@ -931,7 +931,7 @@ export function SetupScreen() {
           <div className="su-card">
             <div className="su-card-hd">
               <h3>Appearance</h3>
-              <span className="su-card-hd-meta">Applies live across Partita Studio</span>
+              <span className="su-card-hd-meta">Applies live across Muster Studio</span>
             </div>
 
             <div className="su-setting-row">
@@ -996,7 +996,7 @@ export function SetupScreen() {
         <div className="su-sec-head">
           <div>
             <h2>Over-The-Air Updates</h2>
-            <p>Check for signed Partita Studio releases, switch channels, and install OTA updates.</p>
+            <p>Check for signed Muster Studio releases, switch channels, and install OTA updates.</p>
           </div>
           <div className="su-sec-actions">
             <Button
@@ -1033,7 +1033,7 @@ export function SetupScreen() {
             <div className="su-card">
               <div className="su-upd-top">
                 <div className="su-upd-ver">
-                  <strong>Partita v{auraVersion}</strong>
+                  <strong>Muster v{musterVersion}</strong>
                   <span title={updateStatus?.checked_at ? new Date(updateStatus.checked_at).toLocaleString() : undefined}>
                     Last checked: {lastCheckedText}
                   </span>
@@ -1073,7 +1073,7 @@ export function SetupScreen() {
                 <div className="su-release-hd">
                   <h3>
                     {updateStatus.latest_version
-                      ? `Partita v${stripVersionPrefix(updateStatus.latest_version)} release notes`
+                      ? `Muster v${stripVersionPrefix(updateStatus.latest_version)} release notes`
                       : "Release notes"}
                   </h3>
                   <span className={`su-status-pill ${updateStatus.status === "ready_to_restart" ? "ok" : "warn"}`}>
@@ -1087,7 +1087,7 @@ export function SetupScreen() {
                     <Rich text={updateStatus.notes} />
                   </div>
                 ) : (
-                  <p className="su-prov-note">A new Partita Studio release is ready to download and verify.</p>
+                  <p className="su-prov-note">A new Muster Studio release is ready to download and verify.</p>
                 )}
 
                 <div className="su-release-ft">
@@ -1097,10 +1097,10 @@ export function SetupScreen() {
                   {updateStatus.status === "ready_to_restart" || updateStatus.status === "downloaded" ? (
                     <span className="su-saved-hint">
                       {updateStatus.install_hint ??
-                        (updateStatus.status === "ready_to_restart" ? "Installed and verified — restart Partita to finish updating." : "Downloaded and verified, not installed.")}
+                        (updateStatus.status === "ready_to_restart" ? "Installed and verified — restart Muster to finish updating." : "Downloaded and verified, not installed.")}
                     </span>
                   ) : updateStatus.can_apply === false ? (
-                    <span className="su-saved-hint">{updateStatus.install_hint ?? "This copy of Partita cannot update itself; install the update from the release page."}</span>
+                    <span className="su-saved-hint">{updateStatus.install_hint ?? "This copy of Muster cannot update itself; install the update from the release page."}</span>
                   ) : (
                     <Button
                       variant="fill"
@@ -1179,7 +1179,7 @@ export function SetupScreen() {
           <div className="su-rail-head">
             <div className="su-eyebrow">
               <span className="su-eyebrow-dot" aria-hidden="true" />
-              <span>Partita Studio</span>
+              <span>Muster Studio</span>
             </div>
             <h1>Setup</h1>
             <p>Accounts, installed agents, workspace defaults, and updates.</p>
@@ -1234,8 +1234,8 @@ export function SetupScreen() {
                 <span className={`su-prog-dot${connectedCount > 0 ? " ok" : ""}`} aria-hidden="true" />
                 <span>
                   {setupState
-                    ? `${connectedCount} of ${totalProviders} accounts connected · Partita v${auraVersion}`
-                    : `Setup studio · Partita v${auraVersion}`}
+                    ? `${connectedCount} of ${totalProviders} accounts connected · Muster v${musterVersion}`
+                    : `Setup studio · Muster v${musterVersion}`}
                 </span>
                 {setupState?.completed && <span className="su-prog-pill">Completed</span>}
               </div>

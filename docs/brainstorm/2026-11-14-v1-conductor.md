@@ -1,4 +1,4 @@
-# aura-ai: brainstorm for the first implementation (2026-11-14)
+# muster: brainstorm for the first implementation (2026-11-14)
 
 Read-only recon. Nothing was built, installed, committed or reconfigured. Nothing gets built until you say go.
 
@@ -34,25 +34,25 @@ Read-only recon. Nothing was built, installed, committed or reconfigured. Nothin
 5. INFERRED (source read, `line.py:95`): every qwen and kimi session is labelled `local`. Kimi's default model runs on its own plan, and qwen can run a per-token route, so that label is wrong for those sessions.
 6. PROVEN (ledger scan): 4,322 of 6,613 meter rows (65%) and 8% of its dollars belong to the banned model. See question 3.
 7. INFERRED (README read): the DSH gap is small. The dock chip already shows the 5-hour ring, today's spend, plan credits and cache hit, and each turn has a cost line. Missing against the Claude rows: the context bar and the prepaid balance bar. Whether a DSH plugin receives context numbers is not verified.
-8. PROVEN (state folder): kimi's footer is reported "wired" but has left 0 of the 208 footer state files. `aura doctor` should check it.
+8. PROVEN (state folder): kimi's footer is reported "wired" but has left 0 of the 208 footer state files. `muster doctor` should check it.
 9. INFERRED (picker source against `dsh-hub status`): the Claude picker hides Fable as "not entitled", yet a Fable weekly window reads 11% used. The comment looks stale.
-10. PROVEN: `aura` and `aura-ai` are free names on PATH.
+10. PROVEN: `muster` and `muster` are free names on PATH.
 
 ## 2. Ideas
 
 Sizes: S under half a day, M one to two days, L several days. ★ = recommended.
 
-### A. Shape: where aura-ai sits
+### A. Shape: where muster sits
 
 | # | Idea | What it does | Size |
 |---|---|---|---|
-| A1 ★ | Conductor over what exists | `aura` calls `agent-patcher`, `rocco-agents` and `dsh-hub` and reads their JSON. It owns only the registry, the launch record, the collectors and the TUI | M |
-| A2 ★ | File bus, no daemon | Collectors write `~/.aura-ai/state/*.json` and `launches.jsonl`. TUI, CLI and status rows read files. No port, no listener | S |
+| A1 ★ | Conductor over what exists | `muster` calls `agent-patcher`, `rocco-agents` and `dsh-hub` and reads their JSON. It owns only the registry, the launch record, the collectors and the TUI | M |
+| A2 ★ | File bus, no daemon | Collectors write `~/.muster/state/*.json` and `launches.jsonl`. TUI, CLI and status rows read files. No port, no listener | S |
 | A3 ★ | One manifest per agent | `agents/<name>.toml`: how to detect it, its builds, where its routes come from, its launch argv, where its logs live. A new agent is a new file | M |
 | A4 | Module inside agent-patcher | `agent-patcher hub`, no new repo. `patcher.py` is 2,820 lines and built on "one agent at a time" | S |
-| A5 | One monorepo | Move the pickers, meter cockpit and footers into aura-ai. A large move of working code | L |
-| A6 | `aurad` daemon on 127.0.0.1 | An event stream for the TUI, the DSH plugin and the footers | L |
-| A7 | PATH shims replace the zsh wrappers | `claude`, `codex` and the rest become aura shims; retires about 550 lines of zsh | L |
+| A5 | One monorepo | Move the pickers, meter cockpit and footers into muster. A large move of working code | L |
+| A6 | `musterd` daemon on 127.0.0.1 | An event stream for the TUI, the DSH plugin and the footers | L |
+| A7 | PATH shims replace the zsh wrappers | `claude`, `codex` and the rest become muster shims; retires about 550 lines of zsh | L |
 | A8 | PTY supervisor | Runs any agent in a pty and draws its own bottom line, which gives a HUD to agents with no status hook (copilot, muse) | L |
 
 ### B. Selector and launcher
@@ -60,21 +60,21 @@ Sizes: S under half a day, M one to two days, L several days. ★ = recommended.
 | # | Idea | What it does | Size |
 |---|---|---|---|
 | B1 ★ | Three-step picker | Agent, then build, then route. Enter repeats the last choice for this folder | M |
-| B2 ★ | Picker prints, shell launches | `aura pick` prints a validated argv and a five-line zsh function runs it through today's wrappers, the pattern `agent-patcher select claude` already uses. The 450-line `claude()` logic (prewarm, slim mode, GLM variant switch) stays untouched | S |
-| B3 ★ | Launch record | One `launches.jsonl` row per start: aura session, agent, build, version, route, billing class, folder, pid, start, end, exit. Exports `ROCCO_SESSION_ID` first so meter rows join | S |
+| B2 ★ | Picker prints, shell launches | `muster pick` prints a validated argv and a five-line zsh function runs it through today's wrappers, the pattern `agent-patcher select claude` already uses. The 450-line `claude()` logic (prewarm, slim mode, GLM variant switch) stays untouched | S |
+| B3 ★ | Launch record | One `launches.jsonl` row per start: muster session, agent, build, version, route, billing class, folder, pid, start, end, exit. Exports `ROCCO_SESSION_ID` first so meter rows join | S |
 | B4 ★ | Honest rows | Each route shows where it runs, its billing class, price or "plan", window, and a dot from a real probe. Dead routes are counted in a footer, not listed | M |
-| B5 ★ | Drift badge and `aura sync` | Shows `STALE` from `rocco-agents status`; one key runs `rocco-agents sync` | S |
+| B5 ★ | Drift badge and `muster sync` | Shows `STALE` from `rocco-agents status`; one key runs `rocco-agents sync` | S |
 | B6 ★ | One denylist file | Applied to the picker, the sync preview and every label | S |
-| B7 | Pins and recents | `aura 1` to `aura 9`, `aura last` | S |
+| B7 | Pins and recents | `muster 1` to `muster 9`, `muster last` | S |
 | B8 | Route-first view | Pick a model, then see which harnesses can drive it | M |
 | B9 | Preflight line | Patched? Route up? Cap headroom? Balance age? Blocks only when `quota prompt` blocks | S |
-| B10 | `aura resume` | One list of recent sessions across agents for this folder; Enter resumes in the right agent | M |
-| B11 | `aura panel <brief>` | Runs the fixed review trio headless and collects the three files | M |
-| B12 | `aura reroute` | Leaves a Claude session and resumes it on the other endpoint in one step | M |
+| B10 | `muster resume` | One list of recent sessions across agents for this folder; Enter resumes in the right agent | M |
+| B11 | `muster panel <brief>` | Runs the fixed review trio headless and collects the three files | M |
+| B12 | `muster reroute` | Leaves a Claude session and resumes it on the other endpoint in one step | M |
 | B13 | Backend for `agent-patcher select` | Gives the five agents with no picker one, so bare `grok` can show it too | M |
 
 ```
-╭─ AURA · launch ── ~/Projects/agent-patcher · main ──────────────────────────────────────────╮
+╭─ Muster · launch ── ~/Projects/agent-patcher · main ──────────────────────────────────────────╮
 │ AGENT              BUILD                  ROUTE                           BILLING           │
 │ ▸ claude 2.1.325   ▸ standard · stock     ▸ Opus 5.5 [1M]              ●  subscription      │
 │   grok   1.0.77      max · direct           Sonnet 5.5                   ●  subscription    │
@@ -93,12 +93,12 @@ Sizes: S under half a day, M one to two days, L several days. ★ = recommended.
 
 | # | Idea | What it does | Size |
 |---|---|---|---|
-| C1 ★ | One row type, `aura.turn.v1` | Modelled on DSH ledger v2: tokens in, out, cache read, cache write, context used and window, `usd` charged, `apiEquivUsd`, billing, plus `source` and `est` | S |
+| C1 ★ | One row type, `muster.turn.v1` | Modelled on DSH ledger v2: tokens in, out, cache read, cache write, context used and window, `usd` charged, `apiEquivUsd`, billing, plus `source` and `est` | S |
 | C2 ★ | Seven read-only collectors | Claude transcripts, Codex rollouts, Qwen chats, Kimi sessions, meter ledger, DSH ledger, footer state files. Incremental by byte offset | M |
 | C3 ★ | A source tag on every number | Ranked: ledger row, provider balance read, transcript tokens times price table, status snapshot. Estimates always print `~` or `est.` | S |
 | C4 ★ | Billing from the route, not the agent name | The five DSH classes everywhere: subscription, metered, free, local, credits. Fixes finding 5 | S |
 | C5 ★ | Plan windows in one place | Claude 5-hour and weekly from `dsh-hub status --json`, Codex primary window from its rollouts, agy quota reset from its status payload. Each shows its age | M |
-| C6 ★ | `aura verify` | Totals must equal `quota report --json` and `dsh-hub spend --json`. Later: per-session transcript cost against ledger charge, flagging a gap over 5% and any uniform gap across routes (a stale price) | M |
+| C6 ★ | `muster verify` | Totals must equal `quota report --json` and `dsh-hub spend --json`. Later: per-session transcript cost against ledger charge, flagging a gap over 5% and any uniform gap across routes (a stale price) | M |
 | C7 | Counter history for grok and agy | Their logs keep no tokens, so keep the footer snapshots over time | S |
 | C8 | API-value dollars for plan sessions | From the LiteLLM price table the DSH hub already caches. Labelled est. | S |
 | C9 | Cache health per session | Hit share, HOT or RESET, "compact was N%", reusing `line.py`'s classifier | S |
@@ -119,12 +119,12 @@ Sizes: S under half a day, M one to two days, L several days. ★ = recommended.
 | D6 | Routes tab | Route by agent matrix with drift, dots and prices | M |
 | D7 | Session drill-down | Per-turn table; copy as a Markdown receipt | M |
 | D8 | Patches tab | `agent-patcher status`, with patch and depatch behind y/N | S |
-| D9 | `aura top` | An 80-column live list for a tmux pane beside the agent | S |
-| D10 | `aura hud` | One line for RPROMPT or the tmux status bar | S |
+| D9 | `muster top` | An 80-column live list for a tmux pane beside the agent | S |
+| D10 | `muster hud` | One line for RPROMPT or the tmux status bar | S |
 | D11 | Logo chips and heat bars | Reuses `~/.claude/tools/logos` and the statusline palette; `NO_COLOR` and ASCII fallbacks | S |
 
 ```
-╭─ AURA ── 1 Fleet  2 Live  3 Launch  4 Money ── meter ● :4104 ● :4110 · hub ● :8185 ──────────────╮
+╭─ Muster ── 1 Fleet  2 Live  3 Launch  4 Money ── meter ● :4104 ● :4110 · hub ● :8185 ──────────────╮
 │ AGENT   BUILD            LAST ROUTE          SESS 7d  TOKENS today      CHARGED  PLAN WINDOW     │
 │ claude  stock + footer   Opus 5.5              4,665  12.4M  ~$31 est.  $0.80    5h 5% · week 6% │
 │ agy     footer           Gemini 4 Carbon         500  n/a (no log)      plan     resets in 2h10m │
@@ -148,10 +148,10 @@ Layout sketches. Versions, 7-day session counts, the Claude plan percentages, th
 | # | Idea | What it does | Size |
 |---|---|---|---|
 | E1 ★ | DSH dock: context and balance segments | Adds the two things the chip lacks. The change lives in dsh-model-hub, in the `conversation.composer.dock` slot it already fills | M |
-| E2 ★ | `aura line --agent X` | One renderer for the two rows (context and cache; turn tokens, billing, cost) plus the money row on metered routes | M |
+| E2 ★ | `muster line --agent X` | One renderer for the two rows (context and cache; turn tokens, billing, cost) plus the money row on metered routes | M |
 | E3 ★ | Truthful label everywhere | Harness, then wire model, then where it runs, with the `claude-` transport prefix stripped: "Claude Code · Qwen3.8-27B · rocco". A routed model is never called Claude | S |
-| E4 | Point the five footers at `aura line` | `line.py` and Grok's script become thin callers | M |
-| E5 | `aura line --json` | The same row for any other consumer | S |
+| E4 | Point the five footers at `muster line` | `line.py` and Grok's script become thin callers | M |
+| E5 | `muster line --json` | The same row for any other consumer | S |
 | E6 | Terminal title | Carries agent, route and context % | S |
 | E7 | Side-pane HUD | For agents with no hook (copilot, muse); needs D9 or A8 | M |
 
@@ -170,18 +170,18 @@ The first row's context and cache figures are this session's reading today, and 
 
 ## 3. Recommended package: the first implementation
 
-**The call.** A new standalone repo `aura-ai` with one command, `aura`, built as a conductor: A1 + A2 + A3, B1 to B6, C1 to C6, D1 to D5, E1 and E3. Python 3 standard library with curses, the same choice as agent-patcher's meter cockpit, so there is nothing to install and the picker starts fast. No daemon, no port, and aura reads no credential.
+**The call.** A new standalone repo `muster` with one command, `muster`, built as a conductor: A1 + A2 + A3, B1 to B6, C1 to C6, D1 to D5, E1 and E3. Python 3 standard library with curses, the same choice as agent-patcher's meter cockpit, so there is nothing to install and the picker starts fast. No daemon, no port, and muster reads no credential.
 
-**Why this one.** Patching, routing, metering and the DSH ledger already work and are tested. What is missing is the layer across them. Reading their JSON keeps one source for each number, so aura's screen cannot disagree with the meter or the hub. The existing wrappers keep doing the launch, so day one changes nothing about how `claude` or `grok` start.
+**Why this one.** Patching, routing, metering and the DSH ledger already work and are tested. What is missing is the layer across them. Reading their JSON keeps one source for each number, so muster's screen cannot disagree with the meter or the hub. The existing wrappers keep doing the launch, so day one changes nothing about how `claude` or `grok` start.
 
 **Build order.** Each step ends with a live check, not only unit tests.
 
 | Step | Builds | Size | Live check |
 |---|---|---|---|
-| 0 | Repo skeleton, registry of 10 agents, denylist, label function. `aura agents`, `aura routes`, `aura doctor`, all with `--json` | S | Fleet table equals `agent-patcher status` and `rocco-agents status`. Zero banned ids in `aura routes --json` |
-| 1 | Collectors and `aura stats`, `aura sessions`, `aura money`, `aura verify` | M | Today's metered total equals `quota report --json`. DSH totals equal `dsh-hub spend --json`. One Claude session's token sum equals a by-hand sum of its transcript |
+| 0 | Repo skeleton, registry of 10 agents, denylist, label function. `muster agents`, `muster routes`, `muster doctor`, all with `--json` | S | Fleet table equals `agent-patcher status` and `rocco-agents status`. Zero banned ids in `muster routes --json` |
+| 1 | Collectors and `muster stats`, `muster sessions`, `muster money`, `muster verify` | M | Today's metered total equals `quota report --json`. DSH totals equal `dsh-hub spend --json`. One Claude session's token sum equals a by-hand sum of its transcript |
 | 2 | TUI, read-only: Fleet, Live, Money, plus `--snapshot` | M | Snapshot frames in tests. A Live row for a running Claude session equals that session's own statusline |
-| 3 | `aura pick`, `aura run`, the zsh function, the Launch tab, `launches.jsonl`, `aura sync` | M | A one-prompt headless `aura run qwen --route <rocco route>`, then one meter row carries the launch's session id. An interactive `aura run claude --route opus5.5` under a pty reaches the session with no second picker |
+| 3 | `muster pick`, `muster run`, the zsh function, the Launch tab, `launches.jsonl`, `muster sync` | M | A one-prompt headless `muster run qwen --route <rocco route>`, then one meter row carries the launch's session id. An interactive `muster run claude --route opus5.5` under a pty reaches the session with no second picker |
 | 4 | DSH dock: context and balance segments (PR in dsh-model-hub) | M | First a ten-line probe that prints which context fields a plugin receives. If there are none, the segment says `n/a` |
 
 **Day-one coverage.**
@@ -192,7 +192,7 @@ The first row's context and cache figures are this session's reading today, and 
 | codex | yes | default, kira, rocco provider | gpt-6-astra + gateway | yes | yes | plan; ledger on gateway routes | primary |
 | agy | yes | one | 22 | yes | no | plan | quota reset |
 | grok | yes | one | grok-4.7 + gateway | yes | no | plan; ledger on gateway routes | none found |
-| dsh | status and URL; aura opens no window | web profile | its three providers | from the hub | yes | hub ledger | Claude windows |
+| dsh | status and URL; muster opens no window | web profile | its three providers | from the hub | yes | hub ledger | Claude windows |
 | qwen | yes | one | 53 gateway | yes | yes | ledger | none |
 | kimi | yes | one | k3 + gateway | context only | yes | plan; ledger on gateway routes | none |
 | copilot, muse | launch only | | | | | | |
@@ -204,29 +204,29 @@ Left out because nothing runs: opencode, aider, cursor-agent, goose, Kiro. Each 
 
 | Capability | CLI | TUI |
 |---|---|---|
-| Inventory | `aura agents`, `aura routes` | Fleet, Launch |
-| Launch | `aura`, `aura pick`, `aura run <agent> [--build] [--route]` | Launch |
-| Live sessions | `aura live` | Live |
-| Stats | `aura stats [--by agent\|route\|project\|day]`, `aura sessions` | Fleet, Live |
-| Money | `aura money`, `aura verify` | Money, `v` |
-| Route sync | `aura sync [--dry-run]` | `s` in Launch |
-| Health | `aura doctor` | header dots |
+| Inventory | `muster agents`, `muster routes` | Fleet, Launch |
+| Launch | `muster`, `muster pick`, `muster run <agent> [--build] [--route]` | Launch |
+| Live sessions | `muster live` | Live |
+| Stats | `muster stats [--by agent\|route\|project\|day]`, `muster sessions` | Fleet, Live |
+| Money | `muster money`, `muster verify` | Money, `v` |
+| Route sync | `muster sync [--dry-run]` | `s` in Launch |
+| Health | `muster doctor` | header dots |
 
 **Security pass on this design.**
 
-- No listener and no credential in v0.1. The wrappers read the gateway key themselves; aura never opens `gateway.env`, `auth.json` or a key file. Billing class comes from the route and from fields already in the logs (Codex `plan_type`), not from auth files.
+- No listener and no credential in v0.1. The wrappers read the gateway key themselves; muster never opens `gateway.env`, `auth.json` or a key file. Billing class comes from the route and from fields already in the logs (Codex `plan_type`), not from auth files.
 - Log text is untrusted. Collectors take numeric fields and whitelisted enums only. Route names, branch names and paths pass a character whitelist before they reach the terminal, which stops escape-sequence injection.
-- `aura pick` prints argv built from registry values and route ids that match `^[A-Za-z0-9._:/\[\]-]{1,120}$`. The zsh function runs it as an array and never evals free text. Test: a fixture route id holding `; rm` or an ESC byte is rejected.
-- `~/.aura-ai` is mode 0700 and its files 0600. It holds numbers, ids, route names and folder paths. Exports redact paths unless asked.
+- `muster pick` prints argv built from registry values and route ids that match `^[A-Za-z0-9._:/\[\]-]{1,120}$`. The zsh function runs it as an array and never evals free text. Test: a fixture route id holding `; rm` or an ESC byte is rejected.
+- `~/.muster` is mode 0700 and its files 0600. It holds numbers, ids, route names and folder paths. Exports redact paths unless asked.
 - The denylist is enforced in the registry, so a banned route cannot reach the picker, the sync preview or a label.
 - If the daemon (A6) is ever built: bind 127.0.0.1, take the port from 8100 to 8199 with `~/.claude/bin/freeport` and add the PORTS.md row, GET only, exact Host check, one pinned origin for the DSH UI, no wildcard and no reflected origin, a token file at 0600, and a hostile-origin request that returns 403 as the proof.
 
-**Left for v0.2.** `aura line` in all five footers (E2, E4), `aura resume` (B10), per-session verify, counter history for grok and agy (C7), the Patches tab (D8).
+**Left for v0.2.** `muster line` in all five footers (E2, E4), `muster resume` (B10), per-session verify, counter history for grok and agy (C7), the Patches tab (D8).
 
 **What is still inference.** That `--model` skips both Claude pickers, that a pre-exported `ROCCO_SESSION_ID` wins, and that the zsh function keeps the agent on the real terminal are all read from source, not run. Step 3's live check settles the three of them.
 
 ## 4. Questions
 
-1. **Home.** I'll assume a new private repo `aura-ai` at `~/Projects/aura-ai`, under the same GitHub account as agent-patcher and dsh-model-hub, that calls those tools and moves none of their code. `aura` sits beside `claude`, `codex` and `grok`, which keep working exactly as today. Say so if you want it inside agent-patcher, or want `aura` to take over the bare commands.
-2. **DSH in the first cut.** I'll assume step 4 is part of v0.1: a PR to dsh-model-hub that adds the context and balance segments to the dock chip, after the TUI works. The alternative is DSH read-only inside aura first, and the dock change as its own piece.
+1. **Home.** I'll assume a new private repo `muster` at `~/Projects/muster`, under the same GitHub account as agent-patcher and dsh-model-hub, that calls those tools and moves none of their code. `muster` sits beside `claude`, `codex` and `grok`, which keep working exactly as today. Say so if you want it inside agent-patcher, or want `muster` to take over the bare commands.
+2. **DSH in the first cut.** I'll assume step 4 is part of v0.1: a PR to dsh-model-hub that adds the context and balance segments to the dock chip, after the TUI works. The alternative is DSH read-only inside muster first, and the dock change as its own piece.
 3. **Old ledger rows of the banned model.** I'll assume their dollars stay in the totals under the label "retired route", and the model is never named and never selectable. The alternative is to drop those rows from every view, which makes past totals 8% lower than what was charged.

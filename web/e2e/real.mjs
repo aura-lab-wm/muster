@@ -1,19 +1,19 @@
-// Live, headless: the REAL `aura web --port 0` and the REAL claude on route haiku-5.5, prompted through
-// the UI composer. Screenshots the Sessions screen with the real turn. Records under the real ~/.aura-ai.
+// Live, headless: the REAL `muster web --port 0` and the REAL claude on route haiku-5.5, prompted through
+// the UI composer. Screenshots the Sessions screen with the real turn. Records under the real ~/.muster.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chooseLaunch, launch, startAura, stopAura, shot, api, until } from "./lib.mjs";
+import { chooseLaunch, launch, startMuster, stopMuster, shot, api, until } from "./lib.mjs";
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), "aura-real-"));
-const aura = await startAura({ cwd: work });
-let current = aura;
-console.log("aura web pid", aura.pid);
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "muster-real-"));
+const muster = await startMuster({ cwd: work });
+let current = muster;
+console.log("muster web pid", muster.pid);
 const { browser, page, errors } = await launch();
 try {
-  await page.goto(aura.url, { waitUntil: "networkidle" });
+  await page.goto(muster.url, { waitUntil: "networkidle" });
   await page.getByRole("button", { name: /New session/ }).first().click();
 
   await chooseLaunch(page, "Agent", /^Claude/);
@@ -43,18 +43,18 @@ try {
   assert.ok(d.cost.est_usd > 0);
   assert.deepEqual(errors, []);
   await api(page, `/sessions/${sid}`);
-  await page.evaluate((sid) => fetch(`/api/v1/sessions/${sid}/close`, { method: "POST", headers: { "X-Aura": "1" } }), sid);
+  await page.evaluate((sid) => fetch(`/api/v1/sessions/${sid}/close`, { method: "POST", headers: { "X-Muster": "1" } }), sid);
   // restart on the same home: the session reads from its stored transcript, light and dark
   await until(async () => ["done", "exited"].includes((await api(page, `/sessions/${sid}`)).status), "the session to end");
-  const exited = new Promise((r) => aura.child.once("exit", r));
-  stopAura(aura.child);
+  const exited = new Promise((r) => muster.child.once("exit", r));
+  stopMuster(muster.child);
   await exited;
-  current = await startAura({ cwd: work });
-  const out = process.env.REAL_OUT || path.join(os.tmpdir(), "aura-real-out");
+  current = await startMuster({ cwd: work });
+  const out = process.env.REAL_OUT || path.join(os.tmpdir(), "muster-real-out");
   fs.mkdirSync(out, { recursive: true });
   for (const theme of ["light", "dark"]) {
     await page.goto(current.url, { waitUntil: "networkidle" });
-    await page.evaluate((t) => localStorage.setItem("aura-theme", t), theme);
+    await page.evaluate((t) => localStorage.setItem("muster-theme", t), theme);
     await page.goto(`${current.url.replace(/\/\?t=.*/, "/")}#/sessions/${sid}`, { waitUntil: "networkidle" });
     await page.reload({ waitUntil: "networkidle" });
     const t = page.getByRole("region", { name: "Transcript" });
@@ -67,7 +67,7 @@ try {
   const stored = await api(page, `/sessions/${sid}/events`);
   assert.equal(stored.live, false);
   assert.ok(stored.events.some((e) => e.type === "chunk"));
-  console.log("SHOW:\n" + execFileSync(path.join(process.cwd(), "target/debug/aura"), ["sessions", "show", sid], { encoding: "utf8" }));
+  console.log("SHOW:\n" + execFileSync(path.join(process.cwd(), "target/debug/muster"), ["sessions", "show", sid], { encoding: "utf8" }));
   console.log("screenshots in", out);
   console.log("REAL RUN PASS");
 } catch (e) {
@@ -76,5 +76,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
-  stopAura(current.child);
+  stopMuster(current.child);
 }

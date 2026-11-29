@@ -9,7 +9,7 @@ export interface StackRow {
   /** Drawn to scale from the agent's split, not reported as such (the split did not add up to its total): shown with ≈. */
   est?: boolean;
 }
-export interface ToolRow { label: string; calls: number; tokens: number; /** tokens are aura's estimate, not the agent's */ est: boolean }
+export interface ToolRow { label: string; calls: number; tokens: number; /** tokens are muster's estimate, not the agent's */ est: boolean }
 export interface Trim { turn: number; drop: number; total: number; /** its point's index in the series (a turn has a point per API call) */ at: number }
 export interface McpServer { name: string; status: string; tools: number; tokens: number }
 
@@ -24,9 +24,9 @@ export interface ContextModel {
   compaction: boolean;
   /** Section ids the agent did not report (ContextView.not_reported); each section says so in its own body. */
   notReported: Set<string>;
-  /** Whether any tool has tokens (Claude's tools_by_type, or aura's estimates); false: the tokens column says not reported. */
+  /** Whether any tool has tokens (Claude's tools_by_type, or muster's estimates); false: the tokens column says not reported. */
   hasToolTokens: boolean;
-  /** The tool tokens are aura's estimates (the agent reports none per tool): shown with "≈". */
+  /** The tool tokens are muster's estimates (the agent reports none per tool): shown with "≈". */
   toolTokensEst: boolean;
   /** Rows of the used stack, bottom to top. Empty when the agent gives no breakdown. */
   stack: StackRow[];
@@ -64,7 +64,7 @@ export interface ContextModel {
 }
 
 /** Where a section's numbers came from (contract C2, `origins` on the view): a quiet note on its panel. */
-export type Origin = "agent" | "aura" | "none";
+export type Origin = "agent" | "muster" | "none";
 export type Origins = Partial<Record<string, Origin>>;
 
 /** The view's per-section origins when the server sends them (newer servers); undefined otherwise. */
@@ -73,22 +73,22 @@ export const originsOf = (v: ContextView | null): Origins | undefined => {
   return o && typeof o === "object" && !Array.isArray(o) ? (o as Origins) : undefined;
 };
 
-/** The note for one origin: "from Codex", "Partita estimate", "not reported by Codex"; null without an origin. */
+/** The note for one origin: "from Codex", "Muster estimate", "not reported by Codex"; null without an origin. */
 export function sourceNote(o: Origin | string | undefined, who: string): string | null {
   if (o === "agent") return `from ${who}`;
-  if (o === "aura") return "Partita estimate";
+  if (o === "muster") return "Muster estimate";
   if (o === "none") return `not reported by ${who}`;
   return null;
 }
 
-/** One note for a panel fed by several sections: the shared one, or both kinds joined ("from Grok + Partita estimate"). */
+/** One note for a panel fed by several sections: the shared one, or both kinds joined ("from Grok + Muster estimate"). */
 export function panelNote(origins: Origins | undefined, keys: string[], who: string): string | null {
   if (!origins) return null;
-  const seen = [...new Set(keys.map((k) => origins[k]).filter((o): o is Origin => o === "agent" || o === "aura" || o === "none"))];
+  const seen = [...new Set(keys.map((k) => origins[k]).filter((o): o is Origin => o === "agent" || o === "muster" || o === "none"))];
   if (seen.length === 0) return null;
   if (seen.length === 1) return sourceNote(seen[0], who);
   const has = (o: Origin) => seen.includes(o);
-  return [has("agent") ? `from ${who}` : null, has("aura") ? "Partita estimate" : null].filter(Boolean).join(" + ") || null;
+  return [has("agent") ? `from ${who}` : null, has("muster") ? "Muster estimate" : null].filter(Boolean).join(" + ") || null;
 }
 
 const STACK_ORDER = ["system_prompt", "system_tools", "mcp_tools", "mcp_instructions", "custom_agents", "memory_files", "skills"];
@@ -279,12 +279,12 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
   const calls = l?.tool_calls ?? [];
   const toks = l?.messages.tools_by_type ?? [];
   const agg = new Map<string, ToolRow>();
-  // Aura can fill both the in-context message breakdown and the session-wide call estimates.
+  // Muster can fill both the in-context message breakdown and the session-wide call estimates.
   // Prefer the call estimates for session totals unless the breakdown came from the agent.
   const hasBreakdown = toks.some((t) => t.tokens > 0);
   const hasCallEstimates = calls.some((c) => c.est && (c.call_tokens ?? 0) + (c.result_tokens ?? 0) > 0);
   const useCallEstimates = hasCallEstimates && (!hasBreakdown || v.origins?.tools !== "agent");
-  const est = useCallEstimates || (hasBreakdown && v.origins?.tools === "aura");
+  const est = useCallEstimates || (hasBreakdown && v.origins?.tools === "muster");
   const bump = (name: string, c: number, t: number) => {
     const label = mcpToolLabel(name, servers);
     const r = agg.get(label) ?? { label, calls: 0, tokens: 0, est };
@@ -319,7 +319,7 @@ export function contextModel(raw: ContextView, fallbackMax?: number | null): Con
       toolCalls: l ? sum(calls.map((c) => c.calls)) : null,
       mcpConnected: l ? status.connected : null,
       mcpTotal: l ? servers.length : null,
-      /** The agent reports connection states (Claude); otherwise aura only knows which servers exist. */
+      /** The agent reports connection states (Claude); otherwise muster only knows which servers exist. */
       mcpLive: status.connected + status.needsAuth + status.pending > 0,
     },
     tools,

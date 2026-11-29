@@ -1,0 +1,44 @@
+[package]
+name = "muster"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Muster: one terminal app for every coding agent"
+
+# The CLI is this library plus three binaries that only call it: `muster`, the name it ships and is
+# documented under, and `partita` and `aura`, the same program under its two earlier names, kept for
+# one release so scripts that call them keep working.
+[lib]
+name = "muster_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "muster"
+path = "src/bin/muster.rs"
+
+[[bin]]
+name = "partita"
+path = "src/bin/partita.rs"
+
+[[bin]]
+name = "aura"
+path = "src/bin/aura.rs"
+
+[dependencies]
+anyhow.workspace = true
+muster-core = { path = "../muster-core" }
+muster-drivers = { path = "../muster-drivers" }
+muster-server = { path = "../muster-server" }
+clap.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

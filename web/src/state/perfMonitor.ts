@@ -1,5 +1,5 @@
-// Zero-overhead client-side performance telemetry for AURA.
-// Tracks API round-trip + Server-Timing (`aura;dur=...`) latencies, screen transition render durations,
+// Zero-overhead client-side performance telemetry for Muster.
+// Tracks API round-trip + Server-Timing (`muster;dur=...`) latencies, screen transition render durations,
 // and slow-frame counts using fixed-capacity circular Float64Arrays (no per-sample allocations).
 
 export const MAX_SAMPLES = 120;
@@ -112,7 +112,7 @@ function splitUnquoted(input: string, sep: string): string[] {
 }
 
 /**
- * Extracts `aura;dur=<ms>` from an HTTP `Server-Timing` header.
+ * Extracts `muster;dur=<ms>` from an HTTP `Server-Timing` header.
  * Returns the parsed non-negative duration in milliseconds, or `null` if absent or malformed.
  */
 export function parseServerTimingDur(header: string | null): number | null {
@@ -120,7 +120,7 @@ export function parseServerTimingDur(header: string | null): number | null {
   for (const entry of splitUnquoted(header, ",")) {
     const params = splitUnquoted(entry, ";");
     const metric = params[0]?.trim().toLowerCase();
-    if (metric !== "aura") continue;
+    if (metric !== "muster") continue;
     for (let i = 1; i < params.length; i++) {
       const param = params[i];
       const eq = param.indexOf("=");

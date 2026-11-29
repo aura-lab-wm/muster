@@ -47,7 +47,7 @@ describe("appearance parsing and storage safety", () => {
     expect(readAppearance(throwingStorage)).toEqual(DEFAULT_APPEARANCE);
   });
 
-  it("keeps existing aura-theme values ('light' and 'dark') and supports 'system'", () => {
+  it("keeps existing muster-theme values ('light' and 'dark') and supports 'system'", () => {
     expect(readAppearance(memStorage({ [THEME_KEY]: "dark" })).theme).toBe("dark");
     expect(readAppearance(memStorage({ [THEME_KEY]: "light" })).theme).toBe("light");
     expect(readAppearance(memStorage({ [THEME_KEY]: "system" })).theme).toBe("system");

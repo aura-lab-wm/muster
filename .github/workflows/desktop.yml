@@ -1,6 +1,6 @@
 name: desktop
 
-# Unsigned desktop bundles of "aura-ai" as workflow artifacts. Nothing is published.
+# Unsigned desktop bundles of "muster-app" as workflow artifacts. Nothing is published.
 on:
   push:
     branches: [main, "desktop/**", "web/**"]
@@ -46,7 +46,7 @@ jobs:
       # The prebuilt CLI from npm: compiling tauri-cli from source takes 15+ minutes on Windows.
       - name: tauri-cli
         run: npm install --global @tauri-apps/cli@^2 && tauri --version
-      # The UI is embedded into aura-server at compile time (and `tauri build` rebuilds it first via
+      # The UI is embedded into muster-server at compile time (and `tauri build` rebuilds it first via
       # build.beforeBuildCommand); build it now so lint and tests see the real thing too.
       - uses: actions/setup-node@v4
         with:
@@ -67,22 +67,22 @@ jobs:
       - name: Selftest the built binary (no window is created)
         working-directory: apps/desktop
         run: |
-          if [ "$RUNNER_OS" = "macOS" ]; then BIN="target/release/bundle/macos/AURA.app/Contents/MacOS/aura-ai"
-          elif [ "$RUNNER_OS" = "Windows" ]; then BIN="target/release/aura-ai.exe"
-          else BIN="target/release/aura-ai"; fi
+          if [ "$RUNNER_OS" = "macOS" ]; then BIN="target/release/bundle/macos/Muster.app/Contents/MacOS/muster-app"
+          elif [ "$RUNNER_OS" = "Windows" ]; then BIN="target/release/muster-app.exe"
+          else BIN="target/release/muster-app"; fi
           set +e
           "$BIN" --selftest > selftest.out 2>&1
           code=$?
           cat selftest.out
           echo "SELFTEST_EXIT=$code"
           if [ "$code" -ne 0 ]; then exit "$code"; fi
-          grep -q "^server: aura-server on " selftest.out
+          grep -q "^server: muster-server on " selftest.out
       # macOS only: creates the menu bar item (no window, no Dock icon), cycles its three states, exits 0.
       - name: Selftest the menu bar item (no window is created)
         if: runner.os == 'macOS'
         working-directory: apps/desktop
         run: |
-          BIN="target/release/bundle/macos/AURA.app/Contents/MacOS/aura-ai"
+          BIN="target/release/bundle/macos/Muster.app/Contents/MacOS/muster-app"
           set +e
           "$BIN" --selftest-tray > selftest-tray.out 2>&1
           code=$?
@@ -95,7 +95,7 @@ jobs:
         run: find target/release/bundle -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.AppImage' -o -name '*.deb' \) -exec ls -l {} \;
       - uses: actions/upload-artifact@v4
         with:
-          name: aura-ai-${{ runner.os }}
+          name: muster-app-${{ runner.os }}
           if-no-files-found: error
           path: |
             apps/desktop/target/release/bundle/dmg/*.dmg

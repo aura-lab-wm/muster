@@ -1,11 +1,11 @@
 // The live output-token estimate while a model writes (contract C4).
 //
 // Agents report real usage late: Claude once per API call (at its end), Codex after each model response, ACP
-// agents once per prompt or never. Until a report arrives aura counts what it has seen stream (reply text,
+// agents once per prompt or never. Until a report arrives muster counts what it has seen stream (reply text,
 // thinking, tool input) and turns the bytes into an estimate. A real report with output tokens replaces the
 // estimate at once, so nothing is counted twice.
 //
-// ONE rule, two twins: this file and crates/aura-core/src/tokest.rs. Both test suites read the same vectors,
+// ONE rule, two twins: this file and crates/muster-core/src/tokest.rs. Both test suites read the same vectors,
 // tests/fixtures/tokest.json, and must give its exact numbers. Integer arithmetic only.
 
 export type Family = "claude" | "openai" | "default";

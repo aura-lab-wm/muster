@@ -18,7 +18,7 @@
    "--permission-prompt-tool",
    "stdio"
   ],
-  "aura_version": "0.1.0",
+  "muster_version": "0.1.0",
   "exit": {
    "after_stdin_close_ms": 692,
    "behaviour": "exited_on_stdin_close",
@@ -41,7 +41,7 @@
    "/Users/me/.local/bin/codex",
    "app-server"
   ],
-  "aura_version": "0.1.0",
+  "muster_version": "0.1.0",
   "exit": {
    "after_stdin_close_ms": 25,
    "behaviour": "exited_on_stdin_close",
@@ -60,7 +60,7 @@
    "/opt/homebrew/bin/agy",
    "acp"
   ],
-  "aura_version": "0.1.0",
+  "muster_version": "0.1.0",
   "exit": {
    "after_stdin_close_ms": 10,
    "behaviour": "exited_on_stdin_close",
@@ -127,7 +127,7 @@
    "/Users/me/.local/bin/copilot",
    "--acp"
   ],
-  "aura_version": "0.1.0",
+  "muster_version": "0.1.0",
   "exit": {
    "after_stdin_close_ms": 106,
    "behaviour": "exited_on_stdin_close",

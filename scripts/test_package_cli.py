@@ -23,7 +23,7 @@ TARGET = "aarch64-apple-darwin"
 
 
 def fake_bins(folder: Path, target: str, version: str = "1.0.0", body: str | None = None) -> None:
-    body = body or f'echo "partita {version}"'
+    body = body or f'echo "muster {version}"'
     for name in pc.BINARIES:
         p = folder / pc.exe(name, target)
         p.write_text(f"#!/bin/sh\n{body}\n")
@@ -53,26 +53,26 @@ class PackageCliTest(unittest.TestCase):
         fake_bins(self.bins, TARGET, "1.2.3")
         r = self.run_cli("--target", TARGET, "--version", "v1.2.3")
         self.assertEqual(r.returncode, 0, r.stderr)
-        archive = self.out / f"partita-1.2.3-{TARGET}.tar.gz"
+        archive = self.out / f"muster-1.2.3-{TARGET}.tar.gz"
         with tarfile.open(archive) as tar:
             names = sorted(tar.getnames())
             modes = {m.name: m.mode for m in tar.getmembers()}
-        folder = f"partita-1.2.3-{TARGET}"
+        folder = f"muster-1.2.3-{TARGET}"
         self.assertEqual(
-            names, sorted(f"{folder}/{n}" for n in ("partita", "aura", "LICENSE", "README.txt"))
+            names, sorted(f"{folder}/{n}" for n in ("muster", "partita", "aura", "LICENSE", "README.txt"))
         )
-        self.assertEqual(modes[f"{folder}/partita"], 0o755)
+        self.assertEqual(modes[f"{folder}/muster"], 0o755)
         sums = (self.out / f"SHA256SUMS-cli-{TARGET}.txt").read_text()
         self.assertEqual(sums, f"{pc.sha256_file(archive)}  {archive.name}\n")
-        self.assertIn("partita: partita 1.2.3", r.stdout)
+        self.assertIn("muster: muster 1.2.3", r.stdout)
 
     @unittest.skipIf(os.name == "nt", "stand-in binaries are shell scripts")
     def test_archive_is_reproducible(self):
         fake_bins(self.bins, TARGET)
         self.assertEqual(self.run_cli("--target", TARGET, "--version", "1.0.0").returncode, 0)
-        first = pc.sha256_file(self.out / f"partita-1.0.0-{TARGET}.tar.gz")
+        first = pc.sha256_file(self.out / f"muster-1.0.0-{TARGET}.tar.gz")
         self.assertEqual(self.run_cli("--target", TARGET, "--version", "1.0.0").returncode, 0)
-        self.assertEqual(first, pc.sha256_file(self.out / f"partita-1.0.0-{TARGET}.tar.gz"))
+        self.assertEqual(first, pc.sha256_file(self.out / f"muster-1.0.0-{TARGET}.tar.gz"))
 
     @unittest.skipIf(os.name == "nt", "stand-in binaries are shell scripts")
     def test_smoke_test_rejects_a_broken_binary(self):
@@ -86,7 +86,7 @@ class PackageCliTest(unittest.TestCase):
         fake_bins(self.bins, TARGET, "0.1.0")
         r = self.run_cli("--target", TARGET, "--version", "1.0.0")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("partita 0.1.0", r.stderr)
+        self.assertIn("muster 0.1.0", r.stderr)
 
     @unittest.skipIf(os.name == "nt", "stand-in binaries are shell scripts")
     def test_smoke_test_rejects_wrong_program_name(self):
@@ -114,8 +114,8 @@ class PackageCliTest(unittest.TestCase):
         archive = self.out / "x.zip"
         pc.pack_zip(archive, "f", members)
         with zipfile.ZipFile(archive) as z:
-            self.assertEqual(sorted(z.namelist()), ["f/aura.exe", "f/partita.exe"])
-        self.assertEqual(pc.exe("partita", target), "partita.exe")
+            self.assertEqual(sorted(z.namelist()), ["f/aura.exe", "f/muster.exe", "f/partita.exe"])
+        self.assertEqual(pc.exe("muster", target), "muster.exe")
         self.assertTrue(pc.is_windows(target))
 
     def test_default_version_is_the_desktop_config_version(self):

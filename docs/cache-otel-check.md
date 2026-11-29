@@ -1,22 +1,22 @@
 # Cache inspector against Claude Code's OpenTelemetry events
 
-Date: 2026-11-29. Claude Code 2.1.332 (`service.version` in the OTel resource). Partita: release build of
-`ecdf291` (`integration/fse27-demo`), `partita 0.1.0`. Route `claude-sonnet-5`, plan billing, `permission: bypass`.
+Date: 2026-11-29. Claude Code 2.1.332 (`service.version` in the OTel resource). Muster: release build of
+`ecdf291` (`integration/fse27-demo`), `muster 0.1.0`. Route `claude-sonnet-5`, plan billing, `permission: bypass`.
 
 ## What was checked
 
-A real Claude Code session was run through `partita web` (headless, over its HTTP API) in a throwaway git
-repo with a fresh `AURA_HOME`. Claude Code exported its `claude_code.api_request` events over OTLP/HTTP JSON to a
-local receiver on 127.0.0.1. `partita cache inspect <session> --json` was then compared, call by call, with those
-events. Partita starts the `claude` child with the parent's environment (`crates/aura-drivers/src/host.rs`
+A real Claude Code session was run through `muster web` (headless, over its HTTP API) in a throwaway git
+repo with a fresh `MUSTER_HOME`. Claude Code exported its `claude_code.api_request` events over OTLP/HTTP JSON to a
+local receiver on 127.0.0.1. `muster cache inspect <session> --json` was then compared, call by call, with those
+events. Muster starts the `claude` child with the parent's environment (`crates/muster-drivers/src/host.rs`
 only adds variables, it does not clear any), so the `CLAUDE_CODE_ENABLE_TELEMETRY` and `OTEL_*` variables set on
-the `partita` process reach Claude Code. That was confirmed by events arriving, not only by reading the code.
+the `muster` process reach Claude Code. That was confirmed by events arriving, not only by reading the code.
 
 Three turns: read a file, edit it, ask what it contains now. 8 API calls in total.
 
 Matching: the inspector's events carry no request id, so calls are matched by order. The order is supported by
 the model (equal on all calls) and by the time offset (OTel `event.timestamp` minus the inspector's `ts_ms` varies
-by only a few ms across the calls). Each OTel event carries `request_id`; Partita's rows do not, so a match by id was
+by only a few ms across the calls). Each OTel event carries `request_id`; Muster's rows do not, so a match by id was
 not possible.
 
 ## Result
@@ -53,7 +53,7 @@ Claude Code 2.1.332; session model claude-sonnet-5; 8 main-thread api_request ev
 - Rates Claude Code uses are not published in the event. Rebuilding each OTel cost_usd with the inspector's input/read/write rates leaves a residual; dividing it by output tokens gives 10.00..10.00 USD/Mtok for output (inferred, not stated by either side).
 - Sum of OTel cost_usd over the main thread: 0.369924 USD.
 
-| turn | OTel sum cost_usd (by prompt.id) | Claude result total_cost_usd in the stream | Partita inspector write_cost_usd | OTel 1h+5m write cost at inspector rates |
+| turn | OTel sum cost_usd (by prompt.id) | Claude result total_cost_usd in the stream | Muster inspector write_cost_usd | OTel 1h+5m write cost at inspector rates |
 |---|---|---|---|---|
 | 1 | 0.271570 | 0.271570 | 0.256452 | 0.256452 |
 | 2 | 0.084416 | 0.084416 | 0.009760 | 0.009760 |
@@ -67,13 +67,13 @@ No api_request events from other query sources in this capture (all 8 are the ma
 
 - Uncached input, cache read, cache write and the 5m/1h split are equal on all 8 calls. All writes were
   1h writes (`cache_creation_1h_tokens` equals `cache_creation_tokens`, 5m is 0), and the inspector reports the same.
-  The inspector shows no output count; the output column compares OTel with the per-call usage events Partita
+  The inspector shows no output count; the output column compares OTel with the per-call usage events Muster
   records for the session (`events.json`), which are the inspector's input. Those are equal on all 8 calls too.
 - Cost. The inspector has no per-call total cost. It has an input, a cache-read, a 5m-write and a 1h-write rate
   (above) and uses them for read savings and write premium. Claude Code's `cost_usd` is rebuilt exactly (to the
   printed 6 digits) by those four rates plus 10 USD per Mtok for output. The 10 USD figure is inferred from the
   residual; neither side states an output rate. Per turn, the sum of OTel `cost_usd` equals the
-  `total_cost_usd` Claude Code puts in its own result message that Partita also records.
+  `total_cost_usd` Claude Code puts in its own result message that Muster also records.
 - The inspector's `write_cost_usd` per call equals cache writes at the inspector's rates; the turn sums match the
   same computation on the OTel counts.
 - Scope. The inspector covers the main conversation. In this capture every event had `query_source: sdk` and no
@@ -84,16 +84,16 @@ No api_request events from other query sources in this capture (all 8 are the ma
 
 - No cache miss was provoked (no TTL expiry, no prefix change, no model switch), so bust and TTL-expiry detection
   were not compared with OTel. One session, one model, one Claude Code version.
-- The cost comparison is on this route (plan billing). Partita labels its figures estimates on plan billing; the
+- The cost comparison is on this route (plan billing). Muster labels its figures estimates on plan billing; the
   check shows the two sides agree numerically, not that either equals an invoice.
-- No Partita defect was found, so no code was changed.
+- No Muster defect was found, so no code was changed.
 
 ## Re-run
 
 ```
 export TMPDIR=$(getconf DARWIN_USER_TEMP_DIR)
 PORT=$(~/.claude/bin/freeport)
-PARTITA_BIN=target/release/partita OTEL_PORT=$PORT node scripts/otel-cache-check.mjs [--out DIR] [--route ID]
+MUSTER_BIN=target/release/muster OTEL_PORT=$PORT node scripts/otel-cache-check.mjs [--out DIR] [--route ID]
 node scripts/otel-cache-compare.mjs DIR     # re-compare a saved capture
 ```
 

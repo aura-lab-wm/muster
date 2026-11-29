@@ -30,7 +30,7 @@ describe("session and context inventories", () => {
       expect(text).toContain(`Not reported by ${who}`);
       expect(text).not.toMatch(/0 (?:up|servers)/);
     }
-    for (const origin of ["agent", "aura"] as const) {
+    for (const origin of ["agent", "muster"] as const) {
       view.origins = { mcp: origin };
       for (const text of surfaces(who)) expect(text).toContain("0 servers");
     }

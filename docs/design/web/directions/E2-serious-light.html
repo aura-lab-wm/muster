@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>aura · Sessions — Claude Code (Opus 5.5 · 1M)</title>
+<title>muster · Sessions — Claude Code (Opus 5.5 · 1M)</title>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
   :root {
@@ -1257,14 +1257,14 @@
 <div class="app-shell">
   <header class="topbar">
     <div class="topbar-left">
-      <a href="#sessions" class="brand" aria-label="aura home">
+      <a href="#sessions" class="brand" aria-label="muster home">
         <span class="brand-mark" aria-hidden="true">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="12 3 21 12 12 21 3 12 12 3"></polygon>
             <circle cx="12" cy="12" r="2.5"></circle>
           </svg>
         </span>
-        <span>aura</span>
+        <span>muster</span>
       </a>
       <nav class="primary-nav" aria-label="Primary">
         <a href="#sessions" class="nav-link" aria-current="page">Sessions</a>
@@ -1283,7 +1283,7 @@
           <circle cx="6" cy="18" r="3"></circle>
           <path d="M18 9a9 9 0 0 1-9 9"></path>
         </svg>
-        <span class="mono">~/Projects/aura-ai · main</span>
+        <span class="mono">~/Projects/muster · main</span>
       </div>
 
       <div class="bypass-status" role="status" aria-label="Bypass on: tools run without asking; every turn can be undone">
@@ -1336,7 +1336,7 @@
               <span class="meta-sep" aria-hidden="true">·</span>
               <span>Time <span class="mono">12:41</span></span>
             </div>
-            <p class="prompt-text">Add a <code class="inline-code">--json</code> flag to <code class="inline-code">aura agents</code> and cover it with a test.</p>
+            <p class="prompt-text">Add a <code class="inline-code">--json</code> flag to <code class="inline-code">muster agents</code> and cover it with a test.</p>
           </article>
 
           <article class="agent-turn" aria-label="Agent reply from claude">
@@ -1353,7 +1353,7 @@
                 </span>
               </div>
 
-              <p class="prose">I’ll add the flag in <code class="inline-code">crates/aura/src/main.rs</code>, then a test for the JSON shape.</p>
+              <p class="prose">I’ll add the flag in <code class="inline-code">crates/muster/src/main.rs</code>, then a test for the JSON shape.</p>
 
               <section class="trace-card" aria-label="Tool execution steps and inline diff">
                 <div class="steps-strip" role="list" aria-label="Agent steps">
@@ -1409,13 +1409,13 @@
 
                 <div class="diff-header">
                   <div class="diff-header-left">
-                    <span class="diff-path">crates/aura/src/main.rs</span>
+                    <span class="diff-path">crates/muster/src/main.rs</span>
                     <span class="diff-hunk">@@ -41,3 +41,5 @@ enum Cmd</span>
                   </div>
                   <span>Diff: <span class="delta-pos">+5</span> added, <span class="delta-neg">-1</span> removed</span>
                 </div>
 
-                <div class="diff-code" role="region" aria-label="Inline diff for crates/aura/src/main.rs">
+                <div class="diff-code" role="region" aria-label="Inline diff for crates/muster/src/main.rs">
                   <div class="diff-row">
                     <span class="diff-ln" title="Old line 41">41</span><span class="diff-ln" title="New line 41">41</span><span class="diff-sig"> </span><span class="diff-txt">  enum Cmd {</span>
                   </div>
@@ -1437,7 +1437,7 @@
                 </div>
               </section>
 
-              <p class="prose">The flag is in. <code class="inline-code">aura agents --json</code> prints one object per agent. Next, the where column you asked for<span class="stream-cursor" role="img" aria-label="Streaming cursor"></span></p>
+              <p class="prose">The flag is in. <code class="inline-code">muster agents --json</code> prints one object per agent. Next, the where column you asked for<span class="stream-cursor" role="img" aria-label="Streaming cursor"></span></p>
             </div>
           </article>
         </div>
@@ -1632,11 +1632,11 @@
 
         <div class="changed-files">
           <div class="changed-file-row">
-            <span class="mono" style="color: var(--ink-secondary);">crates/aura/src/main.rs</span>
+            <span class="mono" style="color: var(--ink-secondary);">crates/muster/src/main.rs</span>
             <span class="mono"><span class="delta-pos">+5</span> <span class="delta-neg">-1</span> <span style="color: var(--ink-muted);">lines</span></span>
           </div>
           <div class="changed-file-row">
-            <span class="mono" style="color: var(--ink-secondary);">crates/aura/tests/agents_json.rs</span>
+            <span class="mono" style="color: var(--ink-secondary);">crates/muster/tests/agents_json.rs</span>
             <span class="mono"><span class="delta-pos">+21</span> <span style="color: var(--ink-muted);">lines</span></span>
           </div>
         </div>

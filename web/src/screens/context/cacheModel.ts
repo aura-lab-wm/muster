@@ -1,7 +1,7 @@
 // Presentation helpers for the Cache Inspector (CacheLab). The analysis itself (the classification of every call,
-// the prices, the simulator) is the server's alone: crates/aura-core/src/cache_analysis.rs and cache_prices.rs.
+// the prices, the simulator) is the server's alone: crates/muster-core/src/cache_analysis.rs and cache_prices.rs.
 // The web view shows that document and never classifies, prices or simulates on its own, so the inspector and
-// `aura cache inspect` cannot disagree, and a count the agent did not report is shown as "not reported", never as 0.
+// `muster cache inspect` cannot disagree, and a count the agent did not report is shown as "not reported", never as 0.
 import type { CacheEventKind, CacheInspectorDoc, CacheTimelineEvent, PriceInfo } from "../../api/types";
 
 export type CacheBadgeTone = "ok" | "warn" | "bad" | "accent" | "muted";

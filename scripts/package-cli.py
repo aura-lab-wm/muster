@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Build the Partita command-line program and pack it for a release.
+"""Build the Muster command-line program and pack it for a release.
 
     python3 scripts/package-cli.py --target aarch64-apple-darwin
 
 Steps:
-  1. `cargo build --release -p aura --target <target>` (skipped with --no-build).
-  2. Pack `partita-<version>-<target>.tar.gz` (`.zip` for Windows targets) in --out-dir. The
-     archive holds one folder with `partita`, `aura` (its earlier name), LICENSE and a short README.
+  1. `cargo build --release -p muster --target <target>` (skipped with --no-build).
+  2. Pack `muster-<version>-<target>.tar.gz` (`.zip` for Windows targets) in --out-dir. The
+     archive holds one folder with `muster`, `partita` and `aura` (its two earlier names, kept for
+     one release), LICENSE and a short README.
   3. Write `SHA256SUMS-cli-<target>.txt` next to it, in the format of the release's other
      SHA256SUMS files: `<hex digest>  <file name>`.
-  4. Unpack the archive into a scratch folder, run `partita --version` and `aura --version`
-     from the unpacked copy, and check that both print the release version.
+  4. Unpack the archive into a scratch folder, run `--version` of each of the three programs
+     from the unpacked copy, and check that each prints the release version.
 
 The version comes from apps/desktop/tauri.conf.json, the same file the release workflow's `meta`
 job reads, unless --version is given (the workflow passes the version `meta` worked out).
-The build sets AURA_APP_VERSION to that version, so the binaries print it (see VERSION in
-crates/aura/src/lib.rs).
+The build sets MUSTER_APP_VERSION to that version, so the binaries print it (see VERSION in
+crates/muster/src/lib.rs).
 """
 from __future__ import annotations
 
@@ -34,25 +35,26 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BINARIES = ("partita", "aura")
+BINARIES = ("muster", "partita", "aura")
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?")
 
 README_TEMPLATE = """\
-Partita {version} command line ({target})
+Muster {version} command line ({target})
 
 Files
-  {partita}   the command
-  {aura}      the same program under its earlier name
+  {muster}   the command
+  {partita}  the same program under its earlier name, kept for one release
+  {aura}     the same program under its first name, kept for one release
   LICENSE
 
-Put the folder on your PATH, or copy both files to a folder that is already on it.
-Then run:  partita --version
+Put the folder on your PATH, or copy the files to a folder that is already on it.
+Then run:  muster --version
 
 The program is not code-signed. On macOS, a copy downloaded with a browser is quarantined:
-  xattr -d com.apple.quarantine partita aura
+  xattr -d com.apple.quarantine muster partita aura
 
 Checksum: compare the SHA-256 of the archive with the line in SHA256SUMS.txt on the release page.
-More: https://github.com/aura-lab-wm/project-aura-ai#get-the-command-line-from-a-release
+More: https://github.com/aura-lab-wm/muster#get-the-command-line-from-a-release
 """
 
 
@@ -89,9 +91,9 @@ def sums_line(path: Path) -> str:
 
 def build(target: str, version: str) -> None:
     subprocess.run(
-        ["cargo", "build", "--release", "-p", "aura", "--target", target],
+        ["cargo", "build", "--release", "-p", "muster", "--target", target],
         cwd=ROOT,
-        env={**os.environ, "AURA_APP_VERSION": version},
+        env={**os.environ, "MUSTER_APP_VERSION": version},
         check=True,
     )
 
@@ -140,10 +142,10 @@ def unpack(archive: Path, into: Path) -> None:
 
 
 def smoke_test(archive: Path, folder: str, target: str, version: str) -> list[str]:
-    """Unpack the archive somewhere else and run both programs; both must print the release
+    """Unpack the archive somewhere else and run all three programs; each must print the release
     version. Returns their version lines."""
     lines = []
-    with tempfile.TemporaryDirectory(prefix="partita-cli-smoke-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="muster-cli-smoke-") as tmp:
         unpack(archive, Path(tmp))
         for name in BINARIES:
             path = Path(tmp) / folder / exe(name, target)
@@ -153,8 +155,8 @@ def smoke_test(archive: Path, folder: str, target: str, version: str) -> list[st
                 [str(path), "--version"], capture_output=True, text=True, timeout=60
             )
             line = out.stdout.strip()
-            # The CLI prints its own name for either binary: "partita <version>".
-            if out.returncode != 0 or line != f"partita {version}":
+            # The CLI prints its own name for every binary: "muster <version>".
+            if out.returncode != 0 or line != f"muster {version}":
                 raise SystemExit(
                     f"smoke test: `{path.name} --version` exited {out.returncode}: "
                     f"{line!r} {out.stderr.strip()!r}"
@@ -166,7 +168,7 @@ def smoke_test(archive: Path, folder: str, target: str, version: str) -> list[st
 def package(
     target: str, version: str, out_dir: Path, bin_dir: Path
 ) -> tuple[Path, Path, list[str]]:
-    folder = f"partita-{version}-{target}"
+    folder = f"muster-{version}-{target}"
     members: list[tuple[str, bytes, int]] = []
     for name in BINARIES:
         path = bin_dir / exe(name, target)
@@ -177,6 +179,7 @@ def package(
     readme = README_TEMPLATE.format(
         version=version,
         target=target,
+        muster=exe("muster", target),
         partita=exe("partita", target),
         aura=exe("aura", target),
     )

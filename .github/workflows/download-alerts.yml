@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: aura-download-alerts
+  group: muster-download-alerts
   cancel-in-progress: false
 
 jobs:
@@ -24,18 +24,18 @@ jobs:
       - name: Fetch release asset counts and notify Worker on increase
         env:
           GH_TOKEN: ${{ github.token }}
-          NOTIFY_URL: ${{ secrets.AURA_DOWNLOAD_NOTIFY_URL }}
-          NOTIFY_SECRET: ${{ secrets.AURA_DOWNLOAD_NOTIFY_SECRET }}
+          NOTIFY_URL: ${{ secrets.MUSTER_DOWNLOAD_NOTIFY_URL || secrets.AURA_DOWNLOAD_NOTIFY_URL }}
+          NOTIFY_SECRET: ${{ secrets.MUSTER_DOWNLOAD_NOTIFY_SECRET || secrets.AURA_DOWNLOAD_NOTIFY_SECRET }}
           REPO: ${{ github.repository }}
         run: |
           if [[ -z "${NOTIFY_URL:-}" || -z "${NOTIFY_SECRET:-}" ]]; then
-            echo "AURA_DOWNLOAD_NOTIFY_URL or AURA_DOWNLOAD_NOTIFY_SECRET not configured; skipping."
+            echo "MUSTER_DOWNLOAD_NOTIFY_URL or MUSTER_DOWNLOAD_NOTIFY_SECRET not configured; skipping."
             exit 0
           fi
 
           PAYLOAD="$(gh api "repos/${REPO}/releases?per_page=25" --jq '{releases: [.[] | {tag_name, assets: [.assets[] | {name, download_count}]}]}')"
           HTTP_CODE="$(printf '%s' "$PAYLOAD" | curl -sS -o response.json -w '%{http_code}' \
-            -A "aura-download-alerts/1.0" \
+            -A "muster-download-alerts/1.0" \
             -X POST "${NOTIFY_URL%/}/ingest" \
             -H "Authorization: Bearer ${NOTIFY_SECRET}" \
             -H "Content-Type: application/json" \

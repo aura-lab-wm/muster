@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate flagship Retina-ready macOS DMG background artwork for AURA.
+"""Generate flagship Retina-ready macOS DMG background artwork for Muster.
 
 Outputs:
   - dmg-bg.png    (660x420, @1x, 72 DPI)
@@ -39,8 +39,8 @@ EMERALD_HEX = "#34d399"
 
 
 def load_official_mark_inner(repo_root: Path) -> str | None:
-    """Extract inner SVG layers from web/src/assets/aura-mark-on-chrome.svg (884x763)."""
-    mark_path = repo_root / "web" / "src" / "assets" / "aura-mark-on-chrome.svg"
+    """Extract inner SVG layers from web/src/assets/muster-mark-on-chrome.svg (884x763)."""
+    mark_path = repo_root / "web" / "src" / "assets" / "muster-mark-on-chrome.svg"
     if not mark_path.is_file():
         return None
     raw = mark_path.read_text(encoding="utf-8")
@@ -60,7 +60,7 @@ def build_svg(mark_inner: str | None) -> str:
             dots.append(f'<circle cx="{gx}" cy="{gy}" r="0.85" fill="#ffffff"/>')
     dots_svg = "\n      ".join(dots)
 
-    # Official AURA Lab geometric mark centered above "Install AURA"
+    # Official AURA Lab geometric mark centered above "Install Muster"
     if mark_inner:
         mark_h = 28.0
         scale = mark_h / 763.0
@@ -102,7 +102,7 @@ def build_svg(mark_inner: str | None) -> str:
       <stop offset="100%" stop-color="#07080b" stop-opacity="1"/>
     </radialGradient>
 
-    <!-- Upper AURA Studio obsidian-emerald ambient bloom -->
+    <!-- Upper Muster Studio obsidian-emerald ambient bloom -->
     <radialGradient id="top_bloom" cx="50%" cy="12%" r="58%">
       <stop offset="0%" stop-color="{MINT_HEX}" stop-opacity="0.12"/>
       <stop offset="42%" stop-color="#14221c" stop-opacity="0.18"/>
@@ -194,10 +194,10 @@ def build_svg(mark_inner: str | None) -> str:
   {mark_svg}
   <text x="{WIDTH / 2:.0f}" y="89" text-anchor="middle"
         font-family="{font_ui}" font-size="21" font-weight="600" letter-spacing="-0.4"
-        fill="{INK_PRIMARY}">Install AURA</text>
+        fill="{INK_PRIMARY}">Install Muster</text>
   <text x="{WIDTH / 2:.0f}" y="111" text-anchor="middle"
         font-family="{font_ui}" font-size="12.5" font-weight="400" letter-spacing="0.15"
-        fill="{INK_SECONDARY}">Drag AURA to Applications</text>
+        fill="{INK_SECONDARY}">Drag Muster to Applications</text>
 
   <!-- Left icon slot bay centered at ({lx}, {ly}) -->
   <circle cx="{lx}" cy="{ly}" r="108" fill="url(#left_glow)"/>
@@ -338,8 +338,8 @@ def render_with_pil_fallback(out_path: Path, scale: int) -> None:
 
     title_font = load_font(21 * scale)
     sub_font = load_font(12 * scale)
-    draw.text((w // 2, 78 * scale), "Install AURA", fill=(243, 244, 246, 255), font=title_font, anchor="mm")
-    draw.text((w // 2, 105 * scale), "Drag AURA to Applications", fill=(156, 163, 175, 255), font=sub_font, anchor="mm")
+    draw.text((w // 2, 78 * scale), "Install Muster", fill=(243, 244, 246, 255), font=title_font, anchor="mm")
+    draw.text((w // 2, 105 * scale), "Drag Muster to Applications", fill=(156, 163, 175, 255), font=sub_font, anchor="mm")
 
     # Subtle mark dot cluster
     for angle_deg in range(0, 360, 60):
@@ -374,7 +374,7 @@ def generate(out_dir: Path) -> tuple[Path, Path]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build AURA Retina macOS DMG background PNGs.")
+    parser = argparse.ArgumentParser(description="Build Muster Retina macOS DMG background PNGs.")
     parser.add_argument(
         "--out-dir",
         type=Path,

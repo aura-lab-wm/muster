@@ -1,4 +1,4 @@
-"""aura screens, part 2: Launch, Fleet, Money, Doctor, the approval card, the diff view, the command
+"""muster screens, part 2: Launch, Fleet, Money, Doctor, the approval card, the diff view, the command
 palette, the route/agent switch, the resume list and help. 120x40.
 All figures are illustrative: they show the layout and the labelling, not a real session."""
 from __future__ import annotations
@@ -66,7 +66,7 @@ def launch(tier: str) -> Screen:
         s.put(3, y, name, S("muted" if dim else ("text b" if i == 0 else "text")))
         s.put(11, y, ver, S("muted"))
         s.put(22, y, st, S(sst))
-    for i, ln in enumerate(["dsh is refused. Its ACP profile", "starts sessions on a banned", "route by default. aura will",
+    for i, ln in enumerate(["dsh is refused. Its ACP profile", "starts sessions on a banned", "route by default. muster will",
                             "not start it until the profile", "is patched. See Doctor."]):
         s.put(1, 15 + i, ln, S("muted"))
     for i, ln in enumerate(["gemini is off: the account is", "not eligible (2026-11-13)."]):
@@ -206,9 +206,9 @@ def fleet(tier: str) -> Screen:
     s.box(1, overlay_y, 118, overlay_y + 5, S("warn" if s.color else ""), bg=None)
     segs(s, 3, overlay_y, [(" peek", "muted"), DOT, ("2 codex", "text b"), (" ", "text")])
     segs(s, 3, overlay_y + 1, [("!", "warn b"), (" codex asks to run a command", "text b"), DOT, ("ask stance", "muted"), DOT,
-                               ("in ~/Projects/aura-ai", "muted")])
+                               ("in ~/Projects/muster", "muted")])
     s.put(5, overlay_y + 2, "git stash -u && cargo test", S("text on:code" if s.color else "text"))
-    segs(s, 3, overlay_y + 3, [("aura's read: ", "muted"), ("changes the work tree", "text"), DOT, ("covered by undo", "text"),
+    segs(s, 3, overlay_y + 3, [("muster's read: ", "muted"), ("changes the work tree", "text"), DOT, ("covered by undo", "text"),
                                DOT, ("does not reach the network", "text")])
     segs(s, 3, overlay_y + 4, [("before it: ", "muted"), ("\"I'd run the tests in a clean tree to be sure.\"", "muted i")])
     segs(s, 3, overlay_y + 5, [(" ", "text")] + hints(("y", "allow once"), ("a", "always"), ("n", "reject"), ("d", "never"),
@@ -249,7 +249,7 @@ def fleet(tier: str) -> Screen:
                    ("s", "text b"), (" sync", "muted")])
     segs(s, 1, y + 1, [("ledgers  ", "muted"), ("meter 6,613 rows", "text"), DOT, ("hub 41 rows", "text"), DOT,
                        ("last row 12:44:09", "text"), DOT, ("n/a", "muted b"),
-                       (" means the agent keeps no token log and ran outside aura", "muted")])
+                       (" means the agent keeps no token log and ran outside muster", "muted")])
     s.hline(38, 0, W - 1, "faint")
     footer(s, "ask", "fleet", [("enter", "open"), ("y a n d", "answer"), ("↑↓", "row"), ("x", "stop"), ("s", "sync"),
                                ("r", "refresh"), ("/", "filter")])
@@ -406,15 +406,15 @@ def doctor(tier: str) -> Screen:
     for i, (k, parts) in enumerate(caps):
         s.put(2, y0 + 1 + i, k, S("muted"))
         segs(s, 15, y0 + 1 + i, parts)
-    # terminal + aura
+    # terminal + muster
     segs(s, 74, y0, [("THIS TERMINAL", "muted b")])
     term = [("colour", "truecolor · dark background"), ("keys", "kitty protocol · shift+enter ✓"), ("glyphs", "unicode · every glyph 1 cell"),
             ("output", "synchronized updates ✓"), ("size", "120 × 40")]
     for i, (k, v) in enumerate(term):
         s.put(75, y0 + 1 + i, k, S("muted"))
         s.put(84, y0 + 1 + i, v, S("text"))
-    segs(s, 74, y0 + 7, [("AURA", "muted b")])
-    au = [("state", "~/.aura-ai · 0700 ✓"), ("policy", "0600 ✓ · denylist loaded ✓"), ("listeners", "none ✓"),
+    segs(s, 74, y0 + 7, [("Muster", "muted b")])
+    au = [("state", "~/.muster · 0700 ✓"), ("policy", "0600 ✓ · denylist loaded ✓"), ("listeners", "none ✓"),
           ("children", "3, each in its own group ✓")]
     for i, (k, v) in enumerate(au):
         s.put(75, y0 + 8 + i, k, S("muted"))
@@ -444,10 +444,10 @@ def approval(tier: str) -> Screen:
     y += 1
     y = agent_head(s, 0, y, "codex")
     y = tool(s, 3, 81, y, False, "run", "git diff --stat", "0.1 s · exit 0", "ok")
-    y = tool(s, 3, 81, y, False, "read", "crates/aura/src/main.rs", "217 lines", "ok")
+    y = tool(s, 3, 81, y, False, "read", "crates/muster/src/main.rs", "217 lines", "ok")
     y += 1
     for ln in ["`main.rs`: the flag parses and `json` is passed down. `Agents { json }` is matched",
-               "before `Routes`, so `aura agents --json routes` is an error, which is right.",
+               "before `Routes`, so `muster agents --json routes` is an error, which is right.",
                "I'd run the tests in a clean tree to be sure nothing depends on untracked files."]:
         prose(s, 3, y, ln)
         y += 1
@@ -464,8 +464,8 @@ def approval(tier: str) -> Screen:
     if s.color:
         s.fill(x0 + 2, y0 + 2, x1 - 2, y0 + 2, "code")
     s.put(x0 + 3, y0 + 2, "git stash -u && cargo test", S("text b"))
-    segs(s, x0 + 3, y0 + 3, [("in ", "muted"), ("~/Projects/aura-ai", "text"), DOT, ("asked because ", "muted"), ("the stance is ask", "text")])
-    segs(s, x0 + 3, y0 + 4, [("aura's read: ", "muted"), ("changes the work tree", "text"), DOT, ("covered by undo", "ok"), DOT,
+    segs(s, x0 + 3, y0 + 3, [("in ", "muted"), ("~/Projects/muster", "text"), DOT, ("asked because ", "muted"), ("the stance is ask", "text")])
+    segs(s, x0 + 3, y0 + 4, [("muster's read: ", "muted"), ("changes the work tree", "text"), DOT, ("covered by undo", "ok"), DOT,
                              ("does not reach the network", "text")])
     opts = [("y", "Allow once", "", True), ("a", "Always allow", "git stash * and cargo test in this folder", False),
             ("n", "Reject once", "", False), ("d", "Always reject", "the same rule", False),
@@ -508,7 +508,7 @@ def diffview(tier: str) -> Screen:
     s.join(36, 2, 0b0100)
     # left: files of the scope, then the turns
     s.put(1, 3, "FILES", S("muted b"))
-    files = [("M", "crates/aura/src/main.rs", "+5", "−1", True), ("A", "crates/aura/tests/agents_json.rs", "+21", "", False)]
+    files = [("M", "crates/muster/src/main.rs", "+5", "−1", True), ("A", "crates/muster/tests/agents_json.rs", "+21", "", False)]
     for i, (st, path, a, d, on) in enumerate(files):
         y = 4 + i
         sel(s, y, 0, 35, on, 1)
@@ -536,7 +536,7 @@ def diffview(tier: str) -> Screen:
         s.put(1, 14 + i, ln, S("muted"))
     # right: the diff of the selected file
     a, b = 38, 118
-    segs(s, a, 3, [("crates/aura/src/main.rs", "text b"), DOT, ("modified", "muted"), DOT, ("1 hunk", "muted")])
+    segs(s, a, 3, [("crates/muster/src/main.rs", "text b"), DOT, ("modified", "muted"), DOT, ("1 hunk", "muted")])
     s.put(a, 4, "@@ -36,8 +36,12 @@ use clap::{Parser, Subcommand};", S("muted" if not s.color else "accent"))
     y = 5
 
@@ -569,14 +569,14 @@ def diffview(tier: str) -> Screen:
     dl(42, 46, "", "    Doctor,")
     dl(43, 47, "", "    Probe { agent: Option<String> },")
     y += 1
-    segs(s, a, y, [("crates/aura/tests/agents_json.rs", "text b"), DOT, ("new file", "muted"), DOT, ("21 lines", "muted")])
+    segs(s, a, y, [("crates/muster/tests/agents_json.rs", "text b"), DOT, ("new file", "muted"), DOT, ("21 lines", "muted")])
     y += 1
     s.put(a, y, "@@ -0,0 +1,21 @@", S("muted" if not s.color else "accent"))
     y += 1
     new = [[("use ", "syn.kw"), ("std::process::Command;", "text")], [("", "text")],
            [("#[", "text"), ("test", FN), ("]", "text")],
            [("fn ", "syn.kw"), ("agents_json_lists_ten", FN), ("() {", "text")],
-           [("    let ", "syn.kw"), ("out = Command::new(env!(", "text"), ("\"CARGO_BIN_EXE_aura\"", "syn.str"), ("))", "text")],
+           [("    let ", "syn.kw"), ("out = Command::new(env!(", "text"), ("\"CARGO_BIN_EXE_muster\"", "syn.str"), ("))", "text")],
            [("        .args([", "text"), ("\"agents\"", "syn.str"), (", ", "text"), ("\"--json\"", "syn.str"), ("]).output().unwrap();", "text")],
            [("    let ", "syn.kw"), ("v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();", "text")],
            [("    assert_eq!(v.as_array().unwrap().len(), ", "text"), ("10", "syn.num"), (");", "text")],
@@ -691,7 +691,7 @@ def switch(tier: str) -> Screen:
     s.join(x1, y, 0b1000, S("muted"))
     y += 1
     segs(s, x0 + 2, y, [("WHAT HAPPENS", "muted b"), ("  Sonnet 5.5 [1M] on Anthropic", "text b")])
-    steps = [[("1  ", "muted"), ("aura snapshots the work tree and stops claude between turns.", "text")],
+    steps = [[("1  ", "muted"), ("muster snapshots the work tree and stops claude between turns.", "text")],
              [("2  ", "muted"), ("It starts ", "text"), ("claude --resume 33e54ee9 --model sonnet[1m]", "text b"), (" through the launcher.", "text")],
              [("3  ", "muted"), ("The first reply shows the model the stream reports. A mismatch stops the turn.", "text")]]
     for i, st in enumerate(steps):
@@ -709,13 +709,13 @@ def switch(tier: str) -> Screen:
 def resume(tier: str) -> Screen:
     s = Screen(W, H, tier)
     topbar(s, TABS, None)
-    title(s, [("Resume", "text b"), DOT, ("~/Projects/aura-ai", "text"), DOT, ("14 sessions in this folder", "muted")],
+    title(s, [("Resume", "text b"), DOT, ("~/Projects/muster", "text"), DOT, ("14 sessions in this folder", "muted")],
           [("a", "text b"), (" all folders", "muted"), DOT, ("/", "text b"), (" filter", "muted")])
     X = dict(when=3, agent=14, build=23, route=33, turns=67, tok=75, last=78, how=119)
     cells(s, 3, [(X["when"], "WHEN", "muted b"), (X["agent"], "AGENT", "muted b"), (X["build"], "BUILD", "muted b"), (X["route"], "ROUTE", "muted b"),
                  (X["turns"], "TURNS", "muted b", "r"), (X["tok"], "CONTEXT", "muted b", "r"), (X["last"], "LAST PROMPT", "muted b"),
                  (W - 2, "HOW", "muted b", "r")])
-    rows = [("12:41", "claude", "standard", "Opus 5.5 [1M] · Anthropic", "plan", "3", "214k", "Add a --json flag to aura…", "live in tab 1", True),
+    rows = [("12:41", "claude", "standard", "Opus 5.5 [1M] · Anthropic", "plan", "3", "214k", "Add a --json flag to muster…", "live in tab 1", True),
             ("12:39", "codex", "default", "gpt-6-astra · OpenAI", "plan", "2", "196k", "Review what claude changes…", "live in tab 2", False),
             ("12:44", "grok", "default", "GLM-5.3 large · ablit…", "metered", "1", "2.8k", "Which escape sequences does…", "live in tab 3", False),
             ("11:05", "claude", "standard", "Opus 5.5 [1M] · Anthropic", "plan", "22", "611k", "Write the manifests for the…", "--resume", False),
@@ -740,7 +740,7 @@ def resume(tier: str) -> Screen:
     segs(s, 1, y, [("SELECTED", "muted b"), ("  claude · standard · Opus 5.5 [1M] · Anthropic", "text b")])
     chip(s, 60, y, "plan")
     info = [[("session   ", "muted"), ("33e54ee9", "text"), DOT, ("3 turns", "text"), DOT, ("started 12:00", "text"), DOT, ("log kept by Claude Code", "muted")],
-            [("last      ", "muted"), ("\"Add a --json flag to `aura agents` and cover it with a test.\"", "text i")],
+            [("last      ", "muted"), ("\"Add a --json flag to `muster agents` and cover it with a test.\"", "text i")],
             [("changes   ", "muted"), ("5 files", "text"), DOT, ("+88", "ok b"), (" ", "text"), ("−12", "bad b"), DOT, ("3 snapshots kept, the oldest 12:01", "text")],
             [("resume    ", "muted"), ("it is live in tab 1: enter goes there", "text"), DOT, ("f", "text b"), (" forks it into a new tab", "muted")],
             [("elsewhere ", "muted"), ("c", "text b"), (" continues it in another agent, with a brief you approve first", "muted")]]
@@ -748,7 +748,7 @@ def resume(tier: str) -> Screen:
         segs(s, 2, y + 1 + i, parts)
     yy = y + 7
     segs(s, 1, yy, [("Prompts on this list come from the agents' own logs. They are shown as text and never sent anywhere.", "muted")])
-    segs(s, 1, yy + 1, [("n/a", "muted b"), (" in CONTEXT means the agent keeps no token count for a session that ran outside aura.", "muted")])
+    segs(s, 1, yy + 1, [("n/a", "muted b"), (" in CONTEXT means the agent keeps no token count for a session that ran outside muster.", "muted")])
     s.hline(38, 0, W - 1, "faint")
     footer(s, "bypass", "resume", [("enter", "resume"), ("f", "fork"), ("c", "continue elsewhere"), ("↑↓", "row"), ("/", "filter"),
                                    ("a", "all folders"), ("esc", "close")])
@@ -797,7 +797,7 @@ def help_(tier: str) -> Screen:
                                                  ("d", "changes of this turn"), ("u", "undo this turn"), ("r", "retry this turn"),
                                                  ("e", "edit and resend"), ("i  esc", "back to compose")], kw=12)
     y3 = block(cols[2], y3, "LISTS", [("↑ ↓  j k", "row"), ("← →  h l", "column"), ("enter", "choose"), ("/", "filter"), ("esc", "close")], kw=12)
-    y3 = block(cols[2], y3, "MARKS", [("~  est.", "computed by aura, not charged"), ("n/a", "no source for this number"),
+    y3 = block(cols[2], y3, "MARKS", [("~  est.", "computed by muster, not charged"), ("n/a", "no source for this number"),
                                       ("$", "this tab pays per token"), ("! ✓ ✗", "needs you, done, failed"),
                                       ("● ◐ ○", "up, cold, down"), ("▲ ● ◇", "bypass, ask, plan")], kw=12)
     s.hline(38, 0, W - 1, "faint")

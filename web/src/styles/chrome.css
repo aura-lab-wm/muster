@@ -355,7 +355,7 @@
   flex-direction: column;
   gap: 13px;
   transform-origin: top right;
-  animation: aura-pop-in var(--dur-2) var(--ease-spring) backwards;
+  animation: muster-pop-in var(--dur-2) var(--ease-spring) backwards;
 }
 .app-pop.leaving { pointer-events: none; animation: drop-out var(--dur-1) var(--ease-snappy) both; }
 .ap-hd { display: flex; align-items: center; gap: 10px; font-size: 12.5px; font-weight: 600; letter-spacing: -.01em; color: var(--ink); }

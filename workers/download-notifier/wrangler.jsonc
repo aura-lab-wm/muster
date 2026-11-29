@@ -6,7 +6,7 @@
   "workers_dev": true,
   "kv_namespaces": [
     {
-      "binding": "AURA_DOWNLOAD_STATE",
+      "binding": "MUSTER_DOWNLOAD_STATE",
       "id": "886e05a90b6342a9abcd28377d179120"
     }
   ],
@@ -19,6 +19,6 @@
   "vars": {
     "FROM_EMAIL": "aura-downloads@auralab.sh",
     "TO_EMAIL": "antoniomastropaolo1@gmail.com",
-    "REPO_SLUG": "aura-lab-wm/project-aura-ai"
+    "REPO_SLUG": "aura-lab-wm/muster"
   }
 }

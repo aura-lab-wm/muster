@@ -1,20 +1,20 @@
 // The transient states, headless: skeletons while the API is held, the palette, the diff dialog, stacked toasts,
 // the needs-you bar with an Allow in flight and after a failed answer, the /menubar popover, and "Jump to latest".
-// The REAL `aura web` with the fake ACP agents (tests/fixtures/agent_acp.py permedit, e2e/perf-agent.py); the API is
+// The REAL `muster web` with the fake ACP agents (tests/fixtures/agent_acp.py permedit, e2e/perf-agent.py); the API is
 // delayed or failed with Playwright routes. Light and dark, 1440x900 (the popover 380x520).
-// Usage: cargo build -p aura && (cd web && npm ci && npm run build) && cargo build -p aura &&
+// Usage: cargo build -p muster && (cd web && npm ci && npm run build) && cargo build -p muster &&
 //        STATES_OUT=/abs/dir node web/e2e/states.mjs
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
-import { chooseLaunch, showSessionDetails, startAura, stopAura, chromePath, git, root, here, PY, until } from "./lib.mjs";
+import { chooseLaunch, showSessionDetails, startMuster, stopMuster, chromePath, git, root, here, PY, until } from "./lib.mjs";
 
-const OUT = process.env.STATES_OUT || fs.mkdtempSync(path.join(os.tmpdir(), "aura-states-"));
+const OUT = process.env.STATES_OUT || fs.mkdtempSync(path.join(os.tmpdir(), "muster-states-"));
 fs.mkdirSync(OUT, { recursive: true });
 const mkRepo = () => {
-  const r = fs.mkdtempSync(path.join(os.tmpdir(), "aura-states-repo-"));
+  const r = fs.mkdtempSync(path.join(os.tmpdir(), "muster-states-repo-"));
   git(r, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(r, "a.txt"), "one\n");
   git(r, "add", "-A");
@@ -23,13 +23,13 @@ const mkRepo = () => {
 };
 const start = async (argv) => {
   const cwd = mkRepo();
-  const a = await startAura({ cwd, stub: ["grok"], env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-states-home-")) }, args: ["--test-argv", `grok=${JSON.stringify(argv)}`] });
+  const a = await startMuster({ cwd, stub: ["grok"], env: { MUSTER_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "muster-states-home-")) }, args: ["--test-argv", `grok=${JSON.stringify(argv)}`] });
   return { ...a, cwd };
 };
 const fixture = path.join(root, "tests/fixtures/agent_acp.py");
 const perfAgent = path.join(here, "perf-agent.py");
 
-const post = (page, p, body) => page.evaluate(([p, body]) => fetch(`/api/v1${p}`, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) }).then((r) => r.json()), [p, body]);
+const post = (page, p, body) => page.evaluate(([p, body]) => fetch(`/api/v1${p}`, { method: "POST", headers: { "X-Muster": "1", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) }).then((r) => r.json()), [p, body]);
 const get = (page, p) => page.evaluate((p) => fetch(`/api/v1${p}`).then((r) => r.json()), p);
 const status = async (page, sid) => (await get(page, `/sessions/${sid}`)).status;
 const idle = (page, sid, turns) => until(async () => { const s = await get(page, `/sessions/${sid}`); return s.status === "idle" && s.turns.length >= turns; }, "idle");
@@ -60,7 +60,7 @@ const errors = [];
 const ctxFor = async (theme, viewport = { width: 1440, height: 900 }) => {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 2 });
   await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(A_URL).origin }).catch(() => undefined);
-  await ctx.addInitScript((t) => { try { localStorage.setItem("aura-theme", t); } catch { /* blocked */ } }, theme);
+  await ctx.addInitScript((t) => { try { localStorage.setItem("muster-theme", t); } catch { /* blocked */ } }, theme);
   return ctx;
 };
 const track = (page, label) => {
@@ -270,5 +270,5 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
-  for (const s of servers) stopAura(s.child);
+  for (const s of servers) stopMuster(s.child);
 }

@@ -1,5 +1,5 @@
 /* Setup, Accounts & Updates Studio (screens/Setup.tsx).
-   Matches AURA Neutral Graphite Dark & Light Studio aesthetic.
+   Matches Muster Neutral Graphite Dark & Light Studio aesthetic.
    Strictly uses semantic tokens from tokens.css and color-mix() — zero hardcoded color literals. */
 
 .su {

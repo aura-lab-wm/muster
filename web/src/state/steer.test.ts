@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AuraEvent } from "../api/types";
+import type { MusterEvent } from "../api/types";
 import { reduceAll } from "./events";
 import { composerMode, userLabel } from "./steer";
 
@@ -25,7 +25,7 @@ describe("steering is offered only where the agent can steer", () => {
 });
 
 describe("a steer that had to wait is labelled queued", () => {
-  const ev = (e: Record<string, unknown>, t: number) => ({ session: "s", t, ...e }) as AuraEvent;
+  const ev = (e: Record<string, unknown>, t: number) => ({ session: "s", t, ...e }) as MusterEvent;
   it("keeps Steer for a native steer and says Queued for one that waited for the turn to end", () => {
     const log = reduceAll("s", [
       ev({ type: "user_prompt", text: "go", steer: false }, 1),

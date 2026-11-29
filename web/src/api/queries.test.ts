@@ -4,11 +4,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { forgetInflight } from "./client";
 import { aheadFor, changesRetryDue, KEY, refreshMoneyDocs, staleFor, useDoctor, useMoney, useSession } from "./queries";
 import { queries } from "./query";
-import type { AuraEvent, WsMessage } from "./types";
+import type { MusterEvent, WsMessage } from "./types";
 
 afterEach(() => { vi.unstubAllGlobals(); forgetInflight(); queries.clear(); });
 
-const ev = (type: string, session = "s1"): WsMessage => ({ type: "event", session, seq: 1, event: { type, t: 1 } as unknown as AuraEvent });
+const ev = (type: string, session = "s1"): WsMessage => ({ type: "event", session, seq: 1, event: { type, t: 1 } as unknown as MusterEvent });
 
 describe("what a server message makes stale", () => {
   const agent = () => "claude";

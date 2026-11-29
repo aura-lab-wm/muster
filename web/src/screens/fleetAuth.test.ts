@@ -6,7 +6,7 @@ import { authPill, authSub } from "./Fleet";
 const agy = (over: Partial<LaunchAccount> = {}): LaunchAccount => ({
   agent: "agy", build: "default", provider: "google", provider_label: "Google", kind: "unknown",
   label: "sign-in not checked", account: null, source: "", note: "", state: "unknown",
-  state_reason: "Antigravity keeps its sign-in outside the files Partita reads; a session shows whether it is signed in",
+  state_reason: "Antigravity keeps its sign-in outside the files Muster reads; a session shows whether it is signed in",
   fix: null, ...over,
 });
 

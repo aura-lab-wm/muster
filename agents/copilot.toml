@@ -25,7 +25,7 @@ proof = "PROVEN 2026-11-14: `copilot --help` lists --acp (Start as Agent Client 
 path = "~/.copilot/mcp-config.json"
 format = "json-mcpServers"
 
-# What Copilot loads into its context window by itself, for aura's fill-in (aura_core::ctxderive).
+# What Copilot loads into its context window by itself, for muster's fill-in (muster_core::ctxderive).
 [context]
 memory_user = ["~/.copilot/copilot-instructions.md"]
 memory_project = ["AGENTS.md", "root:CLAUDE.md", "root:GEMINI.md", "root:.github/copilot-instructions.md", ".github/instructions/**/*.instructions.md"]
@@ -34,4 +34,4 @@ skills = [".github/skills", ".claude/skills", "~/.copilot/skills", "~/.claude/sk
 agents = [".github/agents", "~/.copilot/agents"]
 commands = [".claude/commands", "~/.claude/commands"]
 compaction_ratio = 0.8
-proof = "PROVEN 2026-11-16 from Copilot CLI 0.0.400 (pkg index.js): the /help custom-instructions list (CLAUDE.md, GEMINI.md, AGENTS.md in git root & cwd, .github/instructions/**/*.instructions.md in git root & cwd, .github/copilot-instructions.md, $HOME/.copilot/copilot-instructions.md), the skill roots (.github/skills, .claude/skills, ~/.copilot/skills, ~/.claude/skills), commands (.claude/commands, ~/.claude/commands), agents (.github/agents, ~/.copilot/agents), backgroundCompactionThreshold 0.8. INFERRED: whether CLAUDE.md, GEMINI.md and copilot-instructions.md are read at the git root or in the cwd (aura reads the root)."
+proof = "PROVEN 2026-11-16 from Copilot CLI 0.0.400 (pkg index.js): the /help custom-instructions list (CLAUDE.md, GEMINI.md, AGENTS.md in git root & cwd, .github/instructions/**/*.instructions.md in git root & cwd, .github/copilot-instructions.md, $HOME/.copilot/copilot-instructions.md), the skill roots (.github/skills, .claude/skills, ~/.copilot/skills, ~/.claude/skills), commands (.claude/commands, ~/.claude/commands), agents (.github/agents, ~/.copilot/agents), backgroundCompactionThreshold 0.8. INFERRED: whether CLAUDE.md, GEMINI.md and copilot-instructions.md are read at the git root or in the cwd (muster reads the root)."

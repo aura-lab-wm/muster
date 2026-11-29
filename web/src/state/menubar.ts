@@ -82,8 +82,8 @@ export function menubarModel(sessions: SessionRow[], logs: Record<string, Sessio
 export type ShellKind = "desktop" | "browser";
 
 /** The desktop app marks its popover page with this flag (a fixed initialization script, not IPC). */
-export function shellKind(w: { __auraShell?: unknown }): ShellKind {
-  return w.__auraShell === "desktop" ? "desktop" : "browser";
+export function shellKind(w: { __musterShell?: unknown }): ShellKind {
+  return w.__musterShell === "desktop" ? "desktop" : "browser";
 }
 
 export const isCanonicalUuid = (s: string): boolean => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(s);

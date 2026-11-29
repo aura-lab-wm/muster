@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { PermOption } from "../api/types";
-import markUrl from "../assets/aura-mark-on-chrome.svg";
+import markUrl from "../assets/muster-mark-on-chrome.svg";
 import { BrandIcon } from "../components/BrandIcon";
 import { ToastStack } from "../components/Toasts";
 import { Chip, Meter } from "../components/ui";
@@ -19,7 +19,7 @@ import { cashOf } from "../state/weekly";
 import { sessionAccount } from "../state/accounts";
 import { useTheme } from "../theme";
 
-const shell = shellKind(window as unknown as { __auraShell?: unknown });
+const shell = shellKind(window as unknown as { __musterShell?: unknown });
 const visit = (href: string) => window.location.assign(href);
 
 /** How long a pressed popover button shows its pending label (the desktop shell hides the popover on its own). */
@@ -166,7 +166,7 @@ function Popover() {
       <header className="chrome mb-head">
         <div className="brand">
           <img src={markUrl} alt="" />
-          <span>Partita</span>
+          <span>Muster</span>
         </div>
         {!conn ? (
           <div className="crumb" role="status">reconnecting…</div>
@@ -182,7 +182,7 @@ function Popover() {
             className="mb-hbtn"
             disabled={nav.going !== null}
             aria-busy={nav.going === "app" || undefined}
-            title="Open Partita window"
+            title="Open Muster window"
             onClick={() => nav.go("app", openHref(shell))}
           >
             {nav.going === "app" ? "Opening…" : "Open Window"}
@@ -200,7 +200,7 @@ function Popover() {
         </div>
       </header>
 
-      <main className="mb-body" aria-label="Partita sessions">
+      <main className="mb-body" aria-label="Muster sessions">
         {model.requests.length > 0 && (
           <section className="mb-sec need" aria-label="Needs you">
             <h2 className="lbl attn"><span>Needs you</span><b>{model.requests.length}</b></h2>

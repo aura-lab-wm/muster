@@ -886,9 +886,9 @@
   border-radius: 50%;
   border: 2px solid color-mix(in srgb, var(--on-accent) 30%, transparent);
   border-top-color: var(--on-accent);
-  animation: aura-spin .7s linear infinite;
+  animation: muster-spin .7s linear infinite;
 }
-@keyframes aura-spin { to { transform: rotate(360deg); } }
+@keyframes muster-spin { to { transform: rotate(360deg); } }
 
 .canvas-meta {
   display: flex;

@@ -13,7 +13,7 @@ import {
 } from "../state/appearance";
 import { Charged } from "./Charged";
 import { useEscape, useExit } from "./overlay";
-import markUrl from "../assets/aura-mark-on-chrome.svg";
+import markUrl from "../assets/muster-mark-on-chrome.svg";
 import { go, href, type Screen } from "../route";
 import { preloadScreen } from "../screens/lazy";
 import type { UpdateStatusDoc } from "../api/types";
@@ -140,7 +140,7 @@ function RadioRow<T extends string>({
   );
 }
 
-/** Signature dashed-ring dial echoing the AURA circuit mark; core reflects System / Light / Dark. */
+/** Signature dashed-ring dial echoing the Muster circuit mark; core reflects System / Light / Dark. */
 function AppearanceGlyph({ mode }: { mode: ThemeMode }) {
   return (
     <svg width="16" height="16" viewBox="0 0 18 18" fill="none" aria-hidden="true">
@@ -200,14 +200,14 @@ function AppearanceControl() {
         title="Appearance"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-controls={shown.value ? "aura-appearance" : undefined}
+        aria-controls={shown.value ? "muster-appearance" : undefined}
         onClick={() => (open ? close(true) : setOpen(true))}
       >
         <AppearanceGlyph mode={appearance.theme} />
       </button>
       {shown.value && (
         <div
-          id="aura-appearance"
+          id="muster-appearance"
           role="dialog"
           aria-label="Appearance"
           className={`app-pop${shown.leaving ? " leaving" : ""}`}
@@ -254,9 +254,9 @@ export const Chrome = memo(function Chrome(p: {
   return (
     <header className="chrome">
       <div className="chrome-left">
-        <a className="brand" href={href("sessions")} aria-label="Partita, sessions">
+        <a className="brand" href={href("sessions")} aria-label="Muster, sessions">
           <img src={markUrl} alt="" />
-          <span className="brand-word">Partita</span>
+          <span className="brand-word">Muster</span>
         </a>
         <span className="chrome-trace" aria-hidden="true" />
         <nav className="nav" aria-label="Screens">

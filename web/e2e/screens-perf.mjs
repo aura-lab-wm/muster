@@ -64,7 +64,7 @@ async function open(browser, url, wait) {
   if (CPU > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: CPU });
   return { ctx, page, errors, cdp };
 }
-const post = (page, p, body) => page.evaluate(([p, body]) => fetch(`/api/v1${p}`, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) }).then((r) => r.json()), [p, body]);
+const post = (page, p, body) => page.evaluate(([p, body]) => fetch(`/api/v1${p}`, { method: "POST", headers: { "X-Muster": "1", "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) }).then((r) => r.json()), [p, body]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Stream one golden turn into the idle qwen session (s4); returns the React commits and renders meanwhile. */
@@ -166,7 +166,7 @@ try {
     // a fresh mock per run: the streamed turns and their state start from the same place every time
     const port = await freePort();
     const child = spawn(process.execPath, [MOCK], { env: { ...process.env, MOCK_PORT: String(port) }, stdio: ["ignore", "pipe", "inherit"] });
-    await new Promise((res, rej) => { child.stdout.on("data", (d) => /aura mock on/.test(String(d)) && res()); child.on("exit", (c) => rej(new Error(`mock exited ${c}`))); setTimeout(() => rej(new Error("mock did not start")), 15000); });
+    await new Promise((res, rej) => { child.stdout.on("data", (d) => /muster mock on/.test(String(d)) && res()); child.on("exit", (c) => rej(new Error(`mock exited ${c}`))); setTimeout(() => rej(new Error("mock did not start")), 15000); });
     try { runs.push(await once(browser, `http://127.0.0.1:${port}`)); } finally { try { process.kill(child.pid, "SIGTERM"); } catch { /* gone */ } }
   }
 } finally {

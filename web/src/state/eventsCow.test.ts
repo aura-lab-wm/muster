@@ -1,15 +1,15 @@
 // The reducer clones on write: an event copies only the tail it touches, and a state it was given is never edited.
 import { describe, expect, it } from "vitest";
-import type { AuraEvent } from "../api/types";
+import type { MusterEvent } from "../api/types";
 import { applyBatch, initSession, reduceAll, reduceEvent } from "./events";
 import { shareState } from "./share";
 
-const E = (e: Record<string, unknown>): AuraEvent => e as unknown as AuraEvent;
+const E = (e: Record<string, unknown>): MusterEvent => e as unknown as MusterEvent;
 let clock = 0;
-const ev = (e: Record<string, unknown>): AuraEvent => E({ t: (clock += 10), ...e });
+const ev = (e: Record<string, unknown>): MusterEvent => E({ t: (clock += 10), ...e });
 
 /** Every kind of event the reducer handles, over two turns, with a note that carries an older turn number. */
-function script(): AuraEvent[] {
+function script(): MusterEvent[] {
   clock = 0;
   return [
     ev({ type: "session_started", agent: "claude", build: "b", route: "r", model_reported: "claude-opus-5", capabilities: {} }),
@@ -56,7 +56,7 @@ function deepFreeze<T>(x: T, seen = new Set<unknown>()): T {
   return Object.freeze(x);
 }
 
-const seqd = (evs: AuraEvent[], from = 1) => evs.map((event, i) => ({ seq: from + i, event }));
+const seqd = (evs: MusterEvent[], from = 1) => evs.map((event, i) => ({ seq: from + i, event }));
 
 describe("copy-on-write reduction", () => {
   it("never edits the state it is given: every event reduces a deeply frozen state", () => {
@@ -123,7 +123,7 @@ describe("copy-on-write reduction", () => {
 describe("replaying a long transcript", () => {
   it("stays linear: tens of thousands of events with hundreds of turns take milliseconds, not seconds", () => {
     clock = 0;
-    const evs: AuraEvent[] = [ev({ type: "session_started", agent: "claude", build: "b", route: "r", model_reported: "m", capabilities: {} })];
+    const evs: MusterEvent[] = [ev({ type: "session_started", agent: "claude", build: "b", route: "r", model_reported: "m", capabilities: {} })];
     for (let k = 0; k < 800; k++) {
       evs.push(ev({ type: "user_prompt", text: `p${k}` }));
       for (let i = 0; i < 30; i++) {

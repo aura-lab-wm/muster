@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AuraEvent } from "../api/types";
+import type { MusterEvent } from "../api/types";
 import { initSession, reduceEvent, type SessionState } from "./events";
 import { inboxOf } from "./inbox";
 import { isCanonicalUuid, menubarModel, openHref, quitHref, quitLabel, shellKind } from "./menubar";
@@ -14,7 +14,7 @@ const row = (id: string, o: Partial<SessionRow> = {}): SessionRow => ({
   context: null, cost: null, started_at: "2026-11-15T10:00:00Z", turns: 1, title: `task ${id.slice(0, 2)}`, ...o,
 });
 const ask = (s: SessionState, id: string, t: number, options = ["allow_once", "reject_once"]): SessionState =>
-  reduceEvent(s, { type: "permission_request", t, id, tool: "run", title: `rm ${id}`, options } as AuraEvent);
+  reduceEvent(s, { type: "permission_request", t, id, tool: "run", title: `rm ${id}`, options } as MusterEvent);
 
 describe("menubar model", () => {
   const sessions = [
@@ -79,9 +79,9 @@ describe("where the popover's buttons go", () => {
     expect(quitHref("browser")).toBeNull();
   });
   it("knows the desktop shell only by its fixed flag", () => {
-    expect(shellKind({ __auraShell: "desktop" })).toBe("desktop");
+    expect(shellKind({ __musterShell: "desktop" })).toBe("desktop");
     expect(shellKind({})).toBe("browser");
-    expect(shellKind({ __auraShell: true })).toBe("browser");
+    expect(shellKind({ __musterShell: true })).toBe("browser");
   });
 });
 

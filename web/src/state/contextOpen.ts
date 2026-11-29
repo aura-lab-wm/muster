@@ -7,7 +7,7 @@ export interface Opener { assign: (href: string) => void; open: (url: string, na
 
 export const contextOpener = (kind: ShellKind, w: Opener) => (session: string): void => {
   if (kind === "desktop" && isCanonicalUuid(session)) { w.assign(`/desktop/context?session=${session}`); return; }
-  w.open(`/#/context/${encodeURIComponent(session)}`, `aura-context-${session}`, "popup,width=1280,height=860");
+  w.open(`/#/context/${encodeURIComponent(session)}`, `muster-context-${session}`, "popup,width=1280,height=860");
 };
 
 /** The real window. */

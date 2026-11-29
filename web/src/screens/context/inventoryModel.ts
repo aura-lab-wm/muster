@@ -9,7 +9,7 @@ export const groups = [
 ] as const;
 export type Group = (typeof groups)[number];
 type ListDoc = Extract<ContextItemDoc, { kind: "skills" | "agents" | "commands" }>;
-export type Origin = "aura" | "agent" | "none" | undefined;
+export type Origin = "muster" | "agent" | "none" | undefined;
 
 export interface InventoryRow {
   key: string;
@@ -31,7 +31,7 @@ export function snapshotCount(view: ContextView | null, key: Group["key"]): numb
   }
   if (key === "mcp") {
     // Older snapshots lack section origins. A missing token breakdown alone says nothing about the server list.
-    if (!latest.mcp.servers.length && !view.origins?.mcp && view.origin === "aura") return null;
+    if (!latest.mcp.servers.length && !view.origins?.mcp && view.origin === "muster") return null;
     return latest.mcp.servers.length;
   }
   return latest[key === "commands" ? "slash_commands" : key]?.count ?? null;
@@ -47,7 +47,7 @@ export function inventoryRows(view: ContextView | null, group: Group, doc: ListD
   if (group.key === "memory") {
     rows = (latest?.memory_files ?? []).map((f) => ({
       lookup: f.path, name: f.path.split(/[\\/]/).pop() || f.path, path: f.path,
-      source: f.kind, value: f.tokens || (view?.origins?.memory === "aura" ? 0 : null),
+      source: f.kind, value: f.tokens || (view?.origins?.memory === "muster" ? 0 : null),
     }));
   } else if (group.key === "mcp") {
     rows = (latest?.mcp.servers ?? []).map((s) => ({

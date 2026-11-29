@@ -352,7 +352,7 @@ mod tests {
             agent: "Codex".into(),
             tool: "bash".into(),
             title: "npm test".into(),
-            cwd: Some("/Users/me/Projects/aura-ai".into()),
+            cwd: Some("/Users/me/Projects/muster".into()),
             options: vec![
                 "allow_once".into(),
                 "allow_always".into(),
@@ -460,8 +460,8 @@ mod tests {
     #[test]
     fn the_banner_says_which_agent_wants_what_and_where() {
         let (title, body) = message(&req("s1", "p1"), Some("/Users/me"));
-        assert_eq!(title, "Partita");
-        assert_eq!(body, "Codex wants to run npm test in ~/Projects/aura-ai");
+        assert_eq!(title, "Muster");
+        assert_eq!(body, "Codex wants to run npm test in ~/Projects/muster");
     }
 
     #[test]
@@ -590,7 +590,7 @@ mod tests {
         assert!(!body.contains('\u{202e}'));
         assert_eq!(
             body,
-            "Codex wants to run open invoicetxt.exe in /Users/me/Projects/aura-ai"
+            "Codex wants to run open invoicetxt.exe in /Users/me/Projects/muster"
         );
         assert!(!shown_exactly(&r));
         assert!(banner_options(&r).is_empty());
@@ -684,7 +684,7 @@ mod tests {
         let r = with("prune_all", "build");
         assert_eq!(
             message(&r, Some("/Users/me")).1,
-            "Codex wants to use prune_all: build in ~/Projects/aura-ai"
+            "Codex wants to use prune_all: build in ~/Projects/muster"
         );
         // the name is agent text: a hidden character in it also leaves only Open
         assert!(shown_exactly(&r));

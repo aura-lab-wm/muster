@@ -1,3 +1,4 @@
+import "./state/legacyStorage";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource/geist-sans/latin-400.css";

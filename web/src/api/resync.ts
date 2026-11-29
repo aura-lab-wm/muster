@@ -4,7 +4,7 @@ import type { SessionSummary } from "./types";
 
 /**
  * Every running session whose log is held: events may have been missed while the socket was down, and a session run
- * by another process (an `aura run` in a terminal) gets its events only this way. And the open session when it has
+ * by another process (an `muster run` in a terminal) gets its events only this way. And the open session when it has
  * ended, until one replay of it has caught up past its end: an ended session's transcript cannot grow, so after that
  * there is nothing more to ask for, every 15 s, until the socket drops (then the caller starts a new `done` and it is
  * replayed once more).

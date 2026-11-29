@@ -87,7 +87,7 @@ const SERVICES: Record<string, string> = {
   meter: "meter",
 };
 
-/** Local AURA services & companion tools (`agent-patcher`, `hub`, `meter_front_door`). */
+/** Local Muster services & companion tools (`agent-patcher`, `hub`, `meter_front_door`). */
 export function serviceBrand(id: string | null | undefined): Brand | null {
   const k = id ? SERVICES[id.trim().toLowerCase()] : undefined;
   return k ? mk(k) : null;

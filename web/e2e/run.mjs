@@ -1,16 +1,16 @@
-// End to end, headless: the REAL `aura web --port 0` with a fake ACP agent (tests/fixtures/agent_acp.py,
+// End to end, headless: the REAL `muster web --port 0` with a fake ACP agent (tests/fixtures/agent_acp.py,
 // mode permedit) handed to the server per child. Start screen -> session -> "You" line and streaming ->
 // permission in Needs you -> Allow once -> turn end -> Changes -> Undo turn -> file restored on disk.
-// Usage: cargo build -p aura && (cd web && npm ci && npm run build) && cargo build -p aura && node web/e2e/run.mjs
+// Usage: cargo build -p muster && (cd web && npm ci && npm run build) && cargo build -p muster && node web/e2e/run.mjs
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
-import { chooseLaunch, showSessionDetails, shots, launch, startAura, stopAura, closeSession, shot, api, until, git, root, PY } from "./lib.mjs";
+import { chooseLaunch, showSessionDetails, shots, launch, startMuster, stopMuster, closeSession, shot, api, until, git, root, PY } from "./lib.mjs";
 
-const repo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
-const home = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-"));
-const userHome = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-")); // no session yet: the folder to offer
+const repo = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-repo-"));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-home-"));
+const userHome = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-user-")); // no session yet: the folder to offer
 git(repo, "init", "-q", "-b", "main");
 fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
 git(repo, "add", "-A");
@@ -20,17 +20,17 @@ const fixture = path.join(root, "tests/fixtures/agent_acp.py");
 const startArgs = {
   cwd: repo,
   stub: ["grok"], // a runner with no agent installed still gets an enabled Grok card
-  env: { AURA_HOME: home, HOME: userHome, USERPROFILE: userHome },
+  env: { MUSTER_HOME: home, HOME: userHome, USERPROFILE: userHome },
   args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, "permedit", "", "grok-4.7"])}`],
 };
-const aura = await startAura(startArgs);
-let current = aura;
-console.log("aura web pid", aura.pid, "->", aura.url.replace(/t=.*/, "t=<token>"));
+const muster = await startMuster(startArgs);
+let current = muster;
+console.log("muster web pid", muster.pid, "->", muster.url.replace(/t=.*/, "t=<token>"));
 const { browser, page, errors } = await launch();
 const step = (s) => console.log("step:", s);
 try {
   step("open the printed URL");
-  await page.goto(aura.url, { waitUntil: "networkidle" });
+  await page.goto(muster.url, { waitUntil: "networkidle" });
   assert.equal(new URL(page.url()).search, "", "the token is gone from the address bar");
   await page.getByRole("button", { name: /New session/ }).first().click();
 
@@ -127,17 +127,17 @@ try {
   await page.waitForTimeout(400);
   await shot(page, "06-undone.png");
 
-  step("restart aura web on the same home: the finished session still reads, and looks ended");
+  step("restart muster web on the same home: the finished session still reads, and looks ended");
   await closeSession(page, sid); // its end is recorded before the (on Windows forced) stop
   // A page left on a server that stops must not fire requests at it (Windows CI caught one as ERR_CONNECTION_REFUSED):
   // once the page knows its server is gone ("reconnecting…"), coming back to the window (focus) re-reads nothing; only
   // the socket's reconnect probe (its first one 500 ms after the close) may knock.
-  const deadOrigin = new URL(aura.url).origin;
+  const deadOrigin = new URL(muster.url).origin;
   const toDead = [];
   const onDead = (r) => { if (r.url().startsWith(deadOrigin) && !r.url().includes("/ws")) toDead.push(`${r.method()} ${new URL(r.url()).pathname}`); };
   page.on("request", onDead);
-  const exited = new Promise((r) => aura.child.once("exit", r));
-  stopAura(aura.child);
+  const exited = new Promise((r) => muster.child.once("exit", r));
+  stopMuster(muster.child);
   await exited;
   await page.getByText("reconnecting…").waitFor();
   await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
@@ -145,7 +145,7 @@ try {
   page.off("request", onDead);
   assert.deepEqual(toDead, [], "no request to the stopped server while it is gone");
   await page.goto("about:blank"); // the socket's probes stop with the page while the server restarts
-  current = await startAura(startArgs);
+  current = await startMuster(startArgs);
   await page.goto(`${current.url}#/sessions/${sid}`, { waitUntil: "networkidle" });
   const t3 = page.getByRole("region", { name: "Transcript" });
   await t3.getByText("edit the file").waitFor();
@@ -168,7 +168,7 @@ try {
   await rail1.getByText("edit the file").first().waitFor();
   await showSessionDetails(page);
   await page.locator("summary", { hasText: "Events" }).click();
-  await page.getByText(/partita sessions show/).waitFor();
+  await page.getByText(/muster sessions show/).waitFor();
   await page.getByText("Last turn", { exact: true }).waitFor();
   await shot(page, "07-after-restart.png");
   await page.getByRole("button", { name: /^Start again on/ }).click();
@@ -176,13 +176,13 @@ try {
 
   // ---- review fixes: several pending requests, Changes after a shell edit, narrow Close, palette Close, Fleet table ----
   const second = (mode) => {
-    const r = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
-    const h = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-"));
+    const r = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-repo-"));
+    const h = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-home-"));
     git(r, "init", "-q", "-b", "main");
     fs.writeFileSync(path.join(r, "a.txt"), "one\n");
     git(r, "add", "-A");
     git(r, "commit", "-q", "-m", "init");
-    return { cwd: r, stub: ["grok"], env: { AURA_HOME: h }, args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, mode, "", "grok-4.7"])}`] };
+    return { cwd: r, stub: ["grok"], env: { MUSTER_HOME: h }, args: ["--test-argv", `grok=${JSON.stringify([PY, fixture, mode, "", "grok-4.7"])}`] };
   };
   const startGrok = async (prompt) => {
     await page.getByRole("button", { name: /New session/ }).first().click();
@@ -203,11 +203,11 @@ try {
     await page.getByRole("button", { name: /^Send/ }).click();
     return id;
   };
-  const stopCurrent = async () => { await page.goto("about:blank"); const ex = new Promise((r) => current.child.once("exit", r)); stopAura(current.child); await ex; };
+  const stopCurrent = async () => { await page.goto("about:blank"); const ex = new Promise((r) => current.child.once("exit", r)); stopMuster(current.child); await ex; };
 
   step("Previous and Next keep the exact request across sessions with two permissions each");
   await stopCurrent();
-  current = await startAura(second("permpair"));
+  current = await startMuster(second("permpair"));
   await page.goto(current.url, { waitUntil: "networkidle" });
   {
     const first = await startGrok("request two permissions in the first session");
@@ -259,7 +259,7 @@ try {
   step("two pending permission requests: both reachable, the shortcut answers the one shown");
   await stopCurrent();
   const bArgs = second("permedit");
-  current = await startAura(bArgs);
+  current = await startMuster(bArgs);
   await page.goto(current.url, { waitUntil: "networkidle" });
   const s1 = await startGrok("edit the first file");
   await page.locator("[data-perm]").first().waitFor();
@@ -367,7 +367,7 @@ try {
   step("a shell-edit turn (no structured diff) shows its file and Undo after turn_end, with no remount");
   await stopCurrent();
   const shellCfg = second("shelledit");
-  current = await startAura(shellCfg);
+  current = await startMuster(shellCfg);
   await page.goto(current.url, { waitUntil: "networkidle" });
   const s3 = await startGrok("edit by shell");
   await until(async () => { const d = await api(page, `/sessions/${s3}`); return d.status === "idle" && d.turns.length === 1; }, "the shell-edit turn to end");
@@ -393,7 +393,7 @@ try {
 
   step("menu bar popover: the pending request is listed at /menubar and Allow once resolves it");
   await stopCurrent();
-  current = await startAura(second("permedit"));
+  current = await startMuster(second("permedit"));
   await page.goto(current.url, { waitUntil: "networkidle" });
   const s4 = await startGrok("edit for the popover");
   await until(async () => (await api(page, `/sessions/${s4}`)).status === "waiting", "the session waiting on a permission request");
@@ -415,11 +415,11 @@ try {
   const over = await pop.evaluate(() => ({ w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight, bw: document.body.scrollWidth }));
   assert.ok(over.w <= 380 && over.bw <= 380 && over.h <= 520, `the popover never scrolls or overflows: ${JSON.stringify(over)}`);
   await shot(pop, "12-menubar-needs-you.png");
-  await pop.evaluate(() => localStorage.setItem("aura-theme", "dark"));
+  await pop.evaluate(() => localStorage.setItem("muster-theme", "dark"));
   await pop.reload({ waitUntil: "networkidle" });
   await need4.waitFor();
   await shot(pop, "12b-menubar-needs-you-dark.png");
-  await pop.evaluate(() => localStorage.setItem("aura-theme", "light"));
+  await pop.evaluate(() => localStorage.setItem("muster-theme", "light"));
   await pop.reload({ waitUntil: "networkidle" });
   await need4.waitFor();
   await need4.getByRole("button", { name: "Allow once" }).click();
@@ -428,7 +428,7 @@ try {
   await live4.getByRole("button", { name: /edit for the popover/ }).waitFor();
   await shot(pop, "13-menubar-live.png");
   step("a request that reuses an answered id (perm-1 again on the next turn) is shown, not hidden for good");
-  await page.evaluate((id) => fetch(`/api/v1/sessions/${id}/prompt`, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify({ text: "edit again" }) }), s4);
+  await page.evaluate((id) => fetch(`/api/v1/sessions/${id}/prompt`, { method: "POST", headers: { "X-Muster": "1", "Content-Type": "application/json" }, body: JSON.stringify({ text: "edit again" }) }), s4);
   await until(async () => (await api(page, `/sessions/${s4}`)).status === "waiting", "the second turn waiting on perm-1 again");
   await need4.waitFor(); // the popover answered perm-1 a moment ago: the new perm-1 must show
   await need4.getByRole("button", { name: "Allow once" }).click();
@@ -453,7 +453,7 @@ try {
 
   step("menu bar popover in the desktop app: its buttons ask the shell for the exact /desktop/... paths");
   const dpop = await page.context().newPage();
-  await dpop.addInitScript(() => { window.__auraShell = "desktop"; });
+  await dpop.addInitScript(() => { window.__musterShell = "desktop"; });
   await dpop.setViewportSize({ width: 380, height: 520 });
   await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
   await dpop.getByRole("button", { name: /^Quit \(stops 1 session\)$/ }).waitFor();
@@ -464,24 +464,24 @@ try {
   await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
   await nav(dpop.getByRole("button", { name: /New session/i }).last());
   await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
-  await nav(dpop.getByRole("button", { name: /Open Window|Open Partita|Open AURA|Open aura-ai/i }));
+  await nav(dpop.getByRole("button", { name: /Open Window|Open Muster|Open Muster|Open muster/i }));
   assert.ok(asked.includes(`/desktop/open?session=${s4}`), `Open on a live session asks for it by id: ${asked}`);
   assert.ok(asked.includes("/desktop/open?view=start"), `New session asks for the Start screen: ${asked}`);
-  assert.ok(asked.includes("/desktop/open"), `Open aura-ai asks to open: ${asked}`);
+  assert.ok(asked.includes("/desktop/open"), `Open muster asks to open: ${asked}`);
   await dpop.close();
   assert.deepEqual(popErrors, [], "no console errors in the popover");
 
   step("context window: Claude's own breakdown, Grok, Codex and a session before its first turn in the same layout, the Claude status line under the composer");
   await stopCurrent();
-  const cxRepo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-repo-"));
+  const cxRepo = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-repo-"));
   git(cxRepo, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(cxRepo, "a.txt"), "one\n");
-  // what Grok loads by itself and does not report: aura fills it in from Grok's conventions
+  // what Grok loads by itself and does not report: muster fills it in from Grok's conventions
   fs.writeFileSync(path.join(cxRepo, "AGENTS.md"), "# Project rules\n\nAnswer briefly.\n");
   git(cxRepo, "add", "-A");
   git(cxRepo, "commit", "-q", "-m", "init");
-  const cxUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
-  const cxHome = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-"));
+  const cxUser = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-user-"));
+  const cxHome = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-home-"));
   fs.mkdirSync(path.join(cxUser, ".claude"), { recursive: true });
   fs.mkdirSync(path.join(cxUser, ".grok", "skills", "commit"), { recursive: true });
   fs.writeFileSync(path.join(cxUser, ".grok", "skills", "commit", "SKILL.md"), "---\nname: commit\ndescription: write the commit message\n---\n");
@@ -496,10 +496,10 @@ try {
   fs.writeFileSync(path.join(cxUser, ".claude.json"), JSON.stringify({ projects: { [ccKey(cxRepo)]: { hasTrustDialogAccepted: true } } }));
   const slCmd = `"${PY}" "${path.join(root, "tests/fixtures/statusline_cmd.py")}" echo`;
   fs.writeFileSync(path.join(cxUser, ".claude", "settings.json"), JSON.stringify({ statusLine: { type: "command", command: slCmd, refreshInterval: 1 } }));
-  current = await startAura({
+  current = await startMuster({
     cwd: cxRepo,
     stub: ["claude", "grok", "codex"],
-    env: { AURA_HOME: cxHome, HOME: cxUser, USERPROFILE: cxUser },
+    env: { MUSTER_HOME: cxHome, HOME: cxUser, USERPROFILE: cxUser },
     args: [
       "--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctx", ""])}`,
       "--test-argv", `grok=${JSON.stringify([PY, fixture, "turn", "", "grok-4.7"])}`,
@@ -508,7 +508,7 @@ try {
   });
   await page.goto(current.url, { waitUntil: "networkidle" });
   const cxOrigin = new URL(current.url).origin;
-  const post = (p, body) => page.evaluate(([p, body]) => fetch(p, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) })
+  const post = (p, body) => page.evaluate(([p, body]) => fetch(p, { method: "POST", headers: { "X-Muster": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) })
     .then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) })), [p, body]);
   const startOne = async (agent, prompt = true) => {
     const r = await post("/api/v1/sessions", { agent, cwd: fs.realpathSync.native(cxRepo), permission: "bypass" });
@@ -524,10 +524,10 @@ try {
   const gid = await startOne("grok");
   await until(async () => (await api(page, `/sessions/${gid}/context`)).series.length > 0, "Grok's growth series after its first turn");
   const gview = await api(page, `/sessions/${gid}/context`);
-  assert.equal(gview.origin, "aura", "Grok's view is built by aura");
-  // Grok reports no memory files or skills; aura fills them from Grok's documented places and says so
-  assert.ok(!gview.not_reported.includes("memory_files"), `aura fills Grok's memory files: ${gview.not_reported}`);
-  assert.equal(gview.origins?.memory, "aura", `the memory section's source: ${JSON.stringify(gview.origins)}`);
+  assert.equal(gview.origin, "muster", "Grok's view is built by muster");
+  // Grok reports no memory files or skills; muster fills them from Grok's documented places and says so
+  assert.ok(!gview.not_reported.includes("memory_files"), `muster fills Grok's memory files: ${gview.not_reported}`);
+  assert.equal(gview.origins?.memory, "muster", `the memory section's source: ${JSON.stringify(gview.origins)}`);
   assert.ok(gview.latest.memory_files.some((f) => f.path.endsWith("AGENTS.md")), `the repo's AGENTS.md: ${JSON.stringify(gview.latest.memory_files)}`);
   assert.equal(gview.latest.skills?.count, 1, "the user's Grok skill");
 
@@ -565,12 +565,12 @@ try {
   const tabSel = (name) => page.locator("[data-testid=readout] [role=tab]").filter({ hasText: name });
   const ctxPanel = page.getByTestId("context-panel");
   const scrollTop = () => page.evaluate(() => Math.round(document.querySelector(".sx-scroll").getBoundingClientRect().top));
-  const setTheme = async (t) => { await page.evaluate((x) => { try { localStorage.setItem("aura-theme", x); } catch { /* none */ } }, t); await page.reload({ waitUntil: "networkidle" }); await tapeBar.waitFor(); };
+  const setTheme = async (t) => { await page.evaluate((x) => { try { localStorage.setItem("muster-theme", x); } catch { /* none */ } }, t); await page.reload({ waitUntil: "networkidle" }); await tapeBar.waitFor(); };
   const measured = [];
   for (const [w, h] of [[1280, 860], [1512, 900]]) {
     for (const theme of ["light", "dark"]) {
       await page.setViewportSize({ width: w, height: h });
-      await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); } catch { /* none */ } });
+      await page.evaluate(() => { try { localStorage.setItem("muster-right-tab", "session"); } catch { /* none */ } });
       await setTheme(theme);
       const at = `${w}x${h} ${theme}`;
       await showSessionDetails(page);
@@ -629,14 +629,14 @@ try {
     // every check of this block is collected, so a failing run names all of them
     const failed = [];
     const check = (ok, what) => { if (!ok) failed.push(what); };
-    const rRepo = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-rail-repo-"));
+    const rRepo = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-rail-repo-"));
     git(rRepo, "init", "-q", "-b", "main");
     fs.writeFileSync(path.join(rRepo, "a.txt"), "one\n");
     git(rRepo, "add", "-A");
     git(rRepo, "commit", "-q", "-m", "init");
-    const rUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-rail-user-"));
-    const rAura = await startAura({
-      cwd: rRepo, stub: ["grok"], env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-rail-home-")), HOME: rUser, USERPROFILE: rUser },
+    const rUser = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-rail-user-"));
+    const rMuster = await startMuster({
+      cwd: rRepo, stub: ["grok"], env: { MUSTER_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-rail-home-")), HOME: rUser, USERPROFILE: rUser },
       args: ["--test-argv", `grok=${JSON.stringify([PY, path.join(root, "web/e2e/perf-agent.py"), "perf"])}`],
     });
     const rCtx = await browser.newContext({ viewport: { width: 1920, height: 900 } });
@@ -660,8 +660,8 @@ try {
       });
       const rp = await rCtx.newPage();
       rp.on("pageerror", (e) => rErrors.push(String(e)));
-      await rp.goto(rAura.url, { waitUntil: "networkidle" });
-      const rPost = (p, body) => rp.evaluate(([p, body]) => fetch(p, { method: "POST", headers: { "X-Aura": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()), [p, body]);
+      await rp.goto(rMuster.url, { waitUntil: "networkidle" });
+      const rPost = (p, body) => rp.evaluate(([p, body]) => fetch(p, { method: "POST", headers: { "X-Muster": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json()), [p, body]);
       const rStart = async () => (await rPost("/api/v1/sessions", { agent: "grok", cwd: fs.realpathSync.native(rRepo), permission: "bypass" })).id;
       const idle = (id, turns) => until(async () => { const d = await api(rp, `/sessions/${id}`); return d.status === "idle" && d.turns.length === turns; }, `${id} idle after turn ${turns}`);
       // one finished session: the earlier-sessions rail
@@ -672,7 +672,7 @@ try {
       const sid2 = await rStart();
       await rPost(`/api/v1/sessions/${sid2}/prompt`, { text: "STREAM 600 a long reply" });
       await idle(sid2, 1);
-      await rp.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+      await rp.evaluate(() => { try { localStorage.setItem("muster-right-tab", "session"); localStorage.setItem("muster-theme", "light"); } catch { /* none */ } });
       await rp.evaluate((id) => { location.hash = `#/sessions/${id}`; }, sid2);
       await rp.reload({ waitUntil: "networkidle" });
       await rp.getByText("END-OF-STREAM").waitFor();
@@ -722,7 +722,7 @@ try {
       await rp.screenshot({ path: path.join(shots, "20c-session-context-stacked-880.png"), fullPage: true });
     } finally {
       await rCtx.close();
-      stopAura(rAura.child);
+      stopMuster(rMuster.child);
     }
     assert.deepEqual(rErrors, [], "no page errors");
     assert.deepEqual(failed, [], "the Context tab on a long streamed reply");
@@ -764,7 +764,7 @@ try {
   const openCx = async (id, [w, h], theme) => {
     await cx.setViewportSize({ width: w, height: h });
     await cx.goto(`${cxOrigin}/#/context/${id}`, { waitUntil: "networkidle" });
-    await cx.evaluate((t) => { try { localStorage.setItem("aura-theme", t); } catch { /* none */ } }, theme);
+    await cx.evaluate((t) => { try { localStorage.setItem("muster-theme", t); } catch { /* none */ } }, theme);
     await cx.reload({ waitUntil: "networkidle" });
     await cx.getByRole("region", { name: "Core sample" }).waitFor();
     await cx.getByRole("region", { name: "Over time" }).waitFor();
@@ -792,7 +792,7 @@ try {
             await shot(cx, "15-context-claude.png");
           }
           if (who === "grok") {
-            assert.match(await cx.getByRole("region", { name: "Before the first prompt" }).innerText(), /AGENTS\.md/, "Grok's memory files, filled in by aura, in place");
+            assert.match(await cx.getByRole("region", { name: "Before the first prompt" }).innerText(), /AGENTS\.md/, "Grok's memory files, filled in by muster, in place");
             assert.match(await cx.getByTestId("not-visible").innerText(), /Not visible for Grok/, "what nobody reports for Grok, in one line");
             await shot(cx, "16-context-grok.png");
           }
@@ -817,7 +817,7 @@ try {
   const ccKeyNow = () => { try { return JSON.parse(fs.readFileSync(path.join(cxUser, ".claude.json"), "utf8")).projects[ccKey(cxRepo)].disabledMcpServers ?? null; } catch { return null; } };
   await cx.setViewportSize({ width: 1280, height: 860 });
   await cx.goto(`${cxOrigin}/#/context/${cid}`, { waitUntil: "networkidle" });
-  await cx.evaluate(() => { try { localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+  await cx.evaluate(() => { try { localStorage.setItem("muster-theme", "light"); } catch { /* none */ } });
   await cx.reload({ waitUntil: "networkidle" });
   const bar = cx.getByTestId("edit-bar");
   await bar.waitFor();
@@ -934,7 +934,7 @@ try {
   // light and dark at both sizes: the bar, the drawer and the horizons
   for (const [w, h, theme, name] of [[1280, 860, "dark", "26-context-drawer-dark-1280.png"], [1512, 900, "light", "27-context-drawer-1512.png"], [1512, 900, "dark", "28-context-versions-dark-1512.png"]]) {
     await cx.setViewportSize({ width: w, height: h });
-    await cx.evaluate((t) => { try { localStorage.setItem("aura-theme", t); } catch { /* none */ } }, theme);
+    await cx.evaluate((t) => { try { localStorage.setItem("muster-theme", t); } catch { /* none */ } }, theme);
     await cx.reload({ waitUntil: "networkidle" });
     await bar.waitFor();
     await until(async () => (await cx.locator(".ot-v").count()) === 3, `three horizons at ${w}x${h} ${theme}`);
@@ -962,7 +962,7 @@ try {
   await page.setViewportSize({ width: 1512, height: 900 });
   for (const theme of ["light", "dark"]) {
     await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, cid);
-    await page.evaluate((t) => { try { localStorage.setItem("aura-theme", t); localStorage.setItem("aura-right-tab", "context"); } catch { /* none */ } }, theme);
+    await page.evaluate((t) => { try { localStorage.setItem("muster-theme", t); localStorage.setItem("muster-right-tab", "context"); } catch { /* none */ } }, theme);
     await page.reload({ waitUntil: "networkidle" });
     const tpanel = page.getByTestId("context-panel");
     await showSessionDetails(page);
@@ -1020,7 +1020,7 @@ try {
   const tabBar = async (w, h) => {
     await page.setViewportSize({ width: w, height: h });
     await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, cid);
-    await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "context"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+    await page.evaluate(() => { try { localStorage.setItem("muster-right-tab", "context"); localStorage.setItem("muster-theme", "light"); } catch { /* none */ } });
     await page.reload({ waitUntil: "networkidle" });
     const tpanel = page.getByTestId("context-panel");
     await showSessionDetails(page);
@@ -1088,7 +1088,7 @@ try {
     for (let i = errors.length - 1; i >= 0; i--) if (/ERR_FAILED|Failed to load resource/.test(errors[i])) errors.splice(i, 1);
   }
   console.log("the tab's Changes bar:", JSON.stringify(barSizes));
-  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+  await page.evaluate(() => { try { localStorage.setItem("muster-right-tab", "session"); localStorage.setItem("muster-theme", "light"); } catch { /* none */ } });
 
   step("an edit whose restart (and its recovery) lose the conversation stops edits and turns; Reconcile brings the original conversation back and turns go on (fake Claude that ignores its first two --resume)");
   await closeSession(page, gid);
@@ -1101,11 +1101,11 @@ try {
   await endedCommands.getByText(/current configured folders/).waitFor();
   await cx.goto("about:blank");
   await stopCurrent();
-  const nrUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
-  current = await startAura({
+  const nrUser = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-user-"));
+  current = await startMuster({
     cwd: cxRepo,
     stub: ["claude"],
-    env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-")), HOME: nrUser, USERPROFILE: nrUser },
+    env: { MUSTER_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-home-")), HOME: nrUser, USERPROFILE: nrUser },
     args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctxnoresume2", ""])}`],
   });
   await page.goto(current.url, { waitUntil: "networkidle" });
@@ -1119,7 +1119,7 @@ try {
   if (e409 >= 0) errors.splice(e409, 1);
   await cx.setViewportSize({ width: 1280, height: 860 });
   await cx.goto(`${nrOrigin}/#/context/${nid}`, { waitUntil: "networkidle" });
-  await cx.evaluate(() => { try { localStorage.setItem("aura-theme", "light"); } catch { /* none */ } });
+  await cx.evaluate(() => { try { localStorage.setItem("muster-theme", "light"); } catch { /* none */ } });
   await cx.reload({ waitUntil: "networkidle" });
   const nbar = cx.getByTestId("edit-bar");
   await until(async () => /Stopped: .*does not hold the conversation/.test(await nbar.innerText()), "the bar says edits are stopped and why");
@@ -1148,11 +1148,11 @@ try {
   step("many layers in the tab (fake Claude with 24 more MCP servers, memory files, skills, agents): the tab scrolls up and down, never sideways, nothing overlaps, at 1280x860 and 1200x700 (the 394 px bar)");
   await cx.goto("about:blank");
   await stopCurrent();
-  const mUser = fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-user-"));
-  current = await startAura({
+  const mUser = fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-user-"));
+  current = await startMuster({
     cwd: cxRepo,
     stub: ["claude"],
-    env: { AURA_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "aura-e2e-home-")), HOME: mUser, USERPROFILE: mUser },
+    env: { MUSTER_HOME: fs.mkdtempSync(path.join(os.tmpdir(), "muster-e2e-home-")), HOME: mUser, USERPROFILE: mUser },
     args: ["--test-argv", `claude=${JSON.stringify([PY, path.join(root, "tests/fixtures/agent_claude.py"), "ctxmany", ""])}`],
   });
   await page.goto(current.url, { waitUntil: "networkidle" });
@@ -1162,7 +1162,7 @@ try {
   for (const [w, h] of [[1280, 860], [narrow, 700]]) {
     await page.setViewportSize({ width: w, height: h });
     await page.evaluate((id) => { location.hash = `#/sessions/${id}`; }, mid);
-    await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "context"); } catch { /* none */ } });
+    await page.evaluate(() => { try { localStorage.setItem("muster-right-tab", "context"); } catch { /* none */ } });
     await page.reload({ waitUntil: "networkidle" });
     const tpanel = page.getByTestId("context-panel");
     await showSessionDetails(page);
@@ -1192,7 +1192,7 @@ try {
     if (w === 1280) await shot(page, "37-tab-many-layers-1280.png");
     else await shot(page, "38-tab-many-layers-1200.png");
   }
-  await page.evaluate(() => { try { localStorage.setItem("aura-right-tab", "session"); } catch { /* none */ } });
+  await page.evaluate(() => { try { localStorage.setItem("muster-right-tab", "session"); } catch { /* none */ } });
   await cx.close();
   assert.deepEqual(cxErrors, [], "no console errors in the context window");
 
@@ -1204,7 +1204,7 @@ try {
   process.exitCode = 1;
 } finally {
   await browser.close();
-  stopAura(current.child);
+  stopMuster(current.child);
 }
 
 /** Runs in the Context window: inner scrollers, overlapping labels, text outside its card, grey fills, section rects. */

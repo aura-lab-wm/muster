@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { AuraEvent, ContextChange } from "../../api/types";
+import type { MusterEvent, ContextChange } from "../../api/types";
 import { normalizeEvents } from "../../api/normalize";
 import real from "../../api/fixtures/events-real.json";
 import { reduceAll } from "../../state/events";
 import { eventTiming, selectedTrajectoryRow, trajectoryEvents, trajectorySpan } from "./trajectoryModel";
 
-const event = (t: number, fields: Partial<AuraEvent>): AuraEvent => ({ session: "s", t, ...fields } as AuraEvent);
-const play = (events: AuraEvent[]) => reduceAll("s", events.map((event, i) => ({ event, seq: i + 1 })));
+const event = (t: number, fields: Partial<MusterEvent>): MusterEvent => ({ session: "s", t, ...fields } as MusterEvent);
+const play = (events: MusterEvent[]) => reduceAll("s", events.map((event, i) => ({ event, seq: i + 1 })));
 
 describe("turn trajectory", () => {
   it("uses the replay's event clock for messages, steps and total time", () => {

@@ -119,7 +119,7 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test
 
-      - name: Build release binary (aura-ai)
+      - name: Build release binary (muster-app)
         working-directory: apps/desktop
         run: cargo build --release --target aarch64-apple-darwin
 
@@ -132,7 +132,7 @@ jobs:
             echo "APPLE_CERTIFICATE_P12 not set; build-dmg.sh will use ad-hoc codesigning (-)."
             exit 0
           fi
-          KEYCHAIN_PATH="$RUNNER_TEMP/aura-signing.keychain-db"
+          KEYCHAIN_PATH="$RUNNER_TEMP/muster-signing.keychain-db"
           KEYCHAIN_PASS="$(uuidgen)"
           CERT_PATH="$RUNNER_TEMP/signing-cert.p12"
           printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode > "$CERT_PATH"
@@ -148,8 +148,8 @@ jobs:
         env:
           CARGO_BUILD_TARGET: aarch64-apple-darwin
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          AURA_OTA_BASE_URL: ${{ needs.meta.outputs.base_url }}
-          AURA_RELEASE_NOTES: "Partita ${{ needs.meta.outputs.tag }} release"
+          MUSTER_OTA_BASE_URL: ${{ needs.meta.outputs.base_url }}
+          MUSTER_RELEASE_NOTES: "Muster ${{ needs.meta.outputs.tag }} release"
         run: |
           chmod +x apps/desktop/packaging/build-dmg.sh
           apps/desktop/packaging/build-dmg.sh \
@@ -160,7 +160,7 @@ jobs:
           cp dist/SHA256SUMS.txt dist/SHA256SUMS-macos.txt
           cp dist/latest.json dist/latest-macos.json
 
-      - name: Package the partita command line (aarch64-apple-darwin), checksum, and smoke test
+      - name: Package the muster command line (aarch64-apple-darwin), checksum, and smoke test
         run: |
           python3 scripts/package-cli.py \
             --target aarch64-apple-darwin \
@@ -169,11 +169,11 @@ jobs:
 
       - name: Selftest staged release binary (headless)
         run: |
-          BIN="apps/desktop/target/aarch64-apple-darwin/release/aura-ai"
+          BIN="apps/desktop/target/aarch64-apple-darwin/release/muster-app"
           "$BIN" --version
           "$BIN" --selftest > selftest.out 2>&1
           cat selftest.out
-          grep -q "^server: aura-server on " selftest.out
+          grep -q "^server: muster-server on " selftest.out
           "$BIN" --selftest-tray > selftest-tray.out 2>&1
           cat selftest-tray.out
           grep -qx "tray ok: idle live needs" selftest-tray.out
@@ -188,9 +188,9 @@ jobs:
           name: release-macos
           if-no-files-found: error
           path: |
-            dist/AURA-*.dmg
-            dist/AURA-*.app.tar.gz
-            dist/partita-*.tar.gz
+            dist/Muster-*.dmg
+            dist/Muster-*.app.tar.gz
+            dist/muster-*.tar.gz
             dist/SHA256SUMS-cli-*.txt
             dist/SHA256SUMS-macos.txt
             dist/latest-macos.json
@@ -243,7 +243,7 @@ jobs:
       - name: Build Windows MSI installer
         working-directory: apps/desktop
         env:
-          AURA_APP_VERSION: ${{ needs.meta.outputs.version }}
+          MUSTER_APP_VERSION: ${{ needs.meta.outputs.version }}
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           python - "$VERSION" <<'PYEOF'
@@ -260,11 +260,11 @@ jobs:
       - name: Selftest staged release binary (headless)
         working-directory: apps/desktop
         run: |
-          BIN="target/release/aura-ai.exe"
+          BIN="target/release/muster-app.exe"
           "$BIN" --version
           "$BIN" --selftest > selftest.out 2>&1
           cat selftest.out
-          grep -q "^server: aura-server on " selftest.out
+          grep -q "^server: muster-server on " selftest.out
 
       - name: Stage MSI, compute SHA-256 checksums, and generate Windows manifest
         env:
@@ -278,7 +278,7 @@ jobs:
             echo "ERROR: Built MSI installer not found under apps/desktop/target/release/bundle/msi" >&2
             exit 1
           fi
-          MSI_NAME="AURA-${VERSION}-x86_64.msi"
+          MSI_NAME="Muster-${VERSION}-x86_64.msi"
           cp "$MSI_SRC" "dist/${MSI_NAME}"
 
           python - "$VERSION" "$TAG" "$BASE_URL" "dist/${MSI_NAME}" "dist/SHA256SUMS-windows.txt" "dist/latest-windows.json" <<'PYEOF'
@@ -301,7 +301,7 @@ jobs:
           payload = {
               "version": version,
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "notes": f"Partita {tag} release",
+              "notes": f"Muster {tag} release",
               "platforms": {
                   "windows-x86_64": {
                       "url": msi_url,
@@ -317,7 +317,7 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS-windows.txt)
           cat dist/latest-windows.json
 
-      - name: Package the partita command line (x86_64-pc-windows-msvc), checksum, and smoke test
+      - name: Package the muster command line (x86_64-pc-windows-msvc), checksum, and smoke test
         run: |
           python scripts/package-cli.py \
             --target x86_64-pc-windows-msvc \
@@ -329,8 +329,8 @@ jobs:
           name: release-windows
           if-no-files-found: error
           path: |
-            dist/AURA-*.msi
-            dist/partita-*.zip
+            dist/Muster-*.msi
+            dist/muster-*.zip
             dist/SHA256SUMS-cli-*.txt
             dist/SHA256SUMS-windows.txt
             dist/latest-windows.json
@@ -385,7 +385,7 @@ jobs:
       - name: Build Linux AppImage and .deb packages
         working-directory: apps/desktop
         env:
-          AURA_APP_VERSION: ${{ needs.meta.outputs.version }}
+          MUSTER_APP_VERSION: ${{ needs.meta.outputs.version }}
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
           python3 - "$VERSION" <<'PYEOF'
@@ -402,11 +402,11 @@ jobs:
       - name: Selftest staged release binary (headless)
         working-directory: apps/desktop
         run: |
-          BIN="target/release/aura-ai"
+          BIN="target/release/muster-app"
           "$BIN" --version
           "$BIN" --selftest > selftest.out 2>&1
           cat selftest.out
-          grep -q "^server: aura-server on " selftest.out
+          grep -q "^server: muster-server on " selftest.out
 
       - name: Stage Linux AppImage & .deb, compute SHA-256 checksums, and generate Linux manifest
         env:
@@ -425,8 +425,8 @@ jobs:
             echo "ERROR: Built .deb not found under apps/desktop/target/release/bundle/deb" >&2
             exit 1
           fi
-          APPIMAGE_NAME="AURA-${VERSION}-x86_64.AppImage"
-          DEB_NAME="AURA-${VERSION}-x86_64.deb"
+          APPIMAGE_NAME="Muster-${VERSION}-x86_64.AppImage"
+          DEB_NAME="Muster-${VERSION}-x86_64.deb"
           cp "$APPIMAGE_SRC" "dist/${APPIMAGE_NAME}"
           cp "$DEB_SRC" "dist/${DEB_NAME}"
           chmod +x "dist/${APPIMAGE_NAME}"
@@ -458,7 +458,7 @@ jobs:
           payload = {
               "version": version,
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "notes": f"Partita {tag} release",
+              "notes": f"Muster {tag} release",
               "platforms": {
                   "linux-x86_64": {
                       "url": appimage_url,
@@ -476,7 +476,7 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS-linux.txt)
           cat dist/latest-linux.json
 
-      - name: Package the partita command line (x86_64-unknown-linux-gnu), checksum, and smoke test
+      - name: Package the muster command line (x86_64-unknown-linux-gnu), checksum, and smoke test
         run: |
           python3 scripts/package-cli.py \
             --target x86_64-unknown-linux-gnu \
@@ -488,9 +488,9 @@ jobs:
           name: release-linux
           if-no-files-found: error
           path: |
-            dist/AURA-*.AppImage
-            dist/AURA-*.deb
-            dist/partita-*.tar.gz
+            dist/Muster-*.AppImage
+            dist/Muster-*.deb
+            dist/muster-*.tar.gz
             dist/SHA256SUMS-cli-*.txt
             dist/SHA256SUMS-linux.txt
             dist/latest-linux.json
@@ -510,14 +510,14 @@ jobs:
           TAG: ${{ needs.meta.outputs.tag }}
         run: |
           mkdir -p release-assets
-          cp artifacts/release-macos/AURA-*.dmg release-assets/
-          cp artifacts/release-macos/AURA-*.app.tar.gz release-assets/
-          cp artifacts/release-windows/AURA-*.msi release-assets/
-          cp artifacts/release-linux/AURA-*.AppImage release-assets/
-          cp artifacts/release-linux/AURA-*.deb release-assets/
-          cp artifacts/release-macos/partita-*.tar.gz release-assets/
-          cp artifacts/release-windows/partita-*.zip release-assets/
-          cp artifacts/release-linux/partita-*.tar.gz release-assets/
+          cp artifacts/release-macos/Muster-*.dmg release-assets/
+          cp artifacts/release-macos/Muster-*.app.tar.gz release-assets/
+          cp artifacts/release-windows/Muster-*.msi release-assets/
+          cp artifacts/release-linux/Muster-*.AppImage release-assets/
+          cp artifacts/release-linux/Muster-*.deb release-assets/
+          cp artifacts/release-macos/muster-*.tar.gz release-assets/
+          cp artifacts/release-windows/muster-*.zip release-assets/
+          cp artifacts/release-linux/muster-*.tar.gz release-assets/
 
           cat \
             artifacts/release-macos/SHA256SUMS-macos.txt \
@@ -556,7 +556,7 @@ jobs:
           combined = {
               "version": version,
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "notes": f"Partita {tag} cross-platform release (macOS arm64, Windows x86_64, Linux x86_64)",
+              "notes": f"Muster {tag} cross-platform release (macOS arm64, Windows x86_64, Linux x86_64)",
               "platforms": dict(sorted(platforms.items())),
           }
           out_path.write_text(json.dumps(combined, indent=2) + "\n", encoding="utf-8")
@@ -576,7 +576,7 @@ jobs:
             RELEASE_ARGS=(
               "$TAG"
               --repo "$GITHUB_REPOSITORY"
-              --title "Partita v${VERSION}"
+              --title "Muster v${VERSION}"
               --target "$GITHUB_SHA"
               --generate-notes
             )

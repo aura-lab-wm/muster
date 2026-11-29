@@ -5,7 +5,7 @@
 //! How it works: a thread reads the in-process counts every `POLL_MS`. While some session waits on
 //! you it reads that session's open requests over loopback (`loopback.rs`, the same `/api/v1`
 //! routes the popover uses) and shows one banner per request it has not shown yet: "Codex wants to
-//! run npm test in ~/Projects/aura-ai", with the buttons Open, Allow once and Reject (a button only
+//! run npm test in ~/Projects/muster", with the buttons Open, Allow once and Reject (a button only
 //! when the agent offers that answer). Open, and a click on the banner, show the popover. Allow
 //! and Reject answer exactly that request through the server, which refuses an answer for a
 //! request that is no longer open.
@@ -67,7 +67,7 @@ fn on_press(app: &AppHandle, api: &Loopback, shown: &Shown, id: i32, action: &st
                 Ok(()) => {}
                 Err(e) => {
                     // the request may have been answered elsewhere meanwhile; either way, show it
-                    eprintln!("aura-ai: could not answer from the notification: {e}");
+                    eprintln!("muster-app: could not answer from the notification: {e}");
                     crate::tray::open_popover(&app);
                 }
             });
@@ -96,7 +96,7 @@ fn show(app: &AppHandle, shown: &Shown, next_id: &mut i32, r: &Request, home: Op
         .action_type_id(button_set(&banner_options(r)))
         .show();
     if let Err(e) = shown_ok {
-        eprintln!("aura-ai: could not show the notification: {e}");
+        eprintln!("muster-app: could not show the notification: {e}");
         shown.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     }
 }
@@ -119,7 +119,7 @@ fn open_requests(api: &Loopback) -> Result<Vec<Request>, String> {
 /// the popover).
 pub fn start(app: &AppHandle, api: Loopback, counts: impl Fn() -> Option<Counts> + Send + 'static) {
     if let Err(e) = register_types(app) {
-        eprintln!("aura-ai: could not register the notification buttons: {e}");
+        eprintln!("muster-app: could not register the notification buttons: {e}");
     }
     let shown: Shown = Arc::default();
     {
@@ -130,7 +130,7 @@ pub fn start(app: &AppHandle, api: Loopback, counts: impl Fn() -> Option<Counts>
             }
         });
         if let Err(e) = handled {
-            eprintln!("aura-ai: could not listen to the notification buttons: {e}");
+            eprintln!("muster-app: could not listen to the notification buttons: {e}");
         }
     }
     let app = app.clone();
@@ -165,7 +165,7 @@ pub fn start(app: &AppHandle, api: Loopback, counts: impl Fn() -> Option<Counts>
                         show(&app, &shown, &mut next_id, &r, home.as_deref());
                     }
                 }
-                Err(e) => eprintln!("aura-ai: could not read the open requests: {e}"),
+                Err(e) => eprintln!("muster-app: could not read the open requests: {e}"),
             }
         }
     });

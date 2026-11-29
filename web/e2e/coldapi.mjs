@@ -1,4 +1,4 @@
-// Cold and warm timing of every read endpoint of the REAL `aura web --port 0`, on a COPY of an aura home.
+// Cold and warm timing of every read endpoint of the REAL `muster web --port 0`, on a COPY of an muster home.
 // Nothing is opened on screen; the source home is only read (its sessions/, launches.jsonl, turns.jsonl,
 // probe/ and account-state.json are copied into a fresh temporary folder per run).
 //
@@ -13,7 +13,7 @@
 // COLD_LAUNCH=first   remove `<home>/cache` before every start (a first-ever launch; the default)
 // COLD_LAUNCH=second  start once and let it settle, so every measured start finds what the last one saved
 //
-// Usage: AURA_BIN=<binary> COLD_SRC=~/.aura-ai COLD_OUT=/abs/out.json [COLD_BODIES=/abs/dir] node web/e2e/coldapi.mjs
+// Usage: MUSTER_BIN=<binary> COLD_SRC=~/.muster COLD_OUT=/abs/out.json [COLD_BODIES=/abs/dir] node web/e2e/coldapi.mjs
 //   COLD_MODE=isolated|page|sequence|all (default all); COLD_RUNS (isolated: starts per endpoint, the
 //   median is reported; default 1); COLD_SETTLE_MS (second launch: the settle wait, default 6000);
 //   COLD_ONLY=/agents,/accounts (just these endpoints)
@@ -21,9 +21,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { startAura, stopAura } from "./lib.mjs";
+import { startMuster, stopMuster } from "./lib.mjs";
 
-const SRC = process.env.COLD_SRC || path.join(os.homedir(), ".aura-ai");
+const SRC = process.env.COLD_SRC || path.join(os.homedir(), ".muster");
 const OUT = process.env.COLD_OUT;
 const BODIES = process.env.COLD_BODIES;
 const MODE = process.env.COLD_MODE || "all";
@@ -34,9 +34,9 @@ const LAUNCH = process.env.COLD_LAUNCH || "first";
 const SETTLE = Number(process.env.COLD_SETTLE_MS || 6000);
 const AGENTS = ["claude", "codex", "grok", "agy", "qwen", "kimi", "dsh", "copilot", "muse"];
 
-/** A fresh copy of the parts of an aura home a read endpoint looks at. The source is never written. */
+/** A fresh copy of the parts of an muster home a read endpoint looks at. The source is never written. */
 function copyHome() {
-  const dst = fs.mkdtempSync(path.join(os.tmpdir(), "aura-coldapi-home-"));
+  const dst = fs.mkdtempSync(path.join(os.tmpdir(), "muster-coldapi-home-"));
   for (const e of ["sessions", "launches.jsonl", "turns.jsonl", "probe", "account-state.json"]) {
     const s = path.join(SRC, e);
     if (fs.existsSync(s)) fs.cpSync(s, path.join(dst, e), { recursive: true });
@@ -64,21 +64,21 @@ async function get(base, cookie, p) {
   return { ms: performance.now() - t0, status: r.status, bytes: body.length, body };
 }
 
-const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "aura-coldapi-cwd-"));
-const env = { AURA_HOME: "", ...(process.env.COLD_CODEX === "on" ? { AURA_CODEX_RATE_LIMITS: "" } : {}) };
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "muster-coldapi-cwd-"));
+const env = { MUSTER_HOME: "", ...(process.env.COLD_CODEX === "on" ? { MUSTER_CODEX_RATE_LIMITS: "" } : {}) };
 
 async function server(home) {
   if (LAUNCH === "first") fs.rmSync(path.join(home, "cache"), { recursive: true, force: true });
   const t0 = performance.now();
-  const a = await startAura({ cwd: scratch, env: { ...env, AURA_HOME: home } });
+  const a = await startMuster({ cwd: scratch, env: { ...env, MUSTER_HOME: home } });
   links.push(performance.now() - t0);
   const u = new URL(a.url);
-  return { a, base: `${u.protocol}//${u.host}`, cookie: `aura_session_${u.port}=${u.searchParams.get("t")}` };
+  return { a, base: `${u.protocol}//${u.host}`, cookie: `muster_session_${u.port}=${u.searchParams.get("t")}` };
 }
 
 async function stop(a) {
   const exited = new Promise((r) => a.child.once("exit", r));
-  stopAura(a.child);
+  stopMuster(a.child);
   await exited;
 }
 
@@ -106,7 +106,7 @@ if (LAUNCH === "second") {
   await stop(s.a);
 }
 
-const result = { bin: process.env.AURA_BIN || "target/debug/aura", launch: LAUNCH, codex: process.env.COLD_CODEX === "on", runs: RUNS, isolated: [], page: null, sequence: null, link_ms: null };
+const result = { bin: process.env.MUSTER_BIN || "target/debug/muster", launch: LAUNCH, codex: process.env.COLD_CODEX === "on", runs: RUNS, isolated: [], page: null, sequence: null, link_ms: null };
 if (BODIES) fs.mkdirSync(BODIES, { recursive: true });
 
 if (want("isolated")) {

@@ -733,7 +733,7 @@ export function PerfPanel() {
     } catch (e) {
       if ((e as Error)?.name === "AbortError") return;
       setData(null);
-      setOfflineNote("Server unreachable or offline. Start Partita to collect and inspect benchmark runs.");
+      setOfflineNote("Server unreachable or offline. Start Muster to collect and inspect benchmark runs.");
     } finally {
       if (!ctrl.signal.aborted) setLoading(false);
     }
@@ -758,7 +758,7 @@ export function PerfPanel() {
         headers: {
           Accept: "application/json",
           "Content-Type": "application/json",
-          "X-Aura": "1",
+          "X-Muster": "1",
         },
         credentials: "same-origin",
         body: JSON.stringify({}),
@@ -892,7 +892,7 @@ export function PerfPanel() {
             </h2>
             <p>
               {!hasRuns
-                ? (offlineNote ?? "Measure wall-clock p50 & p95 latency across Partita and agent-patcher commands over time.")
+                ? (offlineNote ?? "Measure wall-clock p50 & p95 latency across Muster and agent-patcher commands over time.")
                 : (
                   <>
                     Latest run <code className="dr-addr">{latest?.git_sha}</code>

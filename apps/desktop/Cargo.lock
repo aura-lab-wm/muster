@@ -208,76 +208,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
-name = "aura-ai"
-version = "0.9.0"
-dependencies = [
- "aura-server",
- "block2",
- "objc2",
- "objc2-foundation",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-notification",
- "tokio",
-]
-
-[[package]]
-name = "aura-core"
-version = "0.9.0"
-dependencies = [
- "anyhow",
- "libc",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2 0.11.1",
- "tempfile",
- "toml 0.8.2",
- "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "aura-drivers"
-version = "0.9.0"
-dependencies = [
- "anyhow",
- "aura-core",
- "libc",
- "serde",
- "serde_json",
- "tokio",
- "toml 0.8.2",
-]
-
-[[package]]
-name = "aura-server"
-version = "0.9.0"
-dependencies = [
- "anyhow",
- "aura-core",
- "aura-drivers",
- "axum",
- "chrono",
- "futures-util",
- "getrandom 0.2.17",
- "libc",
- "mime_guess",
- "rust-embed",
- "same-file",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2 0.11.1",
- "tempfile",
- "tokio",
- "toml 0.8.2",
- "windows-sys 0.59.0",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2346,6 +2276,77 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "muster-app"
+version = "0.9.0"
+dependencies = [
+ "block2",
+ "muster-core",
+ "muster-server",
+ "objc2",
+ "objc2-foundation",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-notification",
+ "tokio",
+]
+
+[[package]]
+name = "muster-core"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.11.1",
+ "tempfile",
+ "toml 0.8.2",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "muster-drivers"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "muster-core",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml 0.8.2",
+]
+
+[[package]]
+name = "muster-server"
+version = "0.9.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "futures-util",
+ "getrandom 0.2.17",
+ "libc",
+ "mime_guess",
+ "muster-core",
+ "muster-drivers",
+ "rust-embed",
+ "same-file",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.11.1",
+ "tempfile",
+ "tokio",
+ "toml 0.8.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

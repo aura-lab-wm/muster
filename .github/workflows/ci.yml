@@ -54,7 +54,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: dev
-      # The UI is built first so aura-server embeds web/dist (build.rs). Without web/dist the crate
+      # The UI is built first so muster-server embeds web/dist (build.rs). Without web/dist the crate
       # still compiles and serves a placeholder page; that path is what a plain checkout gets.
       - uses: actions/setup-node@v4
         with:
@@ -66,8 +66,8 @@ jobs:
         working-directory: web
       - name: Git identity for fixtures
         run: |
-          git config --global user.name aura-ci
-          git config --global user.email aura-ci@localhost
+          git config --global user.name muster-ci
+          git config --global user.email muster-ci@localhost
       - name: Format
         run: cargo fmt --check
       - name: Clippy
@@ -85,7 +85,7 @@ jobs:
       - name: Doctests
         run: cargo test --doc --workspace
 
-  # The headless browser end to end: the REAL `aura web` with a fake ACP agent, driven by
+  # The headless browser end to end: the REAL `muster web` with a fake ACP agent, driven by
   # playwright-core on its headless Chromium shell. Nothing visible is ever launched.
   e2e:
     name: e2e (${{ matrix.os }})
@@ -126,8 +126,8 @@ jobs:
       - name: Build the web app
         run: npm ci && npm run build
         working-directory: web
-      - name: Build aura (debug, embeds web/dist)
-        run: cargo build -p aura
+      - name: Build muster (debug, embeds web/dist)
+        run: cargo build -p muster
       # The browser build that matches the pinned playwright-core version.
       - name: Install the headless Chromium shell
         working-directory: web

@@ -58,12 +58,12 @@ function buildMimeMessage({ from, to, subject, textBody }) {
   const safeFrom = cleanHeader(from, 120);
   const safeTo = cleanHeader(to, 120);
   const safeSubject = cleanHeader(subject, 160);
-  const msgId = `<aura-dl-${Date.now()}-${crypto.randomUUID()}@auralab.sh>`;
+  const msgId = `<muster-dl-${Date.now()}-${crypto.randomUUID()}@auralab.sh>`;
   const dateHeader = new Date().toUTCString();
   const normalizedBody = textBody.replace(/\r?\n/g, "\r\n");
 
   return [
-    `From: AURA Downloads <${safeFrom}>`,
+    `From: Muster Downloads <${safeFrom}>`,
     `To: ${safeTo}`,
     `Subject: ${safeSubject}`,
     `Date: ${dateHeader}`,
@@ -101,7 +101,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/health") {
-      return json({ ok: true, service: "aura-download-notifier" });
+      return json({ ok: true, service: "muster-download-notifier" });
     }
 
     if (request.method !== "POST") {
@@ -125,10 +125,10 @@ export default {
     }
 
     if (url.pathname === "/test") {
-      const repo = cleanHeader(env.REPO_SLUG || "aura-lab-wm/project-aura-ai", 80);
-      const subject = "[AURA] Download email alerts are live";
+      const repo = cleanHeader(env.REPO_SLUG || "aura-lab-wm/muster", 80);
+      const subject = "[Muster] Download email alerts are live";
       const body = [
-        `AURA download email notifications are active for ${repo}.`,
+        `Muster download email notifications are active for ${repo}.`,
         "",
         `Verified at: ${formatEtTime()}`,
         `Releases URL: https://github.com/${repo}/releases`,
@@ -157,7 +157,7 @@ export default {
       return json({ error: "expected { releases: [...] }" }, 400);
     }
 
-    const prevRaw = await env.AURA_DOWNLOAD_STATE.get(STATE_KEY);
+    const prevRaw = await env.MUSTER_DOWNLOAD_STATE.get(STATE_KEY);
     const prevState = prevRaw ? JSON.parse(prevRaw) : null;
     const prevCounts = prevState?.counts || {};
     const nextCounts = { ...prevCounts };
@@ -210,11 +210,11 @@ export default {
 
     let emailed = false;
     if (totalNew > 0) {
-      const repo = cleanHeader(env.REPO_SLUG || "aura-lab-wm/project-aura-ai", 80);
+      const repo = cleanHeader(env.REPO_SLUG || "aura-lab-wm/muster", 80);
       const osList = [...new Set(deltas.map((d) => d.label.split(" ")[0]))].join(", ");
-      const subject = `[AURA] +${totalNew} new download${totalNew === 1 ? "" : "s"} (${osList}) · Total: ${totalInstallers}`;
+      const subject = `[Muster] +${totalNew} new download${totalNew === 1 ? "" : "s"} (${osList}) · Total: ${totalInstallers}`;
       const lines = [
-        `New AURA download${totalNew === 1 ? "" : "s"} detected on ${repo}`,
+        `New Muster download${totalNew === 1 ? "" : "s"} detected on ${repo}`,
         `Time: ${formatEtTime()}`,
         "",
         "New downloads:",
@@ -235,7 +235,7 @@ export default {
       emailed = true;
     }
 
-    await env.AURA_DOWNLOAD_STATE.put(
+    await env.MUSTER_DOWNLOAD_STATE.put(
       STATE_KEY,
       JSON.stringify({
         updated_at: new Date().toISOString(),

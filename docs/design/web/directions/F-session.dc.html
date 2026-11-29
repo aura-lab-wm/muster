@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>F · aura session</title>
+<title>F · muster session</title>
 <script src="./support.js"></script>
 </head>
 <body>
@@ -12,12 +12,12 @@
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
 <style>
 body{margin:0}
-.aura{--bg:#f6f7f9;--surface:#ffffff;--rail:#f1f3f6;--sunk:#eef1f5;--line:#e2e6ec;--line2:#cdd3dc;--ink:#0f1419;--ink2:#3a4350;--ink3:#667080;--amber:#a85d00;--amber-bg:#fff6e8;--green:#0b7d48;--green-bg:#e9f6ef;--red:#b42318;--red-bg:#fdeeec;--plan:#2e5fd1;--hatch:rgba(45,91,255,.28);--shadow:0 1px 2px rgba(16,24,40,.06),0 8px 24px -12px rgba(16,24,40,.18)}
-.aura.t-dark{--bg:#0b0e13;--surface:#11151c;--rail:#0d1117;--sunk:#0a0d12;--line:#1f2631;--line2:#2c3544;--ink:#e8ecf1;--ink2:#b4bcc8;--ink3:#7f8999;--amber:#e3a43a;--amber-bg:rgba(227,164,58,.10);--green:#3ccb7f;--green-bg:rgba(60,203,127,.10);--red:#f0655a;--red-bg:rgba(240,101,90,.10);--plan:#7fa2ff;--hatch:rgba(127,162,255,.30);--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px -14px rgba(0,0,0,.8)}
-.aura a{color:var(--accent)}
-.aura a.nav{color:var(--ink3)}
-.aura a.nav.on{color:var(--ink)}
-.aura a.sess{color:var(--ink)}
+.muster{--bg:#f6f7f9;--surface:#ffffff;--rail:#f1f3f6;--sunk:#eef1f5;--line:#e2e6ec;--line2:#cdd3dc;--ink:#0f1419;--ink2:#3a4350;--ink3:#667080;--amber:#a85d00;--amber-bg:#fff6e8;--green:#0b7d48;--green-bg:#e9f6ef;--red:#b42318;--red-bg:#fdeeec;--plan:#2e5fd1;--hatch:rgba(45,91,255,.28);--shadow:0 1px 2px rgba(16,24,40,.06),0 8px 24px -12px rgba(16,24,40,.18)}
+.muster.t-dark{--bg:#0b0e13;--surface:#11151c;--rail:#0d1117;--sunk:#0a0d12;--line:#1f2631;--line2:#2c3544;--ink:#e8ecf1;--ink2:#b4bcc8;--ink3:#7f8999;--amber:#e3a43a;--amber-bg:rgba(227,164,58,.10);--green:#3ccb7f;--green-bg:rgba(60,203,127,.10);--red:#f0655a;--red-bg:rgba(240,101,90,.10);--plan:#7fa2ff;--hatch:rgba(127,162,255,.30);--shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px -14px rgba(0,0,0,.8)}
+.muster a{color:var(--accent)}
+.muster a.nav{color:var(--ink3)}
+.muster a.nav.on{color:var(--ink)}
+.muster a.sess{color:var(--ink)}
 .m{font-family:"IBM Plex Mono",ui-monospace,monospace}
 .lab{font-family:"IBM Plex Mono",monospace;font-size:10.5px;font-weight:500;letter-spacing:.07em;text-transform:uppercase;color:var(--ink3)}
 .chip{box-sizing:border-box;width:100px;height:20px;display:inline-flex;align-items:center;justify-content:center;gap:5px;border-radius:4px;border:1px solid currentColor;font-size:11px;font-weight:600;white-space:nowrap;flex:none}
@@ -52,22 +52,22 @@ body{margin:0}
 .big{font-family:"IBM Plex Sans",sans-serif;font-weight:600;font-size:26px;letter-spacing:-.02em;color:var(--ink);font-variant-numeric:tabular-nums}
 @keyframes pulse{50%{opacity:.4}}
 @keyframes blink{50%{opacity:0}}
-.aura :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-@media (prefers-reduced-motion:reduce){.aura *{animation:none !important}}
+.muster :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.muster *{animation:none !important}}
 @media (max-width:1100px){.cols{grid-template-columns:minmax(0,1fr) !important}.side{display:none !important}}
 </style>
 </helmet>
-<div class="aura {{themeClass}}" style="--accent: {{accent}}; height: 100vh; min-height: 880px; display: grid; grid-template-rows: 48px minmax(0, 1fr); background: var(--bg); color: var(--ink); font-family: 'IBM Plex Sans', -apple-system, sans-serif; font-variant-numeric: tabular-nums;">
+<div class="muster {{themeClass}}" style="--accent: {{accent}}; height: 100vh; min-height: 880px; display: grid; grid-template-rows: 48px minmax(0, 1fr); background: var(--bg); color: var(--ink); font-family: 'IBM Plex Sans', -apple-system, sans-serif; font-variant-numeric: tabular-nums;">
 
   <header style="display: flex; align-items: center; gap: 4px; padding: 0 14px 0 16px; background: var(--surface); border-bottom: 1px solid var(--line);">
-    <span style="display: flex; align-items: center; gap: 9px; margin-right: 18px; font-weight: 700; font-size: 15.5px; letter-spacing: -0.01em;"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5" fill="var(--ink)"></rect><path d="M7 16 12 7l5 9" stroke="var(--bg)" stroke-width="2" fill="none" stroke-linejoin="round"></path><path d="M9 13h6" stroke="var(--accent)" stroke-width="2"></path></svg>aura</span>
+    <span style="display: flex; align-items: center; gap: 9px; margin-right: 18px; font-weight: 700; font-size: 15.5px; letter-spacing: -0.01em;"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5" fill="var(--ink)"></rect><path d="M7 16 12 7l5 9" stroke="var(--bg)" stroke-width="2" fill="none" stroke-linejoin="round"></path><path d="M9 13h6" stroke="var(--accent)" stroke-width="2"></path></svg>muster</span>
     <a class="nav on" href="#">Sessions</a>
     <a class="nav" href="#">Routes</a>
     <a class="nav" href="#">Fleet</a>
     <a class="nav" href="#">Money</a>
     <a class="nav" href="#">Doctor</a>
     <label style="flex: 1; max-width: 460px; margin: 0 auto; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--ink3); font-size: 13px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg><span style="flex: 1;">Search sessions, switch route, run a command</span><kbd class="m" style="font-size: 10.5px; padding: 1px 5px; border: 1px solid var(--line2); border-radius: 4px;">⌘K</kbd></label>
-    <span class="m" style="font-size: 12px; color: var(--ink3); margin: 0 10px;">~/Projects/aura-ai · main</span>
+    <span class="m" style="font-size: 12px; color: var(--ink3); margin: 0 10px;">~/Projects/muster · main</span>
     <span style="display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px; border-radius: 7px; background: var(--amber-bg); color: var(--amber); font-size: 12.5px; font-weight: 600;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"></path></svg>Bypass</span>
     <button class="btn pri" style="margin-left: 8px;">New session <kbd>⌘T</kbd></button>
   </header>
@@ -78,7 +78,7 @@ body{margin:0}
       <div style="padding: 14px 14px 8px; display: flex; justify-content: space-between; align-items: baseline;"><span class="lab">Needs you</span><span class="m" style="font-size: 11px; color: var(--amber); font-weight: 600;">1</span></div>
       <div style="margin: 0 8px 6px; padding: 12px; border-radius: 9px; background: var(--surface); border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--line)); box-shadow: var(--shadow);">
         <div style="display: flex; align-items: center; gap: 8px; font-size: 13px;"><span class="dot" style="background: var(--amber);"></span><b>codex</b><span style="color: var(--ink3);">gpt-6-astra</span><span style="flex: 1;"></span><span class="m" style="font-size: 10.5px; color: var(--ink3);">0:42</span></div>
-        <div style="margin: 7px 0 10px; font-size: 13px; color: var(--ink2);">Wants to run <code class="m" style="font-size: 12px; padding: 1px 5px; border-radius: 4px; background: var(--sunk); color: var(--ink);">cargo test -p aura</code></div>
+        <div style="margin: 7px 0 10px; font-size: 13px; color: var(--ink2);">Wants to run <code class="m" style="font-size: 12px; padding: 1px 5px; border-radius: 4px; background: var(--sunk); color: var(--ink);">cargo test -p muster</code></div>
         <sc-if value="{{pending}}" hint-placeholder-val="{{ true }}">
           <div style="display: flex; gap: 6px;"><button class="btn sm pri" onClick="{{approve}}">Allow once</button><button class="btn sm" onClick="{{approve}}">Always</button><button class="btn sm" onClick="{{reject}}">Reject</button></div>
         </sc-if>
@@ -163,25 +163,25 @@ body{margin:0}
 
         <div style="display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 12px; margin-bottom: 18px;">
           <span class="lab" style="padding-top: 3px;">You</span>
-          <div style="font-size: 15.5px; line-height: 1.55;">Add a <code class="m" style="font-size: 13px; padding: 1px 5px; border-radius: 4px; background: var(--sunk);">--json</code> flag to <code class="m" style="font-size: 13px; padding: 1px 5px; border-radius: 4px; background: var(--sunk);">aura agents</code> and cover it with a test.</div>
+          <div style="font-size: 15.5px; line-height: 1.55;">Add a <code class="m" style="font-size: 13px; padding: 1px 5px; border-radius: 4px; background: var(--sunk);">--json</code> flag to <code class="m" style="font-size: 13px; padding: 1px 5px; border-radius: 4px; background: var(--sunk);">muster agents</code> and cover it with a test.</div>
         </div>
 
         <div style="display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 12px;">
           <span class="lab" style="padding-top: 3px; color: var(--accent);">claude</span>
           <div style="min-width: 0;">
-            <p style="margin: 0 0 12px; font-size: 15.5px; line-height: 1.6; color: var(--ink2);">I’ll add the flag in <code class="m" style="font-size: 13px; padding: 1px 5px; border-radius: 4px; background: var(--sunk); color: var(--ink);">crates/aura/src/main.rs</code>, then a test for the JSON shape.</p>
+            <p style="margin: 0 0 12px; font-size: 15.5px; line-height: 1.6; color: var(--ink2);">I’ll add the flag in <code class="m" style="font-size: 13px; padding: 1px 5px; border-radius: 4px; background: var(--sunk); color: var(--ink);">crates/muster/src/main.rs</code>, then a test for the JSON shape.</p>
 
             <div style="border: 1px solid var(--line); border-radius: 9px; overflow: hidden; margin-bottom: 12px; background: var(--surface);">
               <div style="display: grid; grid-template-columns: 18px 76px minmax(0, 1fr) 120px 64px; gap: 10px; padding: 7px 14px; background: var(--sunk); border-bottom: 1px solid var(--line);"><span></span><span class="lab">Step</span><span class="lab">Target</span><span class="lab">Time</span><span class="lab" style="text-align: right;">Result</span></div>
               <div class="tr"><span style="color: var(--ink3);">◦</span><span class="lab" style="color: var(--ink2);">Thought</span><span style="color: var(--ink3); font-style: italic;">Flag on the subcommand, then serialize the registry rows</span><span><span class="w" style="display: block; width: 30%;"></span></span><span class="m" style="font-size: 11.5px; color: var(--ink3); text-align: right;">1.2 s</span></div>
-              <div class="tr"><span style="color: var(--green);">✓</span><span class="lab" style="color: var(--ink2);">Read</span><span class="m" style="font-size: 12.5px;">crates/aura/src/main.rs</span><span><span class="w" style="display: block; width: 8%; margin-left: 30%;"></span></span><span class="m" style="font-size: 11.5px; color: var(--ink3); text-align: right;">212 ln</span></div>
-              <div class="tr" style="background: color-mix(in srgb, var(--accent) 5%, transparent);"><span style="color: var(--green);">✓</span><span class="lab" style="color: var(--ink);">Edit</span><span class="m" style="font-size: 12.5px;">crates/aura/src/main.rs</span><span><span class="w" style="display: block; width: 4%; margin-left: 38%;"></span></span><span class="m" style="font-size: 11.5px; text-align: right;"><span style="color: var(--green);">+5</span> <span style="color: var(--red);">−1</span></span></div>
-              <div class="tr"><span style="color: var(--green);">✓</span><span class="lab" style="color: var(--ink2);">Create</span><span class="m" style="font-size: 12.5px;">crates/aura/tests/agents_json.rs</span><span><span class="w" style="display: block; width: 4%; margin-left: 42%;"></span></span><span class="m" style="font-size: 11.5px; color: var(--green); text-align: right;">+21</span></div>
-              <div class="tr"><span style="color: var(--green);">✓</span><span class="lab" style="color: var(--ink2);">Run</span><span class="m" style="font-size: 12.5px;">cargo test -p aura agents_json</span><span><span class="w" style="display: block; width: 54%; margin-left: 46%;"></span></span><span class="m" style="font-size: 11.5px; color: var(--ink3); text-align: right;">exit 0</span></div>
+              <div class="tr"><span style="color: var(--green);">✓</span><span class="lab" style="color: var(--ink2);">Read</span><span class="m" style="font-size: 12.5px;">crates/muster/src/main.rs</span><span><span class="w" style="display: block; width: 8%; margin-left: 30%;"></span></span><span class="m" style="font-size: 11.5px; color: var(--ink3); text-align: right;">212 ln</span></div>
+              <div class="tr" style="background: color-mix(in srgb, var(--accent) 5%, transparent);"><span style="color: var(--green);">✓</span><span class="lab" style="color: var(--ink);">Edit</span><span class="m" style="font-size: 12.5px;">crates/muster/src/main.rs</span><span><span class="w" style="display: block; width: 4%; margin-left: 38%;"></span></span><span class="m" style="font-size: 11.5px; text-align: right;"><span style="color: var(--green);">+5</span> <span style="color: var(--red);">−1</span></span></div>
+              <div class="tr"><span style="color: var(--green);">✓</span><span class="lab" style="color: var(--ink2);">Create</span><span class="m" style="font-size: 12.5px;">crates/muster/tests/agents_json.rs</span><span><span class="w" style="display: block; width: 4%; margin-left: 42%;"></span></span><span class="m" style="font-size: 11.5px; color: var(--green); text-align: right;">+21</span></div>
+              <div class="tr"><span style="color: var(--green);">✓</span><span class="lab" style="color: var(--ink2);">Run</span><span class="m" style="font-size: 12.5px;">cargo test -p muster agents_json</span><span><span class="w" style="display: block; width: 54%; margin-left: 46%;"></span></span><span class="m" style="font-size: 11.5px; color: var(--ink3); text-align: right;">exit 0</span></div>
             </div>
 
             <div style="border: 1px solid var(--line); border-radius: 9px; overflow: hidden; margin-bottom: 14px;">
-              <div style="display: flex; align-items: center; gap: 10px; padding: 7px 14px; background: var(--sunk); border-bottom: 1px solid var(--line);"><span class="m" style="font-size: 12px; font-weight: 600;">crates/aura/src/main.rs</span><span class="m" style="font-size: 11px; color: var(--ink3);">@@ −39,4 +39,6 @@ enum Cmd</span><span style="flex: 1;"></span><span class="m" style="font-size: 11.5px;"><span style="color: var(--green);">+5</span> <span style="color: var(--red);">−1</span></span><a href="#" style="font-size: 12px; font-weight: 600; text-decoration: none;">Open diff</a></div>
+              <div style="display: flex; align-items: center; gap: 10px; padding: 7px 14px; background: var(--sunk); border-bottom: 1px solid var(--line);"><span class="m" style="font-size: 12px; font-weight: 600;">crates/muster/src/main.rs</span><span class="m" style="font-size: 11px; color: var(--ink3);">@@ −39,4 +39,6 @@ enum Cmd</span><span style="flex: 1;"></span><span class="m" style="font-size: 11.5px;"><span style="color: var(--green);">+5</span> <span style="color: var(--red);">−1</span></span><a href="#" style="font-size: 12px; font-weight: 600; text-decoration: none;">Open diff</a></div>
               <div style="padding: 4px 0; background: var(--surface);">
                 <div class="dl"><span class="n">39</span><span class="n">39</span><span></span><span>enum Cmd {</span></div>
                 <div class="dl del"><span class="n">40</span><span class="n"></span><span>−</span><span>    Agents,</span></div>
@@ -190,7 +190,7 @@ body{margin:0}
               </div>
             </div>
 
-            <p style="margin: 0; font-size: 15.5px; line-height: 1.6; color: var(--ink2);">The flag is in. <code class="m" style="font-size: 13px; padding: 1px 5px; border-radius: 4px; background: var(--sunk); color: var(--ink);">aura agents --json</code> prints one object per agent with name, version, driver and installed. Next, the where column you asked for<span style="display: inline-block; width: 8px; height: 17px; margin-left: 3px; vertical-align: -3px; background: var(--accent); animation: blink 1s steps(1) infinite;"></span></p>
+            <p style="margin: 0; font-size: 15.5px; line-height: 1.6; color: var(--ink2);">The flag is in. <code class="m" style="font-size: 13px; padding: 1px 5px; border-radius: 4px; background: var(--sunk); color: var(--ink);">muster agents --json</code> prints one object per agent with name, version, driver and installed. Next, the where column you asked for<span style="display: inline-block; width: 8px; height: 17px; margin-left: 3px; vertical-align: -3px; background: var(--accent); animation: blink 1s steps(1) infinite;"></span></p>
           </div>
         </div>
       </section>
@@ -260,8 +260,8 @@ body{margin:0}
         <sc-if value="{{isChanges}}" hint-placeholder-val="{{ false }}">
           <div class="sec">
             <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px;"><span class="lab">This turn · 2 files</span><span class="m" style="font-size: 11.5px;"><span style="color: var(--green);">+26</span> <span style="color: var(--red);">−1</span></span></div>
-            <div class="kv"><span class="m" style="font-size: 12.5px; color: var(--ink);">crates/aura/src/main.rs</span><b><span style="color: var(--green);">+5</span> <span style="color: var(--red);">−1</span></b></div>
-            <div class="kv"><span class="m" style="font-size: 12.5px; color: var(--ink);">crates/aura/tests/agents_json.rs</span><b style="color: var(--green);">+21</b></div>
+            <div class="kv"><span class="m" style="font-size: 12.5px; color: var(--ink);">crates/muster/src/main.rs</span><b><span style="color: var(--green);">+5</span> <span style="color: var(--red);">−1</span></b></div>
+            <div class="kv"><span class="m" style="font-size: 12.5px; color: var(--ink);">crates/muster/tests/agents_json.rs</span><b style="color: var(--green);">+21</b></div>
             <div style="display: flex; gap: 6px; margin-top: 10px;"><button class="btn sm">Undo turn 3 <kbd>⌘Z</kbd></button><button class="btn sm">Open diff</button></div>
           </div>
           <div class="sec" style="border-bottom: 0;"><div class="lab" style="margin-bottom: 6px;">Session · 5 files</div><div class="kv"><span>Snapshot before turn 3</span><b>4f2a91c</b></div><div class="kv"><span>Total</span><b><span style="color: var(--green);">+88</span> <span style="color: var(--red);">−12</span></b></div></div>
@@ -286,7 +286,7 @@ body{margin:0}
             <div class="kv"><span class="m" style="font-size: 12px;">usage</span><b>6</b></div>
             <div class="kv"><span class="m" style="font-size: 12px;">rate_limit</span><b>3</b></div>
             <div class="kv"><span class="m" style="font-size: 12px;">turn_end</span><b>2</b></div>
-            <div style="margin-top: 8px; font-size: 11.5px; color: var(--ink3);">From aura run --json. Nothing an agent sends is dropped; unknown events are counted here.</div>
+            <div style="margin-top: 8px; font-size: 11.5px; color: var(--ink3);">From muster run --json. Nothing an agent sends is dropped; unknown events are counted here.</div>
           </div>
         </sc-if>
       </div>

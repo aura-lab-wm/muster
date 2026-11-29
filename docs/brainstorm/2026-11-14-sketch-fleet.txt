@@ -1,4 +1,4 @@
-╭─ AURA ── 1 Fleet  2 Live  3 Launch  4 Money ── meter ● :4104 ● :4110 · hub ● :8185 ──────────────╮
+╭─ Muster ── 1 Fleet  2 Live  3 Launch  4 Money ── meter ● :4104 ● :4110 · hub ● :8185 ──────────────╮
 │ AGENT   BUILD            LAST ROUTE          SESS 7d  TOKENS today      CHARGED  PLAN WINDOW     │
 │ claude  stock + footer   Opus 5.5              4,665  12.4M  ~$31 est.  $0.80    5h 5% · week 6% │
 │ agy     footer           Gemini 4 Carbon         500  n/a (no log)      plan     resets in 2h10m │

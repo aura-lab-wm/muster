@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild every icon in this folder using the official AURA Lab logo (`web/src/assets/aura-mark-on-chrome.svg`).
+"""Rebuild every icon in this folder using the official AURA Lab logo (`web/src/assets/muster-mark-on-chrome.svg`).
 
     python3 apps/desktop/icons/build.py
 
@@ -11,7 +11,7 @@ Nothing else in the repo needs the generator at build time; the outputs are comm
 import math, os, re, shutil, struct, subprocess, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OFFICIAL_MARK = os.path.normpath(os.path.join(HERE, "../../../web/src/assets/aura-mark-on-chrome.svg"))
+OFFICIAL_MARK = os.path.normpath(os.path.join(HERE, "../../../web/src/assets/muster-mark-on-chrome.svg"))
 
 # Deep Anodized Obsidian-Emerald Field matching AURA Lab's official palette
 BG_TOP = "#14221c"
@@ -21,7 +21,7 @@ GLOW_MINT = "#75ccb1"
 
 
 def load_official_mark_inner():
-    """Extract the <g> layers from web/src/assets/aura-mark-on-chrome.svg (viewBox 0 0 884 763)."""
+    """Extract the <g> layers from web/src/assets/muster-mark-on-chrome.svg (viewBox 0 0 884 763)."""
     raw = open(OFFICIAL_MARK, "r", encoding="utf-8").read()
     m = re.search(r"<svg[^>]*>([\s\S]*?)</svg>", raw)
     if not m:
@@ -55,7 +55,7 @@ def shared_defs():
         f'<stop offset="0.52" stop-color="{BG_MID}"/>'
         f'<stop offset="1" stop-color="{BG_BOT}"/>'
         f'</linearGradient>'
-        f'<radialGradient id="aura_glow" cx="50%" cy="46%" r="52%">'
+        f'<radialGradient id="muster_glow" cx="50%" cy="46%" r="52%">'
         f'<stop offset="0%" stop-color="{GLOW_MINT}" stop-opacity="0.24"/>'
         f'<stop offset="55%" stop-color="{GLOW_MINT}" stop-opacity="0.06"/>'
         f'<stop offset="100%" stop-color="{GLOW_MINT}" stop-opacity="0"/>'
@@ -78,7 +78,7 @@ def app_svg(variant, mark_inner, small=False):
         return (
             f'{head}<defs>{defs}</defs>'
             f'<rect width="1024" height="1024" fill="url(#bg)"/>'
-            f'<circle cx="512" cy="492" r="420" fill="url(#aura_glow)"/>'
+            f'<circle cx="512" cy="492" r="420" fill="url(#muster_glow)"/>'
             f'{mark_group(mark_inner, sc)}'
             f'</svg>\n'
         )
@@ -98,7 +98,7 @@ def app_svg(variant, mark_inner, small=False):
         f'<path d="{sq}" fill="#000" filter="url(#sh)"/>'
         f'<g clip-path="url(#c)">'
         f'<rect width="1024" height="1024" fill="url(#bg)"/>'
-        f'<circle cx="512" cy="492" r="370" fill="url(#aura_glow)"/>'
+        f'<circle cx="512" cy="492" r="370" fill="url(#muster_glow)"/>'
         f'{mark_group(mark_inner, sc)}'
         f'</g>'
         f'<path d="{sq}" fill="none" stroke="url(#rim)" stroke-width="10"/>'

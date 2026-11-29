@@ -58,7 +58,7 @@ describe("ANSI renderer model", () => {
   it("parses his real status line into two rows with colour", () => {
     const rows = parseAnsi(sample.ansi);
     expect(rows).toHaveLength(2);
-    expect(text(rows)).toContain("aura-ai");
+    expect(text(rows)).toContain("muster");
     expect(text(rows)).toContain("13%");
     expect(rows[0].some((s) => s.bold && s.fg)).toBe(true);
     expect(rows[1].some((s) => s.fg === "#47c83d")).toBe(true);

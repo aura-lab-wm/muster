@@ -3,21 +3,21 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import type { AuraEvent } from "../api/types";
+import type { MusterEvent } from "../api/types";
 import * as E from "./events";
 import { reduceAll } from "./events";
 import { textTokens, tokens, utf8Bytes } from "./tokest";
 
 const S = "s";
-const started = (agent: string, model: string | null, caps: unknown = {}): AuraEvent =>
-  ({ session: S, t: 0, type: "session_started", agent, build: "default", route: null, model_reported: model, agent_session_id: null, capabilities: caps }) as AuraEvent;
-const prompt = (t: number): AuraEvent => ({ session: S, t, type: "user_prompt", text: "count from 1 to 40" }) as AuraEvent;
-const chunk = (t: number, role: "agent" | "thought", text: string): AuraEvent => ({ session: S, t, type: "chunk", role, text }) as AuraEvent;
-const toolInput = (t: number, bytes: number): AuraEvent => ({ session: S, t, type: "tool_input", bytes }) as unknown as AuraEvent;
-const usage = (t: number, o: { output?: number | null; thought?: number | null; cost_usd?: number | null; context_size?: number | null }): AuraEvent =>
-  ({ session: S, t, type: "usage", input: null, output: null, thought: null, cache_read: null, cache_write: null, context_used: null, context_size: null, cost_usd: null, source: "stream", ...o }) as AuraEvent;
-const end = (t: number): AuraEvent => ({ session: S, t, type: "turn_end", stop_reason: "end_turn", duration_ms: t }) as AuraEvent;
-const run = (evs: AuraEvent[]) => reduceAll(S, evs.map((event, i) => ({ seq: i + 1, event })));
+const started = (agent: string, model: string | null, caps: unknown = {}): MusterEvent =>
+  ({ session: S, t: 0, type: "session_started", agent, build: "default", route: null, model_reported: model, agent_session_id: null, capabilities: caps }) as MusterEvent;
+const prompt = (t: number): MusterEvent => ({ session: S, t, type: "user_prompt", text: "count from 1 to 40" }) as MusterEvent;
+const chunk = (t: number, role: "agent" | "thought", text: string): MusterEvent => ({ session: S, t, type: "chunk", role, text }) as MusterEvent;
+const toolInput = (t: number, bytes: number): MusterEvent => ({ session: S, t, type: "tool_input", bytes }) as unknown as MusterEvent;
+const usage = (t: number, o: { output?: number | null; thought?: number | null; cost_usd?: number | null; context_size?: number | null }): MusterEvent =>
+  ({ session: S, t, type: "usage", input: null, output: null, thought: null, cache_read: null, cache_write: null, context_used: null, context_size: null, cost_usd: null, source: "stream", ...o }) as MusterEvent;
+const end = (t: number): MusterEvent => ({ session: S, t, type: "turn_end", stop_reason: "end_turn", duration_ms: t }) as MusterEvent;
+const run = (evs: MusterEvent[]) => reduceAll(S, evs.map((event, i) => ({ seq: i + 1, event })));
 
 // the selector the screens read; absent on the old code, where the screens read `turn.usage.output`
 type Live = { out: number; think: number; estimated: boolean };
@@ -69,7 +69,7 @@ describe("live tokens while the model writes", () => {
   });
 
   it("the golden Claude turn ends at the real numbers, not estimated", () => {
-    const evs = readFileSync(resolve(__dirname, "../../../crates/aura-drivers/tests/golden/claude_turn.jsonl"), "utf8").split("\n").filter(Boolean).map((l, i) => ({ ...JSON.parse(l), t: i * 100 }) as AuraEvent);
+    const evs = readFileSync(resolve(__dirname, "../../../crates/muster-drivers/tests/golden/claude_turn.jsonl"), "utf8").split("\n").filter(Boolean).map((l, i) => ({ ...JSON.parse(l), t: i * 100 }) as MusterEvent);
     expect(liveOf(run(evs))).toEqual({ out: 49, think: 12, estimated: false });
   });
 
@@ -86,7 +86,7 @@ describe("live tokens while the model writes", () => {
   });
 
   it("the speed spark gets samples while the reply streams, before any usage", () => {
-    const evs: AuraEvent[] = [started("claude", "claude-haiku-5-5"), prompt(0)];
+    const evs: MusterEvent[] = [started("claude", "claude-haiku-5-5"), prompt(0)];
     for (let i = 1; i <= 10; i++) evs.push(chunk(i * 300, "agent", "word ".repeat(20)));
     const t = run(evs).turns[0];
     expect(t.samples.length).toBeGreaterThanOrEqual(5);
@@ -96,8 +96,8 @@ describe("live tokens while the model writes", () => {
 
 describe("after the reply (the agent's own wrap-up, e.g. its hooks)", () => {
   // a real Haiku turn, 2026-11-17: text done at 3.2 s, its usage at once, the turn's end 10 s later
-  const evs = (): AuraEvent[] => [started("claude", "claude-haiku-5-5"), prompt(0), chunk(2_900, "agent", reply.slice(0, 40)), chunk(3_100, "agent", reply.slice(40)),
-    { session: S, t: 3_150, type: "message_end", role: "agent" } as AuraEvent, usage(3_206, { output: 169, thought: 48 })];
+  const evs = (): MusterEvent[] => [started("claude", "claude-haiku-5-5"), prompt(0), chunk(2_900, "agent", reply.slice(0, 40)), chunk(3_100, "agent", reply.slice(40)),
+    { session: S, t: 3_150, type: "message_end", role: "agent" } as MusterEvent, usage(3_206, { output: 169, thought: 48 })];
   it("the line says the agent is still working, not writing, once its message ended", () => {
     expect(E.workingOf(run(evs()))).toMatchObject({ open: true, state: "working" });
   });
@@ -113,26 +113,26 @@ describe("the speed's end is the live count's last change, not the chart's last 
     // 100 tokens at 1.0 s, more at 1.1 s (no chart sample: inside its 200 ms gap), the message ends, an unchanged report at 11 s
     const a = "x".repeat(400), b = "y".repeat(400);
     const s0 = run([started("grok", "grok-4.7"), prompt(0), chunk(1_000, "agent", a), chunk(1_100, "agent", b),
-      { session: S, t: 1_150, type: "message_end", role: "agent" } as AuraEvent]);
+      { session: S, t: 1_150, type: "message_end", role: "agent" } as MusterEvent]);
     const out = liveOf(s0).out;
     const s1 = run([started("grok", "grok-4.7"), prompt(0), chunk(1_000, "agent", a), chunk(1_100, "agent", b),
-      { session: S, t: 1_150, type: "message_end", role: "agent" } as AuraEvent, usage(11_000, { output: out }), end(11_000)]);
+      { session: S, t: 1_150, type: "message_end", role: "agent" } as MusterEvent, usage(11_000, { output: out }), end(11_000)]);
     expect(rate(s1)!).toBeCloseTo(out / 1.1, 0);
   });
 });
 
 describe("the working line's state", () => {
   it("thinking before any text, writing while text streams, running a tool, needs you, done", () => {
-    const evs: AuraEvent[] = [started("claude", "claude-haiku-5-5"), prompt(0)];
+    const evs: MusterEvent[] = [started("claude", "claude-haiku-5-5"), prompt(0)];
     expect(E.workingOf(run(evs))).toMatchObject({ open: true, state: "thinking", out: 0 });
     evs.push(chunk(100, "agent", "Let me check."));
     expect(E.workingOf(run(evs))).toMatchObject({ state: "writing", estimated: true });
-    evs.push({ session: S, t: 200, type: "tool_call", id: "t1", kind: "run", title: "Bash: ls -la", status: "pending", locations: [], tool: "Bash" } as AuraEvent);
+    evs.push({ session: S, t: 200, type: "tool_call", id: "t1", kind: "run", title: "Bash: ls -la", status: "pending", locations: [], tool: "Bash" } as MusterEvent);
     expect(E.workingOf(run(evs))).toMatchObject({ state: "tool", tool: "Bash: ls -la" });
-    evs.push({ session: S, t: 250, type: "permission_request", id: "p1", tool: "run", title: "ls -la", options: ["allow_once"] } as AuraEvent);
+    evs.push({ session: S, t: 250, type: "permission_request", id: "p1", tool: "run", title: "ls -la", options: ["allow_once"] } as MusterEvent);
     expect(E.workingOf(run(evs))).toMatchObject({ state: "needs_you" });
-    evs.push({ session: S, t: 300, type: "permission_decided", id: "p1", option: "allow_once", by: "user" } as AuraEvent);
-    evs.push({ session: S, t: 400, type: "tool_update", id: "t1", status: "ok", output_delta: "total 0", diff: null } as AuraEvent);
+    evs.push({ session: S, t: 300, type: "permission_decided", id: "p1", option: "allow_once", by: "user" } as MusterEvent);
+    evs.push({ session: S, t: 400, type: "tool_update", id: "t1", status: "ok", output_delta: "total 0", diff: null } as MusterEvent);
     evs.push(chunk(500, "thought", "Now the answer."));
     expect(E.workingOf(run(evs))).toMatchObject({ state: "thinking" });
     evs.push(usage(600, { output: 30, cost_usd: 0.001 }), end(700));
@@ -166,7 +166,7 @@ describe("in-frame coding agent live phase transition view (liveActivityOf)", ()
       ],
     });
 
-    const evs: AuraEvent[] = [started("claude", "claude-opus-5-5"), prompt(0)];
+    const evs: MusterEvent[] = [started("claude", "claude-opus-5-5"), prompt(0)];
     // Right after prompt before first chunk: starting
     expect(E.liveActivityOf(run(evs), true)).toMatchObject({
       open: true,
@@ -196,12 +196,12 @@ describe("in-frame coding agent live phase transition view (liveActivityOf)", ()
       kind: "run",
       title: "cargo test --workspace",
       status: "running",
-      locations: ["crates/aura-server/src/lib.rs"],
+      locations: ["crates/muster-server/src/lib.rs"],
       tool: "Bash",
-    } as AuraEvent);
+    } as MusterEvent);
     const aTool = E.liveActivityOf(run(evs), true)!;
     expect(aTool.phase).toBe("tool");
-    expect(aTool.activeTool).toMatchObject({ verb: "Run", target: "crates/aura-server/src/lib.rs" });
+    expect(aTool.activeTool).toMatchObject({ verb: "Run", target: "crates/muster-server/src/lib.rs" });
 
     // Permission request: needs_you
     evs.push({
@@ -212,11 +212,11 @@ describe("in-frame coding agent live phase transition view (liveActivityOf)", ()
       tool: "run",
       title: "cargo test --workspace",
       options: ["allow_once"],
-    } as AuraEvent);
+    } as MusterEvent);
     expect(E.liveActivityOf(run(evs), true)?.phase).toBe("needs_you");
 
     // Permission resolved + tool finishes with a file diff
-    evs.push({ session: S, t: 400, type: "permission_decided", id: "p1", option: "allow_once", by: "user" } as AuraEvent);
+    evs.push({ session: S, t: 400, type: "permission_decided", id: "p1", option: "allow_once", by: "user" } as MusterEvent);
     evs.push({
       session: S,
       t: 500,
@@ -225,7 +225,7 @@ describe("in-frame coding agent live phase transition view (liveActivityOf)", ()
       status: "ok",
       output_delta: "test result: ok. 74 passed",
       diff: { path: "src/lib.rs", old: "a\n", new: "a\nb\nc\n" },
-    } as unknown as AuraEvent);
+    } as unknown as MusterEvent);
 
     // Agent streams response text: writing
     evs.push(chunk(600, "agent", "All 74 tests pass."));

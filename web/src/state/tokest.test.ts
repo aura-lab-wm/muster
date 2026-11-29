@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { BYTES_PER_TOKEN_X100, familyOf, newLive, perCallDriver, report, reportIsPerCall, streamText, textTokens, utf8Bytes, view, type Family, type Kind } from "./tokest";
 
-// The same file the Rust twin (crates/aura-core/src/tokest.rs) reads: both must give these exact numbers.
+// The same file the Rust twin (crates/muster-core/src/tokest.rs) reads: both must give these exact numbers.
 interface Vectors {
   utf8_bytes_per_token_x100: Record<Family, number>;
   families: { model: string | null; agent: string | null; family: Family }[];

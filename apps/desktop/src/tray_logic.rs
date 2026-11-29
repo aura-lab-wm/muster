@@ -452,7 +452,7 @@ pub fn context_window(port: u16, id: &str) -> Option<ContextWindow> {
     is_canonical_uuid(id).then(|| ContextWindow {
         label: format!("context-{id}"),
         url: format!("http://127.0.0.1:{port}/#/context/{id}"),
-        title: "Context \u{b7} Partita",
+        title: "Context \u{b7} Muster",
         size: (1280.0, 860.0),
         min_size: (980.0, 640.0),
     })
@@ -533,7 +533,7 @@ mod tests {
         let v = view(Counts::default());
         assert_eq!(v.glyph, Glyph::Idle);
         assert_eq!(v.title, None);
-        assert_eq!(v.tooltip, "Partita \u{b7} nothing running");
+        assert_eq!(v.tooltip, "Muster \u{b7} nothing running");
     }
 
     #[test]
@@ -544,7 +544,7 @@ mod tests {
         });
         assert_eq!(v.glyph, Glyph::Live);
         assert_eq!(v.title.as_deref(), Some("3"));
-        assert_eq!(v.tooltip, "Partita \u{b7} 3 live");
+        assert_eq!(v.tooltip, "Muster \u{b7} 3 live");
     }
 
     #[test]
@@ -555,13 +555,13 @@ mod tests {
         });
         assert_eq!(v.glyph, Glyph::Needs);
         assert_eq!(v.title.as_deref(), Some("1"));
-        assert_eq!(v.tooltip, "Partita \u{b7} 2 live \u{b7} 1 needs you");
+        assert_eq!(v.tooltip, "Muster \u{b7} 2 live \u{b7} 1 needs you");
         // every live session waiting: the zero part is still omitted, the other is not
         let v = view(Counts {
             live: 1,
             needs_you: 1,
         });
-        assert_eq!(v.tooltip, "Partita \u{b7} 1 live \u{b7} 1 needs you");
+        assert_eq!(v.tooltip, "Muster \u{b7} 1 live \u{b7} 1 needs you");
     }
 
     /// The MacBook as tao reports it: 1512x982 points at scale 2, a 33-point menu bar.
@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn a_thaw_request_for_this_app_carries_its_anchor() {
-        let id = "edu.wm.auralab.aura-ai";
+        let id = "edu.wm.auralab.muster";
         assert_eq!(
             thaw_anchor(&format!("{id}|1000.0|909.0|89.0|33.0"), id),
             Some(Rect {
@@ -1075,7 +1075,7 @@ mod tests {
         let w = context_window(PORT, ID).unwrap();
         assert_eq!(w.label, format!("context-{ID}"));
         assert_eq!(w.url, format!("http://127.0.0.1:{PORT}/#/context/{ID}"));
-        assert_eq!(w.title, "Context \u{b7} Partita");
+        assert_eq!(w.title, "Context \u{b7} Muster");
         assert_eq!(w.size, (1280.0, 860.0));
         assert_eq!(w.min_size, (980.0, 640.0));
         // the page it loads is on the exact origin and not a shell path
@@ -1149,9 +1149,9 @@ mod tests {
         let o = format!("http://127.0.0.1:{PORT}");
         assert_eq!(
             act(&format!(
-                "{o}/desktop/open?view=start&cwd=%2FUsers%2Fme%2FProjects%2Faura-ai"
+                "{o}/desktop/open?view=start&cwd=%2FUsers%2Fme%2FProjects%2Fmuster"
             )),
-            Some(Action::OpenStartIn("/Users/me/Projects/aura-ai".into()))
+            Some(Action::OpenStartIn("/Users/me/Projects/muster".into()))
         );
         assert_eq!(
             act(&format!(
@@ -1199,7 +1199,7 @@ mod tests {
     #[test]
     fn the_start_script_holds_only_safe_characters_whatever_the_folder() {
         for folder in [
-            "/Users/me/Projects/aura-ai",
+            "/Users/me/Projects/muster",
             "/Users/me/my repo",
             "/Users/me/it's",
             "/Users/me/a\\b",

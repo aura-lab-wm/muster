@@ -1,4 +1,4 @@
-# aura-ai UI redo (2026-11-15)
+# muster UI redo (2026-11-15)
 
 Three directions made on the Claude Design canvas https://claude.ai/artifact/PhGdzA7vgFgg2C4C3RvbF2, on real data from this machine:
 

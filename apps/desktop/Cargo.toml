@@ -3,32 +3,34 @@
 [workspace]
 
 [package]
-name = "aura-ai"
+name = "muster-app"
 version = "0.9.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "Partita: the desktop shell (one window onto the local aura-server)"
+description = "Muster: the desktop shell (one window onto the local muster-server)"
 build = "build.rs"
 
 [[bin]]
-name = "aura-ai"
+name = "muster-app"
 path = "src/main.rs"
 
 [features]
-# `with-server` starts `aura_server::start` in-process. Off until the aura-server crate has merged
+# `with-server` starts `muster_server::start` in-process. Off until the muster-server crate has merged
 # (then `./enable-server.sh` turns it on and it becomes the default). Without it the window shows
 # a static placeholder page served from a loopback listener of this binary.
 default = ["with-server"]
-with-server = ["dep:aura-server", "dep:tokio"]
+with-server = ["dep:muster-server", "dep:tokio"]
 
 [dependencies]
 # Only what one window needs: no plugins, no extra tauri features (no devtools in release).
 tauri = { version = "2", default-features = false, features = ["wry", "compression"] }
-# AFTER aura-server merges, `./enable-server.sh` uncomments the next line (a path dependency on a
+# AFTER muster-server merges, `./enable-server.sh` uncomments the next line (a path dependency on a
 # crate that does not exist yet cannot even be declared, because Cargo reads its manifest):
-aura-server = { path = "../../crates/aura-server", optional = true }
+muster-server = { path = "../../crates/muster-server", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
+# The state folder's name and its move from the earlier name, and the MUSTER_* variables, are defined once.
+muster-core = { path = "../../crates/muster-core" }
 # The "needs you" notification reads the server's JSON over loopback and answers its permission requests.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

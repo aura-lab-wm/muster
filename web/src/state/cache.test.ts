@@ -1,18 +1,18 @@
 import { describe, expect, it } from "vitest";
-import type { AuraEvent } from "../api/types";
+import type { MusterEvent } from "../api/types";
 import { cacheLeftMs } from "./cache";
 import { CACHE_TTL_1H_MS, CACHE_TTL_5M_MS, initSession, reduceAll } from "./events";
 
-const run = (evs: AuraEvent[]) => reduceAll("s", evs.map((event, i) => ({ seq: i + 1, event })));
-const usage = (t: number, extra: object): AuraEvent => ({ type: "usage", t, ...extra }) as AuraEvent;
+const run = (evs: MusterEvent[]) => reduceAll("s", evs.map((event, i) => ({ seq: i + 1, event })));
+const usage = (t: number, extra: object): MusterEvent => ({ type: "usage", t, ...extra }) as MusterEvent;
 
 describe("cache expiry", () => {
   it("only a model call that reported cache use sets the cache time", () => {
     const s = run([
       usage(1000, { cache_read: 500 }),
-      { type: "user_prompt", t: 200_000, text: "again" } as AuraEvent,
-      { type: "notice", t: 250_000, level: "info", message: "hello" } as AuraEvent,
-      { type: "permission_request", t: 260_000, id: "p", tool: "run", title: "ls", options: ["allow_once"] } as AuraEvent,
+      { type: "user_prompt", t: 200_000, text: "again" } as MusterEvent,
+      { type: "notice", t: 250_000, level: "info", message: "hello" } as MusterEvent,
+      { type: "permission_request", t: 260_000, id: "p", tool: "run", title: "ls", options: ["allow_once"] } as MusterEvent,
     ]);
     expect(s.lastT).toBe(260_000);
     expect(s.cacheT).toBe(1000);

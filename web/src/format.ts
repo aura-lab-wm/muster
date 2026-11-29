@@ -129,10 +129,10 @@ export function titleCase(s: string): string {
   return s.slice(0, 1).toUpperCase() + s.slice(1);
 }
 
-/** `/bootstrap.home` is aura's state folder (`~/.aura-ai`); the user's home is its parent. */
-export function userHome(auraHome?: string | null): string | undefined {
-  if (!auraHome) return undefined;
-  return auraHome.replace(/[\\/]\.aura-ai[\\/]?$/, "") || undefined;
+/** `/bootstrap.home` is muster's state folder (`~/.muster`); the user's home is its parent. */
+export function userHome(musterHome?: string | null): string | undefined {
+  if (!musterHome) return undefined;
+  return musterHome.replace(/[\\/]\.muster[\\/]?$/, "") || undefined;
 }
 
 /** `/Users/me/Projects/x` -> `~/Projects/x`. Only a whole path segment counts as the home folder. */
@@ -150,7 +150,7 @@ export function expandTilde(p: string, home?: string | null): string {
   return p.startsWith("~/") ? home.replace(/[\\/]+$/, "") + p.slice(1) : p;
 }
 
-/** Cut the middle of a long path so the last folders (the ones that matter) stay: `~/Pro…/aura-ai`. */
+/** Cut the middle of a long path so the last folders (the ones that matter) stay: `~/Pro…/muster`. */
 export function middleEllipsis(s: string, max: number): string {
   if (s.length <= max || max < 8) return s;
   const keep = max - 1;
@@ -158,7 +158,7 @@ export function middleEllipsis(s: string, max: number): string {
   return `${s.slice(0, keep - tail)}…${s.slice(s.length - tail)}`;
 }
 
-/** The chrome's folder line: `~/Projects/aura-ai · main`, shortened to fit. */
+/** The chrome's folder line: `~/Projects/muster · main`, shortened to fit. */
 export function folderLine(cwd: string, home?: string | null, branch?: string | null, max = 56): string {
   const b = branch ? ` · ${branch}` : "";
   return middleEllipsis(tildePath(cwd, home), Math.max(16, max - b.length)) + b;

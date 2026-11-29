@@ -1,4 +1,4 @@
-/* AURA Studio tokens: the ONE place with colour literals. Every stylesheet and TSX style uses var(--...).
+/* Muster Studio tokens: the ONE place with colour literals. Every stylesheet and TSX style uses var(--...).
    Default theme follows OS System preference (Deep Graphite/Obsidian on Dark, Clean Neutral Studio on Light).
    Personalization sets data-theme, data-density and data-text on <html> without re-rendering React. */
 
