@@ -10,8 +10,8 @@ use axum::response::{IntoResponse, Response};
 #[folder = "../../web/dist/"]
 struct Dist;
 
-const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>aura</title>\
-<body style=\"font:16px system-ui;margin:3rem\"><h1>aura</h1>\
+const PLACEHOLDER: &str = "<!doctype html><meta charset=utf-8><title>Partita</title>\
+<body style=\"font:16px system-ui;margin:3rem\"><h1>Partita</h1>\
 <p>The web UI was not built into this binary (<code>web/dist</code> did not exist at build time). \
 The API is up under <code>/api/v1</code>.</p></body>";
 

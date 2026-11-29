@@ -618,8 +618,8 @@ pub fn collect(i: &Inputs) -> Collected {
     let mut windows: Vec<Value> = i.live.clone();
     let mut sources = vec![json!({
         "name": "rate_limit events of live sessions", "kind": "plan windows", "gives": "plan window",
-        "used": !windows.is_empty(), "note": "kept in memory while aura runs",
-        "why": if windows.is_empty() { "No live session has reported a window yet. Events are kept in memory while aura runs." } else { "Latest rate_limit event per window from live sessions." },
+        "used": !windows.is_empty(), "note": "kept in memory while Partita runs",
+        "why": if windows.is_empty() { "No live session has reported a window yet. Events are kept in memory while Partita runs." } else { "Latest rate_limit event per window from live sessions." },
     })];
     match i.hub {
         Ok(h) => {

@@ -215,7 +215,7 @@ async fn a_missing_or_wrong_token_gets_401() {
         .text()
         .await
         .unwrap()
-        .contains("Open the link aura printed"));
+        .contains("Open the link Partita printed"));
     let r = s.http.get(s.url("/?t=nope")).send().await.unwrap();
     assert_eq!(r.status(), 401);
     assert!(r.headers().get("set-cookie").is_none());
