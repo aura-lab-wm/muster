@@ -1397,6 +1397,7 @@ mod tests {
                 ttl_seconds: Some(3_600),
                 version: Some(2),
                 shifted_layers: vec!["mcp".into()],
+                prefix_kept: None,
                 write_cost_usd: Some(0.126),
                 cost_estimated: false,
             }],

@@ -618,7 +618,11 @@ export interface CacheTimelineEvent {
   /** The lifetime of the cache entries after the call (from the reported 5-minute / 1-hour split); null: not reported. */
   ttl_seconds: number | null;
   version: number | null;
+  /** An edit horizon: the layers the context version edited (a compaction: the layers it trimmed). */
   shifted_layers: string[];
+  /** An edit horizon only: the call still read the whole prefix the previous call left cached, so the edit did not
+   *  reach the cached prefix. null or absent: another kind of call, or a count it needs was not reported. */
+  prefix_kept?: boolean | null;
   /** The call's cache writes at the full write price; null: its writes or the model's prices are unknown. */
   write_cost_usd: number | null;
   cost_estimated: boolean;

@@ -129,16 +129,32 @@ function isDisruptionKind(kind: CacheEventKind): boolean {
   );
 }
 
-function rootCauseNote(ev: CacheTimelineEvent): string {
+/** An edit horizon (a context version took effect on this call): what the measured counts say it did to the cache. */
+function editNote(ev: CacheTimelineEvent): string {
+  if (ev.prefix_kept === true && ev.cache_read != null) {
+    return `The context changed here (a new version), and this call still read ${ev.cache_read.toLocaleString("en-US")} of ${ev.total_tokens.toLocaleString("en-US")} tokens from the cache: the change did not reach the cached prefix.`;
+  }
+  if (ev.prefix_kept === false) {
+    return "The context changed here (a new version), and this call read fewer tokens from the cache than the previous call left there: the prefix after the change was written again at the model's write price.";
+  }
+  return "The context changed here (a new version); the agent did not report the counts needed to tell its effect on the cache.";
+}
+
+/** The heading of an event's layer list: what a version edited, or what was written again. */
+export function layerHeading(ev: CacheTimelineEvent): string {
+  if (ev.kind === "mcp_toggle" || ev.kind === "prompt_patch") return ev.prefix_kept === false ? "Edited, then rewritten" : "Edited layers";
+  return "Shifted prefix layers";
+}
+
+export function rootCauseNote(ev: CacheTimelineEvent): string {
   switch (ev.kind) {
     case "prefix_bust":
       return "Fewer tokens were read from the cache than on the call before: something before the cache boundary changed (which layer, the per-call totals do not say), and what follows it was written again at the model's write price.";
     case "ttl_expired":
       return "The idle gap exceeded the lifetime of the cached entries (from the reported 5-minute / 1-hour split of their writes), so the next call had to write them again.";
     case "mcp_toggle":
-      return "Enabling or disabling an MCP server modified the tool-definition prefix block, creating a new context version and invalidating downstream cache entries.";
     case "prompt_patch":
-      return "A system prompt, skill, or instruction edit shifted the start of the prompt prefix, requiring a one-turn cache re-write before steady-state savings begin.";
+      return editNote(ev);
     case "compaction_trim":
       return "History compaction trimmed older turns while preserving the static prefix layers where possible.";
     case "cache_warm":
@@ -1310,7 +1326,7 @@ export function CacheLab({
 
                 <div>
                   <div className="ci-sec-label">
-                    <h3>Shifted prefix layers</h3>
+                    <h3>{layerHeading(activeEvent)}</h3>
                     <span>{activeEvent.shifted_layers.length}</span>
                   </div>
                   {activeEvent.shifted_layers.length > 0 ? (
@@ -1322,7 +1338,7 @@ export function CacheLab({
                       ))}
                     </div>
                   ) : (
-                    <p className="ci-sub">No prefix layers shifted on this call.</p>
+                    <p className="ci-sub">{activeEvent.kind === "mcp_toggle" || activeEvent.kind === "prompt_patch" ? "The version names no layer." : "No prefix layers shifted on this call."}</p>
                   )}
                 </div>
 
