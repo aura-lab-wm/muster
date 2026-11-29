@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { CacheTimelineEvent } from "../../api/types";
-import { CallComposition } from "./CacheLab";
+import { CallComposition, layerHeading, rootCauseNote } from "./CacheLab";
 
 // The server's event for the first call of web/e2e/tokens-agent.py (crates/aura-server/tests/call_cache.rs checks the
 // server gives exactly this): Claude reported 9,000 read, 200 written, 5 uncached.
@@ -30,5 +30,36 @@ describe("the call inspector shows what the agent reported for the call", () => 
       ["Written", "not reported"],
       ["Uncached", "not reported"],
     ]);
+  });
+});
+
+describe("an edit horizon says what the measured counts show, never a bust it did not see", () => {
+  // the real call: claude.ai Figma switched off (its tools deferred), then 87,483 of 88,128 read and 643 written
+  const edit: CacheTimelineEvent = {
+    ...fixtureCall, seq: 15, turn: 3, kind: "mcp_toggle", label: "MCP Toggle (v2)", detail: "-1 MCP · prefix kept (87483 of 88128 read)",
+    total_tokens: 88_128, cache_read: 87_483, cache_write: 643, uncached_input: 2, version: 2, shifted_layers: ["mcp_tools"], prefix_kept: true,
+  };
+  it("kept: the change did not reach the cached prefix", () => {
+    expect(rootCauseNote(edit)).toBe(
+      "The context changed here (a new version), and this call still read 87,483 of 88,128 tokens from the cache: the change did not reach the cached prefix.",
+    );
+    expect(layerHeading(edit)).toBe("Edited layers");
+  });
+  it("not kept: the prefix after the change was written again", () => {
+    const busted = { ...edit, kind: "prompt_patch" as const, cache_read: 12_000, cache_write: 16_000, prefix_kept: false };
+    expect(rootCauseNote(busted)).toBe(
+      "The context changed here (a new version), and this call read fewer tokens from the cache than the previous call left there: the prefix after the change was written again at the model's write price.",
+    );
+    expect(layerHeading(busted)).toBe("Edited, then rewritten");
+  });
+  it("unknown: the counts were not reported", () => {
+    const unknown = { ...edit, cache_read: null, prefix_kept: null };
+    expect(rootCauseNote(unknown)).toBe(
+      "The context changed here (a new version); the agent did not report the counts needed to tell its effect on the cache.",
+    );
+    expect(rootCauseNote({ ...edit, prefix_kept: undefined })).toBe(rootCauseNote(unknown));
+  });
+  it("a call that is no edit keeps its heading", () => {
+    expect(layerHeading(fixtureCall)).toBe("Shifted prefix layers");
   });
 });

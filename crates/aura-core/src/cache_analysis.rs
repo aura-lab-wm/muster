@@ -30,6 +30,11 @@ const TTL_DROP_PCT: u64 = 60;
 /// than [`BUST_MIN_PREV_READ`] tokens) is a prefix bust.
 const BUST_DROP_PCT: u64 = 65;
 const BUST_MIN_PREV_READ: u64 = 2_000;
+/// An edit horizon kept the cached prefix when the call's read reaches the previous call's read plus
+/// write, less this many tokens. Anthropic reads the longest cached prefix up to a breakpoint, so an
+/// untouched prefix reads back exactly (a real Claude Code session read 87,483 after 86,232 read and
+/// 1,251 written); the slack only absorbs a report that rounds.
+const KEPT_SLACK: u64 = 32;
 /// The longest projection of the simulator, in turns (its table has at most this many rows).
 pub const MAX_SIM_TURNS: u32 = 50;
 /// The projection when the request names none.
@@ -63,7 +68,15 @@ pub struct CacheTimelineEvent {
     /// 1-hour split of its writes (or of the last call that wrote); `None`: not reported.
     pub ttl_seconds: Option<u64>,
     pub version: Option<u64>,
+    /// For an edit horizon (`mcp_toggle`, `prompt_patch`): the layers the context version edited,
+    /// as the version names them. For a compaction, the layers it trimmed. Whether the edit reached
+    /// the cached prefix is [`Self::prefix_kept`], from the measured counts.
     pub shifted_layers: Vec<String>,
+    /// For an edit horizon only: whether this call still read the whole prefix the previous call left
+    /// cached (that call's read plus its write), so the edit did not reach the cached prefix.
+    /// `None` for other calls, and when a count it needs is not reported.
+    #[serde(default)]
+    pub prefix_kept: Option<bool>,
     /// What this call's cache writes cost at the full write price; `None` when its writes or the
     /// model's prices are unknown.
     pub write_cost_usd: Option<f64>,
@@ -753,6 +766,7 @@ pub fn analyze_context_view(
     let mut events: Vec<CacheTimelineEvent> = Vec::with_capacity(points.len());
     let mut prev_total: u64 = 0;
     let mut prev_read: Option<u64> = None;
+    let mut prev_write: Option<u64> = None;
     let mut prev_ts_ms: Option<u64> = None;
     let mut prev_turn: usize = 0;
     let mut prev_point_n: Option<u64> = None;
@@ -806,6 +820,7 @@ pub fn analyze_context_view(
 
         let mut version_num: Option<u64> = None;
         let mut shifted_layers: Vec<String> = Vec::new();
+        let mut prefix_kept: Option<bool> = None;
         let (kind, label, detail): (&str, String, String) = if seq == 0 {
             match read {
                 None => unreported_call(total),
@@ -825,6 +840,9 @@ pub fn analyze_context_view(
         {
             version_num = ver.version;
             shifted_layers = ver.shifted_layers;
+            prefix_kept = read.zip(prev_read).map(|(r, pr)| {
+                r.saturating_add(KEPT_SLACK) >= pr.saturating_add(prev_write.unwrap_or(0))
+            });
             let lbl = if ver.kind == "mcp_toggle" {
                 match ver.version {
                     Some(v) => format!("MCP Toggle (v{v})"),
@@ -836,7 +854,15 @@ pub fn analyze_context_view(
                     None => "Prompt Patch".to_string(),
                 }
             };
-            (ver.kind, lbl, ver.summary)
+            let detail = match (prefix_kept, read, write) {
+                (Some(true), Some(r), _) => {
+                    format!("{} · prefix kept ({r} of {total} read)", ver.summary)
+                }
+                (Some(false), _, Some(w)) => format!("{} · {w} written again", ver.summary),
+                (Some(false), _, None) => format!("{} · prefix partly read", ver.summary),
+                _ => ver.summary,
+            };
+            (ver.kind, lbl, detail)
         } else if compacted_flag
             || (prev_total > 0 && total < prev_total && prev_total - total > prev_total / 7)
         {
@@ -930,6 +956,7 @@ pub fn analyze_context_view(
             ttl_seconds: ttl_now,
             version: version_num,
             shifted_layers,
+            prefix_kept,
             write_cost_usd: None,
             cost_estimated: false,
         };
@@ -942,6 +969,7 @@ pub fn analyze_context_view(
 
         prev_total = total;
         prev_read = read;
+        prev_write = write;
         prev_ts_ms = ts_ms;
         prev_turn = turn;
         prev_point_n = point_n;
@@ -1624,6 +1652,61 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_that_misses_the_cached_prefix_is_said_to_keep_it() {
+        // an MCP server switched off whose tools are deferred (not in the prefix): the next call reads
+        // back everything the previous one left cached, and writes only what is new
+        let view = json!({
+            "origins": { "categories": "agent" },
+            "latest": { "categories": [
+                { "id": "system_prompt", "label": "System Prompt", "tokens": 6000, "source": "measured" },
+                { "id": "messages", "label": "Messages", "tokens": 16000, "source": "measured" }
+            ] },
+            "points": [
+                { "turn": 1, "ts_ms": 1_000, "total": 20_000, "cache_read": 0, "cache_write": 20_000, "cache_write_1h": 20_000 },
+                { "turn": 2, "ts_ms": 30_000, "total": 22_002, "cache_read": 20_000, "cache_write": 2_000, "cache_write_1h": 2_000 },
+                { "turn": 3, "ts_ms": 60_000, "total": 23_002, "cache_read": 22_000, "cache_write": 1_000, "cache_write_1h": 1_000 },
+                { "turn": 4, "ts_ms": 90_000, "total": 24_002, "cache_read": 23_000, "cache_write": 1_000, "cache_write_1h": 1_000 }
+            ]
+        });
+        let versions = vec![
+            json!({ "n": 1, "at_turn": 0, "reason": "start", "summary": "as started" }),
+            json!({ "version": 2, "turn": 3, "summary": "-1 MCP", "changes": { "mcp_off": ["figma"] } }),
+        ];
+        let doc = analyze_context_view(
+            "s",
+            "claude",
+            Some("claude-sonnet-5"),
+            &view,
+            &versions,
+            &priced("claude-sonnet-5"),
+        );
+        let ev = &doc.events[2];
+        assert_eq!(ev.kind, "mcp_toggle");
+        assert_eq!(ev.prefix_kept, Some(true));
+        assert_eq!(ev.detail, "-1 MCP · prefix kept (22000 of 23002 read)");
+        // the version still names the layer it edited
+        assert!(ev.shifted_layers.contains(&"mcp_tools".to_string()));
+
+        // the same edit, the read not reported: its effect is not known
+        let mut unreported = view.clone();
+        unreported["points"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("cache_read");
+        let doc = analyze_context_view(
+            "s",
+            "claude",
+            Some("claude-sonnet-5"),
+            &unreported,
+            &versions,
+            &priced("claude-sonnet-5"),
+        );
+        assert_eq!(doc.events[2].kind, "mcp_toggle");
+        assert_eq!(doc.events[2].prefix_kept, None);
+        assert_eq!(doc.events[2].detail, "-1 MCP");
+    }
+
+    #[test]
     fn classifies_warm_hit_bust_ttl_edits_and_compaction() {
         let view = json!({
             "origins": { "categories": "agent" },
@@ -1690,6 +1773,20 @@ mod tests {
         assert!(doc.events[2]
             .shifted_layers
             .contains(&"mcp_tools".to_string()));
+        // 12,000 read after 25,000 read and 5,000 written: the edit reached the cached prefix
+        assert_eq!(doc.events[2].prefix_kept, Some(false));
+        assert!(
+            doc.events[2].detail.ends_with("16000 written again"),
+            "{}",
+            doc.events[2].detail
+        );
+        assert_eq!(doc.events[3].prefix_kept, Some(false));
+        // only an edit horizon says whether the prefix was kept
+        assert!(doc
+            .events
+            .iter()
+            .enumerate()
+            .all(|(i, e)| i == 2 || i == 3 || e.prefix_kept.is_none()));
         assert_eq!(doc.events[3].version, Some(3));
         assert!(doc.events[3]
             .shifted_layers
