@@ -55,7 +55,8 @@ const LEGACY_HOME_DIR: &str = ".aura-ai";
 /// With the default location, the first call after an upgrade moves the folder of the earlier
 /// name: when `~/.muster` does not exist and `~/.aura-ai` does, it is renamed in place (one
 /// `rename`, same filesystem) and one line goes to stderr. When both exist, `~/.muster` is used
-/// and `~/.aura-ai` is left alone. Nothing is ever deleted. An explicit `$MUSTER_HOME` is used as
+/// and `~/.aura-ai` is left alone. If the move fails, the old folder is used as it is. Nothing is
+/// ever deleted. An explicit `$MUSTER_HOME` is used as
 /// given and never migrated.
 pub fn muster_home() -> PathBuf {
     match crate::env::var_os("MUSTER_HOME") {
@@ -63,7 +64,14 @@ pub fn muster_home() -> PathBuf {
         _ => {
             let user = home();
             migrate_legacy_home(&user);
-            user.join(HOME_DIR)
+            let new = user.join(HOME_DIR);
+            let old = user.join(LEGACY_HOME_DIR);
+            // The move failed (for example, the folders are on different filesystems): keep
+            // working in the old folder rather than start empty beside it.
+            if std::fs::symlink_metadata(&new).is_err() && std::fs::symlink_metadata(&old).is_ok() {
+                return old;
+            }
+            new
         }
     }
 }

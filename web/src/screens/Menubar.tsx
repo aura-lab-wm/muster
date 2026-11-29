@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { PermOption } from "../api/types";
-import markUrl from "../assets/muster-mark-on-chrome.svg";
+import markUrl from "../assets/aura-mark-on-chrome.svg";
 import { BrandIcon } from "../components/BrandIcon";
 import { ToastStack } from "../components/Toasts";
 import { Chip, Meter } from "../components/ui";

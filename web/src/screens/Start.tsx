@@ -3,7 +3,7 @@ import { RoutesSkeleton } from "../components/Skeletons";
 import { usePending } from "../state/pending";
 import { api } from "../api/client";
 import type { AgentInfo, Route, SavedProject } from "../api/types";
-import markUrl from "../assets/muster-mark-on-chrome.svg";
+import markUrl from "../assets/aura-mark-on-chrome.svg";
 import { providerBrand } from "../brand";
 import { BrandIcon } from "../components/BrandIcon";
 import { Circuit, type CEdge, type CNode } from "../components/Circuit";

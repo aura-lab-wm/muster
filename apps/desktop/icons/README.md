@@ -17,4 +17,4 @@ this folder (needs `rsvg-convert`, `magick`, `iconutil`).
   scales them to 18 pt). `idle-template.png` and `live.png` are template images (black on alpha, the
   menu bar tints them); `needs.png` is pre-coloured (grey glyph, orange badge `#ff9f0a`). `tray.rs`
   marks idle and live as templates and needs as not.
-- The AURA Lab mark (`web/src/assets/muster-mark*.svg`) is a different thing and is not used here.
+- The AURA Lab mark (`web/src/assets/aura-mark*.svg`) is a different thing and is not used here.

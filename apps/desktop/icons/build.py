@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild every icon in this folder using the official AURA Lab logo (`web/src/assets/muster-mark-on-chrome.svg`).
+"""Rebuild every icon in this folder using the official AURA Lab logo (`web/src/assets/aura-mark-on-chrome.svg`).
 
     python3 apps/desktop/icons/build.py
 
@@ -11,7 +11,7 @@ Nothing else in the repo needs the generator at build time; the outputs are comm
 import math, os, re, shutil, struct, subprocess, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OFFICIAL_MARK = os.path.normpath(os.path.join(HERE, "../../../web/src/assets/muster-mark-on-chrome.svg"))
+OFFICIAL_MARK = os.path.normpath(os.path.join(HERE, "../../../web/src/assets/aura-mark-on-chrome.svg"))
 
 # Deep Anodized Obsidian-Emerald Field matching AURA Lab's official palette
 BG_TOP = "#14221c"
@@ -21,7 +21,7 @@ GLOW_MINT = "#75ccb1"
 
 
 def load_official_mark_inner():
-    """Extract the <g> layers from web/src/assets/muster-mark-on-chrome.svg (viewBox 0 0 884 763)."""
+    """Extract the <g> layers from web/src/assets/aura-mark-on-chrome.svg (viewBox 0 0 884 763)."""
     raw = open(OFFICIAL_MARK, "r", encoding="utf-8").read()
     m = re.search(r"<svg[^>]*>([\s\S]*?)</svg>", raw)
     if not m:

@@ -1,6 +1,7 @@
 //! Cross-platform CLI checks: no shell scripts, no signals. These run on macOS, Linux and
 //! Windows in CI.
 
+use std::path::Path;
 use std::process::Command;
 
 fn muster(home: &std::path::Path) -> Command {
@@ -187,4 +188,86 @@ fn alias_matches(run: &dyn Fn(&str, &[&str]) -> std::process::Output, muster: &s
             "{args:?}"
         );
     }
+}
+
+/// The state folder of the earlier name is moved on the first start: `~/.aura-ai` becomes
+/// `~/.muster`, its files come along, one line is logged, and the old folder is not left behind.
+/// Both folders present: `~/.muster` is used and `~/.aura-ai` is left alone. The user home is a
+/// private temp folder; the real one is never touched.
+#[test]
+fn the_old_state_folder_is_moved_once_and_never_deleted() {
+    let run = |user: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_muster"))
+            .env("HOME", user)
+            .env("USERPROFILE", user)
+            .env_remove("MUSTER_HOME")
+            .env_remove("AURA_HOME")
+            .env("MUSTER_CODEX_RATE_LIMITS", "off")
+            .args(["sessions", "--json"])
+            .output()
+            .unwrap()
+    };
+    let user = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(user.path().join(".aura-ai")).unwrap();
+    std::fs::write(user.path().join(".aura-ai/marker.txt"), "kept").unwrap();
+    let o = run(user.path());
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert_eq!(err.matches("moved ").count(), 1, "{err}");
+    assert!(!user.path().join(".aura-ai").exists());
+    assert_eq!(
+        std::fs::read_to_string(user.path().join(".muster/marker.txt")).unwrap(),
+        "kept"
+    );
+    // The second start says nothing.
+    let o = run(user.path());
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("moved "));
+
+    let both = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(both.path().join(".aura-ai")).unwrap();
+    std::fs::write(both.path().join(".aura-ai/old.txt"), "old").unwrap();
+    std::fs::create_dir_all(both.path().join(".muster")).unwrap();
+    let o = run(both.path());
+    assert!(o.status.success());
+    assert!(both.path().join(".aura-ai/old.txt").exists());
+    assert!(!both.path().join(".muster/old.txt").exists());
+}
+
+/// `MUSTER_HOME` names the state folder; for one release `AURA_HOME` does when it is unset, and
+/// `MUSTER_HOME` wins when both are set. Neither is migrated or created under the user home.
+#[test]
+fn the_state_folder_variable_has_both_names() {
+    let user = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let sessions = |envs: &[(&str, &Path)]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_muster"));
+        c.env("HOME", user.path())
+            .env("USERPROFILE", user.path())
+            .env_remove("MUSTER_HOME")
+            .env_remove("AURA_HOME")
+            .env("MUSTER_CODEX_RATE_LIMITS", "off")
+            .args(["sessions", "--json"]);
+        for (k, v) in envs {
+            c.env(k, v);
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        o
+    };
+    // The session ledger is read from the folder the variable names: a launch row there is listed.
+    let id = "22222222-2222-4222-8222-222222222222";
+    let row = serde_json::json!({"schema": "muster.launch.v1", "phase": "end", "session": id,
+        "agent": "claude", "build": "default", "route": null, "billing": "plan", "cwd": "/x",
+        "start": "2026-11-01T10:00:00Z", "end": "2026-11-01T10:05:00Z", "exit": {"code": 0}});
+    let listed = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).contains(id);
+    assert!(!listed(&sessions(&[("MUSTER_HOME", state.path())])));
+    std::fs::write(state.path().join("launches.jsonl"), format!("{row}\n")).unwrap();
+    assert!(listed(&sessions(&[("MUSTER_HOME", state.path())])));
+    assert!(listed(&sessions(&[("AURA_HOME", state.path())])));
+    let other = tempfile::tempdir().unwrap();
+    assert!(!listed(&sessions(&[
+        ("MUSTER_HOME", other.path()),
+        ("AURA_HOME", state.path())
+    ])));
+    assert!(!user.path().join(".muster").exists());
 }

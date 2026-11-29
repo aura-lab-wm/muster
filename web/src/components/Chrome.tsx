@@ -13,7 +13,7 @@ import {
 } from "../state/appearance";
 import { Charged } from "./Charged";
 import { useEscape, useExit } from "./overlay";
-import markUrl from "../assets/muster-mark-on-chrome.svg";
+import markUrl from "../assets/aura-mark-on-chrome.svg";
 import { go, href, type Screen } from "../route";
 import { preloadScreen } from "../screens/lazy";
 import type { UpdateStatusDoc } from "../api/types";

@@ -39,8 +39,8 @@ EMERALD_HEX = "#34d399"
 
 
 def load_official_mark_inner(repo_root: Path) -> str | None:
-    """Extract inner SVG layers from web/src/assets/muster-mark-on-chrome.svg (884x763)."""
-    mark_path = repo_root / "web" / "src" / "assets" / "muster-mark-on-chrome.svg"
+    """Extract inner SVG layers from web/src/assets/aura-mark-on-chrome.svg (884x763)."""
+    mark_path = repo_root / "web" / "src" / "assets" / "aura-mark-on-chrome.svg"
     if not mark_path.is_file():
         return None
     raw = mark_path.read_text(encoding="utf-8")
