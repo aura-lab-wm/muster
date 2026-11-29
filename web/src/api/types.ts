@@ -131,8 +131,20 @@ export interface UpdateStatusDoc {
   notes: string | null;
   download_url: string | null;
   sha256: string | null;
-  status: "idle" | "checking" | "up_to_date" | "available" | "downloading" | "ready_to_restart" | "error";
+  /** `downloaded`: checked and staged, not installed (nothing installs a staged macOS bundle or Windows installer);
+   *  `ready_to_restart`: installed in place (the Linux AppImage), so a restart runs it. */
+  status: "idle" | "checking" | "up_to_date" | "available" | "downloading" | "downloaded" | "ready_to_restart" | "error";
   error: string | null;
+  /** Where the checked download is, while one is staged. */
+  staged_path?: string | null;
+  /** A restart runs the update: true only once it replaced the AppImage AURA runs from. */
+  restart_applies?: boolean;
+  /** Whether "download" can run here at all (false: a Linux AURA not started from an AppImage). */
+  can_apply?: boolean;
+  /** What happens with the update here, or what to do by hand (with the release page). */
+  install_hint?: string | null;
+  /** The release page. */
+  release_url?: string;
 }
 
 export interface RoutesDoc {

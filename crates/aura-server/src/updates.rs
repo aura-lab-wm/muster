@@ -3,13 +3,21 @@
 //! Security invariants:
 //! - Only `https://` URLs (with HTTPS-only redirects) or `http://127.0.0.1` / `http://localhost`
 //!   (local test servers, no redirects) are permitted for manifest checks and artifact downloads.
-//! - Downloaded update artifacts (macOS `.app.tar.gz`, Windows `.msi` / `.zip`, Linux archives)
-//!   are verified against the manifest's exact SHA-256 hex digest using pure-Rust `sha2::Sha256`
-//!   + constant-time comparison, failing closed on any mismatch.
+//! - Downloaded update artifacts (macOS `.app.tar.gz`, Windows `.msi` / `.zip`, the Linux
+//!   `.AppImage`) are verified against the manifest's exact SHA-256 hex digest using pure-Rust
+//!   `sha2::Sha256` + constant-time comparison, failing closed on any mismatch.
 //! - Tar entries are inspected before extraction to reject path traversal (`..`), absolute paths,
 //!   backslashes, embedded newlines, symlinks, hardlinks, device nodes, FIFOs, and any path outside
 //!   `AURA.app`. Windows `.msi` installers are verified against the OLE2 compound binary header,
-//!   and `.zip` archives are inspected against central-directory traversal and symlinks.
+//!   and `.zip` archives are inspected against central-directory traversal and symlinks. A Linux
+//!   AppImage must carry the ELF and AppImage magic.
+//!
+//! What installs a verified update: on Linux, when AURA runs from an AppImage (`$APPIMAGE`), the
+//! new AppImage replaces that file in one rename (checked again first), so the next start runs it
+//! and the status is `ready_to_restart`. Nothing applies a staged macOS bundle or Windows
+//! installer (the desktop shell has no installer step), so there the status is `downloaded` and
+//! `install_hint` says what to do by hand. A Linux AURA not started from an AppImage (the `.deb`)
+//! cannot replace itself: `can_apply` is false and the hint points at the release page.
 
 use crate::api::blocking;
 use crate::util::{bad, conflict, ct_eq, err, now_rfc3339, read_plain_file};
@@ -33,6 +41,10 @@ type St = State<Arc<AppState>>;
 
 pub const DEFAULT_MANIFEST_URL: &str =
     "https://github.com/aura-lab-wm/project-aura-ai/releases/latest/download/latest.json";
+/// The release page, for installing an update by hand.
+pub const RELEASES_URL: &str = "https://github.com/aura-lab-wm/project-aura-ai/releases/latest";
+/// The name a verified Linux AppImage is staged under.
+const STAGED_APPIMAGE: &str = "AURA.AppImage";
 const DEFAULT_APP_VERSION: &str = "0.9.0";
 const MAX_STATE_BYTES: u64 = 512 * 1024;
 const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
@@ -51,8 +63,28 @@ pub struct UpdateStatusDoc {
     pub notes: Option<String>,
     pub download_url: Option<String>,
     pub sha256: Option<String>,
+    /// `idle`, `checking`, `available`, `up_to_date`, `downloading`, `downloaded` (verified and
+    /// staged, not installed: see `install_hint`), `ready_to_restart` (installed in place: a
+    /// restart runs it) or `error`.
     pub status: String,
     pub error: Option<String>,
+    /// Where the verified download is, while one is staged.
+    #[serde(default)]
+    pub staged_path: Option<String>,
+    /// A restart runs the downloaded update: true only once it replaced what AURA runs from (the
+    /// Linux AppImage). Nothing installs a staged macOS bundle or Windows installer.
+    #[serde(default)]
+    pub restart_applies: bool,
+    /// Whether "download and install" can run here at all (false: a Linux AURA that was not
+    /// started from an AppImage cannot replace itself).
+    #[serde(default = "default_true")]
+    pub can_apply: bool,
+    /// What happens with the update here, or what to do by hand, in words.
+    #[serde(default)]
+    pub install_hint: Option<String>,
+    /// The release page.
+    #[serde(default)]
+    pub release_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +111,9 @@ struct PersistedUpdateState {
     staged_version: Option<String>,
     #[serde(default)]
     staged_artifact: Option<String>,
+    /// The AppImage the staged update replaced (Linux): a restart runs it.
+    #[serde(default)]
+    installed_to: Option<String>,
 }
 
 impl Default for PersistedUpdateState {
@@ -95,6 +130,7 @@ impl Default for PersistedUpdateState {
             error: None,
             staged_version: None,
             staged_artifact: None,
+            installed_to: None,
         }
     }
 }
@@ -461,7 +497,7 @@ fn staged_root_dir(aura_home: &Path) -> PathBuf {
 /// Canonical staged update artifact path for the current OS:
 /// - macOS: `<aura_home>/updates/staged/AURA.app`
 /// - Windows: `<aura_home>/updates/staged/AURA-setup.msi`
-/// - Linux/other: `<aura_home>/updates/staged`
+/// - Linux/other: `<aura_home>/updates/staged/AURA.AppImage`
 pub fn staged_artifact_path(aura_home: &Path) -> PathBuf {
     let staged = staged_root_dir(aura_home);
     if cfg!(target_os = "macos") {
@@ -469,7 +505,7 @@ pub fn staged_artifact_path(aura_home: &Path) -> PathBuf {
     } else if cfg!(target_os = "windows") {
         staged.join("AURA-setup.msi")
     } else {
-        staged
+        staged.join(STAGED_APPIMAGE)
     }
 }
 
@@ -504,10 +540,7 @@ fn staged_artifact_exists(aura_home: &Path, staged_artifact: Option<&str>) -> bo
                 .map(|m| !m.file_type().is_symlink() && m.is_dir())
                 .unwrap_or(false)
     } else {
-        std::fs::read_dir(&default_path)
-            .ok()
-            .and_then(|mut it| it.next())
-            .is_some()
+        is_real_non_symlink(&default_path)
     }
 }
 
@@ -516,6 +549,7 @@ enum ArtifactKind {
     TarGz,
     Msi,
     Zip,
+    AppImage,
 }
 
 fn detect_artifact_kind(url: &str) -> ArtifactKind {
@@ -527,6 +561,8 @@ fn detect_artifact_kind(url: &str) -> ArtifactKind {
         ArtifactKind::Zip
     } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
         ArtifactKind::TarGz
+    } else if lower.ends_with(".appimage") {
+        ArtifactKind::AppImage
     } else if cfg!(target_os = "windows") {
         ArtifactKind::Msi
     } else {
@@ -676,12 +712,18 @@ fn to_doc(aura_home: &Path, persisted: &PersistedUpdateState) -> UpdateStatusDoc
         .unwrap_or(false);
 
     let staged_exists = staged_artifact_exists(aura_home, persisted.staged_artifact.as_deref());
+    // Installed in place (the Linux AppImage): a restart runs it. Only staged: downloaded, which a
+    // restart does not change (an older state file called that `ready_to_restart` too).
+    let installed = persisted.installed_to.is_some();
     let status = match persisted.status.as_str() {
-        "ready_to_restart" if staged_exists && update_available => "ready_to_restart",
-        "ready_to_restart" if persisted.latest_version.is_some() && !update_available => {
+        "ready_to_restart" | "downloaded" if update_available && installed => "ready_to_restart",
+        "ready_to_restart" | "downloaded" if update_available && staged_exists => "downloaded",
+        "ready_to_restart" | "downloaded"
+            if persisted.latest_version.is_some() && !update_available =>
+        {
             "up_to_date"
         }
-        "ready_to_restart" => {
+        "ready_to_restart" | "downloaded" => {
             if update_available {
                 "available"
             } else {
@@ -711,6 +753,50 @@ fn to_doc(aura_home: &Path, persisted: &PersistedUpdateState) -> UpdateStatusDoc
         }
     };
 
+    let staged_path = (status == "downloaded").then(|| {
+        persisted
+            .staged_artifact
+            .as_deref()
+            .filter(|n| is_plain_staged_name(n))
+            .map_or_else(
+                || staged_artifact_path(aura_home),
+                |n| staged_root_dir(aura_home).join(n),
+            )
+            .to_string_lossy()
+            .into_owned()
+    });
+    // A Linux update replaces the AppImage AURA runs from; without one it cannot be installed here.
+    let appimage = persisted
+        .download_url
+        .as_deref()
+        .is_some_and(|u| detect_artifact_kind(u) == ArtifactKind::AppImage);
+    let target = appimage.then(appimage_here);
+    let release = release_url();
+    let ver = persisted
+        .latest_version
+        .as_deref()
+        .map_or_else(|| "the update".to_string(), |v| format!("v{v}"));
+    let install_hint = match (status, &target) {
+        ("ready_to_restart", _) => persisted
+            .installed_to
+            .as_deref()
+            .map(|t| format!("Installed in place of {t}: restart AURA to run {ver}.")),
+        ("downloaded", _) => staged_path
+            .as_deref()
+            .map(|p| manual_install_hint(p, &ver, &release)),
+        (_, Some(Err(why))) if update_available => {
+            Some(format!("{why}. Install {ver} from {release}."))
+        }
+        ("available", Some(Ok(t))) => Some(format!(
+            "AURA downloads and checks {ver}, then puts it in place of {}: a restart runs it.",
+            t.display()
+        )),
+        ("available", None) => Some(format!(
+            "AURA downloads and checks {ver}; nothing installs it on restart yet, so you put it in \
+             place yourself (the steps show once it is downloaded), or install it from {release}."
+        )),
+        _ => None,
+    };
     UpdateStatusDoc {
         current_version: cur,
         latest_version: persisted.latest_version.clone(),
@@ -724,7 +810,46 @@ fn to_doc(aura_home: &Path, persisted: &PersistedUpdateState) -> UpdateStatusDoc
         sha256: persisted.sha256.clone(),
         status: status.to_string(),
         error: persisted.error.clone(),
+        staged_path,
+        restart_applies: status == "ready_to_restart",
+        can_apply: !matches!(target, Some(Err(_))),
+        install_hint,
+        release_url: release,
     }
+}
+
+/// What to do with a verified download nothing installs (macOS, Windows), in words.
+fn manual_install_hint(staged: &str, ver: &str, release: &str) -> String {
+    let how = if cfg!(target_os = "macos") {
+        format!("quit AURA, then replace the AURA app with {staged}")
+    } else if cfg!(target_os = "windows") {
+        format!("quit AURA, then run {staged}")
+    } else {
+        format!("it is at {staged}")
+    };
+    format!("Downloaded and checked, not installed: {how}. Or install {ver} from {release}.")
+}
+
+/// The release page: the GitHub releases of the manifest's repository, else the project's.
+fn release_url() -> String {
+    release_url_of(&active_manifest_url())
+}
+
+fn release_url_of(manifest: &str) -> String {
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    manifest
+        .strip_prefix("https://github.com/")
+        .and_then(|rest| {
+            let mut parts = rest.split('/');
+            let (owner, repo, releases) = (parts.next()?, parts.next()?, parts.next()?);
+            (releases == "releases" && plain(owner) && plain(repo))
+                .then(|| format!("https://github.com/{owner}/{repo}/releases/latest"))
+        })
+        .unwrap_or_else(|| RELEASES_URL.to_string())
 }
 
 async fn curl_fetch_bytes(url: &str, kind: UrlKind) -> Result<Vec<u8>, String> {
@@ -1097,6 +1222,123 @@ fn verify_and_stage_zip(
     stage_verified_file(aura_home, archive_path, "AURA-update.zip")
 }
 
+/// An AppImage is an ELF executable with the AppImage magic at byte 8 (`AI`, then its type).
+fn validate_appimage_header(path: &Path) -> Result<(), String> {
+    let mut f = std::fs::File::open(path).map_err(|e| format!("cannot open the AppImage: {e}"))?;
+    let mut head = [0u8; 11];
+    f.read_exact(&mut head)
+        .map_err(|_| "the AppImage is truncated or empty".to_string())?;
+    if head[..4] != *b"\x7fELF" {
+        return Err("the file is not a Linux executable (no ELF header)".to_string());
+    }
+    if head[8..10] != *b"AI" || !matches!(head[10], 1 | 2) {
+        return Err("the file is not an AppImage (no AppImage magic)".to_string());
+    }
+    Ok(())
+}
+
+fn verify_and_stage_appimage(
+    aura_home: &Path,
+    path: &Path,
+    expected_sha: &str,
+) -> Result<String, String> {
+    verify_sha256_or_err(path, expected_sha)?;
+    validate_appimage_header(path)?;
+    let name = stage_verified_file(aura_home, path, STAGED_APPIMAGE)?;
+    // a program: executable, and for its owner only
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            staged_root_dir(aura_home).join(&name),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .map_err(|e| format!("cannot make the staged AppImage executable: {e}"))?;
+    }
+    Ok(name)
+}
+
+/// The AppImage this AURA runs from, from `$APPIMAGE` (the AppImage runtime sets it), when AURA
+/// may replace it: the full path of a regular file (not a link) named `*.AppImage` that holds an
+/// AppImage. Otherwise, why not.
+fn appimage_target(value: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
+    let Some(v) = value.filter(|v| !v.is_empty()) else {
+        return Err(
+            "this AURA was not started from an AppImage (the .deb package installs it \
+                    for the whole system), so it cannot replace itself"
+                .to_string(),
+        );
+    };
+    let p = PathBuf::from(v);
+    let named = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".appimage"));
+    if !p.is_absolute() || !named {
+        return Err("$APPIMAGE does not name an .AppImage file by its full path".to_string());
+    }
+    match std::fs::symlink_metadata(&p) {
+        Ok(m) if m.file_type().is_file() => {}
+        Ok(_) => return Err("the AppImage AURA was started from is not a regular file".to_string()),
+        Err(_) => return Err("the AppImage AURA was started from is gone".to_string()),
+    }
+    validate_appimage_header(&p)
+        .map_err(|_| "the file AURA was started from is not an AppImage".to_string())?;
+    Ok(p)
+}
+
+/// [`appimage_target`] of this process (only Linux runs AppImages).
+fn appimage_here() -> Result<PathBuf, String> {
+    if !cfg!(target_os = "linux") {
+        return Err("an AppImage update is for Linux".to_string());
+    }
+    appimage_target(std::env::var_os("APPIMAGE").as_deref())
+}
+
+/// Put the checked AppImage `staged` in place of `target`, the AppImage AURA runs from, with one
+/// rename: a copy is written next to `target` (so on the same file system), flushed, checked
+/// against `expected_sha` again, given `target`'s permissions plus execute for its owner, then
+/// renamed over it. The running AURA keeps the old file open until it exits; the next start runs
+/// the new one. On any error `target` is as it was.
+fn replace_appimage(staged: &Path, target: &Path, expected_sha: &str) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(target)
+        .map_err(|e| format!("cannot read {}: {e}", target.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{} is not a regular file", target.display()));
+    }
+    let dir = target
+        .parent()
+        .ok_or_else(|| format!("{} has no folder", target.display()))?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".aura-update-")
+        .tempfile_in(dir)
+        .map_err(|e| format!("cannot write next to {}: {e}", target.display()))?;
+    let mut src =
+        std::fs::File::open(staged).map_err(|e| format!("cannot read the staged AppImage: {e}"))?;
+    std::io::copy(&mut src, tmp.as_file_mut())
+        .map_err(|e| format!("cannot copy the AppImage next to {}: {e}", target.display()))?;
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| format!("cannot flush the new AppImage: {e}"))?;
+    verify_sha256_or_err(tmp.path(), expected_sha)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = (meta.permissions().mode() & 0o777) | 0o100;
+        tmp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(mode))
+            .map_err(|e| format!("cannot set the new AppImage's permissions: {e}"))?;
+    }
+    tmp.persist(target).map_err(|e| {
+        format!(
+            "cannot put the new AppImage in place of {}: {}",
+            target.display(),
+            e.error
+        )
+    })?;
+    Ok(())
+}
+
 fn verify_and_stage_tarball(
     aura_home: &Path,
     archive_path: &Path,
@@ -1181,6 +1423,7 @@ fn verify_and_stage_artifact(
     match detect_artifact_kind(download_url) {
         ArtifactKind::Msi => verify_and_stage_msi(aura_home, archive_path, expected_sha),
         ArtifactKind::Zip => verify_and_stage_zip(aura_home, archive_path, expected_sha),
+        ArtifactKind::AppImage => verify_and_stage_appimage(aura_home, archive_path, expected_sha),
         ArtifactKind::TarGz => {
             verify_and_stage_tarball(aura_home, archive_path, expected_sha)?;
             Ok("AURA.app".to_string())
@@ -1272,15 +1515,20 @@ pub async fn check(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
                         persisted.download_url = plat.map(|p| p.url.trim().to_string());
                         persisted.sha256 = sha;
                         persisted.error = None;
-                        let staged_same = persisted.status == "ready_to_restart"
-                            && persisted.staged_version.as_deref()
-                                == persisted.latest_version.as_deref()
-                            && staged_artifact_exists(
-                                &st.home,
-                                persisted.staged_artifact.as_deref(),
-                            );
+                        let staged_same =
+                            matches!(persisted.status.as_str(), "ready_to_restart" | "downloaded")
+                                && persisted.staged_version.as_deref()
+                                    == persisted.latest_version.as_deref()
+                                && (persisted.installed_to.is_some()
+                                    || staged_artifact_exists(
+                                        &st.home,
+                                        persisted.staged_artifact.as_deref(),
+                                    ));
+                        if !staged_same {
+                            persisted.installed_to = None;
+                        }
                         persisted.status = if staged_same && avail && has_plat {
-                            "ready_to_restart".to_string()
+                            persisted.status.clone()
                         } else if avail && has_plat {
                             "available".to_string()
                         } else {
@@ -1345,6 +1593,14 @@ pub async fn apply(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
             .as_deref()
             .ok_or_else(|| bad("manifest is missing required sha256 checksum"))?;
         let expected_sha = normalize_sha256(expected_sha).map_err(bad)?;
+        // A Linux update replaces the AppImage AURA runs from: without one, nothing is downloaded.
+        let replace = match detect_artifact_kind(url) {
+            ArtifactKind::AppImage => Some(appimage_here().map_err(|why| {
+                conflict(format!("{why}. Install the update from {}", release_url()))
+            })?),
+            _ => None,
+        };
+        let replace_sha = expected_sha.clone();
 
         let url = url.clone();
         persisted.status = "downloading".to_string();
@@ -1396,9 +1652,44 @@ pub async fn apply(State(st): St, body: Bytes) -> Result<Json<UpdateStatusDoc>, 
 
         match stage_res {
             Ok(staged_name) => {
-                persisted.status = "ready_to_restart".to_string();
                 persisted.staged_version = persisted.latest_version.clone();
-                persisted.staged_artifact = Some(staged_name);
+                persisted.staged_artifact = Some(staged_name.clone());
+                // Linux: the checked AppImage goes in place of the one AURA runs from, so the next
+                // start runs it. Nothing installs a staged macOS bundle or Windows installer.
+                persisted.installed_to = None;
+                if let Some(target) = replace {
+                    let staged = staged_root_dir(&st.home).join(&staged_name);
+                    let swapped = blocking(move || {
+                        replace_appimage(&staged, &target, &replace_sha)?;
+                        // installed: the staged copy is not needed any more
+                        let _ = std::fs::remove_file(&staged);
+                        Ok::<_, String>(target)
+                    })
+                    .await?;
+                    match swapped {
+                        Ok(t) => {
+                            persisted.installed_to = Some(t.to_string_lossy().into_owned());
+                            persisted.staged_artifact = None;
+                        }
+                        Err(e) => {
+                            persisted.status = "error".to_string();
+                            persisted.error = Some(sanitize::clean_trunc(&e, 240));
+                            let home_err = st.home.clone();
+                            let mut p_err = persisted.clone();
+                            let _ = blocking(move || {
+                                save_state_preserving_prefs(&home_err, &mut p_err)
+                            })
+                            .await;
+                            return Err(conflict(e));
+                        }
+                    }
+                }
+                persisted.status = if persisted.installed_to.is_some() {
+                    "ready_to_restart"
+                } else {
+                    "downloaded"
+                }
+                .to_string();
                 persisted.error = None;
                 let home_ok = st.home.clone();
                 let doc = blocking(move || {
@@ -1851,7 +2142,219 @@ mod tests {
         } else if cfg!(target_os = "windows") {
             assert!(p.ends_with("AURA-setup.msi"));
         } else {
-            assert!(p.ends_with("staged"));
+            assert!(p.ends_with("AURA.AppImage"));
+        }
+    }
+
+    #[test]
+    fn appimage_urls_are_staged_as_appimages() {
+        for u in [
+            "https://x/AURA-1.2.3-x86_64.AppImage",
+            "https://x/a.appimage?sig=1",
+            "https://x/A.APPIMAGE#frag",
+        ] {
+            assert_eq!(detect_artifact_kind(u), ArtifactKind::AppImage, "{u}");
+        }
+        assert_eq!(
+            detect_artifact_kind("https://x/AURA.app.tar.gz"),
+            ArtifactKind::TarGz
+        );
+    }
+
+    /// The ELF magic, then the AppImage type-2 magic at byte 8, then a payload.
+    fn fake_appimage(payload: &[u8]) -> Vec<u8> {
+        let mut b = b"\x7fELF\x02\x01\x01\x00AI\x02".to_vec();
+        b.extend_from_slice(payload);
+        b
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_appimage_is_checked_then_staged_executable_for_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let dl = tempfile::tempdir().unwrap();
+        let url = "https://example.com/AURA-0.9.1-x86_64.AppImage";
+        let good = dl.path().join("good");
+        std::fs::write(&good, fake_appimage(b"new")).unwrap();
+        let sha = sha256_file(&good).unwrap();
+        // a wrong checksum, or a file that is not an AppImage, stages nothing
+        assert!(verify_and_stage_artifact(home.path(), &good, url, &"0".repeat(64)).is_err());
+        let elf_only = dl.path().join("elf");
+        std::fs::write(&elf_only, b"\x7fELF\x02\x01\x01\x00\x00\x00\x00rest").unwrap();
+        let elf_sha = sha256_file(&elf_only).unwrap();
+        assert!(
+            verify_and_stage_artifact(home.path(), &elf_only, url, &elf_sha)
+                .unwrap_err()
+                .contains("not an AppImage")
+        );
+        let html = dl.path().join("html");
+        std::fs::write(&html, b"<html>404</html>").unwrap();
+        let html_sha = sha256_file(&html).unwrap();
+        assert!(verify_and_stage_artifact(home.path(), &html, url, &html_sha).is_err());
+        assert!(!staged_root_dir(home.path()).join(STAGED_APPIMAGE).exists());
+        // the real one is staged as AURA.AppImage, executable for its owner only
+        let name = verify_and_stage_artifact(home.path(), &good, url, &sha).unwrap();
+        assert_eq!(name, STAGED_APPIMAGE);
+        let staged = staged_root_dir(home.path()).join(&name);
+        assert_eq!(std::fs::read(&staged).unwrap(), fake_appimage(b"new"));
+        assert_eq!(
+            std::fs::metadata(&staged).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert!(staged_artifact_exists(home.path(), Some(&name)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_running_appimage_is_replaced_in_one_rename_and_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let apps = tempfile::tempdir().unwrap();
+        let target = apps.path().join("AURA-0.9.0-x86_64.AppImage");
+        std::fs::write(&target, fake_appimage(b"old")).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        let staged = staging.path().join(STAGED_APPIMAGE);
+        std::fs::write(&staged, fake_appimage(b"new")).unwrap();
+        let sha = sha256_file(&staged).unwrap();
+        // the running AURA holds its AppImage open
+        let mut running = std::fs::File::open(&target).unwrap();
+
+        // a copy that does not match the checksum replaces nothing and leaves no temp file
+        assert!(replace_appimage(&staged, &target, &"0".repeat(64)).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), fake_appimage(b"old"));
+
+        replace_appimage(&staged, &target, &sha).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), fake_appimage(b"new"));
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let mut old = Vec::new();
+        running.read_to_end(&mut old).unwrap();
+        assert_eq!(old, fake_appimage(b"old"), "the running file is untouched");
+        let names: Vec<_> = std::fs::read_dir(apps.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "no temp file is left: {names:?}");
+        assert_eq!(appimage_target(Some(target.as_os_str())).unwrap(), target);
+    }
+
+    #[test]
+    fn only_an_appimage_aura_runs_from_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(appimage_target(None)
+            .unwrap_err()
+            .contains("not started from an AppImage"));
+        assert!(appimage_target(Some(std::ffi::OsStr::new(""))).is_err());
+        assert!(appimage_target(Some(std::ffi::OsStr::new("AURA.AppImage")))
+            .unwrap_err()
+            .contains("full path"));
+        let other = dir.path().join("aura-ai");
+        std::fs::write(&other, fake_appimage(b"x")).unwrap();
+        assert!(
+            appimage_target(Some(other.as_os_str())).is_err(),
+            "not named .AppImage"
+        );
+        let script = dir.path().join("AURA.AppImage");
+        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+        assert!(appimage_target(Some(script.as_os_str()))
+            .unwrap_err()
+            .contains("not an AppImage"));
+        assert!(
+            appimage_target(Some(dir.path().join("gone.AppImage").as_os_str()))
+                .unwrap_err()
+                .contains("gone")
+        );
+        #[cfg(unix)]
+        {
+            let real = dir.path().join("real.AppImage");
+            std::fs::write(&real, fake_appimage(b"x")).unwrap();
+            let link = dir.path().join("link.AppImage");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(appimage_target(Some(link.as_os_str()))
+                .unwrap_err()
+                .contains("not a regular file"));
+            assert_eq!(appimage_target(Some(real.as_os_str())).unwrap(), real);
+        }
+        if !cfg!(target_os = "linux") {
+            assert!(appimage_here().is_err(), "only Linux runs AppImages");
+        }
+    }
+
+    #[test]
+    fn a_staged_update_is_downloaded_until_something_installs_it() {
+        let home = tempfile::tempdir().unwrap();
+        let staged = staged_root_dir(home.path());
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("AURA-update.zip"), b"zip").unwrap();
+        let mut p = PersistedUpdateState {
+            latest_version: Some("99.0.0".into()),
+            download_url: Some("https://example.com/AURA-99.0.0.zip".into()),
+            // what an older AURA wrote once it had staged an update
+            status: "ready_to_restart".into(),
+            staged_version: Some("99.0.0".into()),
+            staged_artifact: Some("AURA-update.zip".into()),
+            ..PersistedUpdateState::default()
+        };
+        let d = to_doc(home.path(), &p);
+        assert_eq!(d.status, "downloaded");
+        assert!(!d.restart_applies);
+        assert!(d
+            .staged_path
+            .as_deref()
+            .unwrap()
+            .ends_with("AURA-update.zip"));
+        let hint = d.install_hint.unwrap();
+        assert!(
+            hint.contains("not installed") && hint.contains(&d.release_url),
+            "{hint}"
+        );
+        // installed in place (the Linux AppImage): only now does a restart run it
+        p.installed_to = Some("/opt/AURA.AppImage".into());
+        p.staged_artifact = None;
+        let d = to_doc(home.path(), &p);
+        assert_eq!(d.status, "ready_to_restart");
+        assert!(d.restart_applies && d.staged_path.is_none());
+        assert!(d.install_hint.unwrap().contains("restart AURA"));
+    }
+
+    #[test]
+    fn an_appimage_update_with_nothing_to_replace_says_so_before_any_download() {
+        if std::env::var_os("APPIMAGE").is_some() {
+            return; // this test process runs from an AppImage
+        }
+        let home = tempfile::tempdir().unwrap();
+        let p = PersistedUpdateState {
+            latest_version: Some("99.0.0".into()),
+            download_url: Some("https://example.com/AURA-99.0.0-x86_64.AppImage".into()),
+            status: "available".into(),
+            ..PersistedUpdateState::default()
+        };
+        let d = to_doc(home.path(), &p);
+        assert_eq!(d.status, "available");
+        assert!(!d.can_apply);
+        let hint = d.install_hint.unwrap();
+        assert!(
+            hint.contains("Install v99.0.0 from") && hint.contains(&d.release_url),
+            "{hint}"
+        );
+    }
+
+    #[test]
+    fn the_release_page_is_the_manifest_repository_s() {
+        assert_eq!(release_url_of(DEFAULT_MANIFEST_URL), RELEASES_URL);
+        assert_eq!(
+            release_url_of("https://github.com/o-1/r.x/releases/download/v1/latest.json"),
+            "https://github.com/o-1/r.x/releases/latest"
+        );
+        for other in [
+            "http://127.0.0.1:9/latest.json",
+            "https://github.com/o/r/blob/main/latest.json",
+            "https://github.com/o/r%20x/releases/latest",
+        ] {
+            assert_eq!(release_url_of(other), RELEASES_URL, "{other}");
         }
     }
 
@@ -2176,7 +2679,19 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(ok_apply.status, "ready_to_restart");
+        // checked and staged; nothing installs a staged bundle, so a restart would not apply it
+        assert_eq!(ok_apply.status, "downloaded");
+        assert!(!ok_apply.restart_applies);
+        assert!(ok_apply
+            .staged_path
+            .as_deref()
+            .unwrap()
+            .ends_with("AURA.app"));
+        assert!(ok_apply
+            .install_hint
+            .as_deref()
+            .unwrap()
+            .contains("not installed"));
         assert_eq!(
             std::fs::read(
                 staged_root_dir(home.path())
