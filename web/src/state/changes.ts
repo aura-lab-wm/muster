@@ -98,13 +98,16 @@ export function sharedNote(shared: SharedWork[] | undefined, name: (agent: strin
   if (!shared?.length) return null;
   const who = shared.map((s) => {
     const parts: string[] = [];
-    if (s.turns.length) parts.push(`turn${s.turns.length === 1 ? "" : "s"} ${s.turns.map(pad).join(", ")}`);
+    // a turn with no recorded end (still running, or its process stopped) may not have changed anything yet
+    if (s.turns.length) parts.push(`turn${s.turns.length === 1 ? "" : "s"} ${s.turns.map(pad).join(", ")}${s.unknown_end ? ", not ended" : ""}`);
     if (s.undos.length) parts.push(`${s.undos.length} undo${s.undos.length === 1 ? "" : "s"}`);
     return `${s.agent ? name(s.agent) : `session ${s.session.slice(0, 8)}`} (${parts.join(", ")})`;
   });
   const one = shared.length === 1;
   const when = shared.some((s) => s.during) ? "during this turn" : "after this turn";
-  return `${one ? "Another session" : "Other sessions"} changed files ${when}: ${who.join(", ")}. Undo puts the whole work tree back, so it reverts ${one ? "that session's" : "their"} changes too.`;
+  // a turn that ended is counted only when it changed the tree; one that did not end is counted unseen
+  const did = shared.some((s) => s.unknown_end) ? "worked in this tree" : "changed files";
+  return `${one ? "Another session" : "Other sessions"} ${did} ${when}: ${who.join(", ")}. Undo puts the whole work tree back, so it reverts ${one ? "that session's" : "their"} changes too.`;
 }
 
 /** The toast when the last turn's undo would revert another session's work: nothing is undone without asking. */
