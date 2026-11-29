@@ -1279,7 +1279,9 @@ fn appimage_target(value: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
     }
     match std::fs::symlink_metadata(&p) {
         Ok(m) if m.file_type().is_file() => {}
-        Ok(_) => return Err("the AppImage Partita was started from is not a regular file".to_string()),
+        Ok(_) => {
+            return Err("the AppImage Partita was started from is not a regular file".to_string())
+        }
         Err(_) => return Err("the AppImage Partita was started from is gone".to_string()),
     }
     validate_appimage_header(&p)
