@@ -65,8 +65,10 @@ No api_request events from other query sources in this capture (all 8 are the ma
 
 ## Reading the result
 
-- Uncached input, output, cache read, cache write and the 5m/1h split are equal on all 8 calls. All writes were
+- Uncached input, cache read, cache write and the 5m/1h split are equal on all 8 calls. All writes were
   1h writes (`cache_creation_1h_tokens` equals `cache_creation_tokens`, 5m is 0), and the inspector reports the same.
+  The inspector shows no output count; the output column compares OTel with the per-call usage events Partita
+  records for the session (`events.json`), which are the inspector's input. Those are equal on all 8 calls too.
 - Cost. The inspector has no per-call total cost. It has an input, a cache-read, a 5m-write and a 1h-write rate
   (above) and uses them for read savings and write premium. Claude Code's `cost_usd` is rebuilt exactly (to the
   printed 6 digits) by those four rates plus 10 USD per Mtok for output. The 10 USD figure is inferred from the
