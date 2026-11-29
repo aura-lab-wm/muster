@@ -107,12 +107,18 @@ describe("undo when another session worked in the same tree", () => {
     expect(sharedNote(undefined)).toBeNull();
     expect(sharedNote([])).toBeNull();
     expect(sharedNote([codex], (a) => (a === "codex" ? "Codex" : a))).toBe(
-      "Another session changed files during this turn: Codex (turn 02). Undo puts the whole work tree back, so it reverts that session's changes too.",
+      "Another session worked in this tree during this turn: Codex (turn 02). Undo puts the whole work tree back, so it reverts that session's changes too.",
     );
     const later = { ...codex, turns: [3, 4], undos: ["undo-1"], during: false };
     const unnamed = { session: "19c2ab34-0000-4000-8000-000000000000", agent: null, turns: [1], undos: [], during: false, unknown_end: true };
     expect(sharedNote([later, unnamed])).toBe(
       "Other sessions worked in this tree after this turn: codex (turns 03, 04, 1 undo), session 19c2ab34 (turn 01, not ended). Undo puts the whole work tree back, so it reverts their changes too.",
+    );
+  });
+  it("says changed files only for an ended turn that ran after this one", () => {
+    const after = { session: "7f3a2b1c-9d4e-4f5a-8b6c-0d1e2f3a4b5c", agent: "codex", turns: [4], undos: [], during: false, unknown_end: false };
+    expect(sharedNote([after], (a) => (a === "codex" ? "Codex" : a))).toBe(
+      "Another session changed files after this turn: Codex (turn 04). Undo puts the whole work tree back, so it reverts that session's changes too.",
     );
   });
   it("does not say a turn that has not ended changed files", () => {
