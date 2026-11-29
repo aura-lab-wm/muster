@@ -68,7 +68,7 @@ Grab the native installer for your machine from [**GitHub Releases**](https://gi
 | Capability | Stock Agent CLIs | **Partita** |
 | :--- | :--- | :--- |
 | **Multi-agent parallelism** | Scattered terminal tabs, separate TUIs | One native workspace + macOS menu bar popover with live `Needs you` alerts |
-| **Per-turn rollback** | Manual `git checkout` / praying after bad edits | **⌘Z per-turn Git snapshots** (`refs/aura/<session>/`) — including shell edits, and undo-of-undo; an undo that would also revert another session's edits in the same tree names them and asks first; `aura snapshots prune` deletes the refs of closed sessions |
+| **Per-turn rollback** | Manual `git checkout` / praying after bad edits | **⌘Z per-turn Git snapshots** (`refs/aura/<session>/`) — including shell edits, and undo-of-undo; an undo that would also revert another session's edits in the same tree names them and asks first; `partita snapshots prune` deletes the refs of closed sessions |
 | **Prompt-cache visibility** | Completely blind to cache busts & TTL cliffs | **Live Cache Manipulation Inspector** + turn-by-turn bust economics & What-If Simulator |
 | **System-prompt bloat** | Locked black-box prompts you cannot inspect or trim | **`agent-patcher` Workbench** (with the separate `agent-patcher` CLI) — 3-way diff, macros, safety audit & snapshots |
 | **Speed & diagnostics** | Guesswork when agents slow down | **Doctor & Performance Lab** — live `Server-Timing` + over-time `p50`/`p95` trend charts |

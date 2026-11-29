@@ -3,7 +3,7 @@ import { updateChip } from "./updates";
 
 describe("the update chip says restart only when a restart installs", () => {
   it("installed in place (the Linux AppImage): restart", () => {
-    expect(updateChip("ready_to_restart", "0.9.1")).toEqual({ ready: true, label: "Restart v0.9.1", title: "Update v0.9.1 is installed: restart AURA to run it" });
+    expect(updateChip("ready_to_restart", "0.9.1")).toEqual({ ready: true, label: "Restart v0.9.1", title: "Update v0.9.1 is installed: restart Partita to run it" });
   });
   it("only downloaded (a macOS bundle or a Windows installer): never restart", () => {
     const c = updateChip("downloaded", "v0.9.1");

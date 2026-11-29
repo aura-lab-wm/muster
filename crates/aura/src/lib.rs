@@ -146,7 +146,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// The work tree snapshots aura keeps in a repository (`refs/aura/<session>/...`)
+    /// The work tree snapshots Partita keeps in a repository (`refs/aura/<session>/...`)
     Snapshots {
         #[arg(long, global = true)]
         json: bool,
@@ -218,7 +218,7 @@ enum Cmd {
 #[derive(Subcommand)]
 enum SnapshotsCmd {
     /// Delete the snapshot refs of sessions that are over and ended at least --older-than days
-    /// ago. A session whose process still holds it, or one this AURA has no record of, is never
+    /// ago. A session whose process still holds it, or one this Partita home has no record of, is never
     /// touched. Git removes the snapshots' objects at its next garbage collection.
     Prune {
         /// Only sessions that ended at least this many days ago

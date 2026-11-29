@@ -780,7 +780,7 @@ fn to_doc(aura_home: &Path, persisted: &PersistedUpdateState) -> UpdateStatusDoc
         ("ready_to_restart", _) => persisted
             .installed_to
             .as_deref()
-            .map(|t| format!("Installed in place of {t}: restart AURA to run {ver}.")),
+            .map(|t| format!("Installed in place of {t}: restart Partita to run {ver}.")),
         ("downloaded", _) => staged_path
             .as_deref()
             .map(|p| manual_install_hint(p, &ver, &release)),
@@ -788,11 +788,11 @@ fn to_doc(aura_home: &Path, persisted: &PersistedUpdateState) -> UpdateStatusDoc
             Some(format!("{why}. Install {ver} from {release}."))
         }
         ("available", Some(Ok(t))) => Some(format!(
-            "AURA downloads and checks {ver}, then puts it in place of {}: a restart runs it.",
+            "Partita downloads and checks {ver}, then puts it in place of {}: a restart runs it.",
             t.display()
         )),
         ("available", None) => Some(format!(
-            "AURA downloads and checks {ver}; nothing installs it on restart yet, so you put it in \
+            "Partita downloads and checks {ver}; nothing installs it on restart yet, so you put it in \
              place yourself (the steps show once it is downloaded), or install it from {release}."
         )),
         _ => None,
@@ -821,9 +821,9 @@ fn to_doc(aura_home: &Path, persisted: &PersistedUpdateState) -> UpdateStatusDoc
 /// What to do with a verified download nothing installs (macOS, Windows), in words.
 fn manual_install_hint(staged: &str, ver: &str, release: &str) -> String {
     let how = if cfg!(target_os = "macos") {
-        format!("quit AURA, then replace the AURA app with {staged}")
+        format!("quit Partita, then replace AURA.app with {staged}")
     } else if cfg!(target_os = "windows") {
-        format!("quit AURA, then run {staged}")
+        format!("quit Partita, then run {staged}")
     } else {
         format!("it is at {staged}")
     };
@@ -1264,7 +1264,7 @@ fn verify_and_stage_appimage(
 fn appimage_target(value: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
     let Some(v) = value.filter(|v| !v.is_empty()) else {
         return Err(
-            "this AURA was not started from an AppImage (the .deb package installs it \
+            "this copy of Partita was not started from an AppImage (the .deb package installs it \
                     for the whole system), so it cannot replace itself"
                 .to_string(),
         );
@@ -1279,11 +1279,11 @@ fn appimage_target(value: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
     }
     match std::fs::symlink_metadata(&p) {
         Ok(m) if m.file_type().is_file() => {}
-        Ok(_) => return Err("the AppImage AURA was started from is not a regular file".to_string()),
-        Err(_) => return Err("the AppImage AURA was started from is gone".to_string()),
+        Ok(_) => return Err("the AppImage Partita was started from is not a regular file".to_string()),
+        Err(_) => return Err("the AppImage Partita was started from is gone".to_string()),
     }
     validate_appimage_header(&p)
-        .map_err(|_| "the file AURA was started from is not an AppImage".to_string())?;
+        .map_err(|_| "the file Partita was started from is not an AppImage".to_string())?;
     Ok(p)
 }
 
@@ -2317,7 +2317,7 @@ mod tests {
         let d = to_doc(home.path(), &p);
         assert_eq!(d.status, "ready_to_restart");
         assert!(d.restart_applies && d.staged_path.is_none());
-        assert!(d.install_hint.unwrap().contains("restart AURA"));
+        assert!(d.install_hint.unwrap().contains("restart Partita"));
     }
 
     #[test]

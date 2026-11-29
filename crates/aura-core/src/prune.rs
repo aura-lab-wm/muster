@@ -84,7 +84,7 @@ pub fn plan(
             Known::Ended(t) => format!("ended {} ago", ago(now.saturating_sub(t))),
             Known::Live(why) => why.to_string(),
             Known::Unknown => {
-                "not in this AURA's session records (another AURA home's?)".to_string()
+                "not in this Partita home's session records (another home's?)".to_string()
             }
         };
         plan.kept.push(Kept {
@@ -148,7 +148,7 @@ mod tests {
                 ("recent", "ended 2 days ago"),
                 (
                     "stranger",
-                    "not in this AURA's session records (another AURA home's?)"
+                    "not in this Partita home's session records (another home's?)"
                 ),
             ]
         );

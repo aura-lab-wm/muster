@@ -653,7 +653,7 @@ export function SetupScreen() {
         publishUpdate(doc);
         // Only an update that replaced what AURA runs from (the Linux AppImage) is applied by a restart; a staged
         // macOS bundle or Windows installer is only downloaded, and the hint says what to do with it.
-        if (doc.status === "ready_to_restart") say(doc.install_hint ?? "Installed: restart AURA to run the update");
+        if (doc.status === "ready_to_restart") say(doc.install_hint ?? "Installed: restart Partita to run the update");
         else if (doc.status === "downloaded") say(doc.install_hint ?? `Downloaded and checked, not installed: ${doc.staged_path ?? "~/.aura-ai/updates/staged"}`);
       }
     } catch (err) {

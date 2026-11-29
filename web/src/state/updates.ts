@@ -10,7 +10,7 @@ export function updateChip(status: UpdateStatusDoc["status"], version: string): 
   const the = ver ? `Update ${ver}` : "The update";
   switch (status) {
     case "ready_to_restart":
-      return { ready: true, label: ver ? `Restart ${ver}` : "Restart to update", title: `${the} is installed: restart AURA to run it` };
+      return { ready: true, label: ver ? `Restart ${ver}` : "Restart to update", title: `${the} is installed: restart Partita to run it` };
     case "downloaded":
       return { ready: false, label: ver ? `${ver} downloaded` : "Update downloaded", title: `${the} is downloaded and checked, not installed — open Setup & updates` };
     case "downloading":
