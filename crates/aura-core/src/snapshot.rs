@@ -528,7 +528,8 @@ impl Gather {
 
 /// How cold snapshots hash: files per git process, and git processes at once. The descriptors
 /// held open at once ((workers + 1) x batch with workers, else one batch) stay within an eighth
-/// of the process's descriptor limit, so other snapshots and the server keep room.
+/// of the process's descriptor limit, so other snapshots and the server keep room; with workers,
+/// the files are spread evenly over them (the last batch is not left to hash alone).
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HashPlan {
@@ -538,7 +539,7 @@ struct HashPlan {
 
 #[cfg(unix)]
 impl HashPlan {
-    fn here() -> HashPlan {
+    fn here(files: usize) -> HashPlan {
         let mut lim = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -550,20 +551,21 @@ impl HashPlan {
             0
         };
         let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-        HashPlan::for_limits(usize::try_from(soft).unwrap_or(usize::MAX), cpus)
+        HashPlan::for_limits(usize::try_from(soft).unwrap_or(usize::MAX), cpus, files)
     }
 
-    fn for_limits(soft: usize, cpus: usize) -> HashPlan {
+    fn for_limits(soft: usize, cpus: usize, files: usize) -> HashPlan {
         let budget = (soft / 8).max(32);
         let workers = cpus.min(4).min((budget / 64).saturating_sub(1));
         if workers >= 2 {
+            let most = (budget / (workers + 1)).min(1024);
             HashPlan {
-                batch: (budget / (workers + 1)).min(256),
+                batch: files.div_ceil(workers).clamp(32, most),
                 workers,
             }
         } else {
             HashPlan {
-                batch: budget.min(256),
+                batch: budget.min(1024),
                 workers: 1,
             }
         }
@@ -584,7 +586,7 @@ fn collect(
 ) -> Result<Collected> {
     use std::os::fd::AsRawFd;
     debug_assert!(prior.is_none_or(|p| p.windows(2).all(|w| w[0].0 < w[1].0)));
-    let plan = HashPlan::here();
+    let plan = HashPlan::here(paths.len());
     let mut g = Gather {
         trusted,
         start,
@@ -603,6 +605,23 @@ fn collect(
     };
     std::thread::scope(|s| -> Result<()> {
         let mut running = std::collections::VecDeque::new();
+        // A full batch goes to git: at once with one worker, else to a git process of its own
+        // beside the others (the oldest is waited for when all workers are busy).
+        let mut submit = |g: &mut Gather, batch: Vec<Pending>| -> Result<()> {
+            if plan.workers < 2 {
+                let ids = hash(&batch);
+                return g.hashed(batch, ids);
+            }
+            if running.len() >= plan.workers {
+                let (done, ids) = join_hash(running.pop_front().expect("running"));
+                g.hashed(done, ids)?;
+            }
+            running.push_back(s.spawn(move || {
+                let ids = hash(&batch);
+                (batch, ids)
+            }));
+            Ok(())
+        };
         for (i, p) in paths.iter().enumerate() {
             let parts = components(p)?;
             let (leaf, parents) = parts.split_last().expect("validated path");
@@ -634,23 +653,9 @@ fn collect(
                     });
                     let at = g.found.len() - 1;
                     pending.push(Pending { at, file, before });
-                    if pending.len() < plan.batch {
-                        continue;
+                    if pending.len() >= plan.batch {
+                        submit(&mut g, std::mem::take(&mut pending))?;
                     }
-                    let batch = std::mem::take(&mut pending);
-                    if plan.workers < 2 {
-                        let ids = hash(&batch);
-                        g.hashed(batch, ids)?;
-                        continue;
-                    }
-                    if running.len() >= plan.workers {
-                        let (done, ids) = join_hash(running.pop_front().expect("running"));
-                        g.hashed(done, ids)?;
-                    }
-                    running.push_back(s.spawn(move || {
-                        let ids = hash(&batch);
-                        (batch, ids)
-                    }));
                 }
                 Leaf::Link(st) => {
                     let seen = cache::Stat::of(&st);
@@ -686,16 +691,14 @@ fn collect(
                 }
             }
         }
+        if !pending.is_empty() {
+            submit(&mut g, std::mem::take(&mut pending))?;
+        }
         while let Some(h) = running.pop_front() {
             let (done, ids) = join_hash(h);
             g.hashed(done, ids)?;
         }
-        let ids = if pending.is_empty() {
-            Ok(Vec::new())
-        } else {
-            hash(&pending)
-        };
-        g.hashed(std::mem::take(&mut pending), ids)
+        Ok(())
     })?;
     let mut found = Vec::with_capacity(g.found.len());
     let mut fresh = Vec::new();
@@ -2945,38 +2948,36 @@ mod tests {
 
         #[test]
         fn the_hash_plan_keeps_an_eighth_of_the_descriptor_limit() {
-            for (soft, cpus) in [
+            let limits = [
                 (256, 16),
                 (1024, 2),
                 (2048, 2),
                 (20_000, 2),
                 (1 << 20, 16),
                 (0, 1),
-            ] {
-                let plan = HashPlan::for_limits(soft, cpus);
-                let held = if plan.workers > 1 {
-                    (plan.workers + 1) * plan.batch
-                } else {
-                    plan.batch
-                };
-                assert!(held <= (soft / 8).max(32), "{soft} {cpus}: {plan:?}");
-                assert!((32..=256).contains(&plan.batch), "{plan:?}");
-                assert!(plan.workers <= cpus.clamp(1, 4), "{plan:?}");
+            ];
+            for (soft, cpus) in limits {
+                for files in [0, 1, 742, 7_104, 1_000_000] {
+                    let plan = HashPlan::for_limits(soft, cpus, files);
+                    let held = if plan.workers > 1 {
+                        (plan.workers + 1) * plan.batch
+                    } else {
+                        plan.batch
+                    };
+                    assert!(
+                        held <= (soft / 8).max(32),
+                        "{soft} {cpus} {files}: {plan:?}"
+                    );
+                    assert!((32..=1024).contains(&plan.batch), "{plan:?}");
+                    assert!(plan.workers <= cpus.clamp(1, 4), "{plan:?}");
+                }
             }
-            assert_eq!(
-                HashPlan::for_limits(256, 16),
-                HashPlan {
-                    batch: 32,
-                    workers: 1
-                }
-            );
-            assert_eq!(
-                HashPlan::for_limits(20_000, 2),
-                HashPlan {
-                    batch: 256,
-                    workers: 2
-                }
-            );
+            let plan = |batch, workers| HashPlan { batch, workers };
+            // macOS's default limit of 256: one git process at a time, 32 files, as before
+            assert_eq!(HashPlan::for_limits(256, 16, 7_104), plan(32, 1));
+            // here (20,000 and 2 vCPUs): AURA's 742 files in two halves at once; Django in 833s
+            assert_eq!(HashPlan::for_limits(20_000, 2, 742), plan(371, 2));
+            assert_eq!(HashPlan::for_limits(20_000, 2, 7_104), plan(833, 2));
         }
     }
 }
