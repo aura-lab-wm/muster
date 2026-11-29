@@ -6,6 +6,8 @@
 
 ### One blazing-fast native workspace for every coding agent.
 
+Developed by the AURA Lab at William &amp; Mary, led by Antonio Mastropaolo.
+
 **Stop juggling terminal tabs, mystery prompt-cache busts, and blind token bloat.**<br />
 Run **Claude Code, Codex, Grok, Antigravity, Qwen Code, Kimi, Copilot, DSH, and Muse** side-by-side<br />
 with live cache X-ray vision, surgical prompt trimming, git-backed per-turn undo, and zero cloud relay.
@@ -19,7 +21,7 @@ with live cache X-ray vision, surgical prompt trimming, git-backed per-turn undo
 
 <br />
 
-[Download](#-download) &nbsp;·&nbsp; [Why AURA](#-why-aura-vs-stock-cli) &nbsp;·&nbsp; [Feature Tour](#-visual-tour) &nbsp;·&nbsp; [Performance](#-built-for-speed) &nbsp;·&nbsp; [CLI & Headless](#-cli--headless-mode) &nbsp;·&nbsp; [Build from Source](#-build-from-source)
+[Download](#download) &nbsp;·&nbsp; [Why AURA](#why-aura-vs-stock-cli) &nbsp;·&nbsp; [Feature Tour](#visual-tour) &nbsp;·&nbsp; [Performance](#built-for-speed) &nbsp;·&nbsp; [CLI & Headless](#cli--headless-mode) &nbsp;·&nbsp; [Build from Source](#build-from-source)
 
 <br />
 
@@ -31,15 +33,17 @@ with live cache X-ray vision, surgical prompt trimming, git-backed per-turn undo
 
 ## Built for Speed
 
-Measured live against the real `aura` binary — zero Electron bloat, zero browser tax, zero remote proxy hop:
+Measured against the real `aura` binary — zero Electron bloat, zero remote proxy hop:
 
 <div align="center">
 
 | **16.7 ms** | **108 ms** | **0.9 ms** | **−34.2%** | **100%** |
 | :---: | :---: | :---: | :---: | :---: |
-| Embedded Rust engine startup | Desktop app cold boot to interactive | Warm patcher API (`380×` TTL speedup) | Prompt-prefix tokens trimmed (`188.9k` saved) | Local-first (`127.0.0.1`), zero telemetry |
+| Local server start (`aura web`, spawn to link) | Web UI boot to interactive (headless Chromium) | Warm `/patcher/overview` from its 5 s cache (`380×` faster than cold) | Tokens trimmed across all prompt strings of the patched Claude Code binary (`188.9k` saved) | Local-first (`127.0.0.1`), zero telemetry |
 
 </div>
+
+<sub>How these were measured: the three timings are medians of three runs of `node web/e2e/perf-bench.mjs` on one Apple-silicon Mac (debug build, 2026-11-24); the boot time is the web UI loading in headless Chromium, not the desktop app starting. The −34.2% is what `agent-patcher status` reports for its patched Claude Code: 188.9k of the 552.5k tokens in all of the binary's prompt strings, not the prefix of a real request. Your numbers will differ.</sub>
 
 ---
 
@@ -66,7 +70,7 @@ Grab the native installer for your machine from [**GitHub Releases**](https://gi
 | **Multi-agent parallelism** | Scattered terminal tabs, separate TUIs | One native workspace + macOS menu bar popover with live `Needs you` alerts |
 | **Per-turn rollback** | Manual `git checkout` / praying after bad edits | **⌘Z per-turn Git snapshots** (`refs/aura/<session>/`) — including shell edits, and undo-of-undo |
 | **Prompt-cache visibility** | Completely blind to cache busts & TTL cliffs | **Live Cache Manipulation Inspector** + turn-by-turn bust economics & What-If Simulator |
-| **System-prompt bloat** | Locked black-box prompts burning 100k+ tokens | **Embedded `agent-patcher` Workbench** — 3-way diff, macros, safety audit & snapshots |
+| **System-prompt bloat** | Locked black-box prompts you cannot inspect or trim | **`agent-patcher` Workbench** (with the separate `agent-patcher` CLI) — 3-way diff, macros, safety audit & snapshots |
 | **Speed & diagnostics** | Guesswork when agents slow down | **Doctor & Performance Lab** — live `Server-Timing` + over-time `p50`/`p95` trend charts |
 | **Headless automation** | Fragile PTY scraping | First-class **`aura` CLI** with identical JSONL events, cache, patcher & bench commands |
 
@@ -88,14 +92,14 @@ Stop wondering why your session suddenly got 10× more expensive. See every cach
 
 ---
 
-### 3. Embedded `agent-patcher` Workbench + Slide-Over 3-Way Diff
-Filter and manage **1,400+ prompt blocks at 60fps** with virtualized scrolling, one-click surgical macros (`Strip CAPS`, `Strip Hedging`, `Compact Whitespace`), and a side-by-side **3-Way Diff Drawer** (`Pristine` / `Lean Base` / `Live`).
+### 3. `agent-patcher` Workbench + Slide-Over 3-Way Diff
+A front end for the separate `agent-patcher` CLI, which AURA calls but does not ship. Filter and manage the **1,400+ prompt blocks** it finds in Claude Code with virtualized scrolling, one-click surgical macros (`Strip CAPS`, `Strip Hedging`, `Compact Whitespace`), and a side-by-side **3-Way Diff Drawer** (`Pristine` / `Lean Base` / `Live`).
 
 <table>
   <tr>
     <td width="50%">
       <img src="docs/showcase/03-patcher-workbench.png" alt="Embedded agent-patcher Workbench" width="100%" />
-      <p align="center"><sub><b>Prompt Workbench</b> — live prefix savings meter, virtualized block list &amp; surgical macros</sub></p>
+      <p align="center"><sub><b>Prompt Workbench</b> — live token savings meter, virtualized block list &amp; surgical macros</sub></p>
     </td>
     <td width="50%">
       <img src="docs/showcase/04-diff-drawer.png" alt="3-Way Prompt Diff Drawer" width="100%" />
@@ -134,7 +138,7 @@ Verify placeholder integrity and escape safety before applying patches, snapshot
     </td>
     <td width="50%" valign="top">
       <h4>Fail-Closed Process &amp; Path Isolation</h4>
-      Unix process groups (<code>killpg</code>) and Windows Job Objects (<code>KILL_ON_JOB_CLOSE</code>) guarantee zero orphan agents. Snapshots use <code>O_NOFOLLOW</code> / NTFS reparse-point pinning so no agent can escape the workspace.
+      Stopping a session kills the agent's whole process tree: its Unix process group (<code>killpg</code>) or its Windows Job Object (<code>KILL_ON_JOB_CLOSE</code>, which also ends the tree if AURA itself dies). Snapshot and undo file operations use <code>O_NOFOLLOW</code> / NTFS reparse-point pinning, so a link planted in the workspace cannot redirect them outside it.
     </td>
   </tr>
   <tr>
@@ -153,14 +157,14 @@ Verify placeholder integrity and escape safety before applying patches, snapshot
 
 ## CLI & Headless Mode
 
-Everything in the desktop UI runs identically from your terminal, SSH session, or CI job:
+The engine behind the desktop UI also runs from your terminal, SSH session, or CI job; the `--json` documents are the ones the UI reads:
 
 ```bash
 # Launch the local web UI on loopback
 aura web
 
 # Run single-turn or interactive sessions with flat JSONL events
-aura run claude --route sonnet-4.5 --prompt "Summarize this repo" --json
+aura run claude --route claude-sonnet-5 --prompt "Summarize this repo" --json
 aura chat codex --json
 
 # Inspect agents, routes, spend, sessions, and roll back any turn
@@ -171,9 +175,9 @@ aura money --json
 aura sessions --json
 aura undo <session-id> 1
 
-# Cache inspection, what-if simulation, agent-patcher workbench & benchmarks
+# Cache inspection and what-if simulation; the patcher and bench commands need agent-patcher
 aura cache inspect <session-id>
-aura cache simulate <session-id> --delta -12000 --turns 10
+aura cache simulate --prefix 120000 --delta -12000 --turns 10
 aura patcher status
 aura patcher diff claude <block-id>
 aura patcher audit claude
@@ -191,7 +195,7 @@ flowchart LR
     CLI["aura CLI\nHeadless & JSONL"] --> CORE
     SRV --> DRV["aura-drivers\nClaude stream-json\nCodex app-server · ACP"]
     SRV --> CORE["aura-core\nRegistry · Cache Analysis\nGit Snapshots · Patcher Bridge"]
-    CORE --> AP["agent-patcher Engine\nPrompt Diff · Macros · Audit"]
+    CORE --> AP["agent-patcher CLI (separate, optional)\nPrompt Diff · Macros · Audit"]
     DRV --> AGENTS["Local Coding Agents\nPGID / Windows Job Object"]
 ```
 
@@ -200,7 +204,7 @@ flowchart LR
 
 | Crate / Directory | Responsibility |
 | :--- | :--- |
-| `crates/aura-core` | Agent registry (`agents/*.toml`), cache breakpoint analysis & simulator, git snapshots/undo, `agent-patcher` JSON bridge, doctor/probe, denylist & secret masking. |
+| `crates/aura-core` | Agent registry (`agents/*.toml` plus your optional `agents.local.toml`), cache breakpoint analysis & simulator, git snapshots/undo, `agent-patcher` JSON bridge, doctor/probe, denylist & secret masking. |
 | `crates/aura-drivers` | Session engine & protocol drivers (Claude stream-json, Codex app-server, ACP) with fail-closed process-tree isolation on Unix & Windows. |
 | `crates/aura-server` | Embedded loopback Axum HTTP/WebSocket server, `security::guard`, W3C `Server-Timing` middleware, 5s TTL patcher cache, and SHA-256 OTA updater. |
 | `crates/aura` | Headless CLI sharing the exact same engine and data contracts as the desktop app. |
@@ -208,6 +212,18 @@ flowchart LR
 | `web/` | React + TypeScript + Vite frontend embedded directly into `aura-server` at compile time, with Vitest unit suite and headless Playwright E2E + `perf-bench.mjs`. |
 
 </details>
+
+---
+
+## Optional Companions & Your Own Builds
+
+Each agent above runs on its own install and login; a few features use companion tools AURA does not ship, and stay out of the way when they are missing:
+
+- **`agent-patcher`** (on `PATH`) — the Prompt Workbench, `aura patcher` and `aura bench`.
+- **`rocco-agents`** (a gateway) — gateway routes, and DSH, which starts only on them.
+- **`dsh-hub`** — the DSH hub's plan windows and accounts.
+
+The Doctor checks each of them only where it is installed. AURA ships one build per agent; wrappers, extra launchers and routes that exist only on your machine go in `~/.aura-ai/agents.local.toml` (`$AURA_HOME/agents.local.toml` when set), which AURA reads at start and never writes — see [`docs/examples/agents.local.toml`](docs/examples/agents.local.toml). Codex's routes come from Codex itself (`model/list`): after installing or updating Codex, run `aura routes --refresh` or the Doctor's re-check.
 
 ---
 
@@ -228,12 +244,12 @@ python3 scripts/download-stats.py --json   # JSON output
 <details>
 <summary><b>Prerequisites &amp; build commands (macOS, Windows, Linux)</b></summary>
 
-**Prerequisites:** Rust (stable), Node.js 22+, and on Linux: `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf`.
+**Prerequisites:** Rust (stable), Node.js 22+, Python 3 and git (the test fixtures), and on Linux: `libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf`. Step 3 needs a headless Chromium (in `web/`: `npx playwright-core install chromium-headless-shell`, or set `CHROME_PATH`); step 4 needs the Tauri CLI (`npm install -g @tauri-apps/cli@^2`).
 
 ```bash
 # 1. Build & test the web UI
 npm --prefix web ci
-npm --prefix web test -- --run
+npm --prefix web test
 npm --prefix web run build
 
 # 2. Check, lint & test the Rust workspace
