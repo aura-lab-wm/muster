@@ -1,4 +1,5 @@
-//! The registry: the ten manifests, binary resolution, versions, and the launch gate.
+//! The registry: the built-in manifests (plus the user's overlay, see [`crate::overlay`]),
+//! binary resolution, versions, and the launch gate.
 
 use crate::manifest::{Build, Manifest};
 use crate::{paths, proc, sanitize};
@@ -44,6 +45,20 @@ impl Registry {
             agents.push(m);
         }
         Ok(Registry { agents })
+    }
+
+    /// The built-in manifests plus the user's overlay in `aura_home`
+    /// (`<aura home>/agents.local.toml`, see [`crate::overlay`]). With no such file this is
+    /// [`Registry::builtin`]; a file with a mistake is an error that names it.
+    pub fn load_from(aura_home: &std::path::Path) -> Result<Registry> {
+        let mut r = Registry::builtin()?;
+        crate::overlay::apply_from(aura_home, &mut r.agents)?;
+        Ok(r)
+    }
+
+    /// [`Registry::load_from`] aura's own home (`$AURA_HOME`, else `~/.aura-ai`).
+    pub fn load() -> Result<Registry> {
+        Registry::load_from(&paths::aura_home())
     }
 
     pub fn from_manifests(agents: Vec<Manifest>) -> Registry {
@@ -227,6 +242,27 @@ mod tests {
         );
     }
 
+    /// The shipped manifests hold what every install has: each build runs the agent's own
+    /// resolved binary. A launcher that exists on one machine (a wrapper script, a second
+    /// settings file) belongs in the user's overlay (`docs/examples/agents.local.toml`).
+    #[test]
+    fn every_shipped_build_runs_the_resolved_binary() {
+        let r = Registry::builtin().unwrap();
+        for m in &r.agents {
+            assert!(!m.builds.is_empty(), "{} has no build", m.name);
+            for b in &m.builds {
+                assert!(
+                    b.exec.is_empty(),
+                    "{} build {} runs {:?}",
+                    m.name,
+                    b.name,
+                    b.exec
+                );
+            }
+            assert!(m.binary.user_candidates.is_empty());
+        }
+    }
+
     #[test]
     fn a_build_description_fits_one_picker_row() {
         let r = Registry::builtin().unwrap();
@@ -249,7 +285,7 @@ mod tests {
         let r = Registry::builtin().unwrap();
         let args = |n: &str| r.get(n).unwrap().headless_args.join(" ");
         // v2's table lacks --verbose; claude 2.1.325 refuses stream-json output under -p without it.
-        assert_eq!(args("claude"), "-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages --permission-prompts host");
+        assert_eq!(args("claude"), "-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages --permission-prompts host --permission-prompt-tool stdio");
         assert_eq!(args("codex"), "app-server");
         assert_eq!(args("grok"), "agent stdio");
         assert_eq!(args("agy"), "acp");

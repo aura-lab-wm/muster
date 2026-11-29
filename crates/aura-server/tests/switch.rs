@@ -32,8 +32,9 @@ fn logs() -> tempfile::TempDir {
     tempfile::tempdir_in(shared().scratch.path()).unwrap()
 }
 
-/// AURA_HOME with grok's model catalogue (`grok-4.7` plus a plain model it also offers), and a
-/// fake `rocco-agents` whose gateway catalogue holds one model.
+/// AURA_HOME with grok's model catalogue (`grok-4.7` plus a plain model it also offers) and
+/// Codex's (two models its `model/list` offered), and a fake `rocco-agents` whose gateway
+/// catalogue holds one model.
 fn env() -> Env {
     let aura_home = tempfile::tempdir().unwrap();
     std::env::set_var("AURA_HOME", aura_home.path());
@@ -44,6 +45,10 @@ fn env() -> Env {
         {"id": "grok-4.7", "name": "grok-4.7", "current": false},
         {"id": "fake-model-2", "name": "Two", "current": false}]});
     std::fs::write(aura_home.path().join("probe/grok.json"), sheet.to_string()).unwrap();
+    let sheet = json!({"models_offered": [
+        {"id": "gpt-6-astra", "name": "GPT-6-Astra", "current": true},
+        {"id": "gpt-6-nova", "name": "GPT-6-Nova", "current": false}]});
+    std::fs::write(aura_home.path().join("probe/codex.json"), sheet.to_string()).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     #[cfg(unix)]
     {
@@ -62,15 +67,9 @@ fn env() -> Env {
     }
 }
 
-/// The builtin agents, with a second plan route for Codex (the shipped manifest has one).
+/// The builtin agents (Codex's routes are the two models of its catalogue in AURA_HOME).
 fn registry() -> Registry {
-    let mut r = Registry::builtin().unwrap();
-    let codex = r.agents.iter_mut().find(|m| m.name == "codex").unwrap();
-    let mut second = codex.plan_routes[0].clone();
-    second.id = "gpt-6-nova".into();
-    second.model = "gpt-6-nova".into();
-    codex.plan_routes.push(second);
-    Registry::from_manifests(r.agents)
+    Registry::builtin().unwrap()
 }
 
 fn argv(script: &str, mode: &str, log: &Path, extra: &[&str]) -> Vec<String> {

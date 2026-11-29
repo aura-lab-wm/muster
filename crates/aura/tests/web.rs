@@ -19,7 +19,7 @@ fn get(port: u16, path: &str, extra: &str) -> String {
 #[test]
 fn aura_web_prints_only_the_link_and_serves_it() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_aura"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_partita"))
         .args(["web", "--port", "0", "--cwd"])
         .arg(home.path())
         .env("AURA_HOME", home.path())

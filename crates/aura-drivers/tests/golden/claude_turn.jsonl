@@ -6,12 +6,12 @@
 {"role":"agent","session":"sess-1","t":0,"type":"message_end"}
 {"bytes":11,"session":"sess-1","t":0,"type":"tool_input"}
 {"id":"toolu_1","kind":"run","locations":[],"session":"sess-1","status":"pending","t":0,"title":"Bash: ls -la","tool":"Bash","type":"tool_call"}
-{"cache_read":1000,"cache_write":500,"context_cache_read":1000,"context_size":null,"context_used":1503,"cost_usd":null,"input":3,"output":40,"session":"sess-1","source":"stream","t":0,"thought":12,"type":"usage"}
+{"cache_read":1000,"cache_write":500,"cache_write_1h":null,"context_cache_read":1000,"context_cache_write":500,"context_cache_write_1h":null,"context_input":3,"context_size":null,"context_used":1503,"cost_usd":null,"input":3,"output":40,"session":"sess-1","source":"stream","t":0,"thought":12,"type":"usage"}
 {"diff":{"new":"two","old":"one","path":"/work/a.txt"},"id":"toolu_1","output_delta":"total 0","session":"sess-1","status":"ok","t":0,"type":"tool_update"}
 {"role":"agent","session":"sess-1","t":0,"text":"pong","type":"chunk"}
 {"role":"agent","session":"sess-1","t":0,"type":"message_end"}
-{"cache_read":1500,"cache_write":0,"context_cache_read":1500,"context_size":null,"context_used":1504,"cost_usd":null,"input":4,"output":9,"session":"sess-1","source":"stream","t":0,"thought":null,"type":"usage"}
+{"cache_read":1500,"cache_write":0,"cache_write_1h":null,"context_cache_read":1500,"context_cache_write":0,"context_cache_write_1h":null,"context_input":4,"context_size":null,"context_used":1504,"cost_usd":null,"input":4,"output":9,"session":"sess-1","source":"stream","t":0,"thought":null,"type":"usage"}
 {"resets_at":1795096800,"session":"sess-1","t":0,"type":"rate_limit","used_pct":73.0,"window":"seven_day"}
-{"cache_read":2500,"cache_write":500,"context_cache_read":null,"context_size":1000000,"context_used":1504,"cost_usd":0.01,"input":7,"output":49,"session":"sess-1","source":"stream","t":0,"thought":12,"type":"usage"}
+{"cache_read":2500,"cache_write":500,"cache_write_1h":null,"context_cache_read":null,"context_cache_write":null,"context_cache_write_1h":null,"context_input":null,"context_size":1000000,"context_used":1504,"cost_usd":0.01,"input":7,"output":49,"session":"sess-1","source":"stream","t":0,"thought":12,"type":"usage"}
 {"duration_ms":1234,"session":"sess-1","stop_reason":"end_turn","t":0,"type":"turn_end"}
 {"code":0,"session":"sess-1","signal":null,"t":0,"type":"exited"}

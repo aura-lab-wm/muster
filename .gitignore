@@ -4,3 +4,7 @@
 web/e2e/screenshots/tour/
 __pycache__/
 *.pyc
+# release packages (apps/desktop/packaging/build-dmg.sh and the release workflow write them here)
+/dist/
+# wrangler's local state for the download notifier (its account cache and temp files)
+workers/download-notifier/.wrangler/

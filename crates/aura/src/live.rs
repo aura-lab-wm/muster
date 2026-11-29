@@ -383,7 +383,7 @@ impl Live {
                 };
                 if now.duration_since(last) >= PLAIN_EVERY && self.err_bol {
                     let state = self.word().to_lowercase().replace('…', "");
-                    let _ = writeln!(err, "aura: live {} · {state}", self.numbers(now - start));
+                    let _ = writeln!(err, "partita: live {} · {state}", self.numbers(now - start));
                     let _ = err.flush();
                     self.last_plain = Some(now);
                 }
@@ -474,7 +474,7 @@ impl Live {
         // "12s · ↓ ..." -> "in 12.3 s · ↓ ..."
         let nums = nums.split_once(" · ").map(|x| x.1).unwrap_or(&nums);
         let line = format!(
-            "aura: turn {} {word} in {:.1} s · {nums}",
+            "partita: turn {} {word} in {:.1} s · {nums}",
             self.turn,
             took.as_secs_f64()
         );
@@ -514,8 +514,12 @@ mod tests {
             thought: None,
             cache_read: None,
             cache_write: None,
+            cache_write_1h: None,
             context_used: None,
+            context_input: None,
             context_cache_read: None,
+            context_cache_write: None,
+            context_cache_write_1h: None,
             context_size: None,
             cost_usd: cost,
             source: UsageSource::Stream,
@@ -598,7 +602,7 @@ mod tests {
         l.tick(&mut err, t0 + Duration::from_secs(4));
         let s = String::from_utf8_lossy(&err);
         assert!(
-            s.ends_with("aura: turn 1 done in 3.0 s · ↓ 14 tokens · 5 tok/s\n"),
+            s.ends_with("partita: turn 1 done in 3.0 s · ↓ 14 tokens · 5 tok/s\n"),
             "{s:?}"
         );
     }
@@ -636,7 +640,7 @@ mod tests {
         l.tick(&mut err, t0 + Duration::from_secs(14));
         let s = String::from_utf8_lossy(&err);
         assert!(
-            s.ends_with("aura: turn 1 done in 13.0 s · ↓ 169 tokens · 56 tok/s\n"),
+            s.ends_with("partita: turn 1 done in 13.0 s · ↓ 169 tokens · 56 tok/s\n"),
             "{s:?}"
         );
     }
@@ -727,6 +731,6 @@ mod tests {
         l.tick(&mut err, t0 + Duration::from_secs(4));
         let s = String::from_utf8_lossy(&err);
         assert!(!s.contains('\x1b'), "{s:?}");
-        assert!(s.starts_with("aura: live 4s · ↓ ≈"), "{s:?}");
+        assert!(s.starts_with("partita: live 4s · ↓ ≈"), "{s:?}");
     }
 }

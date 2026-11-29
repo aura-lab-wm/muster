@@ -166,7 +166,7 @@ export function ContextScreen({ id }: { id: string }) {
   const logTurns = useStoreSel((c) => c.logs[id]?.turns.length ?? null);
 
   useEffect(() => {
-    document.title = "Context · AURA";
+    document.title = "Context · Partita";
     // when the page is idle, so the first paint of the overview never waits behind them; hover or focus on the tabs asks sooner
     if (typeof window.requestIdleCallback === "function") {
       const h = window.requestIdleCallback(preloadInspectorChunks, { timeout: 2000 });
@@ -191,25 +191,9 @@ export function ContextScreen({ id }: { id: string }) {
   const changeCount = changes.report?.events?.length ?? null;
   const skillCount = view?.latest?.skills?.count ?? null;
   const cachePct = core && core.cache != null && core.total > 0 ? Math.round((core.cache * 100) / core.total) : null;
-  const cacheBusts = (() => {
-    const pts = view?.series;
-    if (!pts || pts.length < 2) return 0;
-    let busts = 0;
-    let prevCache: number | null = null;
-    for (const p of pts) {
-      if (p.cache_read == null) continue;
-      if (prevCache != null && prevCache >= 1000 && p.cache_read < prevCache * 0.5) busts++;
-      prevCache = p.cache_read;
-    }
-    return busts;
-  })();
-  const cacheBadge = cacheBusts > 0
-    ? `${cacheBusts} ${cacheBusts === 1 ? "bust" : "busts"}`
-    : cachePct != null
-      ? `${cachePct}%`
-      : core?.cache != null
-        ? tokens(core.cache)
-        : undefined;
+  // the tab shows what the latest call read from the cache; which calls were busts is the server's analysis alone
+  // (the Cache tab shows it), never a classification of the view's own
+  const cacheBadge = cachePct != null ? `${cachePct}%` : core?.cache != null ? tokens(core.cache) : undefined;
   const tabBadges: Partial<Record<InspectorTab, string>> = {
     trajectory: totalTurns != null && totalTurns > 0 ? `${totalTurns} ${totalTurns === 1 ? "turn" : "turns"}` : undefined,
     history: changeCount != null && changeCount > 0 ? `${changeCount} ${changeCount === 1 ? "change" : "changes"}` : view?.series.length ? `${view.series.length} pts` : undefined,
@@ -301,7 +285,7 @@ export function ContextScreen({ id }: { id: string }) {
               </span>
               <span
                 className="ci-prov-tag"
-                title={core ? (allMeasured ? `All measured by ${agentName}` : `${measuredPct}% measured by ${agentName} · ≈ AURA estimate`) : "Solid = measured · Hatched = AURA estimate"}
+                title={core ? (allMeasured ? `All measured by ${agentName}` : `${measuredPct}% measured by ${agentName} · ≈ Partita estimate`) : "Solid = measured · Hatched = Partita estimate"}
               >
                 <i className={core ? (allMeasured ? "sw-solid" : "sw-hatch") : "sw-solid"} aria-hidden="true" />
                 {core ? (allMeasured ? `Measured` : `${measuredPct}% measured`) : "Standby"}

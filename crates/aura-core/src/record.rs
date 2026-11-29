@@ -7,7 +7,12 @@ use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const TURN_SCHEMA: &str = "aura.turn.v1";
+/// The turn ledger's row schema. `aura.turn.v2` (this one) against `aura.turn.v1`: `input` is the
+/// uncached input for every agent (a v1 row of Codex or grok counted the cache inside it), a count
+/// the agent did not report is `null` (a v1 Codex row wrote 0 for it), and the row adds
+/// `cache_write_1h` (the one-hour part of `cache_write`), `stop_reason` and `duration_ms` (the
+/// `TurnEnd`'s). A reader tells the two apart by `schema`; v1 rows lack the added fields.
+pub const TURN_SCHEMA: &str = "aura.turn.v2";
 pub const LAUNCH_SCHEMA: &str = "aura.launch.v1";
 
 pub fn launches_path(home: &Path) -> PathBuf {
@@ -100,12 +105,16 @@ fn merge_usage(cur: &mut Value, body: &Body) {
         thought,
         cache_read,
         cache_write,
+        cache_write_1h,
         context_used,
         context_size,
         cost_usd,
         source,
-        // one call's figure, not a turn's: the turn record keeps the turn's numbers only
+        // one call's figures, not a turn's: the turn record keeps the turn's numbers only
+        context_input: _,
         context_cache_read: _,
+        context_cache_write: _,
+        context_cache_write_1h: _,
     } = body
     else {
         return;
@@ -117,12 +126,17 @@ fn merge_usage(cur: &mut Value, body: &Body) {
         ("thought", thought),
         ("cache_read", cache_read),
         ("cache_write", cache_write),
+        ("cache_write_1h", cache_write_1h),
         ("context_used", context_used),
         ("context_size", context_size),
     ] {
         if let Some(v) = v {
             o.insert(k.into(), json!(v));
         }
+    }
+    // a new write figure without its split: an older call's split does not describe it
+    if cache_write.is_some() && cache_write_1h.is_none() {
+        o.remove("cache_write_1h");
     }
     if let Some(c) = cost_usd {
         o.insert("cost_usd".into(), json!(c));
@@ -198,7 +212,10 @@ impl TurnRecorder {
                 merge_usage(&mut cur, &e.body);
                 self.usage = Some(cur);
             }
-            Body::TurnEnd { .. } => {
+            Body::TurnEnd {
+                stop_reason,
+                duration_ms,
+            } => {
                 // With queued prompts `turn` runs ahead of the turn that just ended.
                 self.ended = (self.ended + 1).min(self.turn.max(1));
                 let u = self.usage.take().unwrap_or_else(|| json!({}));
@@ -209,9 +226,11 @@ impl TurnRecorder {
                     "model_reported": self.model_reported.as_deref().map(sanitize::clean),
                     "input": get("input"), "output": get("output"), "thought": get("thought"),
                     "cache_read": get("cache_read"), "cache_write": get("cache_write"),
+                    "cache_write_1h": get("cache_write_1h"),
                     "context_used": get("context_used"), "context_size": get("context_size"),
                     "cost_usd": get("cost_usd"),
                     "est": source == json!("estimate"), "source": source,
+                    "stop_reason": sanitize::clean(stop_reason), "duration_ms": duration_ms,
                 }));
             }
             _ => {}
@@ -240,8 +259,12 @@ mod tests {
                 thought: None,
                 cache_read: Some(5),
                 cache_write: None,
+                cache_write_1h: None,
                 context_used: None,
+                context_input: None,
                 context_cache_read: None,
+                context_cache_write: None,
+                context_cache_write_1h: None,
                 context_size: Some(1000),
                 cost_usd: cost,
                 source: UsageSource::Stream,
@@ -403,5 +426,102 @@ mod tests {
             (json!(LAUNCH_SCHEMA), json!("start"))
         );
         assert_eq!(r["pid"], 7);
+    }
+
+    #[test]
+    fn the_row_keeps_the_turn_ends_stop_reason_duration_and_one_hour_writes() {
+        let mut r = TurnRecorder::default();
+        r.begin_turn();
+        r.feed(&Event::new(
+            "s",
+            1,
+            Body::Usage {
+                input: Some(4),
+                output: Some(561),
+                thought: None,
+                cache_read: Some(186_862),
+                cache_write: Some(705),
+                cache_write_1h: Some(705),
+                context_used: None,
+                context_input: None,
+                context_cache_read: None,
+                context_cache_write: None,
+                context_cache_write_1h: None,
+                context_size: None,
+                cost_usd: Some(0.0458104),
+                source: UsageSource::Stream,
+            },
+        ));
+        r.feed(&Event::new(
+            "s",
+            2,
+            Body::TurnEnd {
+                stop_reason: "max_tokens".into(),
+                duration_ms: 42,
+            },
+        ));
+        let row = r.flush().unwrap();
+        assert_eq!(row["schema"], "aura.turn.v2");
+        assert_eq!(
+            (row["stop_reason"].clone(), row["duration_ms"].clone()),
+            (json!("max_tokens"), json!(42))
+        );
+        assert_eq!(
+            (row["cache_write"].clone(), row["cache_write_1h"].clone()),
+            (json!(705), json!(705))
+        );
+    }
+
+    /// The turn's writes come with their own split or none: a call's split never describes the
+    /// turn's sum that follows it.
+    #[test]
+    fn a_stale_split_never_describes_a_later_write_figure() {
+        let u = |w: u64, h: Option<u64>| {
+            Event::new(
+                "s",
+                1,
+                Body::Usage {
+                    input: Some(1),
+                    output: Some(1),
+                    thought: None,
+                    cache_read: None,
+                    cache_write: Some(w),
+                    cache_write_1h: h,
+                    context_used: None,
+                    context_input: None,
+                    context_cache_read: None,
+                    context_cache_write: None,
+                    context_cache_write_1h: None,
+                    context_size: None,
+                    cost_usd: None,
+                    source: UsageSource::Stream,
+                },
+            )
+        };
+        let mut r = TurnRecorder::default();
+        r.begin_turn();
+        r.feed(&u(705, Some(705)));
+        r.feed(&u(37_644, None));
+        r.feed(&end());
+        let row = r.flush().unwrap();
+        assert_eq!(
+            (row["cache_write"].clone(), row["cache_write_1h"].clone()),
+            (json!(37_644), Value::Null)
+        );
+    }
+
+    /// A count the agent does not report (Codex's cache writes) is `null` in the row, never 0.
+    #[test]
+    fn an_unreported_count_is_null_in_the_row() {
+        let mut r = TurnRecorder::default();
+        r.begin_turn();
+        r.feed(&usage(36_258, None));
+        r.feed(&end());
+        let row = r.flush().unwrap();
+        assert_eq!(row["input"], 36_258);
+        assert_eq!(row["cache_write"], Value::Null);
+        assert_eq!(row["cache_write_1h"], Value::Null);
+        assert_eq!(row["stop_reason"], "end_turn");
+        assert_eq!(row["duration_ms"], 3);
     }
 }

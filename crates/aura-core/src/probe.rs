@@ -618,6 +618,9 @@ fn probe_acp(
     }
 }
 
+/// The most `model/list` pages a probe reads (Codex answers with one).
+const MODEL_LIST_PAGES: u64 = 10;
+
 fn probe_codex(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {
     let init = json!({"clientInfo": client_info(), "capabilities": {}});
     if !s.send(&rpc::request(1, "initialize", init)) {
@@ -654,47 +657,94 @@ fn probe_codex(sheet: Value, mut s: Session, opts: &ProbeOpts) -> Value {
         ("initialize", init_result),
     ];
     // model/list needs the `initialized` notification first. It lists models; it starts no thread.
+    // Its pages are followed (at most MODEL_LIST_PAGES) so the catalogue is the whole list.
     let _ = s.send(&rpc::notification("initialized", json!({})));
-    let _ = s.send(&rpc::request(2, "model/list", json!({})));
     let mut status = "ok";
-    match s.read_until(deadline, response_to(2)) {
-        Ok(Some((
-            Frame::Response {
-                result: Some(r), ..
-            },
-            at2,
-        ))) => {
-            let r = sanitize::clean_value(&r);
-            let models = r
-                .get("data")
-                .or_else(|| r.get("models"))
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let ids: Vec<Value> = models
-                .iter()
-                .take(200)
-                .map(|m| {
-                    m.get("id")
-                        .or_else(|| m.get("model"))
-                        .cloned()
-                        .unwrap_or(Value::Null)
-                })
-                .collect();
-            extra.push(("latency_model_list_ms", json!(at2.as_millis() as u64)));
+    let mut failed = false;
+    let mut pages: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut first_at = None;
+    for page in 0..MODEL_LIST_PAGES {
+        let id = 2 + page;
+        let params = match &cursor {
+            Some(c) => json!({"cursor": c}),
+            None => json!({}),
+        };
+        let _ = s.send(&rpc::request(id, "model/list", params));
+        match s.read_until(deadline, response_to(id)) {
+            Ok(Some((
+                Frame::Response {
+                    result: Some(r), ..
+                },
+                at,
+            ))) => {
+                first_at.get_or_insert(at);
+                let r = sanitize::clean_value(&r);
+                cursor = r
+                    .get("nextCursor")
+                    .and_then(Value::as_str)
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string);
+                pages.push(r);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            Ok(Some((Frame::Response { error, .. }, _))) => {
+                extra.push((
+                    "model_list_error",
+                    sanitize::clean_value(&error.unwrap_or(Value::Null)),
+                ));
+                failed = true;
+                break;
+            }
+            Ok(_) => {
+                status = "model_list_no_response";
+                failed = true;
+                break;
+            }
+            Err(_) => {
+                status = "model_list_timeout";
+                failed = true;
+                break;
+            }
+        }
+    }
+    if let Some(at) = first_at {
+        let models: Vec<Value> = pages
+            .iter()
+            .flat_map(|r| {
+                r.get("data")
+                    .or_else(|| r.get("models"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let ids: Vec<Value> = models
+            .iter()
+            .take(200)
+            .map(|m| {
+                m.get("id")
+                    .or_else(|| m.get("model"))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            })
+            .collect();
+        extra.push(("latency_model_list_ms", json!(at.as_millis() as u64)));
+        extra.push((
+            "model_list",
+            json!({"count": models.len(), "ids": ids, "next_cursor": cursor}),
+        ));
+        // The models Codex offers, kept as an ACP agent's catalogue: Codex's routes are built from
+        // them (see `routes::lists_offered_models`). A list that failed part way is not kept, so
+        // an earlier catalogue is never replaced by a partial one.
+        if !failed {
             extra.push((
-                "model_list",
-                json!({"count": models.len(), "ids": ids, "next_cursor": r.get("nextCursor")}),
+                "models_offered",
+                crate::catalogue::to_json(&crate::catalogue::parse_model_list_pages(&pages)),
             ));
         }
-        Ok(Some((Frame::Response { error, .. }, _))) => {
-            extra.push((
-                "model_list_error",
-                sanitize::clean_value(&error.unwrap_or(Value::Null)),
-            ));
-        }
-        Ok(_) => status = "model_list_no_response",
-        Err(_) => status = "model_list_timeout",
     }
     finish(sheet, status, s, opts, extra)
 }
@@ -902,9 +952,10 @@ pub fn save_sheet(agent: &str, sheet: &Value) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Read the model list of every installed ACP agent (or just `only`) again and save it in the
-/// agent's probe sheet. Agents are independent children, probed side by side. Returns one row
-/// per agent: its name and how many models it offered, or why it could not say.
+/// Read the model list of every installed agent that reports one (the ACP agents' `session/new`,
+/// Codex's `model/list`; see [`crate::routes::lists_offered_models`]), or just `only`, again and
+/// save it in the agent's probe sheet. Agents are independent children, probed side by side.
+/// Returns one row per agent: its name and how many models it offered, or why it could not say.
 pub fn refresh_catalogues(
     reg: &Registry,
     only: Option<&str>,
@@ -913,7 +964,7 @@ pub fn refresh_catalogues(
     let names: Vec<&str> = reg
         .agents
         .iter()
-        .filter(|m| m.driver == Driver::Acp && !m.route_required)
+        .filter(|m| crate::routes::lists_offered_models(m))
         .filter(|m| only.is_none_or(|o| o == m.name))
         .map(|m| m.name.as_str())
         .collect();
@@ -939,8 +990,10 @@ pub fn refresh_catalogues(
                         .unwrap_or_else(|| format!("probe {st}"))),
                 };
                 let _ = save_sheet(n, &sheet);
-                if r.is_ok() {
+                let acp = reg.get(n).is_some_and(|m| m.driver == Driver::Acp);
+                if r.is_ok() && acp {
                     // the agent just opened a session: an old sign-in failure no longer holds
+                    // (Codex's model/list opens none, so it proves nothing about its sign-in)
                     let build = reg
                         .get(n)
                         .and_then(|m| m.builds.first())

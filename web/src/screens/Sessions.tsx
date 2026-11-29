@@ -19,7 +19,9 @@ import { ageOf, clock, durationMin, folderOf, isEnded, modelOf, pad2, pct, rowTi
 import { go, href } from "../route";
 import { contextTape, tapeKey, detectEffortTier, effortSpecOf, ganttOf, initSession, liveActivityOf, liveOf, permissionVerb, turnTokensPerSec, workingOf, type EffortTier, type Item, type SessionState, type TraceRow, type Turn } from "../state/events";
 import { InFrameBootStage, InFrameLiveTurn, liveRate, liveTokens, WorkingLine } from "./LiveTurn";
-import { changesKey, pickUndo, sameChanges, undoToast, UNREADABLE_TOAST } from "../state/changes";
+import { changesKey, pickUndo, sameChanges, sharedNote, undoToast, UNREADABLE_TOAST } from "../state/changes";
+import { UndoTurn } from "../components/UndoTurn";
+import { composerMode, userLabel } from "../state/steer";
 import { cacheLeftMs } from "../state/cache";
 import { afterScroll, initialStick, scrolledByUser, showJump, type Stick } from "../state/stick";
 import { inboxOf, pickShown, selectRequest, selectSessionInbox, useInboxSel, type Req } from "../state/inbox";
@@ -236,7 +238,7 @@ const NoSession = memo(function NoSession({ gone }: { gone: boolean }) {
     <main className="sx-empty">
       <div className="sx-empty-card">
         <div className="h">No sessions yet</div>
-        <p>Start a session with an agent, a build and a route to open the AURA studio.</p>
+        <p>Start a session with an agent, a build and a route to open the Partita studio.</p>
         <div className="sx-empty-acts">
           <button type="button" className="btn fill lg" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
         </div>
@@ -821,8 +823,8 @@ function AgentLabel({ agentName, agentId }: { agentName: string; agentId: string
 
 const UserMsg = memo(function UserMsg({ item, agentName, agentId }: { item: UserItem; agentName: string; agentId: string }) {
   return (
-    <div className={`sx-msg user${item.steer ? " steer" : ""}`}>
-      <span className="lbl w"><span>{item.steer ? "Steer" : "You"}</span><span className="sx-ghost" aria-hidden="true"><AgentLabel agentName={agentName} agentId={agentId} /></span></span>
+    <div className={`sx-msg user${item.steer && !item.queued ? " steer" : ""}`}>
+      <span className="lbl w"><span>{userLabel(item)}</span><span className="sx-ghost" aria-hidden="true"><AgentLabel agentName={agentName} agentId={agentId} /></span></span>
       <div className="usr"><p><Rich text={item.text} /></p></div>
     </div>
   );
@@ -1441,6 +1443,8 @@ const Composer = memo(
     useEscape(menu, () => setMenu(false));
     useEscape(effortOpen, () => setEffortOpen(false));
     const streaming = summary.status === "streaming" || summary.status === "waiting";
+    // "Steer now" only where the agent takes a message into its running turn; elsewhere it is queued
+    const mode = composerMode(streaming, summary.native_steer);
     const ta = useRef<HTMLTextAreaElement>(null);
     const prompts = log?.counts.user_prompt ?? 0;
     const seen = useRef(prompts);
@@ -1527,10 +1531,13 @@ const Composer = memo(
     const send = (steer: boolean) => {
       const t = text.trim();
       if (!t) return Promise.resolve();
-      return pending.run(steer && streaming ? "steer" : "send", async () => {
+      const steerNow = steer && mode.steer;
+      return pending.run(steerNow ? "steer" : "send", async () => {
         try {
-          if (steer && streaming) await api.steer(summary.id, t);
-          else {
+          if (steerNow) {
+            const r = await api.steer(summary.id, t);
+            if (r.queued) setQueued((q) => q + 1);
+          } else {
             const r = await api.prompt(summary.id, t);
             if (r.turn === null) setQueued((q) => q + 1);
           }
@@ -1641,13 +1648,13 @@ const Composer = memo(
           </div>
         )}
         <div className="in">
-          <textarea ref={ta} data-composer value={text} rows={1} aria-label="Message to the agent" placeholder={streaming ? "Queue the next message, or steer now" : "Message the agent"}
+          <textarea ref={ta} data-composer value={text} rows={1} aria-label="Message to the agent" placeholder={mode.placeholder}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(e.metaKey || e.ctrlKey); }
             }} />
           <div className="btns">
-            {streaming && <button type="button" className="btn sx-steer-btn" onClick={() => void send(true)} disabled={!text.trim() || pending.busy("steer") || pending.busy("send")} aria-busy={pending.busy("steer") || undefined}>{pending.busy("steer") ? "Steering…" : "Steer now"}</button>}
+            {mode.steer && <button type="button" className="btn sx-steer-btn" onClick={() => void send(true)} disabled={!text.trim() || pending.busy("steer") || pending.busy("send")} aria-busy={pending.busy("steer") || undefined}>{pending.busy("steer") ? "Steering…" : "Steer now"}</button>}
             {streaming && <button type="button" className="btn sx-stop-btn" onClick={() => void stop()} disabled={pending.busy("stop")} aria-busy={pending.busy("stop") || undefined}>{pending.busy("stop") ? "Stopping…" : "Stop"} <kbd>esc</kbd></button>}
             <button type="button" className="btn fill" onClick={() => void send(false)} disabled={!text.trim() || pending.busy("send") || pending.busy("steer")} aria-busy={pending.busy("send") || undefined}>{pending.busy("send") ? (streaming ? "Queueing…" : "Sending…") : streaming ? "Queue" : "Send"} <kbd>⏎</kbd></button>
           </div>
@@ -1742,18 +1749,21 @@ const Readout = memo(function Readout({ summary, log: given, hist }: { summary: 
 /** The cache, on the shared clock: `text(left ms | null)` re-renders its reader only when it changes, and the clock
  *  ticks for it only while the cache is hot. Only a model call that reported cache use renews the cache, and only for a
  *  provider whose cache lifetime is known. */
-function useCacheText(agent: string, startMs: number, cacheT: number | null, ended: boolean, text: (left: number | null) => string): string {
-  const leftAt = (now: number) => (ended ? null : cacheLeftMs(agent, startMs, cacheT, now));
+function useCacheText(ttlMs: number | null, startMs: number, cacheT: number | null, ended: boolean, text: (left: number | null) => string): string {
+  const leftAt = (now: number) => (ended ? null : cacheLeftMs(ttlMs, startMs, cacheT, now));
   return useClockText((now) => text(leftAt(now)), 1000, (leftAt(Date.now()) ?? 0) > 0);
 }
 
-function CacheMark({ agent, startMs, cacheT, ended }: { agent: string; startMs: number; cacheT: number | null; ended: boolean }) {
-  const hot = useCacheText(agent, startMs, cacheT, ended, (left) => (left != null && left > 0 ? "hot" : "")) === "hot";
+function CacheMark({ ttlMs, startMs, cacheT, ended }: { ttlMs: number | null; startMs: number; cacheT: number | null; ended: boolean }) {
+  const hot = useCacheText(ttlMs, startMs, cacheT, ended, (left) => (left != null && left > 0 ? "hot" : "")) === "hot";
   return <span className={`lbl${hot ? " hot" : ""}`}>{ended ? "Ended" : hot ? "Hot" : ""}</span>;
 }
 
-function CacheLeft({ agent, startMs, cacheT, ended }: { agent: string; startMs: number; cacheT: number | null; ended: boolean }) {
-  return <b className="g">{useCacheText(agent, startMs, cacheT, ended, (left) => (left == null ? "–" : left > 0 ? `hot · ~${mmss(left / 1000)}` : "expired"))}</b>;
+/** The countdown of the reported lifetime; "TTL not reported" when a call used the cache but none reported the lifetime
+ *  of its writes (no provider's lifetime is assumed). */
+function CacheLeft({ ttlMs, startMs, cacheT, ended }: { ttlMs: number | null; startMs: number; cacheT: number | null; ended: boolean }) {
+  const unknown = ttlMs == null && cacheT != null && !ended;
+  return <b className="g">{useCacheText(ttlMs, startMs, cacheT, ended, (left) => (left == null ? (unknown ? "TTL not reported" : "–") : left > 0 ? `hot · ~${mmss(left / 1000)}` : "expired"))}</b>;
 }
 
 function SessionRing({ pct: raw, compactAt }: { pct: number; compactAt: number | null }) {
@@ -1809,7 +1819,7 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
   const compactAt = sessionCompactShare(summary.context, log.compactAt);
   return (
     <div className="sx-sec">
-      <div className="sx-sh"><span className="sh-t">Context</span><CacheMark agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
+      <div className="sx-sh"><span className="sh-t">Context</span><CacheMark ttlMs={log.cacheTtlMs} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
       <div className="sx-ctxg">
         <div className="sx-cring-box">
           <SessionRing pct={size ? p : 0} compactAt={compactAt} />
@@ -1818,13 +1828,13 @@ const ContextSec = memo(function ContextSec({ summary, log }: { summary: Session
         <div className="sx-ctx-kvs">
           <div className="sx-kv"><span>Used</span><b>{size ? `${tokens(used)} / ${tokens(size)}` : tokens(used)}</b></div>
           <div className="sx-kv"><span>From cache</span><b className="g">{cache != null ? tokens(cache) : "–"}</b></div>
-          <div className="sx-kv"><span>Cache expires</span><CacheLeft agent={summary.agent} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
+          <div className="sx-kv"><span>Cache expires</span><CacheLeft ttlMs={log.cacheTtlMs} startMs={startMs} cacheT={log.cacheT} ended={ended} /></div>
           <div className="sx-kv"><span>Compacts at</span><b>{compactAt != null ? `${Math.round(compactAt * 100)}%` : "–"}</b></div>
         </div>
       </div>
     </div>
   );
-}, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT && a.log.compactAt === b.log.compactAt);
+}, (a, b) => a.summary === b.summary && a.log.context === b.log.context && a.log.cacheRead === b.log.cacheRead && a.log.cacheT === b.log.cacheT && a.log.cacheTtlMs === b.log.cacheTtlMs && a.log.compactAt === b.log.compactAt);
 
 const TurnSec = memo(function TurnSec({ summary, log }: { summary: SessionRow; log: SessionState }) {
   const det = useSession(summary.id).data;
@@ -1972,7 +1982,7 @@ const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: Session
   const key = changesKey(log);
   const done = log.turns.filter((t) => t.endT != null).length;
   const [tick, setTick] = useState(0);
-  const { data, error } = useAsync(() => api.changes(summary.id), [summary.id, key, tick]);
+  const { data, error, reload } = useAsync(() => api.changes(summary.id), [summary.id, key, tick]);
   const behind = log.open === null && done > 0 && (data?.turns.length ?? 0) < done;
   useEffect(() => {
     if (!changesRetryDue(behind, tick, summary.ended_at)) return;
@@ -1990,10 +2000,16 @@ const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: Session
   const [open, setOpen] = useState<{ turn: number; path: string } | null>(null);
   const paths = Object.keys(files);
   const totalFiles = data?.session.files ?? 0;
-  const undo = async () => {
+  // Undoing it would also revert other sessions' work in this tree: said before the button is pressed, and asked again.
+  const agents = useStoreSel((c) => c.agents);
+  const snap = turn ? data?.turns.find((t) => t.n === turn.n) : undefined;
+  const note = sharedNote(snap?.shared, (a) => displayOf(agents, a));
+  const undo = async (confirm: string[]) => {
     if (!turn) return;
     await pendingUndo.run("undo", async () => {
-      try { const r = await api.undo(summary.id, turn.n); say(undoToast(latest!, r.redo_ref)); } catch (e) { say(errText(e)); }
+      try { const r = await api.undo(summary.id, turn.n, confirm); say(undoToast(latest!, r.redo_ref)); } catch (e) { say(errText(e)); }
+      // read again: the tree changed, or another session's turn came in meanwhile (a refusal names it)
+      reload();
     });
   };
   return (
@@ -2007,8 +2023,9 @@ const ChangesSec = memo(function ChangesSec({ summary, log }: { summary: Session
               return <div className="sx-file" key={p}><span className="sx-file-nm" title={p}>{p.split(/[\\/]/).pop()}</span><span className="sx-file-diff"><span className="plus">+{f.added}</span>{f.removed ? <> <span className="minus">−{f.removed}</span></> : null}</span></div>;
             })}
           </div>
+          {note && <p className="sx-undo-note" role="note" id={`sx-undo-note-${summary.id}`}>{note}</p>}
           <div className="sx-acts2">
-            <button type="button" className="btn sm" disabled={pendingUndo.busy("undo")} aria-busy={pendingUndo.busy("undo") || undefined} onClick={() => void undo()}>{pendingUndo.busy("undo") ? "Undoing…" : `Undo turn ${pad2(turn.n)}`}</button>
+            <UndoTurn n={turn.n} note={note} noteId={`sx-undo-note-${summary.id}`} confirm={snap?.confirm} busy={pendingUndo.busy("undo")} onUndo={(c) => void undo(c)} />
             <button type="button" className="btn sm" onClick={() => setOpen({ turn: turn.n, path: paths[0] })}>Open diff</button>
           </div>
           <div className="sx-fine">Session · {totalFiles} file{totalFiles === 1 ? "" : "s"} <span className="plus">+{data?.session.added ?? 0}</span> <span className="minus">−{data?.session.removed ?? 0}</span></div>
@@ -2054,7 +2071,7 @@ const EventsSec = memo(function EventsSec({ log, summary, recorded }: { log: Ses
       </summary>
       {!recorded && <div className="sx-fine">No events were recorded for this session.</div>}
       {open && <div className="sx-ev-grid">{Object.entries(log.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11 }}>{k}</span><b>{COUNT.format(n)}</b></div>)}</div>}
-      {recorded && isEnded(summary) && <div className="code sx-fine" style={{ overflowWrap: "anywhere" }}>aura sessions show {summary.id.slice(0, 8)}</div>}
+      {recorded && isEnded(summary) && <div className="code sx-fine" style={{ overflowWrap: "anywhere" }}>partita sessions show {summary.id.slice(0, 8)}</div>}
     </details>
   );
 });

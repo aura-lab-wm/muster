@@ -110,6 +110,10 @@ fn a_claude_plan_route_gets_model_and_default_permission_mode_but_never_the_bypa
         "{a:?}"
     );
     assert!(a.contains(&"--permission-prompts".to_string()));
+    // without it, `--permission-prompts host` has nobody to ask and Claude denies every prompt itself
+    assert!(a
+        .windows(2)
+        .any(|w| w[0] == "--permission-prompt-tool" && w[1] == "stdio"));
     assert!(!a.iter().any(|x| x.contains("dangerously")));
     assert_eq!(p.expected_model.as_deref(), Some("haiku-5.5"));
     // planning leaves the version to the session's start, which reads it next to the spawn
@@ -204,18 +208,45 @@ fn a_model_the_agent_advertises_that_is_a_gateway_route_launches_as_the_gateway_
     }
 }
 
+/// Codex's models are the ones its app-server listed (its probe sheet's catalogue): a listed
+/// model is asked for in the protocol (`thread/start`), never selected the ACP way.
 #[test]
 fn codex_selects_its_model_in_the_protocol() {
     let d = tempfile::tempdir().unwrap();
     let (reg, _) = registry_with(d.path(), "codex");
-    let p = plan(
-        &reg,
-        &opts("codex", Some("gpt-6-astra"), d.path()),
-        Gateway::default,
-    )
-    .unwrap();
+    let listed = |ids: &[&str]| {
+        ids.iter()
+            .map(|i| aura_core::catalogue::Offered {
+                id: (*i).into(),
+                name: (*i).into(),
+                current: false,
+                endpoint: None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut o = opts("codex", Some("gpt-6-astra"), d.path());
+    o.catalogue = Some(listed(&["gpt-6.2-astra", "gpt-6-astra"]));
+    let p = plan(&reg, &o, Gateway::default).unwrap();
     assert_eq!(p.spec.model.as_deref(), Some("gpt-6-astra"));
+    assert_eq!(p.expected_model.as_deref(), Some("gpt-6-astra"));
+    assert_eq!(p.billing, "plan");
+    assert_eq!(p.spec.select_model, None);
+    assert!(!p.spec.verify_default);
     assert_eq!(p.spec.argv[1..], ["app-server".to_string()]);
+    // the Default route asks for no model: Codex starts on the one its own config names
+    let mut o = opts("codex", Some(aura_core::routes::DEFAULT_ROUTE), d.path());
+    o.catalogue = Some(listed(&["gpt-6.2-astra"]));
+    let p = plan(&reg, &o, Gateway::default).unwrap();
+    assert_eq!(
+        (p.spec.model.as_deref(), p.billing.as_str()),
+        (None, "plan")
+    );
+    assert!(!p.spec.verify_default);
+    // a model Codex did not list is no route of it
+    let mut o = opts("codex", Some("gpt-6-astra"), d.path());
+    o.catalogue = Some(listed(&["gpt-6.2-astra"]));
+    let e = plan(&reg, &o, Gateway::default).unwrap_err().to_string();
+    assert!(e.contains("not a plan route"), "{e}");
 }
 
 #[test]
@@ -365,7 +396,7 @@ async fn a_session_records_launch_rows_a_turn_row_and_snapshots() {
     assert_eq!(end["exit"]["code"], 0);
     assert!(end["pid"].as_u64().unwrap() > 1 && end["end"].is_string());
 
-    // turns: one aura.turn.v1 row with the model and the tokens
+    // turns: one aura.turn.v2 row with the model and the tokens
     let tp = record::turns_path(home.path());
     #[cfg(unix)]
     assert_eq!(aura_core::fsx::mode_bits(&tp), Some(0o600));
@@ -378,7 +409,7 @@ async fn a_session_records_launch_rows_a_turn_row_and_snapshots() {
             t["turn"].clone(),
             t["model_reported"].clone()
         ),
-        ("aura.turn.v1".into(), 1.into(), "fake-model-1".into())
+        (record::TURN_SCHEMA.into(), 1.into(), "fake-model-1".into())
     );
     assert_eq!(
         (
@@ -977,8 +1008,8 @@ fn grok_launches_without_claude_code_mcp_servers_skills_or_hooks() {
     // other agents get nothing of it
     let claude_route = reg.get("claude").unwrap().plan_routes[0].id.clone();
     assert!(env(&planned("claude", &claude_route)).is_empty());
-    let codex_route = reg.get("codex").unwrap().plan_routes[0].id.clone();
-    assert!(env(&planned("codex", &codex_route)).is_empty());
+    // Codex's routes come from its model list; its Default route always exists
+    assert!(env(&planned("codex", aura_core::routes::DEFAULT_ROUTE)).is_empty());
 }
 
 #[test]

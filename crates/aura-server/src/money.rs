@@ -358,7 +358,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     }
 
     let mut sources = vec![json!({
-        "name": "aura turns.jsonl", "kind": "ledger", "gives": "ledger", "used": true, "rows": rows,
+        "name": "Partita turns.jsonl", "kind": "ledger", "gives": "ledger", "used": true, "rows": rows,
         "note": "charged = metered routes with a non-estimate cost; every other cost is an estimate",
         "why": "Charged = metered routes with a non-estimate cost. Every other cost is an estimate.",
     })];
@@ -409,9 +409,9 @@ pub fn compute(i: &Input) -> Result<Value, String> {
                 "covers": if partial { json!(format!("from {} (local)", &from[..16])) } else { json!("every day shown") },
                 "note": "the meter's own record of every per-token call; the same file `rocco-meter spend` reads",
                 "why": if partial {
-                    format!("The meter's per-call ledger, read only from {} (local); before that only aura's own metered turns are counted, so those days are incomplete.", &from[..16])
+                    format!("The meter's per-call ledger, read only from {} (local); before that only Partita's own metered turns are counted, so those days are incomplete.", &from[..16])
                 } else {
-                    "The meter's per-call ledger: every day's charged total, aura sessions or not. Spend with no aura session is shown as Outside aura.".into()
+                    "The meter's per-call ledger: every day's charged total, Partita sessions or not. Spend with no Partita session is shown as Outside Partita.".into()
                 },
             }));
         }
@@ -419,8 +419,8 @@ pub fn compute(i: &Input) -> Result<Value, String> {
             "name": "meter spend.jsonl", "kind": "ledger", "gives": "ledger", "used": false,
             "error": tools.ledger_error.as_deref().map(|e| sanitize::clean_trunc(e, 80)),
             "why": match &tools.ledger_error {
-                Some(e) => format!("Not read ({}). The days it would cover count only aura's own metered turns and are marked incomplete; today uses the meter's report when it is current.", sanitize::clean_trunc(e, 80)),
-                None => "Not read. The days it would cover count only aura's own metered turns and are marked incomplete; today uses the meter's report when it is current.".into(),
+                Some(e) => format!("Not read ({}). The days it would cover count only Partita's own metered turns and are marked incomplete; today uses the meter's report when it is current.", sanitize::clean_trunc(e, 80)),
+                None => "Not read. The days it would cover count only Partita's own metered turns and are marked incomplete; today uses the meter's report when it is current.".into(),
             },
         })),
     }
@@ -465,8 +465,8 @@ pub fn compute(i: &Input) -> Result<Value, String> {
                     let age = at.map(|a| now.saturating_sub(a));
                     let current = age.is_some_and(|a| a <= STALE_S);
                     incomplete[6] = !current;
-                    let mut why = if since == "today" { "Ledger of record for metered spend today. Spend with no aura session is shown as Outside aura." }
-                        else { "Ledger of record for today only; earlier days come from aura's turn rows." }
+                    let mut why = if since == "today" { "Ledger of record for metered spend today. Spend with no Partita session is shown as Outside Partita." }
+                        else { "Ledger of record for today only; earlier days come from Partita's turn rows." }
                         .to_string();
                     if !current {
                         let gap = match age {
@@ -483,7 +483,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
                 "name": "agent-patcher quota report --json", "kind": "ledger", "gives": "ledger", "used": true,
                 "covers": "today (the meter's own day)", "day": m["day"],
                 "generated_at": m["generated_at"], "age_s": at.map(|a| now.saturating_sub(a)),
-                "note": "today's total and by_provider/by_billing come from the meter; by_agent is attributed from aura's turn rows",
+                "note": "today's total and by_provider/by_billing come from the meter; by_agent is attributed from Partita's turn rows",
                 "cross_check": check, "why": why,
             }));
             meter_meta = json!({
@@ -539,11 +539,11 @@ pub fn compute(i: &Input) -> Result<Value, String> {
             }
         }
         n += if tools.ledger.is_some() {
-            " Spend outside aura before then is not known, so this total may be low."
+            " Spend outside Partita before then is not known, so this total may be low."
         } else if !incomplete[6] {
-            " Today is the meter's own report; the days before count only aura's own metered turns, so spend outside aura on them is not known and this total may be low."
+            " Today is the meter's own report; the days before count only Partita's own metered turns, so spend outside Partita on them is not known and this total may be low."
         } else {
-            " Spend outside aura that no meter record covers is not known, so this total may be low."
+            " Spend outside Partita that no meter record covers is not known, so this total may be low."
         };
         json!(n)
     } else {
@@ -613,7 +613,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     }
     let outside = if outside_usd > 1e-9 {
         json!({"usd": outside_usd, "ledger": ledger_note,
-               "note": "charged by the meter to calls that belong to no aura session"})
+               "note": "charged by the meter to calls that belong to no Partita session"})
     } else {
         Value::Null
     };
@@ -657,10 +657,10 @@ pub fn compute(i: &Input) -> Result<Value, String> {
     // history: seven local days, charged (by billing) and the ~API value apart; each day is the
     // same figure its breakdown sums to
     let history_note = match &tools.ledger {
-        Some(l) if l.covers_from <= hist_start => "Every day is the meter's ledger (spend.jsonl) total, aura sessions or not; spend with no aura session is Outside aura.",
-        Some(_) => "Days the meter's ledger covers use its total. Before its read starts only aura's own metered turns are counted, so those days are marked incomplete.",
-        None if meter_meta.is_null() => "No meter ledger was read: every day counts only aura's own metered turns, so every day is marked incomplete.",
-        None => "No meter ledger was read: the meter's report is used for today; the days before count only aura's own metered turns and are marked incomplete.",
+        Some(l) if l.covers_from <= hist_start => "Every day is the meter's ledger (spend.jsonl) total, Partita sessions or not; spend with no Partita session is Outside Partita.",
+        Some(_) => "Days the meter's ledger covers use its total. Before its read starts only Partita's own metered turns are counted, so those days are marked incomplete.",
+        None if meter_meta.is_null() => "No meter ledger was read: every day counts only Partita's own metered turns, so every day is marked incomplete.",
+        None => "No meter ledger was read: the meter's report is used for today; the days before count only Partita's own metered turns and are marked incomplete.",
     };
     let days: Vec<Value> = (0..7)
         .map(|d| {
@@ -677,7 +677,7 @@ pub fn compute(i: &Input) -> Result<Value, String> {
         &by_agent,
         |k| {
             if k == OUTSIDE {
-                "Outside aura".into()
+                "Outside Partita".into()
             } else {
                 k.to_string()
             }
@@ -1013,7 +1013,7 @@ mod tests {
             .find(|r| r["id"] == OUTSIDE)
             .unwrap()
             .clone();
-        assert_eq!(outside["label"], "Outside aura");
+        assert_eq!(outside["label"], "Outside Partita");
         assert_eq!(outside["note"], "agent-patcher meter ledger");
         // providers carry display names; billing sums to the meter's total
         let labels: Vec<&str> = d["charged"]["rows"]["provider"]

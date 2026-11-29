@@ -31,8 +31,8 @@ pub fn csp(port: u16) -> String {
     )
 }
 
-const PLAIN_PAGE: &str = "<!doctype html><meta charset=utf-8><title>aura</title>\
-<body style=\"font:16px system-ui;margin:3rem\"><p>Open the link aura printed.</p></body>";
+const PLAIN_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Partita</title>\
+<body style=\"font:16px system-ui;margin:3rem\"><p>Open the link Partita printed.</p></body>";
 
 fn forbidden(why: &str) -> Response {
     (StatusCode::FORBIDDEN, format!("forbidden: {why}\n")).into_response()

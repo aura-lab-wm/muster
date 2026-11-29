@@ -342,7 +342,14 @@ const SHIPPED: [(&str, &str); 6] = [
 /// session on it that claude runs on the model it really reports for it starts and goes on.
 #[tokio::test]
 async fn every_shipped_claude_plan_route_goes_on_with_the_model_claude_reports_for_it() {
-    let reg = Registry::builtin().unwrap();
+    // the shipped build and the launcher builds of the example user overlay
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join(aura_core::overlay::FILE_NAME),
+        include_str!("../../../docs/examples/agents.local.toml"),
+    )
+    .unwrap();
+    let reg = Registry::load_from(home.path()).unwrap();
     let m = reg.get("claude").unwrap();
     let mut ids: Vec<&str> = m.plan_routes.iter().map(|p| p.id.as_str()).collect();
     let mut known: Vec<&str> = SHIPPED.iter().map(|(r, _)| *r).collect();

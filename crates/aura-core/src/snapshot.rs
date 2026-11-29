@@ -12,6 +12,14 @@
 //! `O_NOFOLLOW` (Unix), or through ancestors that are opened without following reparse points,
 //! checked and pinned (Windows), so a swapped-in symlink or junction cannot redirect it outside
 //! the work tree.
+//!
+//! On Unix a snapshot reads again only the files whose stat data changed since this process last
+//! hashed them (the stat cache, `snapshot_cache.rs`: same device, inode, type and mode, size,
+//! modification and status-change times, and never an entry that was racy when it was hashed).
+//! The stat data is read through the same directory descriptors, without following a link, and a
+//! file that is read is opened through them with `O_NOFOLLOW`. Undo always reads every file. The
+//! files a cold snapshot must read are hashed in batches sized from the descriptor limit, which
+//! aura raises at start (`proc::raise_open_file_limit`), on up to four git processes at once.
 
 use crate::sanitize;
 use anyhow::{anyhow, bail, Context, Result};
@@ -153,7 +161,7 @@ fn toplevel(cwd: &Path) -> Result<PathBuf> {
     git_directory(cwd, "--show-toplevel")
 }
 
-fn git_dir(cwd: &Path) -> Result<PathBuf> {
+pub(crate) fn git_dir(cwd: &Path) -> Result<PathBuf> {
     git_directory(cwd, "--absolute-git-dir")
 }
 
@@ -233,10 +241,15 @@ fn check_unconfirmed_groups(dir: &Path) -> Result<()> {
 }
 
 /// All sessions in one Git worktree share this lock across processes. Turns may overlap each
-/// other. An undo requires exclusive ownership, including while its recovery ref is created.
+/// other; [`crate::turnlog`] records which did, so an undo can name them. An undo requires
+/// exclusive ownership, including while its recovery ref is created.
 fn worktree_lock(cwd: &Path, exclusive: bool) -> Result<std::fs::File> {
-    let dir = git_dir(cwd)?;
-    let chain = fsops::open_chain(&dir, &[], false)?.context("missing Git directory")?;
+    lock_in(&git_dir(cwd)?, exclusive)
+}
+
+/// [`worktree_lock`] of the worktree whose Git directory is `dir`.
+pub(crate) fn lock_in(dir: &Path, exclusive: bool) -> Result<std::fs::File> {
+    let chain = fsops::open_chain(dir, &[], false)?.context("missing Git directory")?;
     let file = chain.open_file("aura-worktree.lock", fsops::Open::Append)?;
     let lock = if exclusive {
         file.try_lock()
@@ -247,7 +260,7 @@ fn worktree_lock(cwd: &Path, exclusive: bool) -> Result<std::fs::File> {
         Ok(()) => {
             #[cfg(unix)]
             if exclusive {
-                check_unconfirmed_groups(&dir)?;
+                check_unconfirmed_groups(dir)?;
             }
             Ok(file)
         }
@@ -266,14 +279,18 @@ pub fn turn_lease(cwd: &Path) -> Result<std::fs::File> {
 struct TempIndex(PathBuf);
 
 impl TempIndex {
+    #[cfg(windows)]
     fn new(cwd: &Path) -> Result<TempIndex> {
+        Ok(Self::in_dir(&git_dir(cwd)?))
+    }
+
+    /// A fresh name in the Git directory `dir`; the file is removed when this is dropped.
+    fn in_dir(dir: &Path) -> TempIndex {
         let n = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        Ok(TempIndex(
-            git_dir(cwd)?.join(format!("aura-index-{}-{n}", std::process::id())),
-        ))
+        TempIndex(dir.join(format!("aura-index-{}-{n}", std::process::id())))
     }
     fn env(&self) -> [(&'static str, &str); 1] {
         [("GIT_INDEX_FILE", self.0.to_str().unwrap_or(""))]
@@ -291,16 +308,544 @@ fn nul_split(b: &[u8]) -> impl Iterator<Item = &[u8]> {
     b.split(|c| *c == 0).filter(|s| !s.is_empty())
 }
 
-/// The tree object of the work tree as it is on disk right now: every file git tracks (even one
-/// a later `.gitignore` rule matches) plus every untracked file the ignore rules do not exclude.
-/// Files are hashed without filters, so what is stored is what is on disk.
-pub fn work_tree_id(cwd: &Path) -> Result<String> {
-    let top = toplevel(cwd)?;
-    let root = Dir::worktree_root(&top)?;
-    tree_at(&top, &root)
+/// The work tree's top level and its Git directory: one `rev-parse` for both, unless either
+/// path holds a line feed (then one call each, as [`toplevel`] and [`git_dir`] make them).
+fn locate(cwd: &Path) -> Result<(PathBuf, PathBuf)> {
+    let both = run_git_bytes(
+        cwd,
+        &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        &[],
+        None,
+    )?;
+    let lines: Vec<&[u8]> = both.split(|c| *c == b'\n').collect();
+    if let [top, dir, b""] = lines.as_slice() {
+        if !top.is_empty() && !dir.is_empty() {
+            let path = |b: &[u8]| {
+                std::str::from_utf8(b)
+                    .map(PathBuf::from)
+                    .context("Git directory is not representable as UTF-8")
+            };
+            return Ok((path(top)?, path(dir)?));
+        }
+    }
+    Ok((toplevel(cwd)?, git_dir(cwd)?))
 }
 
-fn tree_at(top: &Path, root: &Dir) -> Result<String> {
+/// The tree object of the work tree as it is on disk right now: every file git tracks (even one
+/// a later `.gitignore` rule matches) plus every untracked file the ignore rules do not exclude.
+/// Files are hashed without filters, so what is stored is what is on disk. On Unix a file whose
+/// stat data is unchanged since this process hashed it is not read again (`snapshot_cache.rs`).
+pub fn work_tree_id(cwd: &Path) -> Result<String> {
+    let (top, git_dir) = locate(cwd)?;
+    let root = Dir::worktree_root(&top)?;
+    tree_at(&top, &git_dir, &root, Reuse::Cached)
+}
+
+/// Whether a snapshot may take a blob id from the stat cache (Unix; Windows always hashes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reuse {
+    /// For a file or symlink whose stat data is unchanged: the snapshots of a turn.
+    Cached,
+    /// Never; every entry is read and hashed, and the cache is refreshed with what was read.
+    /// Undo: the tree it checks for unseen edits and saves for redo is what is on disk.
+    Rehash,
+}
+
+/// Paths to capture, and (mode, blob) for the paths not hashed here (submodule commits).
+#[cfg(unix)]
+struct Listed {
+    paths: Vec<Vec<u8>>,
+    gitlinks: BTreeMap<Vec<u8>, String>,
+}
+
+/// What `git ls-files` lists (both listings at once): the index's paths (even one a later
+/// `.gitignore` rule matches) and the untracked paths the ignore rules do not exclude.
+#[cfg(unix)]
+fn list_entries(top: &Path) -> Result<Listed> {
+    let (cached, others) = std::thread::scope(|s| {
+        let others = s.spawn(|| {
+            run_git_bytes(
+                top,
+                &["ls-files", "-z", "--others", "--exclude-standard"],
+                &[],
+                None,
+            )
+        });
+        let cached = run_git_bytes(top, &["ls-files", "-z", "-s"], &[], None);
+        (cached, others.join().expect("ls-files thread"))
+    });
+    let (cached, others) = (cached?, others?);
+    let mut gitlinks: BTreeMap<Vec<u8>, String> = BTreeMap::new();
+    let mut paths: Vec<Vec<u8>> = Vec::new();
+    for rec in nul_split(&cached) {
+        // "<mode> <sha> <stage>\t<path>"
+        let Some(tab) = rec.iter().position(|c| *c == b'\t') else {
+            continue;
+        };
+        let meta = String::from_utf8_lossy(&rec[..tab]).into_owned();
+        let path = rec[tab + 1..].to_vec();
+        let mut f = meta.split(' ');
+        let (mode, sha) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+        if mode == "160000" {
+            gitlinks.insert(path, sha.to_string());
+        } else {
+            paths.push(path);
+        }
+    }
+    for p in nul_split(&others) {
+        if !p.ends_with(b"/") {
+            paths.push(p.to_vec());
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(Listed { paths, gitlinks })
+}
+
+/// Unix: through the work tree's stat cache, which is locked for the whole snapshot.
+#[cfg(unix)]
+fn tree_at(top: &Path, git_dir: &Path, root: &Dir, reuse: Reuse) -> Result<String> {
+    let slot = cache::of_tree(cache::Key::of(top, &root.stat_self()?));
+    let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let (tree, _) = tree_with(top, git_dir, root, reuse, &mut held, cache::now())?;
+    let len = held.entries.len();
+    drop(held);
+    cache::settle(&slot, len);
+    Ok(tree)
+}
+
+/// What one snapshot did (tests read it).
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Work {
+    /// Files and symlinks whose blob id came from the cache.
+    reused: usize,
+    /// Files read and hashed by git.
+    hashed: usize,
+    /// Symlinks whose text was read and hashed.
+    links: usize,
+    /// Entries the cache holds for the next snapshot.
+    kept: usize,
+    /// The tree could not be written with ids from the cache, so everything was read again.
+    retried: bool,
+}
+
+/// The snapshot, with `held` as the work tree's cache; `start` (ns since the epoch) is a moment
+/// no later than the first file read, against which entries are judged racy.
+#[cfg(unix)]
+fn tree_with(
+    top: &Path,
+    git_dir: &Path,
+    root: &Dir,
+    reuse: Reuse,
+    held: &mut cache::TreeCache,
+    start: i128,
+) -> Result<(String, Work)> {
+    let listed = list_entries(top)?;
+    // Stat data may stand for content only on a filesystem that keeps it trustworthy, and only
+    // on the root's own device (a mount below the root is hashed every time).
+    let trusted = if root.keeps_trusted_stat() {
+        cache::Stat::of(&root.stat_self()?).map(|s| s.dev())
+    } else {
+        None
+    };
+    let prior = (reuse == Reuse::Cached).then_some(held.entries.as_slice());
+    let mut got = collect(top, root, &listed.paths, prior, trusted, start)?;
+    let tree = match write_tree(top, git_dir, &index_info(&listed, &got)?) {
+        Ok(tree) => tree,
+        // A cached id may name an object the store no longer has (pruned, or another
+        // repository at this path since): read every file again, once.
+        Err(_) if got.work.reused > 0 => {
+            held.entries.clear();
+            got = collect(top, root, &listed.paths, None, trusted, start)?;
+            got.work.retried = true;
+            write_tree(top, git_dir, &index_info(&listed, &got)?)?
+        }
+        Err(e) => return Err(e),
+    };
+    held.entries = got.fresh;
+    Ok((tree, got.work))
+}
+
+/// The captured files and symlinks, in path order: (index in the listed paths, mode, blob id).
+#[cfg(unix)]
+struct Collected {
+    found: Vec<(usize, &'static str, cache::Oid)>,
+    /// The cache for the next snapshot (sorted by path): the entries that may be reused then.
+    fresh: Vec<(Box<[u8]>, cache::Entry)>,
+    work: Work,
+}
+
+/// A file opened for hashing: where its id goes, and its stat data when it was opened.
+#[cfg(unix)]
+struct Pending {
+    at: usize,
+    file: std::fs::File,
+    before: Option<cache::Stat>,
+}
+
+/// One captured entry, in path order: its id once known, and what the cache keeps for it.
+#[cfg(unix)]
+struct Found {
+    path: usize,
+    mode: &'static str,
+    oid: Option<cache::Oid>,
+    keep: Option<cache::Entry>,
+}
+
+#[cfg(unix)]
+struct Gather {
+    trusted: Option<u64>,
+    start: i128,
+    found: Vec<Found>,
+    work: Work,
+}
+
+#[cfg(unix)]
+impl Gather {
+    /// The entry the cache may keep for a path, when it can stand for the content next time.
+    fn keepable(&self, entry: cache::Entry) -> Option<cache::Entry> {
+        (Some(entry.stat.dev()) == self.trusted && entry.stat.settled(self.start)).then_some(entry)
+    }
+
+    /// Record the ids git returned for a batch, and keep each entry whose stat data did not
+    /// change while git read the file.
+    fn hashed(&mut self, batch: Vec<Pending>, ids: Result<Vec<cache::Oid>>) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        for (p, oid) in batch.into_iter().zip(ids?) {
+            let after = fsops::fstat_fd(p.file.as_raw_fd())?;
+            let mode = if after.st_mode & 0o111 != 0 {
+                "100755"
+            } else {
+                "100644"
+            };
+            let keep = match (p.before, cache::Stat::of(&after)) {
+                (Some(before), Some(after)) if before == after => {
+                    self.keepable(cache::Entry { stat: before, oid })
+                }
+                _ => None,
+            };
+            let f = &mut self.found[p.at];
+            (f.mode, f.oid, f.keep) = (mode, Some(oid), keep);
+            self.work.hashed += 1;
+        }
+        Ok(())
+    }
+}
+
+/// How cold snapshots hash: files per git process, and git processes at once. The descriptors
+/// held open at once ((workers + 1) x batch with workers, else one batch) stay within an eighth
+/// of the process's descriptor limit, so other snapshots and the server keep room; with workers,
+/// the files are spread evenly over them (the last batch is not left to hash alone). `aura`'s
+/// `main` and `aura_server::start` raise the soft limit toward 10240 first
+/// ([`crate::proc::raise_open_file_limit`]): at macOS's default of 256 this would be one git
+/// process at a time with 32 files.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HashPlan {
+    batch: usize,
+    workers: usize,
+}
+
+#[cfg(unix)]
+impl HashPlan {
+    fn here(files: usize) -> HashPlan {
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit fills the struct it is given.
+        let soft = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } == 0 {
+            lim.rlim_cur
+        } else {
+            0
+        };
+        let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+        HashPlan::for_limits(usize::try_from(soft).unwrap_or(usize::MAX), cpus, files)
+    }
+
+    fn for_limits(soft: usize, cpus: usize, files: usize) -> HashPlan {
+        let budget = (soft / 8).max(32);
+        let workers = cpus.min(4).min((budget / 64).saturating_sub(1));
+        if workers >= 2 {
+            let most = (budget / (workers + 1)).min(1024);
+            HashPlan {
+                batch: files.div_ceil(workers).clamp(32, most),
+                workers,
+            }
+        } else {
+            HashPlan {
+                batch: budget.min(1024),
+                workers: 1,
+            }
+        }
+    }
+}
+
+/// Walk every listed path below `root` and give each file and symlink its blob id: from `prior`
+/// (the cache) when the stat data allows it, else by reading it (files in batches through
+/// descriptors opened without following a link, symlinks with `readlinkat`).
+#[cfg(unix)]
+fn collect(
+    top: &Path,
+    root: &Dir,
+    paths: &[Vec<u8>],
+    prior: Option<&cache::Entries>,
+    trusted: Option<u64>,
+    start: i128,
+) -> Result<Collected> {
+    use std::os::fd::AsRawFd;
+    debug_assert!(prior.is_none_or(|p| p.windows(2).all(|w| w[0].0 < w[1].0)));
+    let plan = HashPlan::here(paths.len());
+    let mut g = Gather {
+        trusted,
+        start,
+        found: Vec::new(),
+        work: Work::default(),
+    };
+    let mut walk = Walk {
+        root,
+        held: Vec::new(),
+    };
+    let mut cursor = 0;
+    let mut pending: Vec<Pending> = Vec::new();
+    let hash = |batch: &[Pending]| {
+        let files: Vec<&std::fs::File> = batch.iter().map(|p| &p.file).collect();
+        hash_open_files(top, &files)
+    };
+    std::thread::scope(|s| -> Result<()> {
+        let mut running = std::collections::VecDeque::new();
+        // A full batch goes to git: at once with one worker, else to a git process of its own
+        // beside the others (the oldest is waited for when all workers are busy).
+        let mut submit = |g: &mut Gather, batch: Vec<Pending>| -> Result<()> {
+            if plan.workers < 2 {
+                let ids = hash(&batch);
+                return g.hashed(batch, ids);
+            }
+            if running.len() >= plan.workers {
+                let (done, ids) = join_hash(running.pop_front().expect("running"));
+                g.hashed(done, ids)?;
+            }
+            running.push_back(s.spawn(move || {
+                let ids = hash(&batch);
+                (batch, ids)
+            }));
+            Ok(())
+        };
+        for (i, p) in paths.iter().enumerate() {
+            let parts = components(p)?;
+            let (leaf, parents) = parts.split_last().expect("validated path");
+            let Some(dir) = walk.enter(parents)? else {
+                continue;
+            };
+            match dir.stat_leaf(leaf)? {
+                Leaf::Absent | Leaf::Directory | Leaf::Special => {}
+                Leaf::File(st) => {
+                    let seen = cache::Stat::of(&st);
+                    if let Some(e) = cache::reusable(prior, &mut cursor, p, seen, trusted) {
+                        let exec = e.stat.mode() & 0o111 != 0;
+                        g.found.push(Found {
+                            path: i,
+                            mode: if exec { "100755" } else { "100644" },
+                            oid: Some(e.oid),
+                            keep: g.keepable(e),
+                        });
+                        g.work.reused += 1;
+                        continue;
+                    }
+                    let file = dir.open_leaf_file(leaf)?;
+                    let before = cache::Stat::of(&fsops::fstat_fd(file.as_raw_fd())?);
+                    g.found.push(Found {
+                        path: i,
+                        mode: "",
+                        oid: None,
+                        keep: None,
+                    });
+                    let at = g.found.len() - 1;
+                    pending.push(Pending { at, file, before });
+                    if pending.len() >= plan.batch {
+                        submit(&mut g, std::mem::take(&mut pending))?;
+                    }
+                }
+                Leaf::Link(st) => {
+                    let seen = cache::Stat::of(&st);
+                    if let Some(e) = cache::reusable(prior, &mut cursor, p, seen, trusted) {
+                        g.found.push(Found {
+                            path: i,
+                            mode: "120000",
+                            oid: Some(e.oid),
+                            keep: g.keepable(e),
+                        });
+                        g.work.reused += 1;
+                        continue;
+                    }
+                    let target = dir.read_leaf_link(leaf)?;
+                    // Kept only if the same link (same inode, same times) is there after the read.
+                    let again = match dir.stat_leaf(leaf)? {
+                        Leaf::Link(st) => cache::Stat::of(&st),
+                        _ => None,
+                    };
+                    let sha = run_git(top, &["hash-object", "-w", "--stdin"], &[], Some(&target))?;
+                    let oid = cache::Oid::parse(sha.trim())
+                        .context("git returned an unexpected object id for a symlink")?;
+                    let keep = seen
+                        .filter(|s| Some(*s) == again)
+                        .and_then(|stat| g.keepable(cache::Entry { stat, oid }));
+                    g.found.push(Found {
+                        path: i,
+                        mode: "120000",
+                        oid: Some(oid),
+                        keep,
+                    });
+                    g.work.links += 1;
+                }
+            }
+        }
+        if !pending.is_empty() {
+            submit(&mut g, std::mem::take(&mut pending))?;
+        }
+        while let Some(h) = running.pop_front() {
+            let (done, ids) = join_hash(h);
+            g.hashed(done, ids)?;
+        }
+        Ok(())
+    })?;
+    let mut found = Vec::with_capacity(g.found.len());
+    let mut fresh = Vec::new();
+    for f in g.found {
+        if let Some(e) = f.keep.filter(|_| fresh.len() < cache::MAX_ENTRIES) {
+            fresh.push((paths[f.path].clone().into_boxed_slice(), e));
+        }
+        found.push((f.path, f.mode, f.oid.expect("every opened file was hashed")));
+    }
+    g.work.kept = fresh.len();
+    Ok(Collected {
+        found,
+        fresh,
+        work: g.work,
+    })
+}
+
+#[cfg(unix)]
+type Hashed = (Vec<Pending>, Result<Vec<cache::Oid>>);
+
+#[cfg(unix)]
+fn join_hash(h: std::thread::ScopedJoinHandle<'_, Hashed>) -> Hashed {
+    h.join().expect("hash thread")
+}
+
+/// The directories on the way to each path, opened once for all the paths below them (paths
+/// come sorted, so each directory's paths are consecutive). Each is opened relative to the one
+/// above it with `O_NOFOLLOW`, as [`Dir::capture_parent`] does for every path on its own.
+#[cfg(unix)]
+struct Walk<'a> {
+    root: &'a Dir,
+    /// The directories of the last path, from the top: each one's name and the directory, or
+    /// `None` when it was missing or not a directory (then it is the last one held).
+    held: Vec<(Vec<u8>, Option<Dir>)>,
+}
+
+#[cfg(unix)]
+impl Walk<'_> {
+    /// The directory holding a leaf below `parents`; `None` = one of them is missing, or a file
+    /// or a link (its former children are absent).
+    fn enter(&mut self, parents: &[&[u8]]) -> Result<Option<&Dir>> {
+        let same = self
+            .held
+            .iter()
+            .zip(parents)
+            .take_while(|(h, p)| h.0.as_slice() == **p)
+            .count();
+        self.held.truncate(same);
+        for name in &parents[same..] {
+            let dir = match self.held.last() {
+                None => self.root.capture_parent(name)?,
+                Some((_, Some(d))) => d.capture_parent(name)?,
+                Some((_, None)) => return Ok(None),
+            };
+            self.held.push((name.to_vec(), dir));
+        }
+        Ok(match self.held.last() {
+            None => Some(self.root),
+            Some((_, d)) => d.as_ref(),
+        })
+    }
+}
+
+/// The blob ids of opened files, in order, from one `git hash-object -w --no-filters` that is
+/// handed the descriptors themselves (`/dev/fd/N`): git reads the files that were opened.
+#[cfg(unix)]
+fn hash_open_files(cwd: &Path, files: &[&std::fs::File]) -> Result<Vec<cache::Oid>> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let mut git = git_command(cwd);
+    git.args(["hash-object", "-w", "--no-filters", "--"]);
+    let fds: Vec<_> = files.iter().map(|f| f.as_raw_fd()).collect();
+    for fd in &fds {
+        git.arg(format!("/dev/fd/{fd}"));
+    }
+    // SAFETY: fcntl is async-signal-safe; each fd is owned through output(), and CLOEXEC
+    // is cleared only in the child process, without touching any unrelated descriptors.
+    unsafe {
+        git.pre_exec(move || {
+            for fd in &fds {
+                if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    let result = git.stdin(Stdio::null()).output()?;
+    if !result.status.success() {
+        bail!(
+            "git could not hash opened files: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let ids = std::str::from_utf8(&result.stdout)?
+        .lines()
+        .map(|l| cache::Oid::parse(l).context("git returned an unexpected object id"))
+        .collect::<Result<Vec<_>>>()?;
+    if ids.len() != files.len() {
+        bail!("git did not return an id for every opened file");
+    }
+    Ok(ids)
+}
+
+/// The `--index-info` input of a snapshot: the captured files and symlinks in path order, then
+/// the submodule commits as the index holds them.
+#[cfg(unix)]
+fn index_info(listed: &Listed, got: &Collected) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for (i, mode, oid) in &got.found {
+        index_entry(&mut out, mode, oid.as_str(), &listed.paths[*i]);
+    }
+    for (p, sha) in &listed.gitlinks {
+        components(p)?;
+        index_entry(&mut out, "160000", sha, p);
+    }
+    Ok(out)
+}
+
+/// The tree of `index_info`, built in a private temporary index (never the real one). Git
+/// checks that every blob named exists in the object store.
+#[cfg(unix)]
+fn write_tree(top: &Path, git_dir: &Path, index_info: &[u8]) -> Result<String> {
+    let idx = TempIndex::in_dir(git_dir);
+    run_git(
+        top,
+        &["update-index", "--add", "-z", "--index-info"],
+        &idx.env(),
+        Some(index_info),
+    )?;
+    Ok(run_git(top, &["write-tree"], &idx.env(), None)?
+        .trim()
+        .to_string())
+}
+
+/// Windows: every file is hashed every time (no stat cache; the code as it was before it).
+#[cfg(windows)]
+fn tree_at(top: &Path, _git_dir: &Path, root: &Dir, _reuse: Reuse) -> Result<String> {
     // (mode, blob) for paths we do not hash ourselves (submodule commits).
     let mut gitlinks: BTreeMap<Vec<u8>, String> = BTreeMap::new();
     let mut paths: Vec<Vec<u8>> = Vec::new();
@@ -336,7 +881,6 @@ fn tree_at(top: &Path, root: &Dir) -> Result<String> {
 
     let mut index_info = Vec::new();
     let mut batch = Vec::new();
-    #[cfg(windows)]
     let mut pinned_dirs = Vec::new();
     for p in paths {
         let mut parents = Vec::new();
@@ -344,11 +888,9 @@ fn tree_at(top: &Path, root: &Dir) -> Result<String> {
             Some(BlobInput::File(file)) => {
                 batch.push((p, file));
                 // Windows hashes these names while every component is pinned against replacement.
-                #[cfg(windows)]
                 pinned_dirs.append(&mut parents);
                 if batch.len() == 32 {
                     index_files(top, &mut batch, &mut index_info)?;
-                    #[cfg(windows)]
                     pinned_dirs.clear();
                 }
             }
@@ -382,6 +924,7 @@ enum BlobInput {
     Special,
 }
 
+#[cfg(windows)]
 fn capture_entry(root: &Dir, path: &[u8], chain: &mut Vec<Dir>) -> Result<Option<BlobInput>> {
     let parts = components(path)?;
     let (leaf, parents) = parts.split_last().expect("validated path");
@@ -424,8 +967,9 @@ fn hash_file(cwd: &Path, file: std::fs::File, write: bool) -> Result<String> {
     Ok(std::str::from_utf8(&out.stdout)?.trim().to_owned())
 }
 
-/// Unix passes open descriptors to Git. Windows keeps the root, each ancestor and each leaf
-/// pinned without write/delete sharing until the batch exits, so Git can read their names.
+/// Windows keeps the root, each ancestor and each leaf pinned without write/delete sharing until
+/// the batch exits, so Git can read their names.
+#[cfg(windows)]
 fn index_files(
     cwd: &Path,
     batch: &mut Vec<(Vec<u8>, std::fs::File)>,
@@ -434,69 +978,30 @@ fn index_files(
     if batch.is_empty() {
         return Ok(());
     }
-    #[cfg(unix)]
-    {
-        use std::os::{fd::AsRawFd, unix::process::CommandExt};
-        let mut git = git_command(cwd);
-        git.args(["hash-object", "-w", "--no-filters", "--"]);
-        let fds: Vec<_> = batch.iter().map(|(_, f)| f.as_raw_fd()).collect();
-        for fd in &fds {
-            git.arg(format!("/dev/fd/{fd}"));
-        }
-        // SAFETY: fcntl is async-signal-safe; each fd is owned through output(), and CLOEXEC
-        // is cleared only in the child process, without touching any unrelated descriptors.
-        unsafe {
-            git.pre_exec(move || {
-                for fd in &fds {
-                    if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            });
-        }
-        let result = git.stdin(Stdio::null()).output()?;
-        if !result.status.success() {
-            bail!(
-                "git could not hash opened files: {}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-        }
-        let ids: Vec<_> = std::str::from_utf8(&result.stdout)?.lines().collect();
-        if ids.len() != batch.len() {
-            bail!("git did not return an id for every opened file");
-        }
-        for ((path, file), sha) in batch.drain(..).zip(ids) {
-            index_entry(out, file_mode(&file)?, sha, &path);
-        }
-    }
-    #[cfg(windows)]
-    {
-        // Git accepts C-quoted names on stdin, avoiding the Windows command-line length limit.
-        use std::io::Write;
-        let mut names = Vec::new();
-        for (path, _) in batch.iter() {
-            names.push(b'"');
-            for &b in path {
-                match b {
-                    b'"' | b'\\' | 0..=31 | 127 => write!(names, "\\{b:03o}")?,
-                    _ => names.push(b),
-                }
+    // Git accepts C-quoted names on stdin, avoiding the Windows command-line length limit.
+    use std::io::Write;
+    let mut names = Vec::new();
+    for (path, _) in batch.iter() {
+        names.push(b'"');
+        for &b in path {
+            match b {
+                b'"' | b'\\' | 0..=31 | 127 => write!(names, "\\{b:03o}")?,
+                _ => names.push(b),
             }
-            names.extend_from_slice(b"\"\n");
         }
-        let ids = run_git(
-            cwd,
-            &["hash-object", "-w", "--no-filters", "--stdin-paths"],
-            &[],
-            Some(&names),
-        )?;
-        if ids.lines().count() != batch.len() {
-            bail!("git did not return an id for every pinned file");
-        }
-        for ((path, file), sha) in batch.drain(..).zip(ids.lines()) {
-            index_entry(out, file_mode(&file)?, sha, &path);
-        }
+        names.extend_from_slice(b"\"\n");
+    }
+    let ids = run_git(
+        cwd,
+        &["hash-object", "-w", "--no-filters", "--stdin-paths"],
+        &[],
+        Some(&names),
+    )?;
+    if ids.lines().count() != batch.len() {
+        bail!("git did not return an id for every pinned file");
+    }
+    for ((path, file), sha) in batch.drain(..).zip(ids.lines()) {
+        index_entry(out, file_mode(&file)?, sha, &path);
     }
     Ok(())
 }
@@ -619,6 +1124,17 @@ pub fn list(cwd: &Path, session: Option<&str>) -> Result<Vec<SnapRef>> {
     Ok(v)
 }
 
+/// Delete snapshot ref `r`, only while it still points where `r` says (and with `--no-deref`, so a
+/// symbolic ref planted in its place is not followed). Its objects stay until Git's own garbage
+/// collection removes them.
+pub fn delete(cwd: &Path, r: &SnapRef) -> Result<()> {
+    let name = ref_name(&r.session, &r.label)?;
+    if name != r.ref_name {
+        bail!("{:?} is not a snapshot ref", r.ref_name);
+    }
+    git(cwd, &["update-ref", "--no-deref", "-d", &name, &r.commit]).map(|_| ())
+}
+
 fn tree_id(t: &str) -> Result<&str> {
     if (t.len() == 40 || t.len() == 64) && t.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(t)
@@ -714,8 +1230,14 @@ pub(crate) mod fsops;
 #[path = "fsops_windows.rs"]
 pub(crate) mod fsops;
 
+#[cfg(unix)]
+#[path = "snapshot_cache.rs"]
+mod cache;
+
 #[cfg(test)]
 use fsops::write_below;
+#[cfg(unix)]
+use fsops::Leaf;
 use fsops::{remove_checked, write_checked, Dir};
 
 type CheckLeaf<'a> = dyn Fn(&Dir, &[u8]) -> Result<()> + 'a;
@@ -806,10 +1328,25 @@ pub struct UndoReport {
 }
 
 /// Restore the work tree to snapshot `<session>/<target>` (a turn number, `<n>-end` or
-/// `undo-<k>`). Refuses when the work tree matches none of the session's snapshots (it holds
-/// changes aura never saw) unless `force`. The current state is snapshotted first.
+/// `undo-<k>`). Refuses unless `force` when the work tree matches none of the session's snapshots
+/// (it holds changes aura never saw), and when a turn of another session ran in this work tree
+/// while or after that snapshot was taken (see [`crate::turnlog`]): undo puts the whole tree back,
+/// so it would revert that session's changes too. The current state is snapshotted first.
 pub fn undo(cwd: &Path, session: &str, target: &str, force: bool) -> Result<UndoReport> {
-    undo_with(cwd, session, target, force, &mut || {})
+    undo_confirmed(cwd, session, target, force, &[])
+}
+
+/// [`undo`], with the other sessions' work the user confirmed reverting (the keys
+/// [`crate::turnlog::Shared::keys`] gives): it goes ahead when every such turn and undo is among
+/// them, and a tree one of those sessions left counts as one the undo has seen.
+pub fn undo_confirmed(
+    cwd: &Path,
+    session: &str,
+    target: &str,
+    force: bool,
+    confirmed: &[String],
+) -> Result<UndoReport> {
+    undo_inner(cwd, session, target, force, confirmed, &mut || {})
 }
 
 /// `undo`, with a callback that runs after the plan is made and before any file is touched
@@ -820,6 +1357,17 @@ pub fn undo_with(
     session: &str,
     target: &str,
     force: bool,
+    between: &mut dyn FnMut(),
+) -> Result<UndoReport> {
+    undo_inner(cwd, session, target, force, &[], between)
+}
+
+fn undo_inner(
+    cwd: &Path,
+    session: &str,
+    target: &str,
+    force: bool,
+    confirmed: &[String],
     between: &mut dyn FnMut(),
 ) -> Result<UndoReport> {
     let _lease = worktree_lock(cwd, true)?;
@@ -837,10 +1385,16 @@ pub fn undo_with(
         ],
     )
     .map_err(|_| anyhow!("no snapshot {target:?} for session {session}"))?;
-    let known = list(cwd, Some(session))?;
-    let top = toplevel(cwd)?;
+    let own = list(cwd, Some(session))?;
+    // Other sessions' work this undo would revert: refused unless forced or confirmed, and then
+    // a tree those sessions left counts as seen too.
+    let mut known = crate::turnlog::guard(cwd, session, target, force, confirmed)?;
+    known.extend(own.iter().cloned());
+    let (top, git_dir) = locate(cwd)?;
     let root = Dir::worktree_root(&top)?;
-    let cur_tree = tree_at(&top, &root)?;
+    // Every file is read again: what undo checks for unseen edits and saves for redo is what is
+    // on disk, never an id taken on the word of stat data.
+    let cur_tree = tree_at(&top, &git_dir, &root, Reuse::Rehash)?;
     if !force && !known.iter().any(|r| r.tree == cur_tree) {
         bail!(
             "the work tree has changes that no snapshot of session {session} contains \
@@ -898,7 +1452,7 @@ pub fn undo_with(
     // Delete old leaves before creating replacements, including file-to-directory changes.
     changes.sort_by_key(|(_, _, _, contents)| contents.is_some());
 
-    let last = known
+    let last = own
         .iter()
         .filter_map(|r| r.label.strip_prefix("undo-")?.parse::<u64>().ok())
         .max()
@@ -913,6 +1467,9 @@ pub fn undo_with(
     )?;
     // Empty old value means create only. Reuse the tree actually checked above for recovery.
     git(cwd, &["update-ref", "--no-deref", &name, &commit, ""])?;
+    // In the work tree's turn log from here, even if it stops below: no turn runs beside it, and
+    // a later undo to `pre_label` is placed by it.
+    let _ = crate::turnlog::undone(cwd, session, target, &pre_label);
     between();
     let (mut restored, mut removed) = (0, 0);
     for (path, mode, sha, contents) in &changes {
@@ -1109,7 +1666,7 @@ mod tests {
             // Include an ordinary change in the target and ensure preflight rejects the whole undo.
             fs::write(&neighbor, "neighbor").unwrap();
             let before = snapshot(d.path(), "s", "2").unwrap();
-            let idx = TempIndex::new(d.path()).unwrap();
+            let idx = TempIndex::in_dir(&git_dir(d.path()).unwrap());
             run_git(d.path(), &["read-tree", &before.tree], &idx.env(), None).unwrap();
             let sha = run_git(
                 d.path(),
@@ -1707,6 +2264,774 @@ mod tests {
                     .collect();
                 assert_eq!(names.len(), 1, "{stage}: temp file survived: {names:?}");
             }
+        }
+    }
+
+    /// The incremental snapshot (Unix) against the snapshot as it was before it.
+    #[cfg(unix)]
+    mod incremental {
+        use super::*;
+        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+        /// `tree_at` as it was before the stat cache (main at eda8cfb), kept as the oracle: every
+        /// file hashed every time, each path's directories opened again from the root, 32 files
+        /// per git process.
+        fn old_tree_at(top: &Path, root: &Dir) -> Result<String> {
+            // (mode, blob) for paths we do not hash ourselves (submodule commits).
+            let mut gitlinks: BTreeMap<Vec<u8>, String> = BTreeMap::new();
+            let mut paths: Vec<Vec<u8>> = Vec::new();
+            let cached = run_git_bytes(top, &["ls-files", "-z", "-s"], &[], None)?;
+            for rec in nul_split(&cached) {
+                // "<mode> <sha> <stage>\t<path>"
+                let Some(tab) = rec.iter().position(|c| *c == b'\t') else {
+                    continue;
+                };
+                let meta = String::from_utf8_lossy(&rec[..tab]).into_owned();
+                let path = rec[tab + 1..].to_vec();
+                let mut f = meta.split(' ');
+                let (mode, sha) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+                if mode == "160000" {
+                    gitlinks.insert(path, sha.to_string());
+                } else {
+                    paths.push(path);
+                }
+            }
+            let others = run_git_bytes(
+                top,
+                &["ls-files", "-z", "--others", "--exclude-standard"],
+                &[],
+                None,
+            )?;
+            for p in nul_split(&others) {
+                if !p.ends_with(b"/") {
+                    paths.push(p.to_vec());
+                }
+            }
+            paths.sort();
+            paths.dedup();
+
+            let mut index_info = Vec::new();
+            let mut batch = Vec::new();
+            for p in paths {
+                let mut parents = Vec::new();
+                match old_capture_entry(root, &p, &mut parents)? {
+                    Some(BlobInput::File(file)) => {
+                        batch.push((p, file));
+                        if batch.len() == 32 {
+                            old_index_files(top, &mut batch, &mut index_info)?;
+                        }
+                    }
+                    Some(BlobInput::Link(target)) => {
+                        let sha =
+                            run_git(top, &["hash-object", "-w", "--stdin"], &[], Some(&target))?;
+                        index_entry(&mut index_info, "120000", sha.trim(), &p);
+                    }
+                    None | Some(BlobInput::Special) => {}
+                }
+            }
+            old_index_files(top, &mut batch, &mut index_info)?;
+            for (p, sha) in &gitlinks {
+                components(p)?;
+                index_entry(&mut index_info, "160000", sha, p);
+            }
+            let idx = TempIndex::in_dir(&git_dir(top)?);
+            run_git(
+                top,
+                &["update-index", "--add", "-z", "--index-info"],
+                &idx.env(),
+                Some(&index_info),
+            )?;
+            Ok(run_git(top, &["write-tree"], &idx.env(), None)?
+                .trim()
+                .to_string())
+        }
+
+        fn old_capture_entry(
+            root: &Dir,
+            path: &[u8],
+            chain: &mut Vec<Dir>,
+        ) -> Result<Option<BlobInput>> {
+            let parts = components(path)?;
+            let (leaf, parents) = parts.split_last().expect("validated path");
+            for parent in parents {
+                let Some(dir) = chain.last().unwrap_or(root).capture_parent(parent)? else {
+                    return Ok(None);
+                };
+                chain.push(dir);
+            }
+            chain.last().unwrap_or(root).capture_leaf(leaf)
+        }
+
+        fn old_index_files(
+            cwd: &Path,
+            batch: &mut Vec<(Vec<u8>, std::fs::File)>,
+            out: &mut Vec<u8>,
+        ) -> Result<()> {
+            if batch.is_empty() {
+                return Ok(());
+            }
+            use std::os::{fd::AsRawFd, unix::process::CommandExt};
+            let mut git = git_command(cwd);
+            git.args(["hash-object", "-w", "--no-filters", "--"]);
+            let fds: Vec<_> = batch.iter().map(|(_, f)| f.as_raw_fd()).collect();
+            for fd in &fds {
+                git.arg(format!("/dev/fd/{fd}"));
+            }
+            // SAFETY: as in the code this copies: fcntl in the child only.
+            unsafe {
+                git.pre_exec(move || {
+                    for fd in &fds {
+                        if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                    }
+                    Ok(())
+                });
+            }
+            let result = git.stdin(Stdio::null()).output()?;
+            if !result.status.success() {
+                bail!(
+                    "git could not hash opened files: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+            let ids: Vec<_> = std::str::from_utf8(&result.stdout)?.lines().collect();
+            if ids.len() != batch.len() {
+                bail!("git did not return an id for every opened file");
+            }
+            for ((path, file), sha) in batch.drain(..).zip(ids) {
+                index_entry(out, file_mode(&file)?, sha, &path);
+            }
+            Ok(())
+        }
+
+        /// Whether the temporary directories' filesystem is one the stat cache trusts (on any
+        /// other, every file is hashed every time and the counts below do not apply).
+        fn trusted_here(p: &Path) -> bool {
+            let trusted = Dir::worktree_root(p).unwrap().keeps_trusted_stat();
+            if !trusted {
+                eprintln!("the stat cache is off on this filesystem: reuse not checked");
+            }
+            trusted
+        }
+
+        /// A start far enough after every file was written that no entry is racy.
+        fn later() -> i128 {
+            cache::now() + 10 * 1_000_000_000
+        }
+
+        /// A work tree with its own stat cache (never the process-wide one, which other tests
+        /// share), snapshotted through [`tree_with`].
+        struct Probe {
+            dir: tempfile::TempDir,
+            held: cache::TreeCache,
+        }
+
+        impl Probe {
+            fn new(dir: tempfile::TempDir) -> Probe {
+                Probe {
+                    dir,
+                    held: cache::TreeCache::default(),
+                }
+            }
+
+            fn p(&self) -> &Path {
+                self.dir.path()
+            }
+
+            fn take_at(&mut self, start: i128, reuse: Reuse) -> (String, Work) {
+                let (top, git_dir) = locate(self.dir.path()).unwrap();
+                let root = Dir::worktree_root(&top).unwrap();
+                tree_with(&top, &git_dir, &root, reuse, &mut self.held, start).unwrap()
+            }
+
+            /// A snapshot with every entry settled, checked against the oracle.
+            fn take(&mut self) -> (String, Work) {
+                let (tree, work) = self.take_at(later(), Reuse::Cached);
+                assert_eq!(
+                    tree,
+                    self.oracle(),
+                    "the incremental tree differs from the old one"
+                );
+                (tree, work)
+            }
+
+            fn oracle(&self) -> String {
+                let top = toplevel(self.dir.path()).unwrap();
+                old_tree_at(&top, &Dir::worktree_root(&top).unwrap()).unwrap()
+            }
+
+            fn show(&self, tree: &str, path: &str) -> String {
+                sh(self.p(), &["show", &format!("{tree}:{path}")])
+            }
+
+            fn entry(&self, tree: &str, path: &str) -> String {
+                sh(self.p(), &["ls-tree", tree, "--", path])
+            }
+        }
+
+        fn mkfifo(p: &Path) {
+            let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0);
+        }
+
+        fn set_mtime(p: &Path, t: std::time::SystemTime) {
+            let f = fs::OpenOptions::new().write(true).open(p).unwrap();
+            f.set_times(fs::FileTimes::new().set_modified(t)).unwrap();
+        }
+
+        /// The fixture: nested directories, an executable, symlinks (to a file, to a directory,
+        /// dangling, absolute), empty and large files, CRLF text under a `text` attribute (never
+        /// converted), names with spaces, unicode and a tab, untracked and ignored files, a tracked
+        /// file a later rule ignores, a tracked file deleted, one replaced by a directory, one by a
+        /// FIFO, one by a link, a directory replaced by a link, a submodule commit, a conflict.
+        fn varied() -> tempfile::TempDir {
+            let d = repo();
+            let p = d.path();
+            fs::create_dir_all(p.join("deep/er/est")).unwrap();
+            fs::write(p.join("deep/er/est/leaf.txt"), "leaf\n").unwrap();
+            fs::write(p.join("deep/top.txt"), "top\n").unwrap();
+            fs::write(p.join("empty"), "").unwrap();
+            fs::write(p.join("run.sh"), "#!/bin/sh\necho hi\n").unwrap();
+            fs::set_permissions(p.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(p.join("sp ace \u{e9}.txt"), "unicode\n").unwrap();
+            fs::create_dir(p.join("dir with space")).unwrap();
+            fs::write(p.join("dir with space/\u{65e5}\u{672c}.md"), "kanji\n").unwrap();
+            fs::write(p.join("tab\there"), "tab\n").unwrap();
+            fs::write(p.join("big.bin"), vec![7u8; 300_000]).unwrap();
+            fs::write(p.join("crlf.txt"), "a\r\nb\r\n").unwrap();
+            fs::write(p.join(".gitattributes"), "*.txt text eol=lf\n").unwrap();
+            symlink("a.txt", p.join("link")).unwrap();
+            symlink("/nonexistent/target", p.join("dangling")).unwrap();
+            symlink("sub", p.join("dirlink")).unwrap();
+            for f in [
+                "gone.txt",
+                "to-dir",
+                "to-fifo",
+                "to-link",
+                "ignored-later.txt",
+            ] {
+                fs::write(p.join(f), format!("{f}\n")).unwrap();
+            }
+            fs::create_dir(p.join("olddir")).unwrap();
+            fs::write(p.join("olddir/x.txt"), "x\n").unwrap();
+            sh(p, &["add", "-A"]);
+            sh(p, &["commit", "-q", "-m", "varied"]);
+            // the work tree moves on from the index
+            fs::write(
+                p.join(".gitignore"),
+                "ignored.log\nignored-later.txt\nbuild/\n",
+            )
+            .unwrap();
+            fs::write(p.join("a.txt"), "edited\n").unwrap();
+            fs::remove_file(p.join("gone.txt")).unwrap();
+            fs::remove_file(p.join("to-dir")).unwrap();
+            fs::create_dir(p.join("to-dir")).unwrap();
+            fs::write(p.join("to-dir/inner.txt"), "inner\n").unwrap();
+            fs::remove_file(p.join("to-fifo")).unwrap();
+            mkfifo(&p.join("to-fifo"));
+            fs::remove_file(p.join("to-link")).unwrap();
+            symlink("a.txt", p.join("to-link")).unwrap();
+            fs::rename(p.join("olddir"), p.join("olddir.moved")).unwrap();
+            symlink("olddir.moved", p.join("olddir")).unwrap();
+            fs::write(p.join("untracked.txt"), "u\n").unwrap();
+            fs::write(p.join("ignored.log"), "ignored\n").unwrap();
+            fs::create_dir(p.join("build")).unwrap();
+            fs::write(p.join("build/out.o"), "obj\n").unwrap();
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                fs::write(p.join(std::ffi::OsStr::from_bytes(b"raw-\xff")), "raw\n").unwrap();
+            }
+            // a submodule commit and a three-way conflict, in the index only
+            let head = sh(p, &["rev-parse", "HEAD"]);
+            sh(
+                p,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("160000,{head},vendor/lib"),
+                ],
+            );
+            let blob = |text: &str| {
+                let o = Command::new("git")
+                    .arg("-C")
+                    .arg(p)
+                    .args(["hash-object", "-w", "--stdin"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .and_then(|mut c| {
+                        use std::io::Write;
+                        c.stdin.take().unwrap().write_all(text.as_bytes())?;
+                        c.wait_with_output()
+                    })
+                    .unwrap();
+                String::from_utf8(o.stdout).unwrap().trim().to_string()
+            };
+            let stages: String = (1..=3)
+                .map(|n| {
+                    format!(
+                        "100644 {} {n}\tconflict.txt\n",
+                        blob(&format!("stage {n}\n"))
+                    )
+                })
+                .collect();
+            let mut c = Command::new("git")
+                .arg("-C")
+                .arg(p)
+                .args(["update-index", "--index-info"])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            {
+                use std::io::Write;
+                c.stdin
+                    .take()
+                    .unwrap()
+                    .write_all(stages.as_bytes())
+                    .unwrap();
+            }
+            assert!(c.wait().unwrap().success());
+            fs::write(
+                p.join("conflict.txt"),
+                "<<<<<<< ours\n=======\n>>>>>>> theirs\n",
+            )
+            .unwrap();
+            d
+        }
+
+        #[test]
+        fn the_incremental_snapshot_equals_the_old_one_on_a_varied_tree() {
+            let mut t = Probe::new(varied());
+            let trusted = trusted_here(t.p());
+            let (cold, w) = t.take();
+            assert_eq!(w.reused, 0);
+            assert!(w.hashed >= 18 && w.links == 5, "{w:?}");
+            if trusted {
+                assert_eq!(w.kept, w.hashed + w.links, "every entry settled is kept");
+            }
+            // what the tree holds, read back
+            assert_eq!(
+                t.entry(&cold, "run.sh").split_whitespace().next(),
+                Some("100755")
+            );
+            assert_eq!(
+                t.entry(&cold, "link").split_whitespace().next(),
+                Some("120000")
+            );
+            assert_eq!(
+                t.entry(&cold, "vendor/lib").split_whitespace().next(),
+                Some("160000")
+            );
+            assert_eq!(t.show(&cold, "olddir"), "olddir.moved");
+            assert_eq!(t.show(&cold, "to-dir/inner.txt"), "inner");
+            for absent in [
+                "gone.txt",
+                "to-fifo",
+                "olddir/x.txt",
+                "ignored.log",
+                "build/out.o",
+            ] {
+                assert!(t.entry(&cold, absent).is_empty(), "{absent}");
+            }
+            assert!(
+                !t.entry(&cold, "ignored-later.txt").is_empty(),
+                "tracked stays"
+            );
+            let crlf = sh(t.p(), &["cat-file", "-p", &format!("{cold}:crlf.txt")]);
+            assert!(crlf.contains('\r'), "no filter converted the bytes");
+            // warm: nothing is read again, and the tree is the same
+            let (warm, w) = t.take();
+            assert_eq!(warm, cold);
+            if trusted {
+                assert_eq!((w.hashed, w.links), (0, 0), "{w:?}");
+                assert_eq!(w.reused, w.kept);
+            }
+            // undo's mode reads everything again, to the same tree
+            let (full, w) = t.take_at(later(), Reuse::Rehash);
+            assert_eq!(full, cold);
+            assert_eq!(w.reused, 0);
+            // a round of changes of every kind, against the warm cache
+            let p = t.p().to_path_buf();
+            fs::write(p.join("deep/top.txt"), "top, longer now\n").unwrap();
+            fs::set_permissions(p.join("empty"), fs::Permissions::from_mode(0o755)).unwrap();
+            fs::remove_file(p.join("deep/er/est/leaf.txt")).unwrap();
+            fs::remove_file(p.join("link")).unwrap();
+            symlink("sub/b.txt", p.join("link")).unwrap();
+            fs::remove_file(p.join("untracked.txt")).unwrap();
+            fs::create_dir(p.join("untracked.txt")).unwrap();
+            fs::write(p.join("untracked.txt/now-a-dir"), "d\n").unwrap();
+            fs::write(p.join("new file.txt"), "new\n").unwrap();
+            let (changed, w) = t.take();
+            assert_ne!(changed, cold);
+            assert_eq!(t.show(&changed, "link"), "sub/b.txt");
+            assert_eq!(
+                t.entry(&changed, "empty").split_whitespace().next(),
+                Some("100755")
+            );
+            assert!(t.entry(&changed, "deep/er/est/leaf.txt").is_empty());
+            if trusted {
+                assert_eq!((w.hashed, w.links), (4, 1), "{w:?}");
+            }
+        }
+
+        /// The cold snapshot of a fresh fixture, then the warm one: the base of the rules below
+        /// (`None` where the cache is off).
+        fn primed() -> Option<Probe> {
+            let mut t = Probe::new(repo());
+            if !trusted_here(t.p()) {
+                return None;
+            }
+            let (_, w) = t.take();
+            assert_eq!((w.hashed, w.kept), (3, 3), "{w:?}");
+            let (_, w) = t.take();
+            assert_eq!((w.reused, w.hashed), (3, 0), "{w:?}");
+            Some(t)
+        }
+
+        #[test]
+        fn a_size_change_is_read_again() {
+            let Some(mut t) = primed() else {
+                return;
+            };
+            fs::write(t.p().join("a.txt"), "one and more\n").unwrap();
+            let (tree, w) = t.take();
+            assert_eq!((w.reused, w.hashed), (2, 1), "{w:?}");
+            assert_eq!(t.show(&tree, "a.txt"), "one and more");
+        }
+
+        #[test]
+        fn an_mtime_change_is_read_again() {
+            let Some(mut t) = primed() else {
+                return;
+            };
+            let f = t.p().join("a.txt");
+            let old = fs::metadata(&f).unwrap();
+            set_mtime(
+                &f,
+                old.modified().unwrap() - std::time::Duration::from_secs(60),
+            );
+            let (_, w) = t.take();
+            assert_eq!((w.reused, w.hashed), (2, 1), "{w:?}");
+        }
+
+        #[test]
+        fn a_ctime_only_change_by_chmod_or_utimes_is_read_again() {
+            let Some(mut t) = primed() else {
+                return;
+            };
+            let f = t.p().join("a.txt");
+            let before = fs::metadata(&f).unwrap();
+            // the same mode again, then the same modification time again: only ctime moves
+            fs::set_permissions(&f, before.permissions()).unwrap();
+            let (_, w) = t.take();
+            assert_eq!((w.reused, w.hashed), (2, 1), "chmod: {w:?}");
+            let (_, w) = t.take();
+            assert_eq!((w.reused, w.hashed), (3, 0), "{w:?}");
+            set_mtime(&f, before.modified().unwrap());
+            let after = fs::metadata(&f).unwrap();
+            assert_eq!(
+                (after.mtime(), after.mtime_nsec()),
+                (before.mtime(), before.mtime_nsec())
+            );
+            assert_eq!(
+                (after.ino(), after.size(), after.mode()),
+                (before.ino(), before.size(), before.mode())
+            );
+            let (_, w) = t.take();
+            assert_eq!((w.reused, w.hashed), (2, 1), "utimes: {w:?}");
+        }
+
+        #[test]
+        fn an_inode_change_by_rename_over_is_read_again() {
+            let Some(mut t) = primed() else {
+                return;
+            };
+            let f = t.p().join("a.txt");
+            let before = fs::metadata(&f).unwrap();
+            // same size, same modification time, other content, other inode
+            let tmp = t.p().join("a.txt.tmp");
+            fs::write(&tmp, "two\n").unwrap();
+            set_mtime(&tmp, before.modified().unwrap());
+            fs::rename(&tmp, &f).unwrap();
+            let after = fs::metadata(&f).unwrap();
+            assert_eq!(
+                (after.size(), after.mtime(), after.mtime_nsec()),
+                (before.size(), before.mtime(), before.mtime_nsec())
+            );
+            assert_ne!(after.ino(), before.ino());
+            let (tree, w) = t.take();
+            assert_eq!((w.reused, w.hashed), (2, 1), "{w:?}");
+            assert_eq!(t.show(&tree, "a.txt"), "two");
+        }
+
+        #[test]
+        fn a_racy_entry_is_not_kept_until_its_times_are_old_enough() {
+            let mut t = Probe::new(repo());
+            if !trusted_here(t.p()) {
+                return;
+            }
+            fs::write(t.p().join("a.txt"), "just written\n").unwrap();
+            // hashed at once (the real clock): every file was just written, so all are racy
+            let (tree, w) = t.take_at(cache::now(), Reuse::Cached);
+            assert_eq!(tree, t.oracle());
+            assert_eq!(w.hashed, 3);
+            assert!(
+                cache::cached_in(&t.held, b"a.txt").is_none(),
+                "a racy entry was kept"
+            );
+            // so it is read again, and kept once its snapshot starts late enough
+            let (_, w) = t.take();
+            assert!(w.hashed >= 1, "{w:?}");
+            assert!(cache::cached_in(&t.held, b"a.txt").is_some());
+            let (_, w) = t.take();
+            assert_eq!((w.reused, w.hashed), (3, 0), "{w:?}");
+        }
+
+        #[test]
+        fn a_symlink_swapped_in_for_a_cached_file_is_stored_as_a_link_never_followed() {
+            let Some(mut t) = primed() else {
+                return;
+            };
+            let outside = tempfile::tempdir().unwrap();
+            let secret = outside.path().join("secret");
+            fs::write(&secret, "precious\n").unwrap();
+            fs::remove_file(t.p().join("a.txt")).unwrap();
+            symlink(&secret, t.p().join("a.txt")).unwrap();
+            let (tree, w) = t.take();
+            assert_eq!((w.reused, w.hashed, w.links), (2, 0, 1), "{w:?}");
+            assert_eq!(
+                t.entry(&tree, "a.txt").split_whitespace().next(),
+                Some("120000")
+            );
+            assert_eq!(t.show(&tree, "a.txt"), secret.to_str().unwrap());
+            let all = sh(t.p(), &["ls-tree", "-r", &tree]);
+            let leaked = sh(
+                t.p(),
+                &["hash-object", "--no-filters", secret.to_str().unwrap()],
+            );
+            assert!(!all.contains(&leaked), "the link target's content was read");
+        }
+
+        #[test]
+        fn a_cached_directory_swapped_for_a_link_outward_is_never_followed() {
+            let Some(mut t) = primed() else {
+                return;
+            };
+            let outside = tempfile::tempdir().unwrap();
+            fs::write(outside.path().join("b.txt"), "outside\n").unwrap();
+            fs::remove_dir_all(t.p().join("sub")).unwrap();
+            symlink(outside.path(), t.p().join("sub")).unwrap();
+            let (tree, w) = t.take();
+            assert_eq!(w.links, 1, "{w:?}");
+            assert_eq!(t.show(&tree, "sub"), outside.path().to_str().unwrap());
+            assert!(t.entry(&tree, "sub/b.txt").is_empty());
+        }
+
+        #[test]
+        fn a_cached_file_replaced_by_a_directory_or_a_fifo() {
+            let Some(mut t) = primed() else {
+                return;
+            };
+            fs::remove_file(t.p().join("a.txt")).unwrap();
+            fs::create_dir(t.p().join("a.txt")).unwrap();
+            fs::write(t.p().join("a.txt/in"), "in\n").unwrap();
+            fs::remove_file(t.p().join("sub/b.txt")).unwrap();
+            mkfifo(&t.p().join("sub/b.txt")); // a reader of it would block for ever
+            let (tree, w) = t.take();
+            assert_eq!((w.reused, w.hashed), (1, 1), "{w:?}");
+            assert_eq!(t.show(&tree, "a.txt/in"), "in");
+            assert!(t.entry(&tree, "sub/b.txt").is_empty());
+            assert!(cache::cached_in(&t.held, b"a.txt").is_none());
+            assert!(cache::cached_in(&t.held, b"sub/b.txt").is_none());
+        }
+
+        #[test]
+        fn deleted_files_leave_the_tree_and_the_cache() {
+            let Some(mut t) = primed() else {
+                return;
+            };
+            fs::remove_file(t.p().join("sub/b.txt")).unwrap();
+            let (tree, w) = t.take();
+            assert_eq!((w.reused, w.hashed, w.kept), (2, 0, 2), "{w:?}");
+            assert!(t.entry(&tree, "sub/b.txt").is_empty());
+            assert_eq!(t.held.entries.len(), 2);
+            fs::write(t.p().join("sub/b.txt"), "bee\n").unwrap();
+            let (_, w) = t.take();
+            assert_eq!(
+                (w.reused, w.hashed),
+                (2, 1),
+                "a path back is read again: {w:?}"
+            );
+        }
+
+        #[test]
+        fn a_cached_id_the_object_store_no_longer_has_is_read_again() {
+            let Some(mut t) = primed() else {
+                return;
+            };
+            // as if the blob had been pruned, or another repository were at this path
+            let missing = cache::Oid::parse(&"deadbeef".repeat(5)).unwrap();
+            for (_, e) in t.held.entries.iter_mut() {
+                e.oid = missing;
+            }
+            let (tree, w) = t.take();
+            assert!(w.retried, "{w:?}");
+            assert_eq!((w.reused, w.hashed), (0, 3), "{w:?}");
+            assert_eq!(t.show(&tree, "a.txt"), "one");
+            assert!(t.held.entries.iter().all(|(_, e)| e.oid != missing));
+        }
+
+        #[test]
+        fn a_file_written_while_git_read_it_is_not_kept() {
+            let t = Probe::new(repo());
+            let root = Dir::worktree_root(t.p()).unwrap();
+            let file = root.open_leaf_file(b"a.txt").unwrap();
+            use std::os::fd::AsRawFd;
+            let before = cache::Stat::of(&fsops::fstat_fd(file.as_raw_fd()).unwrap());
+            fs::write(t.p().join("a.txt"), "changed while it was read\n").unwrap();
+            let mut g = Gather {
+                trusted: before.map(|s| s.dev()),
+                start: later(),
+                found: vec![Found {
+                    path: 0,
+                    mode: "",
+                    oid: None,
+                    keep: None,
+                }],
+                work: Work::default(),
+            };
+            let ids = hash_open_files(t.p(), &[&file]);
+            g.hashed(
+                vec![Pending {
+                    at: 0,
+                    file,
+                    before,
+                }],
+                ids,
+            )
+            .unwrap();
+            assert!(g.found[0].oid.is_some());
+            assert!(
+                g.found[0].keep.is_none(),
+                "an entry that changed while read was kept"
+            );
+        }
+
+        #[test]
+        fn undo_never_takes_an_id_on_the_word_of_stat_data() {
+            let d = repo();
+            let p = d.path();
+            snapshot(p, "s", "1").unwrap();
+            fs::write(p.join("a.txt"), "two\n").unwrap();
+            let end = snapshot(p, "s", "1-end").unwrap();
+            // an entry that lies: a.txt as it is now (its stat data) but the blob of "one"
+            let top = toplevel(p).unwrap();
+            let one = sh(p, &["rev-parse", "HEAD:a.txt"]);
+            let st = fsops::Dir::worktree_root(&top)
+                .unwrap()
+                .stat_leaf(b"a.txt")
+                .unwrap();
+            let fsops::Leaf::File(st) = st else {
+                panic!("a.txt is a file")
+            };
+            cache::plant(&top, b"a.txt", cache::Stat::of(&st).unwrap(), &one);
+            // undo reads a.txt itself: it sees "two" (the 1-end tree), so it restores "one"
+            undo(p, "s", "1", false).unwrap();
+            assert_eq!(read(p, "a.txt").unwrap(), "one\n");
+            assert_eq!(sh(p, &["rev-parse", "refs/aura/s/undo-1^{tree}"]), end.tree);
+        }
+
+        /// The end-to-end case the stat cache must not miss: between two snapshots a file's
+        /// content changes with its size kept, and its modification time is put back.
+        #[test]
+        fn a_same_size_edit_with_its_mtime_put_back_is_snapshotted_and_undone() {
+            let d = repo();
+            let p = d.path();
+            let f = p.join("a.txt");
+            // old enough that the first snapshot keeps its entry (not racy)
+            std::thread::sleep(std::time::Duration::from_millis(3_100));
+            let first = snapshot(p, "s", "1").unwrap();
+            let top = toplevel(p).unwrap();
+            let kept = cache::cached(&top, b"a.txt");
+            assert!(
+                kept.is_some() || !trusted_here(p),
+                "the first snapshot kept a.txt"
+            );
+            let before = fs::metadata(&f).unwrap();
+            fs::write(&f, "two\n").unwrap(); // same size as "one\n"
+            set_mtime(&f, before.modified().unwrap());
+            let after = fs::metadata(&f).unwrap();
+            assert_eq!(
+                (
+                    after.ino(),
+                    after.size(),
+                    after.mode(),
+                    after.mtime(),
+                    after.mtime_nsec()
+                ),
+                (
+                    before.ino(),
+                    before.size(),
+                    before.mode(),
+                    before.mtime(),
+                    before.mtime_nsec()
+                ),
+                "only the content and the status-change time differ"
+            );
+            assert_ne!(
+                (after.ctime(), after.ctime_nsec()),
+                (before.ctime(), before.ctime_nsec())
+            );
+            let second = snapshot(p, "s", "1-end").unwrap();
+            assert_eq!(sh(p, &["show", &format!("{}:a.txt", second.tree)]), "two");
+            if kept.is_some() {
+                assert_ne!(
+                    cache::cached(&top, b"a.txt"),
+                    kept,
+                    "the stale entry is gone"
+                );
+            }
+            undo(p, "s", "1", false).unwrap();
+            assert_eq!(read(p, "a.txt").unwrap(), "one\n");
+            assert_eq!(sh(p, &["show", &format!("{}:a.txt", first.tree)]), "one");
+        }
+
+        #[test]
+        fn the_hash_plan_keeps_an_eighth_of_the_descriptor_limit() {
+            let limits = [
+                (256, 16),
+                (1024, 2),
+                (2048, 2),
+                (20_000, 2),
+                (1 << 20, 16),
+                (0, 1),
+            ];
+            for (soft, cpus) in limits {
+                for files in [0, 1, 742, 7_104, 1_000_000] {
+                    let plan = HashPlan::for_limits(soft, cpus, files);
+                    let held = if plan.workers > 1 {
+                        (plan.workers + 1) * plan.batch
+                    } else {
+                        plan.batch
+                    };
+                    assert!(
+                        held <= (soft / 8).max(32),
+                        "{soft} {cpus} {files}: {plan:?}"
+                    );
+                    assert!((32..=1024).contains(&plan.batch), "{plan:?}");
+                    assert!(plan.workers <= cpus.clamp(1, 4), "{plan:?}");
+                }
+            }
+            let plan = |batch, workers| HashPlan { batch, workers };
+            // macOS's default limit of 256: one git process at a time, 32 files, as before
+            assert_eq!(HashPlan::for_limits(256, 16, 7_104), plan(32, 1));
+            // here (20,000 and 2 vCPUs): AURA's 742 files in two halves at once; Django in 833s
+            assert_eq!(HashPlan::for_limits(20_000, 2, 742), plan(371, 2));
+            assert_eq!(HashPlan::for_limits(20_000, 2, 7_104), plan(833, 2));
         }
     }
 }

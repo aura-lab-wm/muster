@@ -1,6 +1,16 @@
 # Changelog
 
-All notable changes to **aura-ai** are documented in this file. The application bundle is always installed as `/Applications/aura-ai.app` (without version suffixes in the app name); release versions and build commit SHAs are recorded here and emitted in the application startup log (`~/.aura-ai/aura-ai.log` and stderr/selftest output).
+All notable changes to **Partita** (formerly AURA; the desktop shell's binary is `aura-ai`) are documented in this file. The macOS bundle is installed as `/Applications/AURA.app`, without a version in its name; release versions and build commit SHAs are recorded here and emitted in the application startup log (`~/.aura-ai/aura-ai.log` and stderr/selftest output).
+
+## [Unreleased]
+### Added
+- Each release also ships the `partita` command line (and the `aura` alias) for macOS arm64, Windows x86_64 and Linux x86_64, packed by `scripts/package-cli.py`; the archives' SHA-256 lines are merged into the release's `SHA256SUMS.txt`. The updater manifests are unchanged.
+
+### Changed
+- **The product is now named Partita** (it was AURA; the AURA Lab at William & Mary develops it):
+  - The CLI ships as `partita`; `aura` is built beside it as an alias that runs the same program, and its help, usage and messages say `partita`.
+  - The web UI (title, header, menu bar popover, Setup, Context and Money text), the desktop windows, the menu bar item's menu and tooltip, notifications, `--version` and user-facing server messages say Partita.
+  - Kept for compatibility: the crate names, `~/.aura-ai` and `AURA_HOME`, the `AURA_*` variables, `refs/aura/<session>/…`, the `X-Aura` header, the ledger schemas (`aura.launch.v1`, `aura.turn.v1`), the JSON field names and values (`outside_aura`, origin `"aura"`), cookie names, the repository, and the desktop bundle's identifier, update channel, file name (`AURA.app`) and release file names, which the in-app updater of installed copies matches.
 
 ## [0.9.0] - 2026-11-22
 ### Added

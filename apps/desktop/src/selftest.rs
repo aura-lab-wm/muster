@@ -238,7 +238,7 @@ fn check() -> Result<Vec<String>, String> {
             out.push(format!("GET / -> {} {}", r.status, short(&r.body)));
             let csp = r.header("content-security-policy").unwrap_or("");
             out.push(format!("Content-Security-Policy: {csp}"));
-            if r.status != 200 || (!r.body.contains("aura-ai") && !r.body.contains("AURA")) {
+            if r.status != 200 || !r.body.contains(crate::APP_NAME) {
                 return Err("the placeholder page did not answer 200".into());
             }
             if !csp.contains(&format!("ws://127.0.0.1:{}", addr.port())) {

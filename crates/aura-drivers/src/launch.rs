@@ -1,7 +1,8 @@
 //! From "agent + build + route" to the exact command aura spawns.
 //!
 //! A plan route (the agent's own subscription) needs no launcher: Claude gets `--model`, Codex
-//! gets the model in `thread/start`, and the ACP agents run on their own default. A gateway
+//! gets the model in `thread/start` (a model of its manifest or one its `model/list` offered), and
+//! the ACP agents run on their own default or a model they offered. A gateway
 //! route goes through `rocco-agents exec`, which loads the gateway key itself and sets the
 //! route's endpoint, so aura never sees the key.
 
@@ -313,7 +314,7 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     }
     if m.route_required && o.route.is_none() {
         bail!(
-            "{} starts only on a model you pick; choose a route (aura routes {})",
+            "{} starts only on a model you pick; choose a route (partita routes {})",
             m.display,
             m.name
         );
@@ -377,6 +378,9 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     let mut model = None;
     let mut expected = None;
     let mut select = None;
+    // the ACP driver selects (and confirms) a model the agent offered; Codex takes it per thread
+    let acp_selects =
+        m.driver == aura_core::manifest::Driver::Acp && routes::lists_offered_models(m);
     if let Some(id) = o.route.as_deref() {
         if !routes::valid_id(id) {
             bail!("route id {:?} is not valid", sanitize::clean_trunc(id, 40));
@@ -425,7 +429,7 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
             expected = Some(p.id.clone());
             // Whether or not a cached catalogue lists it, an ACP agent's concrete route is
             // selected and confirmed by the driver before ready; the live agent decides.
-            if routes::lists_offered_models(m) {
+            if acp_selects {
                 select = Some(p.id.clone());
             }
             if m.driver == aura_core::manifest::Driver::ClaudeStream && o.argv_override.is_none() {
@@ -434,11 +438,15 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
         } else if is_plan_choice {
             // A model the agent itself offered (or its own default): the agent's own route,
             // billed as the listing says (its plan, or `unknown` for a model it sends to another
-            // endpoint). The driver selects the model before the session is ready; `default`
-            // selects nothing.
+            // endpoint). The ACP driver selects the model before the session is ready, Codex is
+            // asked for it in `thread/start`; `default` asks for nothing (the agent's own default).
             billing = routes::offered_billing(&offered_list(o, m), id).into();
             if id != routes::DEFAULT_ROUTE {
-                select = Some(id.to_string());
+                if acp_selects {
+                    select = Some(id.to_string());
+                } else {
+                    model = Some(id.to_string());
+                }
                 expected = Some(id.to_string());
             }
         } else {
@@ -568,7 +576,7 @@ pub fn plan(reg: &Registry, o: &PlanOpts, gateway: impl FnOnce() -> Gateway) -> 
     };
     // An ACP agent with no model asked for (Default, or no route) has its live model read and
     // checked before ready; the agent's own default is never trusted unseen.
-    spec.verify_default = routes::lists_offered_models(m) && select.is_none() && expected.is_none();
+    spec.verify_default = acp_selects && select.is_none() && expected.is_none();
     // Claude names each turn's model only in that turn's init: its driver checks every init
     // against what the route asked for, matched as the start matches it.
     if m.driver == aura_core::manifest::Driver::ClaudeStream {

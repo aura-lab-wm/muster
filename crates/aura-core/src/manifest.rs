@@ -1,4 +1,6 @@
-//! Agent manifests: one TOML file per agent in `agents/`, embedded in the binary.
+//! Agent manifests: one TOML file per agent in `agents/`, embedded in the binary. What exists on
+//! one machine only (a wrapper, a second launcher) is added by the user's overlay, see
+//! [`crate::overlay`].
 
 use crate::denylist;
 use anyhow::{bail, Context, Result};
@@ -16,6 +18,13 @@ pub enum Driver {
 }
 
 impl Driver {
+    /// Whether a message sent while a turn runs reaches that turn: only Codex's app-server has a
+    /// steer (`turn/steer`). Claude Code holds a second user frame until its turn ends and ACP has
+    /// no steer, so for those aura queues the message for the next turn.
+    pub fn native_steer(self) -> bool {
+        matches!(self, Driver::CodexAppServer)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Driver::ClaudeStream => "claude-stream",
@@ -39,10 +48,15 @@ pub struct BinarySpec {
     pub candidates_linux: Vec<String>,
     #[serde(default)]
     pub candidates_windows: Vec<String>,
+    /// Locations from the user's overlay (`<aura home>/agents.local.toml`), tried after all of
+    /// the above and before `$PATH`. Never read from a manifest.
+    #[serde(skip)]
+    pub user_candidates: Vec<String>,
 }
 
 impl BinarySpec {
-    /// The explicit locations for the OS aura is running on: the shared list, then that OS's.
+    /// The explicit locations for the OS aura is running on: the shared list, then that OS's,
+    /// then the user's own.
     pub fn candidates_here(&self) -> Vec<&str> {
         let own: &[String] = if cfg!(target_os = "macos") {
             &self.candidates_macos
@@ -54,6 +68,7 @@ impl BinarySpec {
         self.candidates
             .iter()
             .chain(own.iter())
+            .chain(self.user_candidates.iter())
             .map(String::as_str)
             .collect()
     }
@@ -128,7 +143,7 @@ pub struct Manifest {
     #[serde(default)]
     pub route_required: bool,
     /// Where this agent's own plan runs ("Google plan"): the `where` of every route made from the
-    /// models the agent offers over ACP.
+    /// models the agent offers (over ACP, or Codex's `model/list`).
     #[serde(default)]
     pub plan_where: Option<String>,
     /// Environment aura sets on every launch of this agent (aura's sessions only; the user's own

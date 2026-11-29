@@ -164,6 +164,145 @@ impl Dir {
         }
     }
 
+    /// What is at `name` in this directory, from `fstatat(AT_SYMLINK_NOFOLLOW)` relative to the
+    /// held descriptor: the entry itself (a link is not followed), and nothing is opened.
+    pub(super) fn stat_leaf(&self, name: &[u8]) -> Result<Leaf> {
+        let c = cstr(name)?;
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: fstatat initializes stat on success and never follows the leaf link.
+        if unsafe {
+            libc::fstatat(
+                self.fd(),
+                c.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } < 0
+        {
+            let e = errno();
+            return if e.kind() == std::io::ErrorKind::NotFound {
+                Ok(Leaf::Absent)
+            } else {
+                Err(e.into())
+            };
+        }
+        // SAFETY: fstatat succeeded above.
+        let stat = unsafe { stat.assume_init() };
+        Ok(match stat.st_mode & libc::S_IFMT {
+            libc::S_IFREG => Leaf::File(stat),
+            libc::S_IFLNK => Leaf::Link(stat),
+            libc::S_IFDIR => Leaf::Directory,
+            _ => Leaf::Special,
+        })
+    }
+
+    /// Open the regular file `name` for reading, relative to the held descriptor, as
+    /// [`Dir::capture_leaf`] does: `O_NOFOLLOW` (an exchanged link is refused), `O_NONBLOCK` (a
+    /// FIFO swapped in opens at once), and anything but a regular file once opened is an error.
+    pub(super) fn open_leaf_file(&self, name: &[u8]) -> Result<std::fs::File> {
+        let c = cstr(name)?;
+        // SAFETY: openat is relative to the pinned parent; an exchanged link is refused.
+        let fd = unsafe {
+            libc::openat(
+                self.fd(),
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(errno().into());
+        }
+        // SAFETY: this openat returned a fresh descriptor.
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        if !file.metadata()?.is_file() {
+            bail!("snapshot entry changed while opening it");
+        }
+        Ok(file)
+    }
+
+    /// The text of the symlink `name` in this directory (`readlinkat`, which never follows it).
+    pub(super) fn read_leaf_link(&self, name: &[u8]) -> Result<Vec<u8>> {
+        let c = cstr(name)?;
+        let mut target = vec![0u8; 256];
+        loop {
+            // SAFETY: writable buffer of the supplied length; readlinkat reads link text.
+            let size = unsafe {
+                libc::readlinkat(
+                    self.fd(),
+                    c.as_ptr(),
+                    target.as_mut_ptr().cast(),
+                    target.len(),
+                )
+            };
+            if size < 0 {
+                return Err(errno().into());
+            }
+            if (size as usize) < target.len() {
+                target.truncate(size as usize);
+                return Ok(target);
+            }
+            target.resize(target.len() * 2, 0);
+        }
+    }
+
+    /// `fstat` of the held directory itself.
+    pub(super) fn stat_self(&self) -> Result<libc::stat> {
+        fstat_fd(self.fd()).map_err(Into::into)
+    }
+
+    /// Whether the filesystem holding this directory keeps stat data a snapshot may trust in
+    /// place of reading a file (`snapshot_cache.rs`): a local filesystem that stamps every change
+    /// of a file with a status-change time from this machine's clock and keeps inode numbers.
+    /// Network filesystems (their times come from another clock), FUSE (whatever its daemon
+    /// reports), FAT and exFAT (no status-change time: what is shown is the modification time
+    /// or the creation time, which a writer can set back) and anything unknown are not.
+    pub(super) fn keeps_trusted_stat(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
+            // SAFETY: fstatfs on a descriptor we hold initializes the buffer on success.
+            if unsafe { libc::fstatfs(self.fd(), s.as_mut_ptr()) } != 0 {
+                return false;
+            }
+            // SAFETY: fstatfs succeeded above.
+            let s = unsafe { s.assume_init() };
+            // The field's width and sign differ between targets; the magic numbers are 32-bit.
+            let magic = (s.f_type as u64) & 0xffff_ffff;
+            matches!(
+                magic,
+                0xef53 // ext2, ext3, ext4
+                    | 0x5846_5342 // xfs
+                    | 0x9123_683e // btrfs
+                    | 0x0102_1994 // tmpfs
+                    | 0xf2f5_2010 // f2fs
+                    | 0x2fc1_2fc1 // zfs
+                    | 0xca45_1a4e // bcachefs
+                    | 0x794c_7630 // overlayfs (a copy-up gives the file a new inode or new times)
+            )
+        }
+        #[cfg(target_vendor = "apple")]
+        {
+            let mut s = std::mem::MaybeUninit::<libc::statfs>::uninit();
+            // SAFETY: fstatfs on a descriptor we hold initializes the buffer on success.
+            if unsafe { libc::fstatfs(self.fd(), s.as_mut_ptr()) } != 0 {
+                return false;
+            }
+            // SAFETY: fstatfs succeeded above.
+            let s = unsafe { s.assume_init() };
+            let name: Vec<u8> = s
+                .f_fstypename
+                .iter()
+                .take_while(|c| **c != 0)
+                .map(|c| *c as u8)
+                .collect();
+            matches!(name.as_slice(), b"apfs" | b"hfs")
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+        {
+            false
+        }
+    }
+
     fn unlink(&self, name: &[u8], dir: bool) -> std::io::Result<()> {
         let c = CString::new(name).map_err(|_| std::io::ErrorKind::InvalidInput)?;
         // SAFETY: unlinkat relative to a held directory fd; it never follows the final component.
@@ -192,6 +331,27 @@ impl Dir {
         }
         Ok(())
     }
+}
+
+/// What [`Dir::stat_leaf`] found at a name, with the entry's own stat data where it matters.
+pub(super) enum Leaf {
+    Absent,
+    Directory,
+    /// A FIFO, socket or device: never read.
+    Special,
+    File(libc::stat),
+    Link(libc::stat),
+}
+
+/// `fstat` of an open descriptor.
+pub(super) fn fstat_fd(fd: RawFd) -> std::io::Result<libc::stat> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstat on a descriptor the caller holds initializes stat on success.
+    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } < 0 {
+        return Err(errno());
+    }
+    // SAFETY: fstat succeeded above.
+    Ok(unsafe { stat.assume_init() })
 }
 
 /// Remove `path` (a file or symlink) below `root`, then any directories that became empty.

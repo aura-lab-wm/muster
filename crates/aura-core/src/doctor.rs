@@ -12,6 +12,27 @@ pub const HUB_ADDR: &str = "127.0.0.1:8185";
 pub const METER_ADDR: &str = "127.0.0.1:4110";
 pub const METER_HEALTH_PATH: &str = "/__meter/health";
 
+/// The optional companion tools whose services the doctor checks. A service is checked only
+/// when its tool is installed: without the tool the service is not set up, which is no fault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Companions {
+    /// The DSH hub's CLI (`dsh-hub`): the hub answers on [`HUB_ADDR`].
+    pub hub: bool,
+    /// The gateway launcher (`rocco-agents`): the gateway's meter front door answers on
+    /// [`METER_ADDR`].
+    pub gateway: bool,
+}
+
+impl Companions {
+    /// What is installed here.
+    pub fn detect() -> Companions {
+        Companions {
+            hub: crate::plan_windows::locate_dsh_hub().is_some(),
+            gateway: crate::routes::locate_rocco_agents().is_some(),
+        }
+    }
+}
+
 /// Everything `agents` and `doctor` share: resolved binaries and patch state, gathered in parallel.
 pub struct Inventory {
     pub infos: Vec<AgentInfo>,
@@ -159,6 +180,12 @@ fn verdict(m: &Manifest, i: &AgentInfo, headless_resolved: bool) -> (String, Opt
 }
 
 pub fn doctor_json(reg: &Registry, inv: &Inventory) -> Value {
+    doctor_json_with(reg, inv, Companions::detect())
+}
+
+/// [`doctor_json`] for the companion tools `companions` says are installed: `services` holds a
+/// check for each of them only, and `agent_patcher.found` says whether `agent-patcher` is.
+pub fn doctor_json_with(reg: &Registry, inv: &Inventory, companions: Companions) -> Value {
     let agents: Vec<Value> = reg
         .agents
         .iter()
@@ -166,14 +193,33 @@ pub fn doctor_json(reg: &Registry, inv: &Inventory) -> Value {
         .map(|(m, i)| doctor_agent(m, i, inv.patch.by_agent.get(&m.name)))
         .collect();
     let (hub, meter) = std::thread::scope(|s| {
-        let h = s.spawn(|| tcp_reachable(HUB_ADDR, Duration::from_secs(2)));
-        let m =
-            s.spawn(|| http_get_loopback(METER_ADDR, METER_HEALTH_PATH, Duration::from_secs(3)));
+        let h = companions
+            .hub
+            .then(|| s.spawn(|| tcp_reachable(HUB_ADDR, Duration::from_secs(2))));
+        let m = companions.gateway.then(|| {
+            s.spawn(|| http_get_loopback(METER_ADDR, METER_HEALTH_PATH, Duration::from_secs(3)))
+        });
         (
-            h.join().unwrap_or(false),
-            m.join().unwrap_or(Err("panic".into())),
+            h.map(|h| h.join().unwrap_or(false)),
+            m.map(|m| m.join().unwrap_or(Err("panic".into()))),
         )
     });
+    let mut services = serde_json::Map::new();
+    if let Some(hub) = hub {
+        services.insert("hub".into(), json!({"addr": HUB_ADDR, "reachable": hub}));
+    }
+    if let Some(meter) = meter {
+        services.insert(
+            "meter_front_door".into(),
+            json!({
+                "addr": METER_ADDR, "path": METER_HEALTH_PATH,
+                "reachable": meter.is_ok(),
+                "http_status": meter.as_ref().ok().map(|m| m.0),
+                "healthy": meter.as_ref().is_ok_and(|m| m.0 == 200),
+                "error": meter.as_ref().err(),
+            }),
+        );
+    }
     let drifted: Vec<&str> = reg
         .agents
         .iter()
@@ -197,17 +243,9 @@ pub fn doctor_json(reg: &Registry, inv: &Inventory) -> Value {
         .collect();
     let mut v = json!({
         "agents": agents,
-        "services": {
-            "hub": {"addr": HUB_ADDR, "reachable": hub},
-            "meter_front_door": {
-                "addr": METER_ADDR, "path": METER_HEALTH_PATH,
-                "reachable": meter.is_ok(),
-                "http_status": meter.as_ref().ok().map(|m| m.0),
-                "healthy": meter.as_ref().is_ok_and(|m| m.0 == 200),
-                "error": meter.as_ref().err(),
-            },
-        },
+        "services": services,
         "agent_patcher": {
+            "found": inv.patch.binary.is_some(),
             "path": inv.patch.binary.as_ref().map(|p| p.to_string_lossy().into_owned()),
             "error": inv.patch.error,
             "drift": drifted,
@@ -338,6 +376,45 @@ mod tests {
         assert_eq!(v["ready"], false);
         assert_eq!(v["headline"], "Not installed");
         assert!(v["fix"].as_str().unwrap().contains("Install Ghost"));
+    }
+
+    #[test]
+    fn a_companion_service_is_checked_only_when_its_tool_is_installed() {
+        let reg = Registry::from_manifests(vec![]);
+        let inv = Inventory {
+            infos: vec![],
+            patch: patcher::PatchStatus {
+                error: Some("agent-patcher not found".into()),
+                ..Default::default()
+            },
+        };
+        let none = Companions {
+            hub: false,
+            gateway: false,
+        };
+        let v = doctor_json_with(&reg, &inv, none);
+        assert_eq!(v["services"], json!({}), "nothing to check: {v}");
+        assert_eq!(v["agent_patcher"]["found"], false);
+        let both = doctor_json_with(
+            &reg,
+            &inv,
+            Companions {
+                hub: true,
+                gateway: true,
+            },
+        );
+        assert_eq!(both["services"]["hub"]["addr"], HUB_ADDR);
+        assert_eq!(both["services"]["meter_front_door"]["addr"], METER_ADDR);
+        let hub_only = doctor_json_with(
+            &reg,
+            &inv,
+            Companions {
+                hub: true,
+                gateway: false,
+            },
+        );
+        assert!(hub_only["services"].get("meter_front_door").is_none());
+        assert!(hub_only["services"]["hub"]["reachable"].is_boolean());
     }
 
     #[test]

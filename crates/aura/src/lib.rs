@@ -1,7 +1,7 @@
-//! `aura`: one terminal app for every coding agent. Every `/api/v1` read the web app makes has a
-//! command here that prints the same document (`--json`) from the same code: `agents`, `routes`,
-//! `doctor`, `fleet`, `accounts`, `money`, `sessions` (`info`, `changes`, `diff`, `show`). `run`,
-//! `chat` and `undo` drive sessions headless. The TUI comes later.
+//! `partita` (also installed as `aura`): one terminal app for every coding agent. Every `/api/v1`
+//! read the web app makes has a command here that prints the same document (`--json`) from the
+//! same code: `agents`, `routes`, `doctor`, `fleet`, `accounts`, `money`, `sessions` (`info`,
+//! `changes`, `diff`, `show`). `run`, `chat` and `undo` drive sessions headless. The TUI comes later.
 
 use anyhow::Result;
 use aura_core::doctor;
@@ -12,8 +12,10 @@ mod cache_cmd;
 mod ctxedit;
 mod live;
 mod money;
+mod projects;
 mod report;
 mod sessions;
+mod snapshots;
 mod statusline;
 mod web;
 
@@ -22,10 +24,19 @@ use serde_json::{json, Value};
 use std::process::ExitCode;
 use std::time::Duration;
 
+/// The version `--version` prints: `AURA_APP_VERSION` when the build sets it (a release build
+/// passes the release's version, as it does for the desktop app), else the crate version.
+pub const VERSION: &str = match option_env!("AURA_APP_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Parser)]
 #[command(
-    name = "aura",
-    version,
+    name = "partita",
+    // the usage line says `partita` however it was started (`aura` is the same program)
+    bin_name = "partita",
+    version = VERSION,
     about = "One terminal app for every coding agent"
 )]
 struct Cli {
@@ -49,7 +60,7 @@ enum Cmd {
         /// The build whose account plan use is read for (default: the agent's first build)
         #[arg(long)]
         build: Option<String>,
-        /// Ask each ACP agent for the models it offers first (no prompt) and save them
+        /// Ask each ACP agent and Codex for the models it offers first (no prompt) and save them
         #[arg(long)]
         refresh: bool,
     },
@@ -70,7 +81,7 @@ enum Cmd {
     Doctor {
         #[arg(long)]
         json: bool,
-        /// Run the check again: read each ACP agent's model list first (no prompt) and save it
+        /// Run the check again: read each ACP agent's and Codex's model list first (no prompt) and save it
         #[arg(long)]
         refresh: bool,
     },
@@ -87,7 +98,7 @@ enum Cmd {
         agent: String,
         #[arg(long)]
         build: Option<String>,
-        /// A plan route id or a gateway route id (see `aura routes`)
+        /// A plan route id or a gateway route id (see `partita routes`)
         #[arg(long)]
         route: Option<String>,
         #[arg(long)]
@@ -99,7 +110,7 @@ enum Cmd {
         prompt: String,
         #[arg(long)]
         json: bool,
-        /// Emit payloads aura has no mapping for as `raw` events
+        /// Emit payloads Partita has no mapping for as `raw` events
         #[arg(long)]
         raw: bool,
         /// Give up after this many seconds without a turn end
@@ -132,7 +143,9 @@ enum Cmd {
         session: String,
         /// A turn number, `<n>-end`, or `undo-<k>` (to redo an undo)
         target: String,
-        /// Undo even though the work tree holds changes no snapshot contains
+        /// Undo even though the work tree holds changes no snapshot contains, or other sessions'
+        /// turns ran while or after the snapshot was taken (undo puts the whole tree back, so it
+        /// reverts their changes too); the current tree is saved first either way
         #[arg(long)]
         force: bool,
         #[arg(long)]
@@ -140,12 +153,26 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// The work tree snapshots Partita keeps in a repository (`refs/aura/<session>/...`)
+    Snapshots {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: SnapshotsCmd,
+    },
     /// List recorded sessions (title, status, cost, turns, snapshot refs); `show`, `info`, `changes`, `diff` look into one
     Sessions {
         #[arg(long, global = true)]
         json: bool,
         #[command(subcommand)]
         action: Option<SessionsCmd>,
+    },
+    /// Manage saved project folders (`list`, `add`, `remove`)
+    Projects {
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<projects::ProjectsCmd>,
     },
     /// Serve the web UI and API on 127.0.0.1 and print the one link that opens it
     Web {
@@ -196,6 +223,27 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum SnapshotsCmd {
+    /// Delete the snapshot refs of sessions that are over and ended at least --older-than days
+    /// ago. A session whose process still holds it, or one this Partita home has no record of, is never
+    /// touched. Git removes the snapshots' objects at its next garbage collection.
+    Prune {
+        /// Only sessions that ended at least this many days ago
+        #[arg(long, value_name = "DAYS", default_value_t = 30)]
+        older_than: u64,
+        /// Only this session (its id, or a prefix of one)
+        #[arg(long)]
+        session: Option<String>,
+        /// Say what would be deleted, and delete nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// A folder in the repository (default: the current folder)
+        #[arg(long)]
+        cwd: Option<std::path::PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum SessionsCmd {
     /// Print a session's transcript: prompts, agent text, tool steps and usage per turn
     Show {
@@ -241,9 +289,9 @@ enum SessionsCmd {
     Diff {
         /// A session id, or a prefix of one that matches a single session
         session: String,
-        /// The turn number (see `aura sessions changes`)
+        /// The turn number (see `partita sessions changes`)
         turn: u32,
-        /// The file's path, as `aura sessions changes` lists it
+        /// The file's path, as `partita sessions changes` lists it
         path: String,
     },
 }
@@ -255,11 +303,11 @@ enum ContextCmd {
         /// A session id, or a prefix of one that matches a single session
         session: String,
     },
-    /// Change a live session's context between turns (a new version); needs its `aura web`
+    /// Change a live session's context between turns (a new version); needs its `partita web`
     Apply {
         /// A session id, or a prefix of one that matches a single session
         session: String,
-        /// The `aura web` link (default: $AURA_WEB_URL)
+        /// The `partita web` link (default: $AURA_WEB_URL)
         #[arg(long)]
         server: Option<String>,
         /// Switch an MCP server off (its name as the Context window lists it); repeatable
@@ -285,21 +333,21 @@ enum ContextCmd {
         skills: bool,
     },
     /// After a change whose outcome is not known: bring the last version back, checked (the
-    /// agent is restarted on its conversation); needs its `aura web`
+    /// agent is restarted on its conversation); needs its `partita web`
     Reconcile {
         /// A session id, or a prefix of one that matches a single session
         session: String,
-        /// The `aura web` link (default: $AURA_WEB_URL)
+        /// The `partita web` link (default: $AURA_WEB_URL)
         #[arg(long)]
         server: Option<String>,
     },
-    /// Bring version N back (a new version with N's settings); needs its `aura web`
+    /// Bring version N back (a new version with N's settings); needs its `partita web`
     Restore {
         /// A session id, or a prefix of one that matches a single session
         session: String,
         /// The version to bring back
         n: u32,
-        /// The `aura web` link (default: $AURA_WEB_URL)
+        /// The `partita web` link (default: $AURA_WEB_URL)
         #[arg(long)]
         server: Option<String>,
     },
@@ -316,12 +364,16 @@ fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
-fn main() -> ExitCode {
+/// The whole CLI, for both binaries (`partita` and its alias `aura`): parse, run, exit code.
+pub fn main() -> ExitCode {
+    // Before anything opens files: room for the snapshots' batched cold hashing (macOS starts
+    // processes at 256 descriptors).
+    aura_core::proc::raise_open_file_limit();
     match run() {
         Ok(code) => code,
         Err(e) => {
             eprintln!(
-                "aura: {}",
+                "partita: {}",
                 aura_core::sanitize::mask_secrets(&aura_core::sanitize::clean(&format!("{e:#}")))
             );
             ExitCode::from(2)
@@ -332,7 +384,8 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     use clap::CommandFactory;
     let cli = Cli::parse();
-    let reg = Registry::builtin()?;
+    // the built-in manifests plus the user's overlay (<aura home>/agents.local.toml)
+    let reg = Registry::load()?;
     match cli.command {
         None => {
             Cli::command().print_help()?;
@@ -528,6 +581,17 @@ fn run() -> Result<ExitCode> {
                 }),
         }) => return report::session_diff(&session, turn, &path, json),
         Some(Cmd::Sessions { json, action: None }) => return sessions::sessions(json),
+        Some(Cmd::Projects { json, action }) => return projects::run(action, json),
+        Some(Cmd::Snapshots {
+            json,
+            action:
+                SnapshotsCmd::Prune {
+                    older_than,
+                    session,
+                    dry_run,
+                    cwd,
+                },
+        }) => return snapshots::prune(older_than, session, dry_run, cwd, json),
         Some(Cmd::Money { since, json }) => return money::money(&since, json),
         Some(Cmd::Cache { json, action }) => return cache_cmd::run_cache(&reg, action, json),
         Some(Cmd::Patcher { json, action }) => return cache_cmd::run_patcher(action, json),

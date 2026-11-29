@@ -1,0 +1,74 @@
+# Partita user overlay: builds, routes and binary locations that exist on one machine only.
+#
+# The manifests Partita ships (agents/*.toml) list what every install of an agent has. Partita adds
+# this file to them when it starts, if it is present at
+#
+#     <Partita home>/agents.local.toml   (Partita home: $AURA_HOME, else ~/.aura-ai)
+#
+# and never writes it. A key Partita does not know, an agent it does not have, or a build or route
+# that repeats a built-in one is an error naming this file (a misspelt `exec` would otherwise
+# start the stock binary under that build's name).
+#
+# This copy is the maintainer's own machine: its launchers are personal scripts, not part of
+# Partita. To use it there, once:
+#
+#     cp docs/examples/agents.local.toml ~/.aura-ai/agents.local.toml
+#
+# then restart the desktop app or `partita web`. Anyone else can start from it and keep only what
+# exists on their machine.
+
+# The rocco-agents launcher (the gateway catalogue and gateway launches), for a checkout that is
+# not on $PATH. $AURA_ROCCO_AGENTS, when set, wins over this.
+[gateway]
+rocco_agents = "~/RoccoAI/mac/cli/rocco-agents"
+
+[agents.claude]
+# ~/.claude/bin/claude is a zsh wrapper that adds --dangerously-skip-permissions unless a
+# permission stance is passed, then execs ~/.local/bin/claude. Partita prefers ~/.local/bin/claude
+# (the built-in candidate) and uses the wrapper only when that is missing.
+candidates = ["~/.claude/bin/claude"]
+
+# max, lean and tor run the same Claude Code binary as the built-in `standard` build; they
+# differ in wrapper, settings and egress. inj-280 is a different program (Bun on an extracted
+# 2.1.280 tree).
+[[agents.claude.builds]]
+name = "max"
+description = "Lean launcher, full tool set"
+exec = ["~/.claude/scripts/claude-lean.sh", "--auth", "account", "--mcp", "all"]
+probe = false
+via = "claude-lean.sh --auth account --mcp all -> `claude` on PATH -> ~/.local/bin/claude"
+proof = "PROVEN 2026-11-14: `claude-lean.sh --dry-run --auth account --mcp all` printed the claude command it runs. Not probed: the wrapper scans transcripts and builds an MCP config before it execs."
+
+[[agents.claude.builds]]
+name = "lean"
+description = "Lean launcher, tools chosen automatically"
+exec = ["~/.claude/scripts/claude-lean.sh", "--mcp", "auto"]
+probe = false
+via = "claude-lean.sh --mcp auto -> `claude` on PATH -> ~/.local/bin/claude, with --strict-mcp-config and a temp MCP config"
+proof = "PROVEN 2026-11-14: `claude-lean.sh --dry-run --mcp auto` printed the claude command it runs. Not probed: same wrapper work as max."
+
+[[agents.claude.builds]]
+name = "tor"
+description = "Traffic leaves through Tor"
+exec = ["~/.claude/bin/tor-claude"]
+probe = false
+via = "tor-claude -> ~/.local/bin/claude under a setgid helper that sends its traffic through a local Tor proxy"
+proof = "PROVEN 2026-11-14 (script read). Never probed: it asks for sudo and changes firewall rules."
+
+[[agents.claude.builds]]
+name = "inj-280"
+description = "Loose 2.1.280 tree, run by Bun"
+exec = ["~/.local/bin/claude-inj-280"]
+via = "claude-inj-280 -> bun ~/.tweakcc/injectable/claude-code-2.1.280-multifile/cli --dangerously-skip-permissions (loose JS tree, stock, no prompt patches)"
+proof = "PROVEN 2026-11-14 (script read): exec bun on the extracted cli with the bypass flag; the cli file exists on disk."
+
+# Codex: ~/.local/bin/codex (a built-in candidate) is the cxstatusline wrapper here, which execs
+# the patched Codex; /opt/homebrew/bin/codex is the stock node shim. The rocco provider is a
+# start-time flag (`-c model_provider=rocco -m <id>`), not a separate executable, so it is not a
+# build.
+[[agents.codex.builds]]
+name = "kira"
+description = "Codex 0.167.2 app-server rejects --profile"
+exec = ["~/.local/bin/codex-kira"]
+via = "~/.local/bin/codex-kira sources ~/.codex/kira.env when present, then runs codex --profile kira"
+proof = "PROVEN 2026-11-19 from the launcher and codex-cli 0.167.2: --profile kira app-server exits before initialization. The regular and experimental thread/start schemas have no configuration-profile selector."

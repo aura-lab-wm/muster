@@ -33,9 +33,9 @@ pub fn run(port: Option<u16>, cwd: Option<PathBuf>, test_argv: Vec<String>) -> R
         cfg.argv_overrides = overrides;
         let (addr, token, handle) = start(cfg).await?;
         println!("http://127.0.0.1:{}/?t={token}", addr.port());
-        eprintln!("aura web: listening on {addr}; Ctrl-C stops it and closes every session");
+        eprintln!("partita web: listening on {addr}; Ctrl-C stops it and closes every session");
         wait_for_signal().await;
-        eprintln!("aura web: stopping");
+        eprintln!("partita web: stopping");
         handle.stop().await;
         Ok(ExitCode::SUCCESS)
     })

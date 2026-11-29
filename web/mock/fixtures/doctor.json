@@ -19,7 +19,9 @@
         "stream-json",
         "--include-partial-messages",
         "--permission-prompts",
-        "host"
+        "host",
+        "--permission-prompt-tool",
+        "stdio"
       ],
       "headless_resolved": true,
       "name": "claude",

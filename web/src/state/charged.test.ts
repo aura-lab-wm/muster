@@ -5,7 +5,7 @@ describe("the session Money panel's charged line", () => {
   it("a metered session whose agent reported no cost is not shown as $0 from the ledger", () => {
     const l = chargedLine("metered", null);
     expect(l.usd).toBeNull();
-    expect(l.note).toBe("not reported by the agent · counted under Outside aura on the Money screen");
+    expect(l.note).toBe("not reported by the agent · counted under Outside Partita on the Money screen");
   });
   it("a metered session with a reported cost shows it from the ledger", () => {
     expect(chargedLine("metered", { charged_usd: 0.5, est_usd: 0.6 })).toEqual({ usd: 0.5, note: "charged · from the ledger" });
@@ -24,7 +24,7 @@ describe("the session Money panel's charged line", () => {
     for (const cost of [null, undefined, { charged_usd: 0, est_usd: 0 }, { charged_usd: 0, est_usd: 0.4 }]) {
       const l = chargedLine("unpriced", cost);
       expect(l.usd).toBeNull();
-      expect(l.note).toBe("charge not known · this route's billing is unknown, so aura cannot say what it charged");
+      expect(l.note).toBe("charge not known · this route's billing is unknown, so Partita cannot say what it charged");
       expect(l.note).not.toContain("no charge");
     }
   });

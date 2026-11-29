@@ -128,7 +128,7 @@ fn server_of(link: Option<String>) -> Result<(u16, String)> {
         .or_else(|| std::env::var("AURA_WEB_URL").ok())
         .filter(|l| !l.trim().is_empty())
         .ok_or_else(|| {
-            anyhow!("this changes a live session inside `aura web`: pass its link with --server (or set AURA_WEB_URL), the line `aura web` printed")
+            anyhow!("this changes a live session inside `partita web`: pass its link with --server (or set AURA_WEB_URL), the line `partita web` printed")
         })?;
     let rest = link
         .trim()
@@ -181,12 +181,12 @@ fn post(port: u16, token: &str, path: &str, body: &Value) -> Result<(u16, Value)
                 .json(body)
                 .send()
                 .await
-                .context("could not reach aura web")?;
+                .context("could not reach partita web")?;
             let status = response.status().as_u16();
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await? {
                 if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
-                    bail!("aura web response exceeded 4 MiB");
+                    bail!("partita web response exceeded 4 MiB");
                 }
                 bytes.extend_from_slice(&chunk);
             }

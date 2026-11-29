@@ -25,7 +25,7 @@ export interface TraceRow {
 }
 
 export type Item =
-  | { k: "user"; turn: number; text: string; steer: boolean; t?: number; seq?: number }
+  | { k: "user"; turn: number; text: string; steer: boolean; queued?: boolean; t?: number; seq?: number }
   | { k: "agent"; turn: number; text: string; done: boolean; startT?: number; lastT?: number; seq?: number }
   | { k: "trace"; turn: number; rows: TraceRow[] }
   | { k: "diff"; turn: number; rowId: string; diff: DiffView }
@@ -104,6 +104,9 @@ export interface SessionState {
   lastT: number;
   /** When the last model call that reported cache read or write usage happened (ms into the session); null if none did. */
   cacheT: number | null;
+  /** The lifetime of the cache entries, from the 5-minute / 1-hour split of the last call that wrote to the cache
+   *  (Claude reports it; Claude Code chooses the TTL itself); null: no write reported its split. */
+  cacheTtlMs: number | null;
   lastSeq: number;
   /** The tokenizer family of the session's model (the live estimate's bytes per token). */
   family: Family;
@@ -116,12 +119,16 @@ export interface SessionState {
   reasoningEffort: string | null;
 }
 
+/** Anthropic's two cache lifetimes (the 5-minute / 1-hour split of `cache_creation`). */
+export const CACHE_TTL_5M_MS = 5 * 60_000;
+export const CACHE_TTL_1H_MS = 60 * 60_000;
+
 export function initSession(id: string): SessionState {
   return {
     id, agent: null, build: null, route: null, modelReported: null,
     items: [], turns: [], open: null, plan: [], pending: [], decided: [],
     context: null, baseTokens: null, cacheRead: null, cacheTurn: null, compactAt: null, rateLimits: {}, compactions: [],
-    counts: {}, exitCode: undefined, truncated: false, lastT: 0, cacheT: null, lastSeq: 0,
+    counts: {}, exitCode: undefined, truncated: false, lastT: 0, cacheT: null, cacheTtlMs: null, lastSeq: 0,
     family: "default", perCall: false, initAt: null, reasoningEffort: null,
   };
 }
@@ -335,7 +342,7 @@ export function applyEvent(s: SessionState, ev: AuraEvent, seq?: number, cloned:
         t0.startT = ev.t;
         t0.prompt = ev.text;
       }
-      s.items.push({ k: "user", turn: s.open as number, text: ev.text, steer: !!ev.steer, t: ev.t, seq });
+      s.items.push({ k: "user", turn: s.open as number, text: ev.text, steer: !!ev.steer, ...(ev.queued ? { queued: true } : {}), t: ev.t, seq });
       break;
     }
 
@@ -475,6 +482,15 @@ export function applyEvent(s: SessionState, ev: AuraEvent, seq?: number, cloned:
         if (repeat) s.cacheTurn = prevCacheTurn;
       }
       if ((ev.cache_read ?? 0) > 0 || (ev.cache_write ?? 0) > 0) s.cacheT = Math.max(s.cacheT ?? 0, ev.t);
+      // The lifetime follows the call's own writes (a turn's sum, `context_cache_write: null`, says nothing new): a call
+      // that wrote nothing leaves it, a write whose split is not reported makes it unknown. An older row (no field) has
+      // only the scope-less figures.
+      {
+        const own = ev.context_cache_write !== undefined;
+        const w = own ? ev.context_cache_write : ev.cache_write;
+        const h = own ? ev.context_cache_write_1h : ev.cache_write_1h;
+        if (w != null && w > 0) s.cacheTtlMs = h == null ? null : h > 0 ? CACHE_TTL_1H_MS : CACHE_TTL_5M_MS;
+      }
       break;
     }
 

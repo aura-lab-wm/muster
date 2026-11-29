@@ -149,7 +149,7 @@ jobs:
           CARGO_BUILD_TARGET: aarch64-apple-darwin
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           AURA_OTA_BASE_URL: ${{ needs.meta.outputs.base_url }}
-          AURA_RELEASE_NOTES: "AURA ${{ needs.meta.outputs.tag }} release"
+          AURA_RELEASE_NOTES: "Partita ${{ needs.meta.outputs.tag }} release"
         run: |
           chmod +x apps/desktop/packaging/build-dmg.sh
           apps/desktop/packaging/build-dmg.sh \
@@ -159,6 +159,13 @@ jobs:
             --base-url "${{ needs.meta.outputs.base_url }}"
           cp dist/SHA256SUMS.txt dist/SHA256SUMS-macos.txt
           cp dist/latest.json dist/latest-macos.json
+
+      - name: Package the partita command line (aarch64-apple-darwin), checksum, and smoke test
+        run: |
+          python3 scripts/package-cli.py \
+            --target aarch64-apple-darwin \
+            --version "${{ needs.meta.outputs.version }}" \
+            --out-dir dist
 
       - name: Selftest staged release binary (headless)
         run: |
@@ -183,6 +190,8 @@ jobs:
           path: |
             dist/AURA-*.dmg
             dist/AURA-*.app.tar.gz
+            dist/partita-*.tar.gz
+            dist/SHA256SUMS-cli-*.txt
             dist/SHA256SUMS-macos.txt
             dist/latest-macos.json
 
@@ -292,7 +301,7 @@ jobs:
           payload = {
               "version": version,
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "notes": f"AURA {tag} release",
+              "notes": f"Partita {tag} release",
               "platforms": {
                   "windows-x86_64": {
                       "url": msi_url,
@@ -308,12 +317,21 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS-windows.txt)
           cat dist/latest-windows.json
 
+      - name: Package the partita command line (x86_64-pc-windows-msvc), checksum, and smoke test
+        run: |
+          python scripts/package-cli.py \
+            --target x86_64-pc-windows-msvc \
+            --version "${{ needs.meta.outputs.version }}" \
+            --out-dir dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows
           if-no-files-found: error
           path: |
             dist/AURA-*.msi
+            dist/partita-*.zip
+            dist/SHA256SUMS-cli-*.txt
             dist/SHA256SUMS-windows.txt
             dist/latest-windows.json
 
@@ -440,7 +458,7 @@ jobs:
           payload = {
               "version": version,
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "notes": f"AURA {tag} release",
+              "notes": f"Partita {tag} release",
               "platforms": {
                   "linux-x86_64": {
                       "url": appimage_url,
@@ -458,6 +476,13 @@ jobs:
           (cd dist && sha256sum -c SHA256SUMS-linux.txt)
           cat dist/latest-linux.json
 
+      - name: Package the partita command line (x86_64-unknown-linux-gnu), checksum, and smoke test
+        run: |
+          python3 scripts/package-cli.py \
+            --target x86_64-unknown-linux-gnu \
+            --version "${{ needs.meta.outputs.version }}" \
+            --out-dir dist
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-linux
@@ -465,6 +490,8 @@ jobs:
           path: |
             dist/AURA-*.AppImage
             dist/AURA-*.deb
+            dist/partita-*.tar.gz
+            dist/SHA256SUMS-cli-*.txt
             dist/SHA256SUMS-linux.txt
             dist/latest-linux.json
 
@@ -488,11 +515,17 @@ jobs:
           cp artifacts/release-windows/AURA-*.msi release-assets/
           cp artifacts/release-linux/AURA-*.AppImage release-assets/
           cp artifacts/release-linux/AURA-*.deb release-assets/
+          cp artifacts/release-macos/partita-*.tar.gz release-assets/
+          cp artifacts/release-windows/partita-*.zip release-assets/
+          cp artifacts/release-linux/partita-*.tar.gz release-assets/
 
           cat \
             artifacts/release-macos/SHA256SUMS-macos.txt \
             artifacts/release-windows/SHA256SUMS-windows.txt \
             artifacts/release-linux/SHA256SUMS-linux.txt \
+            artifacts/release-macos/SHA256SUMS-cli-*.txt \
+            artifacts/release-windows/SHA256SUMS-cli-*.txt \
+            artifacts/release-linux/SHA256SUMS-cli-*.txt \
             > release-assets/SHA256SUMS.txt
 
           (cd release-assets && sha256sum -c SHA256SUMS.txt)
@@ -523,7 +556,7 @@ jobs:
           combined = {
               "version": version,
               "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "notes": f"AURA {tag} cross-platform release (macOS arm64, Windows x86_64, Linux x86_64)",
+              "notes": f"Partita {tag} cross-platform release (macOS arm64, Windows x86_64, Linux x86_64)",
               "platforms": dict(sorted(platforms.items())),
           }
           out_path.write_text(json.dumps(combined, indent=2) + "\n", encoding="utf-8")
@@ -543,7 +576,7 @@ jobs:
             RELEASE_ARGS=(
               "$TAG"
               --repo "$GITHUB_REPOSITORY"
-              --title "AURA v${VERSION}"
+              --title "Partita v${VERSION}"
               --target "$GITHUB_SHA"
               --generate-notes
             )

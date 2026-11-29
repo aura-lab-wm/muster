@@ -69,7 +69,8 @@ pub struct ServerConfig {
     pub cwd_default: PathBuf,
     /// aura's state directory (`launches.jsonl`, `turns.jsonl`).
     pub home: PathBuf,
-    /// The registry to use (`None` = the built-in one).
+    /// The registry to use (`None` = the built-in one plus the overlay in `home`, see
+    /// `aura_core::overlay`).
     pub registry: Option<Registry>,
     /// Test hook: a command to spawn instead of the agent's own, per agent name. Set per
     /// server, never through the process environment.
@@ -297,6 +298,9 @@ fn router(st: Arc<AppState>) -> Router {
     use api::*;
     Router::new()
         .route("/api/v1/bootstrap", get(bootstrap))
+        .route("/api/v1/boot", get(bootstrap))
+        .route("/api/v1/projects", get(projects_list).post(projects_add))
+        .route("/api/v1/projects/remove", post(projects_remove))
         .route("/api/v1/agents", get(agents))
         .route("/api/v1/routes", get(routes))
         .route("/api/v1/doctor", get(doctor))
@@ -392,6 +396,8 @@ fn router(st: Arc<AppState>) -> Router {
 /// `http://127.0.0.1:<port>/?t=<token>`) and a handle to stop the server.
 pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandle)> {
     perf_api::init_uptime();
+    // For a process that embeds the server (the desktop app) and did not raise it in its `main`.
+    aura_core::proc::raise_open_file_limit();
     let listener = match TcpListener::bind(("127.0.0.1", cfg.port)).await {
         Ok(l) => l,
         Err(e) if cfg.fallback_to_free_port && e.kind() == std::io::ErrorKind::AddrInUse => {
@@ -405,7 +411,8 @@ pub async fn start(cfg: ServerConfig) -> Result<(SocketAddr, String, ServerHandl
     let token = util::token()?;
     let reg = match cfg.registry {
         Some(r) => r,
-        None => Registry::builtin()?,
+        // the built-in manifests plus the user's overlay in aura's home
+        None => Registry::load_from(&cfg.home)?,
     };
     let (tx, _) = broadcast::channel(4096);
     let (shutdown, mut shutdown_rx) = watch::channel(false);

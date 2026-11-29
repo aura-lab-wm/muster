@@ -126,7 +126,7 @@ pub(crate) struct History {
 impl History {
     pub fn records(&mut self, home: &Path) -> Arc<BTreeMap<String, Rec>> {
         if let Err(e) = self.refresh(home) {
-            eprintln!("aura: could not index session history: {e}");
+            eprintln!("partita: could not index session history: {e}");
         }
         self.records.clone()
     }

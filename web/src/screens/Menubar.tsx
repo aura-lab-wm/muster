@@ -166,7 +166,7 @@ function Popover() {
       <header className="chrome mb-head">
         <div className="brand">
           <img src={markUrl} alt="" />
-          <span>AURA</span>
+          <span>Partita</span>
         </div>
         {!conn ? (
           <div className="crumb" role="status">reconnecting…</div>
@@ -182,7 +182,7 @@ function Popover() {
             className="mb-hbtn"
             disabled={nav.going !== null}
             aria-busy={nav.going === "app" || undefined}
-            title="Open AURA window"
+            title="Open Partita window"
             onClick={() => nav.go("app", openHref(shell))}
           >
             {nav.going === "app" ? "Opening…" : "Open Window"}
@@ -200,7 +200,7 @@ function Popover() {
         </div>
       </header>
 
-      <main className="mb-body" aria-label="AURA sessions">
+      <main className="mb-body" aria-label="Partita sessions">
         {model.requests.length > 0 && (
           <section className="mb-sec need" aria-label="Needs you">
             <h2 className="lbl attn"><span>Needs you</span><b>{model.requests.length}</b></h2>

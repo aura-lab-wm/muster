@@ -5,7 +5,7 @@ import { parseServerTimingDur, recordApiTiming } from "../state/perfMonitor";
 import { normalizeEvents } from "./normalize";
 import type {
   AccountsDoc, AgentsDoc, Billing, Bootstrap, CacheInspectorDoc, CacheSimDoc, CacheSimRequest, ChangesDoc, ContextChangesReport, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PatcherActionReq, PatcherAuditDoc, PatcherDiffDoc, PatcherOverviewDoc, PatcherPromptsDoc, PatcherSnapshotsDoc, PerfBenchDoc, PerfBenchRunResponse, PerfLiveDoc, PermOption,
-  Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, SetupStateDoc, StatusLineView, UpdateStatusDoc, WsMessage,
+  Route, RoutesDoc, SavedProject, SeqEvent, SessionDetail, SessionSummary, SetupStateDoc, StatusLineView, UpdateStatusDoc, WsMessage,
 } from "./types";
 
 const BASE = "api/v1";
@@ -220,6 +220,17 @@ export function normalizeRoutes(d: RawRoutesDoc): RoutesDoc {
 
 export const api = {
   bootstrap: () => req<Bootstrap>("GET", "/bootstrap"),
+  projects: () => req<{ projects: SavedProject[] }>("GET", "/projects"),
+  addProject: (path: string, name?: string) => {
+    const trimmed = name?.trim();
+    return req<{ project: SavedProject; projects: SavedProject[] }>(
+      "POST",
+      "/projects",
+      trimmed ? { path, name: trimmed } : { path },
+    );
+  },
+  removeProject: (path: string) =>
+    req<{ removed: boolean; projects: SavedProject[] }>("POST", "/projects/remove", { path }),
   agents: () => req<AgentsDoc | AgentsDoc["agents"]>("GET", "/agents").then((d) => (Array.isArray(d) ? d : d.agents)),
   routes: (agent: string, build?: string | null) => req<RawRoutesDoc>("GET", `/routes?agent=${enc(agent)}${build ? `&build=${enc(build)}` : ""}`).then(normalizeRoutes),
   accounts: () => req<AccountsDoc>("GET", "/accounts"),
@@ -239,7 +250,8 @@ export const api = {
   },
   createSession: (b: NewSession) => req<{ id: string }>("POST", "/sessions", b),
   prompt: (id: string, text: string) => req<{ turn: number | null }>("POST", `/sessions/${enc(id)}/prompt`, { text }),
-  steer: (id: string, text: string) => req<{ ok: boolean }>("POST", `/sessions/${enc(id)}/steer`, { text }),
+  /** `queued`: the agent cannot be steered mid-turn, so the message waits for the next turn. */
+  steer: (id: string, text: string) => req<{ ok: boolean; queued?: boolean }>("POST", `/sessions/${enc(id)}/steer`, { text }),
   cancel: (id: string) => req<{ ok: boolean }>("POST", `/sessions/${enc(id)}/cancel`),
   permission: (id: string, request_id: string, option: PermOption) =>
     req<{ ok: boolean }>("POST", `/sessions/${enc(id)}/permission`, { request_id, option }),
@@ -278,7 +290,9 @@ export const api = {
   perfLive: (): Promise<PerfLiveDoc> => req<PerfLiveDoc>("GET", "/perf/live"),
   /** Only the width goes to the server; the command is never sent. */
   statusline: (id: string, cols: number) => req<StatusLineView>("GET", `/sessions/${enc(id)}/statusline?cols=${Math.trunc(cols)}`),
-  undo: (id: string, turn: number) => req<{ ok: boolean; redo_ref: string; restored?: number; removed?: number }>("POST", `/sessions/${enc(id)}/undo`, { turn }),
+  /** `confirm`: the turn's `confirm` keys from `/changes`, when the user agreed to revert other sessions' work too. */
+  undo: (id: string, turn: number, confirm?: string[]) =>
+    req<{ ok: boolean; redo_ref: string; restored?: number; removed?: number }>("POST", `/sessions/${enc(id)}/undo`, confirm?.length ? { turn, confirm } : { turn }),
   setupState: () => req<SetupStateDoc>("GET", "/setup/state"),
   completeSetup: (body: { completed?: boolean; default_cwd?: string; default_agent?: string | null; permission?: "bypass" | "ask" }) =>
     req<SetupStateDoc>("POST", "/setup/complete", body),

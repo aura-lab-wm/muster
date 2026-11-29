@@ -5,7 +5,7 @@ use crate::util::{bad, conflict, err, not_found, now_rfc3339, now_secs, parse_rf
 use crate::{recent, AppState};
 use aura_core::event::{Event, PermKind};
 use aura_core::manifest::Manifest;
-use aura_core::{doctor, plan_windows, routes, sanitize, snapshot, transcript};
+use aura_core::{doctor, plan_windows, routes, sanitize, snapshot, transcript, turnlog};
 use aura_drivers::launch::{plan, PlanOpts};
 use aura_drivers::session::{Session, SessionOpts};
 use aura_drivers::Command;
@@ -34,10 +34,11 @@ pub(crate) async fn blocking<T: Send + 'static>(
 pub async fn bootstrap(State(st): St) -> ApiResult {
     let cwd = st.cwd_default.clone();
     let source = st.clone();
-    let (branch, folder) = blocking(move || {
+    let (branch, folder, projects) = blocking(move || {
         (
             crate::util::git_branch(&cwd),
             recent::default_folder(&source.records(), &aura_core::paths::home()),
+            aura_core::projects::list(&source.home).unwrap_or_default(),
         )
     })
     .await?;
@@ -50,6 +51,62 @@ pub async fn bootstrap(State(st): St) -> ApiResult {
         "default_folder": folder.to_string_lossy(),
         "branch": branch,
         "theme": "system",
+        "projects": projects,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct AddProjectBody {
+    path: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct RemoveProjectBody {
+    path: String,
+}
+
+pub async fn projects_list(State(st): St) -> ApiResult {
+    let home = st.home.clone();
+    let projects = blocking(move || aura_core::projects::list(&home))
+        .await?
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(json!({ "projects": projects })))
+}
+
+pub async fn projects_add(State(st): St, Json(body): Json<AddProjectBody>) -> ApiResult {
+    let home = st.home.clone();
+    let (project, projects) = blocking(move || {
+        let project =
+            aura_core::projects::add(&home, &body.path, body.name.as_deref()).map_err(bad)?;
+        let projects = aura_core::projects::list(&home)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok::<_, Response>((project, projects))
+    })
+    .await??;
+    st.broadcast(&json!({ "type": "projects_changed" }));
+    Ok(Json(json!({
+        "project": project,
+        "projects": projects,
+    })))
+}
+
+pub async fn projects_remove(State(st): St, Json(body): Json<RemoveProjectBody>) -> ApiResult {
+    let home = st.home.clone();
+    let (removed, projects) = blocking(move || {
+        let removed = aura_core::projects::remove(&home, &body.path).map_err(bad)?;
+        let projects = aura_core::projects::list(&home)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok::<_, Response>((removed, projects))
+    })
+    .await??;
+    if removed {
+        st.broadcast(&json!({ "type": "projects_changed" }));
+    }
+    Ok(Json(json!({
+        "removed": removed,
+        "projects": projects,
     })))
 }
 
@@ -109,7 +166,8 @@ pub(crate) fn doctor_doc(
 ) -> Value {
     let mut v = doctor::doctor_json(reg, inv);
     v["probes"] = probes(aura_home, reg);
-    // each agent's sign-in state: a fix line when it is not signed in or has no licence
+    // each agent's sign-in state: a fix line when it is not signed in or has no licence. A sign-in
+    // the local files cannot show (`unknown`) fails nothing: the agent stays ready to start.
     let hub_who = tools
         .hub
         .as_ref()
@@ -128,7 +186,7 @@ pub(crate) fn doctor_doc(
             hub_who.as_ref(),
         );
         a["account"] = l.to_json();
-        if a["ready"] == true && l.fix.is_some() {
+        if a["ready"] == true && matches!(l.state, "not_signed_in" | "no_licence") {
             a["headline"] = json!(if l.state == "no_licence" {
                 "No licence"
             } else {
@@ -1006,7 +1064,7 @@ pub async fn create_session(State(st): St, Json(b): Json<NewSession>) -> ApiResu
         cwd: planned.spec.cwd.to_string_lossy().into_owned(),
         permission,
         started_at: now_rfc3339(),
-        native_steer: planned.manifest.driver == aura_core::manifest::Driver::CodexAppServer,
+        native_steer: planned.manifest.driver.native_steer(),
         opened: std::time::Instant::now(),
         launch: Some(launch),
         auth: planned.auth,
@@ -1360,7 +1418,8 @@ pub async fn steer(State(st): St, Path(id): Path<String>, Json(b): Json<Text>) -
         Ok(()) => {
             drop(g);
             st.publish_sessions();
-            Ok(Json(json!({"ok": true})))
+            // `queued`: the agent cannot be steered mid-turn, so it waits for the next turn
+            Ok(Json(json!({"ok": true, "queued": noted == Some(false)})))
         }
         Err(e) => {
             if let Some(started) = noted {
@@ -1594,17 +1653,48 @@ pub async fn changes(State(st): St, Path(id): Path<String>) -> ApiResult {
 
 /// The `/changes` document: the files each finished turn changed, from the snapshot refs, and the
 /// session's total. `aura sessions changes` prints the same document.
+///
+/// A turn whose undo would also revert other sessions' work in the same work tree (they ran beside
+/// it or after it, see `aura_core::turnlog`) carries `shared` (who, which turns, in words too) and
+/// `confirm`, the keys an undo that goes ahead anyway sends back.
 pub(crate) fn changes_doc(cwd: &FsPath, id: &str) -> Result<Value, String> {
     {
         let ge = |e: anyhow::Error| format!("{e:#}");
         let trees = turn_trees(cwd, id)?;
+        let labels: Vec<String> = trees.iter().map(|t| t.0.to_string()).collect();
+        // an unreadable log says nothing here; the undo itself then refuses
+        let shared = if labels.is_empty() {
+            vec![]
+        } else {
+            turnlog::shared_for(cwd, id, &labels).unwrap_or_default()
+        };
         let mut turns = Vec::new();
         for (n, a, b) in &trees {
             let files = snapshot::diff_stat(cwd, a, b).map_err(ge)?;
-            turns.push(json!({
+            let mut turn = json!({
                 "n": n, "snapshot": format!("refs/aura/{id}/{n}"),
                 "files": files.iter().map(|(p, ad, rm)| json!({"path": p, "added": ad, "removed": rm})).collect::<Vec<_>>(),
-            }));
+            });
+            let others = shared
+                .iter()
+                .find(|(l, _)| *l == n.to_string())
+                .map(|(_, s)| s.as_slice())
+                .unwrap_or_default();
+            if !others.is_empty() {
+                turn["shared"] = others
+                    .iter()
+                    .map(|x| {
+                        let mut v = json!(x);
+                        v["text"] = json!(x.describe());
+                        v
+                    })
+                    .collect();
+                turn["confirm"] = json!(others
+                    .iter()
+                    .flat_map(turnlog::Shared::keys)
+                    .collect::<Vec<_>>());
+            }
+            turns.push(turn);
         }
         let session = match (trees.first(), trees.last()) {
             (Some(f), Some(l)) => {
@@ -1662,6 +1752,10 @@ pub(crate) fn diff_doc(cwd: &FsPath, id: &str, turn: u32, path: &str) -> Result<
 #[derive(Deserialize)]
 pub struct UndoBody {
     turn: u32,
+    /// The other sessions' work the user saw and confirmed reverting (the turn's `confirm` in
+    /// `/changes`); an undo that would revert anything else is refused.
+    #[serde(default)]
+    confirm: Vec<String>,
 }
 
 pub async fn undo(State(st): St, Path(id): Path<String>, Json(b): Json<UndoBody>) -> ApiResult {
@@ -1679,7 +1773,8 @@ pub async fn undo(State(st): St, Path(id): Path<String>, Json(b): Json<UndoBody>
             )));
         }
         // The exclusive worktree lease inside undo covers other sessions and CLI processes.
-        let r = snapshot::undo(&cwd, &id, &b.turn.to_string(), false).map_err(ge)?;
+        let r = snapshot::undo_confirmed(&cwd, &id, &b.turn.to_string(), false, &b.confirm)
+            .map_err(ge)?;
         Ok(Json(
             json!({"ok": true, "redo_ref": r.pre_undo_label, "restored": r.restored, "removed": r.removed}),
         ))

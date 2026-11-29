@@ -300,6 +300,114 @@ async fn changes_diff_and_undo_restore_the_tree() {
     s.stop().await;
 }
 
+/// Only Codex takes a message into its running turn: the session list says which sessions do, so
+/// the composer offers "Steer now" only there.
+#[tokio::test]
+async fn the_summary_says_which_sessions_can_be_steered_mid_turn() {
+    let s = Srv::new(&[
+        ("codex", fake("agent_codex.py", "turn")),
+        ("grok", fake("agent_acp.py", "turn")),
+        ("claude", fake("agent_claude.py", "turn")),
+    ])
+    .await;
+    let mut ids = Vec::new();
+    for agent in ["codex", "grok", "claude"] {
+        ids.push((agent, s.start_session(agent, "bypass").await));
+    }
+    let list = s.get_json("/api/v1/sessions").await;
+    for (agent, id) in &ids {
+        let row = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == id.as_str())
+            .unwrap();
+        assert_eq!(row["native_steer"], *agent == "codex", "{agent}");
+    }
+    for (_, id) in &ids {
+        s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
+            .await;
+    }
+    s.stop().await;
+}
+
+/// Two sessions in one repository: copilot edits the tree while grok's turn runs. The Changes
+/// document says so for grok's turn (who, which turn, what to confirm), and its undo is refused
+/// until that confirmation comes back; nothing is touched meanwhile.
+#[tokio::test]
+async fn an_undo_that_would_revert_another_session_s_turn_is_shown_and_needs_a_confirmation() {
+    let s = Srv::new(&[
+        ("grok", fake("agent_acp.py", "hang")),
+        ("copilot", fake("agent_acp.py", "edit")),
+    ])
+    .await;
+    let mut ws = s.ws().await;
+    ws.next().await;
+    let a = s.start_session("grok", "bypass").await;
+    let b = s.start_session("copilot", "bypass").await;
+    s.post_json(
+        &format!("/api/v1/sessions/{a}/prompt"),
+        json!({"text": "think"}),
+    )
+    .await;
+    ws.until(|m| is_event(m, &a, "chunk")).await;
+    s.post_json(
+        &format!("/api/v1/sessions/{b}/prompt"),
+        json!({"text": "edit"}),
+    )
+    .await;
+    ws.until(|m| is_event(m, &b, "turn_end")).await;
+    s.post_json(&format!("/api/v1/sessions/{a}/cancel"), json!({}))
+        .await;
+    ws.until(|m| is_event(m, &a, "turn_end")).await;
+    let file = s.repo().join("a.txt");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "agent edit\n");
+
+    let mut ch = Value::Null;
+    for _ in 0..50 {
+        ch = s.get_json(&format!("/api/v1/sessions/{a}/changes")).await;
+        if ch["turns"].as_array().is_some_and(|t| !t.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let t = &ch["turns"][0];
+    let other = &t["shared"][0];
+    assert_eq!(other["session"], b);
+    assert_eq!(other["agent"], "copilot");
+    assert_eq!(other["turns"], json!([1]));
+    assert_eq!(other["during"], true);
+    assert!(other["text"].as_str().unwrap().contains("during this turn"));
+    assert_eq!(t["confirm"], json!([format!("{b}/1")]));
+
+    let refused = s
+        .post(&format!("/api/v1/sessions/{a}/undo"), json!({"turn": 1}))
+        .await;
+    assert_eq!(refused.status(), 409);
+    let why = refused.json::<Value>().await.unwrap();
+    assert!(
+        why["error"].as_str().unwrap().contains("copilot session"),
+        "{why}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "agent edit\n");
+    let r = s
+        .post_json(
+            &format!("/api/v1/sessions/{a}/undo"),
+            json!({"turn": 1, "confirm": t["confirm"]}),
+        )
+        .await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\n");
+    // copilot's own turn: grok's turn ran beside it and grok undid after it, so it is shown too
+    let ch = s.get_json(&format!("/api/v1/sessions/{b}/changes")).await;
+    assert_eq!(ch["turns"][0]["shared"][0]["session"], a);
+    for id in [&a, &b] {
+        s.post_json(&format!("/api/v1/sessions/{id}/close"), json!({}))
+            .await;
+    }
+    s.stop().await;
+}
+
 #[tokio::test]
 async fn bad_requests_are_refused_with_a_message() {
     let s = Srv::new(&[("claude", fake("agent_claude.py", "turn"))]).await;
@@ -483,12 +591,12 @@ async fn read_endpoints_have_the_contracts_fields() {
     assert!(m["sources"][0]
         .as_str()
         .unwrap()
-        .starts_with("aura turns.jsonl"));
+        .starts_with("Partita turns.jsonl"));
     assert!(m["source_details"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|x| x["name"] == "aura turns.jsonl"));
+        .any(|x| x["name"] == "Partita turns.jsonl"));
     assert_eq!(s.get("/api/v1/money?since=7d").await.status(), 200);
     assert_eq!(s.get("/api/v1/money?since=forever").await.status(), 400);
     s.stop().await;
@@ -551,10 +659,13 @@ async fn queued_prompts_and_steers_emit_user_prompt_when_their_turn_starts() {
         .post_json(&format!("/api/v1/sessions/{id}/prompt"), p("second"))
         .await;
     assert_eq!(r["turn"], Value::Null);
-    s.post_json(&format!("/api/v1/sessions/{id}/steer"), p("third"))
+    let r = s
+        .post_json(&format!("/api/v1/sessions/{id}/steer"), p("third"))
         .await;
+    assert_eq!(r["queued"], true, "the steer waits for the turn to end");
     let me = s.get_json(&format!("/api/v1/sessions/{id}")).await;
     assert_eq!(me["queued"], 2);
+    assert_eq!(me["native_steer"], false);
 
     let mut ends = 0;
     let seen = ws
@@ -571,9 +682,10 @@ async fn queued_prompts_and_steers_emit_user_prompt_when_their_turn_starts() {
         .filter(|m| is_event(m, &id, "user_prompt") || is_event(m, &id, "turn_end"))
         .map(|m| match m["event"]["type"].as_str().unwrap() {
             "user_prompt" => format!(
-                "{}:{}",
+                "{}:{}:{}",
                 m["event"]["text"].as_str().unwrap(),
-                m["event"]["steer"]
+                m["event"]["steer"],
+                m["event"]["queued"] == true
             ),
             t => t.to_string(),
         })
@@ -581,11 +693,11 @@ async fn queued_prompts_and_steers_emit_user_prompt_when_their_turn_starts() {
     assert_eq!(
         order,
         [
-            "first:false",
+            "first:false:false",
             "turn_end",
-            "second:false",
+            "second:false:true",
             "turn_end",
-            "third:true",
+            "third:true:true",
             "turn_end"
         ]
     );

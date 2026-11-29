@@ -1,5 +1,5 @@
 //! Claude Code's `-p --input-format stream-json --output-format stream-json
-//! --include-partial-messages --permission-prompts host`.
+//! --include-partial-messages --permission-prompts host --permission-prompt-tool stdio`.
 //!
 //! PROVEN by running claude 2.1.325 (2026-11-14): `system/init` arrives only after the first
 //! user frame; `stream_event`s carry the text deltas; `result` carries usage and
@@ -47,8 +47,12 @@
 //! (2026-11-16, two real Haiku 5.5 turns with two Bash calls each): three mid-turn answers per
 //! turn, 0.03-0.55 s after the call's usage, and the turn ran on.
 //!
-//! INFERRED (not run): the `can_use_tool` permission exchange, taken from the Agent SDK and the
-//! strings in the binary.
+//! The `can_use_tool` permission exchange: PROVEN 2026-11-28 with claude 2.1.332. Under
+//! `--permission-mode default`, `--permission-prompts host` alone has nobody to ask: Claude denies
+//! the prompt itself (`system`/`permission_denied`, "you haven't granted it yet") and never writes a
+//! `control_request`. With `--permission-prompt-tool stdio` (the Agent SDK's flag) it writes
+//! `control_request {subtype: can_use_tool, tool_name, input, permission_suggestions}` and waits for
+//! the `control_response` below.
 
 use crate::launch::{is_claude_family, model_matches};
 use crate::proto::{classify_error, Ctx, Proto, SwitchError};
@@ -108,6 +112,10 @@ pub struct ClaudeStream {
     ctx_used: Option<u64>,
     /// The usage object of the current API call's `message_start`: its input and cache numbers.
     call_usage: Option<Value>,
+    /// The turn's cache writes so far, summed over the main agent's calls, and of them the one-hour
+    /// part (`None` once a call reported no 5-minute / 1-hour split): the turn's split when its
+    /// `result` carries none.
+    turn_writes: (u64, Option<u64>),
     // Native frame IDs are kept in memory solely to identify explicitly preserved messages.
     message_ids: HashMap<String, (u32, MessageKind)>,
     message_order: VecDeque<String>,
@@ -265,28 +273,63 @@ fn merge_call_usage(start: Option<&Value>, delta: &Value) -> Value {
     Value::Object(m)
 }
 
-/// Usage numbers from a message or result `usage` object. `call_cache`: the cache read of the one
-/// API call whose context `ctx_used` is (a `result`'s `cache_read` sums the turn's calls: `None`).
+/// Usage numbers from a message or result `usage` object. `per_call`: the object is one API call's
+/// (its `message_start` usage overlaid with its `message_delta` usage), whose cache figures are that
+/// call's own and go beside its context `ctx_used`; a `result`'s usage sums the turn's calls.
+/// Anthropic's `input_tokens` is already the uncached input (the cache reads and writes are apart).
 fn usage_body(
     u: &Value,
     ctx_used: Option<u64>,
-    call_cache: Option<u64>,
+    per_call: bool,
     ctx_size: Option<u64>,
     cost: Option<f64>,
 ) -> Body {
+    let input = n(u, "input_tokens");
+    let cache_read = n(u, "cache_read_input_tokens");
+    let (cache_write, cache_write_1h) = cache_writes(u);
+    let own = |v: Option<u64>| if per_call { v } else { None };
     Body::Usage {
-        input: n(u, "input_tokens"),
+        input,
         output: n(u, "output_tokens"),
         thought: u
             .pointer("/output_tokens_details/thinking_tokens")
             .and_then(Value::as_u64),
-        cache_read: n(u, "cache_read_input_tokens"),
-        cache_write: n(u, "cache_creation_input_tokens"),
+        cache_read,
+        cache_write,
+        cache_write_1h,
         context_used: ctx_used,
-        context_cache_read: call_cache,
+        context_input: own(input),
+        context_cache_read: own(cache_read),
+        context_cache_write: own(cache_write),
+        context_cache_write_1h: own(cache_write_1h),
         context_size: ctx_size,
         cost_usd: cost,
         source: UsageSource::Stream,
+    }
+}
+
+/// The cache writes of a `usage` object, and of them the one-hour part: Anthropic splits
+/// `cache_creation_input_tokens` into `cache_creation.ephemeral_5m_input_tokens` and
+/// `ephemeral_1h_input_tokens` (the two sum to it; Claude Code chooses the TTL of its writes).
+/// The split is `None` when the object is absent (an older Claude Code): the TTL is then unknown.
+fn cache_writes(u: &Value) -> (Option<u64>, Option<u64>) {
+    let total = n(u, "cache_creation_input_tokens");
+    let split = u
+        .get("cache_creation")
+        .filter(|c| c.is_object())
+        .and_then(|c| {
+            match (
+                n(c, "ephemeral_5m_input_tokens"),
+                n(c, "ephemeral_1h_input_tokens"),
+            ) {
+                (None, None) => None,
+                (m5, h1) => Some((m5.unwrap_or(0), h1.unwrap_or(0))),
+            }
+        });
+    match (total, split) {
+        (Some(t), Some((_, h1))) => (Some(t), Some(h1.min(t))),
+        (None, Some((m5, h1))) => (Some(m5.saturating_add(h1)), Some(h1)),
+        (t, None) => (t, None),
     }
 }
 
@@ -446,8 +489,12 @@ impl ClaudeStream {
                     // `message_start`, and the delta's own numbers win where it has them.
                     let merged = merge_call_usage(self.call_usage.as_ref(), u);
                     let used = context_used(&merged).or(self.ctx_used);
-                    let own = n(&merged, "cache_read_input_tokens");
-                    cx.emit(usage_body(&merged, used, own, None, None));
+                    if let (Some(w), h1) = cache_writes(&merged) {
+                        let (sum, long) = self.turn_writes;
+                        self.turn_writes =
+                            (sum.saturating_add(w), long.zip(h1).map(|(a, b)| a + b));
+                    }
+                    cx.emit(usage_body(&merged, used, true, None, None));
                 }
             }
             "message_stop" => {
@@ -665,8 +712,24 @@ impl ClaudeStream {
             .and_then(|x| n(x, "contextWindow"));
         if let Some(u) = v.get("usage") {
             let used = self.ctx_used.or_else(|| context_used(u));
-            cx.emit(usage_body(u, used, None, ctx_size, cost));
+            let mut body = usage_body(u, used, false, ctx_size, cost);
+            // a `result` whose usage carries no 5-minute / 1-hour split: the turn's split is its
+            // calls' summed, when their writes add up to the result's (a subagent's do not count)
+            if let Body::Usage {
+                cache_write: Some(w),
+                cache_write_1h: split @ None,
+                ..
+            } = &mut body
+            {
+                if let (sum, Some(long)) = self.turn_writes {
+                    if sum == *w {
+                        *split = Some(long);
+                    }
+                }
+            }
+            cx.emit(body);
         }
+        self.turn_writes = (0, Some(0));
         if v.get("is_error").and_then(Value::as_bool).unwrap_or(false) {
             // Execution failures carry `errors` (a list); plain API failures carry `result`.
             let from_errors: Vec<String> = v
@@ -940,7 +1003,7 @@ impl ClaudeStream {
                 json!({"behavior": "allow", "updatedInput": p.input, "updatedPermissions": p.suggestions})
             }
             PermKind::RejectOnce | PermKind::RejectAlways => {
-                json!({"behavior": "deny", "message": "denied from aura"})
+                json!({"behavior": "deny", "message": "denied from Partita"})
             }
         };
         cx.write(
@@ -1180,6 +1243,7 @@ impl Proto for ClaudeStream {
             tools: HashSet::new(),
             ctx_used: None,
             call_usage: None,
+            turn_writes: (0, Some(0)),
             message_ids: HashMap::new(),
             message_order: VecDeque::new(),
             main_call: None,
@@ -2113,5 +2177,152 @@ mod tests {
             .events
             .iter()
             .any(|e| matches!(&e.body, Body::Chunk { text, .. } if text.contains("file_path"))));
+    }
+
+    /// Each API call's usage carries the call's own cache figures beside its context: the reads,
+    /// the writes and, of the writes, the one-hour part (the `cache_creation` split, as Claude Code
+    /// 2.1.332 sends it); a call without the split has an unknown TTL (`None`, not 0). The
+    /// `result` carries the turn's sums and no per-call figure.
+    #[test]
+    fn a_calls_usage_carries_its_own_writes_and_their_ttl_split() {
+        let se =
+            |ev: Value| json!({"type": "stream_event", "parent_tool_use_id": null, "event": ev});
+        let frames = [
+            se(
+                json!({"type": "message_start", "message": {"id": "m1", "model": "claude-haiku-5-5", "usage": {
+                "input_tokens": 2, "cache_read_input_tokens": 16484, "cache_creation_input_tokens": 36939,
+                "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 36939},
+                "output_tokens": 1}}}),
+            ),
+            se(
+                json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 4}}),
+            ),
+            se(json!({"type": "message_stop"})),
+            se(
+                json!({"type": "message_start", "message": {"id": "m2", "model": "claude-haiku-5-5", "usage": {
+                "input_tokens": 5, "cache_read_input_tokens": 9000, "cache_creation_input_tokens": 200,
+                "output_tokens": 1}}}),
+            ),
+            se(
+                json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 41}}),
+            ),
+            se(json!({"type": "message_stop"})),
+            json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn",
+                "usage": {"input_tokens": 7, "cache_read_input_tokens": 25484,
+                    "cache_creation_input_tokens": 37139, "output_tokens": 45}}),
+        ];
+        let (_, cx) = after_init(&frames);
+        type Row = (
+            Option<u64>,
+            Option<u64>,
+            Option<u64>,
+            Option<u64>,
+            Option<u64>,
+            Option<u64>,
+            Option<u64>,
+        );
+        let rows: Vec<Row> = cx
+            .events
+            .iter()
+            .filter_map(|e| match &e.body {
+                Body::Usage {
+                    input,
+                    cache_read,
+                    cache_write,
+                    cache_write_1h,
+                    context_cache_read,
+                    context_cache_write,
+                    context_cache_write_1h,
+                    ..
+                } => Some((
+                    *input,
+                    *cache_read,
+                    *cache_write,
+                    *cache_write_1h,
+                    *context_cache_read,
+                    *context_cache_write,
+                    *context_cache_write_1h,
+                )),
+                _ => None,
+            })
+            .collect();
+        let s = Some;
+        assert_eq!(
+            rows,
+            [
+                (
+                    s(2),
+                    s(16484),
+                    s(36939),
+                    s(36939),
+                    s(16484),
+                    s(36939),
+                    s(36939)
+                ),
+                (s(5), s(9000), s(200), None, s(9000), s(200), None),
+                (s(7), s(25484), s(37139), None, None, None, None),
+            ]
+        );
+    }
+
+    /// A `result` without the split takes the sum of its calls' one-hour writes when the calls'
+    /// writes add up to its own, and none when they do not (a subagent's writes are in it).
+    #[test]
+    fn a_turns_split_is_its_calls_when_the_result_carries_none() {
+        let se =
+            |ev: Value| json!({"type": "stream_event", "parent_tool_use_id": null, "event": ev});
+        let call = |id: &str, w: u64, h1: u64| {
+            [
+                se(
+                    json!({"type": "message_start", "message": {"id": id, "model": "claude-haiku-5-5", "usage": {
+                    "input_tokens": 3, "cache_read_input_tokens": 100, "cache_creation_input_tokens": w,
+                    "cache_creation": {"ephemeral_5m_input_tokens": w - h1, "ephemeral_1h_input_tokens": h1},
+                    "output_tokens": 1}}}),
+                ),
+                se(
+                    json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}}),
+                ),
+                se(json!({"type": "message_stop"})),
+            ]
+        };
+        let result = |w: u64| {
+            json!({"type": "result", "subtype": "success", "is_error": false, "stop_reason": "end_turn",
+                "usage": {"input_tokens": 6, "cache_read_input_tokens": 200, "cache_creation_input_tokens": w,
+                    "output_tokens": 4}})
+        };
+        let turn_split = |result_writes: u64| {
+            let mut frames: Vec<Value> = call("m1", 1_000, 1_000).into();
+            frames.extend(call("m2", 200, 0));
+            frames.push(result(result_writes));
+            let (_, cx) = after_init(&frames);
+            cx.events.iter().rev().find_map(|e| match &e.body {
+                Body::Usage {
+                    cache_write,
+                    cache_write_1h,
+                    context_cache_write: None,
+                    ..
+                } => Some((*cache_write, *cache_write_1h)),
+                _ => None,
+            })
+        };
+        assert_eq!(turn_split(1_200), Some((Some(1_200), Some(1_000))));
+        assert_eq!(turn_split(1_500), Some((Some(1_500), None)));
+    }
+
+    #[test]
+    fn the_cache_split_is_read_and_bounded_by_the_writes() {
+        let u = json!({"cache_creation_input_tokens": 248,
+            "cache_creation": {"ephemeral_5m_input_tokens": 148, "ephemeral_1h_input_tokens": 100}});
+        assert_eq!(cache_writes(&u), (Some(248), Some(100)));
+        let only_split = json!({"cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 705}});
+        assert_eq!(cache_writes(&only_split), (Some(705), Some(705)));
+        let absurd = json!({"cache_creation_input_tokens": 10,
+            "cache_creation": {"ephemeral_1h_input_tokens": 99}});
+        assert_eq!(cache_writes(&absurd), (Some(10), Some(10)));
+        assert_eq!(
+            cache_writes(&json!({"cache_creation_input_tokens": 7})),
+            (Some(7), None)
+        );
+        assert_eq!(cache_writes(&json!({})), (None, None));
     }
 }

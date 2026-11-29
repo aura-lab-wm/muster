@@ -280,7 +280,7 @@ function ProviderCard({
         </div>
         <span className={`su-status-pill ${provider.connected ? "ok" : "off"}`}>
           <span className="su-status-dot" aria-hidden="true" />
-          {provider.connected ? "Connected" : "Not connected"}
+          {provider.connected ? "Connected" : provider.method === "unknown" ? "Not checked" : "Not connected"}
         </span>
       </div>
 
@@ -408,6 +408,7 @@ function updateBadgeInfo(u: UpdateStatusDoc | null, checking: boolean, applying:
   if (checking || u?.status === "checking") return { text: "Checking…", tone: "off" };
   if (!u) return { text: "Unknown", tone: "off" };
   if (u.status === "ready_to_restart") return { text: "Ready to restart", tone: "ok" };
+  if (u.status === "downloaded") return { text: "Downloaded, not installed", tone: "warn" };
   if (u.status === "error") return { text: "Error", tone: "err" };
   if (u.update_available || u.status === "available") {
     const v = u.latest_version ? `v${stripVersionPrefix(u.latest_version)}` : "";
@@ -650,21 +651,10 @@ export function SetupScreen() {
       const doc = await api.applyUpdate();
       if (mounted.current) {
         publishUpdate(doc);
-        if (doc.status === "ready_to_restart") {
-          const stagedPath = (doc as UpdateStatusDoc & { staged_path?: string | null }).staged_path?.trim();
-          const isWin = boot?.platform
-            ? /^win/i.test(boot.platform)
-            : typeof navigator !== "undefined" && /\bwin/i.test(navigator.platform || navigator.userAgent || "");
-          const isMac = boot?.platform
-            ? /^(mac|darwin)/i.test(boot.platform)
-            : typeof navigator !== "undefined" && /\bmac/i.test(navigator.platform || navigator.userAgent || "");
-          const fallbackPath = isWin
-            ? "~/.aura-ai/updates/staged/AURA-setup.msi"
-            : isMac
-              ? "~/.aura-ai/updates/staged/AURA.app"
-              : "~/.aura-ai/updates/staged";
-          say(`Update staged at ${stagedPath || fallbackPath}`);
-        }
+        // Only an update that replaced what AURA runs from (the Linux AppImage) is applied by a restart; a staged
+        // macOS bundle or Windows installer is only downloaded, and the hint says what to do with it.
+        if (doc.status === "ready_to_restart") say(doc.install_hint ?? "Installed: restart Partita to run the update");
+        else if (doc.status === "downloaded") say(doc.install_hint ?? `Downloaded and checked, not installed: ${doc.staged_path ?? "~/.aura-ai/updates/staged"}`);
       }
     } catch (err) {
       if (mounted.current) {
@@ -723,7 +713,7 @@ export function SetupScreen() {
           <div className="su-sec-head">
             <div>
               <h2>Connect Your Accounts</h2>
-              <p>Sign in with your coding agent CLIs or attach API keys locally. AURA detects existing sessions automatically.</p>
+              <p>Sign in with your coding agent CLIs or attach API keys locally. Partita detects existing sessions automatically.</p>
             </div>
             <div className="su-sec-actions">
               <Button size="sm" onClick={() => void loadSetup(true)} disabled={recheckingSetup || setupLoading} aria-busy={recheckingSetup || undefined}>
@@ -857,7 +847,7 @@ export function SetupScreen() {
           <div className="su-sec-head">
             <div>
               <h2>Workspace &amp; Theme</h2>
-              <p>Default launch folder, permission guardrail, and AURA Studio look and feel.</p>
+              <p>Default launch folder, permission guardrail, and Partita Studio look and feel.</p>
             </div>
           </div>
 
@@ -941,7 +931,7 @@ export function SetupScreen() {
           <div className="su-card">
             <div className="su-card-hd">
               <h3>Appearance</h3>
-              <span className="su-card-hd-meta">Applies live across AURA Studio</span>
+              <span className="su-card-hd-meta">Applies live across Partita Studio</span>
             </div>
 
             <div className="su-setting-row">
@@ -1006,7 +996,7 @@ export function SetupScreen() {
         <div className="su-sec-head">
           <div>
             <h2>Over-The-Air Updates</h2>
-            <p>Check for signed AURA Studio releases, switch channels, and install OTA updates.</p>
+            <p>Check for signed Partita Studio releases, switch channels, and install OTA updates.</p>
           </div>
           <div className="su-sec-actions">
             <Button
@@ -1043,7 +1033,7 @@ export function SetupScreen() {
             <div className="su-card">
               <div className="su-upd-top">
                 <div className="su-upd-ver">
-                  <strong>AURA v{auraVersion}</strong>
+                  <strong>Partita v{auraVersion}</strong>
                   <span title={updateStatus?.checked_at ? new Date(updateStatus.checked_at).toLocaleString() : undefined}>
                     Last checked: {lastCheckedText}
                   </span>
@@ -1083,12 +1073,12 @@ export function SetupScreen() {
                 <div className="su-release-hd">
                   <h3>
                     {updateStatus.latest_version
-                      ? `AURA v${stripVersionPrefix(updateStatus.latest_version)} release notes`
+                      ? `Partita v${stripVersionPrefix(updateStatus.latest_version)} release notes`
                       : "Release notes"}
                   </h3>
                   <span className={`su-status-pill ${updateStatus.status === "ready_to_restart" ? "ok" : "warn"}`}>
                     <span className="su-status-dot" aria-hidden="true" />
-                    {updateStatus.status === "ready_to_restart" ? "Ready to restart" : "Update available"}
+                    {updateStatus.status === "ready_to_restart" ? "Ready to restart" : updateStatus.status === "downloaded" ? "Downloaded, not installed" : "Update available"}
                   </span>
                 </div>
 
@@ -1097,15 +1087,20 @@ export function SetupScreen() {
                     <Rich text={updateStatus.notes} />
                   </div>
                 ) : (
-                  <p className="su-prov-note">A new AURA Studio release is ready to download and verify.</p>
+                  <p className="su-prov-note">A new Partita Studio release is ready to download and verify.</p>
                 )}
 
                 <div className="su-release-ft">
                   <span className="su-release-meta" title={updateStatus.sha256 ?? undefined}>
                     {updateStatus.sha256 ? `SHA-256 ${updateStatus.sha256.slice(0, 16)}…` : updateStatus.download_url ?? ""}
                   </span>
-                  {updateStatus.status === "ready_to_restart" ? (
-                    <span className="su-saved-hint">Installed and verified — restart AURA to finish updating.</span>
+                  {updateStatus.status === "ready_to_restart" || updateStatus.status === "downloaded" ? (
+                    <span className="su-saved-hint">
+                      {updateStatus.install_hint ??
+                        (updateStatus.status === "ready_to_restart" ? "Installed and verified — restart Partita to finish updating." : "Downloaded and verified, not installed.")}
+                    </span>
+                  ) : updateStatus.can_apply === false ? (
+                    <span className="su-saved-hint">{updateStatus.install_hint ?? "This copy of Partita cannot update itself; install the update from the release page."}</span>
                   ) : (
                     <Button
                       variant="fill"
@@ -1114,10 +1109,13 @@ export function SetupScreen() {
                       aria-busy={applyingUpdate || updateStatus.status === "downloading" || undefined}
                     >
                       {(applyingUpdate || updateStatus.status === "downloading") && <span className="su-spin" aria-hidden="true" />}
-                      <span>{applyingUpdate || updateStatus.status === "downloading" ? "Installing OTA…" : "Download & Install OTA"}</span>
+                      <span>{applyingUpdate || updateStatus.status === "downloading" ? "Downloading…" : "Download update"}</span>
                     </Button>
                   )}
                 </div>
+                {updateStatus.status === "available" && updateStatus.can_apply !== false && updateStatus.install_hint && (
+                  <p className="su-prov-note">{updateStatus.install_hint}</p>
+                )}
               </div>
             )}
 
@@ -1181,7 +1179,7 @@ export function SetupScreen() {
           <div className="su-rail-head">
             <div className="su-eyebrow">
               <span className="su-eyebrow-dot" aria-hidden="true" />
-              <span>AURA Studio</span>
+              <span>Partita Studio</span>
             </div>
             <h1>Setup</h1>
             <p>Accounts, installed agents, workspace defaults, and updates.</p>
@@ -1236,8 +1234,8 @@ export function SetupScreen() {
                 <span className={`su-prog-dot${connectedCount > 0 ? " ok" : ""}`} aria-hidden="true" />
                 <span>
                   {setupState
-                    ? `${connectedCount} of ${totalProviders} accounts connected · AURA v${auraVersion}`
-                    : `Setup studio · AURA v${auraVersion}`}
+                    ? `${connectedCount} of ${totalProviders} accounts connected · Partita v${auraVersion}`
+                    : `Setup studio · Partita v${auraVersion}`}
                 </span>
                 {setupState?.completed && <span className="su-prog-pill">Completed</span>}
               </div>

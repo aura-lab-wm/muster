@@ -19,7 +19,7 @@ impl Web {
     fn start(envs: &[(&str, &Path)], removes: &[&str], cwd: &Path) -> Web {
         let mut c = {
             // never read the real Codex account during tests
-            let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+            let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
             c.env("AURA_CODEX_RATE_LIMITS", "off");
             c
         };
@@ -195,7 +195,7 @@ mod agents {
         fn aura(&self, args: &[&str]) -> std::process::Output {
             let mut c = {
                 // never read the real Codex account during tests
-                let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+                let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
                 c.env("AURA_CODEX_RATE_LIMITS", "off");
                 c
             };
@@ -266,6 +266,17 @@ mod agents {
         assert_eq!(c["account"]["confirmed_failure"], true);
         assert_eq!(c["ready"], false);
         assert_eq!(c["headline"], "Not signed in");
+        // neither of Antigravity's sign-in files is in this home: its sign-in is not known, which
+        // fails nothing (no fix line, no "Not signed in"; ready whenever it can start)
+        let g = agent(&v["agents"], "agy");
+        assert_eq!(g["account"]["state"], "unknown");
+        assert!(g["account"]["fix"].is_null(), "{g}");
+        assert_ne!(g["headline"], "Not signed in");
+        assert_eq!(
+            g["ready"],
+            g["binary_found"] == true && g["start_allowed"] == true,
+            "{g}"
+        );
 
         let api = f.web().get("/api/v1/doctor");
         for k in ["agents", "probes", "summary", "agent_patcher"] {
@@ -274,6 +285,7 @@ mod agents {
 
         let plain = text(&f.aura(&["doctor"]));
         assert!(plain.contains("claude: Not signed in"), "{plain}");
+        assert!(!plain.contains("agy: Not signed in"), "{plain}");
         assert!(
             plain.contains("probe sheets") && plain.contains("agy"),
             "{plain}"
@@ -329,6 +341,13 @@ mod agents {
     #[test]
     fn routes_build_needs_its_agent_and_reads_that_builds_account() {
         let f = Fixture::new();
+        // a launcher build of one machine comes from the user's overlay: the CLI and the
+        // endpoint read the same one
+        std::fs::write(
+            f.aura_home.join("agents.local.toml"),
+            "[[agents.claude.builds]]\nname = \"max\"\ndescription = \"Lean launcher, full tool set\"\nexec = [\"~/no-such-launcher.sh\", \"--auth\", \"account\"]\nprobe = false\n",
+        )
+        .unwrap();
         let o = f.aura(&["routes", "--build", "max"]);
         assert_eq!(o.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&o.stderr).contains("give the agent"));
@@ -346,6 +365,10 @@ mod agents {
         assert_eq!(c["sessions_7d"], 1);
         assert_eq!(c["last_route"], "haiku-5.5");
         assert_eq!(c["account"]["state"], "not_signed_in");
+        // Antigravity's sign-in is not in this home's files: not known, never "not signed in"
+        let g = &agent(&v, "agy")["account"];
+        assert_eq!(g["state"], "unknown");
+        assert_eq!(g["label"], "sign-in not checked");
         assert_eq!(v, f.web().get("/api/v1/fleet"));
 
         let plain = text(&f.aura(&["fleet"]));
@@ -355,6 +378,14 @@ mod agents {
             .unwrap_or_else(|| panic!("{plain}"));
         assert!(row.contains("Ready") && row.contains("Haiku"), "{row}");
         assert!(row.contains("Zed (not signed in)"), "{row}");
+        let row = plain
+            .lines()
+            .find(|l| l.starts_with("agy "))
+            .unwrap_or_else(|| panic!("{plain}"));
+        assert!(
+            row.contains("sign-in not checked") && !row.contains("not signed in"),
+            "{row}"
+        );
     }
 }
 
@@ -389,7 +420,7 @@ fn git(dir: &Path, args: &[&str]) {
 fn aura(home: &Path, args: &[&str]) -> std::process::Output {
     {
         // never read the real Codex account during tests
-        let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
         c.env("AURA_CODEX_RATE_LIMITS", "off");
         c
     }
@@ -411,7 +442,7 @@ fn sessions_info_changes_and_diff_are_the_endpoint_documents() {
     let argv = serde_json::json!([py, fixture("agent_acp.py"), "edit"]).to_string();
     let o = {
         // never read the real Codex account during tests
-        let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
         c.env("AURA_CODEX_RATE_LIMITS", "off");
         c
     }
@@ -511,7 +542,7 @@ fn sessions_context_is_the_endpoint_document_for_every_agent() {
         ("codex", "agent_codex.py", "tools"),
     ] {
         let argv = serde_json::json!([py, fixture(script), mode]).to_string();
-        let o = Command::new(env!("CARGO_BIN_EXE_aura"))
+        let o = Command::new(env!("CARGO_BIN_EXE_partita"))
             .env("AURA_HOME", home.path())
             .env("AURA_CODEX_RATE_LIMITS", "off")
             .args(["run", agent, "--json", "--prompt", "go", "--cwd"])
@@ -534,7 +565,7 @@ fn sessions_context_is_the_endpoint_document_for_every_agent() {
     let user = tempfile::tempdir().unwrap();
     let u = user.path();
     let aura = |h: &Path, args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_aura"))
+        Command::new(env!("CARGO_BIN_EXE_partita"))
             .env("AURA_CODEX_RATE_LIMITS", "off")
             .env("AURA_HOME", h)
             .env("HOME", u)
@@ -582,7 +613,7 @@ fn sessions_context_is_the_endpoint_document_for_every_agent() {
     // nobody reports
     let x = text(&aura(h, &["sessions", "context", &ids[1].1[..8]]));
     for want in [
-        "built by aura",
+        "built by Partita",
         "System, tools, rest",
         "tool calls: 5",
         "mcp__fake_docs__read_page",
@@ -622,7 +653,7 @@ fn chat_set_model_runs_the_endpoints_switch_checks() {
     ];
     let mut child = {
         // never read the real Codex account during tests
-        let mut c = Command::new(env!("CARGO_BIN_EXE_aura"));
+        let mut c = Command::new(env!("CARGO_BIN_EXE_partita"));
         c.env("AURA_CODEX_RATE_LIMITS", "off");
         c
     }

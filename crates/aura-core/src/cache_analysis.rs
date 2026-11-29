@@ -1,43 +1,87 @@
-//! Deterministic prompt-cache manipulation analysis and what-if simulation.
+//! Deterministic prompt-cache analysis and what-if simulation.
 //!
-//! Pure, side-effect-free inspection over an AURA session's context view (`points`/`series`,
-//! `latest.categories`, and `versions`) so CLI, HTTP API, and web UI share one canonical
-//! classification of cache warms, hits, prefix busts, TTL expirations, edit horizons
-//! (MCP toggles & prompt/skill patches), and compaction trims.
+//! Pure, side-effect-free inspection over an AURA session's context view (`series`/`points`,
+//! `latest.categories` and `versions`), so the CLI (`aura cache`), the HTTP API and the web view
+//! show ONE classification of every API call: the web view shows this document and classifies
+//! nothing itself. A call is a cache warm, hit, prefix bust, TTL expiry, edit horizon (an MCP toggle
+//! or a prompt or skill patch), compaction trim, or a call whose cache use is not reported.
+//!
+//! It says only what the data supports:
+//! * a count the agent does not report stays `None` (`null` in JSON): never a 0, and never a
+//!   number made from the others (an agent that reports no cache writes has unknown writes, not
+//!   "the rest of its input");
+//! * a cost needs its counts, the model's prices ([`crate::cache_prices`], the one table: nothing
+//!   here holds a price) and, for a write, the lifetime it bought. Without a price it is `None`;
+//!   when only the lifetime is not reported, the write is priced at the provider's short-lifetime
+//!   rate and the cost is marked `estimated`;
+//! * a layer's cache status is given only where the latest call's totals decide it, whatever the
+//!   order of the layers in the request (Claude Code does not document it for all of them);
+//! * deferred tools are no part of the prefix (Anthropic: "Deferred tools are not included in the
+//!   system-prompt prefix"; a discovered one is appended to the messages): they are listed apart.
 
+use crate::cache_prices::{self, ModelRow, PriceInfo, Provider};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Standard Anthropic ephemeral prompt-cache TTL (5 minutes).
-pub const DEFAULT_CACHE_TTL_SECONDS: u64 = 300;
-/// Millisecond gap threshold above which a sharp cache drop is classified as TTL expiry.
-const TTL_EXPIRY_GAP_MS: u64 = DEFAULT_CACHE_TTL_SECONDS * 1_000;
-/// Fallback input token price ($ per 1M input tokens) when caller passes `<= 0.0`.
-const DEFAULT_INPUT_PRICE_PER_M: f64 = 3.0;
-/// Anthropic-style prompt cache creation multiplier (1.25x input price).
-const CACHE_WRITE_MULTIPLIER: f64 = 1.25;
-/// Anthropic-style prompt cache read multiplier (0.10x input price).
-const CACHE_READ_MULTIPLIER: f64 = 0.10;
-/// Savings fraction per cache-read token relative to uncached input (1.0 - 0.10 = 0.90).
-const CACHE_SAVINGS_MULTIPLIER: f64 = 0.90;
+/// A cache read that drops below this percentage of the previous call's, after an idle gap longer
+/// than the lifetime of the cached entries, is a TTL expiry.
+const TTL_DROP_PCT: u64 = 60;
+/// A cache read that drops below this percentage of the previous call's (when that one read more
+/// than [`BUST_MIN_PREV_READ`] tokens) is a prefix bust.
+const BUST_DROP_PCT: u64 = 65;
+const BUST_MIN_PREV_READ: u64 = 2_000;
+/// An edit horizon kept the cached prefix when the call's read reaches the previous call's read plus
+/// write, less this many tokens. Anthropic reads the longest cached prefix up to a breakpoint, so an
+/// untouched prefix reads back exactly (a real Claude Code session read 87,483 after 86,232 read and
+/// 1,251 written); the slack only absorbs a report that rounds.
+const KEPT_SLACK: u64 = 32;
+/// The longest projection of the simulator, in turns (its table has at most this many rows).
+pub const MAX_SIM_TURNS: u32 = 50;
+/// The projection when the request names none.
+const DEFAULT_SIM_TURNS: u32 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CacheTimelineEvent {
     pub seq: usize,
     pub turn: usize,
     pub ts_ms: Option<u64>,
+    /// `cache_warm` | `cache_hit` | `prefix_bust` | `ttl_expired` | `mcp_toggle` | `prompt_patch`
+    /// | `compaction_trim` | `unreported` (the agent reported no cache read for the call).
     pub kind: String,
     pub label: String,
     pub detail: String,
+    /// The call's context (`context_used`): its whole input, and its output for an agent whose
+    /// context counts it (Codex).
     pub total_tokens: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
-    pub uncached_input: u64,
-    pub hit_ratio: f64,
-    pub delta_cached: i64,
+    /// Of the call's input: read from the cache, written to it, and of the writes the one-hour
+    /// (Anthropic) part, and the uncached rest, as the agent reports them for the call. `None`: not
+    /// reported (never a 0 standing in, never imputed).
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub cache_write_1h: Option<u64>,
+    pub uncached_input: Option<u64>,
+    /// `cache_read / total_tokens`; `None` when the read is not reported.
+    pub hit_ratio: Option<f64>,
+    /// This call's cache read less the previous call's; `None` when either is not reported.
+    pub delta_cached: Option<i64>,
+    /// The lifetime of the cache entries after this call, in seconds, from the reported 5-minute /
+    /// 1-hour split of its writes (or of the last call that wrote); `None`: not reported.
+    pub ttl_seconds: Option<u64>,
     pub version: Option<u64>,
+    /// For an edit horizon (`mcp_toggle`, `prompt_patch`): the layers the context version edited,
+    /// as the version names them. For a compaction, the layers it trimmed. Whether the edit reached
+    /// the cached prefix is [`Self::prefix_kept`], from the measured counts.
     pub shifted_layers: Vec<String>,
-    pub bust_cost_usd: Option<f64>,
+    /// For an edit horizon only: whether this call still read the whole prefix the previous call left
+    /// cached (that call's read plus its write), so the edit did not reach the cached prefix.
+    /// `None` for other calls, and when a count it needs is not reported.
+    #[serde(default)]
+    pub prefix_kept: Option<bool>,
+    /// What this call's cache writes cost at the full write price; `None` when its writes or the
+    /// model's prices are unknown.
+    pub write_cost_usd: Option<f64>,
+    /// `write_cost_usd` used an assumed lifetime (the provider's short one) or estimated rates.
+    pub cost_estimated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -45,25 +89,62 @@ pub struct CacheLayerBreakpoint {
     pub id: String,
     pub label: String,
     pub tokens: u64,
+    /// Of the layers sent with the request (deferred tools are not: 0 for them).
     pub share_pct: f64,
     pub mutable: bool,
+    /// What the latest call's totals decide: `cached` (it read at least the whole prefix),
+    /// `uncached` (it read nothing from the cache), `partial` (it read part of the prefix: which
+    /// layers, the totals cannot tell), `changed` (a context edit changed it), `volatile` (the
+    /// conversation, which grows every call), `deferred` (not part of the prefix) or `unmeasured`.
     pub status: String,
     pub source: String,
+    /// Part of the cacheable prefix (deferred tools and the conversation are not).
+    pub in_prefix: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CacheSummary {
     pub total_calls: usize,
-    pub avg_hit_ratio: f64,
-    pub latest_hit_ratio: f64,
-    pub total_cache_read: u64,
-    pub total_cache_write: u64,
+    /// Calls (with a context) that reported their cache read, and their writes.
+    pub calls_with_reads: usize,
+    pub calls_with_writes: usize,
+    /// TOKEN-WEIGHTED hit ratio: the tokens read from the cache over all the context tokens of the
+    /// calls that reported a read (not a mean of per-call ratios). `None`: no call reported one.
+    pub hit_ratio: Option<f64>,
+    pub latest_hit_ratio: Option<f64>,
+    /// Sums over the calls that reported them; `None`: no call did.
+    pub total_cache_read: Option<u64>,
+    pub total_cache_write: Option<u64>,
+    pub total_cache_write_1h: Option<u64>,
     pub bust_count: usize,
     pub ttl_expiry_count: usize,
     pub edit_horizon_count: usize,
-    pub estimated_saved_usd: f64,
-    pub estimated_bust_cost_usd: f64,
-    pub ttl_seconds: u64,
+    /// Cache reads x (input price - read price): what the reads saved against paying for the same
+    /// tokens as uncached input. `None`: a call's read or the model's prices are unknown.
+    pub read_savings_usd: Option<f64>,
+    /// Cache writes x (write price - input price), each write at the price of the lifetime it
+    /// bought: what the writes cost above uncached input. `None`: a call's writes are not
+    /// reported, or the prices are unknown.
+    pub write_premium_usd: Option<f64>,
+    /// Net cache benefit = read savings - write premium: what the cache saved against sending every
+    /// input token uncached. `None` when either part is unknown.
+    pub net_benefit_usd: Option<f64>,
+    /// The full write price of the cache writes of the calls right after a disruption (a bust, a
+    /// TTL expiry, a context edit or a compaction): what writing the cache again cost. `None`: such
+    /// a call's writes, or the prices, are unknown.
+    pub rewrite_cost_usd: Option<f64>,
+    /// A cost above used an assumed lifetime or estimated rates.
+    pub costs_estimated: bool,
+    /// The lifetime of the cache entries after the latest call (see the events); `None`: not
+    /// reported.
+    pub ttl_seconds: Option<u64>,
+    /// The cacheable prefix: the layers sent before the conversation, deferred tools excluded.
+    pub prefix_tokens: u64,
+    /// Deferred tools, listed apart: not part of the prefix.
+    pub deferred_tokens: u64,
+    pub pricing: PriceInfo,
+    /// How each figure above is defined, and what it assumes.
+    pub definitions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -81,6 +162,10 @@ pub struct CacheSimRequest {
     pub delta_prefix_tokens: i64,
     pub turns_ahead: Option<u32>,
     pub label: Option<String>,
+    /// The layer the change is in (`mcp_tools`, `system_prompt`, ...). `None`: the change is taken
+    /// to be at the start of the request, so all of it is written again.
+    #[serde(default)]
+    pub layer: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -89,6 +174,7 @@ pub struct CacheSimTurn {
     pub baseline_cost_usd: f64,
     pub modified_cost_usd: f64,
     pub cumulative_delta_usd: f64,
+    /// Tokens read from and written to the cache in the changed case.
     pub cache_read: u64,
     pub cache_write: u64,
 }
@@ -96,16 +182,69 @@ pub struct CacheSimTurn {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CacheSimDoc {
     pub label: String,
+    /// The layer the change was applied to (`None`: the start of the request).
+    pub layer: Option<String>,
+    /// The part of the request it is taken to be in: `tools`, `system`, `messages` or `start`.
+    pub group: String,
     pub current_prefix_tokens: u64,
     pub new_prefix_tokens: u64,
     pub delta_prefix_tokens: i64,
+    /// The conversation after the prefix: written again with the part of the prefix after the
+    /// change.
+    pub conversation_tokens: u64,
+    /// Tokens before the changed part: still read from the cache on the turn after the change.
+    pub kept_cached_tokens: u64,
+    /// Tokens from the changed part on, the conversation included: written on that turn.
+    pub rewritten_tokens: u64,
+    pub priced_as: String,
+    /// $ per million tokens.
+    pub input_price_per_m: f64,
+    pub read_price_per_m: f64,
+    pub write_price_per_m: f64,
+    /// The lifetime the rewrite is priced for, in seconds.
+    pub write_ttl_seconds: u64,
     pub one_turn_bust_cost_usd: f64,
     pub per_turn_steady_savings_usd: f64,
-    pub break_even_turns: Option<u32>,
+    /// The first turn whose cumulative cost is no higher than without the change (it may lie
+    /// beyond the projected turns). `None`: never (the prefix grew, or nothing changed).
+    pub break_even_turns: Option<u64>,
     pub net_savings_over_horizon_usd: f64,
+    /// At most [`MAX_SIM_TURNS`] rows.
     pub turns: Vec<CacheSimTurn>,
+    /// What the projection assumes, in words.
+    pub assumptions: Vec<String>,
+    /// A price above used an assumed lifetime or estimated rates.
+    pub estimated: bool,
 }
 
+/// The prices an analysis uses: the session model's row of the price table, if it has one.
+#[derive(Debug, Clone)]
+pub struct Pricing {
+    /// The row in force today: for a caller with no call time (the simulator, the prices shown).
+    pub row: Option<&'static ModelRow>,
+    pub info: PriceInfo,
+    model: Option<String>,
+}
+
+impl Pricing {
+    pub fn of(model: Option<&str>) -> Pricing {
+        Pricing {
+            row: model.and_then(cache_prices::lookup),
+            info: PriceInfo::of(model),
+            model: model.map(str::to_string),
+        }
+    }
+
+    /// The row in force when a call was made, from its own epoch timestamp (a model whose price
+    /// changed on a known date has a row per period); a call with no epoch time is priced by
+    /// [`Pricing::row`], today's.
+    pub fn row_at(&self, ts_ms: Option<u64>) -> Option<&'static ModelRow> {
+        match (self.model.as_deref(), cache_prices::epoch_ms(ts_ms)) {
+            (Some(m), Some(t)) => cache_prices::lookup_at(m, t),
+            _ => self.row,
+        }
+    }
+}
 struct ParsedVersion {
     version: Option<u64>,
     turn: Option<usize>,
@@ -122,14 +261,8 @@ struct RawCategory {
     tokens: u64,
     mutable: bool,
     source: String,
-}
-
-fn effective_price(input_price_per_m: f64) -> f64 {
-    if input_price_per_m > 0.0 && input_price_per_m.is_finite() {
-        input_price_per_m
-    } else {
-        DEFAULT_INPUT_PRICE_PER_M
-    }
+    /// Deferred tools (`kind: "deferred"`, `mcp_tools_deferred`): not part of the prefix.
+    deferred: bool,
 }
 
 fn round6(v: f64) -> f64 {
@@ -198,6 +331,11 @@ fn is_turn_layer(id: &str) -> bool {
         || lower.starts_with("turn-")
 }
 
+/// Deferred tools: listed by the agent, sent with no request until the model looks one up.
+fn is_deferred(id: &str, kind: &str) -> bool {
+    kind == "deferred" || id.ends_with("_deferred")
+}
+
 fn extract_categories(context_view: &Value) -> Vec<RawCategory> {
     let latest = context_view
         .get("latest")
@@ -256,12 +394,14 @@ fn extract_categories(context_view: &Value) -> Vec<RawCategory> {
         }
         .to_string();
         let mutable = is_mutable_layer(&id);
+        let deferred = is_deferred(&id, kind);
         out.push(RawCategory {
             id,
             label,
             tokens,
             mutable,
             source,
+            deferred,
         });
     }
     out
@@ -451,123 +591,165 @@ fn match_version_horizon(
     })
 }
 
-fn is_ttl_expired(
-    ts_ms: Option<u64>,
-    prev_ts_ms: Option<u64>,
-    cache_read: u64,
-    prev_cache_read: u64,
-) -> bool {
-    match (ts_ms, prev_ts_ms) {
-        (Some(now), Some(prev)) => {
-            now.saturating_sub(prev) > TTL_EXPIRY_GAP_MS
-                && prev_cache_read > 0
-                && (cache_read as u128) * 100 < (prev_cache_read as u128) * 60
-        }
-        _ => false,
+/// Pico-dollars (signed: a difference may be negative) as dollars.
+fn usd(pico: i128) -> f64 {
+    pico as f64 / 1e12
+}
+
+fn pct(part: u64, whole: u64) -> f64 {
+    if whole == 0 {
+        0.0
+    } else {
+        part as f64 / whole as f64 * 100.0
     }
 }
 
-fn infer_bust_layers(categories: &[RawCategory], cache_read: u64) -> Vec<String> {
-    if categories.is_empty() {
-        return vec!["system_prompt".to_string()];
+/// A call right after which the cache had to be written again.
+fn is_disruption(kind: &str) -> bool {
+    matches!(
+        kind,
+        "prefix_bust" | "ttl_expired" | "mcp_toggle" | "prompt_patch" | "compaction_trim"
+    )
+}
+
+fn is_edit(kind: &str) -> bool {
+    matches!(kind, "mcp_toggle" | "prompt_patch")
+}
+
+/// The lifetime of the cache entries after a call that wrote `write` tokens, `write_1h` of them for
+/// an hour (Anthropic's split), given the lifetime before it. A call that writes nothing leaves the
+/// entries as they were (a read refreshes an entry for its own lifetime); writes whose split is not
+/// reported, or writes not reported, leave the lifetime unknown.
+fn ttl_after(write: Option<u64>, write_1h: Option<u64>, before: Option<u64>) -> Option<u64> {
+    let (short, long) = Provider::Anthropic.ttls();
+    match (write, write_1h) {
+        (Some(0), _) => before,
+        (Some(_), Some(h)) => Some(if h > 0 { long } else { short }),
+        _ => None,
     }
-    if cache_read == 0 {
-        return categories.iter().take(1).map(|c| c.id.clone()).collect();
+}
+
+fn ttl_words(seconds: u64) -> String {
+    match seconds {
+        s if s % 3_600 == 0 => format!("{}-hour", s / 3_600),
+        s if s % 60 == 0 => format!("{}-minute", s / 60),
+        s => format!("{s}-second"),
     }
-    let mut cum: u64 = 0;
-    for cat in categories {
-        cum = cum.saturating_add(cat.tokens);
-        if cum > cache_read {
-            return vec![cat.id.clone()];
+}
+
+/// One call's costs in pico-dollars: its cache writes at the full write price, their premium over
+/// uncached input, and what its reads saved against uncached input. A part whose counts are not
+/// reported is `None`.
+#[derive(Debug, Clone, Copy, Default)]
+struct CallCosts {
+    write: Option<i128>,
+    premium: Option<i128>,
+    savings: Option<i128>,
+    /// A write was priced at an assumed lifetime, or the rates are estimates.
+    estimated: bool,
+}
+
+fn call_costs(row: &ModelRow, ev: &CacheTimelineEvent) -> CallCosts {
+    // the call's context picks the rates of a model priced by prompt length (Haiku 5.5, Grok, OpenAI)
+    let r = row.rates_for(ev.total_tokens);
+    let mut estimated = row.provider.always_estimated();
+    let split = ev.cache_write.map(|w| match ev.cache_write_1h {
+        Some(h) if row.provider.reports_ttl() => (w - h.min(w), h.min(w)),
+        _ => {
+            // the lifetime is not reported: priced at the provider's short (default) one (a
+            // provider with no write lifetimes charges the input rate whichever it was)
+            if w > 0 && row.provider.lifetimes_stated() {
+                estimated = true;
+            }
+            (w, 0)
         }
+    });
+    let px = |n: u64, rate: u64| n as i128 * rate as i128;
+    let write = split.map(|(short, long)| px(short, r.write_short) + px(long, r.write_long));
+    CallCosts {
+        write,
+        premium: split
+            .zip(write)
+            .map(|((short, long), w)| w - px(short + long, r.input)),
+        savings: ev.cache_read.map(|n| px(n, r.input) - px(n, r.cache_read)),
+        estimated,
     }
-    vec![categories[categories.len() - 1].id.clone()]
+}
+
+fn unreported_call(total: u64) -> (&'static str, String, String) {
+    (
+        "unreported",
+        "Not reported".to_string(),
+        format!("The agent reported no cache read for this call ({total} tokens of context)"),
+    )
 }
 
 fn build_breakpoints(
     categories: &[RawCategory],
     events: &[CacheTimelineEvent],
 ) -> Vec<CacheLayerBreakpoint> {
-    let total_cat_tokens: u64 = categories.iter().map(|c| c.tokens).sum();
-    let latest_event = events.last();
-    let mut cum_before: u64 = 0;
-    let mut cascade_invalidated = false;
-
+    let sent: u64 = categories
+        .iter()
+        .filter(|c| !c.deferred)
+        .map(|c| c.tokens)
+        .sum();
+    let prefix: u64 = categories
+        .iter()
+        .filter(|c| !c.deferred && !is_turn_layer(&c.id))
+        .map(|c| c.tokens)
+        .sum();
+    let latest = events.last();
     categories
         .iter()
         .map(|cat| {
-            let share_pct = if total_cat_tokens > 0 {
-                round4((cat.tokens as f64 / total_cat_tokens as f64) * 100.0)
-            } else {
+            let in_prefix = !cat.deferred && !is_turn_layer(&cat.id);
+            let share_pct = if cat.deferred || sent == 0 {
                 0.0
+            } else {
+                round4(cat.tokens as f64 / sent as f64 * 100.0)
             };
-            let cum_end = cum_before.saturating_add(cat.tokens);
-
-            let status = match latest_event {
-                None => "unmeasured".to_string(),
-                Some(ev) => {
-                    if cat.tokens == 0 && cat.source == "estimated" {
-                        "unmeasured".to_string()
-                    } else if ev.kind == "ttl_expired"
-                        || (matches!(
-                            ev.kind.as_str(),
-                            "mcp_toggle" | "prompt_patch" | "prefix_bust"
-                        ) && (cascade_invalidated
-                            || ev.shifted_layers.iter().any(|l| l == &cat.id)))
-                    {
-                        cascade_invalidated = true;
-                        "invalidated".to_string()
-                    } else if ev.kind == "compaction_trim" && cat.id == "messages" {
-                        "invalidated".to_string()
-                    } else if ev.total_tokens == 0 {
-                        "unmeasured".to_string()
-                    } else if ev.cache_read == 0 {
-                        if ev.kind == "cache_warm" {
-                            if is_turn_layer(&cat.id) {
-                                "volatile".to_string()
-                            } else {
-                                "uncached".to_string()
-                            }
-                        } else {
-                            "invalidated".to_string()
-                        }
-                    } else if cum_end <= ev.cache_read {
-                        "cached".to_string()
-                    } else if is_turn_layer(&cat.id) {
-                        "volatile".to_string()
-                    } else {
-                        "uncached".to_string()
-                    }
+            let status = match latest {
+                _ if cat.deferred => "deferred",
+                None => "unmeasured",
+                Some(_) if cat.tokens == 0 && cat.source == "estimated" => "unmeasured",
+                Some(_) if is_turn_layer(&cat.id) => "volatile",
+                Some(ev) if is_edit(&ev.kind) && ev.shifted_layers.iter().any(|l| l == &cat.id) => {
+                    "changed"
                 }
+                // the latest call read its first `r` tokens from the cache: all of the prefix when
+                // r covers it, none of it when r is 0, and otherwise a part whose layers the totals
+                // cannot tell (their order in the request is not reported)
+                Some(ev) => match ev.cache_read {
+                    None => "unmeasured",
+                    Some(0) => "uncached",
+                    Some(r) if r >= prefix => "cached",
+                    Some(_) => "partial",
+                },
             };
-
-            cum_before = cum_end;
-
             CacheLayerBreakpoint {
                 id: cat.id.clone(),
                 label: cat.label.clone(),
                 tokens: cat.tokens,
                 share_pct,
                 mutable: cat.mutable,
-                status,
+                status: status.to_string(),
                 source: cat.source.clone(),
+                in_prefix,
             }
         })
         .collect()
 }
 
-/// Analyze a session's context view and version horizons into a deterministic
-/// cache-breakpoint timeline, layer status breakdown, and cost/savings summary.
+/// Analyze a session's context view and version horizons into a deterministic cache timeline,
+/// layer statuses and a cost summary priced by `pricing` (see the module's rules).
 pub fn analyze_context_view(
     session_id: &str,
     agent: &str,
     model: Option<&str>,
     context_view: &Value,
     versions: &[Value],
-    input_price_per_m: f64,
+    pricing: &Pricing,
 ) -> CacheInspectorDoc {
-    let price = effective_price(input_price_per_m);
-
     let embedded_versions: Vec<Value> = if versions.is_empty() {
         context_view
             .get("versions")
@@ -595,12 +777,14 @@ pub fn analyze_context_view(
         .map(Vec::as_slice)
         .unwrap_or(&[]);
 
-    let mut events = Vec::with_capacity(points.len());
+    let mut events: Vec<CacheTimelineEvent> = Vec::with_capacity(points.len());
     let mut prev_total: u64 = 0;
-    let mut prev_cache_read: u64 = 0;
+    let mut prev_read: Option<u64> = None;
+    let mut prev_write: Option<u64> = None;
     let mut prev_ts_ms: Option<u64> = None;
     let mut prev_turn: usize = 0;
     let mut prev_point_n: Option<u64> = None;
+    let mut ttl: Option<u64> = None;
 
     for (seq, p) in points.iter().enumerate() {
         let turn = p
@@ -610,66 +794,69 @@ pub fn analyze_context_view(
             .unwrap_or(seq + 1);
         let point_n = p.get("n").and_then(Value::as_u64);
         let ts_ms = parse_ts_ms(p);
-        let total_tokens = p.get("total").and_then(Value::as_u64).unwrap_or(0);
-        let cache_read_opt = p.get("cache_read").and_then(Value::as_u64);
-        let unmeasured_cache = cache_read_opt.is_none();
-        let raw_cache_read = cache_read_opt.unwrap_or(0);
-        let cache_read = if total_tokens > 0 {
-            raw_cache_read.min(total_tokens)
-        } else {
-            raw_cache_read
-        };
-        let non_cached = total_tokens.saturating_sub(cache_read);
-        let hit_ratio = if total_tokens > 0 {
-            round4((cache_read as f64 / total_tokens as f64).clamp(0.0, 1.0))
-        } else {
-            0.0
-        };
-        let delta_cached = if seq == 0 {
-            cache_read as i64
-        } else {
-            cache_read as i64 - prev_cache_read as i64
-        };
-
-        let explicit_cache_write = p
+        let total = p.get("total").and_then(Value::as_u64).unwrap_or(0);
+        // a part larger than the whole it is part of is cut to it
+        let cap = |v: u64, max: u64| if total > 0 { v.min(max) } else { v };
+        let read = p
+            .get("cache_read")
+            .and_then(Value::as_u64)
+            .map(|r| cap(r, total));
+        let write = p
             .get("cache_write")
             .or_else(|| p.get("cache_creation_input_tokens"))
-            .or_else(|| p.get("cache_creation"))
-            .and_then(Value::as_u64);
-
+            .and_then(Value::as_u64)
+            .map(|w| cap(w, total.saturating_sub(read.unwrap_or(0))));
+        let write_1h = p
+            .get("cache_write_1h")
+            .and_then(Value::as_u64)
+            .and_then(|h| write.map(|w| h.min(w)));
+        let uncached = p
+            .get("uncached")
+            .and_then(Value::as_u64)
+            .map(|u| cap(u, total));
+        let hit_ratio = read.map(|r| {
+            if total > 0 {
+                round4((r as f64 / total as f64).clamp(0.0, 1.0))
+            } else {
+                0.0
+            }
+        });
+        let delta_cached = match (read, prev_read) {
+            (Some(r), _) if seq == 0 => Some(r as i64),
+            (Some(r), Some(pr)) => Some(r as i64 - pr as i64),
+            _ => None,
+        };
+        let gap_ms = ts_ms
+            .zip(prev_ts_ms)
+            .map(|(now, prev)| now.saturating_sub(prev));
         let compacted_flag = p.get("compacted").and_then(Value::as_bool).unwrap_or(false)
             || p.get("trimmed").and_then(Value::as_bool).unwrap_or(false);
 
         let mut version_num: Option<u64> = None;
         let mut shifted_layers: Vec<String> = Vec::new();
+        let mut prefix_kept: Option<bool> = None;
         let (kind, label, detail): (&str, String, String) = if seq == 0 {
-            if unmeasured_cache {
-                (
-                    "cache_warm",
-                    "Cache Warm".to_string(),
-                    format!("Cache telemetry unmeasured ({total_tokens} tokens)"),
-                )
-            } else if cache_read > 0 {
-                (
+            match read {
+                None => unreported_call(total),
+                Some(r) if r > 0 => (
                     "cache_hit",
                     "Cache Hit".to_string(),
-                    format!(
-                        "{cache_read} cached / {total_tokens} total ({:.1}% hit)",
-                        hit_ratio * 100.0
-                    ),
-                )
-            } else {
-                (
+                    format!("{r} cached / {total} total ({:.1}% hit)", pct(r, total)),
+                ),
+                Some(_) => (
                     "cache_warm",
                     "Cache Warm".to_string(),
-                    format!("Initial prefix warm ({total_tokens} tokens)"),
-                )
+                    format!("Initial prefix warm ({total} tokens)"),
+                ),
             }
         } else if let Some(ver) =
             match_version_horizon(&mut parsed_versions, turn, prev_turn, point_n, prev_point_n)
         {
             version_num = ver.version;
             shifted_layers = ver.shifted_layers;
+            prefix_kept = read.zip(prev_read).map(|(r, pr)| {
+                r.saturating_add(KEPT_SLACK) >= pr.saturating_add(prev_write.unwrap_or(0))
+            });
             let lbl = if ver.kind == "mcp_toggle" {
                 match ver.version {
                     Some(v) => format!("MCP Toggle (v{v})"),
@@ -681,172 +868,497 @@ pub fn analyze_context_view(
                     None => "Prompt Patch".to_string(),
                 }
             };
-            (ver.kind, lbl, ver.summary)
+            let detail = match (prefix_kept, read, write) {
+                (Some(true), Some(r), _) => {
+                    format!("{} · prefix kept ({r} of {total} read)", ver.summary)
+                }
+                (Some(false), _, Some(w)) => format!("{} · {w} written again", ver.summary),
+                (Some(false), _, None) => format!("{} · prefix partly read", ver.summary),
+                _ => ver.summary,
+            };
+            (ver.kind, lbl, detail)
         } else if compacted_flag
-            || (prev_total > 0
-                && total_tokens < prev_total
-                && prev_total - total_tokens > prev_total / 7)
+            || (prev_total > 0 && total < prev_total && prev_total - total > prev_total / 7)
         {
             shifted_layers = vec!["messages".to_string()];
-            let dropped = prev_total.saturating_sub(total_tokens);
+            let dropped = prev_total.saturating_sub(total);
             (
                 "compaction_trim",
                 "Compaction Trim".to_string(),
-                format!("Context trimmed by {dropped} tokens ({prev_total} -> {total_tokens})"),
+                format!("Context trimmed by {dropped} tokens ({prev_total} -> {total})"),
             )
-        } else if unmeasured_cache {
-            (
-                "cache_warm",
-                "Cache Warm".to_string(),
-                format!("Cache telemetry unmeasured ({total_tokens} tokens)"),
-            )
-        } else if is_ttl_expired(ts_ms, prev_ts_ms, cache_read, prev_cache_read) {
-            let gap_s = ts_ms
-                .zip(prev_ts_ms)
-                .map(|(now, prev)| now.saturating_sub(prev) / 1_000)
-                .unwrap_or(0);
-            shifted_layers = if categories.is_empty() {
-                vec!["system_prompt".to_string(), "messages".to_string()]
-            } else {
-                categories.iter().map(|c| c.id.clone()).collect()
-            };
-            (
-                "ttl_expired",
-                "TTL Expired".to_string(),
-                format!(
-                    "Idle {gap_s}s (>{DEFAULT_CACHE_TTL_SECONDS}s TTL); cached tokens dropped {prev_cache_read} -> {cache_read}"
-                ),
-            )
-        } else if prev_cache_read > 2_000 && cache_read < (prev_cache_read * 65) / 100 {
-            shifted_layers = infer_bust_layers(&categories, cache_read);
-            (
-                "prefix_bust",
-                "Prefix Bust".to_string(),
-                format!("Cached prefix dropped {prev_cache_read} -> {cache_read} tokens"),
-            )
-        } else if cache_read == 0 {
-            (
-                "cache_warm",
-                "Cache Warm".to_string(),
-                format!("Cold repeat — cache still unwarmed ({total_tokens} tokens)"),
-            )
-        } else {
-            (
-                "cache_hit",
-                "Cache Hit".to_string(),
-                format!(
-                    "{cache_read} cached / {total_tokens} total ({:.1}% hit)",
-                    hit_ratio * 100.0
-                ),
-            )
-        };
-
-        let cache_write = explicit_cache_write
-            .map(|cw| {
-                if total_tokens > 0 {
-                    cw.min(non_cached)
-                } else {
-                    cw
+        } else if let Some(r) = read {
+            let expired = match (gap_ms, ttl, prev_read) {
+                (Some(gap), Some(life), Some(pr)) => {
+                    gap > life.saturating_mul(1_000)
+                        && pr > 0
+                        && (r as u128) * 100 < (pr as u128) * TTL_DROP_PCT as u128
                 }
-            })
-            .unwrap_or(if kind == "cache_hit" { 0 } else { non_cached });
-        let uncached_input = non_cached.saturating_sub(cache_write);
-
-        let bust_cost_usd = match kind {
-            "prefix_bust" | "ttl_expired" | "mcp_toggle" | "prompt_patch" | "compaction_trim"
-                if cache_write > 0 =>
-            {
-                Some(round6(
-                    cache_write as f64 * price * CACHE_WRITE_MULTIPLIER / 1_000_000.0,
-                ))
+                _ => false,
+            };
+            let busted = prev_read.filter(|pr| {
+                *pr > BUST_MIN_PREV_READ
+                    && (r as u128) * 100 < (*pr as u128) * BUST_DROP_PCT as u128
+            });
+            if expired {
+                let gap_s = gap_ms.unwrap_or(0) / 1_000;
+                let pr = prev_read.unwrap_or(0);
+                shifted_layers = if categories.is_empty() {
+                    vec!["system_prompt".to_string(), "messages".to_string()]
+                } else {
+                    categories
+                        .iter()
+                        .filter(|c| !c.deferred)
+                        .map(|c| c.id.clone())
+                        .collect()
+                };
+                (
+                    "ttl_expired",
+                    "TTL Expired".to_string(),
+                    format!(
+                        "Idle {gap_s}s (> the {}s lifetime of the cached entries); cached tokens dropped {pr} -> {r}",
+                        ttl.unwrap_or(0)
+                    ),
+                )
+            } else if let Some(pr) = busted {
+                // which layer changed is not reported (the drop says how much, not where)
+                let short = Provider::Anthropic.ttls().0;
+                let idle = match (gap_ms, ttl) {
+                    (Some(gap), None) if gap > short * 1_000 => format!(
+                        "; after {}s idle, with the cache's lifetime not reported, so an expiry cannot be told from a prefix change",
+                        gap / 1_000
+                    ),
+                    _ => String::new(),
+                };
+                (
+                    "prefix_bust",
+                    "Prefix Bust".to_string(),
+                    format!("Cached prefix dropped {pr} -> {r} tokens{idle}"),
+                )
+            } else if r == 0 {
+                (
+                    "cache_warm",
+                    "Cache Warm".to_string(),
+                    format!("Cold repeat: nothing read from the cache ({total} tokens)"),
+                )
+            } else {
+                (
+                    "cache_hit",
+                    "Cache Hit".to_string(),
+                    format!("{r} cached / {total} total ({:.1}% hit)", pct(r, total)),
+                )
             }
-            _ => None,
+        } else {
+            unreported_call(total)
         };
 
-        events.push(CacheTimelineEvent {
+        let ttl_now = ttl_after(write, write_1h, ttl);
+        let mut ev = CacheTimelineEvent {
             seq,
             turn,
             ts_ms,
             kind: kind.to_string(),
             label,
             detail,
-            total_tokens,
-            cache_read,
-            cache_write,
-            uncached_input,
+            total_tokens: total,
+            cache_read: read,
+            cache_write: write,
+            cache_write_1h: write_1h,
+            uncached_input: uncached,
             hit_ratio,
             delta_cached,
+            ttl_seconds: ttl_now,
             version: version_num,
             shifted_layers,
-            bust_cost_usd,
-        });
+            prefix_kept,
+            write_cost_usd: None,
+            cost_estimated: false,
+        };
+        if let Some(row) = pricing.row_at(ts_ms) {
+            let c = call_costs(row, &ev);
+            ev.write_cost_usd = c.write.map(|p| round6(usd(p)));
+            ev.cost_estimated = c.estimated && ev.write_cost_usd.is_some();
+        }
+        events.push(ev);
 
-        prev_total = total_tokens;
-        prev_cache_read = cache_read;
+        prev_total = total;
+        prev_read = read;
+        prev_write = write;
         prev_ts_ms = ts_ms;
         prev_turn = turn;
         prev_point_n = point_n;
+        ttl = ttl_now;
     }
 
-    let total_calls = events.len();
-    let avg_hit_ratio = if total_calls > 0 {
-        round4(events.iter().map(|e| e.hit_ratio).sum::<f64>() / total_calls as f64)
-    } else {
-        0.0
-    };
-    let latest_hit_ratio = events.last().map(|e| e.hit_ratio).unwrap_or(0.0);
-    let total_cache_read: u64 = events.iter().map(|e| e.cache_read).sum();
-    let total_cache_write: u64 = events.iter().map(|e| e.cache_write).sum();
-    let bust_count = events.iter().filter(|e| e.kind == "prefix_bust").count();
-    let ttl_expiry_count = events.iter().filter(|e| e.kind == "ttl_expired").count();
-    let edit_horizon_count = events
-        .iter()
-        .filter(|e| matches!(e.kind.as_str(), "mcp_toggle" | "prompt_patch"))
-        .count();
-    let estimated_saved_usd =
-        round6(total_cache_read as f64 * price * CACHE_SAVINGS_MULTIPLIER / 1_000_000.0);
-    let estimated_bust_cost_usd =
-        round6(events.iter().filter_map(|e| e.bust_cost_usd).sum::<f64>());
-
+    let summary = summarize(&events, &categories, pricing);
     let breakpoints = build_breakpoints(&categories, &events);
 
     CacheInspectorDoc {
         session_id: session_id.to_string(),
         agent: agent.to_string(),
         model: model.map(str::to_string),
-        summary: CacheSummary {
-            total_calls,
-            avg_hit_ratio,
-            latest_hit_ratio,
-            total_cache_read,
-            total_cache_write,
-            bust_count,
-            ttl_expiry_count,
-            edit_horizon_count,
-            estimated_saved_usd,
-            estimated_bust_cost_usd,
-            ttl_seconds: DEFAULT_CACHE_TTL_SECONDS,
-        },
+        summary,
         breakpoints,
         events,
     }
 }
 
-/// Simulate the multi-turn USD trade-off of mutating the cached prefix by `delta_prefix_tokens`.
-///
-/// Turn 1 incurs a one-time cache-write burst (`1.25x`) on `new_prefix_tokens` against a baseline
-/// steady cache read (`0.10x`) of `current_prefix_tokens`. Subsequent turns `2..=N` compare steady
-/// cache reads of `new_prefix_tokens` vs `current_prefix_tokens`.
+fn summarize(
+    events: &[CacheTimelineEvent],
+    categories: &[RawCategory],
+    pricing: &Pricing,
+) -> CacheSummary {
+    // a call with no context (an agent's 0 at start) has nothing to report
+    let counted: Vec<&CacheTimelineEvent> = events.iter().filter(|e| e.total_tokens > 0).collect();
+    let calls_with_reads = counted.iter().filter(|e| e.cache_read.is_some()).count();
+    let calls_with_writes = counted.iter().filter(|e| e.cache_write.is_some()).count();
+    let read_sum: u64 = counted.iter().filter_map(|e| e.cache_read).sum();
+    let read_ctx: u64 = counted
+        .iter()
+        .filter(|e| e.cache_read.is_some())
+        .map(|e| e.total_tokens)
+        .sum();
+    let hit_ratio =
+        (read_ctx > 0).then(|| round4((read_sum as f64 / read_ctx as f64).clamp(0.0, 1.0)));
+    let total_cache_write_1h = counted
+        .iter()
+        .any(|e| e.cache_write_1h.is_some())
+        .then(|| counted.iter().filter_map(|e| e.cache_write_1h).sum());
+
+    let mut costs_estimated = false;
+    let (read_savings_usd, write_premium_usd, net_benefit_usd, rewrite_cost_usd) =
+        match pricing.row.filter(|_| !counted.is_empty()) {
+            None => (None, None, None, None),
+            Some(row) => {
+                // each call by the prices in force on its own day
+                let costs: Vec<(bool, CallCosts)> = counted
+                    .iter()
+                    .map(|e| {
+                        let r = pricing.row_at(e.ts_ms).unwrap_or(row);
+                        (is_disruption(&e.kind), call_costs(r, e))
+                    })
+                    .collect();
+                costs_estimated = costs.iter().any(|(_, c)| c.estimated);
+                let savings: Option<i128> = costs.iter().map(|(_, c)| c.savings).sum();
+                let premium: Option<i128> = costs.iter().map(|(_, c)| c.premium).sum();
+                let rewrite: Option<i128> = costs
+                    .iter()
+                    .filter(|(disruption, _)| *disruption)
+                    .map(|(_, c)| c.write)
+                    .sum();
+                let net = savings.zip(premium).map(|(s, p)| s - p);
+                let d = |v: Option<i128>| v.map(|p| round6(usd(p)));
+                (d(savings), d(premium), d(net), d(rewrite))
+            }
+        };
+
+    let mut definitions = vec![
+        "hit ratio: the tokens read from the cache over all the context tokens of the calls that reported a cache read (token-weighted, not a mean of per-call ratios)".to_string(),
+        "read savings: cache reads x (input price - cache read price)".to_string(),
+        "write premium: cache writes x (write price - input price), each write at the price of the lifetime it bought".to_string(),
+        "net cache benefit: read savings - write premium (what the cache saved against sending every input token uncached)".to_string(),
+        "rewrite cost: the cache writes, at the full write price, of the calls right after a bust, a TTL expiry, a context edit or a compaction".to_string(),
+        "a count the agent did not report is shown as not reported, and a cost that needs it as not known".to_string(),
+    ];
+    if costs_estimated {
+        definitions.push(
+            "estimate: a write whose lifetime is not reported is priced at the provider's short-lifetime rate (Anthropic 5 minutes, OpenAI 30 minutes); for OpenAI the long-context threshold of the Standard table is not stated, and Codex's context count includes its output".to_string(),
+        );
+    }
+    if let Some(note) = &pricing.info.note {
+        definitions.push(format!("prices: {note}"));
+    }
+
+    CacheSummary {
+        total_calls: events.len(),
+        calls_with_reads,
+        calls_with_writes,
+        hit_ratio,
+        latest_hit_ratio: events.last().and_then(|e| e.hit_ratio),
+        total_cache_read: (calls_with_reads > 0).then_some(read_sum),
+        total_cache_write: (calls_with_writes > 0)
+            .then(|| counted.iter().filter_map(|e| e.cache_write).sum()),
+        total_cache_write_1h,
+        bust_count: events.iter().filter(|e| e.kind == "prefix_bust").count(),
+        ttl_expiry_count: events.iter().filter(|e| e.kind == "ttl_expired").count(),
+        edit_horizon_count: events.iter().filter(|e| is_edit(&e.kind)).count(),
+        read_savings_usd,
+        write_premium_usd,
+        net_benefit_usd,
+        rewrite_cost_usd,
+        costs_estimated,
+        ttl_seconds: events.last().and_then(|e| e.ttl_seconds),
+        prefix_tokens: categories
+            .iter()
+            .filter(|c| !c.deferred && !is_turn_layer(&c.id))
+            .map(|c| c.tokens)
+            .sum(),
+        deferred_tokens: categories
+            .iter()
+            .filter(|c| c.deferred)
+            .map(|c| c.tokens)
+            .sum(),
+        pricing: pricing.info.clone(),
+        definitions,
+    }
+}
+
+/// Where the simulator takes a layer to be in the request: (rank, part, documented). Anthropic
+/// documents the order `tools`, `system`, `messages`, and that a change of one part invalidates
+/// it and every later part (a tool change: the whole cache). Which part Claude Code puts its
+/// agents, skills, commands, MCP instructions and memory files in is not documented: those places
+/// are assumptions, stated in the output. A layer the simulator does not know is taken to be at the
+/// start (all of the request written again).
+fn request_part(id: &str) -> (u8, &'static str, bool) {
+    match id {
+        "system_tools" | "mcp_tools" => (0, "tools", true),
+        "custom_agents" | "slash_commands" | "skills" | "builtin_tools" => (0, "tools", false),
+        "system_prompt" => (1, "system", true),
+        "mcp_instructions" => (1, "system", false),
+        "memory_files" | "instruction_files" | "startup_context" => (2, "messages", false),
+        _ if is_turn_layer(id) => (2, "messages", true),
+        _ => (0, "tools", false),
+    }
+}
+
+/// The prefix the simulator changes, and the conversation after it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SimPrefix {
+    /// (layer id, tokens) of every prefix layer, deferred tools and the conversation left out.
+    pub layers: Vec<(String, u64)>,
+    /// The conversation after the prefix: written again with whatever part of the prefix is.
+    pub conversation: u64,
+    /// Deferred tools: no part of the prefix.
+    pub deferred: u64,
+    /// How the prefix was measured, in words.
+    pub basis: String,
+}
+
+impl SimPrefix {
+    pub fn tokens(&self) -> u64 {
+        self.layers.iter().map(|(_, t)| *t).sum()
+    }
+
+    /// The prefix of a context view: its latest breakdown's layers (deferred tools, the free space
+    /// and the buffer left out; the messages as the conversation), in the request order the
+    /// simulator assumes. Without a breakdown: the last reported cache read, as one layer of
+    /// unknown place.
+    pub fn of_view(view: &Value) -> SimPrefix {
+        let cats = extract_categories(view);
+        let sent = |c: &&RawCategory| !c.deferred;
+        if cats
+            .iter()
+            .any(|c| !c.deferred && !is_turn_layer(&c.id) && c.tokens > 0)
+        {
+            let mut layers: Vec<(String, u64)> = cats
+                .iter()
+                .filter(sent)
+                .filter(|c| !is_turn_layer(&c.id))
+                .map(|c| (c.id.clone(), c.tokens))
+                .collect();
+            layers.sort_by_key(|(id, _)| request_part(id).0);
+            return SimPrefix {
+                layers,
+                conversation: cats
+                    .iter()
+                    .filter(sent)
+                    .filter(|c| is_turn_layer(&c.id))
+                    .map(|c| c.tokens)
+                    .sum(),
+                deferred: cats.iter().filter(|c| c.deferred).map(|c| c.tokens).sum(),
+                basis: "the latest breakdown of the context (its layers' token counts)".to_string(),
+            };
+        }
+        let read = view
+            .get("series")
+            .or_else(|| view.get("points"))
+            .and_then(Value::as_array)
+            .and_then(|pts| {
+                pts.iter().rev().find_map(|p| {
+                    p.get("cache_read")
+                        .and_then(Value::as_u64)
+                        .filter(|n| *n > 0)
+                })
+            });
+        SimPrefix {
+            layers: read
+                .map(|n| vec![("prefix".to_string(), n)])
+                .unwrap_or_default(),
+            conversation: 0,
+            deferred: 0,
+            basis: match read {
+                Some(n) => format!(
+                    "no breakdown of the context: the prefix is taken to be the last call's cache read ({n} tokens), with no conversation after it"
+                ),
+                None => "no breakdown of the context and no cache read reported: no prefix".to_string(),
+            },
+        }
+    }
+}
+
+/// Project, turn by turn, what changing the prefix by `req.delta_prefix_tokens` in `req.layer`
+/// costs against leaving it, at `row`'s prices. The turn of the change reads the parts of the
+/// request before the changed one from the cache and writes the changed part, every part after
+/// it and the conversation again (at the long-lifetime write price when `long_ttl` is
+/// `Some(true)`, the short one otherwise: `None`, a lifetime not reported, is an estimate); every
+/// later turn reads the new prefix and the conversation. What it assumes is in the output.
 pub fn simulate_manipulation(
-    current_prefix_tokens: u64,
-    input_price_per_m: f64,
+    prefix: &SimPrefix,
+    row: &ModelRow,
+    long_ttl: Option<bool>,
     req: &CacheSimRequest,
 ) -> CacheSimDoc {
-    let price = effective_price(input_price_per_m);
-    let horizon = req.turns_ahead.unwrap_or(10).clamp(1, 50);
-    let new_prefix_tokens =
-        (current_prefix_tokens as i128 + req.delta_prefix_tokens as i128).max(0) as u64;
-    let effective_delta = new_prefix_tokens as i64 - current_prefix_tokens as i64;
+    let horizon = req
+        .turns_ahead
+        .unwrap_or(DEFAULT_SIM_TURNS)
+        .clamp(1, MAX_SIM_TURNS);
+    let current = prefix.tokens();
+    let conversation = prefix.conversation;
+    let named = req
+        .layer
+        .as_deref()
+        .and_then(|id| prefix.layers.iter().find(|(l, _)| l == id));
+    let (rank, group, documented) = match named {
+        Some((id, _)) => request_part(id),
+        None => (0, "start", true),
+    };
+    // the change cannot remove more than its layer holds (more than the prefix, with no layer)
+    let room = named.map(|(_, t)| *t).unwrap_or(current);
+    let floor = -(i64::try_from(room).unwrap_or(i64::MAX));
+    let new_prefix = (current as i128 + req.delta_prefix_tokens.max(floor) as i128).max(0) as u64;
+    let delta = new_prefix as i64 - current as i64;
+    let changed = delta != 0 || named.is_some();
+    let kept: u64 = match named {
+        Some(_) => prefix
+            .layers
+            .iter()
+            .filter(|(id, _)| request_part(id).0 < rank)
+            .map(|(_, t)| *t)
+            .sum(),
+        None => 0,
+    };
+    let rewritten = if changed {
+        (new_prefix + conversation).saturating_sub(kept)
+    } else {
+        0
+    };
+
+    let (short, long) = row.provider.ttls();
+    let use_long = long_ttl.unwrap_or(false);
+    let write_ttl = if use_long { long } else { short };
+    let before = row.rates_for(current + conversation);
+    let after = row.rates_for(new_prefix + conversation);
+    let write_rate = if use_long {
+        after.write_long
+    } else {
+        after.write_short
+    };
+    let px = |n: u64, rate: u64| n as i128 * rate as i128;
+    let baseline = px(current + conversation, before.cache_read);
+    let steady = px(new_prefix + conversation, after.cache_read);
+    let first = if changed {
+        px(kept, after.cache_read) + px(rewritten, write_rate)
+    } else {
+        steady
+    };
+    let extra = first - baseline;
+    let saving = baseline - steady;
+    let break_even_turns = if !changed {
+        None
+    } else if extra <= 0 {
+        Some(1)
+    } else if saving <= 0 {
+        None
+    } else {
+        u64::try_from(1 + (extra + saving - 1) / saving).ok()
+    };
+
+    let mut turns = Vec::with_capacity(horizon as usize);
+    let mut cumulative: i128 = 0;
+    for t in 1..=horizon {
+        let cost = if t == 1 { first } else { steady };
+        cumulative += cost - baseline;
+        let changing = t == 1 && changed;
+        turns.push(CacheSimTurn {
+            turn: t,
+            baseline_cost_usd: round6(usd(baseline)),
+            modified_cost_usd: round6(usd(cost)),
+            cumulative_delta_usd: round6(usd(cumulative)),
+            cache_read: if changing {
+                kept
+            } else {
+                new_prefix + conversation
+            },
+            cache_write: if changing { rewritten } else { 0 },
+        });
+    }
+
+    let per_m = |micro: u64| micro as f64 / 1e6;
+    let (prices_url, caching_url) = row.provider.sources();
+    let mut assumptions = vec![
+        if row.provider.lifetimes_stated() {
+            format!(
+                "Prices: {} at ${}/MTok input, ${}/MTok cache reads and ${}/MTok for {} cache writes ({prices_url} and {caching_url}, read {}).",
+                row.model,
+                per_m(after.input),
+                per_m(after.cache_read),
+                per_m(write_rate),
+                ttl_words(write_ttl),
+                cache_prices::PRICES_ACCESSED
+            )
+        } else {
+            format!(
+                "Prices: {} at ${}/MTok input and ${}/MTok cache reads; the provider states no cache-write price, so a write costs the input rate and no lifetime applies ({prices_url} and {caching_url}, read {}).",
+                row.model,
+                per_m(after.input),
+                per_m(after.cache_read),
+                cache_prices::PRICES_ACCESSED
+            )
+        },
+        "One API call per turn reads the whole prefix and the conversation; a turn of several calls reads them several times, and so breaks even in fewer turns.".to_string(),
+        "The cache stays warm between turns (no expiry with or without the change), and each turn's new tokens are the same either way, so they are left out.".to_string(),
+        format!(
+            "The request is taken in Anthropic's documented order, tools, then system, then messages: a change writes its own part and every later part again, the {conversation} conversation tokens included, and the earlier parts stay cached only if the agent puts a cache breakpoint at the end of each."
+        ),
+    ];
+    if row.from != cache_prices::SINCE_EVER {
+        assumptions.push(format!(
+            "The rates are the ones in force from {} (UTC): the projection is priced as of today, the simulator having no call time.",
+            row.from
+        ));
+    }
+    match (req.layer.as_deref(), named) {
+        (Some(id), None) => assumptions.push(format!(
+            "{} is not in the context's breakdown: the change is taken to be at the start of the request, so all of it is written again.",
+            crate::sanitize::clean_trunc(id, 64)
+        )),
+        (None, _) => assumptions.push(
+            "No layer named: the change is taken to be at the start of the request, so all of it is written again.".to_string(),
+        ),
+        (Some(id), Some(_)) if !documented => assumptions.push(format!(
+            "Which part of the request Claude Code puts {id} in is not documented: it is taken to be in {group}."
+        )),
+        _ => {}
+    }
+    if long_ttl.is_none() && row.provider.lifetimes_stated() {
+        assumptions.push(format!(
+            "The lifetime of the session's cache writes is not reported: the rewrite is priced at the {} rate (an estimate).",
+            ttl_words(short)
+        ));
+    }
+    if row.provider.always_estimated() {
+        assumptions.push(
+            "OpenAI: the long-context threshold of the Standard table is not stated, so a prompt near it may be priced by the wrong row (an estimate)."
+                .to_string(),
+        );
+    }
+    if prefix.deferred > 0 {
+        assumptions.push(format!(
+            "The {} tokens of deferred tools are no part of the prefix (Anthropic: a discovered tool is appended to the messages).",
+            prefix.deferred
+        ));
+    }
+    assumptions.push(format!("The prefix: {}.", prefix.basis));
 
     let label = req
         .label
@@ -855,76 +1367,45 @@ pub fn simulate_manipulation(
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| {
-            if effective_delta < 0 {
-                format!("Trim {} prefix tokens", -effective_delta)
-            } else if effective_delta > 0 {
-                format!("Add {} prefix tokens", effective_delta)
+            let what = named.map(|(id, _)| format!(" of {id}")).unwrap_or_default();
+            if delta < 0 {
+                format!("Trim {} prefix tokens{what}", -delta)
+            } else if delta > 0 {
+                format!("Add {delta} prefix tokens{what}")
+            } else if changed {
+                format!("Edit{what} (same size)")
             } else {
                 "No prefix change (0 token delta)".to_string()
             }
         });
 
-    let baseline_read_cost =
-        current_prefix_tokens as f64 * price * CACHE_READ_MULTIPLIER / 1_000_000.0;
-    let new_write_cost = new_prefix_tokens as f64 * price * CACHE_WRITE_MULTIPLIER / 1_000_000.0;
-    let new_read_cost = new_prefix_tokens as f64 * price * CACHE_READ_MULTIPLIER / 1_000_000.0;
-
-    let turn1_net_delta = if effective_delta == 0 {
-        0.0
-    } else {
-        new_write_cost - baseline_read_cost
-    };
-    let one_turn_bust_cost_usd = round6(turn1_net_delta.max(0.0));
-    let per_turn_steady_savings_usd = round6(baseline_read_cost - new_read_cost);
-
-    // Exact integer-scaled break-even turn (avoids floating-point ceil drift).
-    let break_even_turns = if effective_delta < 0 {
-        let write_units = new_prefix_tokens as i128 * 125;
-        let base_read_units = current_prefix_tokens as i128 * 10;
-        let turn1_net_units = write_units - base_read_units;
-        let savings_units = (current_prefix_tokens - new_prefix_tokens) as i128 * 10;
-        if turn1_net_units <= 0 {
-            Some(1)
-        } else {
-            let extra_turns = (turn1_net_units + savings_units - 1) / savings_units;
-            u32::try_from(1 + extra_turns).ok()
-        }
-    } else {
-        None
-    };
-
-    let mut turns = Vec::with_capacity(horizon as usize);
-    let mut cumulative_delta = 0.0_f64;
-
-    for t in 1..=horizon {
-        let (modified_cost, cache_read, cache_write) = if t == 1 && effective_delta != 0 {
-            (new_write_cost, 0, new_prefix_tokens)
-        } else {
-            (new_read_cost, new_prefix_tokens, 0)
-        };
-        cumulative_delta += modified_cost - baseline_read_cost;
-        turns.push(CacheSimTurn {
-            turn: t,
-            baseline_cost_usd: round6(baseline_read_cost),
-            modified_cost_usd: round6(modified_cost),
-            cumulative_delta_usd: round6(cumulative_delta),
-            cache_read,
-            cache_write,
-        });
-    }
-
-    let net_savings_over_horizon_usd = round6(-cumulative_delta);
-
     CacheSimDoc {
         label,
-        current_prefix_tokens,
-        new_prefix_tokens,
-        delta_prefix_tokens: effective_delta,
-        one_turn_bust_cost_usd,
-        per_turn_steady_savings_usd,
+        layer: named.map(|(id, _)| id.clone()),
+        group: group.to_string(),
+        current_prefix_tokens: current,
+        new_prefix_tokens: new_prefix,
+        delta_prefix_tokens: delta,
+        conversation_tokens: conversation,
+        kept_cached_tokens: if changed {
+            kept
+        } else {
+            new_prefix + conversation
+        },
+        rewritten_tokens: rewritten,
+        priced_as: row.model.to_string(),
+        input_price_per_m: per_m(after.input),
+        read_price_per_m: per_m(after.cache_read),
+        write_price_per_m: per_m(write_rate),
+        write_ttl_seconds: write_ttl,
+        one_turn_bust_cost_usd: round6(usd(extra.max(0))),
+        per_turn_steady_savings_usd: round6(usd(saving)),
         break_even_turns,
-        net_savings_over_horizon_usd,
+        net_savings_over_horizon_usd: round6(usd(-cumulative)),
         turns,
+        assumptions,
+        estimated: (long_ttl.is_none() && row.provider.lifetimes_stated())
+            || row.provider.always_estimated(),
     }
 }
 
@@ -932,6 +1413,333 @@ pub fn simulate_manipulation(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn priced(model: &str) -> Pricing {
+        let p = Pricing::of(Some(model));
+        assert!(p.row.is_some(), "{model} is priced");
+        p
+    }
+
+    /// The fixture call of `web/e2e/tokens-agent.py`: Claude reports 9,000 read, 200 written and 5
+    /// uncached. The inspector shows exactly those (no write imputed from a hit), and the next call's
+    /// 9,200 / 0 / 3. The writes' lifetime is not reported, so their cost is an estimate.
+    #[test]
+    fn the_9000_200_5_call_shows_the_numbers_claude_reported() {
+        let view = json!({"series": [
+            {"n": 1, "turn": 1, "call": 1, "t": 1_000, "total": 9_205, "cache_read": 9_000,
+             "cache_write": 200, "cache_write_1h": null, "uncached": 5, "trimmed": false, "end": false},
+            {"n": 2, "turn": 1, "call": 2, "t": 2_000, "total": 9_203, "cache_read": 9_200,
+             "cache_write": 0, "cache_write_1h": null, "uncached": 3, "trimmed": false, "end": true}
+        ]});
+        let doc = analyze_context_view(
+            "s",
+            "claude",
+            Some("claude-haiku-5-5"),
+            &view,
+            &[],
+            &priced("claude-haiku-5-5"),
+        );
+        let e = &doc.events;
+        assert_eq!(
+            (
+                e[0].cache_read,
+                e[0].cache_write,
+                e[0].uncached_input,
+                e[0].cache_write_1h
+            ),
+            (Some(9_000), Some(200), Some(5), None)
+        );
+        assert_eq!(e[0].kind, "cache_hit");
+        assert_eq!(
+            (e[1].cache_read, e[1].cache_write, e[1].uncached_input),
+            (Some(9_200), Some(0), Some(3))
+        );
+        // 200 tokens at Haiku 5.5's 5-minute write price ($0.125/MTok), the lifetime assumed
+        assert_eq!(e[0].write_cost_usd, Some(0.000025));
+        assert!(e[0].cost_estimated);
+        assert_eq!(
+            (e[1].write_cost_usd, e[1].cost_estimated),
+            (Some(0.0), false)
+        );
+        assert_eq!(
+            e[0].ttl_seconds, None,
+            "the lifetime of the writes is not reported"
+        );
+        let s = &doc.summary;
+        assert_eq!(
+            (s.total_cache_read, s.total_cache_write),
+            (Some(18_200), Some(200))
+        );
+        assert_eq!(s.hit_ratio, Some(0.9887));
+    }
+
+    /// An agent that reports no cache writes (Codex's thread usage without the field): its writes
+    /// are unknown on every call, warm-up and bust included, never "the rest of the input", and
+    /// every cost that needs them is unknown too; what the reads saved is still priced.
+    #[test]
+    fn unreported_writes_stay_unknown_and_are_never_charged() {
+        let view = json!({"points": [
+            { "turn": 1, "ts_ms": 1_000, "total": 25_000, "cache_read": 0 },
+            { "turn": 2, "ts_ms": 10_000, "total": 30_000, "cache_read": 24_000 },
+            { "turn": 3, "ts_ms": 20_000, "total": 32_000, "cache_read": 8_000 }
+        ]});
+        let doc = analyze_context_view(
+            "s",
+            "codex",
+            Some("gpt-6.2-astra"),
+            &view,
+            &[],
+            &priced("gpt-6.2-astra"),
+        );
+        let kinds: Vec<&str> = doc.events.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["cache_warm", "cache_hit", "prefix_bust"]);
+        for e in &doc.events {
+            assert_eq!(
+                (e.cache_write, e.uncached_input, e.write_cost_usd),
+                (None, None, None),
+                "{e:?}"
+            );
+        }
+        let s = &doc.summary;
+        assert_eq!((s.total_cache_write, s.calls_with_writes), (None, 0));
+        assert_eq!(
+            (s.write_premium_usd, s.net_benefit_usd, s.rewrite_cost_usd),
+            (None, None, None)
+        );
+        // 32,000 reads x ($8.00 - $0.40)/MTok, an OpenAI estimate
+        assert_eq!(s.read_savings_usd, Some(0.2432));
+        assert!(s.costs_estimated);
+    }
+
+    #[test]
+    fn the_hit_ratio_is_token_weighted() {
+        let view = json!({"points": [
+            { "turn": 1, "total": 1_000, "cache_read": 0 },
+            { "turn": 2, "total": 100_000, "cache_read": 99_000 }
+        ]});
+        let doc = analyze_context_view("s", "claude", None, &view, &[], &Pricing::of(None));
+        // a mean of the two per-call ratios would say 49.5%
+        assert_eq!(doc.summary.hit_ratio, Some(0.9802));
+        assert_eq!(doc.summary.latest_hit_ratio, Some(0.99));
+    }
+
+    /// Net cache benefit = what the reads saved against uncached input less what the writes cost
+    /// above it, each write at the price of the lifetime Claude reported (here one hour, 2x).
+    #[test]
+    fn the_net_benefit_is_read_savings_less_the_write_premium() {
+        let view = json!({"series": [
+            {"n": 1, "turn": 1, "t": 1_000, "total": 53_425, "cache_read": 16_484,
+             "cache_write": 36_939, "cache_write_1h": 36_939, "uncached": 2}
+        ]});
+        let doc = analyze_context_view(
+            "s",
+            "claude",
+            Some("claude-sonnet-5"),
+            &view,
+            &[],
+            &priced("claude-sonnet-5"),
+        );
+        let s = &doc.summary;
+        // 16,484 x ($2.00 - $0.20) and 36,939 x ($4.00 - $2.00), per million tokens
+        assert_eq!(s.read_savings_usd, Some(0.029671));
+        assert_eq!(s.write_premium_usd, Some(0.073878));
+        assert_eq!(s.net_benefit_usd, Some(-0.044207));
+        assert!(!s.costs_estimated);
+        assert_eq!(doc.events[0].write_cost_usd, Some(0.147756));
+        assert_eq!(
+            (doc.events[0].ttl_seconds, s.ttl_seconds),
+            (Some(3_600), Some(3_600))
+        );
+    }
+
+    fn two_calls(gap_ms: u64, split: Value) -> Value {
+        let h1 = |w: u64| match &split {
+            Value::Bool(true) => json!(w),
+            Value::Bool(false) => json!(0),
+            _ => Value::Null,
+        };
+        json!({"points": [
+            { "n": 1, "turn": 1, "ts_ms": 1_000, "total": 50_000, "cache_read": 40_000,
+              "cache_write": 5_000, "cache_write_1h": h1(5_000), "uncached": 5_000 },
+            { "n": 2, "turn": 2, "ts_ms": 1_000 + gap_ms, "total": 52_000, "cache_read": 1_000,
+              "cache_write": 50_000, "cache_write_1h": h1(50_000), "uncached": 1_000 }
+        ]})
+    }
+
+    /// The lifetime follows the reported split: a 6-minute pause expires 5-minute entries, not
+    /// 1-hour ones; with no split reported an expiry cannot be told from a prefix change.
+    #[test]
+    fn the_ttl_follows_the_reported_write_split() {
+        let six_min = 360_000;
+        let analyze =
+            |v: &Value| analyze_context_view("s", "claude", None, v, &[], &Pricing::of(None));
+        let five = analyze(&two_calls(six_min, json!(false)));
+        assert_eq!(five.events[1].kind, "ttl_expired");
+        assert_eq!(five.summary.ttl_seconds, Some(300));
+        let hour = analyze(&two_calls(six_min, json!(true)));
+        assert_eq!(hour.events[1].kind, "prefix_bust");
+        assert!(!hour.events[1].detail.contains("not reported"));
+        assert_eq!(hour.summary.ttl_seconds, Some(3_600));
+        let unknown = analyze(&two_calls(six_min, Value::Null));
+        assert_eq!(unknown.events[1].kind, "prefix_bust");
+        assert!(
+            unknown.events[1].detail.contains("lifetime not reported"),
+            "{}",
+            unknown.events[1].detail
+        );
+        assert_eq!(unknown.summary.ttl_seconds, None);
+        // the live session of 2026-11-28 (1-hour writes): after a 6-minute pause the next turn
+        // read 186,862 and wrote 705, a hit
+        let live = json!({"points": [
+            { "turn": 1, "ts_ms": 1_000, "total": 200_000, "cache_read": 186_000, "cache_write": 13_000,
+              "cache_write_1h": 13_000, "uncached": 1_000 },
+            { "turn": 2, "ts_ms": 361_000, "total": 187_571, "cache_read": 186_862, "cache_write": 705,
+              "cache_write_1h": 705, "uncached": 4 }
+        ]});
+        assert_eq!(analyze(&live).events[1].kind, "cache_hit");
+    }
+
+    fn claude_breakdown(read: u64) -> Value {
+        json!({
+            "origins": { "categories": "agent" },
+            "latest": { "categories": [
+                { "id": "system_prompt", "name": "System prompt", "tokens": 3_000, "kind": "used" },
+                { "id": "system_tools", "name": "System tools", "tokens": 12_000, "kind": "used" },
+                { "id": "mcp_tools", "name": "MCP tools", "tokens": 5_000, "kind": "used" },
+                { "id": "mcp_tools_deferred", "name": "MCP tools (deferred)", "tokens": 6_900, "kind": "deferred" },
+                { "id": "messages", "name": "Messages", "tokens": 12_000, "kind": "used" },
+                { "id": "free_space", "name": "Free space", "tokens": 168_000, "kind": "free" }
+            ]},
+            "series": [{ "n": 1, "turn": 1, "total": 32_000, "cache_read": read }]
+        })
+    }
+
+    /// Deferred MCP tools are listed, as Claude Code lists them, but no part of the prefix (nor of
+    /// the layers' shares), as Anthropic documents.
+    #[test]
+    fn deferred_tools_are_no_part_of_the_prefix() {
+        let doc = analyze_context_view(
+            "s",
+            "claude",
+            None,
+            &claude_breakdown(20_000),
+            &[],
+            &Pricing::of(None),
+        );
+        assert_eq!(
+            (doc.summary.prefix_tokens, doc.summary.deferred_tokens),
+            (20_000, 6_900)
+        );
+        let bp = |id: &str| doc.breakpoints.iter().find(|b| b.id == id).unwrap().clone();
+        let d = bp("mcp_tools_deferred");
+        assert_eq!(
+            (d.status.as_str(), d.in_prefix, d.share_pct),
+            ("deferred", false, 0.0)
+        );
+        assert_eq!(bp("system_tools").share_pct, 37.5);
+        assert!(!bp("messages").in_prefix);
+        let sim = SimPrefix::of_view(&claude_breakdown(20_000));
+        assert_eq!(
+            (sim.tokens(), sim.conversation, sim.deferred),
+            (20_000, 12_000, 6_900)
+        );
+        // in the request order: tools before the system prompt
+        let ids: Vec<&str> = sim.layers.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["system_tools", "mcp_tools", "system_prompt"]);
+    }
+
+    /// A layer's status only where the latest call's totals decide it.
+    #[test]
+    fn layer_status_is_given_only_where_the_totals_decide_it() {
+        let status = |read: u64| {
+            let doc = analyze_context_view(
+                "s",
+                "claude",
+                None,
+                &claude_breakdown(read),
+                &[],
+                &Pricing::of(None),
+            );
+            doc.breakpoints
+                .iter()
+                .map(|b| (b.id.clone(), b.status.clone()))
+                .collect::<Vec<_>>()
+        };
+        let all = |read: u64, want: &str| {
+            for (id, st) in status(read) {
+                let expect = match id.as_str() {
+                    "mcp_tools_deferred" => "deferred",
+                    "messages" => "volatile",
+                    _ => want,
+                };
+                assert_eq!(st, expect, "{id} at read {read}");
+            }
+        };
+        all(0, "uncached");
+        all(20_000, "cached");
+        all(25_000, "cached");
+        all(10_000, "partial");
+        let no_read = json!({"latest": {"categories": [{"id": "system_prompt", "tokens": 100, "kind": "used"}]},
+            "series": [{"turn": 1, "total": 500, "cache_read": null}]});
+        let doc = analyze_context_view("s", "qwen", None, &no_read, &[], &Pricing::of(None));
+        assert_eq!(doc.breakpoints[0].status, "unmeasured");
+        assert_eq!(doc.events[0].kind, "unreported");
+    }
+
+    #[test]
+    fn an_edit_that_misses_the_cached_prefix_is_said_to_keep_it() {
+        // an MCP server switched off whose tools are deferred (not in the prefix): the next call reads
+        // back everything the previous one left cached, and writes only what is new
+        let view = json!({
+            "origins": { "categories": "agent" },
+            "latest": { "categories": [
+                { "id": "system_prompt", "label": "System Prompt", "tokens": 6000, "source": "measured" },
+                { "id": "messages", "label": "Messages", "tokens": 16000, "source": "measured" }
+            ] },
+            "points": [
+                { "turn": 1, "ts_ms": 1_000, "total": 20_000, "cache_read": 0, "cache_write": 20_000, "cache_write_1h": 20_000 },
+                { "turn": 2, "ts_ms": 30_000, "total": 22_002, "cache_read": 20_000, "cache_write": 2_000, "cache_write_1h": 2_000 },
+                { "turn": 3, "ts_ms": 60_000, "total": 23_002, "cache_read": 22_000, "cache_write": 1_000, "cache_write_1h": 1_000 },
+                { "turn": 4, "ts_ms": 90_000, "total": 24_002, "cache_read": 23_000, "cache_write": 1_000, "cache_write_1h": 1_000 }
+            ]
+        });
+        let versions = vec![
+            json!({ "n": 1, "at_turn": 0, "reason": "start", "summary": "as started" }),
+            json!({ "version": 2, "turn": 3, "summary": "-1 MCP", "changes": { "mcp_off": ["figma"] } }),
+        ];
+        let doc = analyze_context_view(
+            "s",
+            "claude",
+            Some("claude-sonnet-5"),
+            &view,
+            &versions,
+            &priced("claude-sonnet-5"),
+        );
+        let ev = &doc.events[2];
+        assert_eq!(ev.kind, "mcp_toggle");
+        assert_eq!(ev.prefix_kept, Some(true));
+        assert_eq!(ev.detail, "-1 MCP · prefix kept (22000 of 23002 read)");
+        // the version still names the layer it edited
+        assert!(ev.shifted_layers.contains(&"mcp_tools".to_string()));
+
+        // the same edit, the read not reported: its effect is not known
+        let mut unreported = view.clone();
+        unreported["points"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("cache_read");
+        let doc = analyze_context_view(
+            "s",
+            "claude",
+            Some("claude-sonnet-5"),
+            &unreported,
+            &versions,
+            &priced("claude-sonnet-5"),
+        );
+        assert_eq!(doc.events[2].kind, "mcp_toggle");
+        assert_eq!(doc.events[2].prefix_kept, None);
+        assert_eq!(doc.events[2].detail, "-1 MCP");
+    }
 
     #[test]
     fn classifies_warm_hit_bust_ttl_edits_and_compaction() {
@@ -948,51 +1756,43 @@ mod tests {
                     { "id": "free_space", "label": "Free", "tokens": 150000, "kind": "free" }
                 ]
             },
+            // every write with the 5-minute lifetime (`cache_write_1h: 0`)
             "points": [
-                // seq 0: initial warm
-                { "turn": 1, "ts_ms": 1_000, "total": 25_000, "cache_read": 0 },
-                // seq 1: steady cache hit
-                { "turn": 2, "ts_ms": 30_000, "total": 30_000, "cache_read": 25_000 },
-                // seq 2: MCP toggle via version horizon v2
-                { "turn": 3, "ts_ms": 60_000, "total": 28_000, "cache_read": 12_000 },
-                // seq 3: prompt patch via version horizon v3
-                { "turn": 4, "ts_ms": 90_000, "total": 31_000, "cache_read": 4_000 },
-                // seq 4: warm hit back up
-                { "turn": 5, "ts_ms": 120_000, "total": 40_000, "cache_read": 31_000 },
-                // seq 5: compaction trim (>15% drop)
-                { "turn": 6, "ts_ms": 150_000, "total": 24_000, "cache_read": 18_000 },
-                // seq 6: TTL expired (>300_000 ms gap and >40% cache_read drop)
-                { "turn": 7, "ts_ms": 500_000, "total": 28_000, "cache_read": 2_000 },
-                // seq 7: recovered hit
-                { "turn": 8, "ts_ms": 530_000, "total": 34_000, "cache_read": 28_000 },
-                // seq 8: unexplained prefix bust (prev > 2000 and <65% retained)
-                { "turn": 9, "ts_ms": 560_000, "total": 36_000, "cache_read": 10_000 }
+                { "turn": 1, "ts_ms": 1_000, "total": 25_000, "cache_read": 0, "cache_write": 25_000, "cache_write_1h": 0 },
+                { "turn": 2, "ts_ms": 30_000, "total": 30_000, "cache_read": 25_000, "cache_write": 5_000, "cache_write_1h": 0 },
+                { "turn": 3, "ts_ms": 60_000, "total": 28_000, "cache_read": 12_000, "cache_write": 16_000, "cache_write_1h": 0 },
+                { "turn": 4, "ts_ms": 90_000, "total": 31_000, "cache_read": 4_000, "cache_write": 27_000, "cache_write_1h": 0 },
+                { "turn": 5, "ts_ms": 120_000, "total": 40_000, "cache_read": 31_000, "cache_write": 9_000, "cache_write_1h": 0 },
+                // compaction trim (more than a seventh fewer tokens)
+                { "turn": 6, "ts_ms": 150_000, "total": 24_000, "cache_read": 18_000, "cache_write": 6_000, "cache_write_1h": 0 },
+                // 350 s idle, beyond the 5-minute lifetime, and the read dropped below 60%
+                { "turn": 7, "ts_ms": 500_000, "total": 28_000, "cache_read": 2_000, "cache_write": 26_000, "cache_write_1h": 0 },
+                { "turn": 8, "ts_ms": 530_000, "total": 34_000, "cache_read": 28_000, "cache_write": 6_000, "cache_write_1h": 0 },
+                // an unexplained prefix bust (more than 2,000 read before, under 65% now)
+                { "turn": 9, "ts_ms": 560_000, "total": 36_000, "cache_read": 10_000, "cache_write": 26_000, "cache_write_1h": 0 }
             ]
         });
-
         let versions = vec![
             json!({ "n": 1, "at_turn": 0, "reason": "start", "summary": "as started" }),
             json!({ "version": 2, "turn": 3, "summary": "Disabled github MCP server", "changes": { "mcp_off": ["github"] } }),
             json!({ "version": 3, "turn": 4, "summary": "Patched system prompt +2 lines", "changes": { "system_prompt": { "mode": "append", "lines": 2 } } }),
         ];
-
         let doc = analyze_context_view(
             "sess-1",
             "claude",
             Some("claude-sonnet-4-6"),
             &view,
             &versions,
-            3.0,
+            &priced("claude-sonnet-4-6"),
         );
-
-        assert_eq!(doc.session_id, "sess-1");
-        assert_eq!(doc.agent, "claude");
-        assert_eq!(doc.model.as_deref(), Some("claude-sonnet-4-6"));
-
+        assert_eq!(
+            (doc.session_id.as_str(), doc.agent.as_str()),
+            ("sess-1", "claude")
+        );
         let kinds: Vec<&str> = doc.events.iter().map(|e| e.kind.as_str()).collect();
         assert_eq!(
             kinds,
-            vec![
+            [
                 "cache_warm",
                 "cache_hit",
                 "mcp_toggle",
@@ -1004,43 +1804,55 @@ mod tests {
                 "prefix_bust",
             ]
         );
-
-        // Verify warm has cache_write but no bust_cost_usd.
-        assert_eq!(doc.events[0].cache_write, 25_000);
-        assert_eq!(doc.events[0].bust_cost_usd, None);
-
-        // Verify steady hit has 0 cache_write and no bust_cost_usd.
-        assert_eq!(doc.events[1].cache_write, 0);
-        assert_eq!(doc.events[1].bust_cost_usd, None);
-
-        // Verify version alignment and shifted_layers.
         assert_eq!(doc.events[2].version, Some(2));
         assert!(doc.events[2]
             .shifted_layers
             .contains(&"mcp_tools".to_string()));
-        assert_eq!(doc.events[2].cache_write, 16_000);
-        assert!(doc.events[2].bust_cost_usd.unwrap() > 0.0);
-
+        // 12,000 read after 25,000 read and 5,000 written: the edit reached the cached prefix
+        assert_eq!(doc.events[2].prefix_kept, Some(false));
+        assert!(
+            doc.events[2].detail.ends_with("16000 written again"),
+            "{}",
+            doc.events[2].detail
+        );
+        assert_eq!(doc.events[3].prefix_kept, Some(false));
+        // only an edit horizon says whether the prefix was kept
+        assert!(doc
+            .events
+            .iter()
+            .enumerate()
+            .all(|(i, e)| i == 2 || i == 3 || e.prefix_kept.is_none()));
         assert_eq!(doc.events[3].version, Some(3));
         assert!(doc.events[3]
             .shifted_layers
             .contains(&"system_prompt".to_string()));
+        // a bust says how much dropped, not which layer changed: none is named
+        assert!(doc.events[8].shifted_layers.is_empty());
+        assert!(doc.events.iter().all(|e| e.ttl_seconds == Some(300)));
 
-        // Verify summary counters.
-        assert_eq!(doc.summary.total_calls, 9);
-        assert_eq!(doc.summary.bust_count, 1);
-        assert_eq!(doc.summary.ttl_expiry_count, 1);
-        assert_eq!(doc.summary.edit_horizon_count, 2);
-        assert_eq!(doc.summary.ttl_seconds, 300);
+        let s = &doc.summary;
+        assert_eq!(
+            (
+                s.total_calls,
+                s.bust_count,
+                s.ttl_expiry_count,
+                s.edit_horizon_count
+            ),
+            (9, 1, 1, 2)
+        );
+        assert_eq!(
+            (s.total_cache_read, s.total_cache_write),
+            (Some(130_000), Some(146_000))
+        );
+        assert_eq!(s.hit_ratio, Some(0.471));
+        // Sonnet 4.6: input $3, 5-minute writes $3.75, reads $0.30 per million tokens
+        assert_eq!(s.read_savings_usd, Some(0.351));
+        assert_eq!(s.write_premium_usd, Some(0.1095));
+        assert_eq!(s.net_benefit_usd, Some(0.2415));
+        // the writes of the five calls after a disruption (101,000 tokens) at $3.75
+        assert_eq!(s.rewrite_cost_usd, Some(0.37875));
+        assert!(!s.costs_estimated);
 
-        // Verify saved USD = total_cache_read * 3.0 * 0.90 / 1e6.
-        let expected_cache_read: u64 =
-            25_000 + 12_000 + 4_000 + 31_000 + 18_000 + 2_000 + 28_000 + 10_000;
-        assert_eq!(doc.summary.total_cache_read, expected_cache_read);
-        let expected_saved = round6(expected_cache_read as f64 * 3.0 * 0.90 / 1_000_000.0);
-        assert_eq!(doc.summary.estimated_saved_usd, expected_saved);
-
-        // Verify breakpoints exclude free_space and mark mutable layers accurately.
         assert_eq!(doc.breakpoints.len(), 6);
         for bp in &doc.breakpoints {
             let expected_mutable = matches!(
@@ -1053,9 +1865,9 @@ mod tests {
                 bp.id
             );
         }
-        // Last event was prefix_bust with cache_read=10_000 (< system_prompt 12_000), so all prefix layers cascade-invalidated.
-        assert_eq!(doc.breakpoints[0].status, "invalidated");
-        assert_eq!(doc.breakpoints[1].status, "invalidated");
+        // the last call read 10,000 of the 25,000-token prefix: which layers, the totals cannot tell
+        assert_eq!(doc.breakpoints[0].status, "partial");
+        assert_eq!(doc.breakpoints[5].status, "volatile");
     }
 
     #[test]
@@ -1065,15 +1877,22 @@ mod tests {
                 { "turn": 1, "t": 1_700_000_000_000u64, "total": 20_000, "cache_read": 15_000 }
             ]
         });
-        let doc = analyze_context_view("sess-resumed", "claude", None, &view, &[], 0.0);
+        let doc = analyze_context_view(
+            "sess-resumed",
+            "claude",
+            None,
+            &view,
+            &[],
+            &Pricing::of(None),
+        );
         assert_eq!(doc.events.len(), 1);
         assert_eq!(doc.events[0].kind, "cache_hit");
-        assert_eq!(doc.events[0].hit_ratio, 0.75);
-        assert_eq!(doc.summary.latest_hit_ratio, 0.75);
+        assert_eq!(doc.events[0].hit_ratio, Some(0.75));
+        assert_eq!(doc.summary.latest_hit_ratio, Some(0.75));
     }
 
     #[test]
-    fn supports_series_and_embedded_versions_with_cascade_breakpoints() {
+    fn supports_series_and_embedded_versions_with_layer_statuses() {
         let view = json!({
             "latest": {
                 "categories": [
@@ -1088,7 +1907,7 @@ mod tests {
             ],
             "versions": []
         });
-        let doc = analyze_context_view("s2", "claude", None, &view, &[], 3.0);
+        let doc = analyze_context_view("s2", "claude", None, &view, &[], &Pricing::of(None));
         assert_eq!(doc.events[0].ts_ms, Some(1_700_000_000_000));
         assert_eq!(doc.events[1].kind, "cache_hit");
         assert_eq!(doc.breakpoints[0].status, "cached");
@@ -1097,112 +1916,71 @@ mod tests {
     }
 
     #[test]
-    fn simulate_trim_computes_exact_break_even_and_savings() {
-        // 100k prefix, trim 50k -> 50k prefix at $3/M:
-        // baseline read/turn = 100k * 3 * 0.10 / 1e6 = $0.030
-        // turn 1 write = 50k * 3 * 1.25 / 1e6 = $0.1875 -> bust delta = $0.1575
-        // steady read/turn = 50k * 3 * 0.10 / 1e6 = $0.015 -> steady savings = $0.015/turn
-        // break-even: 0.1575 / 0.015 = 10.5 -> 11 extra turns -> turn 12!
-        let req = CacheSimRequest {
-            delta_prefix_tokens: -50_000,
-            turns_ahead: Some(15),
-            label: Some("Disable unused MCPs".into()),
+    fn cold_start_and_partial_hit_say_only_what_the_totals_decide() {
+        let layers = json!([
+            { "id": "system_prompt", "label": "System", "tokens": 10_000 },
+            { "id": "mcp_tools", "label": "MCP", "tokens": 8_000 },
+            { "id": "messages", "label": "Messages", "tokens": 12_000 }
+        ]);
+        let statuses = |read: u64| {
+            let view = json!({ "latest": { "categories": layers }, "points": [{ "turn": 1, "total": 30_000, "cache_read": read }] });
+            analyze_context_view("s", "claude", None, &view, &[], &Pricing::of(None))
+                .breakpoints
+                .into_iter()
+                .map(|b| b.status)
+                .collect::<Vec<_>>()
         };
-        let sim = simulate_manipulation(100_000, 3.0, &req);
-
-        assert_eq!(sim.label, "Disable unused MCPs");
-        assert_eq!(sim.current_prefix_tokens, 100_000);
-        assert_eq!(sim.new_prefix_tokens, 50_000);
-        assert_eq!(sim.delta_prefix_tokens, -50_000);
-        assert_eq!(sim.one_turn_bust_cost_usd, 0.1575);
-        assert_eq!(sim.per_turn_steady_savings_usd, 0.015);
-        assert_eq!(sim.break_even_turns, Some(12));
-        assert_eq!(sim.turns.len(), 15);
-
-        // Turn 11 cumulative delta is still positive (+0.0075); Turn 12 crosses <= 0 (-0.0075).
-        assert!(sim.turns[10].cumulative_delta_usd > 0.0);
-        assert!(sim.turns[11].cumulative_delta_usd <= 0.0);
-        assert_eq!(sim.turns[0].cache_write, 50_000);
-        assert_eq!(sim.turns[0].cache_read, 0);
-        assert_eq!(sim.turns[1].cache_write, 0);
-        assert_eq!(sim.turns[1].cache_read, 50_000);
-
-        // Over 15 turns: 14 steady savings * 0.015 - 0.1575 = 0.210 - 0.1575 = $0.0525 net savings.
-        assert_eq!(sim.net_savings_over_horizon_usd, 0.0525);
-    }
-
-    #[test]
-    fn simulate_addition_never_breaks_even_and_clamps_horizon_and_default_price() {
-        let req = CacheSimRequest {
-            delta_prefix_tokens: 10_000,
-            turns_ahead: Some(999),
-            label: None,
-        };
-        // Price <= 0.0 defaults to 3.0; turns_ahead clamps to 50.
-        let sim = simulate_manipulation(40_000, 0.0, &req);
-        assert_eq!(sim.turns.len(), 50);
-        assert_eq!(sim.new_prefix_tokens, 50_000);
-        assert_eq!(sim.break_even_turns, None);
-        assert!(sim.per_turn_steady_savings_usd < 0.0);
-        assert!(sim.net_savings_over_horizon_usd < 0.0);
-        assert!(sim.label.contains("Add 10000"));
-    }
-
-    #[test]
-    fn simulate_total_trim_breaks_even_on_turn_one() {
-        let req = CacheSimRequest {
-            delta_prefix_tokens: -200_000,
-            turns_ahead: None, // defaults to 10
-            label: None,
-        };
-        let sim = simulate_manipulation(50_000, 3.0, &req);
-        assert_eq!(sim.turns.len(), 10);
-        assert_eq!(sim.new_prefix_tokens, 0);
-        assert_eq!(sim.delta_prefix_tokens, -50_000);
-        assert_eq!(sim.one_turn_bust_cost_usd, 0.0);
-        assert_eq!(sim.break_even_turns, Some(1));
-        assert!(sim.net_savings_over_horizon_usd > 0.0);
+        assert_eq!(statuses(0), ["uncached", "uncached", "volatile"]);
+        // 12,000 read of an 18,000-token prefix: part of it, whichever layers that is
+        assert_eq!(statuses(12_000), ["partial", "partial", "volatile"]);
     }
 
     #[test]
     fn serde_roundtrip_for_inspector_and_sim_docs() {
         let view = json!({
-            "points": [{ "turn": 1, "total": 10_000, "cache_read": 0 }],
+            "points": [{ "turn": 1, "total": 10_000, "cache_read": 0, "cache_write": 9_000, "cache_write_1h": 9_000 }],
             "latest": { "categories": [{ "id": "system_prompt", "label": "System", "tokens": 10_000 }] }
         });
-        let doc = analyze_context_view("s", "claude", Some("opus"), &view, &[], 15.0);
-        let json_str = serde_json::to_string(&doc).expect("serialize CacheInspectorDoc");
+        let doc = analyze_context_view(
+            "s",
+            "claude",
+            Some("claude-opus-5-5"),
+            &view,
+            &[],
+            &priced("claude-opus-5-5"),
+        );
         let back: CacheInspectorDoc =
-            serde_json::from_str(&json_str).expect("deserialize CacheInspectorDoc");
+            serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
         assert_eq!(doc, back);
-
         let sim = simulate_manipulation(
-            80_000,
-            3.0,
+            &SimPrefix::of_view(&view),
+            priced("claude-opus-5-5").row.unwrap(),
+            Some(true),
             &CacheSimRequest {
-                delta_prefix_tokens: -20_000,
+                delta_prefix_tokens: -2_000,
                 turns_ahead: Some(5),
                 label: None,
+                layer: None,
             },
         );
-        let sim_str = serde_json::to_string(&sim).expect("serialize CacheSimDoc");
-        let sim_back: CacheSimDoc =
-            serde_json::from_str(&sim_str).expect("deserialize CacheSimDoc");
-        assert_eq!(sim, sim_back);
+        let back: CacheSimDoc =
+            serde_json::from_str(&serde_json::to_string(&sim).unwrap()).unwrap();
+        assert_eq!(sim, back);
     }
 
     #[test]
-    fn handles_empty_view_small_prefix_threshold_and_explicit_compacted_flag() {
-        let empty = analyze_context_view("empty", "codex", None, &json!({}), &[], 3.0);
+    fn handles_empty_view_small_prefix_threshold_and_explicit_trim_flag() {
+        let empty =
+            analyze_context_view("empty", "codex", None, &json!({}), &[], &Pricing::of(None));
         assert_eq!(empty.summary.total_calls, 0);
-        assert_eq!(empty.summary.avg_hit_ratio, 0.0);
-        assert_eq!(empty.summary.latest_hit_ratio, 0.0);
-        assert_eq!(empty.summary.ttl_seconds, 300);
-        assert!(empty.events.is_empty());
-        assert!(empty.breakpoints.is_empty());
+        assert_eq!(
+            (empty.summary.hit_ratio, empty.summary.latest_hit_ratio),
+            (None, None)
+        );
+        assert_eq!(empty.summary.ttl_seconds, None);
+        assert!(empty.events.is_empty() && empty.breakpoints.is_empty());
 
-        // prev_cache_read <= 2000 should NOT classify as prefix_bust even if it drops to 0.
-        // explicit trimmed: true should classify as compaction_trim even with <15% drop.
+        // a previous read of 2,000 or less is no bust; an explicit `trimmed` is a compaction trim
         let view = json!({
             "points": [
                 { "turn": 1, "ts_ms": 1_000, "total": 2_000, "cache_read": 1_800 },
@@ -1210,10 +1988,9 @@ mod tests {
                 { "turn": 3, "ts_ms": 3_000, "total": 2_100, "cache_read": 500, "trimmed": true }
             ]
         });
-        let doc = analyze_context_view("edge", "claude", None, &view, &[], 3.0);
-        assert_eq!(doc.events[0].kind, "cache_hit");
-        assert_eq!(doc.events[1].kind, "cache_hit");
-        assert_eq!(doc.events[2].kind, "compaction_trim");
+        let doc = analyze_context_view("edge", "claude", None, &view, &[], &Pricing::of(None));
+        let kinds: Vec<&str> = doc.events.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, ["cache_hit", "cache_hit", "compaction_trim"]);
         assert_eq!(doc.summary.bust_count, 0);
     }
 
@@ -1235,65 +2012,27 @@ mod tests {
             "summary": "Disabled github MCP",
             "changes": { "mcp_off": ["github"] }
         })];
-
-        let doc = analyze_context_view("horizon", "claude", None, &view, &versions, 3.0);
+        let doc = analyze_context_view(
+            "horizon",
+            "claude",
+            None,
+            &view,
+            &versions,
+            &Pricing::of(None),
+        );
         assert_eq!(doc.events.len(), 6);
-        // Call n=5 (index 4) occurred BEFORE version v2 took effect; n=6 (index 5) gets it.
-        assert_eq!(doc.events[4].version, None);
-        assert_eq!(doc.events[4].kind, "cache_hit");
-        assert_eq!(doc.events[5].version, Some(2));
-        assert_eq!(doc.events[5].kind, "mcp_toggle");
+        assert_eq!(
+            (doc.events[4].version, doc.events[4].kind.as_str()),
+            (None, "cache_hit")
+        );
+        assert_eq!(
+            (doc.events[5].version, doc.events[5].kind.as_str()),
+            (Some(2), "mcp_toggle")
+        );
     }
 
     #[test]
-    fn token_accounting_sums_to_total_across_warm_hit_and_bust() {
-        let view = json!({
-            "points": [
-                // warm (no explicit cache_write)
-                { "turn": 1, "ts_ms": 1_000, "total": 25_000, "cache_read": 0 },
-                // hit (no explicit cache_write)
-                { "turn": 2, "ts_ms": 10_000, "total": 30_000, "cache_read": 24_000 },
-                // bust (no explicit cache_write)
-                { "turn": 3, "ts_ms": 20_000, "total": 32_000, "cache_read": 8_000 },
-                // hit with explicit cache_write within non_cached
-                { "turn": 4, "ts_ms": 30_000, "total": 35_000, "cache_read": 20_000, "cache_write": 10_000 },
-                // bust with oversized explicit cache_write (clamped to non_cached)
-                { "turn": 5, "ts_ms": 40_000, "total": 36_000, "cache_read": 6_000, "cache_write": 99_000 }
-            ]
-        });
-
-        let doc = analyze_context_view("acct", "claude", None, &view, &[], 3.0);
-        assert_eq!(doc.events[0].kind, "cache_warm");
-        assert_eq!(doc.events[0].cache_write, 25_000);
-        assert_eq!(doc.events[0].uncached_input, 0);
-
-        assert_eq!(doc.events[1].kind, "cache_hit");
-        assert_eq!(doc.events[1].cache_write, 0);
-        assert_eq!(doc.events[1].uncached_input, 6_000);
-
-        assert_eq!(doc.events[2].kind, "prefix_bust");
-        assert_eq!(doc.events[2].cache_write, 24_000);
-        assert_eq!(doc.events[2].uncached_input, 0);
-
-        assert_eq!(doc.events[3].cache_write, 10_000);
-        assert_eq!(doc.events[3].uncached_input, 5_000);
-
-        assert_eq!(doc.events[4].cache_write, 30_000);
-        assert_eq!(doc.events[4].uncached_input, 0);
-
-        for ev in &doc.events {
-            assert_eq!(
-                ev.cache_read + ev.cache_write + ev.uncached_input,
-                ev.total_tokens,
-                "token invariant failed on seq {} ({})",
-                ev.seq,
-                ev.kind
-            );
-        }
-    }
-
-    #[test]
-    fn unmeasured_and_cold_repeat_calls_are_never_classified_as_cache_hit() {
+    fn unreported_and_cold_repeat_calls_are_never_classified_as_cache_hit() {
         let unmeasured_view = json!({
             "points": [
                 { "turn": 1, "ts_ms": 1_000, "total": 12_000, "cache_read": null },
@@ -1301,18 +2040,26 @@ mod tests {
                 { "turn": 3, "ts_ms": 20_000, "total": 16_000 }
             ]
         });
-        let unmeasured_doc =
-            analyze_context_view("unmeasured", "codex", None, &unmeasured_view, &[], 3.0);
-        assert_eq!(unmeasured_doc.events.len(), 3);
-        for ev in &unmeasured_doc.events {
-            assert_eq!(ev.kind, "cache_warm");
-            assert!(
-                ev.detail.to_ascii_lowercase().contains("unmeasured"),
-                "expected unmeasured detail, got {:?}",
-                ev.detail
+        let doc = analyze_context_view(
+            "unmeasured",
+            "codex",
+            None,
+            &unmeasured_view,
+            &[],
+            &Pricing::of(None),
+        );
+        assert_eq!(doc.events.len(), 3);
+        for ev in &doc.events {
+            assert_eq!(ev.kind, "unreported");
+            assert_eq!(
+                (ev.cache_read, ev.hit_ratio, ev.delta_cached),
+                (None, None, None)
             );
-            assert_ne!(ev.kind, "cache_hit");
         }
+        assert_eq!(
+            (doc.summary.hit_ratio, doc.summary.total_cache_read),
+            (None, None)
+        );
 
         let cold_repeat_view = json!({
             "points": [
@@ -1321,75 +2068,15 @@ mod tests {
                 { "turn": 3, "ts_ms": 20_000, "total": 26_000, "cache_read": 0 }
             ]
         });
-        let cold_doc = analyze_context_view("cold", "claude", None, &cold_repeat_view, &[], 3.0);
-        assert_eq!(cold_doc.events.len(), 3);
-        for ev in &cold_doc.events {
-            assert_eq!(ev.kind, "cache_warm");
-            assert_ne!(ev.kind, "cache_hit");
-        }
-    }
-
-    #[test]
-    fn simulate_zero_delta_keeps_turn_one_warm_with_zero_penalty() {
-        let req = CacheSimRequest {
-            delta_prefix_tokens: 0,
-            turns_ahead: Some(8),
-            label: None,
-        };
-        let sim = simulate_manipulation(50_000, 3.0, &req);
-        assert_eq!(sim.current_prefix_tokens, 50_000);
-        assert_eq!(sim.new_prefix_tokens, 50_000);
-        assert_eq!(sim.delta_prefix_tokens, 0);
-        assert_eq!(sim.one_turn_bust_cost_usd, 0.0);
-        assert_eq!(sim.per_turn_steady_savings_usd, 0.0);
-        assert_eq!(sim.break_even_turns, None);
-        assert_eq!(sim.net_savings_over_horizon_usd, 0.0);
-        assert!(!sim.net_savings_over_horizon_usd.is_sign_negative());
-        assert_eq!(sim.turns.len(), 8);
-        for t in &sim.turns {
-            assert_eq!(t.modified_cost_usd, t.baseline_cost_usd);
-            assert_eq!(t.cumulative_delta_usd, 0.0);
-            assert_eq!(t.cache_write, 0);
-            assert_eq!(t.cache_read, 50_000);
-        }
-    }
-
-    #[test]
-    fn cold_start_and_partial_hit_reserve_volatile_for_turn_layers() {
-        let cold_view = json!({
-            "latest": {
-                "categories": [
-                    { "id": "system_prompt", "label": "System", "tokens": 10_000 },
-                    { "id": "mcp_tools", "label": "MCP", "tokens": 8_000 },
-                    { "id": "messages", "label": "Messages", "tokens": 12_000 }
-                ]
-            },
-            "points": [
-                { "turn": 1, "total": 30_000, "cache_read": 0 }
-            ]
-        });
-        let cold_doc = analyze_context_view("cold-bp", "claude", None, &cold_view, &[], 3.0);
-        assert_eq!(cold_doc.breakpoints[0].status, "uncached");
-        assert_eq!(cold_doc.breakpoints[1].status, "uncached");
-        assert_eq!(cold_doc.breakpoints[2].status, "volatile");
-
-        let partial_view = json!({
-            "latest": {
-                "categories": [
-                    { "id": "system_prompt", "label": "System", "tokens": 10_000 },
-                    { "id": "mcp_tools", "label": "MCP", "tokens": 8_000 },
-                    { "id": "messages", "label": "Messages", "tokens": 12_000 }
-                ]
-            },
-            "points": [
-                { "turn": 1, "total": 30_000, "cache_read": 12_000 }
-            ]
-        });
-        let partial_doc =
-            analyze_context_view("partial-bp", "claude", None, &partial_view, &[], 3.0);
-        assert_eq!(partial_doc.breakpoints[0].status, "cached");
-        assert_eq!(partial_doc.breakpoints[1].status, "uncached");
-        assert_eq!(partial_doc.breakpoints[2].status, "volatile");
+        let cold = analyze_context_view(
+            "cold",
+            "claude",
+            None,
+            &cold_repeat_view,
+            &[],
+            &Pricing::of(None),
+        );
+        assert!(cold.events.iter().all(|e| e.kind == "cache_warm"));
     }
 
     #[test]
@@ -1406,49 +2093,38 @@ mod tests {
             ]
         });
         let versions = vec![
-            // Pre-Turn-1 edit (at_point: 0) must not leak onto n = 2
-            json!({
-                "n": 1,
-                "reason": "apply",
-                "at_point": 0,
-                "changes": { "system_prompt": { "mode": "append" } },
-                "summary": "pre-start prompt tweak"
-            }),
-            // Two edits between n = 5 and n = 6 must both resolve onto n = 6, never spilling to n = 7
-            json!({
-                "n": 2,
-                "reason": "apply",
-                "at_point": 5,
-                "changes": { "mcp_off": ["github"] },
-                "summary": "disabled github MCP"
-            }),
-            json!({
-                "n": 3,
-                "reason": "apply",
-                "at_point": 5,
-                "changes": { "system_prompt": { "mode": "replace" } },
-                "summary": "trimmed system prompt"
-            }),
+            json!({ "n": 1, "reason": "apply", "at_point": 0, "changes": { "system_prompt": { "mode": "append" } }, "summary": "pre-start prompt tweak" }),
+            json!({ "n": 2, "reason": "apply", "at_point": 5, "changes": { "mcp_off": ["github"] }, "summary": "disabled github MCP" }),
+            json!({ "n": 3, "reason": "apply", "at_point": 5, "changes": { "system_prompt": { "mode": "replace" } }, "summary": "trimmed system prompt" }),
         ];
-
-        let doc = analyze_context_view("no-leak", "claude", None, &view, &versions, 3.0);
+        let doc = analyze_context_view(
+            "no-leak",
+            "claude",
+            None,
+            &view,
+            &versions,
+            &Pricing::of(None),
+        );
         assert_eq!(doc.events.len(), 7);
         assert_eq!(doc.events[0].kind, "cache_warm");
-        // n = 2 is a clean cache hit (pre-Turn-1 edit did not leak)
-        assert_eq!(doc.events[1].kind, "cache_hit");
-        assert_eq!(doc.events[1].version, None);
-        // n = 6 attributes latest version v3 with merged shifted layers from v2 + v3
-        assert_eq!(doc.events[5].kind, "prompt_patch");
-        assert_eq!(doc.events[5].version, Some(3));
+        assert_eq!(
+            (doc.events[1].kind.as_str(), doc.events[1].version),
+            ("cache_hit", None)
+        );
+        assert_eq!(
+            (doc.events[5].kind.as_str(), doc.events[5].version),
+            ("prompt_patch", Some(3))
+        );
         assert!(doc.events[5]
             .shifted_layers
             .contains(&"mcp_tools".to_string()));
         assert!(doc.events[5]
             .shifted_layers
             .contains(&"system_prompt".to_string()));
-        // n = 7 is a clean cache hit (v3 did not spill over)
-        assert_eq!(doc.events[6].kind, "cache_hit");
-        assert_eq!(doc.events[6].version, None);
+        assert_eq!(
+            (doc.events[6].kind.as_str(), doc.events[6].version),
+            ("cache_hit", None)
+        );
         assert_eq!(doc.summary.edit_horizon_count, 1);
     }
 
@@ -1460,9 +2136,382 @@ mod tests {
                 { "n": 2, "turn": 2, "ts_ms": 5_000, "total": 1_100, "cache_read": 0 }
             ]
         });
-        let doc = analyze_context_view("small-cold", "claude", None, &view, &[], 3.0);
-        assert_eq!(doc.events[0].kind, "cache_warm");
-        assert_eq!(doc.events[1].kind, "cache_warm");
-        assert_ne!(doc.events[1].kind, "cache_hit");
+        let doc =
+            analyze_context_view("small-cold", "claude", None, &view, &[], &Pricing::of(None));
+        assert_eq!(
+            (doc.events[0].kind.as_str(), doc.events[1].kind.as_str()),
+            ("cache_warm", "cache_warm")
+        );
+    }
+
+    /// A model the price table does not hold (Gemini, here) gets its token counts and no cost: no
+    /// other provider's multipliers are applied to it.
+    #[test]
+    fn an_unpriced_model_gets_counts_and_no_costs() {
+        let view = json!({"points": [
+            { "turn": 1, "total": 319_129, "cache_read": 270_204, "cache_write": null },
+            { "turn": 2, "total": 330_000, "cache_read": 300_000, "cache_write": 2_000 }
+        ]});
+        let doc = analyze_context_view(
+            "s",
+            "agy",
+            Some("glm-5.2"),
+            &view,
+            &[],
+            &Pricing::of(Some("glm-5.2")),
+        );
+        let s = &doc.summary;
+        assert_eq!(s.total_cache_read, Some(570_204));
+        assert_eq!(
+            (
+                s.read_savings_usd,
+                s.write_premium_usd,
+                s.net_benefit_usd,
+                s.rewrite_cost_usd
+            ),
+            (None, None, None, None)
+        );
+        assert!(doc.events.iter().all(|e| e.write_cost_usd.is_none()));
+        assert!(s
+            .pricing
+            .note
+            .as_deref()
+            .unwrap()
+            .contains("not in aura's price table"));
+    }
+
+    fn layered() -> SimPrefix {
+        SimPrefix {
+            layers: vec![
+                ("system_tools".into(), 12_000),
+                ("mcp_tools".into(), 8_000),
+                ("system_prompt".into(), 5_000),
+            ],
+            conversation: 20_000,
+            deferred: 0,
+            basis: "test".into(),
+        }
+    }
+
+    fn sim(
+        prefix: &SimPrefix,
+        model: &str,
+        long: Option<bool>,
+        delta: i64,
+        layer: Option<&str>,
+        turns: Option<u32>,
+    ) -> CacheSimDoc {
+        simulate_manipulation(
+            prefix,
+            priced(model).row.unwrap(),
+            long,
+            &CacheSimRequest {
+                delta_prefix_tokens: delta,
+                turns_ahead: turns,
+                label: None,
+                layer: layer.map(str::to_string),
+            },
+        )
+    }
+
+    /// A change of the system prompt keeps the tools before it cached and writes the prompt and the
+    /// conversation after it again; a change at the start of the request writes all of it again.
+    #[test]
+    fn a_change_rewrites_only_its_part_and_what_follows() {
+        // Sonnet 4.6: reads $0.30, 5-minute writes $3.75 per million tokens
+        let s = sim(
+            &layered(),
+            "claude-sonnet-4-6",
+            Some(false),
+            -2_000,
+            Some("system_prompt"),
+            None,
+        );
+        assert_eq!(
+            (s.group.as_str(), s.layer.as_deref()),
+            ("system", Some("system_prompt"))
+        );
+        assert_eq!(
+            (
+                s.current_prefix_tokens,
+                s.new_prefix_tokens,
+                s.delta_prefix_tokens
+            ),
+            (25_000, 23_000, -2_000)
+        );
+        assert_eq!(
+            (
+                s.kept_cached_tokens,
+                s.rewritten_tokens,
+                s.conversation_tokens
+            ),
+            (20_000, 23_000, 20_000)
+        );
+        // baseline: 45,000 read ($0.0135); the change: 20,000 read + 23,000 written ($0.09225)
+        assert_eq!(
+            (s.turns[0].baseline_cost_usd, s.turns[0].modified_cost_usd),
+            (0.0135, 0.09225)
+        );
+        assert_eq!(
+            (s.turns[0].cache_read, s.turns[0].cache_write),
+            (20_000, 23_000)
+        );
+        assert_eq!(s.one_turn_bust_cost_usd, 0.07875);
+        // 2,000 fewer tokens read each later turn: $0.0006
+        assert_eq!(s.per_turn_steady_savings_usd, 0.0006);
+        assert_eq!(s.break_even_turns, Some(133));
+        assert_eq!(s.turns.len(), 10);
+        assert_eq!(s.net_savings_over_horizon_usd, -0.07335);
+        assert!(!s.estimated);
+        // no layer named: the change is at the start, and all 43,000 tokens are written again
+        let start = sim(
+            &layered(),
+            "claude-sonnet-4-6",
+            Some(false),
+            -2_000,
+            None,
+            None,
+        );
+        assert_eq!(
+            (
+                start.group.as_str(),
+                start.kept_cached_tokens,
+                start.rewritten_tokens
+            ),
+            ("start", 0, 43_000)
+        );
+        assert_eq!(start.break_even_turns, Some(248));
+        assert!(start
+            .assumptions
+            .iter()
+            .any(|a| a.contains("No layer named")));
+        // an MCP tool is a tool: its change invalidates everything (Anthropic's rule)
+        let mcp = sim(
+            &layered(),
+            "claude-sonnet-4-6",
+            Some(false),
+            -8_000,
+            Some("mcp_tools"),
+            None,
+        );
+        assert_eq!(
+            (
+                mcp.group.as_str(),
+                mcp.kept_cached_tokens,
+                mcp.rewritten_tokens
+            ),
+            ("tools", 0, 37_000)
+        );
+    }
+
+    #[test]
+    fn the_rewrite_is_priced_at_the_sessions_write_lifetime() {
+        let hour = sim(
+            &layered(),
+            "claude-sonnet-4-6",
+            Some(true),
+            -2_000,
+            Some("system_prompt"),
+            None,
+        );
+        assert_eq!(
+            (hour.write_price_per_m, hour.write_ttl_seconds),
+            (6.0, 3_600)
+        );
+        assert!(!hour.estimated);
+        assert!(
+            hour.assumptions[0].contains("1-hour cache writes"),
+            "{}",
+            hour.assumptions[0]
+        );
+        let unknown = sim(
+            &layered(),
+            "claude-sonnet-4-6",
+            None,
+            -2_000,
+            Some("system_prompt"),
+            None,
+        );
+        assert_eq!(
+            (unknown.write_price_per_m, unknown.write_ttl_seconds),
+            (3.75, 300)
+        );
+        assert!(unknown.estimated);
+        assert!(unknown
+            .assumptions
+            .iter()
+            .any(|a| a.contains("not reported")));
+        // Opus 5.5 reads at 0.05x its input price
+        let opus = sim(
+            &layered(),
+            "claude-opus-5-5",
+            Some(true),
+            -2_000,
+            Some("system_prompt"),
+            None,
+        );
+        assert_eq!((opus.input_price_per_m, opus.read_price_per_m), (4.0, 0.2));
+    }
+
+    #[test]
+    fn the_projection_is_bounded_and_edge_cases_hold() {
+        // growth never breaks even, and the table stops at 50 turns
+        let grow = sim(
+            &layered(),
+            "claude-sonnet-4-6",
+            Some(false),
+            10_000,
+            None,
+            Some(999),
+        );
+        assert_eq!(grow.turns.len(), MAX_SIM_TURNS as usize);
+        assert_eq!(grow.break_even_turns, None);
+        assert!(grow.per_turn_steady_savings_usd < 0.0 && grow.net_savings_over_horizon_usd < 0.0);
+        // no change at all: nothing is written, nothing changes
+        let none = sim(
+            &layered(),
+            "claude-sonnet-4-6",
+            Some(false),
+            0,
+            None,
+            Some(8),
+        );
+        assert_eq!(
+            (
+                none.break_even_turns,
+                none.rewritten_tokens,
+                none.kept_cached_tokens
+            ),
+            (None, 0, 45_000)
+        );
+        assert!(none
+            .turns
+            .iter()
+            .all(|t| t.cumulative_delta_usd == 0.0 && t.cache_write == 0));
+        assert_eq!(none.label, "No prefix change (0 token delta)");
+        // an edit that keeps the size still writes its part again, and never pays back
+        let edit = sim(
+            &layered(),
+            "claude-sonnet-4-6",
+            Some(false),
+            0,
+            Some("system_prompt"),
+            None,
+        );
+        assert!(edit.one_turn_bust_cost_usd > 0.0);
+        assert_eq!(edit.break_even_turns, None);
+        // a trim cannot remove more than its layer holds
+        let all = sim(
+            &layered(),
+            "claude-sonnet-4-6",
+            Some(false),
+            -200_000,
+            Some("mcp_tools"),
+            None,
+        );
+        assert_eq!(
+            (all.delta_prefix_tokens, all.new_prefix_tokens),
+            (-8_000, 17_000)
+        );
+        // removing the whole prefix, with no conversation, pays back at once
+        let only = SimPrefix {
+            layers: vec![("mcp_tools".into(), 50_000)],
+            conversation: 0,
+            deferred: 0,
+            basis: "t".into(),
+        };
+        let gone = sim(
+            &only,
+            "claude-sonnet-4-6",
+            Some(false),
+            -200_000,
+            None,
+            None,
+        );
+        assert_eq!(
+            (gone.new_prefix_tokens, gone.break_even_turns),
+            (0, Some(1))
+        );
+    }
+
+    #[test]
+    fn without_a_breakdown_the_prefix_is_the_last_cache_read() {
+        let view = json!({"series": [
+            { "turn": 1, "total": 30_000, "cache_read": 18_000 },
+            { "turn": 2, "total": 35_000, "cache_read": 24_500 }
+        ]});
+        let p = SimPrefix::of_view(&view);
+        assert_eq!((p.tokens(), p.conversation), (24_500, 0));
+        assert!(p.basis.contains("last call's cache read"));
+        assert_eq!(SimPrefix::of_view(&json!({})).tokens(), 0);
+    }
+
+    /// Gemini 4 Carbon's price doubles on 2026-12-01 (Google's page): two otherwise equal calls,
+    /// one on each side, are each priced by the rates of their own day; a call with no epoch time
+    /// is priced by today's row.
+    #[test]
+    fn a_calls_prices_are_those_of_its_own_day() {
+        let day =
+            |ms: u64| json!({"turn": 1, "total": 1_000_000, "cache_read": 1_000_000, "t": ms});
+        let (nov_30, dec_1) = (1_796_040_000_000u64, 1_796_083_200_000u64);
+        let one = |ms: u64| {
+            let view = json!({"points": [day(ms)]});
+            let p = Pricing::of(Some("gemini-4-carbon-medium"));
+            analyze_context_view("s", "agy", Some("gemini-4-carbon-medium"), &view, &[], &p)
+                .summary
+                .read_savings_usd
+        };
+        // 1M tokens read: input less cache read, $2 - $0.10 before, $4 - $0.20 after
+        assert_eq!(one(nov_30), Some(1.9));
+        assert_eq!(one(dec_1), Some(3.8));
+        // both in one session: the sum of the two
+        let view = json!({"points": [day(nov_30), day(dec_1)]});
+        let p = Pricing::of(Some("gemini-4-carbon-medium"));
+        let doc = analyze_context_view("s", "agy", Some("gemini-4-carbon-medium"), &view, &[], &p);
+        assert_eq!(doc.summary.read_savings_usd, Some(5.7));
+        // a relative time (a small `t`) is not a date: today's row
+        let today = cache_prices::lookup("gemini-4-carbon").unwrap();
+        let rel = json!({"points": [day(5_000)]});
+        let doc = analyze_context_view("s", "agy", Some("gemini-4-carbon"), &rel, &[], &p);
+        let want = (today.rates.input - today.rates.cache_read) as f64 / 1e6;
+        assert_eq!(doc.summary.read_savings_usd, Some(want));
+    }
+
+    /// Google and xAI charge no write premium: an agent that reports writes (grok) shows a premium
+    /// of 0 and no estimate; the simulator says so instead of naming a lifetime.
+    #[test]
+    fn a_provider_without_a_write_price_has_no_premium_and_no_lifetime() {
+        let view = json!({"points": [
+            {"turn": 1, "total": 50_000, "cache_read": 0, "cache_write": 50_000, "uncached": 0}
+        ]});
+        let p = priced("grok-4.7");
+        let doc = analyze_context_view("s", "grok", Some("grok-4.7"), &view, &[], &p);
+        assert_eq!(doc.summary.write_premium_usd, Some(0.0));
+        assert!(!doc.summary.costs_estimated);
+        let row = p.row.unwrap();
+        let sim = simulate_manipulation(
+            &SimPrefix {
+                layers: vec![("prefix".to_string(), 20_000)],
+                conversation: 0,
+                deferred: 0,
+                basis: "test".to_string(),
+            },
+            row,
+            None,
+            &CacheSimRequest {
+                delta_prefix_tokens: -5_000,
+                turns_ahead: Some(3),
+                label: None,
+                layer: None,
+            },
+        );
+        assert!(!sim.estimated);
+        // the rewrite of 15,000 tokens is written at the input rate, $2/MTok
+        assert_eq!(sim.write_price_per_m, 2.0);
+        assert!(
+            sim.assumptions[0].contains("no cache-write price"),
+            "{:?}",
+            sim.assumptions
+        );
     }
 }

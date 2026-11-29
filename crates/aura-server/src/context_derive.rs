@@ -63,7 +63,8 @@ pub(crate) struct Tally {
     /// tool name -> characters of its calls and results
     by_tool: BTreeMap<String, u64>,
     ids: VecDeque<(String, String)>,
-    /// The last `usage` event's prompt (input + output tokens) when it carried no context size:
+    /// The last `usage` event's prompt (its uncached input, cache reads and writes, and output) when
+    /// it carried no context size:
     /// the agent's own count of what it sent, for an agent that reports no context total (Grok
     /// over ACP: `input` 83,420 for a "say ok" turn, `context_used` null).
     last_prompt: Option<u64>,
@@ -128,7 +129,14 @@ impl Tally {
                     // their sum): no stand-in
                     self.last_prompt = None;
                 } else if let Some(i) = e["input"].as_u64() {
-                    self.last_prompt = Some(i.saturating_add(e["output"].as_u64().unwrap_or(0)));
+                    // `input` is the uncached input: the prompt is it, what was read from and
+                    // written to the cache, and the output
+                    let n = |k: &str| e[k].as_u64().unwrap_or(0);
+                    self.last_prompt = Some(
+                        i.saturating_add(n("cache_read"))
+                            .saturating_add(n("cache_write"))
+                            .saturating_add(n("output")),
+                    );
                 }
             }
             // the agent replaced its history with a summary: what was counted is gone
@@ -372,7 +380,7 @@ pub(crate) fn merge(
             s.total = p;
             measured = true;
             total_from =
-                "aura: the context total is the agent's last prompt (input + output tokens)";
+                "aura: the context total is the agent's last prompt (input, cache and output tokens)";
         } else {
             let parts = fixed_parts(&s) + msgs_sum(&s);
             if parts > 0 {
@@ -1131,6 +1139,14 @@ mod tests {
         );
         t.feed(&json!({"type": "usage", "input": 9, "context_used": 70_000}));
         assert_eq!(t.last_prompt, None);
+        // `input` is the uncached input: the prompt adds what the call read from and wrote to the
+        // cache (agy's live turn, 2026-11-28: 48,925 uncached beside 270,204 read)
+        let t = tally(&[
+            json!({"type": "user_prompt", "text": "say ok"}),
+            json!({"type": "usage", "input": 48_925, "cache_read": 270_204, "cache_write": null,
+                   "output": 812, "context_used": null}),
+        ]);
+        assert_eq!(t.last_prompt, Some(48_925 + 270_204 + 812));
         // a prompt that ran tools: its input sums the model calls (his Grok session: 365,429 over 13
         // tool calls), so it is not the context's size
         let t = tally(&[

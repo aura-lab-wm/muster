@@ -1,7 +1,8 @@
 // Live Cache Manipulation & Breakpoint Inspector (CacheLab).
-// Renders instant fallback telemetry derived from ContextView, seamlessly upgrades to
-// server-authoritative /api/v1/sessions/{id}/context/cache data, maps prefix cache breakpoints,
-// inspects per-call cache busts & edit horizons, and runs a live 60fps break-even simulator.
+// Shows the server's one analysis (/api/v1/sessions/{id}/context/cache: aura_core::cache_analysis, priced from
+// aura_core::cache_prices) and its simulator (/context/cache/simulate). It classifies, prices and simulates nothing
+// itself, so it and `aura cache inspect` cannot disagree; a count the agent did not report reads "not reported", a cost
+// that needs one "not known", and an estimate is marked.
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type JSX } from "react";
 import { api } from "../../api/client";
 import type {
@@ -12,16 +13,8 @@ import type {
   CacheTimelineEvent,
   ContextView,
 } from "../../api/types";
-import { pad2, tokens as fmtTok, usd as fmtUsd } from "../../format";
-import {
-  CACHE_READ_MULTIPLIER,
-  CACHE_TTL_SECONDS,
-  deriveCacheDocFromView,
-  eventBadgeMeta,
-  inferInputPricePerM,
-  prefixTokensOf,
-  simulateCacheLocally,
-} from "./cacheModel";
+import { pad2, tokens as fmtTok } from "../../format";
+import { callParts, costText, countText, eventBadgeMeta, prefixTokensOf, pricesText, ttlText } from "./cacheModel";
 import "../../styles/cachelab.css";
 
 export interface CacheLabProps {
@@ -51,7 +44,21 @@ const SIM_PRESETS: readonly SimPreset[] = [
 const HORIZON_OPTIONS = [5, 10, 20, 30] as const;
 const SIM_MIN_DELTA = -250_000;
 const SIM_MAX_DELTA = 50_000;
-const SIM_REFERENCE_PREFIX = 120_000;
+
+/** What the server's per-layer status means, said only where the latest call's totals decide it. */
+const LAYER_STATUS: Record<CacheLayerBreakpoint["status"], { cls: string; label: string; title: string }> = {
+  cached: { cls: "is-cached", label: "Cached", title: "The latest call read at least the whole prefix from the cache" },
+  uncached: { cls: "", label: "Not read", title: "The latest call read nothing from the cache" },
+  partial: {
+    cls: "",
+    label: "Partly read",
+    title: "The latest call read part of the prefix from the cache: which layers, its totals cannot tell",
+  },
+  changed: { cls: "is-invalidated", label: "Changed", title: "A context edit changed this layer" },
+  volatile: { cls: "is-volatile", label: "Volatile", title: "The conversation: it grows with every call" },
+  deferred: { cls: "", label: "Deferred", title: "Not part of the cached prefix" },
+  unmeasured: { cls: "", label: "Not reported", title: "The agent reported no cache read for the latest call" },
+};
 
 const LAYER_LABELS: Record<string, string> = {
   system_prompt: "System prompt",
@@ -83,7 +90,8 @@ function fmtUsdPrecise(n: number): string {
   if (!Number.isFinite(n)) return "–";
   const abs = Math.abs(n);
   if (abs === 0) return "$0.00";
-  if (abs < 0.001) return `$${abs.toFixed(4)}`;
+  // a cost of a few cache tokens (200 written: $0.000025) keeps its two significant digits
+  if (abs < 0.001) return `$${abs.toPrecision(2)}`;
   if (abs < 0.01) return `$${abs.toFixed(3)}`;
   return `$${abs.toFixed(2)}`;
 }
@@ -92,12 +100,6 @@ function fmtSignedUsdCost(costDelta: number): string {
   if (!Number.isFinite(costDelta) || Math.abs(costDelta) < 0.00005) return "$0.00";
   const sign = costDelta > 0 ? "+" : "-";
   return `${sign}${fmtUsdPrecise(Math.abs(costDelta))}`;
-}
-
-function fmtTtl(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "5m TTL";
-  if (seconds % 60 === 0) return `${Math.round(seconds / 60)}m TTL`;
-  return `${Math.round(seconds)}s TTL`;
 }
 
 function fmtOffsetMs(ms: number | null): string | null {
@@ -127,25 +129,44 @@ function isDisruptionKind(kind: CacheEventKind): boolean {
   );
 }
 
-function rootCauseNote(ev: CacheTimelineEvent): string {
+/** An edit horizon (a context version took effect on this call): what the measured counts say it did to the cache. */
+function editNote(ev: CacheTimelineEvent): string {
+  if (ev.prefix_kept === true && ev.cache_read != null) {
+    return `The context changed here (a new version), and this call still read ${ev.cache_read.toLocaleString("en-US")} of ${ev.total_tokens.toLocaleString("en-US")} tokens from the cache: the change did not reach the cached prefix.`;
+  }
+  if (ev.prefix_kept === false) {
+    return "The context changed here (a new version), and this call read fewer tokens from the cache than the previous call left there: the prefix after the change was written again at the model's write price.";
+  }
+  return "The context changed here (a new version); the agent did not report the counts needed to tell its effect on the cache.";
+}
+
+/** The heading of an event's layer list: what a version edited, or what was written again. */
+export function layerHeading(ev: CacheTimelineEvent): string {
+  if (ev.kind === "mcp_toggle" || ev.kind === "prompt_patch") return ev.prefix_kept === false ? "Edited, then rewritten" : "Edited layers";
+  return "Shifted prefix layers";
+}
+
+export function rootCauseNote(ev: CacheTimelineEvent): string {
   switch (ev.kind) {
     case "prefix_bust":
-      return "An upstream prefix byte changed before the cached boundary, forcing the provider to re-write downstream tokens at 1.25× input cost.";
+      return "Fewer tokens were read from the cache than on the call before: something before the cache boundary changed (which layer, the per-call totals do not say), and what follows it was written again at the model's write price.";
     case "ttl_expired":
-      return "The idle gap exceeded the provider's ephemeral cache TTL, evicting the warm prefix so the next call had to re-populate it.";
+      return "The idle gap exceeded the lifetime of the cached entries (from the reported 5-minute / 1-hour split of their writes), so the next call had to write them again.";
     case "mcp_toggle":
-      return "Enabling or disabling an MCP server modified the tool-definition prefix block, creating a new context version and invalidating downstream cache entries.";
     case "prompt_patch":
-      return "A system prompt, skill, or instruction edit shifted the start of the prompt prefix, requiring a one-turn cache re-write before steady-state savings begin.";
+      return editNote(ev);
     case "compaction_trim":
       return "History compaction trimmed older turns while preserving the static prefix layers where possible.";
     case "cache_warm":
-      return "Initial cold call populating the static prefix into ephemeral prompt cache for subsequent turns.";
+      return "Nothing was read from the cache on this call: what it wrote, the agent reported (or not) above.";
     case "cache_hit":
-      return "Prefix hash matched the warm cache cleanly; cached tokens billed at 0.10× input rate (90% savings).";
+      return "The prefix matched the cache: its tokens were billed at the model's cache-read price.";
+    case "unreported":
+      return "The agent reported no cache read for this call, so its cache use is not known.";
   }
 }
 
+/** What the inspector holds before the server's analysis arrives: nothing (no derived stand-in). */
 function emptyDoc(sessionId: string, agent: string, model: string | null): CacheInspectorDoc {
   return {
     session_id: sessionId,
@@ -153,20 +174,55 @@ function emptyDoc(sessionId: string, agent: string, model: string | null): Cache
     model,
     summary: {
       total_calls: 0,
-      avg_hit_ratio: 0,
-      latest_hit_ratio: 0,
-      total_cache_read: 0,
-      total_cache_write: 0,
+      calls_with_reads: 0,
+      calls_with_writes: 0,
+      hit_ratio: null,
+      latest_hit_ratio: null,
+      total_cache_read: null,
+      total_cache_write: null,
+      total_cache_write_1h: null,
       bust_count: 0,
       ttl_expiry_count: 0,
       edit_horizon_count: 0,
-      estimated_saved_usd: 0,
-      estimated_bust_cost_usd: 0,
-      ttl_seconds: CACHE_TTL_SECONDS,
+      read_savings_usd: null,
+      write_premium_usd: null,
+      net_benefit_usd: null,
+      rewrite_cost_usd: null,
+      costs_estimated: false,
+      ttl_seconds: null,
+      prefix_tokens: 0,
+      deferred_tokens: 0,
+      pricing: {
+        model, priced_as: null, provider: null, input_per_mtok: null, cache_read_per_mtok: null,
+        write_short_per_mtok: null, write_long_per_mtok: null, short_ttl_seconds: null, long_ttl_seconds: null,
+        sources: [], accessed: null, note: null,
+      },
+      definitions: [],
     },
     breakpoints: [],
     events: [],
   };
+}
+
+/** One call's input as the agent reported it: read from the cache, written to it, uncached. Exported for tests. */
+export function CallComposition({ ev }: { ev: CacheTimelineEvent }): JSX.Element {
+  const parts = callParts(ev);
+  return (
+    <dl className="ci-metrics">
+      <div className="ci-mcell accent">
+        <dt>Cached read</dt>
+        <dd>{parts.read}</dd>
+      </div>
+      <div className={`ci-mcell${(ev.cache_write ?? 0) > 0 ? " attn" : ""}`}>
+        <dt>Written</dt>
+        <dd title={parts.writeTtl ?? undefined}>{parts.write}</dd>
+      </div>
+      <div className="ci-mcell">
+        <dt>Uncached</dt>
+        <dd>{parts.uncached}</dd>
+      </div>
+    </dl>
+  );
 }
 
 const RefreshIcon = ({ spinning }: { spinning: boolean }) => (
@@ -527,17 +583,9 @@ export function CacheLab({
   const [loading, setLoading] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [refreshSeq, setRefreshSeq] = useState(0);
-  const [syncedPricePerM, setSyncedPricePerM] = useState<number | null>(null);
 
-  // 1. Instant fallback derived from ContextView + seamless upgrade from server telemetry
-  const derivedPricePerM = syncedPricePerM ?? inferInputPricePerM(model ?? view?.latest?.model);
-  const derivedDoc = useMemo<CacheInspectorDoc>(
-    () =>
-      view
-        ? deriveCacheDocFromView(sessionId, agent, model, view, derivedPricePerM)
-        : emptyDoc(sessionId, agent, model),
-    [sessionId, agent, model, view, derivedPricePerM],
-  );
+  // 1. The server's analysis only: until it arrives, nothing of the inspector's own stands in for it
+  const placeholder = useMemo(() => emptyDoc(sessionId, agent, model), [sessionId, agent, model]);
 
   const viewSeriesLen = view?.series?.length ?? 0;
   const viewRev = view?.rev;
@@ -550,7 +598,6 @@ export function CacheLab({
   useEffect(() => {
     setServerDoc(null);
     setSyncError(null);
-    setSyncedPricePerM(null);
   }, [sessionId]);
 
   // Debounced refresh whenever the live session's ContextView advances (series length or rev).
@@ -590,9 +637,11 @@ export function CacheLab({
     };
   }, [sessionId, refreshSeq]);
 
-  const serverBehind = Boolean(view && serverDoc && view.series.length > serverDoc.events.length);
-  const usingServer = serverDoc != null && serverDoc.session_id === sessionId && !serverBehind;
-  const doc = usingServer ? serverDoc : derivedDoc;
+  // a server answer that lags the live view stays the one shown (marked as updating) until the next one lands
+  const shown = serverDoc != null && serverDoc.session_id === sessionId ? serverDoc : null;
+  const serverBehind = Boolean(view && shown && view.series.length > shown.events.length);
+  const usingServer = shown != null;
+  const doc = shown ?? placeholder;
   const summary = doc.summary;
   const resolvedModel = doc.model ?? model;
 
@@ -611,6 +660,9 @@ export function CacheLab({
     () => doc.breakpoints.filter((b) => b.mutable).reduce((acc, b) => acc + b.tokens, 0),
     [doc.breakpoints],
   );
+  // deferred tools are sent with no request (Anthropic: not part of the prefix): listed apart, not in the bar
+  const sentLayers = useMemo(() => doc.breakpoints.filter((b) => b.status !== "deferred"), [doc.breakpoints]);
+  const deferredLayers = useMemo(() => doc.breakpoints.filter((b) => b.status === "deferred"), [doc.breakpoints]);
 
   // 3. Timeline filter + selection state
   const [filter, setFilter] = useState<TimelineFilter>("all");
@@ -654,6 +706,8 @@ export function CacheLab({
   const [simDelta, setSimDelta] = useState<number>(-20_000);
   const [simLabel, setSimLabel] = useState<string>("Trim MCP (-20k)");
   const [turnsAhead, setTurnsAhead] = useState<number>(10);
+  /** The layer the simulated change is in (null: the start of the request). */
+  const [simLayer, setSimLayer] = useState<string | null>(null);
   const simSectionRef = useRef<HTMLElement>(null);
   const lastExtSeqRef = useRef<number | null>(null);
 
@@ -663,33 +717,27 @@ export function CacheLab({
     lastExtSeqRef.current = externalSimDelta.seq;
     setSimDelta(clampDelta(externalSimDelta.delta));
     setSimLabel(externalSimDelta.label || "Prompt patch simulation");
+    setSimLayer(null);
     simSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [externalSimDelta]);
 
-  const simUsingReferencePrefix = prefixTokens <= 0;
-  const simBasePrefix = simUsingReferencePrefix ? SIM_REFERENCE_PREFIX : prefixTokens;
-  const effectivePricePerM = syncedPricePerM ?? inferInputPricePerM(resolvedModel);
-
-  const [serverSim, setServerSim] = useState<{
-    sessionId: string;
-    prefixTokens: number;
-    delta: number;
-    turnsAhead: number;
-    label: string;
-    doc: CacheSimDoc;
-  } | null>(null);
+  const simNoPrefix = prefixTokens <= 0;
+  // the server refuses (422) a model the price table does not hold, so the page does not ask
+  const simNotPriced = summary.pricing.priced_as == null;
+  const simSkip = simNoPrefix || simNotPriced;
+  const [serverSim, setServerSim] = useState<{ key: string; doc: CacheSimDoc } | null>(null);
+  const [simError, setSimError] = useState<string | null>(null);
   const simReqSeqRef = useRef(0);
+  const simKey = `${sessionId}|${prefixTokens}|${simDelta}|${turnsAhead}|${simLabel}|${simLayer ?? ""}`;
 
   useEffect(() => {
     setServerSim(null);
+    setSimError(null);
   }, [sessionId]);
 
-  // Debounced sync with backend /context/cache/simulate for authoritative model/gateway pricing.
+  // The simulator is the server's (it prices from the one table and states what it assumes), debounced.
   useEffect(() => {
-    if (simUsingReferencePrefix) {
-      setServerSim(null);
-      return;
-    }
+    if (simSkip) return;
     const seq = ++simReqSeqRef.current;
     const timer = window.setTimeout(() => {
       api
@@ -697,66 +745,33 @@ export function CacheLab({
           delta_prefix_tokens: simDelta,
           turns_ahead: turnsAhead,
           label: simLabel,
+          ...(simLayer ? { layer: simLayer } : {}),
         })
         .then((res) => {
           if (seq !== simReqSeqRef.current) return;
-          if (res.current_prefix_tokens > 0) {
-            setServerSim({
-              sessionId,
-              prefixTokens,
-              delta: simDelta,
-              turnsAhead,
-              label: simLabel,
-              doc: res,
-            });
-            if (
-              typeof res.input_price_per_m === "number" &&
-              Number.isFinite(res.input_price_per_m) &&
-              res.input_price_per_m > 0
-            ) {
-              setSyncedPricePerM(Math.round(res.input_price_per_m * 1000) / 1000);
-            } else {
-              const baseTurn = res.turns[0];
-              if (res.current_prefix_tokens >= 1000 && baseTurn && baseTurn.baseline_cost_usd >= 0.0001) {
-                const inferred =
-                  (baseTurn.baseline_cost_usd * 1_000_000) /
-                  (res.current_prefix_tokens * CACHE_READ_MULTIPLIER);
-                if (Number.isFinite(inferred) && inferred > 0) {
-                  setSyncedPricePerM(Math.round(inferred * 1000) / 1000);
-                }
-              }
-            }
-          }
+          setServerSim({ key: simKey, doc: res });
+          setSimError(null);
         })
-        .catch(() => {
-          // Graceful fallback to instant local model when offline/mocked.
+        .catch((err: unknown) => {
+          if (seq !== simReqSeqRef.current) return;
+          setSimError(err instanceof Error ? err.message : "The simulator is unavailable");
         });
     }, 180);
     return () => {
       window.clearTimeout(timer);
       simReqSeqRef.current += 1;
     };
-  }, [sessionId, simDelta, turnsAhead, simLabel, simUsingReferencePrefix, prefixTokens]);
+  }, [sessionId, simDelta, turnsAhead, simLabel, simLayer, simSkip, simKey]);
 
-  const localSimDoc = useMemo<CacheSimDoc>(
-    () => simulateCacheLocally(simBasePrefix, simDelta, turnsAhead, effectivePricePerM, simLabel),
-    [simBasePrefix, simDelta, turnsAhead, effectivePricePerM, simLabel],
-  );
-
-  const useServerSim =
-    !simUsingReferencePrefix &&
-    serverSim != null &&
-    serverSim.sessionId === sessionId &&
-    serverSim.prefixTokens === prefixTokens &&
-    serverSim.delta === simDelta &&
-    serverSim.turnsAhead === turnsAhead &&
-    serverSim.label === simLabel;
-
-  const simDoc = useServerSim ? serverSim.doc : localSimDoc;
+  // the last answer stays shown (marked as updating) while the next one is computed
+  const simDoc: CacheSimDoc | null = simSkip ? null : (serverSim?.doc ?? null);
+  const simStale = serverSim != null && serverSim.key !== simKey;
+  const simMessage = simulatorMessage({ noPrefix: simNoPrefix, notPriced: simNotPriced, note: summary.pricing.note, error: simError });
 
   const handleSelectPreset = useCallback((preset: SimPreset) => {
     setSimDelta(preset.delta);
     setSimLabel(`${preset.label} (${preset.shortDelta})`);
+    setSimLayer(null);
   }, []);
 
   const handleSimulateLayerTrim = useCallback((layer: CacheLayerBreakpoint) => {
@@ -764,31 +779,40 @@ export function CacheLab({
     const clamped = clampDelta(-layer.tokens);
     setSimDelta(clamped === 0 ? -1000 : clamped);
     setSimLabel(`Trim ${layer.label} (-${fmtTok(layer.tokens)})`);
+    // the server rewrites only from this layer's part of the request on
+    setSimLayer(layer.id);
     simSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, []);
 
-  // KPI derived values
-  const avgHitPct = Math.round(summary.avg_hit_ratio * 100);
-  const latestHitPct = Math.round(summary.latest_hit_ratio * 100);
-  const litSegments = Math.round((avgHitPct / 100) * 16);
-  const segClass = avgHitPct >= 70 ? "is-on" : avgHitPct >= 40 ? "is-mid" : "is-low";
+  // KPI values: the server's, token-weighted; null is "not reported" / "not known", never 0
+  const hitPct = summary.hit_ratio == null ? null : Math.round(summary.hit_ratio * 100);
+  const latestHitPct = summary.latest_hit_ratio == null ? null : Math.round(summary.latest_hit_ratio * 100);
+  const litSegments = hitPct == null ? 0 : Math.round((hitPct / 100) * 16);
+  const segClass = (hitPct ?? 0) >= 70 ? "is-on" : (hitPct ?? 0) >= 40 ? "is-mid" : "is-low";
 
-  const totalRW = summary.total_cache_read + summary.total_cache_write;
-  const readSharePct = totalRW > 0 ? (summary.total_cache_read / totalRW) * 100 : 0;
+  const readTok = summary.total_cache_read;
+  const writeTok = summary.total_cache_write;
+  const totalRW = readTok != null && writeTok != null ? readTok + writeTok : 0;
+  const readSharePct = totalRW > 0 ? ((readTok ?? 0) / totalRW) * 100 : 0;
   const writeSharePct = totalRW > 0 ? 100 - readSharePct : 0;
   const reuseRatio =
-    summary.total_cache_write > 0
-      ? `${(summary.total_cache_read / summary.total_cache_write).toFixed(1)}× read-to-write ratio`
-      : summary.total_cache_read > 0
-        ? "100% warm cache reads"
-        : "Awaiting cache activity";
+    writeTok == null
+      ? "Writes not reported by the agent"
+      : writeTok > 0 && readTok != null
+        ? `${(readTok / writeTok).toFixed(1)}× read-to-write ratio`
+        : (readTok ?? 0) > 0
+          ? "All cached tokens read, none written"
+          : "Awaiting cache activity";
 
   const totalDisruptions = summary.bust_count + summary.ttl_expiry_count + summary.edit_horizon_count;
-  const netSavedUsd = summary.estimated_saved_usd - summary.estimated_bust_cost_usd;
+  const est = summary.costs_estimated;
+  const usdText = (v: number | null) => costText(v, est, fmtUsdPrecise);
+  const pricedAs = summary.pricing.priced_as;
 
   // Break-even callout copy
   const breakEvenHeadline = useMemo(() => {
-    if (simDoc.delta_prefix_tokens === 0) return "No prefix change";
+    if (!simDoc) return "";
+    if (simDoc.delta_prefix_tokens === 0 && simDoc.rewritten_tokens === 0) return "No prefix change";
     if (simDoc.delta_prefix_tokens > 0) return "No break-even (prefix grew)";
     if (simDoc.break_even_turns == null) return "Does not break even";
     if (simDoc.break_even_turns === 1) return "Immediate savings (Turn 1)";
@@ -796,6 +820,7 @@ export function CacheLab({
   }, [simDoc]);
 
   const breakEvenSub = useMemo(() => {
+    if (!simDoc) return "";
     const netCostDelta = -simDoc.net_savings_over_horizon_usd;
     const netText = `Net ${fmtSignedUsdCost(netCostDelta)} over ${turnsAhead} turns`;
     if (simDoc.break_even_turns != null && simDoc.break_even_turns > turnsAhead) {
@@ -810,17 +835,19 @@ export function CacheLab({
       <div className="cl-topbar">
         <div className="cl-topbar-left">
           <h2 className="cl-title">Live Cache Manipulation &amp; Breakpoint Inspector</h2>
-          <span className={`cl-pill${usingServer ? " is-live" : ""}`}>
-            <i className={`cl-dot${usingServer ? " is-live" : ""}`} aria-hidden="true" />
-            {usingServer ? "Live telemetry" : "Derived from view"}
+          <span className={`cl-pill${usingServer && !serverBehind ? " is-live" : ""}`}>
+            <i className={`cl-dot${usingServer && !serverBehind ? " is-live" : ""}`} aria-hidden="true" />
+            {usingServer ? (serverBehind ? "Updating…" : "Server analysis") : loading ? "Loading analysis…" : "No analysis yet"}
           </span>
-          <span className="cl-pill is-cache">{fmtTtl(summary.ttl_seconds)}</span>
+          <span className="cl-pill is-cache" title="From the 5-minute / 1-hour split of the latest cache writes">
+            {ttlText(summary.ttl_seconds)}
+          </span>
           {resolvedModel && <span className="cl-pill">{resolvedModel}</span>}
         </div>
         <div className="cl-topbar-right">
-          {syncError && !usingServer && (
+          {syncError && (
             <span className="cl-sync-note is-err" title={syncError}>
-              Fallback active
+              {usingServer ? "Refresh failed" : "Analysis unavailable"}
             </span>
           )}
           <button
@@ -837,38 +864,37 @@ export function CacheLab({
 
       {/* ---- 1. Cache Telemetry KPI Strip (4 sleek cards) ---- */}
       <div className="cl-kpis" role="region" aria-label="Cache telemetry KPIs">
-        <article className={`cl-kpi ${avgHitPct >= 65 ? "is-good" : avgHitPct > 0 ? "is-cache" : ""}`}>
+        <article className={`cl-kpi ${(hitPct ?? 0) >= 65 ? "is-good" : (hitPct ?? 0) > 0 ? "is-cache" : ""}`}>
           <div className="cl-kpi-head">
             <span className="cl-kpi-label">Cache Hit Ratio</span>
             <span className="cl-kpi-tag">
-              {summary.total_calls > 0 ? `Latest ${latestHitPct}%` : "Standby"}
+              {latestHitPct != null ? `Latest ${latestHitPct}%` : summary.total_calls > 0 ? "Not reported" : "Standby"}
             </span>
           </div>
-          <div className="cl-kpi-val">
-            {summary.total_calls > 0 ? `${avgHitPct}%` : "–"}
-          </div>
+          <div className="cl-kpi-val">{hitPct != null ? `${hitPct}%` : "–"}</div>
           <div className="cl-segbar" aria-hidden="true">
             {Array.from({ length: 16 }, (_, i) => (
               <span
                 key={i}
-                className={`cl-segbar-cell${summary.total_calls > 0 && i < litSegments ? ` ${segClass}` : ""}`}
+                className={`cl-segbar-cell${hitPct != null && i < litSegments ? ` ${segClass}` : ""}`}
               />
             ))}
           </div>
-          <div className="cl-kpi-sub">
-            Across <b>{summary.total_calls}</b> recorded API {summary.total_calls === 1 ? "call" : "calls"}
+          <div className="cl-kpi-sub" title="Cached tokens read over all context tokens of those calls: token-weighted, not a mean of per-call ratios">
+            Token-weighted over <b>{summary.calls_with_reads}</b> of <b>{summary.total_calls}</b> API{" "}
+            {summary.total_calls === 1 ? "call" : "calls"} (those that reported a cache read)
           </div>
         </article>
 
         <article className="cl-kpi is-cache">
           <div className="cl-kpi-head">
             <span className="cl-kpi-label">Cached vs Written</span>
-            <span className="cl-kpi-tag">{totalRW > 0 ? `${Math.round(readSharePct)}% read` : "0 tok"}</span>
+            <span className="cl-kpi-tag">{totalRW > 0 ? `${Math.round(readSharePct)}% read` : "–"}</span>
           </div>
           <div className="cl-kpi-val is-compact">
-            <span className="cl-val-cache">{fmtTok(summary.total_cache_read)} read</span>
+            <span className="cl-val-cache">{countText(readTok, fmtTok)} read</span>
             <span className="cl-val-sep">·</span>
-            <span>{fmtTok(summary.total_cache_write)} write</span>
+            <span>{countText(writeTok, fmtTok)} written</span>
           </div>
           <div className="cl-dualbar" aria-hidden="true">
             {readSharePct > 0 && <span className="cl-dualbar-read" style={{ width: `${readSharePct}%` }} />}
@@ -891,24 +917,27 @@ export function CacheLab({
           </div>
         </article>
 
-        <article className={`cl-kpi ${netSavedUsd >= 0 ? "is-good" : "is-warn"}`}>
+        <article
+          className={`cl-kpi ${summary.net_benefit_usd == null ? "" : summary.net_benefit_usd >= 0 ? "is-good" : "is-warn"}`}
+          title={summary.definitions.join("\n")}
+        >
           <div className="cl-kpi-head">
             <span className="cl-kpi-label">Cache Economics</span>
-            <span className="cl-kpi-tag">1.25× W / 0.10× R</span>
+            <span className="cl-kpi-tag" title={pricesText(summary.pricing)}>
+              {pricedAs ? `${pricedAs} prices` : "Not priced"}
+            </span>
           </div>
           <div className="cl-kpi-val is-compact">
-            <span className="cl-val-good">Saved {fmtUsd(summary.estimated_saved_usd, true)}</span>
+            <span className="cl-val-good">Reads saved {usdText(summary.read_savings_usd)}</span>
             <span className="cl-val-sep">·</span>
-            <span className={summary.estimated_bust_cost_usd > 0 ? "cl-val-warn" : undefined}>
-              Bust {fmtUsd(summary.estimated_bust_cost_usd, true)}
+            <span className={(summary.write_premium_usd ?? 0) > 0 ? "cl-val-warn" : undefined}>
+              Write premium {usdText(summary.write_premium_usd)}
             </span>
           </div>
           <div className="cl-kpi-sub">
-            Net cache benefit{" "}
-            <b>
-              {netSavedUsd >= 0 ? "+" : "-"}
-              {fmtUsdPrecise(Math.abs(netSavedUsd))}
-            </b>
+            Net cache benefit <b>{usdText(summary.net_benefit_usd)}</b>
+            {" "}(reads saved − write premium) · rewrites after busts {usdText(summary.rewrite_cost_usd)}
+            {est ? " · ≈ estimate" : ""}
           </div>
         </article>
       </div>
@@ -918,28 +947,26 @@ export function CacheLab({
         <header className="cl-card-hd">
           <div className="cl-card-hd-left">
             <h3 className="cl-card-title">Prefix Breakpoint Strata Map</h3>
-            <span className="cl-pill">{doc.breakpoints.length} layers</span>
+            <span className="cl-pill">{sentLayers.length} layers</span>
           </div>
           <div className="cl-card-hd-right">
-            <span>Prefix {fmtTok(prefixTokens)}</span>
+            <span title="The layers sent before the conversation; deferred tools are no part of it">
+              Prefix {fmtTok(prefixTokens)}
+            </span>
             <span>·</span>
             <span>Mutable {fmtTok(mutableTokens)}</span>
           </div>
         </header>
 
         <div className="cl-strata-body">
-          {doc.breakpoints.length > 0 ? (
+          {sentLayers.length > 0 ? (
             <>
               <div className="cl-strata-bar" role="list" aria-label="Prefix layer proportions">
-                {doc.breakpoints.map((bp, idx) => {
+                {sentLayers.map((bp, idx) => {
                   const isActive = activeLayerId === bp.id;
                   const isDim = activeLayerId != null && !isActive;
                   const statusClass =
-                    bp.status === "invalidated"
-                      ? " is-invalidated"
-                      : bp.status === "volatile"
-                        ? " is-volatile"
-                        : "";
+                    bp.status === "changed" ? " is-invalidated" : bp.status === "volatile" ? " is-volatile" : "";
                   const estClass = bp.source === "estimated" ? " is-estimated" : "";
                   return (
                     <button
@@ -948,7 +975,7 @@ export function CacheLab({
                       role="listitem"
                       className={`cl-strata-seg cl-layer-${idx % 7}${estClass}${statusClass}${isActive ? " is-active" : ""}${isDim ? " is-dim" : ""}`}
                       style={{ flexGrow: Math.max(bp.tokens, 1), flexBasis: 0 }}
-                      title={`${bp.label}: ${bp.tokens.toLocaleString()} tokens (${bp.share_pct.toFixed(1)}%) · ${bp.status}${bp.mutable ? " · mutable" : ""}`}
+                      title={`${bp.label}: ${bp.tokens.toLocaleString()} tokens (${bp.share_pct.toFixed(1)}%) · ${LAYER_STATUS[bp.status]?.label ?? bp.status}${bp.mutable ? " · mutable" : ""}`}
                       onMouseEnter={() => setHoveredLayerId(bp.id)}
                       onMouseLeave={() => setHoveredLayerId(null)}
                       onClick={() => setSelectedLayerId((cur) => (cur === bp.id ? null : bp.id))}
@@ -964,27 +991,12 @@ export function CacheLab({
               </div>
 
               <div className="cl-strata-legend">
-                {doc.breakpoints.map((bp, idx) => {
+                {sentLayers.map((bp, idx) => {
                   const isActive = activeLayerId === bp.id;
                   const isDim = activeLayerId != null && !isActive;
-                  const statusClass =
-                    bp.status === "cached"
-                      ? "is-cached"
-                      : bp.status === "invalidated"
-                        ? "is-invalidated"
-                        : bp.status === "volatile"
-                          ? "is-volatile"
-                          : "";
-                  const statusLabel =
-                    bp.status === "cached"
-                      ? "Cached"
-                      : bp.status === "invalidated"
-                        ? "Invalidated"
-                        : bp.status === "volatile"
-                          ? "Volatile"
-                          : bp.status === "uncached"
-                            ? "Uncached"
-                            : "Unmeasured";
+                  const meta = LAYER_STATUS[bp.status] ?? { cls: "", label: bp.status, title: "" };
+                  const statusClass = meta.cls;
+                  const statusLabel = meta.label;
                   return (
                     <button
                       key={bp.id}
@@ -1011,7 +1023,7 @@ export function CacheLab({
                           {fmtTok(bp.tokens)} tok
                         </span>
                         <div className="cl-layer-chip-tags">
-                          <span className={`cl-status-tag ${statusClass}`}>
+                          <span className={`cl-status-tag ${statusClass}`} title={meta.title}>
                             <i className="cl-status-dot" aria-hidden="true" />
                             {statusLabel}
                           </span>
@@ -1032,19 +1044,19 @@ export function CacheLab({
                 <div className="cl-strata-banner">
                   <span className="cl-strata-banner-copy">
                     <i
-                      className={`cl-sw cl-layer-${Math.max(0, doc.breakpoints.findIndex((b) => b.id === selectedLayer.id)) % 7}${selectedLayer.source === "estimated" ? " is-estimated" : ""}`}
+                      className={`cl-sw cl-layer-${Math.max(0, sentLayers.findIndex((b) => b.id === selectedLayer.id)) % 7}${selectedLayer.source === "estimated" ? " is-estimated" : ""}`}
                       aria-hidden="true"
                     />
                     <span>
                       <b>{selectedLayer.label}</b> · {selectedLayer.tokens.toLocaleString()} tok (
                       {selectedLayer.share_pct.toFixed(1)}%) ·{" "}
-                      {selectedLayer.source === "measured" ? "Measured by agent" : "Estimated by AURA"} ·{" "}
+                      {selectedLayer.source === "measured" ? "Measured by agent" : "Estimated by Partita"} ·{" "}
                       {selectedLayer.mutable
-                        ? "Manipulable by AURA / agent-patcher (editing shifts downstream prefix cache)."
+                        ? "Manipulable by Partita / agent-patcher (editing shifts downstream prefix cache)."
                         : "Fixed or per-turn layer."}
                     </span>
                   </span>
-                  {selectedLayer.mutable && selectedLayer.tokens > 0 && (
+                  {selectedLayer.mutable && selectedLayer.tokens > 0 && selectedLayer.in_prefix && (
                     <button
                       type="button"
                       className="cl-btn is-primary"
@@ -1054,6 +1066,13 @@ export function CacheLab({
                     </button>
                   )}
                 </div>
+              )}
+              {deferredLayers.length > 0 && (
+                <p className="cl-empty" data-testid="cache-deferred">
+                  Not part of the cached prefix:{" "}
+                  {deferredLayers.map((b) => `${b.label} ${fmtTok(b.tokens)}`).join(" · ")} (deferred tools are sent
+                  only once the model looks one up, appended to the messages).
+                </p>
               )}
             </>
           ) : (
@@ -1115,16 +1134,19 @@ export function CacheLab({
                   const meta = eventBadgeMeta(ev.kind);
                   const isBust = isDisruptionKind(ev.kind);
                   const isSel = activeEvent?.seq === ev.seq;
+                  const delta = ev.delta_cached;
                   const deltaCls =
-                    ev.delta_cached > 0
-                      ? "is-pos"
-                      : ev.delta_cached < -25_000
-                        ? "is-severe"
-                        : ev.delta_cached < 0
-                          ? "is-neg"
-                          : "";
-                  const hitPct = Math.round(ev.hit_ratio * 100);
-                  const hitCls = hitPct >= 70 ? "is-high" : hitPct >= 40 ? "is-mid" : "is-low";
+                    delta == null
+                      ? ""
+                      : delta > 0
+                        ? "is-pos"
+                        : delta < -25_000
+                          ? "is-severe"
+                          : delta < 0
+                            ? "is-neg"
+                            : "";
+                  const hitPct = ev.hit_ratio == null ? null : Math.round(ev.hit_ratio * 100);
+                  const hitCls = hitPct == null ? "" : hitPct >= 70 ? "is-high" : hitPct >= 40 ? "is-mid" : "is-low";
                   return (
                     <button
                       key={`${ev.seq}-${ev.turn}`}
@@ -1140,8 +1162,8 @@ export function CacheLab({
                         <span className="cl-ev-label">{ev.label}</span>
                         <span className="cl-ev-sub">{ev.detail}</span>
                       </span>
-                      <span className={`cl-ev-delta ${deltaCls}`}>{fmtSignedTok(ev.delta_cached)}</span>
-                      <span className={`cl-ev-hit ${hitCls}`}>{hitPct}%</span>
+                      <span className={`cl-ev-delta ${deltaCls}`}>{delta == null ? "–" : fmtSignedTok(delta)}</span>
+                      <span className={`cl-ev-hit ${hitCls}`}>{hitPct == null ? "–" : `${hitPct}%`}</span>
                       <span className="cl-col-ver">
                         {ev.version != null && <span className="cl-ver-pill">v{ev.version}</span>}
                       </span>
@@ -1208,29 +1230,34 @@ export function CacheLab({
 
                 {/* Before -> After Cache Impact Breakdown */}
                 {(() => {
-                  const beforeCached = Math.max(0, activeEvent.cache_read - activeEvent.delta_cached);
-                  const afterCached = activeEvent.cache_read;
-                  const denom = Math.max(
-                    1,
-                    activeEvent.cache_read + activeEvent.cache_write + activeEvent.uncached_input,
-                  );
-                  const readPct = (activeEvent.cache_read / denom) * 100;
-                  const writePct = (activeEvent.cache_write / denom) * 100;
-                  const uncachedPct = (activeEvent.uncached_input / denom) * 100;
+                  const read = activeEvent.cache_read;
+                  const write = activeEvent.cache_write;
+                  const uncached = activeEvent.uncached_input;
+                  const delta = activeEvent.delta_cached;
+                  const beforeCached = read != null && delta != null ? Math.max(0, read - delta) : null;
+                  const afterCached = read;
+                  // the bar only when every part was reported: an unknown part is never drawn as 0
+                  const whole = read != null && write != null && uncached != null ? read + write + uncached : null;
+                  const denom = Math.max(1, whole ?? 1);
+                  const readPct = whole != null ? ((read ?? 0) / denom) * 100 : 0;
+                  const writePct = whole != null ? ((write ?? 0) / denom) * 100 : 0;
+                  const uncachedPct = whole != null ? ((uncached ?? 0) / denom) * 100 : 0;
                   const isBust = isDisruptionKind(activeEvent.kind);
                   const deltaTone =
-                    activeEvent.delta_cached > 0
-                      ? "is-pos"
-                      : activeEvent.delta_cached < -25_000
-                        ? "is-severe"
-                        : activeEvent.delta_cached < 0
-                          ? "is-neg"
-                          : "";
+                    delta == null
+                      ? ""
+                      : delta > 0
+                        ? "is-pos"
+                        : delta < -25_000
+                          ? "is-severe"
+                          : delta < 0
+                            ? "is-neg"
+                            : "";
                   return (
                     <dl className={`ci-bridge${isBust ? " is-reported" : ""}`}>
                       <div className="ci-bridge-col">
                         <dt className="ci-bridge-lbl">Before cached</dt>
-                        <dd className="ci-bridge-val">{fmtTok(beforeCached)}</dd>
+                        <dd className="ci-bridge-val">{beforeCached == null ? "–" : fmtTok(beforeCached)}</dd>
                         <small className="ci-bridge-src">Prior call read</small>
                       </div>
                       <div className="ci-bridge-arrow" aria-hidden="true">
@@ -1238,16 +1265,16 @@ export function CacheLab({
                       </div>
                       <div className="ci-bridge-col after">
                         <dt className="ci-bridge-lbl">After cached</dt>
-                        <dd className="ci-bridge-val">{fmtTok(afterCached)}</dd>
+                        <dd className="ci-bridge-val">{afterCached == null ? "not reported" : fmtTok(afterCached)}</dd>
                         <small className="ci-bridge-src">
-                          {Math.round(activeEvent.hit_ratio * 100)}% hit ratio
+                          {activeEvent.hit_ratio == null ? "hit ratio not reported" : `${Math.round(activeEvent.hit_ratio * 100)}% hit ratio`}
                         </small>
                       </div>
                       <div className="ci-bridge-net">
                         <div className="ci-bridge-net-row">
                           <span>Signed cache delta</span>
                           <span className={`cl-delta-pill ${deltaTone}`}>
-                            {fmtSignedTok(activeEvent.delta_cached)} tok
+                            {delta == null ? "–" : `${fmtSignedTok(delta)} tok`}
                           </span>
                         </div>
                         <div className="cl-comp-bar" aria-label="Token cache composition">
@@ -1260,15 +1287,15 @@ export function CacheLab({
                         <div className="cl-comp-legend">
                           <span>
                             <i className="cl-comp-pip is-read" aria-hidden="true" />
-                            Read {fmtTok(activeEvent.cache_read)}
+                            Read {countText(read, fmtTok)}
                           </span>
                           <span>
                             <i className="cl-comp-pip is-write" aria-hidden="true" />
-                            Write {fmtTok(activeEvent.cache_write)}
+                            Write {countText(write, fmtTok)}
                           </span>
                           <span>
                             <i className="cl-comp-pip is-uncached" aria-hidden="true" />
-                            Uncached {fmtTok(activeEvent.uncached_input)}
+                            Uncached {countText(uncached, fmtTok)}
                           </span>
                         </div>
                       </div>
@@ -1276,20 +1303,7 @@ export function CacheLab({
                   );
                 })()}
 
-                <dl className="ci-metrics">
-                  <div className="ci-mcell accent">
-                    <dt>Cached read</dt>
-                    <dd>{activeEvent.cache_read.toLocaleString()}</dd>
-                  </div>
-                  <div className={`ci-mcell${activeEvent.cache_write > 0 ? " attn" : ""}`}>
-                    <dt>Re-written</dt>
-                    <dd>{activeEvent.cache_write.toLocaleString()}</dd>
-                  </div>
-                  <div className="ci-mcell">
-                    <dt>Uncached</dt>
-                    <dd>{activeEvent.uncached_input.toLocaleString()}</dd>
-                  </div>
-                </dl>
+                <CallComposition ev={activeEvent} />
 
                 <dl className="ci-metrics">
                   <div className="ci-mcell">
@@ -1298,21 +1312,20 @@ export function CacheLab({
                   </div>
                   <div className="ci-mcell">
                     <dt>Hit ratio</dt>
-                    <dd>{Math.round(activeEvent.hit_ratio * 100)}%</dd>
+                    <dd>{activeEvent.hit_ratio == null ? "not reported" : `${Math.round(activeEvent.hit_ratio * 100)}%`}</dd>
                   </div>
-                  <div className={`ci-mcell${activeEvent.bust_cost_usd ? " attn" : ""}`}>
-                    <dt>Est. bust cost</dt>
-                    <dd>
-                      {activeEvent.bust_cost_usd != null && activeEvent.bust_cost_usd > 0
-                        ? fmtUsdPrecise(activeEvent.bust_cost_usd)
-                        : "$0.00"}
-                    </dd>
+                  <div
+                    className={`ci-mcell${(activeEvent.write_cost_usd ?? 0) > 0 && isDisruptionKind(activeEvent.kind) ? " attn" : ""}`}
+                    title={`${ttlText(activeEvent.ttl_seconds)}${activeEvent.cost_estimated ? " · ≈ estimate: the writes' lifetime is not reported" : ""}`}
+                  >
+                    <dt>Write cost</dt>
+                    <dd>{costText(activeEvent.write_cost_usd, activeEvent.cost_estimated, fmtUsdPrecise)}</dd>
                   </div>
                 </dl>
 
                 <div>
                   <div className="ci-sec-label">
-                    <h3>Shifted prefix layers</h3>
+                    <h3>{layerHeading(activeEvent)}</h3>
                     <span>{activeEvent.shifted_layers.length}</span>
                   </div>
                   {activeEvent.shifted_layers.length > 0 ? (
@@ -1324,7 +1337,7 @@ export function CacheLab({
                       ))}
                     </div>
                   ) : (
-                    <p className="ci-sub">No prefix layers shifted on this call.</p>
+                    <p className="ci-sub">{activeEvent.kind === "mcp_toggle" || activeEvent.kind === "prompt_patch" ? "The version names no layer." : "No prefix layers shifted on this call."}</p>
                   )}
                 </div>
 
@@ -1367,16 +1380,13 @@ export function CacheLab({
         <header className="cl-card-hd">
           <div className="cl-card-hd-left">
             <h3 className="cl-card-title">Cache Manipulation Simulator</h3>
-            <span className="cl-pill is-horizon">{simDoc.label}</span>
+            <span className="cl-pill is-horizon">{simDoc?.label ?? simLabel}</span>
+            {simStale && <span className="cl-sync-note">Updating…</span>}
           </div>
           <div className="cl-card-hd-right">
-            <span>
-              {simUsingReferencePrefix
-                ? `Reference prefix ${fmtTok(simBasePrefix)}`
-                : `Live prefix ${fmtTok(simBasePrefix)}`}
-            </span>
+            <span>Prefix {fmtTok(prefixTokens)}</span>
             <span>→</span>
-            <span>New {fmtTok(simDoc.new_prefix_tokens)}</span>
+            <span>New {simDoc ? fmtTok(simDoc.new_prefix_tokens) : "–"}</span>
           </div>
         </header>
 
@@ -1439,9 +1449,9 @@ export function CacheLab({
                     {fmtSignedTok(simDelta)} tokens
                   </span>
                   <span className="cl-slider-meta">
-                    Prefix <b>{fmtTok(simDoc.current_prefix_tokens)}</b> →{" "}
-                    <b>{fmtTok(simDoc.new_prefix_tokens)}</b>
-                    {simDelta !== 0 ? " · triggers 1-turn cache re-write" : " · cache stays warm"}
+                    Prefix <b>{fmtTok(prefixTokens)}</b> →{" "}
+                    <b>{simDoc ? fmtTok(simDoc.new_prefix_tokens) : "–"}</b>
+                    {simLayer ? ` · a change in ${humanLayerName(simLayer)}` : " · a change at the start of the request"}
                   </span>
                 </div>
                 <div className="cl-range-wrap">
@@ -1458,6 +1468,7 @@ export function CacheLab({
                     onChange={(e) => {
                       const next = Number(e.target.value);
                       setSimDelta(next);
+                      setSimLayer(null);
                       setSimLabel(
                         next === 0
                           ? "No prefix change"
@@ -1479,67 +1490,86 @@ export function CacheLab({
             );
           })()}
 
-          {/* 3 Crisp Simulator Callout Stats */}
-          <div className="cl-sim-stats">
-            <div className={`cl-sim-stat${simDoc.one_turn_bust_cost_usd > 0 ? " is-warn" : ""}`}>
-              <span className="cl-sim-stat-lbl">Turn 1 Bust Cost</span>
-              <span className="cl-sim-stat-val">
-                {simDoc.one_turn_bust_cost_usd > 0
-                  ? `+${fmtUsdPrecise(simDoc.one_turn_bust_cost_usd)}`
-                  : fmtUsdPrecise(simDoc.one_turn_bust_cost_usd)}
-              </span>
-              <span className="cl-sim-stat-sub">
-                {simDoc.delta_prefix_tokens !== 0
-                  ? `1.25× write for ${fmtTok(simDoc.new_prefix_tokens)} tok vs warm read`
-                  : "Zero write penalty when prefix is unchanged"}
-              </span>
-            </div>
+          {simDoc ? (
+            <>
+            {/* 3 Crisp Simulator Callout Stats */}
+            <div className="cl-sim-stats">
+              <div className={`cl-sim-stat${simDoc.one_turn_bust_cost_usd > 0 ? " is-warn" : ""}`}>
+                <span className="cl-sim-stat-lbl">Turn 1 Bust Cost</span>
+                <span className="cl-sim-stat-val">
+                  {simDoc.one_turn_bust_cost_usd > 0
+                    ? `+${fmtUsdPrecise(simDoc.one_turn_bust_cost_usd)}`
+                    : fmtUsdPrecise(simDoc.one_turn_bust_cost_usd)}
+                </span>
+                <span className="cl-sim-stat-sub">
+                  {simDoc.rewritten_tokens > 0
+                    ? `${fmtTok(simDoc.rewritten_tokens)} written again at $${simDoc.write_price_per_m}/MTok (${ttlText(simDoc.write_ttl_seconds).replace(" TTL", "")}${simDoc.estimated ? ", ≈ estimate" : ""}); ${fmtTok(simDoc.kept_cached_tokens)} still read`
+                    : "Nothing written again when the prefix is unchanged"}
+                </span>
+              </div>
 
-            <div
-              className={`cl-sim-stat${
-                simDoc.per_turn_steady_savings_usd > 0
-                  ? " is-good"
-                  : simDoc.per_turn_steady_savings_usd < 0
-                    ? " is-warn"
-                    : ""
-              }`}
-            >
-              <span className="cl-sim-stat-lbl">Steady Savings / Turn</span>
-              <span className="cl-sim-stat-val">
-                {simDoc.per_turn_steady_savings_usd > 0
-                  ? `+${fmtUsdPrecise(simDoc.per_turn_steady_savings_usd)}`
-                  : simDoc.per_turn_steady_savings_usd < 0
-                    ? `-${fmtUsdPrecise(Math.abs(simDoc.per_turn_steady_savings_usd))}`
-                    : "$0.00"}
-              </span>
-              <span className="cl-sim-stat-sub">
-                {simDoc.per_turn_steady_savings_usd >= 0
-                  ? "Saved on every warm turn (T2 onward)"
-                  : "Extra recurring cache-read cost per turn"}
-              </span>
-            </div>
-
-            <div
-              className={`cl-sim-stat${
-                simDoc.net_savings_over_horizon_usd > 0
-                  ? " is-good"
-                  : simDoc.break_even_turns != null
-                    ? " is-horizon"
-                    : simDoc.delta_prefix_tokens > 0
+              <div
+                className={`cl-sim-stat${
+                  simDoc.per_turn_steady_savings_usd > 0
+                    ? " is-good"
+                    : simDoc.per_turn_steady_savings_usd < 0
                       ? " is-warn"
                       : ""
-              }`}
-            >
-              <span className="cl-sim-stat-lbl">Break-Even Turn</span>
-              <span className="cl-sim-stat-val">{breakEvenHeadline}</span>
-              <span className="cl-sim-stat-sub">{breakEvenSub}</span>
-            </div>
-          </div>
+                }`}
+              >
+                <span className="cl-sim-stat-lbl">Steady Savings / Turn</span>
+                <span className="cl-sim-stat-val">
+                  {simDoc.per_turn_steady_savings_usd > 0
+                    ? `+${fmtUsdPrecise(simDoc.per_turn_steady_savings_usd)}`
+                    : simDoc.per_turn_steady_savings_usd < 0
+                      ? `-${fmtUsdPrecise(Math.abs(simDoc.per_turn_steady_savings_usd))}`
+                      : "$0.00"}
+                </span>
+                <span className="cl-sim-stat-sub">
+                  {simDoc.per_turn_steady_savings_usd >= 0
+                    ? "Saved on every warm turn (T2 onward)"
+                    : "Extra recurring cache-read cost per turn"}
+                </span>
+              </div>
 
-          {/* Live 60fps Dual-Curve SVG Cumulative Cost & Break-Even Chart */}
-          <SimChart sim={simDoc} />
+              <div
+                className={`cl-sim-stat${
+                  simDoc.net_savings_over_horizon_usd > 0
+                    ? " is-good"
+                    : simDoc.break_even_turns != null
+                      ? " is-horizon"
+                      : simDoc.delta_prefix_tokens > 0
+                        ? " is-warn"
+                        : ""
+                }`}
+              >
+                <span className="cl-sim-stat-lbl">Break-Even Turn</span>
+                <span className="cl-sim-stat-val">{breakEvenHeadline}</span>
+                <span className="cl-sim-stat-sub">{breakEvenSub}</span>
+              </div>
+            </div>
+
+              {/* Live 60fps Dual-Curve SVG Cumulative Cost & Break-Even Chart */}
+              <SimChart sim={simDoc} />
+              <ul className="cl-empty" aria-label="What the projection assumes">
+                {simDoc.assumptions.map((a) => (
+                  <li key={a}>{a}</li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="cl-empty">{simMessage}</p>
+          )}
         </div>
       </section>
     </div>
   );
+}
+
+/** The line the simulator panel shows when it has no answer to draw. */
+export function simulatorMessage(o: { noPrefix: boolean; notPriced: boolean; note?: string | null; error: string | null }): string {
+  if (o.noPrefix) return "No prefix measured yet: the simulator needs the context's breakdown or a reported cache read.";
+  if (o.notPriced) return `Not priced: the simulator needs the model's cache prices${o.note ? ` (${o.note})` : ""}.`;
+  if (o.error) return `Simulator unavailable: ${o.error}`;
+  return "Computing on the server…";
 }

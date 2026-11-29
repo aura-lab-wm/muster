@@ -9,6 +9,7 @@ import { Button, ErrorLine, Rich } from "../components/ui";
 import { agentDisplay, driverLabel } from "../format";
 import { useDoctor } from "../api/queries";
 import { useStore } from "../state/store";
+import { uncheckedWord } from "../state/accounts";
 
 type CheckStatus = "ok" | "warn" | "fail";
 
@@ -212,6 +213,9 @@ export function DoctorScreen() {
         return { key, status, s };
       })
     : [];
+  // agent-patcher, the hub and the meter are optional companion tools: the server lists a service
+  // only when its tool is installed, and a patcher that is not installed is no check at all
+  const patcherShown = !!d && d.agent_patcher.found !== false;
   const patcherStatus: CheckStatus = !d
     ? "ok"
     : d.agent_patcher.error
@@ -238,7 +242,7 @@ export function DoctorScreen() {
   const agentRows = d ? d.agents.map((a) => ({ a, status: agentStatus(a) })) : [];
   const allStatuses: CheckStatus[] = [
     ...svcRows.map((x) => x.status),
-    ...(d ? [patcherStatus] : []),
+    ...(patcherShown ? [patcherStatus] : []),
     ...agentRows.map((x) => x.status),
   ];
 
@@ -248,13 +252,17 @@ export function DoctorScreen() {
 
   const readyCount = d ? d.agents.filter(isReady).length : 0;
   const agentFails = d ? d.agents.length - readyCount : 0;
-  const svcPass = svcRows.filter((x) => x.status === "ok").length + (patcherStatus === "ok" ? 1 : 0);
-  const svcTotal = svcRows.length + 1;
-  const svcTone: CheckStatus = svcRows.some((x) => x.status === "fail") || patcherStatus === "fail"
+  const svcPass = svcRows.filter((x) => x.status === "ok").length + (patcherShown && patcherStatus === "ok" ? 1 : 0);
+  const svcTotal = svcRows.length + (patcherShown ? 1 : 0);
+  const svcTone: CheckStatus = svcRows.some((x) => x.status === "fail") || (patcherShown && patcherStatus === "fail")
     ? "fail"
-    : svcRows.some((x) => x.status === "warn") || patcherStatus === "warn"
+    : svcRows.some((x) => x.status === "warn") || (patcherShown && patcherStatus === "warn")
       ? "warn"
       : "ok";
+  const checkedParts = [svcRows.length > 0 ? "services" : null, patcherShown ? "Agent Patcher" : null, d ? `${d.agents.length} coding agents` : null].filter(
+    (x): x is string => x !== null,
+  );
+  const checkedAcross = checkedParts.length < 3 ? checkedParts.join(" and ") : `${checkedParts.slice(0, -1).join(", ")}, and ${checkedParts[checkedParts.length - 1]}`;
   const agentsTone: CheckStatus = agentFails > 0 ? "fail" : agentRows.some((x) => x.status === "warn") ? "warn" : "ok";
   const overallTone: CheckStatus = failCount > 0 ? "fail" : warnCount > 0 ? "warn" : "ok";
 
@@ -265,7 +273,7 @@ export function DoctorScreen() {
         label={
           tab === "health"
             ? "System Diagnostics · services, binaries and headless handshakes"
-            : "Performance Lab · AURA and agent-patcher latency over time"
+            : "Performance Lab · Partita and agent-patcher latency over time"
         }
         title={tab === "health" ? "Is everything" : "How fast is"}
         accent={tab === "health" ? "healthy" : "the stack"}
@@ -338,7 +346,7 @@ export function DoctorScreen() {
                   </h2>
                   <p>
                     {overallTone === "ok"
-                      ? `All ${allStatuses.length} diagnostic checks passed across services, Agent Patcher, and ${d.agents.length} coding agents.`
+                      ? `All ${allStatuses.length} diagnostic checks passed across ${checkedAcross}.`
                       : `${passCount} passed · ${warnCount} ${warnCount === 1 ? "warning" : "warnings"} · ${failCount} ${failCount === 1 ? "issue" : "issues"} across ${allStatuses.length} checks.`}
                   </p>
                 </div>
@@ -367,65 +375,69 @@ export function DoctorScreen() {
 
             <div className="dr-cols">
               <div className="dr-col-side">
-                <section className="dr-sec" aria-label="Services">
-                  <Head right={`${svcPass} of ${svcTotal} pass`} tone={svcTone}>Services &amp; infrastructure</Head>
-                  {svcRows.map(({ key, status, s }) => {
-                    const svcLabel = SERVICE[key] ?? key.replace(/_/g, " ");
-                    return (
+                {svcTotal > 0 && (
+                  <section className="dr-sec" aria-label="Services">
+                    <Head right={`${svcPass} of ${svcTotal} pass`} tone={svcTone}>Services &amp; infrastructure</Head>
+                    {svcRows.map(({ key, status, s }) => {
+                      const svcLabel = SERVICE[key] ?? key.replace(/_/g, " ");
+                      return (
+                        <Check
+                          key={key}
+                          status={status}
+                          recheck={recheck}
+                          checking={checking}
+                          label={
+                            <span className="bi-row">
+                              <BrandIcon kind="service" id={key} name={svcLabel} size={20} />
+                              {svcLabel}
+                            </span>
+                          }
+                          detail={
+                            <>
+                              <span>{s.reachable ? (s.healthy === false ? "Reachable, but not healthy on " : "Answering on ") : "Not answering on "}</span>
+                              <span className="code dr-addr">{s.addr}</span>
+                              {s.http_status ? <span>{` · HTTP ${s.http_status}`}</span> : null}
+                              {s.error ? <span>{` · ${s.error}`}</span> : null}
+                            </>
+                          }
+                          fix={s.reachable ? null : key === "hub" ? "start the hub, then run the check again." : null}
+                        />
+                      );
+                    })}
+                    {patcherShown && (
                       <Check
-                        key={key}
-                        status={status}
+                        status={patcherStatus}
                         recheck={recheck}
                         checking={checking}
                         label={
-                          <span className="bi-row">
-                            <BrandIcon kind="service" id={key} name={svcLabel} size={20} />
-                            {svcLabel}
-                          </span>
-                        }
-                        detail={
                           <>
-                            <span>{s.reachable ? (s.healthy === false ? "Reachable, but not healthy on " : "Answering on ") : "Not answering on "}</span>
-                            <span className="code dr-addr">{s.addr}</span>
-                            {s.http_status ? <span>{` · HTTP ${s.http_status}`}</span> : null}
-                            {s.error ? <span>{` · ${s.error}`}</span> : null}
+                            <span className="bi-row">
+                              <BrandIcon kind="service" id="agent-patcher" name="Agent Patcher" size={20} />
+                              Agent Patcher
+                            </span>
+                            <span className="dr-id">agent-patcher</span>
                           </>
                         }
-                        fix={s.reachable ? null : key === "hub" ? "start the hub, then run the check again." : null}
+                        headline={
+                          d.agent_patcher.error
+                            ? "Patcher unavailable"
+                            : driftedCount > 0
+                              ? "Patch drift detected"
+                              : undefined
+                        }
+                        detail={
+                          d.agent_patcher.error ??
+                          (driftedCount === 0
+                            ? "Found · no drift"
+                            : driftedNames.length > 0
+                              ? `Drift detected in ${driftedCount} ${driftedCount === 1 ? "agent" : "agents"}: ${driftedNames.join(", ")}`
+                              : `Drift detected in ${driftedCount} ${driftedCount === 1 ? "agent" : "agents"}`)
+                        }
+                        fix={patcherFix}
                       />
-                    );
-                  })}
-                  <Check
-                    status={patcherStatus}
-                    recheck={recheck}
-                    checking={checking}
-                    label={
-                      <>
-                        <span className="bi-row">
-                          <BrandIcon kind="service" id="agent-patcher" name="Agent Patcher" size={20} />
-                          Agent Patcher
-                        </span>
-                        <span className="dr-id">agent-patcher</span>
-                      </>
-                    }
-                    headline={
-                      d.agent_patcher.error
-                        ? "Patcher unavailable"
-                        : driftedCount > 0
-                          ? "Patch drift detected"
-                          : undefined
-                    }
-                    detail={
-                      d.agent_patcher.error ??
-                      (driftedCount === 0
-                        ? "Found · no drift"
-                        : driftedNames.length > 0
-                          ? `Drift detected in ${driftedCount} ${driftedCount === 1 ? "agent" : "agents"}: ${driftedNames.join(", ")}`
-                          : `Drift detected in ${driftedCount} ${driftedCount === 1 ? "agent" : "agents"}`)
-                    }
-                    fix={patcherFix}
-                  />
-                </section>
+                    )}
+                  </section>
+                )}
 
                 {d.probes && d.probes.length > 0 && (
                   <section className="dr-sec" aria-label="Probe sheets">
@@ -466,10 +478,12 @@ export function DoctorScreen() {
                     : a.patch?.state
                       ? `${a.patch.state}${rawDetail && rawDetail.length <= 32 && !/\d/.test(rawDetail) ? ` · ${rawDetail}` : ""}`
                       : null;
+                  // a sign-in the server cannot read fails nothing: the row passes and says so
+                  const signIn = uncheckedWord(a.account)?.toLowerCase();
                   const detail = status === "ok"
-                    ? [driverLabel(a.driver), note].filter(Boolean).join(" · ")
+                    ? [driverLabel(a.driver), note, signIn].filter(Boolean).join(" · ")
                     : status === "warn"
-                      ? [driverLabel(a.driver), note, "drift detected"].filter(Boolean).join(" · ")
+                      ? [driverLabel(a.driver), note, "drift detected", signIn].filter(Boolean).join(" · ")
                       : undefined;
                   const name = agentDisplay(a.name, a.display);
                   const meta = [name.toLowerCase() !== a.name.toLowerCase() ? a.name : null, a.version].filter(Boolean).join(" · ");

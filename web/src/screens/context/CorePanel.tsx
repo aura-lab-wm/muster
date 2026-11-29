@@ -33,7 +33,7 @@ const LayerLog = memo(function LayerLog({ layers, cols, open, skills }: {
         const target = layerRefOf(l.id, l.label, l.tokens);
         return (
           <button type="button" className="cp-lr act" key={l.id} data-open={target.kind}
-            aria-haspopup="dialog" title={`Inspect ${l.label} · ${l.prov === "estimate" ? "AURA estimate" : "measured"}`}
+            aria-haspopup="dialog" title={`Inspect ${l.label} · ${l.prov === "estimate" ? "Partita estimate" : "measured"}`}
             onClick={() => open(target)}>
             <i className={`cs-sw f-${family(l.kind)}${alt ? " alt" : ""}${l.prov === "estimate" ? " est" : ""}`} aria-hidden="true" />
             <span className="nm">{l.fall ? `${l.label}, ${l.fall.kind === "trim" ? "trimmed" : "compacted"}` : l.label}{l.id === "skills" && skills != null && ` (${skills})`}</span>
