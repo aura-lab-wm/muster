@@ -8,6 +8,12 @@ export type PermOption = "allow_once" | "allow_always" | "reject_once" | "reject
 export type ToolKind = "read" | "edit" | "search" | "run" | "fetch" | "think" | "other";
 export type ToolStatus = "pending" | "running" | "ok" | "failed";
 
+export interface SavedProject {
+  path: string;
+  name: string;
+  added_at: number;
+}
+
 export interface Bootstrap {
   version: string;
   platform: string;
@@ -18,7 +24,11 @@ export interface Bootstrap {
   default_folder?: string;
   theme: string;
   branch?: string | null;
+  projects?: SavedProject[];
 }
+
+export type Boot = Bootstrap;
+export type BootInfo = Bootstrap;
 
 export interface BuildInfo {
   name: string;
@@ -567,6 +577,7 @@ export type WsMessage =
   /** A live session's context view changed (see ContextPush). */
   | ContextPush
   | { type: "sessions"; sessions: SessionSummary[] }
+  | { type: "projects_changed"; projects?: SavedProject[] }
   /** The server lagged: expect a fresh snapshot, then replay each live session from its last seq. */
   | { type: "resync" };
 

@@ -12,7 +12,7 @@ import { api, connectWs, pollsHeld } from "../api/client";
 import { refreshMoneyDocs, watchMoneyDocs } from "../api/queries";
 import { replayTargets } from "../api/resync";
 import { keepSame, queries, retryFailedOnReconnect, visibleInterval } from "../api/query";
-import type { AccountsDoc, AgentInfo, Bootstrap, MoneyDoc, SeqEvent, SessionSummary, WsMessage } from "../api/types";
+import type { AccountsDoc, AgentInfo, Bootstrap, MoneyDoc, SavedProject, SeqEvent, SessionSummary, WsMessage } from "../api/types";
 import { isEnded } from "../format";
 import { hasHidden, pendingKeys, retireResolved } from "./answered";
 import { catchUpPages } from "./catchup";
@@ -117,12 +117,17 @@ export interface Ctx {
   money: MoneyDoc | null;
   /** Which account a launch of each agent build would use; null until it has loaded. */
   accounts: AccountsDoc | null;
+  /** Saved project folders from boot / `/api/v1/projects`. */
+  projects: SavedProject[];
+  setProjects: (projects: SavedProject[]) => void;
   toast: Toast | null;
   say: (text: string) => void;
   refreshMoney: () => void;
   /** The session the Sessions screen shows: its transcript is fetched when it is an ended one. */
   select: (id: string | null) => void;
 }
+
+export type InitialCtx = Omit<Ctx, "projects" | "setProjects"> & Partial<Pick<Ctx, "projects" | "setProjects">>;
 
 // ---- the store outside React ------------------------------------------------------------------------------------
 
@@ -133,10 +138,13 @@ export interface AppStore {
   subscribe(fn: (prev: Ctx, next: Ctx) => void): () => void;
 }
 
-export function createAppStore(initial: Ctx): AppStore {
-  let snap = initial;
+export function createAppStore(initial: InitialCtx): AppStore {
   const subs = new Set<(prev: Ctx, next: Ctx) => void>();
-  return {
+  let snap: Ctx;
+  const defaultSetProjects = (projects: SavedProject[]) => {
+    store.set({ projects });
+  };
+  const store: AppStore = {
     get: () => snap,
     set(patch) {
       let nextPatch = patch;
@@ -145,6 +153,17 @@ export function createAppStore(initial: Ctx): AppStore {
       }
       if (nextPatch.agents !== undefined && nextPatch.agents !== snap.agents) {
         nextPatch = { ...nextPatch, agents: shareAgents(snap.agents, nextPatch.agents) };
+      }
+      if (nextPatch.projects !== undefined && nextPatch.projects !== snap.projects) {
+        nextPatch = { ...nextPatch, projects: keepSame(snap.projects, nextPatch.projects) };
+      } else if (
+        nextPatch.boot !== undefined &&
+        nextPatch.projects === undefined &&
+        snap.boot === null &&
+        snap.projects.length === 0 &&
+        Array.isArray(nextPatch.boot?.projects)
+      ) {
+        nextPatch = { ...nextPatch, projects: keepSame(snap.projects, nextPatch.boot.projects) };
       }
       let changed = false;
       for (const k of Object.keys(nextPatch) as (keyof Ctx)[]) if (nextPatch[k] !== snap[k]) { changed = true; break; }
@@ -158,6 +177,12 @@ export function createAppStore(initial: Ctx): AppStore {
       return () => { subs.delete(fn); };
     },
   };
+  snap = {
+    ...initial,
+    projects: initial.projects ?? initial.boot?.projects ?? [],
+    setProjects: initial.setProjects ?? defaultSetProjects,
+  };
+  return store;
 }
 
 /** The app: its store, and `start()` (the socket, the polls; returns the stop). Every function in it is created once.
@@ -173,8 +198,8 @@ export function createApp(): { store: AppStore; start: () => () => void } {
   let liveQueue: Coalescer<Msg<SeqEvent["event"]>> | null = null;
   const noop = () => undefined;
   const store = createAppStore({
-    boot: null, conn: false, sessions: [], logs: {}, hist: {}, agents: [], agentsError: null, money: null, accounts: null, toast: null,
-    say: noop, refreshMoney: noop, select: noop,
+    boot: null, conn: false, sessions: [], logs: {}, hist: {}, agents: [], agentsError: null, money: null, accounts: null,
+    projects: [], toast: null, say: noop, refreshMoney: noop, select: noop, setProjects: noop,
   });
 
   /** Reduce `actions` in order and tell the subscribers once (several sessions streaming in one frame is one change, not one each). */
@@ -194,6 +219,17 @@ export function createApp(): { store: AppStore; start: () => () => void } {
     const id = Date.now();
     store.set({ toast: { id, text } });
     setTimeout(() => { const t = store.get().toast; if (t && t.id === id) store.set({ toast: null }); }, 4200);
+  };
+
+  const setProjects = (projects: SavedProject[]) => {
+    store.set({ projects: keepSame(store.get().projects, projects) });
+  };
+
+  const refreshProjects = () => {
+    if (typeof api.projects !== "function") return;
+    void api.projects().then((d) => {
+      if (Array.isArray(d?.projects)) setProjects(d.projects);
+    }).catch(() => undefined);
   };
 
   /** Read the log's events after the last held one; true when it caught up with the server's log, false when another
@@ -266,7 +302,7 @@ export function createApp(): { store: AppStore; start: () => () => void } {
     }
   };
 
-  store.set({ say, refreshMoney, select });
+  store.set({ say, refreshMoney, select, setProjects });
 
   const start = () => {
     // The socket only reports sessions this server starts, changes or ends. Sessions added or
@@ -281,7 +317,13 @@ export function createApp(): { store: AppStore; start: () => () => void } {
     window.addEventListener("focus", onShow);
     document.addEventListener("visibilitychange", onShow);
 
-    api.bootstrap().then((boot) => store.set({ boot: keepSame(store.get().boot, boot) })).catch(() => undefined);
+    api.bootstrap().then((boot) => {
+      const patch: Partial<Ctx> = { boot: keepSame(store.get().boot, boot) };
+      if (Array.isArray(boot?.projects)) {
+        patch.projects = keepSame(store.get().projects, boot.projects);
+      }
+      store.set(patch);
+    }).catch(() => undefined);
     // The agents list feeds Start, Routes and every agent's name: a failed read is said, and asked again until it answers.
     let agentsTry: ReturnType<typeof setTimeout> | undefined;
     let mounted = true;
@@ -315,6 +357,9 @@ export function createApp(): { store: AppStore; start: () => () => void } {
         } else if (m.type === "sessions") {
           dispatch({ t: "sessions", sessions: m.sessions });
           reconcile(store.get().sessions);
+        } else if (m.type === "projects_changed") {
+          if (Array.isArray(m.projects)) setProjects(m.projects);
+          else refreshProjects();
         } else if (m.type === "resync") {
           live.flush();
           void resync();
@@ -468,12 +513,12 @@ export function useInbox(): Req[] {
 }
 
 /** The store's own functions (stable for the life of the app): reading them never re-renders anything. */
-export function useStoreActions(): Pick<Ctx, "say" | "refreshMoney" | "select"> {
+export function useStoreActions(): Pick<Ctx, "say" | "refreshMoney" | "select" | "setProjects"> {
   const s = useAppStore();
-  const { say, refreshMoney, select } = s.get();
-  const ref = useRef<Pick<Ctx, "say" | "refreshMoney" | "select"> | null>(null);
-  if (!ref.current || ref.current.say !== say || ref.current.refreshMoney !== refreshMoney || ref.current.select !== select) {
-    ref.current = { say, refreshMoney, select };
+  const { say, refreshMoney, select, setProjects } = s.get();
+  const ref = useRef<Pick<Ctx, "say" | "refreshMoney" | "select" | "setProjects"> | null>(null);
+  if (!ref.current || ref.current.say !== say || ref.current.refreshMoney !== refreshMoney || ref.current.select !== select || ref.current.setProjects !== setProjects) {
+    ref.current = { say, refreshMoney, select, setProjects };
   }
   return ref.current;
 }
@@ -512,7 +557,7 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[], key?: string)
     let live = true;
     if (key !== undefined) setData(queries.peek<T>(key) ?? null);
     setFresh(false);
-    // a reload always asks; a mount or a change of deps shares a request already in flight
+    // a reload always asks; a change of deps or mount shares a request already in flight
     const force = n !== asked.current;
     asked.current = n;
     const off = key !== undefined ? queries.subscribe(key, () => {

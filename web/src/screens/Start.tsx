@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { RoutesSkeleton } from "../components/Skeletons";
 import { usePending } from "../state/pending";
 import { api } from "../api/client";
-import type { AgentInfo, Route } from "../api/types";
+import type { AgentInfo, Route, SavedProject } from "../api/types";
 import markUrl from "../assets/aura-mark-on-chrome.svg";
 import { providerBrand } from "../brand";
 import { BrandIcon } from "../components/BrandIcon";
@@ -74,6 +74,20 @@ export function isAbsolutePath(p: string): boolean {
   return /^(\/|[A-Za-z]:[\\/]|\\\\[^\\/])/.test(p);
 }
 
+/** Normalize trailing path separators while keeping root paths intact, so saved projects match cleanly. */
+export function normProjectPath(p: string): string {
+  const t = p.trim();
+  if (t.length <= 1 || /^[A-Za-z]:[\\/]?$/.test(t)) return t;
+  return t.replace(/[\\/]+$/, "");
+}
+
+/** Find the saved project matching `cwd`, if any. */
+export function matchProject(projects: readonly SavedProject[], cwd: string): SavedProject | null {
+  if (!cwd) return null;
+  const want = normProjectPath(cwd);
+  return projects.find((p) => normProjectPath(p.path) === want) ?? null;
+}
+
 /** The route Start will use: the one picked, else the first that can start. An agent whose only route is its own default can start. */
 export function chooseRoute<R extends { health: string; disabled?: string | null; limit?: unknown }>(picked: R | null, visible: R[]): R | null {
   return picked && !picked.disabled ? picked : (visible.find((r) => r.health !== "down" && !r.disabled && !r.limit) ?? null);
@@ -117,7 +131,7 @@ export function preselectChange(prev: Preselect, next: Preselect): { cwd?: strin
 }
 
 export function StartScreen() {
-  const { agents, agentsError, boot, money, accounts, sessions, say } = useStore();
+  const { agents, agentsError, boot, money, accounts, sessions, projects, setProjects, say } = useStore();
   // the same cached checks as the Doctor screen (and the fetch-ahead): a visit soon after either asks nothing
   const doctor = useDoctor();
   const [agent, setAgent] = useState<string | null>(null);
@@ -125,6 +139,12 @@ export function StartScreen() {
   const [routeId, setRouteId] = useState<string | null>(null);
   const [picker, setPicker] = useState<"Agent" | "Build" | "Route" | null>(null);
   const [folderOpen, setFolderOpen] = useState(false);
+  const [addingProject, setAddingProject] = useState(false);
+  const [projPath, setProjPath] = useState("");
+  const [projName, setProjName] = useState("");
+  const [projError, setProjError] = useState<string | null>(null);
+  const [projBusy, setProjBusy] = useState(false);
+  const [removingPath, setRemovingPath] = useState<string | null>(null);
   const [view, setView] = useState<"map" | "list">("list");
   const [showHidden, setShowHidden] = useState(false);
   const [permission, setPermission] = useState<"bypass" | "ask">("bypass");
@@ -136,16 +156,26 @@ export function StartScreen() {
   const busy = pending.busy("start");
   const [error, setError] = useState<string | null>(null);
 
+  const closeFolderPop = () => {
+    setFolderOpen(false);
+    setAddingProject(false);
+    setProjError(null);
+  };
+
   useEffect(() => {
     if (!folderOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (folderRef.current && !folderRef.current.contains(e.target as Node)) setFolderOpen(false);
+      if (folderRef.current && !folderRef.current.contains(e.target as Node)) closeFolderPop();
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [folderOpen]);
 
   const home = userHome(boot?.home);
+  const savedProjects = projects ?? boot?.projects ?? [];
+  const activeProject = useMemo(() => matchProject(savedProjects, cwd), [savedProjects, cwd]);
+  const savedPathSet = useMemo(() => new Set(savedProjects.map((p) => normProjectPath(p.path))), [savedProjects]);
+
   const pre = useRef(readPreselect(window.location.hash));
   const preDone = useRef({ agent: false, route: false });
   // the popover's "start in a recent folder" sets this hash while Start is already open: take what changed
@@ -225,8 +255,10 @@ export function StartScreen() {
     const seen = new Set<string>();
     const out: string[] = [];
     const add = (p?: string | null) => {
-      if (!p || !isAbsolutePath(p) || seen.has(p)) return;
-      seen.add(p);
+      if (!p || !isAbsolutePath(p)) return;
+      const norm = normProjectPath(p);
+      if (seen.has(norm) || savedPathSet.has(norm)) return;
+      seen.add(norm);
       out.push(p);
     };
     add(boot?.default_folder);
@@ -237,7 +269,55 @@ export function StartScreen() {
     }
     if (out.length < 4) add(home);
     return out.slice(0, 4);
-  }, [boot?.default_folder, boot?.cwd_default, sessions, home]);
+  }, [boot?.default_folder, boot?.cwd_default, sessions, home, savedPathSet]);
+
+  const openAddProject = (seedCwd = true) => {
+    setFolderOpen(true);
+    setAddingProject(true);
+    setProjError(null);
+    if (seedCwd) setProjPath(tildePath(cwd, home));
+  };
+
+  const saveProject = async (rawPath: string, rawName?: string) => {
+    const expanded = expandTilde(rawPath.trim(), home);
+    if (!expanded) {
+      setProjError("Enter an existing folder path.");
+      return;
+    }
+    setProjBusy(true);
+    setProjError(null);
+    try {
+      const trimmedName = rawName?.trim();
+      const res = await api.addProject(expanded, trimmedName || undefined);
+      setProjects?.(res.projects);
+      setCwd(res.project.path);
+      setAddingProject(false);
+      setProjPath("");
+      setProjName("");
+      say(`Saved project ${res.project.name}`);
+    } catch (e) {
+      setProjError((e as Error).message || "Could not save project.");
+    } finally {
+      setProjBusy(false);
+    }
+  };
+
+  const removeProject = async (p: SavedProject) => {
+    if (removingPath === p.path) return;
+    setRemovingPath(p.path);
+    setProjError(null);
+    try {
+      const res = await api.removeProject(p.path);
+      setProjects?.(res.projects);
+      say(`Removed project ${p.name}`);
+    } catch (e) {
+      const msg = (e as Error).message || "Could not remove project.";
+      setProjError(msg);
+      say(msg);
+    } finally {
+      setRemovingPath(null);
+    }
+  };
 
   const start = async () => {
     if (!selected || !buildName || !route) return;
@@ -365,54 +445,254 @@ export function StartScreen() {
               <div className="cpill-pop-wrap" ref={folderRef}>
                 <button
                   type="button"
-                  className={`cpill cpill-quiet${folderOpen ? " on" : ""}`}
+                  className={`cpill cpill-quiet${folderOpen ? " on" : ""}${activeProject ? " has-project" : ""}`}
                   aria-expanded={folderOpen}
                   aria-label="Working folder"
-                  title={cwd}
-                  onClick={() => setFolderOpen((v) => !v)}
+                  title={activeProject ? `${activeProject.name} · ${cwd}` : cwd}
+                  onClick={() => {
+                    if (folderOpen) closeFolderPop();
+                    else {
+                      setFolderOpen(true);
+                      setProjError(null);
+                    }
+                  }}
                 >
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
                     <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />
                   </svg>
-                  <span className="cpill-lbl code">{folderShort}</span>
+                  {activeProject && (
+                    <span className="cpill-proj-badge" data-testid="active-project-badge">
+                      {activeProject.name}
+                    </span>
+                  )}
+                  <span className="cpill-lbl code">{activeProject ? tildePath(cwd, home) : folderShort}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`cpill cpill-add-proj${folderOpen && addingProject ? " on" : ""}`}
+                  aria-label="Add project"
+                  title="Save a project folder for one-click launch"
+                  onClick={() => {
+                    if (folderOpen && addingProject) closeFolderPop();
+                    else openAddProject(true);
+                  }}
+                >
+                  <span className="cpill-plus" aria-hidden="true">+</span>
+                  <span>Add project</span>
                 </button>
 
                 {folderOpen && (
-                  <div className="folder-pop" role="dialog" aria-label="Working folder">
-                    <label className="folder-pop-lbl" htmlFor="cwd">Working folder</label>
+                  <div
+                    className="folder-pop"
+                    role="dialog"
+                    aria-label="Working folder"
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.stopPropagation();
+                        closeFolderPop();
+                      }
+                    }}
+                  >
+                    <div className="folder-sec-hd">
+                      <span className="folder-pop-lbl">
+                        Projects{savedProjects.length > 0 ? ` (${savedProjects.length})` : ""}
+                      </span>
+                      {!addingProject ? (
+                        <button
+                          type="button"
+                          className="folder-link-btn"
+                          data-testid="dropdown-add-project"
+                          onClick={() => openAddProject(true)}
+                        >
+                          + Add project
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="folder-link-btn"
+                          onClick={() => {
+                            setAddingProject(false);
+                            setProjError(null);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+
+                    {savedProjects.length > 0 ? (
+                      <div className="proj-list" role="group" aria-label="Projects">
+                        {savedProjects.map((p) => {
+                          const isCurrent = normProjectPath(p.path) === normProjectPath(cwd);
+                          const isRemoving = removingPath === p.path;
+                          return (
+                            <div key={p.path} className={`proj-row${isCurrent ? " on" : ""}`}>
+                              <button
+                                type="button"
+                                className="proj-pick"
+                                title={p.path}
+                                onClick={() => {
+                                  setCwd(p.path);
+                                  closeFolderPop();
+                                }}
+                              >
+                                <span className={`proj-dot${isCurrent ? " on" : ""}`} aria-hidden="true" />
+                                <span className="proj-meta">
+                                  <span className="proj-name">{p.name}</span>
+                                  <span className="proj-path code">{tildePath(p.path, home)}</span>
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="proj-rm"
+                                aria-label={`Remove project ${p.name}`}
+                                title={`Remove project ${p.name}`}
+                                disabled={isRemoving}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void removeProject(p);
+                                }}
+                              >
+                                ×
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : !addingProject ? (
+                      <div className="proj-empty">Save frequently used folders here for one-click launch.</div>
+                    ) : null}
+
+                    {addingProject && (
+                      <div className="proj-form" role="group" aria-label="Add project">
+                        <label className="folder-field-lbl" htmlFor="project-path">Path</label>
+                        <input
+                          id="project-path"
+                          className="code st-fld st-fld-sm"
+                          value={projPath}
+                          placeholder={tildePath(cwd, home) || "~/Projects/my-app"}
+                          onChange={(e) => {
+                            setProjPath(e.target.value);
+                            if (projError) setProjError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void saveProject(projPath, projName);
+                            }
+                          }}
+                          spellCheck={false}
+                          autoFocus
+                        />
+                        <label className="folder-field-lbl" htmlFor="project-name">Project name (optional)</label>
+                        <input
+                          id="project-name"
+                          className="st-fld st-fld-sm"
+                          value={projName}
+                          placeholder={folderOf(expandTilde(projPath.trim(), home)) || "Optional label"}
+                          onChange={(e) => setProjName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void saveProject(projPath, projName);
+                            }
+                          }}
+                        />
+                        {projError && (
+                          <div role="alert" className="proj-err">
+                            {projError}
+                          </div>
+                        )}
+                        <div className="proj-form-acts">
+                          <button
+                            type="button"
+                            className="btn sm quiet"
+                            disabled={projBusy}
+                            onClick={() => {
+                              setAddingProject(false);
+                              setProjError(null);
+                            }}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className="btn sm fill"
+                            disabled={!projPath.trim() || projBusy}
+                            aria-busy={projBusy || undefined}
+                            onClick={() => void saveProject(projPath, projName)}
+                          >
+                            {projBusy ? "Saving…" : "Save project"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {!addingProject && projError && (
+                      <div role="alert" className="proj-err">
+                        {projError}
+                      </div>
+                    )}
+
+                    <div className="folder-sep" />
+
+                    <div className="folder-sec-hd">
+                      <label className="folder-pop-lbl" htmlFor="cwd">Working folder</label>
+                      {activeProject ? (
+                        <span className="folder-pop-badge" data-testid="folder-project-badge">
+                          {activeProject.name}
+                        </span>
+                      ) : !addingProject && cwd.trim() ? (
+                        <button
+                          type="button"
+                          className="folder-link-btn"
+                          disabled={projBusy}
+                          onClick={() => void saveProject(cwd)}
+                        >
+                          Save current folder
+                        </button>
+                      ) : null}
+                    </div>
                     <input
                       id="cwd"
                       className="code st-fld"
                       value={tildePath(cwd, home)}
                       title={cwd}
-                      onChange={(e) => setCwd(expandTilde(e.target.value, home))}
+                      onChange={(e) => {
+                        setCwd(expandTilde(e.target.value, home));
+                        if (projError) setProjError(null);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === "Escape") {
                           e.preventDefault();
                           e.stopPropagation();
-                          setFolderOpen(false);
+                          closeFolderPop();
                         }
                       }}
                       spellCheck={false}
-                      autoFocus
+                      autoFocus={!addingProject}
                     />
                     {recentFolders.length > 0 && (
-                      <div className="launch-folders" role="group" aria-label="Recent folders">
-                        {recentFolders.map((f) => {
-                          const active = f === cwd;
-                          const short = folderOf(f) || tildePath(f, home);
-                          return (
-                            <button
-                              key={f}
-                              type="button"
-                              className={`launch-fchip code${active ? " on" : ""}`}
-                              title={tildePath(f, home)}
-                              onClick={() => { setCwd(f); setFolderOpen(false); }}
-                            >
-                              {short}
-                            </button>
-                          );
-                        })}
+                      <div className="launch-folders-wrap">
+                        <span className="folder-sub-lbl">Recent folders</span>
+                        <div className="launch-folders" role="group" aria-label="Recent folders">
+                          {recentFolders.map((f) => {
+                            const active = f === cwd;
+                            const short = folderOf(f) || tildePath(f, home);
+                            return (
+                              <button
+                                key={f}
+                                type="button"
+                                className={`launch-fchip code${active ? " on" : ""}`}
+                                title={tildePath(f, home)}
+                                onClick={() => { setCwd(f); closeFolderPop(); }}
+                              >
+                                {short}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
                   </div>

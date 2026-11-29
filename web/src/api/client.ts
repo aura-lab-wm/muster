@@ -5,7 +5,7 @@ import { parseServerTimingDur, recordApiTiming } from "../state/perfMonitor";
 import { normalizeEvents } from "./normalize";
 import type {
   AccountsDoc, AgentsDoc, Billing, Bootstrap, CacheInspectorDoc, CacheSimDoc, CacheSimRequest, ChangesDoc, ContextChangesReport, ContextEditDoc, ContextItemDoc, ContextPending, ContextPreview, ContextVersionRow, ContextView, DoctorDoc, FleetRow, Health, MoneyDoc, NewSession, PatcherActionReq, PatcherAuditDoc, PatcherDiffDoc, PatcherOverviewDoc, PatcherPromptsDoc, PatcherSnapshotsDoc, PerfBenchDoc, PerfBenchRunResponse, PerfLiveDoc, PermOption,
-  Route, RoutesDoc, SeqEvent, SessionDetail, SessionSummary, SetupStateDoc, StatusLineView, UpdateStatusDoc, WsMessage,
+  Route, RoutesDoc, SavedProject, SeqEvent, SessionDetail, SessionSummary, SetupStateDoc, StatusLineView, UpdateStatusDoc, WsMessage,
 } from "./types";
 
 const BASE = "api/v1";
@@ -220,6 +220,17 @@ export function normalizeRoutes(d: RawRoutesDoc): RoutesDoc {
 
 export const api = {
   bootstrap: () => req<Bootstrap>("GET", "/bootstrap"),
+  projects: () => req<{ projects: SavedProject[] }>("GET", "/projects"),
+  addProject: (path: string, name?: string) => {
+    const trimmed = name?.trim();
+    return req<{ project: SavedProject; projects: SavedProject[] }>(
+      "POST",
+      "/projects",
+      trimmed ? { path, name: trimmed } : { path },
+    );
+  },
+  removeProject: (path: string) =>
+    req<{ removed: boolean; projects: SavedProject[] }>("POST", "/projects/remove", { path }),
   agents: () => req<AgentsDoc | AgentsDoc["agents"]>("GET", "/agents").then((d) => (Array.isArray(d) ? d : d.agents)),
   routes: (agent: string, build?: string | null) => req<RawRoutesDoc>("GET", `/routes?agent=${enc(agent)}${build ? `&build=${enc(build)}` : ""}`).then(normalizeRoutes),
   accounts: () => req<AccountsDoc>("GET", "/accounts"),
