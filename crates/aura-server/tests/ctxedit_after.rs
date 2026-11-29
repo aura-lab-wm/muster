@@ -139,6 +139,9 @@ async fn a_recovered_agent_does_not_inherit_the_failed_one_s_error() {
 #[tokio::test]
 async fn a_turn_ends_once_when_its_generation_is_retired_at_its_end() {
     use std::os::unix::fs::PermissionsExt;
+    if skip_where_modes_do_not_bind("a_turn_ends_once_when_its_generation_is_retired_at_its_end") {
+        return;
+    }
     for round in 0..4 {
         let (s, _cfg, id, _ws) = session("ctx").await;
         let base = format!("/api/v1/sessions/{id}/context");

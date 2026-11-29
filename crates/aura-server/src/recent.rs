@@ -83,11 +83,13 @@ fn cost_of(rec: &Rec) -> Value {
 }
 
 /// The display label of a route for a past session: `Claude Code · Haiku 5.5` for a plan route,
-/// `Claude Code · Qwen3.8-27b` for a gateway one. Built from the built-in manifests only (no
-/// network), so it never waits on the gateway catalogue.
+/// `Claude Code · Qwen3.8-27b` for a gateway one. Built from the manifests (the built-in ones and
+/// the user's overlay) with no network, so it never waits on the gateway catalogue.
 fn label_of(agent: &str, route: Option<&str>) -> String {
     static REG: std::sync::OnceLock<Option<Registry>> = std::sync::OnceLock::new();
-    let reg = REG.get_or_init(|| Registry::builtin().ok()).as_ref();
+    let reg = REG
+        .get_or_init(|| Registry::load().or_else(|_| Registry::builtin()).ok())
+        .as_ref();
     let m = reg.and_then(|r| r.get(agent));
     let display = m.map_or_else(|| agent.to_string(), |m| m.display.clone());
     let Some(route) = route else {

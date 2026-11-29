@@ -50,7 +50,7 @@ enum Cmd {
         /// The build whose account plan use is read for (default: the agent's first build)
         #[arg(long)]
         build: Option<String>,
-        /// Ask each ACP agent for the models it offers first (no prompt) and save them
+        /// Ask each ACP agent and Codex for the models it offers first (no prompt) and save them
         #[arg(long)]
         refresh: bool,
     },
@@ -71,7 +71,7 @@ enum Cmd {
     Doctor {
         #[arg(long)]
         json: bool,
-        /// Run the check again: read each ACP agent's model list first (no prompt) and save it
+        /// Run the check again: read each ACP agent's and Codex's model list first (no prompt) and save it
         #[arg(long)]
         refresh: bool,
     },
@@ -340,7 +340,8 @@ fn main() -> ExitCode {
 fn run() -> Result<ExitCode> {
     use clap::CommandFactory;
     let cli = Cli::parse();
-    let reg = Registry::builtin()?;
+    // the built-in manifests plus the user's overlay (<aura home>/agents.local.toml)
+    let reg = Registry::load()?;
     match cli.command {
         None => {
             Cli::command().print_help()?;

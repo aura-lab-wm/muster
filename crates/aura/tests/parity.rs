@@ -329,6 +329,13 @@ mod agents {
     #[test]
     fn routes_build_needs_its_agent_and_reads_that_builds_account() {
         let f = Fixture::new();
+        // a launcher build of one machine comes from the user's overlay: the CLI and the
+        // endpoint read the same one
+        std::fs::write(
+            f.aura_home.join("agents.local.toml"),
+            "[[agents.claude.builds]]\nname = \"max\"\ndescription = \"Lean launcher, full tool set\"\nexec = [\"~/no-such-launcher.sh\", \"--auth\", \"account\"]\nprobe = false\n",
+        )
+        .unwrap();
         let o = f.aura(&["routes", "--build", "max"]);
         assert_eq!(o.status.code(), Some(2));
         assert!(String::from_utf8_lossy(&o.stderr).contains("give the agent"));

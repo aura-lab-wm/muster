@@ -18,6 +18,38 @@ pub fn fixture(name: &str) -> String {
         .into_owned()
 }
 
+/// `true`, after saying why on the test's stderr, when the calling test cannot run here: it forces
+/// a write failure by making a folder read-only (`0o500`), and this process ignores file modes
+/// (root, euid 0, or a process holding CAP_DAC_OVERRIDE). The message is written to the stderr
+/// stream itself, so it shows even when the harness captures the test's output.
+#[cfg(unix)]
+pub fn skip_where_modes_do_not_bind(test: &str) -> bool {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let binds = euid != 0 && {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = std::fs::File::create(d.path().join("probe")).is_err();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        refused
+    };
+    if binds {
+        return false;
+    }
+    let why = if euid == 0 {
+        "it runs as root (euid 0)".to_string()
+    } else {
+        format!("euid {euid} may write into a read-only folder")
+    };
+    let _ = writeln!(
+        std::io::stderr(),
+        "SKIPPED {test}: it forces a write failure with a read-only file mode, which this process ignores: {why}"
+    );
+    true
+}
+
 pub fn fake(script: &str, mode: &str) -> Vec<String> {
     // `python3` on Unix, `python` on the Windows runners
     let py = if cfg!(windows) { "python" } else { "python3" };
@@ -86,6 +118,14 @@ impl Srv {
             cfg.argv_overrides.insert(a.to_string(), v.clone());
         }
         tweak(&mut cfg);
+        // The fake agents write their config only inside the temporary folder they know (Python's
+        // `tempfile.gettempdir()`): give them the one this test's folders are in. With TMPDIR unset
+        // the two differ on macOS (Rust falls back to the per-user temporary folder, Python to
+        // /tmp), and the fake Claude would then keep nothing it is asked to switch off.
+        if !cfg.child_env.iter().any(|(k, _)| k == "TMPDIR") {
+            let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+            cfg.child_env.push(("TMPDIR".into(), tmp));
+        }
         let (addr, token, handle) = start(cfg).await.unwrap();
         assert!(addr.ip().is_loopback());
         Srv {

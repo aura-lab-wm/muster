@@ -259,6 +259,14 @@ fn codex_initialize_then_model_list_and_nothing_else() {
     assert_eq!(s["status"], "ok", "{s}");
     assert_eq!(s["model_list"]["count"], 2);
     assert_eq!(s["model_list"]["ids"][0], "gpt-fake");
+    // the models Codex offers are kept as its catalogue, its default first: its routes
+    assert_eq!(
+        s["models_offered"],
+        serde_json::json!([
+            {"id": "gpt-fake-mini", "name": "GPT Fake Mini", "current": true},
+            {"id": "gpt-fake", "name": "GPT Fake", "current": false}
+        ])
+    );
     let methods: Vec<String> = logged(&log)
         .iter()
         .filter_map(|m| m["method"].as_str().map(str::to_string))

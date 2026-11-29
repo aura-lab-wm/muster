@@ -22,6 +22,7 @@
     "publisher": "AURA Lab",
     "homepage": "https://github.com/aura-lab-wm/project-aura-ai",
     "copyright": "Copyright (c) AURA Lab",
+    "license": "MIT",
     "category": "DeveloperTool",
     "shortDescription": "One app for every coding agent",
     "icon": [
