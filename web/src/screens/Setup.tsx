@@ -723,7 +723,7 @@ export function SetupScreen() {
           <div className="su-sec-head">
             <div>
               <h2>Connect Your Accounts</h2>
-              <p>Sign in with your coding agent CLIs or attach API keys locally. AURA detects existing sessions automatically.</p>
+              <p>Sign in with your coding agent CLIs or attach API keys locally. Partita detects existing sessions automatically.</p>
             </div>
             <div className="su-sec-actions">
               <Button size="sm" onClick={() => void loadSetup(true)} disabled={recheckingSetup || setupLoading} aria-busy={recheckingSetup || undefined}>
@@ -857,7 +857,7 @@ export function SetupScreen() {
           <div className="su-sec-head">
             <div>
               <h2>Workspace &amp; Theme</h2>
-              <p>Default launch folder, permission guardrail, and AURA Studio look and feel.</p>
+              <p>Default launch folder, permission guardrail, and Partita Studio look and feel.</p>
             </div>
           </div>
 
@@ -941,7 +941,7 @@ export function SetupScreen() {
           <div className="su-card">
             <div className="su-card-hd">
               <h3>Appearance</h3>
-              <span className="su-card-hd-meta">Applies live across AURA Studio</span>
+              <span className="su-card-hd-meta">Applies live across Partita Studio</span>
             </div>
 
             <div className="su-setting-row">
@@ -1006,7 +1006,7 @@ export function SetupScreen() {
         <div className="su-sec-head">
           <div>
             <h2>Over-The-Air Updates</h2>
-            <p>Check for signed AURA Studio releases, switch channels, and install OTA updates.</p>
+            <p>Check for signed Partita Studio releases, switch channels, and install OTA updates.</p>
           </div>
           <div className="su-sec-actions">
             <Button
@@ -1043,7 +1043,7 @@ export function SetupScreen() {
             <div className="su-card">
               <div className="su-upd-top">
                 <div className="su-upd-ver">
-                  <strong>AURA v{auraVersion}</strong>
+                  <strong>Partita v{auraVersion}</strong>
                   <span title={updateStatus?.checked_at ? new Date(updateStatus.checked_at).toLocaleString() : undefined}>
                     Last checked: {lastCheckedText}
                   </span>
@@ -1083,7 +1083,7 @@ export function SetupScreen() {
                 <div className="su-release-hd">
                   <h3>
                     {updateStatus.latest_version
-                      ? `AURA v${stripVersionPrefix(updateStatus.latest_version)} release notes`
+                      ? `Partita v${stripVersionPrefix(updateStatus.latest_version)} release notes`
                       : "Release notes"}
                   </h3>
                   <span className={`su-status-pill ${updateStatus.status === "ready_to_restart" ? "ok" : "warn"}`}>
@@ -1097,7 +1097,7 @@ export function SetupScreen() {
                     <Rich text={updateStatus.notes} />
                   </div>
                 ) : (
-                  <p className="su-prov-note">A new AURA Studio release is ready to download and verify.</p>
+                  <p className="su-prov-note">A new Partita Studio release is ready to download and verify.</p>
                 )}
 
                 <div className="su-release-ft">
@@ -1105,7 +1105,7 @@ export function SetupScreen() {
                     {updateStatus.sha256 ? `SHA-256 ${updateStatus.sha256.slice(0, 16)}…` : updateStatus.download_url ?? ""}
                   </span>
                   {updateStatus.status === "ready_to_restart" ? (
-                    <span className="su-saved-hint">Installed and verified — restart AURA to finish updating.</span>
+                    <span className="su-saved-hint">Installed and verified — restart Partita to finish updating.</span>
                   ) : (
                     <Button
                       variant="fill"
@@ -1181,7 +1181,7 @@ export function SetupScreen() {
           <div className="su-rail-head">
             <div className="su-eyebrow">
               <span className="su-eyebrow-dot" aria-hidden="true" />
-              <span>AURA Studio</span>
+              <span>Partita Studio</span>
             </div>
             <h1>Setup</h1>
             <p>Accounts, installed agents, workspace defaults, and updates.</p>
@@ -1236,8 +1236,8 @@ export function SetupScreen() {
                 <span className={`su-prog-dot${connectedCount > 0 ? " ok" : ""}`} aria-hidden="true" />
                 <span>
                   {setupState
-                    ? `${connectedCount} of ${totalProviders} accounts connected · AURA v${auraVersion}`
-                    : `Setup studio · AURA v${auraVersion}`}
+                    ? `${connectedCount} of ${totalProviders} accounts connected · Partita v${auraVersion}`
+                    : `Setup studio · Partita v${auraVersion}`}
                 </span>
                 {setupState?.completed && <span className="su-prog-pill">Completed</span>}
               </div>

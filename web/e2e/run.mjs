@@ -168,7 +168,7 @@ try {
   await rail1.getByText("edit the file").first().waitFor();
   await showSessionDetails(page);
   await page.locator("summary", { hasText: "Events" }).click();
-  await page.getByText(/aura sessions show/).waitFor();
+  await page.getByText(/partita sessions show/).waitFor();
   await page.getByText("Last turn", { exact: true }).waitFor();
   await shot(page, "07-after-restart.png");
   await page.getByRole("button", { name: /^Start again on/ }).click();
@@ -464,7 +464,7 @@ try {
   await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
   await nav(dpop.getByRole("button", { name: /New session/i }).last());
   await dpop.goto(`${origin}/menubar`, { waitUntil: "networkidle" });
-  await nav(dpop.getByRole("button", { name: /Open Window|Open AURA|Open aura-ai/i }));
+  await nav(dpop.getByRole("button", { name: /Open Window|Open Partita|Open AURA|Open aura-ai/i }));
   assert.ok(asked.includes(`/desktop/open?session=${s4}`), `Open on a live session asks for it by id: ${asked}`);
   assert.ok(asked.includes("/desktop/open?view=start"), `New session asks for the Start screen: ${asked}`);
   assert.ok(asked.includes("/desktop/open"), `Open aura-ai asks to open: ${asked}`);

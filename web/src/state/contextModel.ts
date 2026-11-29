@@ -73,22 +73,22 @@ export const originsOf = (v: ContextView | null): Origins | undefined => {
   return o && typeof o === "object" && !Array.isArray(o) ? (o as Origins) : undefined;
 };
 
-/** The note for one origin: "from Codex", "aura estimate", "not reported by Codex"; null without an origin. */
+/** The note for one origin: "from Codex", "Partita estimate", "not reported by Codex"; null without an origin. */
 export function sourceNote(o: Origin | string | undefined, who: string): string | null {
   if (o === "agent") return `from ${who}`;
-  if (o === "aura") return "aura estimate";
+  if (o === "aura") return "Partita estimate";
   if (o === "none") return `not reported by ${who}`;
   return null;
 }
 
-/** One note for a panel fed by several sections: the shared one, or both kinds joined ("from Grok + aura estimate"). */
+/** One note for a panel fed by several sections: the shared one, or both kinds joined ("from Grok + Partita estimate"). */
 export function panelNote(origins: Origins | undefined, keys: string[], who: string): string | null {
   if (!origins) return null;
   const seen = [...new Set(keys.map((k) => origins[k]).filter((o): o is Origin => o === "agent" || o === "aura" || o === "none"))];
   if (seen.length === 0) return null;
   if (seen.length === 1) return sourceNote(seen[0], who);
   const has = (o: Origin) => seen.includes(o);
-  return [has("agent") ? `from ${who}` : null, has("aura") ? "aura estimate" : null].filter(Boolean).join(" + ") || null;
+  return [has("agent") ? `from ${who}` : null, has("aura") ? "Partita estimate" : null].filter(Boolean).join(" + ") || null;
 }
 
 const STACK_ORDER = ["system_prompt", "system_tools", "mcp_tools", "mcp_instructions", "custom_agents", "memory_files", "skills"];

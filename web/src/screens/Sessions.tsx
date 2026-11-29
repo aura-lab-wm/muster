@@ -236,7 +236,7 @@ const NoSession = memo(function NoSession({ gone }: { gone: boolean }) {
     <main className="sx-empty">
       <div className="sx-empty-card">
         <div className="h">No sessions yet</div>
-        <p>Start a session with an agent, a build and a route to open the AURA studio.</p>
+        <p>Start a session with an agent, a build and a route to open the Partita studio.</p>
         <div className="sx-empty-acts">
           <button type="button" className="btn fill lg" onClick={() => go("start")}>New session <kbd>⌘T</kbd></button>
         </div>
@@ -2054,7 +2054,7 @@ const EventsSec = memo(function EventsSec({ log, summary, recorded }: { log: Ses
       </summary>
       {!recorded && <div className="sx-fine">No events were recorded for this session.</div>}
       {open && <div className="sx-ev-grid">{Object.entries(log.counts).sort((a, b) => b[1] - a[1]).map(([k, n]) => <div className="sx-kv" key={k}><span className="code" style={{ fontSize: 11 }}>{k}</span><b>{COUNT.format(n)}</b></div>)}</div>}
-      {recorded && isEnded(summary) && <div className="code sx-fine" style={{ overflowWrap: "anywhere" }}>aura sessions show {summary.id.slice(0, 8)}</div>}
+      {recorded && isEnded(summary) && <div className="code sx-fine" style={{ overflowWrap: "anywhere" }}>partita sessions show {summary.id.slice(0, 8)}</div>}
     </details>
   );
 });

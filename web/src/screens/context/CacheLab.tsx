@@ -1038,9 +1038,9 @@ export function CacheLab({
                     <span>
                       <b>{selectedLayer.label}</b> · {selectedLayer.tokens.toLocaleString()} tok (
                       {selectedLayer.share_pct.toFixed(1)}%) ·{" "}
-                      {selectedLayer.source === "measured" ? "Measured by agent" : "Estimated by AURA"} ·{" "}
+                      {selectedLayer.source === "measured" ? "Measured by agent" : "Estimated by Partita"} ·{" "}
                       {selectedLayer.mutable
-                        ? "Manipulable by AURA / agent-patcher (editing shifts downstream prefix cache)."
+                        ? "Manipulable by Partita / agent-patcher (editing shifts downstream prefix cache)."
                         : "Fixed or per-turn layer."}
                     </span>
                   </span>

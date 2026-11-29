@@ -696,7 +696,7 @@ function printReport({ record, prev, baseline, baselineNote, comparisons, saved,
     ? `  git=${record.git.commit}${record.git.dirty ? "*" : ""} (${record.git.branch || "detached"})`
     : "";
   console.log("");
-  console.log(`${ansi.bold("AURA Headless UI & API Performance Benchmark")}  runs=${record.runs_count}${labelPart}${gitPart}`);
+  console.log(`${ansi.bold("Partita Headless UI & API Performance Benchmark")}  runs=${record.runs_count}${labelPart}${gitPart}`);
   console.log(ansi.dim(`timestamp=${record.timestamp}  bin=${record.env.aura_bin}  ${record.env.platform}/${record.env.arch}`));
   if (prev) {
     console.log(ansi.dim(`previous: ${prev.timestamp}${prev.label ? ` [${prev.label}]` : ""}${prev.git?.commit ? ` @${prev.git.commit}` : ""}`));
