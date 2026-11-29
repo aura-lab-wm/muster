@@ -239,7 +239,7 @@ pub fn message(r: &Request, home: Option<&str>) -> (String, String) {
         .map(|c| format!(" in {}", tilde(&one_line(c).text, home)))
         .unwrap_or_default();
     (
-        "aura-ai".to_owned(),
+        crate::APP_NAME.to_owned(),
         format!(
             "{} wants to {}{place}",
             one_line(&r.agent).text,
@@ -460,7 +460,7 @@ mod tests {
     #[test]
     fn the_banner_says_which_agent_wants_what_and_where() {
         let (title, body) = message(&req("s1", "p1"), Some("/Users/me"));
-        assert_eq!(title, "aura-ai");
+        assert_eq!(title, "Partita");
         assert_eq!(body, "Codex wants to run npm test in ~/Projects/aura-ai");
     }
 
