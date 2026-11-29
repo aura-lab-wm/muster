@@ -3,6 +3,9 @@
 All notable changes to **Partita** (formerly AURA; the desktop shell's binary is `aura-ai`) are documented in this file. The macOS bundle is installed as `/Applications/AURA.app`, without a version in its name; release versions and build commit SHAs are recorded here and emitted in the application startup log (`~/.aura-ai/aura-ai.log` and stderr/selftest output).
 
 ## [Unreleased]
+### Added
+- Each release also ships the `partita` command line (and the `aura` alias) for macOS arm64, Windows x86_64 and Linux x86_64, packed by `scripts/package-cli.py`; the archives' SHA-256 lines are merged into the release's `SHA256SUMS.txt`. The updater manifests are unchanged.
+
 ### Changed
 - **The product is now named Partita** (it was AURA; the AURA Lab at William & Mary develops it):
   - The CLI ships as `partita`; `aura` is built beside it as an alias that runs the same program, and its help, usage and messages say `partita`.

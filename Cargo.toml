@@ -4,7 +4,8 @@ members = ["crates/aura-core", "crates/aura-drivers", "crates/aura-server", "cra
 # Later: crates/aura-tui.
 
 [workspace.package]
-version = "0.1.0"
+# Same as apps/desktop (Cargo.toml and tauri.conf.json); crates/aura/tests/version.rs checks it.
+version = "0.9.0"
 edition = "2021"
 license = "MIT"
 publish = false
