@@ -92,7 +92,7 @@ if [[ -z "$BASE_URL" ]]; then
 fi
 
 if [[ -z "$NOTES" ]]; then
-  NOTES="AURA v${VERSION} macOS (${ARCH}) release"
+  NOTES="Partita v${VERSION} macOS (${ARCH}) release"
 fi
 
 if [[ "$DO_BUILD" -eq 1 ]]; then
