@@ -4,11 +4,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "aura: one terminal app for every coding agent"
+description = "Partita: one terminal app for every coding agent"
+
+# The CLI is this library plus two binaries that only call it: `partita`, the name it ships and is
+# documented under, and `aura`, the same program under its earlier name, so scripts keep working.
+[lib]
+name = "aura_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "partita"
+path = "src/bin/partita.rs"
 
 [[bin]]
 name = "aura"
-path = "src/main.rs"
+path = "src/bin/aura.rs"
 
 [dependencies]
 anyhow.workspace = true

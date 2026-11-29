@@ -193,7 +193,7 @@ fn spawn_stdin(tx: mpsc::Sender<Command>) {
                     }
                 }
                 Err(e) => eprintln!(
-                    "aura: ignoring a stdin line that is not a command: {}",
+                    "partita: ignoring a stdin line that is not a command: {}",
                     sanitize::clean_trunc(&e.to_string(), 120)
                 ),
             }
@@ -205,7 +205,7 @@ fn spawn_stdin(tx: mpsc::Sender<Command>) {
 
 fn summary(p: &Printer, exit: &Option<ExitInfo>) {
     eprintln!(
-        "aura: summary {}",
+        "partita: summary {}",
         json!({"events": p.counts, "unmapped": exit.as_ref().map(|x| &x.unmapped),
                "exit": exit.as_ref().map(|x| json!({"code": x.code, "signal": x.signal, "killed": x.killed}))})
     );
@@ -384,7 +384,7 @@ pub fn run(reg: &Registry, a: &HostArgs, prompt: &str) -> Result<ExitCode> {
                 },
                 c = cmd_rx.recv(), if a.ask => match c {
                     Some(Command::Prompt { .. }) | Some(Command::Steer { .. }) => {
-                        eprintln!("aura: `aura run` is one turn; use `aura chat` for more");
+                        eprintln!("partita: `partita run` is one turn; use `partita chat` for more");
                     }
                     Some(Command::Close) | None => { failed = true; break; }
                     Some(c) => { let _ = session.send(c).await; }
@@ -422,7 +422,7 @@ pub fn run(reg: &Registry, a: &HostArgs, prompt: &str) -> Result<ExitCode> {
 /// `aura chat`: stdin JSON commands in, stdout JSON events out.
 pub fn chat(reg: &Registry, a: &HostArgs) -> Result<ExitCode> {
     if !a.json {
-        bail!("aura chat speaks JSON lines for now; pass --json");
+        bail!("partita chat speaks JSON lines for now; pass --json");
     }
     let planned = plan_for(reg, a)?;
     let mut running = Running {
@@ -478,7 +478,7 @@ pub fn chat(reg: &Registry, a: &HostArgs) -> Result<ExitCode> {
                             p.begin();
                         }
                         if let Err(e) = session.send(c).await {
-                            eprintln!("aura: {e:#}");
+                            eprintln!("partita: {e:#}");
                             failed = true;
                             break;
                         }
@@ -631,11 +631,11 @@ pub fn undo(
         println!(
             "{}",
             json!({"session": session, "target": r.target, "restored": r.restored, "removed": r.removed,
-                   "redo_with": format!("aura undo {session} {}", r.pre_undo_label), "pre_undo_ref": r.pre_undo})
+                   "redo_with": format!("partita undo {session} {}", r.pre_undo_label), "pre_undo_ref": r.pre_undo})
         );
     } else {
         println!(
-            "restored {} file(s), removed {}; to redo: aura undo {session} {}",
+            "restored {} file(s), removed {}; to redo: partita undo {session} {}",
             r.restored, r.removed, r.pre_undo_label
         );
     }
@@ -646,7 +646,7 @@ pub fn undo(
 pub(crate) fn resolve_session(home: &std::path::Path, q: &str) -> Result<String> {
     let q = q.trim().to_lowercase();
     if q.is_empty() || !q.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
-        bail!("`{q}` is not a session id or a prefix of one (see `aura sessions`)");
+        bail!("`{q}` is not a session id or a prefix of one (see `partita sessions`)");
     }
     let mut ids: Vec<String> = read_jsonl(&launches_path(home))
         .iter()
@@ -663,7 +663,7 @@ pub(crate) fn resolve_session(home: &std::path::Path, q: &str) -> Result<String>
     let hits: Vec<&String> = ids.iter().filter(|i| i.starts_with(&q)).collect();
     match hits.as_slice() {
         [one] => Ok((*one).clone()),
-        [] => bail!("no session matches `{q}` (see `aura sessions`)"),
+        [] => bail!("no session matches `{q}` (see `partita sessions`)"),
         many => bail!(
             "`{q}` matches {} sessions ({}, ...); give more of the id",
             many.len(),
@@ -717,7 +717,7 @@ pub fn show(query: &str, json_out: bool) -> Result<ExitCode> {
     let id = resolve_session(&home, query)?;
     let Some(events) = stored_events(&home, &id) else {
         eprintln!(
-            "aura: no transcript was recorded for session {id} (it ran before aura kept transcripts)"
+            "partita: no transcript was recorded for session {id} (it ran before Partita kept transcripts)"
         );
         return Ok(ExitCode::from(1));
     };

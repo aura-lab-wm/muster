@@ -1,7 +1,7 @@
-//! `aura`: one terminal app for every coding agent. Every `/api/v1` read the web app makes has a
-//! command here that prints the same document (`--json`) from the same code: `agents`, `routes`,
-//! `doctor`, `fleet`, `accounts`, `money`, `sessions` (`info`, `changes`, `diff`, `show`). `run`,
-//! `chat` and `undo` drive sessions headless. The TUI comes later.
+//! `partita` (also installed as `aura`): one terminal app for every coding agent. Every `/api/v1`
+//! read the web app makes has a command here that prints the same document (`--json`) from the
+//! same code: `agents`, `routes`, `doctor`, `fleet`, `accounts`, `money`, `sessions` (`info`,
+//! `changes`, `diff`, `show`). `run`, `chat` and `undo` drive sessions headless. The TUI comes later.
 
 use anyhow::Result;
 use aura_core::doctor;
@@ -24,7 +24,9 @@ use std::time::Duration;
 
 #[derive(Parser)]
 #[command(
-    name = "aura",
+    name = "partita",
+    // the usage line says `partita` however it was started (`aura` is the same program)
+    bin_name = "partita",
     version,
     about = "One terminal app for every coding agent"
 )]
@@ -87,7 +89,7 @@ enum Cmd {
         agent: String,
         #[arg(long)]
         build: Option<String>,
-        /// A plan route id or a gateway route id (see `aura routes`)
+        /// A plan route id or a gateway route id (see `partita routes`)
         #[arg(long)]
         route: Option<String>,
         #[arg(long)]
@@ -99,7 +101,7 @@ enum Cmd {
         prompt: String,
         #[arg(long)]
         json: bool,
-        /// Emit payloads aura has no mapping for as `raw` events
+        /// Emit payloads Partita has no mapping for as `raw` events
         #[arg(long)]
         raw: bool,
         /// Give up after this many seconds without a turn end
@@ -241,9 +243,9 @@ enum SessionsCmd {
     Diff {
         /// A session id, or a prefix of one that matches a single session
         session: String,
-        /// The turn number (see `aura sessions changes`)
+        /// The turn number (see `partita sessions changes`)
         turn: u32,
-        /// The file's path, as `aura sessions changes` lists it
+        /// The file's path, as `partita sessions changes` lists it
         path: String,
     },
 }
@@ -255,11 +257,11 @@ enum ContextCmd {
         /// A session id, or a prefix of one that matches a single session
         session: String,
     },
-    /// Change a live session's context between turns (a new version); needs its `aura web`
+    /// Change a live session's context between turns (a new version); needs its `partita web`
     Apply {
         /// A session id, or a prefix of one that matches a single session
         session: String,
-        /// The `aura web` link (default: $AURA_WEB_URL)
+        /// The `partita web` link (default: $AURA_WEB_URL)
         #[arg(long)]
         server: Option<String>,
         /// Switch an MCP server off (its name as the Context window lists it); repeatable
@@ -285,21 +287,21 @@ enum ContextCmd {
         skills: bool,
     },
     /// After a change whose outcome is not known: bring the last version back, checked (the
-    /// agent is restarted on its conversation); needs its `aura web`
+    /// agent is restarted on its conversation); needs its `partita web`
     Reconcile {
         /// A session id, or a prefix of one that matches a single session
         session: String,
-        /// The `aura web` link (default: $AURA_WEB_URL)
+        /// The `partita web` link (default: $AURA_WEB_URL)
         #[arg(long)]
         server: Option<String>,
     },
-    /// Bring version N back (a new version with N's settings); needs its `aura web`
+    /// Bring version N back (a new version with N's settings); needs its `partita web`
     Restore {
         /// A session id, or a prefix of one that matches a single session
         session: String,
         /// The version to bring back
         n: u32,
-        /// The `aura web` link (default: $AURA_WEB_URL)
+        /// The `partita web` link (default: $AURA_WEB_URL)
         #[arg(long)]
         server: Option<String>,
     },
@@ -316,12 +318,13 @@ fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
-fn main() -> ExitCode {
+/// The whole CLI, for both binaries (`partita` and its alias `aura`): parse, run, exit code.
+pub fn main() -> ExitCode {
     match run() {
         Ok(code) => code,
         Err(e) => {
             eprintln!(
-                "aura: {}",
+                "partita: {}",
                 aura_core::sanitize::mask_secrets(&aura_core::sanitize::clean(&format!("{e:#}")))
             );
             ExitCode::from(2)
